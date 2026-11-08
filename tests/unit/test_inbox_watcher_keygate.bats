@@ -769,7 +769,7 @@ ncount() { grep -c . "$WORK/notify.out" || true; }
     [ "$(ncount)" -eq 0 ]
 }
 
-@test "T-KG-N5: 作業中の画面の知らせは従来どおり(未読30分で①、連続60分で②)で、文面は『働き中のまま』" {
+@test "T-KG-N5: 作業中の画面の知らせは従来どおり(未読30分で①、未読が無ければ連続60分で②)で、文面は『働き中のまま』。①が出た止まりでは②は重ねて出ぬ(cmd_268)" {
     install_watcher "$NEW_WATCHER"
     start_pane working
     tick_run 2 "0 600 1200 1799"
@@ -777,7 +777,16 @@ ncount() { grep -c . "$WORK/notify.out" || true; }
     tick_run 2 "1800"
     [ "$(ncount)" -eq 1 ]
     grep -q "働き中のまま未読" "$WORK/notify.out"
+    # cmd_268: ①が30分前に殿へ出した止まりでは、60分の②は重ねて出さぬ(殿への ⏳ は1通のまま)
     tick_run 2 "3600"
+    [ "$(ncount)" -eq 1 ]
+    ! grep -q "働き中のまま.*連続" "$WORK/notify.out"
+    # 未読が無ければ②は従来どおり60分で出る(文面は『働き中のまま』)
+    : > "$WORK/notify.out"; rm -f "$WORK/logs/watcher_busy/ashigaru9.state"
+    tick_run 0 "0 600 1200 1800 2400 3000 3599"
+    [ "$(ncount)" -eq 0 ]
+    tick_run 0 "3600"
+    [ "$(ncount)" -eq 1 ]
     grep -q "働き中のまま.*連続" "$WORK/notify.out"
 }
 

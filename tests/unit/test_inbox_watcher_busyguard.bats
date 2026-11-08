@@ -399,7 +399,7 @@ print(ms[0].get(sys.argv[2], '') if ms else '')
     [ "$(karo_notice_count)" -eq 0 ]
 }
 
-@test "T-BG-C3: 続く間の殿への再通知は60分ごと(未読あり: 家老へは30分で1通のみ。殿へ①は60/120分、②は60/120分で出て、その間は出ない)" {
+@test "T-BG-C3: 続く間の殿への再通知は60分ごと(未読あり: 家老へは30分で1通のみ。殿へは①が60/120分に1通ずつ。同じ止まりの②は重ねて出ず(cmd_268)、その間も出ない)" {
     # 5分刻みで 0〜150分(未読は残ったまま)
     local offs="" t
     for t in $(seq 0 300 9000); do offs="$offs $t"; done
@@ -407,14 +407,15 @@ print(ms[0].get(sys.argv[2], '') if ms else '')
     echo "--- notify.out ---"; cat "$WORK/notify.out"
     # 家老へ(1段目): 30分に1通のみ。再送せぬ
     [ "$(karo_notice_count)" -eq 1 ]
-    # ①(未読): 家老へ知らせて30分=未読60分で1回目 → 以後60分ごと(120分で2回目。180分は範囲外)  ②(連続): 60,120 分 → 2回
+    # ①(未読): 家老へ知らせて30分=未読60分で1回目 → 以後60分ごと(120分で2回目。180分は範囲外)
+    # ②(連続): 同じ止まりで ①が60分以内に殿へ出していれば重ねて出さぬ(cmd_268 ■2-1)→ 0回。殿への ⏳ は計2通
     local unread_n cont_n
     unread_n=$(unread_ntfy_count)
     cont_n=$(grep -c "連続している" "$WORK/notify.out" || true)
     echo "unread_n=$unread_n cont_n=$cont_n"
     [ "$unread_n" -eq 2 ]
-    [ "$cont_n" -eq 2 ]
-    [ "$(notify_count)" -eq 4 ]
+    [ "$cont_n" -eq 0 ]
+    [ "$(notify_count)" -eq 2 ]
 }
 
 @test "T-BG-C4: idleが1度観測されたら連続は止まり、数え直す(35分→idle→35分では出ない。止めなければ72分で出る)" {
