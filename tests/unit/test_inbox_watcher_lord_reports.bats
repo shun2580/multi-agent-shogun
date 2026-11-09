@@ -182,7 +182,7 @@ export IDLE_FLAG_DIR="$KG_WORK/flags"
 export METRICS_FILE="$KG_WORK/queue/metrics/${AGENT_ID}_selfwatch.yaml"
 export BUSYGUARD_STATE_DIR="$KG_WORK/logs/watcher_busy"
 export BUSYGUARD_NOTIFY_CMD="${KG_NOTIFY_CMD:-$KG_WORK/notify_copy.sh}"
-export LORD_REPORTS_CMD="$KG_WORK/lr_stub.sh"
+if [ "${LR_REAL:-0}" = 1 ]; then unset LORD_REPORTS_CMD; else export LORD_REPORTS_CMD="$KG_WORK/lr_stub.sh"; fi
 export TMUX_TMPDIR="$KG_WORK/tmux"
 unset TMUX TMUX_PANE
 source "$KG_WORK/scripts/inbox_watcher.sh"
@@ -391,6 +391,38 @@ reset_keys() { : > "$KEYLOG"; : > "$WORK/recv.log"; }
     [ "$(notify_count)" -eq 0 ]
     [ "$(state_count lr_woke_lr_a=)" -eq 1 ]
     grep -q 'pending を読めぬ' "$WORK/ticks.log"
+}
+
+@test "T-LR-B11: pending が最初から失敗している(読みの最中の書き換えに当たった型・exit 非0)なら、wake・notify とも on で古い unread があっても打鍵0・ntfy0・状態ファイルも作らず、直った周期から動く" {
+    set_lr true true 30
+    set_pending lr_a:0
+    touch "$WORK/stub.fail"
+    start_pane idle
+    lr_ticks "0 1800 3600 7200"
+    [ "$(keys_total)" -eq 0 ]
+    [ "$(notify_count)" -eq 0 ]
+    [ ! -e "$(state_file)" ]
+    [ "$(stub_calls)" -eq 4 ]
+    rm -f "$WORK/stub.fail"
+    lr_ticks "7260"
+    [ "$(keys_enter)" -eq 1 ]
+    [ "$(notify_count)" -eq 1 ]
+}
+
+@test "T-LR-B12: 足軽3の本物の scripts/lord_reports.sh(append→pending)の出力の形を、そのまま読んで合図する・告げ済み(told)にすると掃除される" {
+    cp "$SCRIPT_DIR/scripts/lord_reports.sh" "$WORK/scripts/lord_reports.sh"
+    set_lr true false
+    start_pane idle
+    local id
+    id=$(printf '%s\n' "試験の本文" | bash "$WORK/scripts/lord_reports.sh" append --cmd=cmd_999 --kind=result)
+    [[ "$id" == lr_* ]]
+    lr_ticks "0" LR_REAL=1 INBOX_WATCHER_TEST_NOW=
+    [ "$(keys_enter)" -eq 1 ]
+    [ "$(state_count "lr_woke_${id}=")" -eq 1 ]
+    bash "$WORK/scripts/lord_reports.sh" told "$id"
+    lr_ticks "30" LR_REAL=1
+    [ "$(state_count lr_woke_)" -eq 0 ]
+    [ "$(keys_enter)" -eq 1 ]
 }
 
 # ═══════════════════════════════════════════════════════════════
