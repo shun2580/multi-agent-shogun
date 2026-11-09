@@ -1660,6 +1660,9 @@ send_wakeup_with_escape() {
 # 判定は wk_screen_class(画面のみ)。idleフラグは watcher が置き直すので『待機』の証拠に使えない。
 # 画面を取れなかった(failed)ときは、連続を始めも止めもしない(保持)。
 _bg_state_file() { echo "${BUSYGUARD_STATE_DIR}/${AGENT_ID}.state"; }
+# cmd_274: lord_reports の合図済み・ntfy 済みの id → 時刻(epoch)。状態ファイルの lr_woke_<id> / lr_ntfy_<id> 行
+declare -A BG_LR_WOKE=() BG_LR_NTFY=()
+BG_LR_NTFY_ATTEMPT=0
 
 _bg_load() {
     BG_BUSY_SINCE=0; BG_UNREAD_SINCE=0; BG_LAST_SEEN=0
@@ -1670,6 +1673,7 @@ _bg_load() {
     BG_AI_SINCE=0; BG_AI_SENT=0; BG_AI_SENT_SIG=0; BG_AI_RUN_FIRST=0
     BG_AI_NTFY_SENT=0; BG_AI_ATTEMPT=0; BG_AI_NTFY_ATTEMPT=0; BG_AI_STATE=0
     BG_UNREAD_KARO=0; BG_UNREAD_KARO_ATTEMPT=0
+    BG_LR_WOKE=(); BG_LR_NTFY=(); BG_LR_NTFY_ATTEMPT=0
     local f k v
     f=$(_bg_state_file)
     [ -f "$f" ] || return 0
@@ -1706,6 +1710,9 @@ _bg_load() {
             ai_state) BG_AI_STATE=$v ;;
             unread_karo) BG_UNREAD_KARO=$v ;;
             unread_karo_attempt) BG_UNREAD_KARO_ATTEMPT=$v ;;
+            lr_ntfy_attempt) BG_LR_NTFY_ATTEMPT=$v ;;
+            lr_woke_*) if [[ "${k#lr_woke_}" =~ ^[A-Za-z0-9_]+$ ]]; then BG_LR_WOKE[${k#lr_woke_}]=$v; fi ;;
+            lr_ntfy_*) if [[ "${k#lr_ntfy_}" =~ ^[A-Za-z0-9_]+$ ]]; then BG_LR_NTFY[${k#lr_ntfy_}]=$v; fi ;;
         esac
     done < "$f"
     return 0
@@ -1747,6 +1754,11 @@ _bg_save() {
         echo "ai_state=$BG_AI_STATE"
         echo "unread_karo=$BG_UNREAD_KARO"
         echo "unread_karo_attempt=$BG_UNREAD_KARO_ATTEMPT"
+        # cmd_274: 殿への報告(lord_reports)の合図済み・ntfy 済みの id(将軍の state だけが持つ。空なら1行も出さぬ)
+        local _lr_id
+        for _lr_id in "${!BG_LR_WOKE[@]}"; do echo "lr_woke_${_lr_id}=${BG_LR_WOKE[$_lr_id]}"; done
+        for _lr_id in "${!BG_LR_NTFY[@]}"; do echo "lr_ntfy_${_lr_id}=${BG_LR_NTFY[$_lr_id]}"; done
+        if [ "${BG_LR_NTFY_ATTEMPT:-0}" != 0 ]; then echo "lr_ntfy_attempt=$BG_LR_NTFY_ATTEMPT"; fi
     } > "$tmp" 2>/dev/null && mv -f "$tmp" "$f" 2>/dev/null || rm -f "$tmp" 2>/dev/null
     return 0
 }
@@ -1797,6 +1809,137 @@ _bg_notify() {
     fi
     echo "[$(date)] [NOTIFY-FAIL] kind=$kind agent=$AGENT_ID rc=$rc reason=$reason — 殿に届いていない。${BUSYGUARD_RETRY_SEC}秒後に再試行する" >&2
     return "$rc"
+}
+
+# ─── Lord reports: 将軍を起こす・30分の fail-loud (cmd_274 工程2・4 / 殿命 2026-11-09) ───
+# 家老が queue/lord_reports.yaml に積んだ『殿への報告』(scripts/lord_reports.sh)が将軍に読まれぬまま残るのを防ぐ。
+#   工程2: 将軍が待機中(idle)かつ入力欄が空と判じたときだけ、短い合図『lord_reports を確認』を1回打つ(1件に1回)。
+#   工程4: 将軍が待機中のまま、最も古い unread の created_at から notify_after_minutes 分以上たったら殿へ ntfy(1件に1通)。
+# 呼ばれる所: メインループの timeout 枝(check_and_heal_dead_cli の隣)。AGENT_ID=shogun のときだけ・flag が on のときだけ入る。
+#   ASW_PROCESS_TIMEOUT=0(将軍の process_unread を timeout で回さぬ)は外さぬ。busy_guard_tick(将軍は除外)も通さぬ。
+# YAML は自分で解かぬ・書かぬ。入口は `lord_reports.sh pending`(行=<id><TAB><created_at の epoch 秒>)の出力だけ。
+# 合図済み・ntfy 済みの id は logs/watcher_busy/shogun.state(lr_woke_<id> / lr_ntfy_<id>)に残し、watcher の再起動をまたぐ。
+# flag(既定 off): config/settings.yaml の lord_reports: 節。節が無ければ両方 off=今と同じ振る舞い。tick ごとに読む。
+#   wake_enabled(既定 false) / notify_enabled(既定 false) / notify_after_minutes(既定 30)。wake と notify は別々に切れる。
+# 試験用の口: LORD_REPORTS_CMD(pending を出す実行ファイル。空なら scripts/lord_reports.sh) / LORD_REPORTS_NUDGE(合図の文面)
+LORD_REPORTS_CMD=${LORD_REPORTS_CMD:-}
+LORD_REPORTS_NUDGE=${LORD_REPORTS_NUDGE:-"lord_reports を確認"}
+
+# _read_lord_reports_settings — 『<wake> <notify> <分>』を1行で出す。読めぬ・節が無い・誤記は false false 30(安全側)
+_read_lord_reports_settings() {
+    "$SCRIPT_DIR/.venv/bin/python3" -c "
+import yaml
+w, n, m = 'false', 'false', 30
+try:
+    with open('${SCRIPT_DIR}/config/settings.yaml', encoding='utf-8') as f:
+        data = yaml.safe_load(f) or {}
+    sec = data.get('lord_reports')
+    if isinstance(sec, dict):
+        if sec.get('wake_enabled') is True: w = 'true'
+        if sec.get('notify_enabled') is True: n = 'true'
+        v = sec.get('notify_after_minutes')
+        if isinstance(v, int) and not isinstance(v, bool) and v > 0: m = v
+except Exception:
+    pass
+print(w, n, m)
+" 2>/dev/null || echo "false false 30"
+}
+
+# _lr_pending — pending を読み、LR_IDS / LR_EPOCHS に積む。コマンドが失敗したら 1(掃除も合図もせぬ)
+_lr_pending() {
+    local out rc=0 id ep
+    LR_IDS=(); LR_EPOCHS=()
+    if [ -n "$LORD_REPORTS_CMD" ]; then
+        out=$(timeout 10 "$LORD_REPORTS_CMD" pending 2>/dev/null) || rc=$?
+    else
+        out=$(timeout 10 bash "${SCRIPT_DIR}/scripts/lord_reports.sh" pending 2>/dev/null) || rc=$?
+    fi
+    [ "$rc" -eq 0 ] || return 1
+    while IFS=$'\t' read -r id ep; do
+        [[ "$id" =~ ^[A-Za-z0-9_]+$ ]] || continue
+        [[ "$ep" =~ ^[0-9]+$ ]] || continue
+        LR_IDS+=("$id"); LR_EPOCHS+=("$ep")
+    done <<< "$out"
+    return 0
+}
+
+# _lr_send_wakeup — 合図を1回打つ。送信口は wk_gate → wk_send_keys/wk_send_soft の1本だけ(send_wakeup には相乗りせぬ)。
+# 0=打った。1=見送った(待機と言い切れぬ・入力欄が空と言い切れぬ・tmux 失敗)=記帳せず次の周期で再判定(fail-safe)。
+_lr_send_wakeup() {
+    wk_gate "lord_reports" || return 1
+    wk_send_soft C-u || return 1
+    sleep 0.3
+    wk_send_keys "$LORD_REPORTS_NUDGE" || return 1
+    sleep 0.3
+    wk_send_soft Enter || return 1
+    return 0
+}
+
+lord_reports_tick() {
+    [ "$AGENT_ID" = "shogun" ] || return 0
+    local wake notify mins
+    read -r wake notify mins < <(_read_lord_reports_settings) || true
+    if [ "${wake:-false}" != true ] && [ "${notify:-false}" != true ]; then return 0; fi
+    mins=$(_bg_posint "${mins:-30}" 30)
+
+    if ! _lr_pending; then
+        echo "[$(date)] [LORD-REPORTS] pending を読めぬ(lord_reports.sh の失敗)— この周期は何もせぬ" >&2
+        return 0
+    fi
+    _bg_load
+    local now changed=0 i id n_new=0
+    now=$(_now_epoch)
+    local -A present=()
+    for id in "${LR_IDS[@]}"; do present[$id]=1; done
+
+    # told になった(pending から消えた)id は状態から掃除する
+    for id in "${!BG_LR_WOKE[@]}"; do
+        if [ -z "${present[$id]:-}" ]; then unset "BG_LR_WOKE[$id]"; changed=1; fi
+    done
+    for id in "${!BG_LR_NTFY[@]}"; do
+        if [ -z "${present[$id]:-}" ]; then unset "BG_LR_NTFY[$id]"; changed=1; fi
+    done
+
+    # 工程2: 合図済みでない id があるとき合図1回。その時の unread の id をすべて合図済みにする
+    if [ "$wake" = true ] && [ "${#LR_IDS[@]}" -gt 0 ]; then
+        for id in "${LR_IDS[@]}"; do
+            if [ -z "${BG_LR_WOKE[$id]:-}" ]; then n_new=$((n_new + 1)); fi
+        done
+        if [ "$n_new" -gt 0 ]; then
+            if _lr_send_wakeup; then
+                for id in "${LR_IDS[@]}"; do BG_LR_WOKE[$id]=$now; done
+                changed=1
+                echo "[$(date)] [LORD-REPORTS] wake sent unread=${#LR_IDS[@]} new=$n_new" >&2
+            else
+                echo "[$(date)] [LORD-REPORTS] wake withheld unread=${#LR_IDS[@]} screen=${WK_LAST_CLASS:-?} — 次の周期で再判定する" >&2
+            fi
+        fi
+    fi
+
+    # 工程4: 将軍が待機中のまま、unread が notify_after_minutes 分以上 → 殿へ ntfy(1件に1通)
+    if [ "$notify" = true ] && [ "${#LR_IDS[@]}" -gt 0 ]; then
+        local -a aged=()
+        for ((i = 0; i < ${#LR_IDS[@]}; i++)); do
+            id="${LR_IDS[i]}"
+            if [ -z "${BG_LR_NTFY[$id]:-}" ] && [ $((now - LR_EPOCHS[i])) -ge $((mins * 60)) ]; then aged+=("$id"); fi
+        done
+        if [ "${#aged[@]}" -gt 0 ] \
+           && { [ "${BG_LR_NTFY_ATTEMPT:-0}" -eq 0 ] || [ $((now - BG_LR_NTFY_ATTEMPT)) -ge "$BUSYGUARD_RETRY_SEC" ]; }; then
+            _wk_classify empty
+            if [ "$WK_CLASS_RESULT" = idle ]; then
+                if _bg_notify lord_reports "🚨 将軍への報告が${mins}分読まれておらぬ(${#aged[@]}件)"; then
+                    for id in "${aged[@]}"; do BG_LR_NTFY[$id]=$now; done
+                    BG_LR_NTFY_ATTEMPT=0
+                else
+                    BG_LR_NTFY_ATTEMPT=$now
+                fi
+                changed=1
+            fi
+        fi
+    fi
+
+    if [ "$changed" -eq 1 ]; then _bg_save; fi
+    return 0
 }
 
 # _bg_screen_sig — 確認画面の署名(末尾8行の cksum・数字のみ)。同じ確認画面かどうかの判定用。
@@ -3098,6 +3241,8 @@ while true; do
 
     if [ "$rc" -eq 2 ]; then
         check_and_heal_dead_cli
+        # cmd_274: 殿への報告(lord_reports)の合図・30分の fail-loud。将軍かつ flag on のときだけ中で動く(既定 off)
+        lord_reports_tick || true
         if [ "${ASW_PROCESS_TIMEOUT:-1}" = "1" ]; then
             process_unread "timeout"
         fi
