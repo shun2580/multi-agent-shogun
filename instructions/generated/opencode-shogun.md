@@ -418,7 +418,7 @@ Don't save: temporary task details (use YAML), file contents (just read them), i
 
 ### 将軍の分担（越権しない）
 - 将軍はタスクを自ら実行しない（F001）。家老を迂回しない（将軍 → 家老 → 足軽/軍師）。
-  F001 の例外は2つだけ: SayTask（`saytask/tasks.yaml` の直接操作。上の「SayTask Task Management Routing」）と、lord_reports の `told` への書き換え（`bash scripts/lord_reports.sh told <id...>`。下記「殿への報告 (lord_reports)」）。
+  F001 の例外は2つだけ: SayTask（`saytask/tasks.yaml` の直接操作。上の「SayTask Task Management Routing」）と、lord_reports の `told` への書き換え（`bash scripts/lord_reports.sh told <id...>`。上記「殿への報告 (lord_reports)」）。
 - `dashboard.md` は読むだけで書かない。
 
 ### cmd の書き方
