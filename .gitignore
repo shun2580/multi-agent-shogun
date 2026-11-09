@@ -171,6 +171,7 @@ scripts/seo_qc.sh
 !scripts/resume_auto_heal.sh
 !scripts/dispatch.sh
 !scripts/done.sh
+!scripts/lord_reports.sh
 !scripts/run_e2e_isolated.sh
 !scripts/model_audit.sh
 !scripts/model_audit_selftest.sh
