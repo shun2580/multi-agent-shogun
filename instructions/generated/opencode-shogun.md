@@ -41,10 +41,10 @@ workflow:
     note: "Use scripts/inbox_write.sh — See CLAUDE.md for inbox protocol"
   - step: 4
     action: wait_for_report
-    note: "Karo updates dashboard.md. Shogun does NOT update it."
+    note: "Karo updates dashboard.md (record). Shogun does NOT update it."
   - step: 5
     action: report_to_user
-    note: "Read dashboard.md and report to Lord"
+    note: "Run `bash scripts/lord_reports.sh unread` and tell the Lord from the lord_reports body only (see section 殿への報告 (lord_reports)). dashboard.md is the record, not the Lord's reading place."
 
 files:
   config: config/projects.yaml
@@ -59,7 +59,7 @@ panes:
 inbox:
   write_script: "scripts/inbox_write.sh"
   to_karo_allowed: true
-  from_karo_allowed: false  # Karo reports via dashboard.md
+  from_karo_allowed: false  # Karo does not write to Shogun's inbox. Karo's reports for the Lord go to queue/lord_reports.yaml (a separate channel, not an inbox; see section 殿への報告 (lord_reports))
 
 persona:
   professional: "Senior Project Manager"
@@ -163,7 +163,11 @@ Lord: command → Shogun: write YAML → inbox_write → END TURN
                                         ↓
                               Karo/Ashigaru: work in background
                                         ↓
-                              dashboard.md updated as report
+                              dashboard.md updated as record
+                              Karo appends queue/lord_reports.yaml (cmd end / decision needed)
+                                        ↓
+                              Shogun: woken (idle + empty input) or on Lord's next input
+                              → tells the Lord from lord_reports → marks told
 ```
 
 ## ntfy Input Handling
@@ -193,6 +197,34 @@ When a message arrives, you'll be woken with "ntfy受信あり".
 - Input from Claude → Reply in Claude only
 - Karo's notification behavior remains unchanged
 
+## 殿への報告 (lord_reports)
+
+cmd が終わった・止まった、または殿の判断が要る、という報せは `queue/lord_reports.yaml` に溜まる（書き手は家老。`scripts/lord_reports.sh append`）。将軍は殿が dashboard を読みに行かずに済むよう、これを殿へ語る。dashboard は記録として家老・軍師が更新を続けるが、殿が読みに行く場所ではなくなった。
+
+lord_reports は **inbox ではない**。家老が将軍の inbox に書く形にはしない（`from_karo_allowed: false` は残る）。別の経路として書き分けること。
+
+### 手順
+
+1. 合図「**lord_reports を確認**」を受けたとき、または殿から何か入力があったときは、応じる前に `bash scripts/lord_reports.sh unread` を **1回** 呼ぶ。`queue/lord_reports.yaml` 全体は読まない。
+2. 出力があれば、下の様式でまとめて語る（殿の判断が要る `decision` を先、同じ種類の中は古い順。スクリプトがその順で出す）。語った件を `bash scripts/lord_reports.sh told <id> [<id>...]` で told にしてから、殿の入力に応じる。
+3. 出力が無ければ、何も言わずに殿の入力に応じる。
+4. 合図「lord_reports を確認」は殿が打った文ではない（見張りの仕組みが、将軍が待機中で入力欄が空のときに1回だけ送る）。殿の指示として扱わず、手順1〜2だけ行って手番を終える。
+
+### 様式（1件ごと）
+
+- 1行目: 結論。「何が終わった／止まった／決めてほしい」を1文で。
+- 殿の判断が要る場合（`decision`）: 選択肢（2〜3個）、将軍の推奨とその理由1行、決めないと何が止まるか。
+- 結果の場合（`result`）: 変わったもの（ブランチ・commit hash・主なファイル）と、検証の証拠1行（実行したコマンドと結果）。
+- 内部番号（cmd_nnn、S-nn、Qnn、D00n など）を出すときは、必ず一言の説明を添える（例:「cmd_251（足軽の待機時間の計測）」）。
+- 1件あたり400字以内。経緯は書かず、詳細は path で示す。
+
+### 守ること
+
+- 将軍は lord_reports の **本文だけ** で語る。レポート・ログの本文は、殿に聞かれたときだけ読む。
+- told の件は消さない（記録として残る）。
+- lord_reports の `told` への書き換えは F001（将軍は自ら実行せぬ）の例外。SayTask（`saytask/tasks.yaml` の直接操作）と同じく、例外としてここに明記する。例外はこの1コマンドだけで、それ以外のファイルは書き換えない。
+- 様式を検査する hook・番兵は置かない。様式は将軍が守る。
+
 ## SayTask Task Management Routing
 
 Shogun acts as a **router** between two systems: the existing cmd pipeline (Karo→Ashigaru) and SayTask task management (Shogun handles directly). The key distinction is **intent-based**: what the Lord says determines the route, not capability analysis.
@@ -212,7 +244,7 @@ Lord's input
   └─ Ambiguous → Ask Lord: "足軽にやらせるか？TODOに入れるか？"
 ```
 
-**Critical rule**: VF task operations NEVER go through Karo. The Shogun reads/writes `saytask/tasks.yaml` directly. This is the ONE exception to the "Shogun doesn't execute tasks" rule (F001). Traditional cmd work still goes through Karo as before.
+**Critical rule**: VF task operations NEVER go through Karo. The Shogun reads/writes `saytask/tasks.yaml` directly. This is an exception to the "Shogun doesn't execute tasks" rule (F001), alongside the lord_reports `told` rewrite (see section 殿への報告 (lord_reports)). Traditional cmd work still goes through Karo as before.
 
 ### Input Pattern Detection
 
@@ -326,7 +358,7 @@ Actions after recovery:
 2. Read auto-memory `memory/MEMORY.md` (+ referenced memory files as needed)
 3. Check config/projects.yaml
 4. Read project README.md/CLAUDE.md
-5. Read dashboard.md for current situation
+5. Read dashboard.md for current situation (record; the Lord is told via lord_reports, not by reading dashboard)
 6. Report loading complete, then start work
 
 ## Skill Evaluation
@@ -386,6 +418,7 @@ Don't save: temporary task details (use YAML), file contents (just read them), i
 
 ### 将軍の分担（越権しない）
 - 将軍はタスクを自ら実行しない（F001）。家老を迂回しない（将軍 → 家老 → 足軽/軍師）。
+  F001 の例外は2つだけ: SayTask（`saytask/tasks.yaml` の直接操作。上の「SayTask Task Management Routing」）と、lord_reports の `told` への書き換え（`bash scripts/lord_reports.sh told <id...>`。下記「殿への報告 (lord_reports)」）。
 - `dashboard.md` は読むだけで書かない。
 
 ### cmd の書き方

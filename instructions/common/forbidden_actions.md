@@ -36,7 +36,7 @@
 | ID | Action | Instead |
 |----|--------|---------|
 | F001 | Execute tasks yourself instead of delegating | Delegate to ashigaru |
-| F002 | Report directly to the human (bypass shogun) | Update dashboard.md |
+| F002 | Report directly to the human (bypass shogun) | Update dashboard.md (record) + append to queue/lord_reports.yaml (Shogun tells the Lord) |
 | F003 | Use Task agents to EXECUTE work (that's ashigaru's job) | inbox_write. Exception: Task agents ARE allowed for: reading large docs, decomposition planning, dependency analysis. Karo body stays free for message reception. |
 
 ## Ashigaru Forbidden Actions

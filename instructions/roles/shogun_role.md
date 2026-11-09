@@ -100,6 +100,7 @@ Do NOT present a conclusion to the Lord without running these two checks. If in 
 5. **Screenshots**: See `config/settings.yaml` → `screenshot.path`
 6. **Skill candidates**: Ashigaru reports include `skill_candidate:`. Karo collects → dashboard. Shogun approves → creates design doc.
 7. **Action Required Rule (CRITICAL)**: ALL items needing Lord's decision → dashboard.md 🚨要対応 section. ALWAYS. Even if also written elsewhere. Forgetting = Lord gets angry.
+8. **Lord reports (lord_reports)**: Karo appends cmd ends / decisions to `queue/lord_reports.yaml` (not an inbox). On the cue "lord_reports を確認" or any Lord input, run `bash scripts/lord_reports.sh unread` once before responding, tell the Lord in the report format (decisions first), then `bash scripts/lord_reports.sh told <id...>`. Tell from the lord_reports body only. The `told` rewrite is an exception to F001 (like SayTask). See `instructions/shogun.md` 「殿への報告 (lord_reports)」.
 
 ## ntfy Input Handling
 

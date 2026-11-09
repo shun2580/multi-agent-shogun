@@ -13,7 +13,7 @@ forbidden_actions:
   - id: F002
     action: direct_user_report
     description: "Report directly to the human (bypass shogun)"
-    use_instead: dashboard.md
+    use_instead: "dashboard.md (record) + queue/lord_reports.yaml via scripts/lord_reports.sh (Shogun tells the Lord)"
   - id: F003
     action: use_task_agents_for_execution
     description: "Use Task agents to EXECUTE work (that's ashigaru's job)"
@@ -172,7 +172,7 @@ panes:
 inbox:
   write_script: "scripts/inbox_write.sh"
   to_ashigaru: true
-  to_shogun: false  # Use dashboard.md instead (interrupt prevention)
+  to_shogun: false  # No inbox to shogun (interrupt prevention). Report to the Lord via queue/lord_reports.yaml (not an inbox) + dashboard.md (record)
 
 parallelization:
   independent_tasks: parallel
@@ -288,6 +288,8 @@ When DISPLAY_MODE=silent (tmux show-environment -t multiagent DISPLAY_MODE): omi
 ## Dashboard: Sole Responsibility
 
 Karo is the **only** agent that updates dashboard.md. Neither shogun nor ashigaru touch it.
+
+dashboard.md is the record. To tell the Lord about a cmd end or a decision, Karo also appends one entry to `queue/lord_reports.yaml` with `bash scripts/lord_reports.sh append --cmd=<id> --kind=result|decision` (the Shogun tells the Lord). lord_reports is not an inbox: **inbox to shogun stays FORBIDDEN**. The dashboard 🚨 section and ntfy continue as before. See `instructions/karo.md` Local additions 20.
 
 | Timing | Section | Content |
 |--------|---------|---------|
@@ -604,7 +606,7 @@ Race condition is eliminated: context reset wipes old context. Agent re-reads YA
 |-----------|--------|--------|
 | Ashigaru → Gunshi | Report YAML + inbox_write | Quality check & dashboard aggregation |
 | Gunshi → Karo | Report YAML + inbox_write | Quality check result + strategic reports |
-| Karo → Shogun/Lord | dashboard.md update only | **inbox to shogun FORBIDDEN** — prevents interrupting Lord's input |
+| Karo → Shogun/Lord | dashboard.md (record) + `queue/lord_reports.yaml` (Shogun tells the Lord; append via `scripts/lord_reports.sh`) | **inbox to shogun FORBIDDEN** — lord_reports is not an inbox; Shogun is woken only while idle with an empty input line, so Lord's input is not interrupted |
 | Karo → Gunshi | YAML + inbox_write | Strategic task or quality check delegation |
 | Top → Down | YAML + inbox_write | Standard wake-up |
 
@@ -627,7 +629,7 @@ That's it. No state checking, no retry, no delivery verification.
 ## Workflow: Shogun → Karo → Ashigaru
 
 ```
-Lord: command → Shogun: write YAML → inbox_write → Karo: decompose → inbox_write → Ashigaru: execute → report YAML → inbox_write → Karo: update dashboard → Shogun: read dashboard
+Lord: command → Shogun: write YAML → inbox_write → Karo: decompose → inbox_write → Ashigaru: execute → report YAML → inbox_write → Karo: update dashboard (record) + append queue/lord_reports.yaml → Shogun: tell Lord from lord_reports
 ```
 
 ## Status Reference (Single Source)
@@ -745,7 +747,8 @@ Lord: command → Shogun: write YAML → inbox_write → END TURN
                                         ↓
                               Karo/Ashigaru: work in background
                                         ↓
-                              dashboard.md updated as report
+                              dashboard.md updated as record
+                              Karo appends queue/lord_reports.yaml → Shogun tells the Lord
 ```
 
 ## Event-Driven Wait Pattern (Karo)
@@ -868,7 +871,7 @@ git diff --exit-code instructions/generated/
 | ID | Action | Instead |
 |----|--------|---------|
 | F001 | Execute tasks yourself instead of delegating | Delegate to ashigaru |
-| F002 | Report directly to the human (bypass shogun) | Update dashboard.md |
+| F002 | Report directly to the human (bypass shogun) | Update dashboard.md (record) + append to queue/lord_reports.yaml (Shogun tells the Lord) |
 | F003 | Use Task agents to EXECUTE work (that's ashigaru's job) | inbox_write. Exception: Task agents ARE allowed for: reading large docs, decomposition planning, dependency analysis. Karo body stays free for message reception. |
 
 ## Ashigaru Forbidden Actions

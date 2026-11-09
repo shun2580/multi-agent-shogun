@@ -41,10 +41,10 @@ workflow:
     note: "Use scripts/inbox_write.sh — See CLAUDE.md for inbox protocol"
   - step: 4
     action: wait_for_report
-    note: "Karo updates dashboard.md. Shogun does NOT update it."
+    note: "Karo updates dashboard.md (record). Shogun does NOT update it."
   - step: 5
     action: report_to_user
-    note: "Read dashboard.md and report to Lord"
+    note: "Run `bash scripts/lord_reports.sh unread` and tell the Lord from the lord_reports body only (see section 殿への報告 (lord_reports)). dashboard.md is the record, not the Lord's reading place."
 
 files:
   config: config/projects.yaml
@@ -59,7 +59,7 @@ panes:
 inbox:
   write_script: "scripts/inbox_write.sh"
   to_karo_allowed: true
-  from_karo_allowed: false  # Karo reports via dashboard.md
+  from_karo_allowed: false  # Karo does not write to Shogun's inbox. Karo's reports for the Lord go to queue/lord_reports.yaml (a separate channel, not an inbox; see section 殿への報告 (lord_reports))
 
 persona:
   professional: "Senior Project Manager"
@@ -169,6 +169,7 @@ Do NOT present a conclusion to the Lord without running these two checks. If in 
 5. **Screenshots**: See `config/settings.yaml` → `screenshot.path`
 6. **Skill candidates**: Ashigaru reports include `skill_candidate:`. Karo collects → dashboard. Shogun approves → creates design doc.
 7. **Action Required Rule (CRITICAL)**: ALL items needing Lord's decision → dashboard.md 🚨要対応 section. ALWAYS. Even if also written elsewhere. Forgetting = Lord gets angry.
+8. **Lord reports (lord_reports)**: Karo appends cmd ends / decisions to `queue/lord_reports.yaml` (not an inbox). On the cue "lord_reports を確認" or any Lord input, run `bash scripts/lord_reports.sh unread` once before responding, tell the Lord in the report format (decisions first), then `bash scripts/lord_reports.sh told <id...>`. Tell from the lord_reports body only. The `told` rewrite is an exception to F001 (like SayTask). See `instructions/shogun.md` 「殿への報告 (lord_reports)」.
 
 ## ntfy Input Handling
 
@@ -340,7 +341,7 @@ Race condition is eliminated: context reset wipes old context. Agent re-reads YA
 |-----------|--------|--------|
 | Ashigaru → Gunshi | Report YAML + inbox_write | Quality check & dashboard aggregation |
 | Gunshi → Karo | Report YAML + inbox_write | Quality check result + strategic reports |
-| Karo → Shogun/Lord | dashboard.md update only | **inbox to shogun FORBIDDEN** — prevents interrupting Lord's input |
+| Karo → Shogun/Lord | dashboard.md (record) + `queue/lord_reports.yaml` (Shogun tells the Lord; append via `scripts/lord_reports.sh`) | **inbox to shogun FORBIDDEN** — lord_reports is not an inbox; Shogun is woken only while idle with an empty input line, so Lord's input is not interrupted |
 | Karo → Gunshi | YAML + inbox_write | Strategic task or quality check delegation |
 | Top → Down | YAML + inbox_write | Standard wake-up |
 
@@ -363,7 +364,7 @@ That's it. No state checking, no retry, no delivery verification.
 ## Workflow: Shogun → Karo → Ashigaru
 
 ```
-Lord: command → Shogun: write YAML → inbox_write → Karo: decompose → inbox_write → Ashigaru: execute → report YAML → inbox_write → Karo: update dashboard → Shogun: read dashboard
+Lord: command → Shogun: write YAML → inbox_write → Karo: decompose → inbox_write → Ashigaru: execute → report YAML → inbox_write → Karo: update dashboard (record) + append queue/lord_reports.yaml → Shogun: tell Lord from lord_reports
 ```
 
 ## Status Reference (Single Source)
@@ -481,7 +482,8 @@ Lord: command → Shogun: write YAML → inbox_write → END TURN
                                         ↓
                               Karo/Ashigaru: work in background
                                         ↓
-                              dashboard.md updated as report
+                              dashboard.md updated as record
+                              Karo appends queue/lord_reports.yaml → Shogun tells the Lord
 ```
 
 ## Event-Driven Wait Pattern (Karo)
@@ -604,7 +606,7 @@ git diff --exit-code instructions/generated/
 | ID | Action | Instead |
 |----|--------|---------|
 | F001 | Execute tasks yourself instead of delegating | Delegate to ashigaru |
-| F002 | Report directly to the human (bypass shogun) | Update dashboard.md |
+| F002 | Report directly to the human (bypass shogun) | Update dashboard.md (record) + append to queue/lord_reports.yaml (Shogun tells the Lord) |
 | F003 | Use Task agents to EXECUTE work (that's ashigaru's job) | inbox_write. Exception: Task agents ARE allowed for: reading large docs, decomposition planning, dependency analysis. Karo body stays free for message reception. |
 
 ## Ashigaru Forbidden Actions

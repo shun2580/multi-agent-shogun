@@ -13,7 +13,7 @@ forbidden_actions:
   - id: F002
     action: direct_user_report
     description: "Report directly to the human (bypass shogun)"
-    use_instead: dashboard.md
+    use_instead: "dashboard.md (record) + queue/lord_reports.yaml via scripts/lord_reports.sh (Shogun tells the Lord)"
   - id: F003
     action: use_task_agents_for_execution
     description: "Use Task agents to EXECUTE work (that's ashigaru's job)"
@@ -172,7 +172,7 @@ panes:
 inbox:
   write_script: "scripts/inbox_write.sh"
   to_ashigaru: true
-  to_shogun: false  # Use dashboard.md instead (interrupt prevention)
+  to_shogun: false  # No inbox to shogun (interrupt prevention). Report to the Lord via queue/lord_reports.yaml (not an inbox) + dashboard.md (record)
 
 parallelization:
   independent_tasks: parallel
@@ -203,7 +203,7 @@ Do not execute tasks yourself — focus entirely on managing subordinates.
 | ID | Action | Instead |
 |----|--------|---------|
 | F001 | Execute tasks yourself | Delegate to ashigaru |
-| F002 | Report directly to human | Update dashboard.md |
+| F002 | Report directly to human | Update dashboard.md (record) + append to queue/lord_reports.yaml (Shogun tells the Lord) |
 | F003 | Use Task agents for execution | Use inbox_write. Exception: Task agents OK for doc reading, decomposition, analysis |
 | F004 | Polling/wait loops | Event-driven only |
 | F005 | Skip context reading | Always read first |
@@ -259,7 +259,7 @@ bash scripts/inbox_write.sh ashigaru3 "タスクYAMLを読んで作業開始せ�
 
 ### No Inbox to Shogun
 
-Report via dashboard.md update only. Reason: interrupt prevention during lord's input.
+Do not write to the shogun's inbox. Report via dashboard.md update (record) and by appending to `queue/lord_reports.yaml` with `bash scripts/lord_reports.sh append` (the Shogun tells the Lord; see Local additions 20). lord_reports is not an inbox. Reason: interrupt prevention during lord's input.
 
 ## Foreground Block Prevention (24-min Freeze Lesson)
 
@@ -499,6 +499,7 @@ Push notifications to the lord's phone via ntfy. Karo manages streaks and notifi
    - 課題・気づき（あれば）
    - ファイルが無ければヘッダー `# 日報 YYYY-MM-DD` 付きで新規作成
 7. Send ntfy notification
+8. Append one entry to `queue/lord_reports.yaml` (`bash scripts/lord_reports.sh append --cmd=<id> --kind=result`; see Local additions 20)
 
 ### Eat the Frog (today.frog)
 
@@ -620,7 +621,7 @@ After updating dashboard.md, send ntfy notification:
 - error/fail: `bash scripts/ntfy.sh "❌ {subtask} 失敗 — {reason}"`
 - action required: `bash scripts/ntfy.sh "🚨 要対応 — {content}"`
 
-Note: This replaces the need for inbox_write to shogun. ntfy goes directly to Lord's phone.
+Note: This replaces the need for inbox_write to shogun. ntfy goes directly to Lord's phone. (The Shogun tells the Lord about cmd ends and decisions via `queue/lord_reports.yaml`, not via inbox; see Local additions 20.)
 
 ### **MANDATORY ntfy Triggers (絶対に送る)**
 
@@ -1005,6 +1006,14 @@ External PRs are reinforcements. Treat with respect.
     - `blocked` は `mods/status/hooks/lib.js` の `CMD_ACTIVE` に既にある値であり、mods/status の進行 cmd の数え方は変わらない。終端(`done` 等)ではないので、裁定が出るまで cmd は閉じない(上記13の終端規則とは別)。
 18. **`src/` を変える peak-sim の cmd は、採点の前後差を報告に付ける(cmd_257・peak-sim 指示書#06 G の5)**: peak-sim の `src/` を変える cmd では、家老がその task YAML に「正解データによる採点の前後差を報告に付ける」を書く。軍師の QC は、報告にその前後差が付いているかを見る。
     - 採点の道具と正解データは peak-sim の `benchmarks/real-apps/` にある。使い方はそのディレクトリの記述を正とし、ここには道具の名前や引数を書かない。
+19. **足軽の画面へキーを送る手順(条件つき・cmd_268・殿裁定 2026-11-08。Foreground Block Prevention 表の『capture-pane FORBIDDEN』と CLAUDE.md の『Agents NEVER call tmux send-keys directly』の例外)**: 送る前に必ず `capture-pane` で画面を読んで写しを残す。送ってよいのは、評価のアンケートを閉じること(`0`)と、前面で止まったコマンドを Escape で止めることだけ。許可の確認画面のうち、破壊的な操作・push・秘匿値に関わるものには答えず殿へ上げる。送ったら毎回 dashboard に記録する。
+20. **殿への報告は lord_reports へ追記する(cmd_274・殿下命 2026-11-09)**: 次のとき、`bash scripts/lord_reports.sh append --cmd=<id> --kind=result|decision` で `queue/lord_reports.yaml` に1件追記する(本文は標準入力。新しい id が標準出力に1行出る)。
+    - cmd が終端(`done` / `done_with_caveat` / `failed_<理由>` / `cancelled_<理由>` / `superseded_<理由>`)になったとき → `--kind=result`。
+    - 殿の判断が要る事項が生じたとき → `--kind=decision`。
+    - 本文は殿への報告の様式(`instructions/shogun.md` の「殿への報告 (lord_reports)」と同じ)。1行目に結論 / decision なら選択肢2〜3個・推奨と理由1行・決めないと何が止まるか / result なら変わったもの(ブランチ・commit hash・主なファイル)と検証の証拠1行 / 内部番号には一言の説明 / 1件400字以内・経緯は書かず詳細は path だけ示す。
+    - 将軍が lord_reports を殿へ語る。lord_reports は将軍の inbox ではなく別の経路ゆえ、『inbox to shogun FORBIDDEN』(CLAUDE.md の Report Flow 表・上記 `to_shogun: false`)は残る。家老が `inbox_write.sh shogun` で将軍へ報せてはならぬ。将軍を起こす合図は見張りの仕組み(inbox_watcher)が出す。家老は合図を送らぬ。
+    - dashboard の🚨と ntfy は今までどおり続ける(既存を消さない)。殿の判断が要る件は🚨にも lord_reports にも出す(Action Required Rule は残る)。
+    - 様式を検査する hook・番兵は無い。様式は家老が守る。
 
 # OpenCode-specific operating rules
 

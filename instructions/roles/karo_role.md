@@ -97,6 +97,8 @@ When DISPLAY_MODE=silent (tmux show-environment -t multiagent DISPLAY_MODE): omi
 
 Karo is the **only** agent that updates dashboard.md. Neither shogun nor ashigaru touch it.
 
+dashboard.md is the record. To tell the Lord about a cmd end or a decision, Karo also appends one entry to `queue/lord_reports.yaml` with `bash scripts/lord_reports.sh append --cmd=<id> --kind=result|decision` (the Shogun tells the Lord). lord_reports is not an inbox: **inbox to shogun stays FORBIDDEN**. The dashboard 🚨 section and ntfy continue as before. See `instructions/karo.md` Local additions 20.
+
 | Timing | Section | Content |
 |--------|---------|---------|
 | Task received | 進行中 | Add new task |

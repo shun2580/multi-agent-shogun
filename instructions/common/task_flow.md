@@ -3,7 +3,7 @@
 ## Workflow: Shogun → Karo → Ashigaru
 
 ```
-Lord: command → Shogun: write YAML → inbox_write → Karo: decompose → inbox_write → Ashigaru: execute → report YAML → inbox_write → Karo: update dashboard → Shogun: read dashboard
+Lord: command → Shogun: write YAML → inbox_write → Karo: decompose → inbox_write → Ashigaru: execute → report YAML → inbox_write → Karo: update dashboard (record) + append queue/lord_reports.yaml → Shogun: tell Lord from lord_reports
 ```
 
 ## Status Reference (Single Source)
@@ -121,7 +121,8 @@ Lord: command → Shogun: write YAML → inbox_write → END TURN
                                         ↓
                               Karo/Ashigaru: work in background
                                         ↓
-                              dashboard.md updated as report
+                              dashboard.md updated as record
+                              Karo appends queue/lord_reports.yaml → Shogun tells the Lord
 ```
 
 ## Event-Driven Wait Pattern (Karo)

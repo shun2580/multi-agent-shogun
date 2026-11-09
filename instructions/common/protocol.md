@@ -102,7 +102,7 @@ Race condition is eliminated: context reset wipes old context. Agent re-reads YA
 |-----------|--------|--------|
 | Ashigaru → Gunshi | Report YAML + inbox_write | Quality check & dashboard aggregation |
 | Gunshi → Karo | Report YAML + inbox_write | Quality check result + strategic reports |
-| Karo → Shogun/Lord | dashboard.md update only | **inbox to shogun FORBIDDEN** — prevents interrupting Lord's input |
+| Karo → Shogun/Lord | dashboard.md (record) + `queue/lord_reports.yaml` (Shogun tells the Lord; append via `scripts/lord_reports.sh`) | **inbox to shogun FORBIDDEN** — lord_reports is not an inbox; Shogun is woken only while idle with an empty input line, so Lord's input is not interrupted |
 | Karo → Gunshi | YAML + inbox_write | Strategic task or quality check delegation |
 | Top → Down | YAML + inbox_write | Standard wake-up |
 
