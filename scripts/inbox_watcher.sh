@@ -838,6 +838,7 @@ _wk_classify() {
     local mode="${1:-empty}"
     WK_PLACEHOLDER=0
     WK_CLASS_RESULT=undetermined
+    WK_PROMPT_TEXT=""
     local cap rc=0
     # 1回の取得(-e つき)から、属性を落とした文字列と属性つきの生の行を同じ画面で得る(取得の間のずれを避ける)
     cap=$(timeout 2 tmux capture-pane -t "$PANE_TARGET" -p -e 2>/dev/null) || rc=$?
@@ -886,6 +887,7 @@ _wk_classify() {
         if [ "$t2" = "$text" ]; then break; fi
         text="$t2"
     done
+    WK_PROMPT_TEXT="$text"   # cmd_274: 入力欄の文字(整えた後)。合図の Enter の直前の確かめが読む
 
     # 入力欄の上 WK_ABOVE_LINES 行 + 入力欄の文字 + 入力欄より下の全行
     start=$((pi - WK_ABOVE_LINES)); if [ "$start" -lt 0 ]; then start=0; fi
@@ -899,6 +901,11 @@ _wk_classify() {
     if [ "$((n - 1 - pi))" -gt "$below_max" ]; then WK_CLASS_RESULT=undetermined; return 0; fi
     if [ "$mode" = "pending" ]; then WK_CLASS_RESULT=idle; return 0; fi
     if [ -z "$text" ] || [[ "$text" =~ ^inbox[0-9]+$ ]]; then WK_CLASS_RESULT=idle; return 0; fi
+    # cmd_274: lord_reports の合図の打ち残し(Enter が落ちて文面だけが残った)。30分 ntfy の『待機中か』の判定だけが
+    # WK_ALLOW_LR_NUDGE=1 で許す(キーを送る側 wk_gate・wk_send_keys は許さぬ=合図の再送はせぬ)
+    if [ "${WK_ALLOW_LR_NUDGE:-0}" = "1" ] && [ -n "${LORD_REPORTS_NUDGE:-}" ] && [ "$text" = "$LORD_REPORTS_NUDGE" ]; then
+        WK_CLASS_RESULT=idle; return 0
+    fi
     # 薄字の例外: 入力欄の文字が全て薄字(SGR 2)と証明できるときだけ、提案文として空と見なす
     if wk_prompt_is_dim_placeholder "${RAWL[pi]}"; then WK_PLACEHOLDER=1; WK_CLASS_RESULT=idle; return 0; fi
     WK_CLASS_RESULT=undetermined
@@ -907,6 +914,8 @@ _wk_classify() {
 # 分類の結果は WK_CLASS_RESULT、薄字の例外で idle にしたかは WK_PLACEHOLDER(1/0)。サブシェルを介さず現在の shell に残す。
 WK_CLASS_RESULT=""
 WK_PLACEHOLDER=0
+WK_PROMPT_TEXT=""        # 直近の分類で読んだ入力欄の文字(整えた後。入力欄が見えねば空)
+WK_ALLOW_LR_NUDGE=0      # 1=入力欄が lord_reports の合図の文面だけでも idle と見なす(30分 ntfy の判定専用)
 # wk_screen_class [empty|pending] — 分類を標準出力へ(試験・知らせ用)
 wk_screen_class() { _wk_classify "$@"; echo "$WK_CLASS_RESULT"; }
 
@@ -1865,12 +1874,20 @@ _lr_pending() {
 
 # _lr_send_wakeup — 合図を1回打つ。送信口は wk_gate → wk_send_keys/wk_send_soft の1本だけ(send_wakeup には相乗りせぬ)。
 # 0=打った。1=見送った(待機と言い切れぬ・入力欄が空と言い切れぬ・tmux 失敗)=記帳せず次の周期で再判定(fail-safe)。
+# 2=文面は打ったが Enter の直前の確かめで見送った(殿の打ちかけが混ざった・画面を読めぬ)=Enter は送らず、
+#   殿の入力欄に追い打ち(C-u 等)もせぬ。合図済みとして記帳する(1件に1回の禁止を守る。取りこぼしは30分 ntfy が拾う)。
 _lr_send_wakeup() {
     wk_gate "lord_reports" || return 1
     wk_send_soft C-u || return 1
     sleep 0.3
     wk_send_keys "$LORD_REPORTS_NUDGE" || return 1
     sleep 0.3
+    # Enter の直前に入力欄を読み直す。入力欄が合図の文面と一字違わぬときだけ Enter を送る
+    _wk_classify pending
+    if [ "$WK_CLASS_RESULT" != idle ] || [ "$WK_PROMPT_TEXT" != "$LORD_REPORTS_NUDGE" ]; then
+        echo "[$(date)] [LORD-REPORTS] Enter withheld screen=${WK_CLASS_RESULT:-?} prompt_len=${#WK_PROMPT_TEXT} — 入力欄が合図の文面と一致せぬ(殿の打ちかけの混入か読めぬ)ゆえ Enter を送らず、入力欄にも触れぬ" >&2
+        return 2
+    fi
     wk_send_soft Enter || return 1
     return 0
 }
@@ -1906,10 +1923,17 @@ lord_reports_tick() {
             if [ -z "${BG_LR_WOKE[$id]:-}" ]; then n_new=$((n_new + 1)); fi
         done
         if [ "$n_new" -gt 0 ]; then
-            if _lr_send_wakeup; then
+            local wrc=0
+            _lr_send_wakeup || wrc=$?
+            if [ "$wrc" -eq 0 ]; then
                 for id in "${LR_IDS[@]}"; do BG_LR_WOKE[$id]=$now; done
                 changed=1
                 echo "[$(date)] [LORD-REPORTS] wake sent unread=${#LR_IDS[@]} new=$n_new" >&2
+            elif [ "$wrc" -eq 2 ]; then
+                # 文面は打った・Enter は見送った: 再送せぬよう合図済みと記す(30分 ntfy が取りこぼしを拾う)
+                for id in "${LR_IDS[@]}"; do BG_LR_WOKE[$id]=$now; done
+                changed=1
+                echo "[$(date)] [LORD-REPORTS] wake Enter withheld unread=${#LR_IDS[@]} new=$n_new — 合図済みと記す(再送せぬ)" >&2
             else
                 echo "[$(date)] [LORD-REPORTS] wake withheld unread=${#LR_IDS[@]} screen=${WK_LAST_CLASS:-?} — 次の周期で再判定する" >&2
             fi
@@ -1925,7 +1949,10 @@ lord_reports_tick() {
         done
         if [ "${#aged[@]}" -gt 0 ] \
            && { [ "${BG_LR_NTFY_ATTEMPT:-0}" -eq 0 ] || [ $((now - BG_LR_NTFY_ATTEMPT)) -ge "$BUSYGUARD_RETRY_SEC" ]; }; then
+            # 待機中か: 入力欄に合図の文面だけが残る(Enter が落ちた)画面も待機中と見る(WK_ALLOW_LR_NUDGE。合図は再送せぬ)
+            WK_ALLOW_LR_NUDGE=1
             _wk_classify empty
+            WK_ALLOW_LR_NUDGE=0
             if [ "$WK_CLASS_RESULT" = idle ]; then
                 if _bg_notify lord_reports "🚨 将軍への報告が${mins}分読まれておらぬ(${#aged[@]}件)"; then
                     for id in "${aged[@]}"; do BG_LR_NTFY[$id]=$now; done

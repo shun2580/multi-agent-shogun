@@ -11,6 +11,8 @@
 # T-LR-B* 工程2: 合図(idle かつ入力欄が空のときだけ・1件に1回・再起動後も・新しい id で再び)
 # T-LR-C* 工程4: 30分の ntfy(wake と別に切れる・待機中のときだけ・1件に1通・失敗時の再試行)
 # T-LR-E* 設定の節の読み(既定 off・誤記は安全側)
+# T-LR-F* 工程2の固め: Enter の直前に入力欄を読み直す(殿の打ちかけが混ざれば Enter を送らず・消さず・再送せず)
+# T-LR-G* 工程4の固め: 入力欄に合図の文面だけが残った画面でも30分 ntfy は黙らぬ(合図は再送せぬ)
 # T-LR-S* 送信口は wk_gate → wk_send_keys の1本だけ
 
 SCRIPT_DIR="$(cd "$(dirname "$BATS_TEST_FILENAME")/../.." && pwd)"
@@ -87,11 +89,41 @@ case "$mode" in
   working)    printf '⏺ Bash(sleep 100)\n  ⎿  Running…\n\n✻ Cogitating… (12s · ↓ 1.2k tokens · esc to interrupt)\n\n%s\n❯ \n%s\n  ⏵⏵ bypass permissions on (shift+tab to cycle) · esc to interrupt\n' "$RULE" "$RULE" ;;
   typing)     printf '%s\n❯ hello wor\n%s\n  ⏵⏵ bypass permissions on (shift+tab to cycle)\n' "$RULE" "$RULE" ;;
   noprompt)   printf 'unexpected full-screen pager\n-- lines 1-40/200 (END) --\n' ;;
+  nudge_left) printf '%s\n❯ lord_reports を確認\n%s\n  ⏵⏵ bypass permissions on (shift+tab to cycle)\n' "$RULE" "$RULE" ;;
   fx_*)       printf '%s' "$(cat "$fxdir/${mode#fx_}.ansi")" ;;
+esac
+# 待機の画面(idle・fx_idle_*)は、打ち込まれた字を入力欄へ映す偽ペインに引き継ぐ(Enter の直前の確かめが入力欄を読み直すため)
+case "$mode" in
+  idle|fx_idle_*) exec bash "$(dirname "$0")/echopane.sh" "$recv" ;;
 esac
 exec cat >> "$recv"
 EOF
     chmod +x "$WORK/fakepane.sh"
+
+    # 入力欄へ映す偽ペイン。C-u(\x15)=空に / Enter(\r)=入力欄の中身を recv.log へ書いて空に /
+    #   C-g(\x07)=読めぬ画面(pager)へ / C-d(\x04)=終わる。最初の1字を受けるまでは引き継ぎ前の画面のまま。
+    cat > "$WORK/echopane.sh" <<'EOF'
+#!/usr/bin/env bash
+recv="$1"
+trap '' INT
+stty -echo -icanon -icrnl min 1 2>/dev/null
+RULE='────────────────────────────────────────'
+draw() {
+    printf '\033[2J\033[H⏺ 了解した。タスクを完了した。\n\n%s\n❯ %s\n%s\n  ⏵⏵ bypass permissions on (shift+tab to cycle)\n' "$RULE" "$1" "$RULE"
+}
+buf=""
+while IFS= read -rsn1 ch; do
+    case "$ch" in
+        $'\x04') exit 0 ;;
+        $'\x15') buf="" ;;
+        $'\r'|$'\n'|"") printf '%s\n' "$buf" >> "$recv"; buf="" ;;
+        $'\x07') printf '\033[2J\033[Hunexpected full-screen pager\n-- lines 1-40/200 (END) --\n'; continue ;;
+        *) buf+="$ch" ;;
+    esac
+    draw "$buf"
+done
+EOF
+    chmod +x "$WORK/echopane.sh"
 
     cat > "$WORK/notify_copy.sh" <<'EOF'
 #!/usr/bin/env bash
@@ -187,7 +219,17 @@ export TMUX_TMPDIR="$KG_WORK/tmux"
 unset TMUX TMUX_PANE
 source "$KG_WORK/scripts/inbox_watcher.sh"
 set -euo pipefail
-sleep() { command sleep 0.05; }
+SLEEP_N=0
+sleep() {
+    SLEEP_N=$((SLEEP_N + 1))
+    # 試験用: 文面を打った直後(2回目の sleep)に、殿が打った・画面が変わった、を再現する(本物の tmux を直に叩く=打鍵の記録に載らぬ)
+    if [ "$SLEEP_N" -eq 2 ] && { [ -n "${LR_INJECT_TEXT:-}" ] || [ -n "${LR_INJECT_KEY:-}" ]; }; then
+        if [ -n "${LR_INJECT_TEXT:-}" ]; then env -u TMUX -u TMUX_PANE TMUX_TMPDIR="$KG_WORK/tmux" "$REAL_TMUX" send-keys -t bgt:0.0 -l "$LR_INJECT_TEXT"; fi
+        if [ -n "${LR_INJECT_KEY:-}" ]; then env -u TMUX -u TMUX_PANE TMUX_TMPDIR="$KG_WORK/tmux" "$REAL_TMUX" send-keys -t bgt:0.0 "$LR_INJECT_KEY"; fi
+        command sleep 0.4
+    fi
+    command sleep 0.05
+}
 EOF
 }
 
@@ -586,6 +628,124 @@ read_settings() {
     [ "$(echo "$output" | tail -1)" = "false false 30" ]
     run grep -c '^lord_reports:' "$SCRIPT_DIR/config/settings.yaml"
     [ "$output" = "0" ]
+}
+
+# ═══════════════════════════════════════════════════════════════
+# F. 工程2の固め: Enter の直前に入力欄を読み直す(殿の打ちかけが混ざったら Enter を送らぬ)
+# ═══════════════════════════════════════════════════════════════
+
+keys_cu() { grep -c -P '^KEY\t0\tC-u$' "$KEYLOG" || true; }
+screen_has() { iso_tmux capture-pane -t bgt:0.0 -p | grep -q -F -- "$1"; }
+
+@test "T-LR-F1: 文面の後に殿の文字が混ざった画面では Enter 0・殿の入力欄を消さぬ(C-u は最初の1回だけ)・合図済みと記して再送せぬ" {
+    set_lr true false
+    set_pending lr_a:0
+    start_pane idle
+    lr_ticks "0" LR_INJECT_TEXT="殿の打ちかけ"
+    [ "$(keys_enter)" -eq 0 ]
+    [ "$(keys_cu)" -eq 1 ]
+    [ "$(keys_total)" -eq 2 ]
+    [ ! -s "$WORK/recv.log" ]
+    screen_has "殿の打ちかけ"
+    screen_has "lord_reports を確認"
+    grep -q 'Enter withheld' "$WORK/ticks.log"
+    [ "$(state_count lr_woke_lr_a=)" -eq 1 ]
+    # 以後の周期では、何も打たぬ(1件に1回・見送った件は合図済みのまま)
+    lr_ticks "30 60 900"
+    [ "$(keys_total)" -eq 2 ]
+    [ "$(keys_enter)" -eq 0 ]
+    screen_has "殿の打ちかけ"
+}
+
+@test "T-LR-F2: 一字でも違えば Enter 0(1字だけ足された・半角空白でない1字)" {
+    set_lr true false
+    local extra
+    for extra in x 。; do
+        stop_pane; reset_keys; rm -f "$(state_file)"
+        set_pending lr_a:0
+        start_pane idle
+        lr_ticks "0" LR_INJECT_TEXT="$extra"
+        echo "extra=$extra enter=$(keys_enter) total=$(keys_total)"
+        [ "$(keys_enter)" -eq 0 ]
+        [ "$(keys_total)" -eq 2 ]
+        [ ! -s "$WORK/recv.log" ]
+        [ "$(state_count lr_woke_lr_a=)" -eq 1 ]
+    done
+}
+
+@test "T-LR-F3: 読めぬ画面(入力欄が見えぬ pager)になっていても Enter 0・合図済みと記す" {
+    set_lr true false
+    set_pending lr_a:0
+    start_pane idle
+    lr_ticks "0" LR_INJECT_KEY=C-g
+    [ "$(keys_enter)" -eq 0 ]
+    [ "$(keys_total)" -eq 2 ]
+    [ ! -s "$WORK/recv.log" ]
+    grep -q 'Enter withheld' "$WORK/ticks.log"
+    [ "$(state_count lr_woke_lr_a=)" -eq 1 ]
+}
+
+@test "T-LR-F4: 入力欄が文面と一字違わぬときは Enter 1(送られた中身も文面そのもの)・薄字の例外の画面でも同じ" {
+    set_lr true false
+    local scr
+    for scr in idle fx_idle_placeholder fx_idle_suggestion_after_turn; do
+        stop_pane; reset_keys; rm -f "$(state_file)"
+        set_pending lr_a:0
+        start_pane "$scr"
+        lr_ticks "0"
+        echo "screen=$scr enter=$(keys_enter)"
+        [ "$(keys_enter)" -eq 1 ]
+        [ "$(keys_total)" -eq 3 ]
+        [ "$(grep -c -x 'lord_reports を確認' "$WORK/recv.log")" -eq 1 ]
+        ! grep -q 'Enter withheld' "$WORK/ticks.log"
+    done
+}
+
+# ═══════════════════════════════════════════════════════════════
+# G. 工程4の固め: Enter が落ちて入力欄に合図の文面だけが残った画面でも、30分の ntfy は黙らぬ(合図は再送せぬ)
+# ═══════════════════════════════════════════════════════════════
+
+@test "T-LR-G1: 入力欄に合図の文面だけが残った画面で、30分未満は ntfy0・30分で ntfy 1・打鍵0" {
+    set_lr false true 30
+    set_pending lr_a:0
+    start_pane nudge_left
+    lr_ticks "0 900 1799"
+    [ "$(notify_count)" -eq 0 ]
+    lr_ticks "1800 2400 3600"
+    [ "$(notify_count)" -eq 1 ]
+    [ "$(keys_total)" -eq 0 ]
+    [ "$(state_count lr_ntfy_lr_a=)" -eq 1 ]
+}
+
+@test "T-LR-G2: wake on・notify on でも、打ち残しの画面に合図は再送せぬ(打鍵0)・ntfy は1通" {
+    set_lr true true 30
+    set_pending lr_a:0
+    start_pane nudge_left
+    lr_ticks "0 30 900 1800 3600"
+    [ "$(keys_total)" -eq 0 ]
+    [ "$(notify_count)" -eq 1 ]
+    [ "$(state_count lr_woke_)" -eq 0 ]
+}
+
+@test "T-LR-G3: 例外は ntfy の判定だけ=キーを送る側(wk_gate)は打ち残しの画面を idle とせず、判定の後で旗は 0 に戻る" {
+    set_lr false true 30
+    set_pending lr_a:0
+    start_pane nudge_left
+    write_preamble
+    cat > "$WORK/g3.sh" <<'G3EOF'
+source "$KG_WORK/preamble.sh"
+if wk_gate "g3test"; then echo "GATE=open"; else echo "GATE=refused"; fi
+export INBOX_WATCHER_TEST_NOW=$((LR_BASE + 1800))
+lord_reports_tick
+echo "FLAG=$WK_ALLOW_LR_NUDGE"
+if wk_gate "g3test"; then echo "GATE2=open"; else echo "GATE2=refused"; fi
+G3EOF
+    run env KG_WORK="$WORK" LR_BASE="$BASE" bash "$WORK/g3.sh"
+    [[ "$output" == *"GATE=refused"* ]]
+    [[ "$output" == *"FLAG=0"* ]]
+    [[ "$output" == *"GATE2=refused"* ]]
+    [ "$(notify_count)" -eq 1 ]
+    [ "$(keys_total)" -eq 0 ]
 }
 
 # ═══════════════════════════════════════════════════════════════
