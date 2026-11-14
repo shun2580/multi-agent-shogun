@@ -41,6 +41,8 @@ EOF
     git -C "$WORK" add base.txt
     git -C "$WORK" commit -q -m "base"
     git -C "$WORK" push -q origin main
+    # 各試験は本陣の外(使い捨ての $T)で走らせる。-C の付かぬ git を書き損じても本陣の remote には届かぬ(試験22で縛る)。
+    cd "$T"
 }
 
 commit_file() { # $1=file $2=content $3=message
@@ -362,4 +364,17 @@ exit 3'
     run git -C "$WORK" push origin main
     [ "$status" -ne 0 ]
     [[ "$output" == *"NTFY_TOPIC"* ]]
+}
+
+# ---------------- 試験自身の隔離 ----------------
+
+@test "22) 各試験は本陣の外で走る(setup 後の作業ディレクトリが本陣の中なら落ちる)" {
+    here="$(pwd -P)"
+    root="$(cd "$PROJECT_ROOT" && pwd -P)"
+    [ -n "$here" ]
+    case "$here/" in
+        "$root"/*) echo "cwd is inside the repository: $here"; false ;;
+    esac
+    top="$(git rev-parse --show-toplevel 2>/dev/null || true)"
+    [ "$top" != "$root" ]
 }
