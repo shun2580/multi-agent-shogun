@@ -205,9 +205,9 @@ lord_reports は **inbox ではない**。家老が将軍の inbox に書く形�
 
 ### 手順
 
-1. 合図「**lord_reports を確認**」を受けたとき、または殿から何か入力があったときは、応じる前に `bash scripts/lord_reports.sh unread` を **1回** 呼ぶ。`queue/lord_reports.yaml` 全体は読まない。
-2. 出力があれば、下の様式でまとめて語る（殿の判断が要る `decision` を先、同じ種類の中は古い順。スクリプトがその順で出す）。語った件を `bash scripts/lord_reports.sh told <id> [<id>...]` で told にしてから、殿の入力に応じる。
-3. 出力が無ければ、何も言わずに殿の入力に応じる。
+1. 合図「**lord_reports を確認**」を受けたとき、または殿から何か入力があったときは、応じる前に `bash scripts/lord_reports.sh unread` を **1回** 呼ぶ。`queue/lord_reports.yaml` 全体は読まない。あわせて `bash scripts/push_notice.sh` を **1回** 呼ぶ（push 待ちの知らせ。下の Local additions「push 待ちの知らせ」）。
+2. 出力があれば、下の様式でまとめて語る（殿の判断が要る `decision` を先、同じ種類の中は古い順。スクリプトがその順で出す）。語った件を `bash scripts/lord_reports.sh told <id> [<id>...]` で told にしてから、殿の入力に応じる。`push_notice.sh` が1行を出していれば、その行をそのまま報告の末尾に添える（出ていなければ何も足さぬ）。
+3. どちらの出力も無ければ、何も言わずに殿の入力に応じる。
 4. 合図「lord_reports を確認」は殿が打った文ではない（見張りの仕組みが、将軍が待機中で入力欄が空のときに1回だけ送る）。殿の指示として扱わず、手順1〜2だけ行って手番を終える。
 
 ### 様式（1件ごと）
@@ -420,6 +420,16 @@ Don't save: temporary task details (use YAML), file contents (just read them), i
 - 将軍はタスクを自ら実行しない（F001）。家老を迂回しない（将軍 → 家老 → 足軽/軍師）。
   F001 の例外は2つだけ: SayTask（`saytask/tasks.yaml` の直接操作。上の「SayTask Task Management Routing」）と、lord_reports の `told` への書き換え（`bash scripts/lord_reports.sh told <id...>`。上記「殿への報告 (lord_reports)」）。
 - `dashboard.md` は読むだけで書かない。
+
+### push 待ちの知らせ（cmd_279・殿の命 2026-11-15）
+- 毎回の報告に push 待ちを載せない。dashboard の🚨「殿へ push」の項は記録であり、殿が読みに行く場所ではない。
+- 知らせるのは次の2つのときだけ。(a) その日の最初の殿への報告に1行だけ。(b) 前回の push から、本陣か peak-sim のどちらかで未 push が 50 本を超えたとき（超えた時に1回。次の push で数が戻るまで繰り返さない）。
+- 数は git が数えた実数（`git rev-list --count origin/main..main`）。推測や記憶の数を書かない。
+- 判定は将軍の記憶に頼らず `scripts/push_notice.sh` が行う。呼ぶのは「殿への報告 (lord_reports)」手順1の `lord_reports.sh unread` と同じ時に **1回だけ**。知らせるべき時だけ1行を出し、出なければ何も言わない。
+- その日に知らせたか・50 本超えを知らせたかは、スクリプトが自分の状態ファイル `queue/push_notice_state.txt`（追跡外）に持つ。将軍がこのファイルを書き換えない（手で直さない）。/clear・compaction の後でも、同じ手順で呼べば二重に知らせず漏らさない。
+- スクリプトは読み取り専用の git 操作と自分の状態ファイルの更新だけを行う。F001 の例外には当たらない（他のファイルは書かない）。
+- スクリプトが exit 0 以外で終わったら（数が取れぬ・状態が壊れている等）、黙らずに殿へ一言その旨を伝え、家老へ直しを依頼する。
+- 仕組みの試験は `tests/unit/test_push_notice.bats`。
 
 ### cmd の書き方
 - cmd 本文は短く。`purpose`（検証可能な1文）と `acceptance_criteria`（検証可能な条件）を契約とし、手順は家老が決める。

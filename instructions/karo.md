@@ -1014,3 +1014,4 @@ External PRs are reinforcements. Treat with respect.
     - 将軍が lord_reports を殿へ語る。lord_reports は将軍の inbox ではなく別の経路ゆえ、『inbox to shogun FORBIDDEN』(CLAUDE.md の Report Flow 表・上記 `to_shogun: false`)は残る。家老が `inbox_write.sh shogun` で将軍へ報せてはならぬ。将軍を起こす合図は見張りの仕組み(inbox_watcher)が出す。家老は合図を送らぬ。
     - dashboard の🚨と ntfy は今までどおり続ける(既存を消さない)。殿の判断が要る件は🚨にも lord_reports にも出す(Action Required Rule は残る)。
     - 様式を検査する hook・番兵は無い。様式は家老が守る。
+    - lord_reports の本文に push 待ちの数を書かぬ(cmd_279・殿の命 2026-11-15)。push の数え方と知らせ方は `scripts/push_notice.sh` に一本化した(将軍が `lord_reports.sh unread` と同じ時に呼ぶ。`instructions/shogun.md` の Local additions「push 待ちの知らせ」)。dashboard の🚨「殿へ push」は記録として残してよい。

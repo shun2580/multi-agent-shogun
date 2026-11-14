@@ -140,6 +140,11 @@ mods/**/*.log
 !scripts/
 !scripts/githooks/
 !scripts/githooks/pre-push
+!scripts/githooks/common/
+!scripts/githooks/common/pre-push
+!scripts/githooks/common/forward
+!scripts/githooks/common/install.sh
+!scripts/githooks/common/hook_names.txt
 !scripts/inbox_write.sh
 !scripts/inbox_watcher.sh
 !scripts/inbox_watcher.sh.new
@@ -172,6 +177,7 @@ scripts/seo_qc.sh
 !scripts/dispatch.sh
 !scripts/done.sh
 !scripts/lord_reports.sh
+!scripts/push_notice.sh
 !scripts/run_e2e_isolated.sh
 !scripts/model_audit.sh
 !scripts/model_audit_selftest.sh
