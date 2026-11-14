@@ -215,9 +215,12 @@ EOF
 @test "10) worktree: core.hooksPath 相対設定で main/worktree 双方に効く" {
     # hook を作業リポジトリに追跡させ、相対パス scripts/githooks で導入する
     mkdir -p "$WORK/scripts/githooks"
+    # cmd_280: 入口(pre-push)は common/pre-push を呼ぶので、common も一緒に追跡させる
+    mkdir -p "$WORK/scripts/githooks/common"
     cp "$HOOK_DIR/pre-push" "$WORK/scripts/githooks/pre-push"
-    chmod 755 "$WORK/scripts/githooks/pre-push"
-    git -C "$WORK" add scripts/githooks/pre-push
+    cp "$HOOK_DIR/common/pre-push" "$WORK/scripts/githooks/common/pre-push"
+    chmod 755 "$WORK/scripts/githooks/pre-push" "$WORK/scripts/githooks/common/pre-push"
+    git -C "$WORK" add scripts/githooks/pre-push scripts/githooks/common/pre-push
     git -C "$WORK" commit -q -m "add hook"
     git -C "$WORK" config core.hooksPath scripts/githooks
     git -C "$WORK" push -q origin main
@@ -325,10 +328,14 @@ EOF
         echo "git 管理下(リポジトリ根=$PROJECT_ROOT)でないため mode を検証できない。git clone / worktree 上で実行せよ" >&2
         return 1
     fi
-    run git -C "$PROJECT_ROOT" ls-files -s -- scripts/githooks/pre-push
-    [ "$status" -eq 0 ]
-    [ -n "$output" ] || { echo "scripts/githooks/pre-push が git に追跡されていない" >&2; return 1; }
-    [[ "$output" == 100755\ * ]] || { echo "git tree 上の mode が 100755 でない: ${output%% *}" >&2; return 1; }
+    # cmd_280: 入口(pre-push)と照合の実体(common/pre-push)の両方が 100755 であること
+    local f
+    for f in scripts/githooks/pre-push scripts/githooks/common/pre-push; do
+        run git -C "$PROJECT_ROOT" ls-files -s -- "$f"
+        [ "$status" -eq 0 ]
+        [ -n "$output" ] || { echo "$f が git に追跡されていない" >&2; return 1; }
+        [[ "$output" == 100755\ * ]] || { echo "$f の git tree 上の mode が 100755 でない: ${output%% *}" >&2; return 1; }
+    done
 }
 
 @test "17) 値を含む名前のブランチを、クリーンなcommitのままpushしても拒否される(G-1)" {

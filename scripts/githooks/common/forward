@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+# shogun-common-hook forward (cmd_280): pre-push 以外の git が呼ぶ hook の「写し」。
+# global の core.hooksPath を入れると、各リポジトリの .git/hooks は git から直接は呼ばれなくなる。
+# この写しは hook 名(自分のファイル名)と同じ <git-common-dir>/hooks/<名> があれば、
+# 同じ引数・同じ標準入力のまま呼んで終了コードに従う。無ければ何もせず通る(exit 0)。
+# 標準入力を受ける hook(post-rewrite・reference-transaction 等)も exec で入力がそのまま渡る。
+# 自分自身を指す場合(symlink 等)は呼ばない(無限再帰の防止)。
+name="$(basename "$0")"
+gcd="$(git rev-parse --git-common-dir 2>/dev/null)" && gcd="$(cd "$gcd" 2>/dev/null && pwd -P)" || exit 0
+target="$gcd/hooks/$name"
+[[ -f "$target" && -x "$target" ]] || exit 0
+[[ "$(realpath "$target" 2>/dev/null)" == "$(realpath "$0" 2>/dev/null)" ]] && exit 0
+exec "$target" "$@"
