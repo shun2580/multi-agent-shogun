@@ -1,16 +1,29 @@
 task:
-  task_id: gunshi_qc_235G
-  parent_cmd: cmd_235
+  task_id: gunshi_qc_277_279_280
+  parent_cmd: cmd_277
   type: evaluation
   bloom_level: L5
-  status: done
-  timestamp: "2026-10-19T00:40:00"
+  status: in_progress
+  timestamp: "2026-11-15T01:59:00"
   description: |
-    【cmd_235 最終QC再判定の先行分(A2 = 1af4a07)】あなたの gunshi_qc_235F(条件付きFAIL=基準5のみ未達)に対する是正が出た。足軽1号の subtask_235_A2 の報告は
-    queue/reports/ashigaru1_report.yaml 末尾。足軽3号が今、1af4a07 で全件回帰を再走中(subtask_235_C2)。あなたは回帰を待たず、既 commit 分から先に見よ。
-    1. 1af4a07 の差分: `git diff f557eac~1 1af4a07 -- .gitignore` が `!lib/login_check.sh` の1行追加のみか(バイト単位で・cat -A で)。他のファイルに触れていないか(`git show --stat 1af4a07`)。
-       commit は .gitignore 1ファイルのみか。push が無いこと。
-    2. `git check-ignore -v` で lib/login_check.sh が追跡可・.e2e_work/x が無視されること。test_run_e2e_isolated_cleanup.bats が全 ok(あなたの独立再走で)。
-    3. 受入基準1〜4・6 の充足の最終確認(隔離 tmux・生きた陣に触れぬ・kill 系なし・push なし)。基準5は C2 の結果が届いてから突き合わせよ(not ok が既知 build_system 2件のみ・SKIP 0 か)。
-    4. 先に 1〜3 の結論と『基準5は C2 の結果待ち』を報告し(inbox_write で karo へ)、C2 が届いたら最終判定(PASS/FAIL)を出せ。
-    生きた陣には触れるな。worktree を使うなら固定パスで作り、済んだら git worktree remove --force と prune で片付けよ。
+    【QC の目付け: cmd_277 再開・cmd_279・cmd_280 を並行に配った(2026-11-15 01:52〜01:58)】足軽から report_received が届き次第、既 commit 分から順に QC し、家老へ inbox で PASS/FAIL を返せ。
+    原文=queue/shogun_to_karo.yaml の各 cmd(cmd_277 は lord_ruling_20261115・ruling_acceptance_criteria_20261115・ruling_note_20261115 を正とせよ)。
+
+    配った手:
+    - 足軽3 subtask_277_R1: 仕様 §7.4.1 に 11-15 裁定の1項・D187・.gitignore(__pycache__)→ ラボの起こし・各件数の DB の COUNT のみの確かめ・fpm の実物の値
+    - 足軽5 subtask_277_R2: 入口の包みを外す・守り (ii)(iv)・README 条件6・runtime を縛る試験・D188
+    - 足軽6 subtask_277_R3: 守り (i)(iii) を measure-calibration・measure-ladder から必ず呼ぶ・記録を切る段・50,000/200,000 件への予測前の拒み・D189
+    - 足軽1 subtask_279_A: 本陣の未 commit を先に commit → decisions_journal に殿の命4件 CONFIRMED・CLAUDE.md の commit 委任
+    - 足軽4 subtask_279_B: shogun.md の push の知らせの決まり・状態を持つスクリプトと試験・karo.md に一言
+    - 足軽2 subtask_280_A: 共通の pre-push と全 hook の写し・本陣の pre-push を1本に・試験 / 足軽7 subtask_280_B: 読むだけの一覧(queue/reports/cmd280_survey.md)
+
+    特に見よ:
+    1. 守り (i)〜(iv) と runtime を縛る試験: 呼び出し元が測定の口から必ず通るか(ファイル:行)・**外して落ちたことを実際に確かめた記録**があるか(机上の主張でなく出力)。
+       ラボ用の緩めが runtime へ漏れる道が残っていないか。poc/runtime/README.md の条件6が不変か。
+    2. 50,000・200,000 件に COUNT 以外がかかっていないか(足軽3の確かめ・足軽6の拒みの口)。CHECKSUM TABLE は予測の commit 後のみ。
+    3. D187〜D189 の番号の重ね・decisions.md の差分の混ぜ・『予測の前に決めた』の明記・記録の取り方と切る段が予測より前に commit されたか(時刻)。
+    4. 本陣: journal の既存差分が新しい記帳と別 commit か。push の知らせの試験5通りと初めの状態(本日分済・peak-sim の超えも知らせ済=家老の判断)。
+    5. cmd_280: cmd_213 の守り(引用符・export・コメント・照合の対象の広さ・値も鍵名も出さぬ)を弱めていないか。G-3 と『空値を除く』の違いの明記。迂回の口の開示。
+       ~/.config へ書いていない・git config --global を打っていない・本物の置場を読んでいない。
+    6. 共通: 対象パス明示・Conventional Commits 英語・署名・repo に内部語なし・送り出しなし・数は実の値のみ・lord_reports に push の数なし。SKIP 0。
+    QC の結果は queue/reports/gunshi_report.yaml に追記(キー例 qc_277_guards・qc_279・qc_280)。dashboard の QC 欄は従来どおり。
