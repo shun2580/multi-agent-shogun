@@ -1,29 +1,29 @@
 task:
-  task_id: gunshi_qc_277_279_280
+  task_id: gunshi_qc_277_T6T7
   parent_cmd: cmd_277
   type: evaluation
   bloom_level: L5
-  status: in_progress
-  timestamp: "2026-11-15T01:59:00"
+  status: done
+  timestamp: "2026-11-16T00:21:27"
   description: |
-    【QC の目付け: cmd_277 再開・cmd_279・cmd_280 を並行に配った(2026-11-15 01:52〜01:58)】足軽から report_received が届き次第、既 commit 分から順に QC し、家老へ inbox で PASS/FAIL を返せ。
-    原文=queue/shogun_to_karo.yaml の各 cmd(cmd_277 は lord_ruling_20261115・ruling_acceptance_criteria_20261115・ruling_note_20261115 を正とせよ)。
+    【再開 2026-11-16(殿の一言 00:18)】中断前の目付けは下の『元の本文』のまま生きる。貴殿の pause_277_T6T7 の続きから拾え(pending_T6_checks・eval_277_mem500 の q3)。
+    いま配った手(並行):
+    - 足軽3 subtask_277_T6(再開): ラボを起こし上限30秒の実物の値→印 200,000 件の記録を commit(sha256 は家老が 17:31 の控えと3本一致を確かめ済み)→ラボを 10,000 件へ・compose 差分0→D192(中断・起き直しの経緯を含む。合否なし)。新しい測りはせぬ。
+    - 足軽2 subtask_277_T7b: B の判定(§7.4 B の項目1〜4・最低基準と目標)と印の判定(§7.4.1 の当たり・見逃し・空振り)の下書きを queue/reports/cmd277_T7_judgment_draft.md に。repo には書かぬ。
+    - 足軽7 subtask_277_S52: 本陣 journal に S-52(将軍裁定 17:28=印 200,000 件の記録を使う)。
+    いま始めてよいもの(既 commit 分から先に=Local additions 11):
+    1. T6 の QC のうち commit 済みの所: B(55803d3・d506c0c)・印 50,000 件(fa60db8)・pending_T6_checks の3項目。
+    2. **T7 の判定を記録の生データだけから貴殿が独りで作り直す**。足軽2の下書きは、貴殿の作り直しが済むまで開くな(独立の確かめのため)。済んだら突き合わせ、食い違いを家老へ。
+       印 200,000 件は足軽3の commit の後(足軽3が家老へ知らせ、家老が貴殿へ伝える)。
+    3. 足軽3の report が届いたら: 印 200,000 件の commit の sha256 一致・中断の命の後に測った事実と将軍裁定 17:28 が D192 に正しく書かれたか・上限30秒と compose 差分0 の実物の値・D192 に合否が書かれていないこと。
+    4. 予測の commit(089d9ad 05:14:41)が最初の段より前であること(git と記録の時刻)・git diff 089d9ad.. で予測と道具の関係の所が変わっていないこと。
+    結果は gunshi_report.yaml に追記(qc_277_T6_*・qc_277_T7)し、区切りごとに家老へ inbox。
+    ラボに触れてよいのは足軽3のみ。貴殿は試験・使い捨てのコンテナを走らせるな。記録とコードを読む QC に限れ。D 番号: D192=足軽3(T6 の記録)・D193=T7 の判定(貴殿の QC の後に家老が書き手を割る)。
 
-    配った手:
-    - 足軽3 subtask_277_R1: 仕様 §7.4.1 に 11-15 裁定の1項・D187・.gitignore(__pycache__)→ ラボの起こし・各件数の DB の COUNT のみの確かめ・fpm の実物の値
-    - 足軽5 subtask_277_R2: 入口の包みを外す・守り (ii)(iv)・README 条件6・runtime を縛る試験・D188
-    - 足軽6 subtask_277_R3: 守り (i)(iii) を measure-calibration・measure-ladder から必ず呼ぶ・記録を切る段・50,000/200,000 件への予測前の拒み・D189
-    - 足軽1 subtask_279_A: 本陣の未 commit を先に commit → decisions_journal に殿の命4件 CONFIRMED・CLAUDE.md の commit 委任
-    - 足軽4 subtask_279_B: shogun.md の push の知らせの決まり・状態を持つスクリプトと試験・karo.md に一言
-    - 足軽2 subtask_280_A: 共通の pre-push と全 hook の写し・本陣の pre-push を1本に・試験 / 足軽7 subtask_280_B: 読むだけの一覧(queue/reports/cmd280_survey.md)
-
+    ■ 元の本文(中断前)
+    【QC の目付け: cmd_277 の T6(B と印)と T7(合否と文書)】予測は 089d9ad(05:14:41)で commit 済み・貴殿の qc_277_T5 PASS。
     特に見よ:
-    1. 守り (i)〜(iv) と runtime を縛る試験: 呼び出し元が測定の口から必ず通るか(ファイル:行)・**外して落ちたことを実際に確かめた記録**があるか(机上の主張でなく出力)。
-       ラボ用の緩めが runtime へ漏れる道が残っていないか。poc/runtime/README.md の条件6が不変か。
-    2. 50,000・200,000 件に COUNT 以外がかかっていないか(足軽3の確かめ・足軽6の拒みの口)。CHECKSUM TABLE は予測の commit 後のみ。
-    3. D187〜D189 の番号の重ね・decisions.md の差分の混ぜ・『予測の前に決めた』の明記・記録の取り方と切る段が予測より前に commit されたか(時刻)。
-    4. 本陣: journal の既存差分が新しい記帳と別 commit か。push の知らせの試験5通りと初めの状態(本日分済・peak-sim の超えも知らせ済=家老の判断)。
-    5. cmd_280: cmd_213 の守り(引用符・export・コメント・照合の対象の広さ・値も鍵名も出さぬ)を弱めていないか。G-3 と『空値を除く』の違いの明記。迂回の口の開示。
-       ~/.config へ書いていない・git config --global を打っていない・本物の置場を読んでいない。
-    6. 共通: 対象パス明示・Conventional Commits 英語・署名・repo に内部語なし・送り出しなし・数は実の値のみ・lord_reports に push の数なし。SKIP 0。
-    QC の結果は queue/reports/gunshi_report.yaml に追記(キー例 qc_277_guards・qc_279・qc_280)。dashboard の QC 欄は従来どおり。
+    1. T6: 予測の commit が最初の段より前(git と記録の時刻)・各段の3値・設定の変更ごとの fpm の実物の値の前後の並び・終わりに 10,000 件・上限30秒・compose 差分0・守り (iii) の止まり無し・統計 D181・印は rep 1 で判定し温めも記録。
+    2. 予測・見積もり・較正・式・閾値・合否の規則が commit 後に変わっていないこと(git diff 089d9ad.. で予測と道具の関係の所)。
+    3. T7a: 済(qc_277_T7a PASS)。T7 の文書の仕上げでは内部語0・『本番での精度』と書かぬ・『ラボで言えないこと』の項目・common_rules §8 の直し2点(qc_277_doc12)。
+    4. 共通: 対象パス明示・Conventional Commits 英語・署名・送り出しなし・数は実の値のみ(仮の数は同じ文に条件)。
