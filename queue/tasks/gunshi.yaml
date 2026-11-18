@@ -1,20 +1,12 @@
 task:
-  task_id: gunshi_qc_281
-  parent_cmd: cmd_281
+  task_id: gunshi_qc_284_T6B
+  parent_cmd: cmd_284
+  project: peak-sim
   type: evaluation
   bloom_level: L5
-  status: done
-  resumed_at: "2026-11-16T23:27:10"
-  resume_note: "殿の一言(23:25)で再開。残り=足軽2 subtask_281_T6A2(BookStack の DB 作り直し→cold 1回 31 項目・繰り返し 22×3 を最初から・出力 a3-measure2)の QC→比べ(compare_a3.sh・R1 で合否・R2 を並べる D212・D205)を生データから作り直す→二人の読み手の照らし→extrapolation-test-3.md の結果と lab-backtest-3.md の A の TBD の QC→cmd_281 の最終の点検。区切りは gunshi_report.yaml の pause_281_20261116。足軽2 の報せが来るまで待機でよい"
-  timestamp: "2026-11-16T01:03:03"
+  seat_reason: "L5・B の合否の作り直しと QC ゆえ軍師"
+  status: blocked
+  blocked_reason: "殿の命 2026-11-17 20:05 で一時中断(cmd_285 陣仕舞い)。B の s-5 を測り終えるまで始めぬ。再開は殿の一言の後に家老が assigned にする"
+  timestamp: "2026-11-17T20:08:08"
   description: |
-    【QC の目付け: cmd_281(peak-sim 指示書#18・印にメモリの上限・件数 300,000 で B・印・A)】原文 ~/projects/peak-sim/.shogun/shogun-task-18.md・cmd=queue/shogun_to_karo.yaml の cmd_281。結果は gunshi_report.yaml に qc_281_* で追記し、区切りごとに家老へ inbox。
-    第1陣(01:02〜): 足軽7 T0(仕様 §7.4.2 の commit・D194)/足軽3 T1(300,000 件の構築・ラボと A の両方・D195)/足軽5 T2(印に memory_limit・閾値と ±30% の扱い・D196)/足軽6 A の測定の口の関門(D197)/足軽4 T3〜T6 の段取り書(queue/reports/cmd281_plan_T3T6.md)/足軽2 文書2本の骨組み。
-    特に見よ:
-    1. 🔴 T2 の閾値と ±30% の扱いが件数 300,000 の見積もりより前に commit され、既に見た件数の記録だけから決めたか・件数 200,000 の本のページを拾えるか・入力が無ければ出力1バイト不変の試験・外して落ちる確かめ。**貴殿の PASS まで T3〜T4 へ進まぬ**。
-    2. 🔴 件数 300,000 に COUNT・ANALYZE・統計の読み取り・EXPLAIN 以外がかかっていないか(DB の文の統計で)。
-    3. A の関門: 呼ばれ先・外して落ちる記録。段取り書: アプリのログを作り直しの前に写す手順・設定の変更ごとの fpm の実物の値・所要の見込みが実の値か条件つきか。
-    4. D194〜D197 の番号の重ね・decisions.md の差分の混ざり・『予測の前に決めた』の明記・殿裁定の時刻 00:57。
-    5. 文書の骨組み: 結果を見ずに書いたか・内部語0・『本番での精度』無し・倍率10倍。
-    6. 共通: 対象パス明示・Conventional Commits 英語・署名・push なし・数は実の値のみ。
-    ラボに触れてよいのは足軽3のみ。貴殿は試験・使い捨てのコンテナを走らせず、記録とコードを読む QC に限れ(足軽の作り物の試験の出力を読むのは可)。
+    (未着手・blocked)B(90,000)を s-5 まで測り終えた後に配る。残り4つは gunshi_report.yaml の qc_284_checkpoint_20261117 のとおり: B の T6(§7.4 の項目1〜4・もう1人と互いを見ずに生データから作り直す)/lab-backtest-4.md §6 と最終報告の B の節の QC/最初の段 11:54:46 が 967bac2(11:52:39)より後かの正式な確かめ/止めと再開の記録(守りの設置・s-5 が DB を上げ直した後の測りであることの記載)の確かめ。止めている間は s-1〜s-4 を予測と見比べぬ。起き直しで勝手に始めるな。
