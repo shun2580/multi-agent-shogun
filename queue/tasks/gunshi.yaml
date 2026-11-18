@@ -5,8 +5,14 @@ task:
   type: evaluation
   bloom_level: L5
   seat_reason: "L5・B の合否の作り直しと QC ゆえ軍師"
-  status: blocked
-  blocked_reason: "殿の命 2026-11-17 20:05 で一時中断(cmd_285 陣仕舞い)。B の s-5 を測り終えるまで始めぬ。再開は殿の一言の後に家老が assigned にする"
-  timestamp: "2026-11-17T20:08:08"
+  status: done
+  timestamp: "2026-11-19T03:03:42"
   description: |
-    (未着手・blocked)B(90,000)を s-5 まで測り終えた後に配る。残り4つは gunshi_report.yaml の qc_284_checkpoint_20261117 のとおり: B の T6(§7.4 の項目1〜4・もう1人と互いを見ずに生データから作り直す)/lab-backtest-4.md §6 と最終報告の B の節の QC/最初の段 11:54:46 が 967bac2(11:52:39)より後かの正式な確かめ/止めと再開の記録(守りの設置・s-5 が DB を上げ直した後の測りであることの記載)の確かめ。止めている間は s-1〜s-4 を予測と見比べぬ。起き直しで勝手に始めるな。
+    【cmd_284 T6 の B と残りの QC】足軽6 が B(90,000)の s-1〜s-5 を測り終え、記録を peak-sim commit 578c5f7(docs/research/lab-data/ladder-90k/)に置いた。報告 queue/reports/ashigaru6_report.yaml。いまから予測と見比べてよい。
+    残り4つ(貴殿の gunshi_report.yaml qc_284_checkpoint_20261117 の remaining のとおり)を行い、結果は gunshi_report.yaml に qc_284_T6B 等で追記せよ。
+    1. 🔴 B の T6: spec §7.4 の項目1〜4(と §7.4.1・§7.4.3)を、予測 poc/lab/predictions/ladder-prediction-4-b90k.json(e5f406f)と ladder-90k/ の生データから独りで作り直す。**もう1人=足軽4 が queue/reports/cmd284_B_reader2.md に独りで作り直している。貴殿の作り直しを gunshi_report.yaml に書き終えるまで、cmd284_B_reader2.md を開くな**(印の時と同じ形)。双方そろったら照らし、一致/不一致と訳を書く。不一致は直さず家老へ。合格・不合格・判定不能のいずれでも直さず止まって報告(殿の指示書)。
+    2. 最初の段の時刻の正式な確かめ: s-1 段1 の開始(段の記録から)が 967bac2(11:52:39)より後か。予測 e5f406f(09:08:30)が最初の測りより前かも git と記録の時刻で。
+    3. 止めと再開の記録の確かめ: 守り(stats.sh の sha・試し・RESUME-s-5 の有無)、s-5 は DB を上げ直した後の測り(2026-11-19)・止めたのは殿の都合・再開の時刻・use-db と check-limits の別名の記録(resume-before-s-5)・印を置いた順。578c5f7 の README と記録に事実として書かれているか。設定を既定に戻した実物の値(limits-after-restore)と compose の差分が残っておらぬこと。内部語0。
+    4. lab-backtest-4.md の §6 と最終報告(queue/reports/cmd284_final_report.md)の B の節の QC: 足軽2 が §6 のうち合否に依らぬ測りの事実(§6.1)をいま書いている。届けば QC。合否と見比べの節は 1 の照らしが一致した後に家老が配る。
+    順: 1 を先に(独りで作り直す)。2・3 は 1 と並べてよい。区切りごとに家老へ inbox。
+    禁: 予測・見積もり・較正・式・印の規則・合否の規則・これまでの記録を変えぬ/ラボ・コンテナに触れぬ(記録とコードを読む QC に限る)/push せぬ。数は実の値のみ・仮なら同じ文に条件。
