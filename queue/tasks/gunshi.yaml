@@ -1,18 +1,24 @@
 task:
-  task_id: gunshi_qc_284_T6B
-  parent_cmd: cmd_284
+  task_id: gunshi_qc_286
+  parent_cmd: cmd_286
   project: peak-sim
   type: evaluation
   bloom_level: L5
-  seat_reason: "L5・B の合否の作り直しと QC ゆえ軍師"
-  status: done
-  timestamp: "2026-11-19T03:03:42"
+  seat_reason: "L5・cmd_286 の各工程の QC と関門の番"
+  status: blocked
+  blocked_reason: "殿の命 2026-11-19 22:56 の陣仕舞い(cmd_287)"
+  timestamp: "2026-11-19T08:33:57"
   description: |
-    【cmd_284 T6 の B と残りの QC】足軽6 が B(90,000)の s-1〜s-5 を測り終え、記録を peak-sim commit 578c5f7(docs/research/lab-data/ladder-90k/)に置いた。報告 queue/reports/ashigaru6_report.yaml。いまから予測と見比べてよい。
-    残り4つ(貴殿の gunshi_report.yaml qc_284_checkpoint_20261117 の remaining のとおり)を行い、結果は gunshi_report.yaml に qc_284_T6B 等で追記せよ。
-    1. 🔴 B の T6: spec §7.4 の項目1〜4(と §7.4.1・§7.4.3)を、予測 poc/lab/predictions/ladder-prediction-4-b90k.json(e5f406f)と ladder-90k/ の生データから独りで作り直す。**もう1人=足軽4 が queue/reports/cmd284_B_reader2.md に独りで作り直している。貴殿の作り直しを gunshi_report.yaml に書き終えるまで、cmd284_B_reader2.md を開くな**(印の時と同じ形)。双方そろったら照らし、一致/不一致と訳を書く。不一致は直さず家老へ。合格・不合格・判定不能のいずれでも直さず止まって報告(殿の指示書)。
-    2. 最初の段の時刻の正式な確かめ: s-1 段1 の開始(段の記録から)が 967bac2(11:52:39)より後か。予測 e5f406f(09:08:30)が最初の測りより前かも git と記録の時刻で。
-    3. 止めと再開の記録の確かめ: 守り(stats.sh の sha・試し・RESUME-s-5 の有無)、s-5 は DB を上げ直した後の測り(2026-11-19)・止めたのは殿の都合・再開の時刻・use-db と check-limits の別名の記録(resume-before-s-5)・印を置いた順。578c5f7 の README と記録に事実として書かれているか。設定を既定に戻した実物の値(limits-after-restore)と compose の差分が残っておらぬこと。内部語0。
-    4. lab-backtest-4.md の §6 と最終報告(queue/reports/cmd284_final_report.md)の B の節の QC: 足軽2 が §6 のうち合否に依らぬ測りの事実(§6.1)をいま書いている。届けば QC。合否と見比べの節は 1 の照らしが一致した後に家老が配る。
-    順: 1 を先に(独りで作り直す)。2・3 は 1 と並べてよい。区切りごとに家老へ inbox。
-    禁: 予測・見積もり・較正・式・印の規則・合否の規則・これまでの記録を変えぬ/ラボ・コンテナに触れぬ(記録とコードを読む QC に限る)/push せぬ。数は実の値のみ・仮なら同じ文に条件。
+    【QC の目付け: cmd_286(peak-sim 指示書#20)】原文 ~/projects/peak-sim/.shogun/shogun-task-20.md・仕様 §7.4.4・cmd=queue/shogun_to_karo.yaml の cmd_286(将軍の点検の🔴を全文読め)。結果は gunshi_report.yaml に qc_286_* で追記し、区切りごとに家老へ inbox。届いた順に QC。
+    第1陣(08:40〜): 足軽2 T0(spec の commit・D222)/足軽7 T0u(160,000・240,000 の未使用の確かめ queue/reports/cmd286_T0_unused.md → 足軽2 が D223)/足軽6 T1(300,000 で P4・ラボ)/足軽1 T2 第1段(構築の手順・配線・D224・README の前提)/足軽3 T3 第1段(P1・P2 と試験)/足軽4 T4 の前支度(配分から外す仕組み・D226)/足軽5 T5 の前支度(止めの口・1,800 秒・D227)。
+    特に見よ:
+    1. 🔴 順の関門: T3 の規則(D225)の commit を貴殿が PASS するまで、160,000・240,000 の見積もりは走らぬ。T3 は T1 の確定と T2 の捕捉の取り直しを入力にしているか。新しい件数の見積もりを見てから規則を決めていないか(commit の順と時刻)。
+    2. 🔴 160,000・240,000 の DB に COUNT・ANALYZE・統計の表・EXPLAIN 以外がかかっていないか。
+    3. 🔴 T3 の当てはめの確かめで、使う記録が作り直しの前か後かを一つずつ書いているか。判定の規則に触れるなら殿へ上げているか。「試験」と書いていないか。
+    4. T0: 時刻の並べ書き(殿 08:27・spec 08:28:54・指示書 08:29:31・受け 08:29)・未使用の確かめに repo 外(peak-sim-trials/_out・~/.cache/peak-lab/out)を含むか・確かめ方の明記。
+    5. T1: 300,000 の記録と合否が一字も変わっていないこと・三つの書き分け・作り直し後の DB を 300,000 の記録として扱っていないこと。
+    6. T2・T5: 配線(呼ばれ先)・作り直しの失敗で止まる・止めの口を作り物で確かめた・旗なしで不変・1,800 秒の渡り。
+    7. T4: 旗なしで既存の予測が1バイトも不変・組が空/900 秒超で止まる・外したルートと理由が予測のファイルに出る。
+    8. D222〜D228 の番号の重ね・decisions.md の他者の塊の混ざり・内部語0・記録にホスト名やホームの絶対パスが無いこと・src/ を変えた工程に採点の前後差。
+    9. 共通: 対象パス明示・Conventional Commits 英語・署名・push なし・数は実の値のみ。
+    貴殿はラボ・コンテナに触れず、記録とコードを読む QC に限れ(足軽の作り物の試験の出力を読むのは可)。
