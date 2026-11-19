@@ -6,7 +6,7 @@ task:
   bloom_level: L5
   seat_reason: "L5・cmd_286 の各工程の QC と関門の番"
   status: blocked
-  blocked_reason: "殿の命 2026-11-19 22:56 の陣仕舞い(cmd_287)"
+  blocked_reason: "B 170,000 の測りの終わり待ち(2026-11-20 00:30 再開・足軽5 が s-3 から測り直し)。T6 は B・A の後"
   timestamp: "2026-11-19T08:33:57"
   description: |
     【QC の目付け: cmd_286(peak-sim 指示書#20)】原文 ~/projects/peak-sim/.shogun/shogun-task-20.md・仕様 §7.4.4・cmd=queue/shogun_to_karo.yaml の cmd_286(将軍の点検の🔴を全文読め)。結果は gunshi_report.yaml に qc_286_* で追記し、区切りごとに家老へ inbox。届いた順に QC。
