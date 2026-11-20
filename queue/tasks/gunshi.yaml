@@ -5,7 +5,7 @@ task:
   type: evaluation
   bloom_level: L5
   seat_reason: "L5・cmd_286 の QC と T6 の合否の作り直し(軍師)"
-  status: assigned
+  status: done
   timestamp: "2026-11-20T06:44:09"
   description: |
     【二つ。1 を先に、2 は 1 と独立に】
