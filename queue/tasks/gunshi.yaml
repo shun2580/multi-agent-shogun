@@ -5,7 +5,7 @@ task:
   type: evaluation
   bloom_level: L5
   seat_reason: "L5・独りでの作り直しと QC のため軍師"
-  status: assigned
+  status: done
   timestamp: "2026-11-21T13:16:10"
   description: |
     ■ cmd_292(peak-sim 指示書#21)。原文 ~/projects/peak-sim/.shogun/shogun-task-21.md と queue/shogun_to_karo.yaml の cmd_292(将軍の点検)。
