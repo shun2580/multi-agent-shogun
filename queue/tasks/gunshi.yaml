@@ -1,23 +1,21 @@
 task:
-  task_id: gunshi_qc_286_T5a_T6a
-  parent_cmd: cmd_286
+  task_id: qc_289
+  parent_cmd: cmd_289
   project: peak-sim
   type: evaluation
   bloom_level: L5
-  seat_reason: "L5・cmd_286 の A の QC と T6 の合否の作り直し(軍師・B と同じ型)"
-  status: done
-  timestamp: "2026-11-21T03:07:10"
+  seat_reason: "L5・受け入れ条件の QC のため軍師"
+  blocked_by: [subtask_289_T1_mask, subtask_289_T2_count]
+  status: blocked
+  timestamp: "2026-11-21T12:03:58"
   description: |
-    【二つ。1 と 2 は互いに独立。並べて進めてよい】
-    1. QC: 足軽6 の A 240,000 の記録の commit 3664c75(docs/research/extrapolation-data-4/measured-240000/)と subtask_286_T5a。cmd は queue/shogun_to_karo.yaml の cmd_286 の resume_note_20261120_2330 と将軍の点検を全文読め。見よ:
-      - 🔴 BookStack 冷え全体は 2 回目(peak-t5a-bs2・2026-11-20 23:31:51〜11-21 03:03:18・exit 0)のみが bookstack/ にあり、切れた回(peak-t5a-bs・08:15:32〜11:12:03 exit 255)は _interrupted_1112/ に合否へ入らぬ形で残っているか。再起動の記録(Windows System ログ 1074・11:12:02 / 11:14:13)がホスト名なしで書かれているか。
-      - 🔴 予測 f52f692 の4ファイルの sha256 が不変で(prediction_sha256_before_redo.txt)、最初の要求(08:15 の検証用・06:47 の繰り返し・23:31 の2回目)がどれも f52f692(2026-11-19 17:40:41)より後か。
-      - 🔴 使い回し(検証用アプリ 08:15:32 exit 0・BookStack 繰り返し 11:08:51 exit 0)が、同じ予測・同じ道具 7a4cf32 で切れた回と独立に済んでおり、その間に再起動を挟んだことが記録に書かれているか。
-      - 🔴 足軽6 の申し出2点を裁け: ① prep_diffs.txt で 8f4cd65(検証用の捕捉の道具)との差が 62 ファイル。task の『生成器・アプリ・構築の差0』が守られているか(差が測り側だけで、生成器 src/Data・fixtures/laravel-app・構築に及ばぬか)を自分で git diff して確かめよ。② memlog.sh の記録先の誤りで定期のメモリの記録が無い。合否・記録の有効性に効くか。
-      - 🔴 2 回目の DB volume は bin/measure 自身の後始末(--keep-stack なしのとき compose down -v)で消えた(README 24 行)。指示書#20 の禁止8項『compose down -v を使わない』・task の『スタックは --keep-stack・-v なしで畳む』に触れるか。3 回目(extrapolation-test-3.md・cmd281/a3-run)と今回の検証用アプリの回も同じ後始末だったかを記録から確かめ、触れる/触れぬと根拠を書け。触れるなら家老へ(家老が将軍・殿へ)。測りの数そのものは変えぬ。
-      - 表の状態を変えるルートが組の最後に測られているか(D230)・作り直しを流していないか。
-      - 記録にホスト名・ホームの絶対パス・利用者名・内部語が無いこと。
-      結果は gunshi_report.yaml に qc_286_T5a で追記し家老へ inbox。
-    2. T6 の A の合否の作り直し(指示書#20 T6・§7.4 A・アプリごと D215・判定不能の条件): 記録の生データ(3664c75 の measured-240000/)と予測(git show f52f692 の extrapolation-4-{fixtures,bookstack}-{estimate,marked}.json)から、貴殿の手で作り直せ。🔴 足軽2 も別に作り直しておる(足軽2 は dryrun-286/judge/ の判定の台本を使う)。貴殿は足軽2 の台本の出力・報告を見るな・話すな。台本に頼らず生データから数える。結果(アプリごとの合否・倍率・外したルート・判定不能の有無・版 1.0 の条件1〜3 に効く数〔§7.4.4 の 1b の数え方〕・使ったファイル)を gunshi_report.yaml に qc_286_T6a として書き、家老へ inbox。家老が二つを突き合わせる。
-    ■ 貴殿はコンテナに触れず、記録とコードを読むに限れ。数は実の値のみ。予測・規則を変えぬ。不合格・判定不能でも直さず報告。
-    ■ D 番号: D233=測りの記録(足軽5 が B と A を一つにまとめる)/D235=A の合否(二人一致の後に家老が配る)。今は decisions.md に書くな。
+    ■ cmd_289 の QC(殿の裁定 2026-11-21 12:05)。原文は queue/shogun_to_karo.yaml の cmd_289。
+    ■ 受け入れ条件(cmd の acceptance_criteria)を、足軽の報告に頼らず main の実物で確かめよ:
+      1. 4行(ladder-90k/scripts/stats.sh・stats.sh.orig・ladder-300k/scripts/stats.sh.orig-T6B2・recheck-ladder-b/stats.sh の source 行)が <home> に伏せてある。行の増減なし、他の行は不変(git diff 6195cf0..HEAD で見る)。各 README の「Changes to the copies」に、伏せたこと・直す前の sha256(実物の 6195cf0 の blob の sha256 と一致するか)・「sha256 を名指す記録が名指すのは直す前の版」がある。sha256 を名指す記録(guard-sha256.txt ほか)は書き換えていない。
+      2. 命の番号の名の2行(ladder-90k/scripts/stats.sh:5・recheck-mark/mark-200000/context.json:4)は残してある。
+      3. ■3 の掛け直し: 木に残る当たりは A 2 + B 21 だけ。利用者名の当たりは木に 0(-a で NUL を含む記録も見る)。f52f692 の hash と予測4ファイルの SHA-256 は不変。
+      4. D236 は追記だけで、本文は1字も書き換えていない(git diff で D236 の既存の行に - が無い)。新しい commit で積み、既存の commit は書き換えていない(6195cf0 が HEAD の祖先)。push していない(origin/main 不変)。追加行の内部語は 0。
+      5. 将軍の点検: 利用者名の grep を、f52f692 より後の未 push の commit の追加行にも掛けた数が報告にある(足軽7 の cmd289_T2_count.md)。足軽6 の commit を加えた最終の HEAD まで、数を掛け直して確かめよ。
+      6. 試験は SKIP 0。
+    ■ 足軽6 の --verify-tree が A6 前提で落ちた場合は、rules ファイルを直すか、別の確かめで足りるかを献策せよ。
+    ■ 結果: queue/reports/gunshi_report.yaml に qc_289(PASS/FAIL と根拠)。bash scripts/inbox_write.sh karo "軍師、qc_289 …" report_received gunshi。利用者名・ホスト名は書かず数だけ。
