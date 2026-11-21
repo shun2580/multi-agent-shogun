@@ -1,21 +1,17 @@
 task:
-  task_id: qc_289
-  parent_cmd: cmd_289
+  task_id: qc_290
+  parent_cmd: cmd_290
   project: peak-sim
   type: evaluation
   bloom_level: L5
   seat_reason: "L5・受け入れ条件の QC のため軍師"
-  blocked_by: [subtask_289_T1_mask]
-  status: done
-  timestamp: "2026-11-21T12:03:58"
+  blocked_by: [subtask_290_T1_d236, subtask_290_T2_secrets]
+  status: blocked
+  timestamp: "2026-11-21T12:26:01"
   description: |
-    ■ cmd_289 の QC(殿の裁定 2026-11-21 12:05)。原文は queue/shogun_to_karo.yaml の cmd_289。
-    ■ 受け入れ条件(cmd の acceptance_criteria)を、足軽の報告に頼らず main の実物で確かめよ:
-      1. 4行(ladder-90k/scripts/stats.sh・stats.sh.orig・ladder-300k/scripts/stats.sh.orig-T6B2・recheck-ladder-b/stats.sh の source 行)が <home> に伏せてある。行の増減なし、他の行は不変(git diff 6195cf0..HEAD で見る)。各 README の「Changes to the copies」に、伏せたこと・直す前の sha256(実物の 6195cf0 の blob の sha256 と一致するか)・「sha256 を名指す記録が名指すのは直す前の版」がある。sha256 を名指す記録(guard-sha256.txt ほか)は書き換えていない。
-      2. 命の番号の名の2行(ladder-90k/scripts/stats.sh:5・recheck-mark/mark-200000/context.json:4)は残してある。
-      3. ■3 の掛け直し: 木に残る当たりは A 2 + B 21 だけ。利用者名の当たりは木に 0(-a で NUL を含む記録も見る)。f52f692 の hash と予測4ファイルの SHA-256 は不変。
-      4. D236 は追記だけで、本文は1字も書き換えていない(git diff で D236 の既存の行に - が無い)。新しい commit で積み、既存の commit は書き換えていない(6195cf0 が HEAD の祖先)。push していない(origin/main 不変)。追加行の内部語は 0。
-      5. 将軍の点検: 利用者名の grep を、f52f692 より後の未 push の commit の追加行にも掛けた数が報告にある(足軽7 の cmd289_T2_count.md)。足軽6 の commit を加えた最終の HEAD まで、数を掛け直して確かめよ。
-      6. 試験は SKIP 0。
-    ■ 足軽6 の --verify-tree が A6 前提で落ちた場合は、rules ファイルを直すか、別の確かめで足りるかを献策せよ。
-    ■ 結果: queue/reports/gunshi_report.yaml に qc_289(PASS/FAIL と根拠)。bash scripts/inbox_write.sh karo "軍師、qc_289 …" report_received gunshi。利用者名・ホスト名は書かず数だけ。
+    ■ cmd_290 の QC(殿の裁定 2026-11-21 12:24=①)。原文は queue/shogun_to_karo.yaml の cmd_290。殿は早い push を望まれる。要点を絞り速やかに。
+    ■ 確かめること(main の実物で):
+      1. D236 に裁定①が追記され(理由は殿の文の意味のまま・D49 の持ち越しを閉じる・文面 12:24 と受けた時刻 12:24 を並べる)、本文に - の行が 0。追加行に内部語・利用者名 0。--verify-tree が A 2・B 21・他 0。既存の commit は書き換えておらず 33ce88f が HEAD の先祖。
+      2. 秘匿値: origin/main..main の追加行・メッセージ・main の木・作者欄で置場の値が 0 件(足軽5 の報告。軍師も同じ作法で件数だけ掛け直してよい。値は出すな)。型の grep の当たりの仕分けが妥当。pre-push hook が在る。
+      3. push するのは main だけで、混ぜぬ ref の一覧がある。main は origin/main から早送りで進める。origin/main は 2546218 のまま(push していない)。
+    ■ 結果: queue/reports/gunshi_report.yaml に qc_290(PASS/FAIL と根拠と、push してよい main の先頭の hash の全桁)。bash scripts/inbox_write.sh karo "軍師、qc_290 …" report_received gunshi。
