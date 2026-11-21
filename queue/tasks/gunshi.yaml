@@ -6,7 +6,7 @@ task:
   bloom_level: L5
   seat_reason: "L5・受け入れ条件の QC のため軍師"
   blocked_by: [subtask_290_T1_d236, subtask_290_T2_secrets]
-  status: blocked
+  status: done
   timestamp: "2026-11-21T12:26:01"
   description: |
     ■ cmd_290 の QC(殿の裁定 2026-11-21 12:24=①)。原文は queue/shogun_to_karo.yaml の cmd_290。殿は早い push を望まれる。要点を絞り速やかに。
