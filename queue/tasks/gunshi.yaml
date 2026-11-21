@@ -1,17 +1,23 @@
 task:
-  task_id: qc_290
-  parent_cmd: cmd_290
+  task_id: qc_292
+  parent_cmd: cmd_292
   project: peak-sim
   type: evaluation
   bloom_level: L5
-  seat_reason: "L5・受け入れ条件の QC のため軍師"
-  blocked_by: [subtask_290_T1_d236, subtask_290_T2_secrets]
-  status: done
-  timestamp: "2026-11-21T12:26:01"
+  seat_reason: "L5・独りでの作り直しと QC のため軍師"
+  status: assigned
+  timestamp: "2026-11-21T13:16:10"
   description: |
-    ■ cmd_290 の QC(殿の裁定 2026-11-21 12:24=①)。原文は queue/shogun_to_karo.yaml の cmd_290。殿は早い push を望まれる。要点を絞り速やかに。
-    ■ 確かめること(main の実物で):
-      1. D236 に裁定①が追記され(理由は殿の文の意味のまま・D49 の持ち越しを閉じる・文面 12:24 と受けた時刻 12:24 を並べる)、本文に - の行が 0。追加行に内部語・利用者名 0。--verify-tree が A 2・B 21・他 0。既存の commit は書き換えておらず 33ce88f が HEAD の先祖。
-      2. 秘匿値: origin/main..main の追加行・メッセージ・main の木・作者欄で置場の値が 0 件(足軽5 の報告。軍師も同じ作法で件数だけ掛け直してよい。値は出すな)。型の grep の当たりの仕分けが妥当。pre-push hook が在る。
-      3. push するのは main だけで、混ぜぬ ref の一覧がある。main は origin/main から早送りで進める。origin/main は 2546218 のまま(push していない)。
-    ■ 結果: queue/reports/gunshi_report.yaml に qc_290(PASS/FAIL と根拠と、push してよい main の先頭の hash の全桁)。bash scripts/inbox_write.sh karo "軍師、qc_290 …" report_received gunshi。
+    ■ cmd_292(peak-sim 指示書#21)。原文 ~/projects/peak-sim/.shogun/shogun-task-21.md と queue/shogun_to_karo.yaml の cmd_292(将軍の点検)。
+    ■ その1・作り直し(今すぐ): 指示書 T3 の「軍師ともう 1 人が互いを見ずに T1 の表の数を記録から作り直す」の軍師の分。もう1人は足軽6(殿の見立てを渡さず作る)。置き場は本陣の queue/reports/cmd292_blind_gunshi/。
+    ■ 表の型(列名は英語。CSV):
+      step_table.csv … count, run(s-1〜s-5), step_rps, window_s, pred_util_pct, meas_util_pct, diff_pt(予測−実測), sent_requests, pred_work_cpu_s, after_window_requests, max_end_of_step_delay_s, spill_work_cpu_s(出せねば NA), spill_missing, weighted_req_over_window, queue_sign(yes/no/NA), queue_evidence
+      route_table.csv … count, run, step_rps, route, sent_requests, pred_work_per_req_cpu_s, pred_work_cpu_s, req_time_s, req_time_source(upper_bound/measured), req_over_window, weight
+    ■ 項目の意味: 1 予測の使用率(点)・実測の使用率・差/2 窓の中で送った要求の数(ルートごと)とその DB の仕事の総量の見積もり(予測が使った 1 要求の値 × 本数)/3 窓の後に終わった要求の数・最長の遅れ(end_of_step)・窓の中で始まり窓の外にこぼれた DB の仕事の見積もり(出せねば足りぬ物)/4 1 要求の時間(予測の上界、または記録の実測)÷ 窓。ルートごとと段の配分で重みを付けた値/5 段の中の待ちの兆し(要求の遅れが段の中で伸びていくか)
+    ■ 記録(peak-sim の repo の中。読むだけ): docs/research/lab-data/ の ladder-90k/・ladder-170k/(s-3 は合否に使った回だけ。INVALID の回は使わぬ)・ladder-300k/ と、それぞれの予測の json と判定(score-170k/ ほか。D 項と lab-backtest-4.md・lab-backtest-5.md から路を辿る)。仕様 docs/simulator-spec.md §7.4.3。件数ごとに測りの条件(時間切れ・段の終わりの待ち・上限の有無)を表の頭に書き、使用率の物差しを書く。
+    ■ 互いを見ずに作る: 次を開かない・読まない — docs/research/lab-data/diagnosis/backtest-5-item4/ の下(他の者が作っている表)・queue/reports/cmd292_*(自分の置き場を除く)・他の者の report yaml の cmd_292 の項・軍師/足軽の inbox の cmd_292 の文。
+    ■ 禁止: 測らない・ラボの DB やコンテナに触れない(docker を使わない)・peak-sim の木に書かない/commit しない/git add・stash・checkout・reset しない・既存のファイルを書き換えない・kill 系/down -v/volume rm/prune を使わない・秘匿値の置場を読まない・push しない。数は記録の実の値だけ(仮で埋めず NA と足りぬ物)。時刻は date で取る。
+      ※ 軍師は殿の見立てを知ってよい。ただし見立てに合わせて数を読むな(将軍の点検 🔴)。
+    ■ その2・QC(足軽の report_received が届くたび): 足軽1(170k)・足軽2(90k)・足軽3(300k)・足軽4(条件・物差し・(b) の記録の在り・予行)・足軽5(案 A/B/C の下書き)。表の QC は、その1 を済ませてから、主の表(docs/research/lab-data/diagnosis/backtest-5-item4/)・軍師の表・足軽6 の表の三つを突き合わせ、食い違いは記録に戻って原因を書く。その1 を済ませる前に主の表を開かぬこと。
+    ■ その後の段取り(家老が配る): 表がそろったら、割り振り (a)〜(d)・見立ての確かめ・外れと「1要求の時間÷窓」の関係・lab-backtest-5-causes.md(英語)・D237 の記帳を足軽1 が統合する。軍師はその QC も受ける。
+    ■ 結果: queue/reports/gunshi_report.yaml に qc_292_<部分>(PASS/FAIL と根拠)。届けるたび bash scripts/inbox_write.sh karo "軍師、qc_292_… " report_received gunshi。
