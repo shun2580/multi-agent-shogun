@@ -1,18 +1,14 @@
 task:
-  task_id: qc_293
-  parent_cmd: cmd_293
+  task_id: qc_294
+  parent_cmd: cmd_294
   project: peak-sim
-  type: evaluation
   bloom_level: L5
-  seat_reason: "L5・各工程の QC と関門の判定のため軍師"
-  status: assigned
-  timestamp: "2026-11-21T14:10:56"
+  seat_reason: "L5・止めの点検は軍師"
+  suspends: qc_293
+  status: done
+  timestamp: "2026-11-21T21:44:00"
   description: |
-    ■ cmd_293(peak-sim 指示書#22)。原文 ~/projects/peak-sim/.shogun/shogun-task-22.md・仕様 §7.4.5・queue/shogun_to_karo.yaml の cmd_293(将軍の点検)。
-    ■ いま配った任: 足軽6=subtask_293_T0_spec(仕様の commit と D238・T1 より前に積む)/足軽1=subtask_293_T1a_predict(予測の道具が段ごとの warmup_sec を出す)/足軽5=subtask_293_T1b_measure(測る道具が warmup_sec を受け、無ければ止まる・窓の始まりと終わりに走っていた要求の数)/足軽2=subtask_293_T2a_count・足軽4=subtask_293_T2b_count(未使用の最小の件数を別々の型で。互いを見ず)/足軽3=subtask_293_T3a_prep(予行の件数の候補と段取り書。まだ建てぬ)。
-    ■ QC の要点:
-      - T0: 仕様は中身を1字も変えず commit・D238 の時刻と「予測の前に決めた」・commit の順。
-      - T1: 規則どおりの準備の長さ(60 秒以上・配分から外すルートは数えぬ・最大)/無いときに止まり 60 秒に黙って戻らぬ/走っていた要求の数が有る・無いの両方で出る(作り物で確かめたか)・どの層で数えたかの記録/試験 SKIP 0/配線/後始末の既定(volume を残す)は不変・--purge を使う試験が無い。T1 の commit が T0 の後。
-      - T2: 二人の結論を照らし、食い違えば原因を記録に戻って書く。件数でない字面の当たりの仕分けが妥当か。
-      - T3: 予行の PASS が関門(この後に家老が T4 を配る)。予行の判定の台本が最後まで出たか・本番の長さの見積もり・選んだ件数の DB を作っておらぬこと。
-    ■ 結果: queue/reports/gunshi_report.yaml に qc_293_<部分>。届けるたび bash scripts/inbox_write.sh karo "軍師、qc_293_… " report_received gunshi(送ると軍師の task が自動で閉じることがある。閉じても QC は続けよ。家老が戻す)。
+    ■ 任: 殿の命(2026-11-21 21:40)で B 180,000 の測りを止める。足軽1(subtask_294_T1_stop)の止めの報告 queue/reports/cmd294_T1_stop.md を点検せよ。見るのは本陣 queue/shogun_to_karo.yaml の cmd_294 の acceptance_criteria と task の手順 1〜11。
+    ■ 要の点: 止めの印→ログの写し→compose stop(DB に猶予・exit code と DB ログ末尾に異常終了なし)/volume が1つも消えておらぬ(peak-lab-dbdata ほか22本・peak-b180k-dbdata・peak-dryrun22-dbdata)/s-1 は INVALID として残し予測と見比べておらぬ/裏の処理が残っておらぬ/B の compose の変更は未 commit で sha256 が記録に/予測・見積もり・構築・関門・予行の commit が残る/再開に要る物が /tmp でない/止めの記録の commit の内部語 0・利用者名 0・push なし。
+    ■ 汝の qc_293 は blocked にした(写し queue/reports/cmd293_qc_task_suspended.yaml)。再開の時に戻す。
+    ■ 点検は read-only。docker を走らせるなら read-only の一覧・inspect・logs のみ。結果は gunshi_report.yaml の qc_294 と家老へ report_received。
