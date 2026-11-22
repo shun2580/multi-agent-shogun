@@ -1,21 +1,14 @@
 task:
-  task_id: qc_296_doc
+  task_id: qc_296_fix
   parent_cmd: cmd_296
   project: peak-sim
   type: evaluation
   bloom_level: L5
   status: assigned
-  timestamp: "2026-11-23T02:43:25"
+  timestamp: "2026-11-23T02:45:56"
   description: |
-    peak-sim docs/research/outlier-inventory.md の最終点検(cmd_296 の受け入れの条件の最後の関門)。
-    ■ 段A: いま始めよ — 前半 ce0e9cf(足軽2・§1〜§7・§9)
-    - 数が queue/reports/cmd296_T2_merged.md(貴殿の正)と一つずつ一致するか。丸め直し・写し違い・例示の数の混入が無いか。
-    - 「Bagisto 未測・条件3 を満たしたとはしない」が要約と本文にあるか。数える範囲と訳、外れの定め、印は予測を固定した commit で判じたこと。
-    - 表現の強さ(identified と書ける根拠か・推測を事実のように書いておらぬか)。
-    - 内部語0・日本語の文字0(自分で grep)。既存の文書・D・lab-data・予測・ツールの差分 0(git show --stat)。
-    ■ 段B: 足軽2 の T4b(§8 案の部)が届いたら、その差分だけを見よ
-    - 貴殿の T3 の案を足さず削らず強めず写したか。3つの但し書き(案のみ/外れを見た後の当てはめで試験でない/選びはメンテナーのもので未決)が入っておるか。閾値 0.5 と時間の見込みに条件が同じ文で付いておるか。推しが決めのように書かれておらぬか。
-    - §8 以外の変更が §4 からの参照の一語を超えておらぬか。
-    ■ 終わったら
-    gunshi_report.yaml に qc_296_doc として PASS/FAIL(段A・段B)と、cmd_296 の受け入れの条件6つ(queue/shogun_to_karo.yaml の cmd_296)を一つずつ満否で。家老へ report_received。
-    FAIL の直しに足軽の手が要るなら家老へ(自分で足軽を動かすな)。予測・規則・記録は変えぬ。push はせぬ。
+    足軽2 の subtask_296_T4c_fix(qc_296_doc 段A の直し3か所+nit)の差分だけを点検せよ。足軽2 の report_received が届くまで何もせず待て(ポーリングするな)。
+    - 8b364cd..(T4c の commit) の差分が、貴殿の fixes_needed の3か所(と任意の nit)と、§8 への「rule B」の写りの直しだけか。数の変更0。
+    - 推測の言い切りが消え、§1 と §5.3 が合い、「予測/実測(規則 B)」が正しいか。内部語0・日本語0・署名・Conventional Commits。
+    → gunshi_report.yaml に qc_296_fix として PASS/FAIL と、cmd_296 の受け入れの条件2 の満否を書き、家老へ report_received。
+    予測・規則・記録は変えぬ。push はせぬ。
