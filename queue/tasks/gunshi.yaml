@@ -4,7 +4,7 @@ task:
   project: peak-sim
   type: evaluation
   bloom_level: L5
-  status: assigned
+  status: done
   timestamp: "2026-11-23T02:45:56"
   description: |
     足軽2 の subtask_296_T4c_fix(qc_296_doc 段A の直し3か所+nit)の差分だけを点検せよ。足軽2 の report_received が届くまで何もせず待て(ポーリングするな)。
