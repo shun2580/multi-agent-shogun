@@ -1,13 +1,40 @@
 task:
-  task_id: qc_293
-  parent_cmd: cmd_293
+  task_id: qc_296
+  parent_cmd: cmd_296
   project: peak-sim
   type: evaluation
   bloom_level: L5
-  seat_reason: L5・各工程の QC と関門の判定のため軍師
-  status: done
-  timestamp: '2026-11-22T14:59:40'
-  description: "■ 追い(2026-11-22 14:59・T6): 足軽1 の T5 は済み(報告 cmd293_T5_measure.md・汝へ report_received 済)。汝の手順:\n  (1) T5 の QC を qc_293_T5 として書き、家老へ report_received。\n  (2) 続けて T6a: 6 回目の B(180,000)の合否を §7.4 B の項目 1〜4・判定不能の規則で、自作の式で生データ(ladder-180k/run-2-20261122/・予測 79e38f2)から作り直す。もう一人は足軽2(予行の判定の台本 dryrun-22/judge)。足軽2 の報告・出力(queue/reports/cmd293_T6b_*)を見るな・話すな。足軽6 が文書の下書き(cmd293_T6c_doc_draft.md)を書いておるがそれも見るな。\n      出すもの: 使える段の数・限界を測れたシナリオの数・項目 1〜4 の値と最低基準/目標の合否・項目 3 の外れの段・項目 4 の 5 本の相対差(小数 1 位)・素朴な見積もり(合否に使わぬ)・条件 1b の倍率と目標の合否・予測の commit(P=79e38f2・E=9fe817a)が最初の測り(20:27:29)より前であることの git と記録での確かめ・全段の warmup_sec が予測のファイルの値と同じか。\n      結果は gunshi_report.yaml の qc_293_T6a に書き、家老にだけ inbox(report_received)。家老が二つを照らす。\n  (3) その後、足軽6 の文書と D241 の記帳の QC を家老が頼む。\n■ 再開(2026-11-21 23:56・殿の再開の一言 23:52): cmd_293 は in_progress。足軽1=subtask_293_T5_resume(PAUSE-20261121.md の How to resume で s-1 の1段目から測り直す)。\n  - 足軽1 は How to resume の 0〜3 と db-log の取り直しを済ませると、鎖を起こす前に止まり、家老と汝へ info を送る。汝は記録を見て、止める前の状態と外れがないか(DB\
-    \ のログにクラッシュ回復・[ERROR] が無い/check-limits・check-tables・read-table-stats の読み/脇置きが名の変更だけで何も消えておらぬ/STOP の印が新しい chain に無い/B の2ファイルの sha256/volume 22 本が不変/db-log-before-chain の取り直し)を点検し、qc_293_resume を gunshi_report.yaml に書いて家老へ inbox(info 型。任はまだ続く)。\n  - 家老は Windows Update の読みと足軽1 の外れ無しで起動を許す。汝の点検は並行(起動を待たせぬ)。外れを見つけたら即家老へ。s-1 の1段目のうちに止めれば失うものは小さい。\n  - 起動の後は、予測の commit(79e38f2)より後に測ったこと・新しい out で1段目から始まったこと(古い record.json を飛ばしておらぬ)を照合せよ。\n  - 足軽1 の T5 の報告(report_received)が来たら T5 の QC。その後 T6 の任は家老が別に配る。\n■ cmd_293(peak-sim 指示書#22)。原文 ~/projects/peak-sim/.shogun/shogun-task-22.md・仕様 §7.4.5・queue/shogun_to_karo.yaml の cmd_293(将軍の点検)。\n■ いま配った任: 足軽6=subtask_293_T0_spec(仕様の commit と D238・T1 より前に積む)/足軽1=subtask_293_T1a_predict(予測の道具が段ごとの warmup_sec を出す)/足軽5=subtask_293_T1b_measure(測る道具が warmup_sec を受け、無ければ止まる・窓の始まりと終わりに走っていた要求の数)/足軽2=subtask_293_T2a_count・足軽4=subtask_293_T2b_count(未使用の最小の件数を別々の型で。互いを見ず)/足軽3=subtask_293_T3a_prep(予行の件数の候補と段取り書。まだ建てぬ)。\n■ QC の要点:\n  - T0: 仕様は中身を1字も変えず commit・D238 の時刻と「予測の前に決めた」・commit\
-    \ の順。\n  - T1: 規則どおりの準備の長さ(60 秒以上・配分から外すルートは数えぬ・最大)/無いときに止まり 60 秒に黙って戻らぬ/走っていた要求の数が有る・無いの両方で出る(作り物で確かめたか)・どの層で数えたかの記録/試験 SKIP 0/配線/後始末の既定(volume を残す)は不変・--purge を使う試験が無い。T1 の commit が T0 の後。\n  - T2: 二人の結論を照らし、食い違えば原因を記録に戻って書く。件数でない字面の当たりの仕分けが妥当か。\n  - T3: 予行の PASS が関門(この後に家老が T4 を配る)。予行の判定の台本が最後まで出たか・本番の長さの見積もり・選んだ件数の DB を作っておらぬこと。\n■ 結果: queue/reports/gunshi_report.yaml に qc_293_<部分>。届けるたび bash scripts/inbox_write.sh karo \"軍師、qc_293_… \" report_received gunshi(送ると軍師の task が自動で閉じることがある。閉じても QC は続けよ。家老が戻す)。\n"
+  status: assigned
+  timestamp: "2026-11-23T02:21:11"
+  description: |
+    cmd_296(peak-sim 条件3 の先取り=外れの棚卸しを記録だけで)の点検と、印を強くする案づくり。
+    先に queue/shogun_to_karo.yaml の cmd_296 と queue/reports/cmd296_common_rules.md を読め(家老が決めた数える範囲・外れの定め・列)。
+    共通の規則に誤りや抜けがあれば、段1 より先に家老へ inbox で言え(足軽はもう読み始めておる)。
+    足軽の報告(report_received)が届いた順に、下の段を進めよ。届くまで何もせず待て(ポーリングするな)。
 
+    ■ 段1: 小さい2件の点検(届き次第)
+    - 足軽3 subtask_296_T1_d242: peak-sim docs/decisions.md の D242。裁定2点が正しく・「条件3 を満たしたとは書かぬ」が入り・D241 以前の削り0・内部語0・Conventional Commits・署名。
+    - 足軽7 subtask_296_T1v_volumes: queue/reports/cmd296_T1v_volumes.md。docker volume ls を自分で read-only で回し直して本数と3本(peak-dryrun22-dbdata・peak-b180k-dbdata・peak-lab-dbdata)を照らせ(docker system df -v は重ければ省いてよい)。足軽7 は Haiku の席ゆえ、出来の良し悪しを一行で(席の比べの記録になる)。
+    → 2件の PASS/FAIL を gunshi_report.yaml に書き、家老へ report_received(段1 として)。
+
+    ■ 段2: A の二人読みの照らし合わせと B の点検(3件そろい次第)
+    - 足軽2 queue/reports/cmd296_T2a_A_ashigaru2.{md,tsv} と 足軽5 queue/reports/cmd296_blind_ashigaru5/T2a_A.{md,tsv} を行ごとに照らせ。数・倍率・印の有無・原因の区分の食い違いを全部挙げ、生の記録で正を決めよ(D241 の二人読みと同じ作法)。
+    - 足軽6 queue/reports/cmd296_T2b_B.{md,tsv} を点検。外れ 0 なら 0 の確かめ方が正しいか、生の記録から自分で読め。
+    - 「印が出ていたか」は予測を固定した commit(A=f52f692・B=79e38f2)の blob で判じているか。後から付けた理屈で印ありにしていないか。
+    - 数は記録の実の値だけか(例示の値が混じっていないか)。
+    → 正とした表(A・B・別勘定)と頭の数(外れの総数・原因不明の本数・印の出ていなかった本数)を queue/reports/cmd296_T2_merged.md に書き、家老へ report_received(段2 として)。食い違いを直すのに足軽の手が要るなら、その旨を家老へ(自分で足軽を動かすな)。
+
+    ■ 段3: 案づくり(段2 の後。家老の返事は待たずに続けてよい)
+    queue/reports/cmd296_T3_proposals.md に書け。案は案のまま。ツールの実装・予測・規則・過去の記録は変えぬ。測らぬ。
+    - 原因が unknown/guessed の外れ、印の出ていなかった外れの一本ずつ(似たものは束ねてよい)に:
+      (a) 予測の時点で手に入る情報だけで「当たらない恐れ」を出す印の案(何を見て・どの閾値で・既にある印のどれを強めるか)。可能なら、その案を今回の外れと当たりに当てたら、当たり/見逃し/空振りがいくつになるかを記録から数えよ(数えられねば「数えられぬ」と訳)
+      (b) 原因を突き止めるのに測りが要るなら、その測りの案(何を・どの DB で・どれくらいの時間の見込みか。見込みは条件つきで)
+    - 論点: A の marked の一覧(plan_changes_at_scale/plan_unstable で重い方の計画にそろえる仕組み)に入っていることが、条件3 の「予測の時点で当たらない恐れがあると出せる」に当たるか。当たると読む/読まぬ の両論と、どちらで数えると外れの「印が出ていた本数」がいくつになるか。
+    - 殿の判断が要る点(印の強め方の選び・測りの要る調べを行うか・上の論点)を、選択肢2〜3と軍師の推しと理由1行で並べよ。家老がそれを lord_reports に起こす。
+    → 家老へ report_received(段3 として)。
+
+    ■ 注意
+    - 予測・規則・記録は変えぬ。push はせぬ。docker は read-only の確かめだけ(volume ls 等)。down -v・volume rm・prune・--purge・kill 系は禁止。
+    - 例示の数を実の値のように書くな。
+    - 時刻は date で取る。
+    - 文書(docs/research/)にまとめて commit するのは後の T4(足軽)で、その最終の点検は別の任で頼む。
