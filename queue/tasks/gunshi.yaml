@@ -1,14 +1,13 @@
 task:
-  task_id: qc_294
-  parent_cmd: cmd_294
+  task_id: qc_293
+  parent_cmd: cmd_293
   project: peak-sim
+  type: evaluation
   bloom_level: L5
-  seat_reason: "L5・止めの点検は軍師"
-  suspends: qc_293
+  seat_reason: L5・各工程の QC と関門の判定のため軍師
   status: done
-  timestamp: "2026-11-21T21:44:00"
-  description: |
-    ■ 任: 殿の命(2026-11-21 21:40)で B 180,000 の測りを止める。足軽1(subtask_294_T1_stop)の止めの報告 queue/reports/cmd294_T1_stop.md を点検せよ。見るのは本陣 queue/shogun_to_karo.yaml の cmd_294 の acceptance_criteria と task の手順 1〜11。
-    ■ 要の点: 止めの印→ログの写し→compose stop(DB に猶予・exit code と DB ログ末尾に異常終了なし)/volume が1つも消えておらぬ(peak-lab-dbdata ほか22本・peak-b180k-dbdata・peak-dryrun22-dbdata)/s-1 は INVALID として残し予測と見比べておらぬ/裏の処理が残っておらぬ/B の compose の変更は未 commit で sha256 が記録に/予測・見積もり・構築・関門・予行の commit が残る/再開に要る物が /tmp でない/止めの記録の commit の内部語 0・利用者名 0・push なし。
-    ■ 汝の qc_293 は blocked にした(写し queue/reports/cmd293_qc_task_suspended.yaml)。再開の時に戻す。
-    ■ 点検は read-only。docker を走らせるなら read-only の一覧・inspect・logs のみ。結果は gunshi_report.yaml の qc_294 と家老へ report_received。
+  timestamp: '2026-11-22T14:59:40'
+  description: "■ 追い(2026-11-22 14:59・T6): 足軽1 の T5 は済み(報告 cmd293_T5_measure.md・汝へ report_received 済)。汝の手順:\n  (1) T5 の QC を qc_293_T5 として書き、家老へ report_received。\n  (2) 続けて T6a: 6 回目の B(180,000)の合否を §7.4 B の項目 1〜4・判定不能の規則で、自作の式で生データ(ladder-180k/run-2-20261122/・予測 79e38f2)から作り直す。もう一人は足軽2(予行の判定の台本 dryrun-22/judge)。足軽2 の報告・出力(queue/reports/cmd293_T6b_*)を見るな・話すな。足軽6 が文書の下書き(cmd293_T6c_doc_draft.md)を書いておるがそれも見るな。\n      出すもの: 使える段の数・限界を測れたシナリオの数・項目 1〜4 の値と最低基準/目標の合否・項目 3 の外れの段・項目 4 の 5 本の相対差(小数 1 位)・素朴な見積もり(合否に使わぬ)・条件 1b の倍率と目標の合否・予測の commit(P=79e38f2・E=9fe817a)が最初の測り(20:27:29)より前であることの git と記録での確かめ・全段の warmup_sec が予測のファイルの値と同じか。\n      結果は gunshi_report.yaml の qc_293_T6a に書き、家老にだけ inbox(report_received)。家老が二つを照らす。\n  (3) その後、足軽6 の文書と D241 の記帳の QC を家老が頼む。\n■ 再開(2026-11-21 23:56・殿の再開の一言 23:52): cmd_293 は in_progress。足軽1=subtask_293_T5_resume(PAUSE-20261121.md の How to resume で s-1 の1段目から測り直す)。\n  - 足軽1 は How to resume の 0〜3 と db-log の取り直しを済ませると、鎖を起こす前に止まり、家老と汝へ info を送る。汝は記録を見て、止める前の状態と外れがないか(DB\
+    \ のログにクラッシュ回復・[ERROR] が無い/check-limits・check-tables・read-table-stats の読み/脇置きが名の変更だけで何も消えておらぬ/STOP の印が新しい chain に無い/B の2ファイルの sha256/volume 22 本が不変/db-log-before-chain の取り直し)を点検し、qc_293_resume を gunshi_report.yaml に書いて家老へ inbox(info 型。任はまだ続く)。\n  - 家老は Windows Update の読みと足軽1 の外れ無しで起動を許す。汝の点検は並行(起動を待たせぬ)。外れを見つけたら即家老へ。s-1 の1段目のうちに止めれば失うものは小さい。\n  - 起動の後は、予測の commit(79e38f2)より後に測ったこと・新しい out で1段目から始まったこと(古い record.json を飛ばしておらぬ)を照合せよ。\n  - 足軽1 の T5 の報告(report_received)が来たら T5 の QC。その後 T6 の任は家老が別に配る。\n■ cmd_293(peak-sim 指示書#22)。原文 ~/projects/peak-sim/.shogun/shogun-task-22.md・仕様 §7.4.5・queue/shogun_to_karo.yaml の cmd_293(将軍の点検)。\n■ いま配った任: 足軽6=subtask_293_T0_spec(仕様の commit と D238・T1 より前に積む)/足軽1=subtask_293_T1a_predict(予測の道具が段ごとの warmup_sec を出す)/足軽5=subtask_293_T1b_measure(測る道具が warmup_sec を受け、無ければ止まる・窓の始まりと終わりに走っていた要求の数)/足軽2=subtask_293_T2a_count・足軽4=subtask_293_T2b_count(未使用の最小の件数を別々の型で。互いを見ず)/足軽3=subtask_293_T3a_prep(予行の件数の候補と段取り書。まだ建てぬ)。\n■ QC の要点:\n  - T0: 仕様は中身を1字も変えず commit・D238 の時刻と「予測の前に決めた」・commit\
+    \ の順。\n  - T1: 規則どおりの準備の長さ(60 秒以上・配分から外すルートは数えぬ・最大)/無いときに止まり 60 秒に黙って戻らぬ/走っていた要求の数が有る・無いの両方で出る(作り物で確かめたか)・どの層で数えたかの記録/試験 SKIP 0/配線/後始末の既定(volume を残す)は不変・--purge を使う試験が無い。T1 の commit が T0 の後。\n  - T2: 二人の結論を照らし、食い違えば原因を記録に戻って書く。件数でない字面の当たりの仕分けが妥当か。\n  - T3: 予行の PASS が関門(この後に家老が T4 を配る)。予行の判定の台本が最後まで出たか・本番の長さの見積もり・選んだ件数の DB を作っておらぬこと。\n■ 結果: queue/reports/gunshi_report.yaml に qc_293_<部分>。届けるたび bash scripts/inbox_write.sh karo \"軍師、qc_293_… \" report_received gunshi(送ると軍師の task が自動で閉じることがある。閉じても QC は続けよ。家老が戻す)。\n"
+
