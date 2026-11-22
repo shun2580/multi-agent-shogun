@@ -1,40 +1,21 @@
 task:
-  task_id: qc_296
+  task_id: qc_296_doc
   parent_cmd: cmd_296
   project: peak-sim
   type: evaluation
   bloom_level: L5
   status: assigned
-  timestamp: "2026-11-23T02:21:11"
+  timestamp: "2026-11-23T02:43:25"
   description: |
-    cmd_296(peak-sim 条件3 の先取り=外れの棚卸しを記録だけで)の点検と、印を強くする案づくり。
-    先に queue/shogun_to_karo.yaml の cmd_296 と queue/reports/cmd296_common_rules.md を読め(家老が決めた数える範囲・外れの定め・列)。
-    共通の規則に誤りや抜けがあれば、段1 より先に家老へ inbox で言え(足軽はもう読み始めておる)。
-    足軽の報告(report_received)が届いた順に、下の段を進めよ。届くまで何もせず待て(ポーリングするな)。
-
-    ■ 段1: 小さい2件の点検(届き次第)
-    - 足軽3 subtask_296_T1_d242: peak-sim docs/decisions.md の D242。裁定2点が正しく・「条件3 を満たしたとは書かぬ」が入り・D241 以前の削り0・内部語0・Conventional Commits・署名。
-    - 足軽7 subtask_296_T1v_volumes: queue/reports/cmd296_T1v_volumes.md。docker volume ls を自分で read-only で回し直して本数と3本(peak-dryrun22-dbdata・peak-b180k-dbdata・peak-lab-dbdata)を照らせ(docker system df -v は重ければ省いてよい)。足軽7 は Haiku の席ゆえ、出来の良し悪しを一行で(席の比べの記録になる)。
-    → 2件の PASS/FAIL を gunshi_report.yaml に書き、家老へ report_received(段1 として)。
-
-    ■ 段2: A の二人読みの照らし合わせと B の点検(3件そろい次第)
-    - 足軽2 queue/reports/cmd296_T2a_A_ashigaru2.{md,tsv} と 足軽5 queue/reports/cmd296_blind_ashigaru5/T2a_A.{md,tsv} を行ごとに照らせ。数・倍率・印の有無・原因の区分の食い違いを全部挙げ、生の記録で正を決めよ(D241 の二人読みと同じ作法)。
-    - 足軽6 queue/reports/cmd296_T2b_B.{md,tsv} を点検。外れ 0 なら 0 の確かめ方が正しいか、生の記録から自分で読め。
-    - 「印が出ていたか」は予測を固定した commit(A=f52f692・B=79e38f2)の blob で判じているか。後から付けた理屈で印ありにしていないか。
-    - 数は記録の実の値だけか(例示の値が混じっていないか)。
-    → 正とした表(A・B・別勘定)と頭の数(外れの総数・原因不明の本数・印の出ていなかった本数)を queue/reports/cmd296_T2_merged.md に書き、家老へ report_received(段2 として)。食い違いを直すのに足軽の手が要るなら、その旨を家老へ(自分で足軽を動かすな)。
-
-    ■ 段3: 案づくり(段2 の後。家老の返事は待たずに続けてよい)
-    queue/reports/cmd296_T3_proposals.md に書け。案は案のまま。ツールの実装・予測・規則・過去の記録は変えぬ。測らぬ。
-    - 原因が unknown/guessed の外れ、印の出ていなかった外れの一本ずつ(似たものは束ねてよい)に:
-      (a) 予測の時点で手に入る情報だけで「当たらない恐れ」を出す印の案(何を見て・どの閾値で・既にある印のどれを強めるか)。可能なら、その案を今回の外れと当たりに当てたら、当たり/見逃し/空振りがいくつになるかを記録から数えよ(数えられねば「数えられぬ」と訳)
-      (b) 原因を突き止めるのに測りが要るなら、その測りの案(何を・どの DB で・どれくらいの時間の見込みか。見込みは条件つきで)
-    - 論点: A の marked の一覧(plan_changes_at_scale/plan_unstable で重い方の計画にそろえる仕組み)に入っていることが、条件3 の「予測の時点で当たらない恐れがあると出せる」に当たるか。当たると読む/読まぬ の両論と、どちらで数えると外れの「印が出ていた本数」がいくつになるか。
-    - 殿の判断が要る点(印の強め方の選び・測りの要る調べを行うか・上の論点)を、選択肢2〜3と軍師の推しと理由1行で並べよ。家老がそれを lord_reports に起こす。
-    → 家老へ report_received(段3 として)。
-
-    ■ 注意
-    - 予測・規則・記録は変えぬ。push はせぬ。docker は read-only の確かめだけ(volume ls 等)。down -v・volume rm・prune・--purge・kill 系は禁止。
-    - 例示の数を実の値のように書くな。
-    - 時刻は date で取る。
-    - 文書(docs/research/)にまとめて commit するのは後の T4(足軽)で、その最終の点検は別の任で頼む。
+    peak-sim docs/research/outlier-inventory.md の最終点検(cmd_296 の受け入れの条件の最後の関門)。
+    ■ 段A: いま始めよ — 前半 ce0e9cf(足軽2・§1〜§7・§9)
+    - 数が queue/reports/cmd296_T2_merged.md(貴殿の正)と一つずつ一致するか。丸め直し・写し違い・例示の数の混入が無いか。
+    - 「Bagisto 未測・条件3 を満たしたとはしない」が要約と本文にあるか。数える範囲と訳、外れの定め、印は予測を固定した commit で判じたこと。
+    - 表現の強さ(identified と書ける根拠か・推測を事実のように書いておらぬか)。
+    - 内部語0・日本語の文字0(自分で grep)。既存の文書・D・lab-data・予測・ツールの差分 0(git show --stat)。
+    ■ 段B: 足軽2 の T4b(§8 案の部)が届いたら、その差分だけを見よ
+    - 貴殿の T3 の案を足さず削らず強めず写したか。3つの但し書き(案のみ/外れを見た後の当てはめで試験でない/選びはメンテナーのもので未決)が入っておるか。閾値 0.5 と時間の見込みに条件が同じ文で付いておるか。推しが決めのように書かれておらぬか。
+    - §8 以外の変更が §4 からの参照の一語を超えておらぬか。
+    ■ 終わったら
+    gunshi_report.yaml に qc_296_doc として PASS/FAIL(段A・段B)と、cmd_296 の受け入れの条件6つ(queue/shogun_to_karo.yaml の cmd_296)を一つずつ満否で。家老へ report_received。
+    FAIL の直しに足軽の手が要るなら家老へ(自分で足軽を動かすな)。予測・規則・記録は変えぬ。push はせぬ。
