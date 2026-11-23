@@ -5,7 +5,7 @@ task:
   type: evaluation
   bloom_level: L5
   seat_reason: "L5・陣仕舞いの確かめの点検は軍師"
-  status: assigned
+  status: done
   timestamp: "2026-11-23T14:09:56"
   description: |
     cmd_297(殿の下命の陣仕舞い)。足軽1 の subtask_297_T1_check の記録 queue/reports/cmd297_T1_shutdown.md を点検せよ。
