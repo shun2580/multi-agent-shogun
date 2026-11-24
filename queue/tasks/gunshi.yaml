@@ -1,19 +1,13 @@
 task:
-  task_id: qc_297
-  parent_cmd: cmd_297
-  project: peak-sim
+  task_id: qc_299_T4_repeatplan
+  parent_cmd: cmd_299
   type: evaluation
+  project: peak-sim
   bloom_level: L5
-  seat_reason: "L5・陣仕舞いの確かめの点検は軍師"
+  seat_reason: "L5・予測の後の流し直しの段取りが規則と予測を崩さぬかの点検。軍師"
   status: done
-  timestamp: "2026-11-23T14:09:56"
+  timestamp: "2026-11-24T18:32:28"
   description: |
-    cmd_297(殿の下命の陣仕舞い)。足軽1 の subtask_297_T1_check の記録 queue/reports/cmd297_T1_shutdown.md を点検せよ。
-    **足軽1 の report_received が届いてから始めよ。** 前回 qc_295 と同じく、要の数か所は読むだけの命令で回し直して一致を見よ。
-    見る点(cmd_297 の受け入れの条件 1〜4 に当たる):
-    1. 裏の処理 0・走るコンテナ 0 の確かめ方と結果が写されているか。新しい構築・測りが始まっていないか。
-    2. docker volume ls の写しがあり、前回(queue/reports/cmd295_T1_shutdown.md・25本)から1本も減っていないか。peak-b180k-dbdata・peak-dryrun22-dbdata・peak-lab-dbdata が在るか。
-    3. 未 commit の物が1行ずつ理由つきで記録にあるか。push していないか。起動経路差分の有無が明記されているか。
-    4. queue/tasks/*.yaml に assigned/in_progress が残っていないか(本 qc_297 と足軽1 の分を除く)。
-    禁: 何も起こさず・止めず・消さず。down -v・volume rm・prune・--purge・kill 系は使わぬ。予測・規則・記録は変えぬ。commit・push はせぬ。
-    結果は queue/reports/gunshi_report.yaml に書き、家老へ report_received を送れ。
+    殿に伺い中(lr_20261124_183140_0302・推奨 a=view/{id} の1本だけ除いた40本で新しい DB に繰り返し3周を流し直す)。答えの前に、足軽3 の案 a の下書き queue/reports/cmd299_T4_measure.md §16・§17 を点検せよ(流さぬ)。
+    見るもの: 除く1本の根拠(全ルートの測りで runner_failed=not_measured。合否の数に効かぬか)/--routes の40本が予測 207911e の marked の一覧から機械的に作られ、除くのはその1本だけか/止まった繰り返しの記録が残る形か(別 project・別 out)/網の枠・volume の確かめ/BookStack の4回目の繰り返しの作り(--dbs・--laps・順)と同じか/予測・見積もり・印・合否の規則・測る一覧を変えぬか(繰り返しの入力から測れずの1本を除くことの位置づけ)/殿が b や c を選んだ場合に要る事。
+    出すもの: queue/reports/cmd299_qc_T4_repeatplan.md。bash scripts/inbox_write.sh karo "軍師、qc_299_T4_repeatplan <PASS/直し>。<要旨>" report_received gunshi → bash scripts/done.sh task gunshi qc_299_T4_repeatplan
