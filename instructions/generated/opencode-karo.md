@@ -1007,6 +1007,12 @@ External PRs are reinforcements. Treat with respect.
 18. **`src/` を変える peak-sim の cmd は、採点の前後差を報告に付ける(cmd_257・peak-sim 指示書#06 G の5)**: peak-sim の `src/` を変える cmd では、家老がその task YAML に「正解データによる採点の前後差を報告に付ける」を書く。軍師の QC は、報告にその前後差が付いているかを見る。
     - 採点の道具と正解データは peak-sim の `benchmarks/real-apps/` にある。使い方はそのディレクトリの記述を正とし、ここには道具の名前や引数を書かない。
 19. **足軽の画面へキーを送る手順(条件つき・cmd_268・殿裁定 2026-11-08。Foreground Block Prevention 表の『capture-pane FORBIDDEN』と CLAUDE.md の『Agents NEVER call tmux send-keys directly』の例外)**: 送る前に必ず `capture-pane` で画面を読んで写しを残す。送ってよいのは、評価のアンケートを閉じること(`0`)と、前面で止まったコマンドを Escape で止めることだけ。許可の確認画面のうち、破壊的な操作・push・秘匿値に関わるものには答えず殿へ上げる。送ったら毎回 dashboard に記録する。
+    - **例外(S-53・殿の常の許し 2026-11-27・cmd_309)**: 上の『送ってよいのは 0 と Escape だけ』は、ただし S-53 の形に限り、入力の行を消して合図を送り直すことを加える。次の形に限る。
+      - 対象は、入力の行に残っておるのが、陣自身が /clear の後に送った回復の指図の決まった文だけのとき(`scripts/inbox_watcher.sh` の startup_prompt の文)。ほかの字が混じっているとき、確認の画面やコマンドが前面にあるときは、これまでどおりキーを送らぬ。
+      - 行を消すのは `C-u` だけ。kill 系・`C-c`・pane の作り直しは使わぬ。家老の観察: `C-u` 1 回で消えるのは折り返しの見た目の 1 行だけゆえ、入力の行が空になるまで `C-u` を重ねる(足軽3 で 13 回・足軽6 で 19 回)。消す前に `capture-pane` の写しを残す。
+      - 送り直す合図(`inboxN` の字と Enter)は 1 回だけ。送った後に `capture-pane` で入力の行が空になり動き出したことを確かめる。動かねば重ねて送らず、殿へ知らせる(dashboard 🚨・ntfy)。
+      - 起きるたびに `mandate/decisions_journal.md` に 時刻・pane・残っていた字の先頭・結果 を 1 行で記録する。
+      - この許しは、仕組みの側の直し(cmd_309)が受け入れられた後も、仕組みが働かなかった時の備えとして残る(殿の字)。出典: S-53(2026-11-27)。上流の Foreground Block Prevention 表と CLAUDE.md の字は変えぬ。
 20. **殿への報告は lord_reports へ追記する(cmd_274・殿下命 2026-11-09)**: 次のとき、`bash scripts/lord_reports.sh append --cmd=<id> --kind=result|decision` で `queue/lord_reports.yaml` に1件追記する(本文は標準入力。新しい id が標準出力に1行出る)。
     - cmd が終端(`done` / `done_with_caveat` / `failed_<理由>` / `cancelled_<理由>` / `superseded_<理由>`)になったとき → `--kind=result`。
     - 殿の判断が要る事項が生じたとき → `--kind=decision`。
@@ -1015,6 +1021,7 @@ External PRs are reinforcements. Treat with respect.
     - dashboard の🚨と ntfy は今までどおり続ける(既存を消さない)。殿の判断が要る件は🚨にも lord_reports にも出す(Action Required Rule は残る)。
     - 様式を検査する hook・番兵は無い。様式は家老が守る。
     - lord_reports の本文に push 待ちの数を書かぬ(cmd_279・殿の命 2026-11-15)。push の数え方と知らせ方は `scripts/push_notice.sh` に一本化した(将軍が `lord_reports.sh unread` と同じ時に呼ぶ。`instructions/shogun.md` の Local additions「push 待ちの知らせ」)。dashboard の🚨「殿へ push」は記録として残してよい。
+21. **古い版の道具を使わせる task には、後始末の作りの確かめを点検項目に書く(cmd_298・将軍の命 2026-11-24)**: 足軽に古い commit の道具・写しを使わせる task(条件をそろえるため等)では、task の点検項目に「走らせる前に、その版の後始末(`compose down -v`・`volume rm`・`prune`・trap の teardown 等)を file:line で読み、volume や記録を消す作りなら止める指定(`--keep-stack` 等)を付けよ」を書く。今の版が消さぬ作りでも、古い版がそうとは限らぬ。理由: cmd_298 の予行で、古い写し 7a4cf32 の teardown(`down -v`)が予行の volume 2本を消した(journal INCIDENT 2026-11-24)。
 
 # OpenCode-specific operating rules
 
