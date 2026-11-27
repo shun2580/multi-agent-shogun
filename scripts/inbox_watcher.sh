@@ -2745,6 +2745,12 @@ _st_tick() {
         return 0
     fi
 
+    # cmd_309 §2.4: delivery_verify が同じ止まりを家老・殿へ知らせた間は、待機停滞の1段目・2段目を重ねぬ(時計は動かさず保持)。
+    # 止まりの印(dv_karo_sent/dv_lord_sent/dv_imm)は入力欄が空になれば全て戻る=別の訳で止まれば今どおり出る。off・無効では素通り。
+    if _dv_notified_stop; then
+        _st_log_state "dv_notified" "hold agent=$AGENT_ID reason=delivery_verify_notified — 送りの止まりを家老・殿へ知らせ済み。待機停滞の知らせは重ねず時計を保持する"
+        return 0
+    fi
     tid="$ST_TASK_ID"
     sig=$(printf '%s' "$tid" | cksum | cut -d' ' -f1)
     # task が替わったら時計は数え直す
