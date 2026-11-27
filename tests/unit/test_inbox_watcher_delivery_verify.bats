@@ -89,6 +89,15 @@ done
 exec "$REAL_TMUX" "$@"
 EOF
     chmod +x "$WORK/bin/tmux"
+    # 偽の pgrep(何も見つからぬ)。見張り役の agent_has_self_watch は `pgrep -f "inotifywait.*inbox/${AGENT_ID}.yaml"` で
+    # 『その agent の自己監視が生きているか』を読み、生きていれば合図を見送る。T-DV-S1 は AGENT_ID=shogun で走るため、
+    # 生きた陣の将軍の inotifywait(30秒周期で出たり消えたり)に当たると、今の版の走りだけキー 0 行になって揺れた
+    # (2026-11-27 QC1 の『単独 7 回で 1 回』・足軽4 の 10 回走りの 10 回目で捕まえた)。生きた陣のプロセスに左右されぬよう塞ぐ
+    cat > "$WORK/bin/pgrep" <<'EOF'
+#!/usr/bin/env bash
+exit 1
+EOF
+    chmod +x "$WORK/bin/pgrep"
     export KG_WORK="$WORK"
 
     # 偽の inbox_write.sh: 呼ばれた引数を1行(TAB区切り)で記録するだけ
@@ -296,6 +305,22 @@ wait_nonblank() {
     return 1
 }
 
+# wait_box_ready — 偽の入力欄が枠(罫線2本)と状態行まで描き終え、画面が2回続けて同じになるまで待つ。
+#   wait_nonblank は「空白でない字が1字出た」で戻るため、描き終える前に関門が画面を読む余地を残していた。
+#   T-DV-S1 の揺れの主因は別(setup の偽の pgrep の訳)だが、描き終わりを待つ備えは残す。罫線は ─ が3つ以上続く行、状態行は ⏵⏵。
+wait_box_ready() {
+    local i cap prev=""
+    for i in $(seq 1 80); do
+        cap="$(iso_tmux capture-pane -t bgt:0.0 -p 2>/dev/null || true)"
+        if [ "$(printf '%s\n' "$cap" | grep -c '───')" -ge 2 ] && printf '%s\n' "$cap" | grep -q '⏵⏵'; then
+            if [ "$cap" = "$prev" ]; then return 0; fi
+            prev="$cap"
+        fi
+        sleep 0.15
+    done
+    return 1
+}
+
 # start_static <画面のファイル> — 静的な偽画面(幅200×高24。キーで画面は変わらぬ。実画面の写しの罫線が折り返らぬ幅)
 start_static() {
     iso_tmux new-session -d -s bgt -x "${SP_W:-200}" -y 24 "bash $WORK/staticpane.sh $1 $WORK/recv.log"
@@ -310,6 +335,7 @@ start_box() {
     iso_tmux new-session -d -s bgt -x "${FB_W:-52}" -y 24 "env FB_RECV=$WORK/recv.log FB_W=${FB_W:-52} $envs python3 -I $WORK/fakebox.py"
     iso_tmux set-option -p -t bgt:0.0 @agent_cli claude
     wait_nonblank
+    wait_box_ready
 }
 
 stop_pane() {
@@ -385,7 +411,7 @@ if [ -n "${KG_STUB:-}" ]; then source "$KG_WORK/stub.sh"; fi
 case "$KG_PORT" in
     startup) send_startup_prompt || true ;;
     nudge)   for _c in $(seq 1 "${KG_CYCLES:-1}"); do send_wakeup 1 || true; done ;;
-    clear)   send_cli_command /clear || true ;;
+    clear)   send_cli_command /clear && echo "SEND_RC=0" || echo "SEND_RC=$?" ;;
 esac
 echo PORT_DONE
 EOF
@@ -735,7 +761,7 @@ EOF
     [ "$(cat "$WORK/out/zero.recv")" = "inbox1" ]
 }
 
-@test "T-DV-P4: 起動の口上・合図・/clear のどの送り口でも、Enter が落ちて陣の文が残れば消して送り直す(合図 inboxN と /clear)— 受理は inbox1 の1回で、元の文は届かず DELIVERY-RECOVER ok が残る" {
+@test "T-DV-P4: 合図の送り口で Enter が落ちて陣の文が残れば消して送り直す(合図 inboxN)— 受理は inbox1 の1回で、元の文は届かず DELIVERY-RECOVER ok が残る。/clear の口は送り直さぬ(T-DV-A1〜A3)" {
     set_dv enforce
     RUN_ENV=()
     run_port new nudge nudge "FB_DROP_ENTER=1"
@@ -743,12 +769,7 @@ EOF
     [ "$(cat "$WORK/out/nudge.recv")" = "inbox1" ]
     recover_line "$WORK/out/nudge.log" | grep -q 'result=ok'
     grep -q 'port=nudge' <<< "$(recover_line "$WORK/out/nudge.log")"
-    # /clear
-    run_port new clear clear "FB_DROP_ENTER=1"
-    echo "--- /clear: keys ---"; cat "$WORK/out/clear.keys"
-    if grep -qx '/clear' "$WORK/out/clear.recv"; then false; fi
-    grep -qx 'inbox1' "$WORK/out/clear.recv"
-    recover_line "$WORK/out/clear.log" | grep -q 'result=ok'
+    # /clear の口は送り直さぬ(inboxN を打つと /clear の代わりに合図が入り文脈の消去が黙って抜ける)— T-DV-A1〜A3 が示す
 }
 
 @test "T-DV-P5: 送り直しで文(inboxN)と Enter は別の送りの呼び出し、かつ送り直しは同じ止まりにつき1回 — 合図の Enter が落ちた画面で、消す→inbox1→Enter の列は一度だけ" {
@@ -1158,4 +1179,222 @@ tick_run() {
     [ "$(grep -c '^KEY' "$KEYLOG")" -eq 0 ]
     run env TMUX_TMPDIR=/tmp KG_WORK="$WORK" KEYLOG="$KEYLOG" REAL_TMUX=/bin/false "$WORK/bin/tmux" send-keys -t multiagent:0.0 "x"
     [ "$status" -eq 97 ]
+}
+
+# ═══════════════════════════════════════════════════════════════
+# A. /clear の送り口は C-u の消しまでで止める(inboxN を打たぬ)(QC1 指摘 1・subtask_309_T1b の A)
+# ═══════════════════════════════════════════════════════════════
+# 背景: /clear が入力欄に残った時に送り直しで inboxN を打つと、/clear の代わりに合図が入って文脈の消去が黙って抜ける
+#   (result=ok と出て成功に見える)。cli-command:* の口では C-u で消すところまでで止め、家老へ『届かず・出し直しを』と 1 通、1 で戻す。
+
+@test "T-DV-A1: /clear の残り(Enter が落ちた)— enforce では C-u だけを送り、inboxN も /clear も打たず(受理 0 文)、send_cli_command は 1 で戻り(clear_sent が立たぬ)、clear_undelivered が記帳され、家老へ 1 通(clear_command が届かず)・殿へは ntfy を出さぬ" {
+    set_dv enforce
+    RUN_ENV=()
+    run_port new clear clear_resid "FB_DROP_ENTER=1"
+    echo "--- keys ---"; cat "$WORK/out/clear_resid.keys"; echo "--- log ---"; grep -E 'DELIVERY|SEND_RC' "$WORK/out/clear_resid.log"; echo "--- inbox ---"; cat "$WORK/out/clear_resid.inbox"
+    local keys="$WORK/out/clear_resid.keys"
+    # 受理された文が無い: /clear も inbox1 も入力欄から送られておらぬ(Enter は最初の1回が落ちたまま)
+    [ ! -s "$WORK/out/clear_resid.recv" ]
+    # 打った文字列は最初の /clear(text(6))の1回だけ。inbox1(text(6))を打つ送り直しの列は無い=text は1本
+    [ "$(grep -c -P '^KEY\t0\t(-l )?text\(' "$keys")" -eq 1 ]
+    # Enter は最初の /clear の1回だけ(送り直しの Enter が無い)
+    [ "$(grep -c -P '^KEY\t1\t' "$keys")" -eq 1 ]
+    # 消しは C-u(1回以上)
+    [ "$(grep -c -P '^KEY\t0\tC-u$' "$keys")" -ge 1 ]
+    # 最後の送りは C-u(inbox も Enter も後に続かぬ)
+    tail -1 "$keys" | grep -q -P '^KEY\t0\tC-u$'
+    # 戻り値は 1(0 だと呼び手が clear_sent=1 として AUTO-RECOVERY の task_assigned を積む)
+    grep -q 'SEND_RC=1' "$WORK/out/clear_resid.log"
+    # 記帳: clear_undelivered(ok ではない)
+    recover_line "$WORK/out/clear_resid.log" | grep -q 'result=clear_undelivered'
+    if grep -q '\[DELIVERY-RECOVER\].*result=ok' "$WORK/out/clear_resid.log"; then false; fi
+    # 家老へ 1 通: clear_command が届かず・出し直しを。殿へは出さぬ
+    [ "$(grep -c . "$WORK/out/clear_resid.inbox")" -eq 1 ]
+    head -1 "$WORK/out/clear_resid.inbox" | grep -q -P '^karo\t'
+    head -1 "$WORK/out/clear_resid.inbox" | grep -q 'ashigaru9'
+    head -1 "$WORK/out/clear_resid.inbox" | grep -q 'clear_command'
+    head -1 "$WORK/out/clear_resid.inbox" | grep -q '出し直'
+    [ ! -s "$WORK/out/clear_resid.notify" ]
+}
+
+@test "T-DV-A2: 対照 — /clear が通れば(Enter が落ちぬ)何も足さぬ: 受理は /clear の1回・send_cli_command は 0・送り直しも家老への知らせも無い。合図 inboxN の口は今まで通り送り直す(A の変更は cli-command:* の口だけ)" {
+    set_dv enforce
+    RUN_ENV=()
+    run_port new clear clear_ok "FB_INIT="
+    echo "--- keys ---"; cat "$WORK/out/clear_ok.keys"; grep -E 'DELIVERY|SEND_RC' "$WORK/out/clear_ok.log" || true
+    grep -qx '/clear' "$WORK/out/clear_ok.recv"
+    grep -q 'SEND_RC=0' "$WORK/out/clear_ok.log"
+    if grep -q 'clear_undelivered' "$WORK/out/clear_ok.log"; then false; fi
+    [ ! -s "$WORK/out/clear_ok.notify" ]
+    if grep -q 'clear_command' "$WORK/out/clear_ok.inbox"; then false; fi
+    # 合図の口は変わらず送り直す(P4 と同じ): 受理は inbox1 の1回・result=ok
+    run_port new nudge nudge_still "FB_DROP_ENTER=1"
+    [ "$(cat "$WORK/out/nudge_still.recv")" = "inbox1" ]
+    recover_line "$WORK/out/nudge_still.log" | grep -q 'result=ok'
+}
+
+@test "T-DV-A3: /clear の残りは observe では何もせぬ(キーを足さず記録だけ)— C-u も inboxN も出ず、clear_undelivered も出ぬ。呼び手へは 1(他人の字・読めぬ時と同じ=次の周期で再判定)" {
+    set_dv observe
+    RUN_ENV=()
+    run_port new clear clear_obs "FB_DROP_ENTER=1"
+    echo "--- keys ---"; cat "$WORK/out/clear_obs.keys"; grep -E 'DELIVERY|SEND_RC' "$WORK/out/clear_obs.log" || true
+    [ "$(grep -c -P '^KEY\t0\tC-u$' "$WORK/out/clear_obs.keys")" -eq 0 ]
+    [ "$(grep -c -P '^KEY\t0\t(-l )?text\(' "$WORK/out/clear_obs.keys")" -eq 1 ]
+    [ ! -s "$WORK/out/clear_obs.recv" ]
+    if grep -q 'clear_undelivered' "$WORK/out/clear_obs.log"; then false; fi
+    grep -q 'SEND_RC=1' "$WORK/out/clear_obs.log"
+}
+
+# ═══════════════════════════════════════════════════════════════
+# T. 試験の口は settings の delivery_verify.test の鍵からも読む(QC1 B・subtask_309_T1b の B)
+# ═══════════════════════════════════════════════════════════════
+# 環境変数(DV_TEST_*)は本番の見張り役へ渡せぬため、鍵(disable_prevent・drop_retry_enter・ntfy_tag)を tick ごとに読む。
+# 既定は全て false・鍵が無ければ今と同じ・環境変数とは OR。
+
+@test "T-DV-T1: 読み口 — test の鍵が無い・空・false・真偽値でない値は 000(既定 false)、true の鍵だけが 1(disable_prevent・drop_retry_enter・ntfy_tag の順の 3 桁)" {
+    local line
+    install_watcher "$NEW_WATCHER"
+    set_dv enforce
+    run_snippet '_read_delivery_verify_settings'; line="$output"; echo "鍵なし: $line"
+    [ "${line##* }" = "000" ]
+    set_dv enforce "test: {}"
+    run_snippet '_read_delivery_verify_settings'; line="$output"; echo "空: $line"; [ "${line##* }" = "000" ]
+    set_dv enforce "test: {disable_prevent: false, drop_retry_enter: false, ntfy_tag: false}"
+    run_snippet '_read_delivery_verify_settings'; line="$output"; echo "全て false: $line"; [ "${line##* }" = "000" ]
+    set_dv enforce "test: {disable_prevent: \"true\", drop_retry_enter: 1, ntfy_tag: yes_please}"
+    run_snippet '_read_delivery_verify_settings'; line="$output"; echo "真偽値でない値: $line"; [ "${line##* }" = "000" ]
+    set_dv enforce "test: [disable_prevent]"
+    run_snippet '_read_delivery_verify_settings'; line="$output"; echo "型違い: $line"; [ "${line##* }" = "000" ]
+    set_dv enforce "test: {disable_prevent: true}"
+    run_snippet '_read_delivery_verify_settings'; line="$output"; echo "disable_prevent: $line"; [ "${line##* }" = "100" ]
+    set_dv enforce "test: {drop_retry_enter: true}"
+    run_snippet '_read_delivery_verify_settings'; line="$output"; echo "drop_retry_enter: $line"; [ "${line##* }" = "010" ]
+    set_dv enforce "test: {ntfy_tag: true}"
+    run_snippet '_read_delivery_verify_settings'; line="$output"; echo "ntfy_tag: $line"; [ "${line##* }" = "001" ]
+    set_dv enforce "test: {disable_prevent: true, drop_retry_enter: true, ntfy_tag: true}"
+    run_snippet '_read_delivery_verify_settings'; line="$output"; echo "全て true: $line"; [ "${line##* }" = "111" ]
+    # mode など他の値の読みは鍵に引きずられぬ
+    echo "$line" | grep -q '^enforce '
+    # 節ごと無ければ 000 を含む安全側の1行
+    settings_fresh
+    run_snippet '_read_delivery_verify_settings'; echo "節なし: $output"; [ "$output" = "off - 10 20 40 000" ]
+}
+
+@test "T-DV-T2: 鍵が無ければ今と同じ — enforce で test の鍵が無い・空・全て false の時、T0 の型でも予防が働き(Enter が通り口上が届く)、検知・送り直しの C-u は出ぬ(P1 と同じ列)" {
+    local v
+    for v in none empty allfalse; do
+        case "$v" in
+            none)     set_dv enforce ;;
+            empty)    set_dv enforce "test: {}" ;;
+            allfalse) set_dv enforce "test: {disable_prevent: false, drop_retry_enter: false, ntfy_tag: false}" ;;
+        esac
+        RUN_ENV=()
+        run_port new startup "tkey_$v" "FB_INIT="
+        echo "--- $v ---"; cat "$WORK/out/tkey_$v.keys"
+        [ "$(cat "$WORK/out/tkey_$v.recv")" = "$SP9" ]
+        grep -q '\[DELIVERY-OK\]' "$WORK/out/tkey_$v.log"
+        if grep -q '\[DELIVERY-STUCK\]' "$WORK/out/tkey_$v.log"; then false; fi
+        [ "$(grep -c '^KEY' "$WORK/out/tkey_$v.keys")" -eq 4 ]
+    done
+}
+
+@test "T-DV-T3: disable_prevent の鍵で予防が切れる — 環境変数なしでも、settings の鍵が true なら T0 の型で Enter が止まり、検知(enter_withheld)・C-u・inbox1 の送り直しで足軽が動く(P2 と同じ列)" {
+    set_dv enforce "test: {disable_prevent: true}"
+    RUN_ENV=()
+    run_port new startup tkey_dp "FB_INIT="
+    echo "--- keys ---"; cat "$WORK/out/tkey_dp.keys"; grep -E 'DELIVERY|WITHHELD' "$WORK/out/tkey_dp.log"
+    grep -q '\[DELIVERY-STUCK\].*stage=enter_withheld' "$WORK/out/tkey_dp.log"
+    recover_line "$WORK/out/tkey_dp.log" | grep -q 'result=ok'
+    [ "$(cat "$WORK/out/tkey_dp.recv")" = "inbox1" ]
+    # 鍵を false に戻せば予防が戻る(同じ画面で口上が届く)
+    set_dv enforce "test: {disable_prevent: false}"
+    run_port new startup tkey_dp_back "FB_INIT="
+    [ "$(cat "$WORK/out/tkey_dp_back.recv")" = "$SP9" ]
+}
+
+@test "T-DV-T4: drop_retry_enter の鍵で送り直しの Enter を落とす — 環境変数なしでも、鍵が true なら C-u と inbox1 は送るが Enter は送らず(0 回)、retry_failed で家老へ 1 通・殿へ ntfy 1 通。鍵が無ければ同じ残りが ok で直る" {
+    set_dv enforce "test: {drop_retry_enter: true}"
+    RUN_ENV=()
+    run_verify "$SP9" tkey_dre "FB_INIT=$(init_file "$SP9")"
+    echo "--- keys ---"; cat "$WORK/out/tkey_dre.keys"; grep -E 'DELIVERY' "$WORK/out/tkey_dre.log"
+    [ "$(grep -c -P '^KEY\t0\t(-l )?text\(6\)$' "$WORK/out/tkey_dre.keys")" -eq 1 ]
+    [ "$(grep -c -P '^KEY\t1\t' "$WORK/out/tkey_dre.keys")" -eq 0 ]
+    [ ! -s "$WORK/out/tkey_dre.recv" ]
+    recover_line "$WORK/out/tkey_dre.log" | grep -q 'result=retry_failed'
+    grep -q 'drop_retry_enter' "$WORK/out/tkey_dre.log"
+    [ "$(grep -c . "$WORK/out/tkey_dre.notify")" -eq 1 ]
+    # 鍵なし(対照): 同じ残りは送り直しの Enter が通って ok
+    set_dv enforce
+    rm -f "$WORK"/logs/watcher_busy/*.state   # 前の止まり(送り直し済み)の記録を捨てて、新しい止まりとして始める
+    run_verify "$SP9" tkey_dre_off "FB_INIT=$(init_file "$SP9")"
+    [ "$(cat "$WORK/out/tkey_dre_off.recv")" = "inbox1" ]
+    recover_line "$WORK/out/tkey_dre_off.log" | grep -q 'result=ok'
+}
+
+@test "T-DV-T5: ntfy_tag の鍵で殿への ntfy の頭に [試験] が付く — 他人の字が20分続く知らせで、鍵が true なら本文の先頭が [試験]、鍵が無ければ付かぬ。環境変数 DV_TEST_NTFY_TAG=1 だけでも付く(OR)" {
+    mkscreen foreign_gunshi "作業を終えた。\n\n$RULE\n❯ henosijinaiyou\n$RULE\n  ⏵⏵ bypass permissions on (shift+tab to cycle)\n"
+    local v
+    for v in tagged plain env; do
+        case "$v" in
+            tagged) set_dv enforce "test: {ntfy_tag: true}"; RUN_ENV=() ;;
+            plain)  set_dv enforce; RUN_ENV=() ;;
+            env)    set_dv enforce; RUN_ENV=(DV_TEST_NTFY_TAG=1) ;;
+        esac
+        install_watcher "$NEW_WATCHER"
+        : > "$WORK/notify.out"; : > "$WORK/inbox_calls.log"; : > "$KEYLOG"; rm -f "$WORK"/logs/watcher_busy/*.state
+        start_static "$WORK/screens/foreign_gunshi.txt"
+        tick_run 3 "0 600 1200" "${RUN_ENV[@]}"
+        echo "[$v] ntfy: $(cat "$WORK/notify.out")"
+        [ "$(ncount)" -eq 1 ]
+        grep -q 'ashigaru9' "$WORK/notify.out"
+        if [ "$v" = plain ]; then
+            if grep -q '試験' "$WORK/notify.out"; then false; fi
+        else
+            head -1 "$WORK/notify.out" | grep -q '^\[試験\] '
+        fi
+        stop_pane
+    done
+}
+
+@test "T-DV-T6: 鍵は tick ごとに読む(見張り役の起こし直しが要らぬ)— 同じ見張り役のプロセスの中で settings の鍵を false→true に書き換えると、次の読みから効く。off の時は鍵が全て true でも何も変わらぬ(今の版と同じ送り)" {
+    install_watcher "$NEW_WATCHER"
+    set_dv enforce "test: {disable_prevent: false}"
+    run_snippet '_dv_load; echo "T_BEFORE=$DV_T"
+        sed -i "s/disable_prevent: false/disable_prevent: true/" "$KG_WORK/config/settings.yaml"
+        _dv_load; echo "T_AFTER=$DV_T"
+        if _dv_test_flag DV_TEST_DISABLE_PREVENT 1; then echo "FLAG_AFTER=on"; else echo "FLAG_AFTER=off"; fi'
+    echo "$output"
+    echo "$output" | grep -q 'T_BEFORE=000'
+    echo "$output" | grep -q 'T_AFTER=100'
+    echo "$output" | grep -q 'FLAG_AFTER=on'
+    # off では鍵が全て true でも今の版と一字違わぬ(T0 の型・Enter が落ちる合図・/clear の3口)
+    local port opts
+    for port in startup nudge clear; do
+        case "$port" in startup) opts=("FB_INIT=") ;; *) opts=("FB_DROP_ENTER=99") ;; esac
+        RUN_ENV=()
+        run_port old "$port" "t6_old_$port" "${opts[@]}"
+        set_dv off "test: {disable_prevent: true, drop_retry_enter: true, ntfy_tag: true}"
+        RUN_ENV=(KG_STUB=1)
+        run_port new "$port" "t6_new_$port" "${opts[@]}"
+        diff "$WORK/out/t6_old_$port.keys" "$WORK/out/t6_new_$port.keys"
+        diff "$WORK/out/t6_old_$port.recv" "$WORK/out/t6_new_$port.recv"
+        diff "$WORK/out/t6_old_$port.cmds" "$WORK/out/t6_new_$port.cmds"
+        [ ! -s "$WORK/dv_called" ]
+        if grep -q 'DELIVERY' "$WORK/out/t6_new_$port.log"; then false; fi
+        [ ! -s "$WORK/out/t6_new_$port.notify" ]
+    done
+}
+
+@test "T-DV-I2: 生きた陣のプロセスに左右されぬ — AGENT_ID=shogun の自己監視(pgrep -f \"inotifywait.*inbox/shogun.yaml\" に合う別プロセスグループのプロセス)が居ても、試験の中の agent_has_self_watch は『無い』と読む(T-DV-S1 の揺れの原因を塞いだ証拠)" {
+    install_watcher "$NEW_WATCHER"
+    # 見張り役と別のプロセスグループ(setsid)で、cmdline に inotifywait と inbox/shogun.yaml を持つ囮を 8 秒だけ生かす(自分で終わる)
+    setsid bash -c ': inotifywait inbox/shogun.yaml; sleep 8' >/dev/null 2>&1 &
+    command sleep 0.5
+    # 対照: 本物の pgrep(囮を見つける)なら自己監視『有り』と読むこと — 囮が効いている証拠
+    run env AGENT_ID=shogun bash -c 'pgrep -f "inotifywait.*inbox/shogun.yaml" >/dev/null'
+    [ "$status" -eq 0 ]
+    # 試験の中(偽の pgrep が先)では『無い』
+    run_snippet 'if agent_has_self_watch; then echo SELF=yes; else echo SELF=no; fi' KG_AGENT=shogun
+    echo "$output"
+    echo "$output" | tail -1 | grep -qx 'SELF=no'
 }
