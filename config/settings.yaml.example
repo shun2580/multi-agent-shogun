@@ -98,3 +98,15 @@ shell: <bash|zsh>
 skill:
   local_path: <absolute-path-to-skills-dir>
   save_path: <absolute-path-to-claude-skills-dir>
+# delivery_verify: 見張り役(scripts/inbox_watcher.sh)が打った起動の口上・合図・/clear が入力欄に残って黙って止まる事故への備え。
+# tick ごとに読む(見張り役の起こし直し不要)。節が無い・読めぬ・mode の誤記 = off(今の振る舞いと一字違わぬ)。将軍の pane は mode に関わらず入らぬ。
+delivery_verify:
+  mode: "off"                # off | observe(検知・記録・知らせ。キーは送らぬ) | enforce(予防と、陣の文だけの時の C-u の消しと送り直しも)
+  agents: []                 # 空 = 全員(将軍は常に除外)。例 [ashigaru3, ashigaru6] で一部だけ
+  foreign_karo_minutes: 10   # 他人の字・読めぬ字が未読ありで続く分数 → 家老へ inbox
+  foreign_lord_minutes: 20   # 同じく → 殿へ ntfy
+  cu_max: 40                 # 残りを消す C-u の上限回数(進まぬ 3 回で打ち切りも別にある)
+  test:                      # 試験の口(本番では使わぬ・既定は全て false・環境変数 DV_TEST_* と OR)
+    disable_prevent: false   # 予防を切る(検知と送り直しだけを試す)
+    drop_retry_enter: false  # 送り直しの合図の Enter を落とす(送り直しの失敗を試す)
+    ntfy_tag: false          # 殿への ntfy の本文の頭に [試験] を付ける

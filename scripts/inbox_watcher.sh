@@ -308,15 +308,17 @@ WK_STARTUP_WAIT_TRIES=${WK_STARTUP_WAIT_TRIES:-6}   # /clear 後に待機のプ�
 #   mode: off | observe(検知・記録・知らせ。キーは送らぬ) | enforce(予防と、陣の文だけの時の C-u の消しと送り直しも)
 #   agents: 空=全員(将軍は mode に関わらず常に除外) / [ashigaru3, ...]=その足軽だけ
 #   foreign_karo_minutes(既定10) / foreign_lord_minutes(既定20) / cu_max(既定40)
-# 試験用の口(本番では使わぬ):
-#   DV_TEST_DISABLE_PREVENT=1     予防(pending の Enter を ours で許す)を切る(検知と送り直しだけを試す)
-#   DV_TEST_DROP_RETRY_ENTER=1    送り直しの合図の Enter を落とす(送り直しの失敗を試す)
-#   DV_TEST_NTFY_TAG=1            殿への ntfy の本文の頭に [試験] を付ける
+# 試験用の口(本番では使わぬ。環境変数 または settings.yaml の delivery_verify.test の鍵。どちらかが真なら有効=OR。
+# 鍵・環境変数が無ければ全て偽。settings の鍵は tick ごとに読む=見張り役の起こし直し不要):
+#   DV_TEST_DISABLE_PREVENT=1  / test.disable_prevent: true   予防(pending の Enter を ours で許す)を切る(検知と送り直しだけを試す)
+#   DV_TEST_DROP_RETRY_ENTER=1 / test.drop_retry_enter: true  送り直しの合図の Enter を落とす(送り直しの失敗を試す)
+#   DV_TEST_NTFY_TAG=1         / test.ntfy_tag: true          殿への ntfy の本文の頭に [試験] を付ける
 DV_MODE=off
 DV_AGENTS=-
 DV_FOREIGN_KARO_MIN=10
 DV_FOREIGN_LORD_MIN=20
 DV_CU_MAX=40
+DV_T=000   # settings の test 鍵(disable_prevent・drop_retry_enter・ntfy_tag の順に 0/1)。_dv_load が毎回入れ直す
 
 _now_epoch() { echo "${INBOX_WATCHER_TEST_NOW:-$(date +%s)}"; }
 
@@ -1014,8 +1016,9 @@ wk_gate() {
 # 使わぬ)。送り口は wk_send_keys の 1 本のまま。他人の字は触らず知らせるだけ。
 # 状態は busy_guard の状態ファイルに同居(dv_* の鍵。0 の鍵は書かぬ=off の時に状態ファイルの中身も変わらぬ)。
 
-# _read_delivery_verify_settings — 『<mode> <agents(カンマ区切り・無ければ -)> <家老分> <殿分> <cu_max>』を1行で出す。
-# 節が無い・読めぬ・mode が observe/enforce 以外・agents の型が不正は『off - 10 20 40』(安全側)。
+# _read_delivery_verify_settings — 『<mode> <agents(カンマ区切り・無ければ -)> <家老分> <殿分> <cu_max> <test の 3 桁>』を1行で出す。
+# test の 3 桁 = test.disable_prevent・test.drop_retry_enter・test.ntfy_tag の順の 0/1(真偽値の true だけが 1。既定 000)。
+# 節が無い・読めぬ・mode が observe/enforce 以外・agents の型が不正は『off - 10 20 40 000』(安全側)。
 _read_delivery_verify_settings() {
     "$SCRIPT_DIR/.venv/bin/python3" -c "
 import re, yaml
@@ -1023,7 +1026,7 @@ def posint(v, d, cap=None):
     if isinstance(v, int) and not isinstance(v, bool) and v > 0:
         return min(v, cap) if cap else v
     return d
-mode, agents, k, l, c = 'off', '-', 10, 20, 40
+mode, agents, k, l, c, t = 'off', '-', 10, 20, 40, '000'
 try:
     with open('${SCRIPT_DIR}/config/settings.yaml', encoding='utf-8') as f:
         data = yaml.safe_load(f) or {}
@@ -1041,21 +1044,25 @@ try:
         k = posint(sec.get('foreign_karo_minutes'), 10)
         l = posint(sec.get('foreign_lord_minutes'), 20)
         c = posint(sec.get('cu_max'), 40, 100)
+        tst = sec.get('test')
+        if isinstance(tst, dict):
+            t = ''.join('1' if tst.get(key) is True else '0' for key in ('disable_prevent', 'drop_retry_enter', 'ntfy_tag'))
 except Exception:
-    mode, agents, k, l, c = 'off', '-', 10, 20, 40
-print(mode, agents, k, l, c)
-" 2>/dev/null || echo "off - 10 20 40"
+    mode, agents, k, l, c, t = 'off', '-', 10, 20, 40, '000'
+print(mode, agents, k, l, c, t)
+" 2>/dev/null || echo "off - 10 20 40 000"
 }
 
 # _dv_load — 設定を読み DV_* に入れる。0=この agent で有効(observe/enforce)。1=無効(off・対象外・将軍・Claude 以外)。
 # 無効のときは何も出さず何もせぬ。settings.yaml に delivery_verify: 節が無ければ python を起こさず即 1。
 _dv_load() {
-    DV_MODE=off; DV_AGENTS=-; DV_FOREIGN_KARO_MIN=10; DV_FOREIGN_LORD_MIN=20; DV_CU_MAX=40
+    DV_MODE=off; DV_AGENTS=-; DV_FOREIGN_KARO_MIN=10; DV_FOREIGN_LORD_MIN=20; DV_CU_MAX=40; DV_T=000
     if [ "${AGENT_ID:-}" = "shogun" ]; then return 1; fi
     grep -qE '^delivery_verify:' "$SCRIPT_DIR/config/settings.yaml" 2>/dev/null || return 1
-    local line m a k l c
-    line=$(_read_delivery_verify_settings) || line="off - 10 20 40"
-    read -r m a k l c <<< "$line" || true
+    local line m a k l c t
+    line=$(_read_delivery_verify_settings) || line="off - 10 20 40 000"
+    read -r m a k l c t <<< "$line" || true
+    case "${t:-000}" in [01][01][01]) DV_T=${t:-000} ;; *) DV_T=000 ;; esac
     case "${m:-off}" in observe|enforce) DV_MODE=$m ;; *) DV_MODE=off ;; esac
     DV_AGENTS="${a:--}"
     DV_FOREIGN_KARO_MIN=$(_bg_posint "${k:-10}" 10)
@@ -1069,6 +1076,13 @@ _dv_load() {
     return 0
 }
 _dv_active() { _dv_load; }
+
+# _dv_test_flag <環境変数名> <位置 1-3> — 試験の口が有効なら 0。環境変数が 1、または settings の test 鍵(DV_T の該当桁)が 1 の時(OR)。
+# DV_T は直近の _dv_load の値。鍵が無ければ 000 なので、環境変数だけが効く(従来どおり)。
+_dv_test_flag() {
+    [ "${!1:-0}" = "1" ] && return 0
+    [ "${DV_T:$(($2 - 1)):1}" = "1" ]
+}
 
 # _wk_startup_prompt_text — 起動の口上の文(send_startup_prompt と同じ文。送らずに読み出す用)
 _wk_startup_prompt_text() {
@@ -1250,7 +1264,7 @@ _dv_karo_inbox() {
 # _dv_lord_ntfy <種別> <本文> — 殿へ ntfy(既存の _bg_notify 経由)。DV_TEST_NTFY_TAG=1 なら本文の頭に [試験]。0=送れた
 _dv_lord_ntfy() {
     local kind="$1" msg="$2"
-    if [ "${DV_TEST_NTFY_TAG:-0}" = "1" ]; then msg="[試験] ${msg}"; fi
+    if _dv_test_flag DV_TEST_NTFY_TAG 3; then msg="[試験] ${msg}"; fi
     _bg_notify "dv_${kind}" "$msg"
 }
 # _dv_journal_line <結果> <残った字の先頭> — decisions_journal に写す 1 行(見張り役は journal を直に書かず、家老の inbox に入れる)
@@ -1266,6 +1280,10 @@ _dv_report() {
     echo "[$(date)] [DELIVERY-RECOVER] agent=$AGENT_ID port=${WK_PORT:-?} head=\"${head}\" cu=${cu} result=${result}" >&2
     case "$result" in
         retry_failed|aborted_noprogress|observed_residue) notice=1 ;;
+        clear_undelivered)
+            # /clear ほかが届かなかった(C-u で消したのみ)。家老へ 1 通だけ(殿へは出さぬ・同じ止まりの既出の知らせとは別の事柄ゆえ抑えぬ)
+            _dv_karo_inbox "見張り役より: ${AGENT_ID}への ${WK_PORT:-cli-command} が入力欄に残っていたため C-u で消した。clear_command が届かず(文脈は消えておらぬ)。必要なら clear_command を出し直せ。見張り役は /clear を打ち直さず、inboxN も打たぬ。journal 用の 1 行: ${jl}" || true
+            return 0 ;;
     esac
     if [ "$notice" -eq 0 ]; then
         _dv_karo_inbox "見張り役より(記録): ${AGENT_ID}の入力欄に残りがあった(${result})。journal 用の 1 行: ${jl}" || true
@@ -1372,12 +1390,12 @@ _dv_residue_ready() {
 # 列の途中(pending)の Enter が『❯ が見えぬ=undetermined』で止められた時、入力欄が陣の文だけなら Enter を許す。
 # enforce の時だけ。DV_TEST_DISABLE_PREVENT=1 で切れる(検知と送り直しだけを試す)。0=許す。
 _dv_prevent_allows() {
-    if [ "${DV_TEST_DISABLE_PREVENT:-0}" = "1" ]; then return 1; fi
     if [ "${1:-}" != "Enter" ] || [ "$#" -ne 1 ]; then return 1; fi
     if [ -z "${WK_SENT_TEXT:-}" ]; then return 1; fi
     if [ "${WK_LAST_CLASS:-}" != "undetermined" ]; then return 1; fi
     _dv_load || return 1
     if [ "$DV_MODE" != "enforce" ]; then return 1; fi
+    if _dv_test_flag DV_TEST_DISABLE_PREVENT 1; then return 1; fi   # settings の鍵を読むため _dv_load の後
     wk_input_box "$WK_SENT_TEXT" >/dev/null
     if [ "$WK_BOX_CLASS" != "ours" ] || [ "$WK_BOX_BUSY" = "1" ]; then return 1; fi
     echo "[$(date)] [DELIVERY-PREVENT] agent=$AGENT_ID port=${WK_PORT:-?} screen=undetermined box=ours scrolled=$WK_BOX_SCROLLED rows=$WK_BOX_ROWS — ❯ は見えぬが入力欄は陣の文だけ。Enter を許す" >&2
@@ -1446,6 +1464,15 @@ _dv_recover_inner() {
         cu=$((cu + 1))
         sleep 0.6
     done
+    # cmd_309 T1b-1: /clear ほかの送り口(cli-command:*)は C-u の消しまでで止める。inboxN を打つと /clear の代わりに
+    # 合図が入り、文脈の消去が黙って抜ける(QC1 指摘 1)。家老へ『届かず・出し直しを』と 1 通。/clear は打ち直さぬ(S-53 の外)。
+    case "$port" in
+        cli-command:*)
+            WK_DV_RESULT=clear_undelivered
+            _dv_report clear_undelivered "$head" "$cu"
+            _dv_episode_clear
+            return 1 ;;
+    esac
     # 空になった: 合図 inboxN を 1 回だけ(文字と Enter は別の呼び出し)
     local n
     n=$(_dv_unread_n)
@@ -1458,8 +1485,8 @@ _dv_recover_inner() {
         return 1
     fi
     sleep 0.5
-    if [ "${DV_TEST_DROP_RETRY_ENTER:-0}" = "1" ]; then
-        echo "[$(date)] [DELIVERY-RECOVER] agent=$AGENT_ID port=$port — DV_TEST_DROP_RETRY_ENTER=1: 送り直しの Enter を落とす(試験)" >&2
+    if _dv_test_flag DV_TEST_DROP_RETRY_ENTER 2; then
+        echo "[$(date)] [DELIVERY-RECOVER] agent=$AGENT_ID port=$port — drop_retry_enter(DV_TEST_DROP_RETRY_ENTER=1 または settings の test 鍵): 送り直しの Enter を落とす(試験)" >&2
     else
         wk_send_soft Enter || true
     fi
@@ -1736,12 +1763,12 @@ send_cli_command() {
         return 1
     fi
     # cmd_309: 送った後に入力欄が空になったかを確かめる(off では即戻り)。残りが陣の文だけ・他人の字・読めぬ時は、
-    # 後続(3秒待ち・起動の口上)へ進まぬ: 陣の文だけ=送り直しの有無を問わず 0、他人の字・読めぬ=1(次の周期で再判定)
+    # 後続(3秒待ち・起動の口上)へ進まぬ: いずれも 1 で戻す(clear_sent を立てぬ・次の周期で再判定)
     local dv_rc=0
     wk_verify_delivered "$actual_cmd" "cli-command:${cmd%% *}" || dv_rc=$?
+    # T1b-1: 陣の文だけ残(dv_rc=1)でも 1 で戻す。呼び手が clear_sent を立てて AUTO-RECOVERY を積むと、/clear されぬまま起こされる
     case "$dv_rc" in
         0) ;;
-        1) return 0 ;;
         *) return 1 ;;
     esac
 
