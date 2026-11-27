@@ -1,0 +1,24 @@
+
+           Claude Code v2.1.332
+ ▐▛███▛█   Sonnet 5.5 with high effort
+▝▜██████▀  Claude Max
+ ▝▝   ▝▝   ~/projects/multi-agent-shogun
+
+
+❯ /clear
+
+❯ inbox8
+
+● Reading 1 file, running 1 shell command…
+  ⎿  $ tmux display-message -t "$TMUX_PANE" -p
+     '#{@agent_id}'
+
+
+
+✢ 城の天井裏から拍手が聞こえる… (3s)
+⚔ 足軽三番                                      [-]
+
+────────────────────────────────────────────────────
+❯ 
+────────────────────────────────────────────────────
+  ⏵⏵ bypass permissions on · esc to interrupt
