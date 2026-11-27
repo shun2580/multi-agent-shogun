@@ -302,6 +302,22 @@ WK_ABOVE_LINES=${WK_ABOVE_LINES:-4}          # 入力欄の上で作業中の目
 WK_BELOW_MAX=${WK_BELOW_MAX:-4}              # 入力欄の下に許す行数(罫線・状態行)
 WK_STARTUP_WAIT_TRIES=${WK_STARTUP_WAIT_TRIES:-6}   # /clear 後に待機のプロンプトを待つ回数(5秒ごと)
 
+# ─── Delivery verify config (cmd_309) ───
+# 送った文(起動の口上・合図・/clear)が入力欄に残って黙って止まる事故への備え。flag は config/settings.yaml の
+# delivery_verify: 節(tick ごとに読む)。節が無い・読めぬ・誤記は off=この節の関数に一切入らず、今の版と同じ振る舞い。
+#   mode: off | observe(検知・記録・知らせ。キーは送らぬ) | enforce(予防と、陣の文だけの時の C-u の消しと送り直しも)
+#   agents: 空=全員(将軍は mode に関わらず常に除外) / [ashigaru3, ...]=その足軽だけ
+#   foreign_karo_minutes(既定10) / foreign_lord_minutes(既定20) / cu_max(既定40)
+# 試験用の口(本番では使わぬ):
+#   DV_TEST_DISABLE_PREVENT=1     予防(pending の Enter を ours で許す)を切る(検知と送り直しだけを試す)
+#   DV_TEST_DROP_RETRY_ENTER=1    送り直しの合図の Enter を落とす(送り直しの失敗を試す)
+#   DV_TEST_NTFY_TAG=1            殿への ntfy の本文の頭に [試験] を付ける
+DV_MODE=off
+DV_AGENTS=-
+DV_FOREIGN_KARO_MIN=10
+DV_FOREIGN_LORD_MIN=20
+DV_CU_MAX=40
+
 _now_epoch() { echo "${INBOX_WATCHER_TEST_NOW:-$(date +%s)}"; }
 
 # ─── Nudge throttle ───
@@ -922,16 +938,20 @@ wk_screen_class() { _wk_classify "$@"; echo "$WK_CLASS_RESULT"; }
 # wk_pane_ready [empty|pending] — idle と言い切れるときだけ 0。結果の分類を WK_LAST_CLASS に残す。
 WK_LAST_CLASS=""
 WK_SEQ_OPEN=0       # 1=この列で既に1キー送った(以降は pending で判定する)
+WK_RESIDUE=0        # cmd_309: 1=残りを消す・送り直す間(関門は residue 型で判定する)
+WK_SENT_TEXT=""     # cmd_309: この列で打つ陣の文(口上・合図・/clear)。予防の判定が読む
 WK_REFUSED=0        # 直近の列で見送りがあったか
 WK_PORT=""          # 送信口の名前(ログ用)
 wk_pane_ready() {
+    # cmd_309: residue 型(入力欄が ours/empty の時だけ idle)。wk_recover_residue の間(WK_RESIDUE=1)だけ使われる
+    if [ "${1:-empty}" = "residue" ]; then _dv_residue_ready; return; fi
     _wk_classify "${1:-empty}"
     WK_LAST_CLASS="$WK_CLASS_RESULT"
     [ "$WK_LAST_CLASS" = "idle" ]
 }
 
 # wk_begin_seq <送信口> — キー列の頭。以降の wk_send_keys の最初の1キーは mode=empty で判定する。
-wk_begin_seq() { WK_PORT="${1:-?}"; WK_SEQ_OPEN=0; WK_REFUSED=0; }
+wk_begin_seq() { WK_PORT="${1:-?}"; WK_SEQ_OPEN=0; WK_REFUSED=0; WK_SENT_TEXT=""; }
 
 # wk_log_withheld — 見送りの記録(秘匿値なし。待機の目印は参考として併記)
 wk_log_withheld() {
@@ -947,10 +967,14 @@ wk_send_keys() {
     local mode=empty
     WK_CALL_REFUSED=0
     if [ "${WK_SEQ_OPEN:-0}" = "1" ]; then mode=pending; fi
+    if [ "${WK_RESIDUE:-0}" = "1" ]; then mode=residue; fi   # cmd_309: 残りを消す・送り直す間だけ
     if ! wk_pane_ready "$mode"; then
-        WK_REFUSED=1; WK_CALL_REFUSED=1
-        wk_log_withheld "$mode"
-        return 1
+        # cmd_309 §2.3 の予防: 列の途中の Enter だけ、❯ が見えなくても入力欄が陣の文だけなら許す(enforce の時だけ)
+        if ! { [ "$mode" = "pending" ] && _dv_prevent_allows "$@"; }; then
+            WK_REFUSED=1; WK_CALL_REFUSED=1
+            wk_log_withheld "$mode"
+            return 1
+        fi
     fi
     WK_SEQ_OPEN=1
     timeout 5 tmux send-keys -t "$PANE_TARGET" "$@" 2>/dev/null
@@ -976,6 +1000,564 @@ wk_gate() {
     WK_REFUSED=1
     wk_log_withheld empty
     return 1
+}
+
+# ─── Delivery verify (cmd_309) ───
+# 見張り役の三つの送り口(起動の口上・合図・/clear)が『送った後に入力欄が空になったか』を確かめず、止められても黙って
+# 終わる穴(2026-11-27: 足軽3・6 は口上が入力欄に残って 1 時間半止まり、軍師は他人の字が残って 31 分止まった)を塞ぐ。
+#   wk_input_box          入力欄を❯の印でなく『上下二本の横罫線の枠』で読む → empty|ours|foreign|unknown
+#   wk_verify_delivered   Enter の後に 2 回(1.0 秒おき)読み、届いた/陣の文だけ残る/他人の字/読めぬ を分ける
+#   wk_recover_residue    陣の文だけが残る時、C-u を『空になるまで』(上限 cu_max)送り、inboxN を 1 回だけ打ち直す
+#   _dv_tick              busy_guard_tick の末尾から。他人の字・読めぬ・残りが居座るのを、設定の分数で家老・殿へ知らせる
+# 全て config/settings.yaml の delivery_verify.mode が observe/enforce の時だけ動く(既定 off=ここへ一切入らぬ)。
+# 将軍の pane・Claude 以外の CLI には入らぬ。新しい関数が送るキーは C-u と Enter だけ(中断・強制終了・pane の作り直しの類は
+# 使わぬ)。送り口は wk_send_keys の 1 本のまま。他人の字は触らず知らせるだけ。
+# 状態は busy_guard の状態ファイルに同居(dv_* の鍵。0 の鍵は書かぬ=off の時に状態ファイルの中身も変わらぬ)。
+
+# _read_delivery_verify_settings — 『<mode> <agents(カンマ区切り・無ければ -)> <家老分> <殿分> <cu_max>』を1行で出す。
+# 節が無い・読めぬ・mode が observe/enforce 以外・agents の型が不正は『off - 10 20 40』(安全側)。
+_read_delivery_verify_settings() {
+    "$SCRIPT_DIR/.venv/bin/python3" -c "
+import re, yaml
+def posint(v, d, cap=None):
+    if isinstance(v, int) and not isinstance(v, bool) and v > 0:
+        return min(v, cap) if cap else v
+    return d
+mode, agents, k, l, c = 'off', '-', 10, 20, 40
+try:
+    with open('${SCRIPT_DIR}/config/settings.yaml', encoding='utf-8') as f:
+        data = yaml.safe_load(f) or {}
+    sec = data.get('delivery_verify')
+    if isinstance(sec, dict):
+        m = sec.get('mode')
+        mode = m if isinstance(m, str) and m in ('observe', 'enforce') else 'off'
+        ag = sec.get('agents')
+        if ag is None:
+            ag = []
+        if isinstance(ag, list) and all(isinstance(a, str) and re.fullmatch(r'[A-Za-z0-9_]+', a) for a in ag):
+            agents = ','.join(ag) or '-'
+        else:
+            mode = 'off'
+        k = posint(sec.get('foreign_karo_minutes'), 10)
+        l = posint(sec.get('foreign_lord_minutes'), 20)
+        c = posint(sec.get('cu_max'), 40, 100)
+except Exception:
+    mode, agents, k, l, c = 'off', '-', 10, 20, 40
+print(mode, agents, k, l, c)
+" 2>/dev/null || echo "off - 10 20 40"
+}
+
+# _dv_load — 設定を読み DV_* に入れる。0=この agent で有効(observe/enforce)。1=無効(off・対象外・将軍・Claude 以外)。
+# 無効のときは何も出さず何もせぬ。settings.yaml に delivery_verify: 節が無ければ python を起こさず即 1。
+_dv_load() {
+    DV_MODE=off; DV_AGENTS=-; DV_FOREIGN_KARO_MIN=10; DV_FOREIGN_LORD_MIN=20; DV_CU_MAX=40
+    if [ "${AGENT_ID:-}" = "shogun" ]; then return 1; fi
+    grep -qE '^delivery_verify:' "$SCRIPT_DIR/config/settings.yaml" 2>/dev/null || return 1
+    local line m a k l c
+    line=$(_read_delivery_verify_settings) || line="off - 10 20 40"
+    read -r m a k l c <<< "$line" || true
+    case "${m:-off}" in observe|enforce) DV_MODE=$m ;; *) DV_MODE=off ;; esac
+    DV_AGENTS="${a:--}"
+    DV_FOREIGN_KARO_MIN=$(_bg_posint "${k:-10}" 10)
+    DV_FOREIGN_LORD_MIN=$(_bg_posint "${l:-20}" 20)
+    DV_CU_MAX=$(_bg_posint "${c:-40}" 40)
+    if [ "$DV_MODE" = "off" ]; then return 1; fi
+    if [ "$DV_AGENTS" != "-" ]; then
+        case ",${DV_AGENTS}," in *",${AGENT_ID},"*) ;; *) return 1 ;; esac
+    fi
+    if [ "$(get_effective_cli_type 2>/dev/null)" != "claude" ]; then return 1; fi
+    return 0
+}
+_dv_active() { _dv_load; }
+
+# _wk_startup_prompt_text — 起動の口上の文(send_startup_prompt と同じ文。送らずに読み出す用)
+_wk_startup_prompt_text() {
+    local t=""
+    if type get_startup_prompt &>/dev/null; then
+        t=$(get_startup_prompt "$AGENT_ID" 2>/dev/null || true)
+    fi
+    if [[ -z "$t" ]]; then
+        t="Session Start — do ALL of this in one turn, do NOT stop early: 1) tmux display-message to identify yourself. 2) Read queue/tasks/${AGENT_ID}.yaml. 3) Read queue/inbox/${AGENT_ID}.yaml, mark read:true. 4) Read context_files. 5) Execute the assigned task to completion — edit files, run commands, write reports. Keep working until done."
+    fi
+    printf '%s' "$t"
+}
+
+# ─── wk_input_box ───
+# 一度の capture-pane -p -e から、画面の一番下の入力欄の『枠』を読む。❯ の印・行の数・幅・`↑ N more` の文言には頼らず、
+# 「入力欄は二本の横罫線に挟まれ、その下に状態行(3行まで)がある」ことだけに頼る。枠が読めぬ型の画面は unknown に倒れる
+# (=キーは送らず知らせる側)。下から最初の二本の罫線の間しか読まぬので、会話の履歴の `❯ /clear` は入らぬ。
+#   wk_input_box [<陣が打った文>...]  — 標準出力に 4 値の 1 つ(empty|ours|foreign|unknown)。現在の shell に次を残す:
+#     WK_BOX_CLASS    同じ 4 値
+#     WK_BOX_WHY      unknown の訳(capfail=画面を取れぬ・noframe=枠が二本そろわぬ・toolong=枠の間が12行超・confirm=確認画面の文言)
+#     WK_BOX_TEXT     入力欄の中身(空白を全て抜いて一続き)  WK_BOX_HEAD  その先頭 40 字(空白は 1 つに畳む・知らせ用)
+#     WK_BOX_SCROLLED 1=上の枠に `↑ N more`(見えぬ行がある)  WK_BOX_HIDDEN  その N  WK_BOX_ROWS  枠の間の行数
+#     WK_BOX_BUSY     1=画面の最終行に `esc to interrupt` 等(働き始めている)  WK_BOX_PLACEHOLDER  1=薄字の提案文だけ(=empty)
+#   ours = 中身(空白抜き)が、渡された文(空白抜き)・`inboxN`・`/clear` `/new` `/new-chat` `x` のいずれかに
+#          (a)一字違わず合う (b)3 字以上の先頭の一部 (c)12 字以上の連続した一部、のとき。
+#   foreign = 中身があり ours でも empty でもない(他人の字・陣の文に他の字が混じる)。
+WK_BOX_CLASS=""; WK_BOX_WHY=""; WK_BOX_TEXT=""; WK_BOX_HEAD=""; WK_BOX_SCROLLED=0; WK_BOX_HIDDEN=0
+WK_BOX_ROWS=0; WK_BOX_BUSY=0; WK_BOX_PLACEHOLDER=0
+# 罫線: 属性を落とした行で、─(→\x01)が 3 つ以上続き、間に `↑ N more`/`↓ N more`(↑→\x02 ↓→\x03)を含んでよい。合計 8 本以上は別に数える
+_WK_BOX_BORDER_RE=$'^[[:space:]]*\x01{3,}([[:space:]]*([\x02\x03])[[:space:]]*([0-9]+)[[:space:]]*more[[:space:]]*\x01*)?[[:space:]]*$'
+wk_input_box() {
+    WK_BOX_CLASS=unknown; WK_BOX_WHY=""; WK_BOX_TEXT=""; WK_BOX_HEAD=""; WK_BOX_SCROLLED=0; WK_BOX_HIDDEN=0
+    WK_BOX_ROWS=0; WK_BOX_BUSY=0; WK_BOX_PLACEHOLDER=0
+    local cap rc=0
+    cap=$(timeout 2 tmux capture-pane -t "$PANE_TARGET" -p -e 2>/dev/null) || rc=$?
+    if [ "$rc" -ne 0 ]; then WK_BOX_WHY=capfail; echo "$WK_BOX_CLASS"; return 0; fi
+
+    local -a RAW=() PLN=()
+    mapfile -t RAW <<< "$cap"
+    mapfile -t PLN < <(wk_strip_ansi <<< "$cap" | LC_ALL=C sed $'s/\xe2\x94\x80/\x01/g; s/\xe2\x86\x91/\x02/g; s/\xe2\x86\x93/\x03/g')
+    local i n=${#PLN[@]} l
+    for ((i = 0; i < n; i++)); do l="${PLN[i]}"; PLN[i]="${l%"${l##*[![:space:]]}"}"; done
+    while [ "$n" -gt 0 ] && [ -z "${PLN[n-1]}" ]; do n=$((n - 1)); done
+    if [ "$n" -eq 0 ]; then WK_BOX_WHY=noframe; echo "$WK_BOX_CLASS"; return 0; fi
+
+    if grep -qiE -- "$WK_BUSYBAR_RE" <<< "${PLN[n-1]}"; then WK_BOX_BUSY=1; fi
+
+    # 下の枠: 末尾から(状態行 3 行まで許して)最初の罫線の行
+    local b=-1 u=-1 d lo
+    lo=$((n - 4)); if [ "$lo" -lt 0 ]; then lo=0; fi
+    for ((i = n - 1; i >= lo; i--)); do
+        if [[ "${PLN[i]}" =~ $_WK_BOX_BORDER_RE ]]; then
+            d="${PLN[i]//[^$'\x01']/}"
+            if [ "${#d}" -ge 8 ]; then b=$i; break; fi
+        fi
+    done
+    if [ "$b" -lt 0 ]; then WK_BOX_WHY=noframe; echo "$WK_BOX_CLASS"; return 0; fi
+    # 上の枠: 下の枠の上の最初の罫線の行(12 行を超える所までは探す)
+    lo=$((b - 14)); if [ "$lo" -lt 0 ]; then lo=0; fi
+    for ((i = b - 1; i >= lo; i--)); do
+        if [[ "${PLN[i]}" =~ $_WK_BOX_BORDER_RE ]]; then
+            d="${PLN[i]//[^$'\x01']/}"
+            if [ "${#d}" -ge 8 ]; then
+                u=$i
+                if [ "${BASH_REMATCH[2]}" = $'\x02' ]; then WK_BOX_SCROLLED=1; WK_BOX_HIDDEN="${BASH_REMATCH[3]:-0}"; fi
+                break
+            fi
+        fi
+    done
+    if [ "$u" -lt 0 ]; then WK_BOX_WHY=noframe; echo "$WK_BOX_CLASS"; return 0; fi
+    WK_BOX_ROWS=$((b - u - 1))
+    if [ "$WK_BOX_ROWS" -lt 1 ]; then WK_BOX_WHY=noframe; echo "$WK_BOX_CLASS"; return 0; fi
+    if [ "$WK_BOX_ROWS" -gt 12 ]; then WK_BOX_WHY=toolong; echo "$WK_BOX_CLASS"; return 0; fi
+
+    # 入力欄の中身: 1 行目の頭の印(❯ › >)を落とし、空白を全て抜いて一続きにする(折り返しの切れ目・字下げを消す)
+    local r t all="" joined="" nonblank=0
+    for ((r = u + 1; r < b; r++)); do
+        t="${PLN[r]}"
+        if [ "$r" -eq $((u + 1)) ]; then
+            t="${t#"${t%%[![:space:]]*}"}"
+            case "$t" in
+                "❯"*) t="${t#❯}" ;;
+                "›"*) t="${t#›}" ;;
+                "> "*) t="${t#>}" ;;
+            esac
+        fi
+        if [[ "$t" =~ [^[:space:]] ]]; then nonblank=$((nonblank + 1)); fi
+        t="${t#"${t%%[![:space:]]*}"}"
+        joined+="${joined:+ }${t}"
+        all+="${t//[[:space:]]/}"
+    done
+    # 薄字の提案文だけ(1 行・全字が SGR 2)なら空と見なす
+    if [ -n "$all" ] && [ "$nonblank" -eq 1 ] && wk_prompt_is_dim_placeholder "${RAW[u+1]:-}"; then
+        WK_BOX_PLACEHOLDER=1; all=""
+    fi
+    WK_BOX_TEXT="$all"
+    joined="${joined//\"/\'}"; joined="${joined//[[:cntrl:]]/ }"
+    WK_BOX_HEAD="${joined:0:40}"
+
+    # 確認画面: 枠の外の末尾 8 行(空行を除く)に確認の文言。確認画面は枠が別の形ゆえ触らず unknown
+    local -a OUT=(); local k=0
+    for ((i = n - 1; i >= 0 && k < 8; i--)); do
+        if [ "$i" -gt "$u" ] && [ "$i" -lt "$b" ]; then continue; fi
+        if [ -n "${PLN[i]}" ]; then OUT+=("${PLN[i]}"); k=$((k + 1)); fi
+    done
+    if grep -qiE -- "$BUSYGUARD_CONFIRM_RE" < <(printf '%s\n' "${OUT[@]}"); then
+        WK_BOX_CLASS=unknown; WK_BOX_WHY=confirm; echo "$WK_BOX_CLASS"; return 0
+    fi
+
+    if [ -z "$all" ]; then WK_BOX_CLASS=empty; echo "$WK_BOX_CLASS"; return 0; fi
+
+    # ours: 陣が打った決まった文の(空白抜きの)一部か
+    local s cand ours=0
+    if [[ "$all" =~ ^inbox[0-9]+$ ]] || [[ "$all" == "/clear" || "$all" == "/new" || "$all" == "/new-chat" || "$all" == "x" ]]; then ours=1; fi
+    if [ "$ours" -eq 0 ]; then
+        for s in "$@"; do
+            cand="${s//[[:space:]]/}"
+            [ -n "$cand" ] || continue
+            if [ "$cand" = "$all" ]; then ours=1; break; fi
+            if [ "${#all}" -ge 3 ] && [[ "$cand" == "$all"* ]]; then ours=1; break; fi
+            if [ "${#all}" -ge 12 ] && [[ "$cand" == *"$all"* ]]; then ours=1; break; fi
+        done
+    fi
+    if [ "$ours" -eq 1 ]; then WK_BOX_CLASS=ours; echo "$WK_BOX_CLASS"; return 0; fi
+    # 他人の字: 字そのものに確認の文言があるなら確認画面を疑って触らぬ(どちらでも送らぬ側)
+    if grep -qiE -- "$BUSYGUARD_CONFIRM_RE" <<< "$joined"; then
+        WK_BOX_CLASS=unknown; WK_BOX_WHY=confirm; echo "$WK_BOX_CLASS"; return 0
+    fi
+    WK_BOX_CLASS=foreign
+    echo "$WK_BOX_CLASS"
+    return 0
+}
+
+# ─── 状態(busy_guard の状態ファイルに同居・0 の鍵は書かぬ) ───
+#   dv_stuck   送りの止まりを記録した時刻(STALLED-TASK が時計を捨てぬ目印)
+#   dv_retry   この止まりで送り直しをした時刻(同じ止まりにつき 1 回。見張り役の再起動をまたいで重ねぬ)
+#   dv_imm     この止まりで即時の知らせ(家老 inbox + 殿 ntfy)を出した時刻(同じ止まりにつき 1 通)
+#   dv_since / dv_sig  他人の字・読めぬ・居座る残りが同じ中身で続く開始時刻・中身の署名
+#   dv_karo_sent / dv_lord_sent / dv_karo_attempt / dv_lord_attempt  分数の知らせの送信・試行の時刻
+# _bg_load / _bg_save(別所)が上の BG_DV_* を読み書きする。以下は『読む→変える→書く』を1回で行う小さな口。
+_dv_state_zero() {
+    BG_DV_STUCK=0; BG_DV_RETRY=0; BG_DV_IMM=0; BG_DV_SINCE=0; BG_DV_SIG=0
+    BG_DV_KARO_SENT=0; BG_DV_LORD_SENT=0; BG_DV_KARO_ATTEMPT=0; BG_DV_LORD_ATTEMPT=0
+}
+_dv_state_any() {
+    [ "$((BG_DV_STUCK + BG_DV_RETRY + BG_DV_IMM + BG_DV_SINCE + BG_DV_KARO_SENT + BG_DV_LORD_SENT))" -gt 0 ]
+}
+# _dv_mark_stuck — 止まりを記す(STALLED-TASK の目印)
+_dv_mark_stuck() {
+    _bg_load
+    if [ "$BG_DV_STUCK" -eq 0 ]; then BG_DV_STUCK=$(_now_epoch); _bg_save; fi
+    return 0
+}
+# _dv_episode_clear — 入力欄が空になった(届いた・直った)。止まりの記録を全て戻す
+_dv_episode_clear() {
+    _bg_load
+    if _dv_state_any; then
+        _dv_state_zero
+        _bg_save
+        echo "[$(date)] [DELIVERY-CLEAR] agent=$AGENT_ID port=${WK_PORT:-tick} — 入力欄が空になった。止まりの記録を戻した" >&2
+    fi
+    return 0
+}
+
+# ─── 知らせ ───
+# _dv_karo_inbox <本文> — 家老へ inbox(from=inbox_watcher・type=info。キーは打たぬ)。0=送れた。家老自身の見張り役は送らぬ(1)
+_dv_karo_inbox() {
+    if [ "$AGENT_ID" = "karo" ]; then return 1; fi
+    local rc=0
+    timeout 20 bash "${SCRIPT_DIR}/scripts/inbox_write.sh" karo "$1" info inbox_watcher \
+        --task_id="deliveryverify_${AGENT_ID}" >/dev/null 2>&1 || rc=$?
+    if [ "$rc" -eq 0 ]; then
+        echo "[$(date)] [DELIVERY-NOTICE] agent=$AGENT_ID to=karo rc=0 — inbox_write.sh で家老へ送った(from=inbox_watcher type=info)" >&2
+    else
+        echo "[$(date)] [DELIVERY-NOTICE] agent=$AGENT_ID to=karo rc=$rc — 家老への inbox_write.sh が失敗した" >&2
+    fi
+    return "$rc"
+}
+# _dv_lord_ntfy <種別> <本文> — 殿へ ntfy(既存の _bg_notify 経由)。DV_TEST_NTFY_TAG=1 なら本文の頭に [試験]。0=送れた
+_dv_lord_ntfy() {
+    local kind="$1" msg="$2"
+    if [ "${DV_TEST_NTFY_TAG:-0}" = "1" ]; then msg="[試験] ${msg}"; fi
+    _bg_notify "dv_${kind}" "$msg"
+}
+# _dv_journal_line <結果> <残った字の先頭> — decisions_journal に写す 1 行(見張り役は journal を直に書かず、家老の inbox に入れる)
+_dv_journal_line() {
+    printf '%s %s %s port=%s 残った字の先頭「%s」 結果=%s' "$(date '+%Y-%m-%d %H:%M:%S')" "${AGENT_ID}" "${PANE_TARGET}" "${WK_PORT:-?}" "$2" "$1"
+}
+# _dv_report <結果> <残った字の先頭> <C-u の回数> — wk_recover_residue の結果の記帳と知らせ(§2.4・§2.5)
+#   ok / aborted_foreign : 家老へ記録の inbox(journal 用の 1 行つき)だけ。aborted_foreign の殿への知らせは _dv_tick の分数で。
+#   retry_failed / aborted_noprogress : 家老 inbox + 殿 ntfy を即座に・同じ止まりにつき 1 通。
+_dv_report() {
+    local result="$1" head="$2" cu="${3:-0}" jl now notice=0
+    jl=$(_dv_journal_line "$result" "$head")
+    echo "[$(date)] [DELIVERY-RECOVER] agent=$AGENT_ID port=${WK_PORT:-?} head=\"${head}\" cu=${cu} result=${result}" >&2
+    case "$result" in
+        retry_failed|aborted_noprogress|observed_residue) notice=1 ;;
+    esac
+    if [ "$notice" -eq 0 ]; then
+        _dv_karo_inbox "見張り役より(記録): ${AGENT_ID}の入力欄に残りがあった(${result})。journal 用の 1 行: ${jl}" || true
+        return 0
+    fi
+    now=$(_now_epoch)
+    _bg_load
+    if [ "$BG_DV_IMM" -gt 0 ]; then
+        echo "[$(date)] [DELIVERY-NOTICE] agent=$AGENT_ID kind=$result suppressed — 同じ止まりで既に知らせた" >&2
+        return 0
+    fi
+    local sent=0 karo_msg lord_msg
+    karo_msg="見張り役より: ${AGENT_ID}への送りが入力欄に残ったまま直らぬ(${result}・C-u ${cu}回)。キーはこれ以上送らぬ。画面を読み(読むだけ)、S-53 で人の手を入れてよい。journal 用の 1 行: ${jl}"
+    lord_msg="🚨 ${AGENT_ID}の入力欄に送りが残ったまま直らぬ(${WK_PORT:-?}・${result}・残り「${head}」)。家老へ inbox で知らせた"
+    if _dv_karo_inbox "$karo_msg"; then sent=1; fi
+    if _dv_lord_ntfy "$result" "$lord_msg"; then sent=1; fi
+    if [ "$sent" -eq 1 ]; then BG_DV_IMM=$now; _bg_save; fi
+    return 0
+}
+
+# ─── wk_verify_delivered ───
+# wk_verify_delivered <送った文> [<送信口>] [enter_withheld] — 送った後に入力欄が空になったかを確かめる。
+#   Enter の 1.0 秒後・2.0 秒後に wk_input_box を最大 2 回読み(描きの遅れの誤検知を避ける)、
+#     どちらかで empty、または最終行が働き始め(esc to interrupt)  → 届いた  [DELIVERY-OK]
+#     どちらかで foreign                                              → 届かず・他人の字(触らぬ。分数の知らせは _dv_tick)
+#     2 回とも ours                                                    → 届かず・陣の文だけ(enforce なら wk_recover_residue)
+#     それ以外(unknown が絡む)                                         → 読めぬ(触らぬ。分数の知らせは _dv_tick)
+#   第3引数 enter_withheld = 列の途中で Enter を関門に止められた(文字は入ったが Enter が出ぬ)。stage=enter_withheld と記す。
+# 返り値(結果は WK_DV_RESULT にも): 0=届いた(または無効) 1=陣の文だけ残った(送り直しの成否は問わぬ) 2=他人の字 3=読めぬ
+# mode が off・対象外・将軍・Claude 以外では何もせず 0 を返す。呼び側は set -e に備え `|| true` か戻り値の case で受ける。
+WK_DV_RESULT=""
+wk_verify_delivered() {
+    local sent="${1:-}" port="${2:-${WK_PORT:-?}}" how="${3:-after_enter}"
+    WK_DV_RESULT=""
+    _dv_active || return 0
+    [ -n "$port" ] && WK_PORT="$port"
+    local startup i nours=0 nforeign=0 nunk=0 head=""
+    startup=$(_wk_startup_prompt_text)
+    for i in 1 2; do
+        sleep 1.0
+        wk_input_box "$sent" "$startup" >/dev/null
+        if [ "$WK_BOX_CLASS" = "empty" ] || [ "$WK_BOX_BUSY" = "1" ]; then
+            WK_DV_RESULT=ok
+            echo "[$(date)] [DELIVERY-OK] agent=$AGENT_ID port=$port box=$WK_BOX_CLASS busy_line=$WK_BOX_BUSY read=$i — 送りは入力欄から出た" >&2
+            _dv_episode_clear
+            return 0
+        fi
+        head="$WK_BOX_HEAD"
+        case "$WK_BOX_CLASS" in
+            ours) nours=$((nours + 1)) ;;
+            foreign) nforeign=$((nforeign + 1)) ;;
+            *) nunk=$((nunk + 1)) ;;
+        esac
+    done
+    local kind=unreadable rc=3
+    if [ "$nforeign" -gt 0 ]; then kind=foreign; rc=2
+    elif [ "$nours" -eq 2 ]; then kind=ours; rc=1
+    fi
+    WK_DV_RESULT="$kind"
+    echo "[$(date)] [DELIVERY-STUCK] agent=$AGENT_ID port=$port stage=$how kind=$kind box=${WK_BOX_CLASS}${WK_BOX_WHY:+($WK_BOX_WHY)} scrolled=$WK_BOX_SCROLLED rows=$WK_BOX_ROWS head=\"${head}\" mode=$DV_MODE" >&2
+    _dv_mark_stuck
+    if [ "$kind" = "ours" ]; then
+        if [ "$DV_MODE" = "enforce" ]; then
+            wk_recover_residue "$port" "$sent" || true
+        else
+            _dv_report observed_residue "$head" 0
+        fi
+    fi
+    return "$rc"
+}
+
+# _dv_unread_n — 未読の件数(1 以上。読めぬ・0 のときは 1。合図 inboxN の N)
+_dv_unread_n() {
+    local info n
+    info=$(get_unread_count_fast 2>/dev/null) || info=""
+    n=$(printf '%s' "$info" | "$SCRIPT_DIR/.venv/bin/python3" -c "
+import sys, json
+try:
+    c = json.load(sys.stdin).get('count')
+    print(c if isinstance(c, int) and c > 0 else 1)
+except Exception:
+    print(1)
+" 2>/dev/null) || n=1
+    case "$n" in ''|*[!0-9]*) n=1 ;; esac
+    echo "$n"
+}
+
+# ─── 関門の residue 型 ───
+# 入力欄が empty か ours の時だけ idle(WK_RESIDUE=1 の間の全てのキー=C-u・合図・Enter に使う)。それ以外(foreign・unknown・
+# 最終行が働き始め)は idle でない=キーを送らぬ。既存の empty/pending の判定は変えぬ。
+WK_OURS=()
+_dv_residue_ready() {
+    wk_input_box ${WK_OURS[@]+"${WK_OURS[@]}"} >/dev/null
+    case "$WK_BOX_CLASS" in
+        empty|ours)
+            if [ "$WK_BOX_BUSY" = "1" ]; then WK_LAST_CLASS=working; return 1; fi
+            WK_LAST_CLASS=idle
+            return 0 ;;
+        *) WK_LAST_CLASS="box:${WK_BOX_CLASS}"; return 1 ;;
+    esac
+}
+
+# ─── 予防(§2.3) ───
+# 列の途中(pending)の Enter が『❯ が見えぬ=undetermined』で止められた時、入力欄が陣の文だけなら Enter を許す。
+# enforce の時だけ。DV_TEST_DISABLE_PREVENT=1 で切れる(検知と送り直しだけを試す)。0=許す。
+_dv_prevent_allows() {
+    if [ "${DV_TEST_DISABLE_PREVENT:-0}" = "1" ]; then return 1; fi
+    if [ "${1:-}" != "Enter" ] || [ "$#" -ne 1 ]; then return 1; fi
+    if [ -z "${WK_SENT_TEXT:-}" ]; then return 1; fi
+    if [ "${WK_LAST_CLASS:-}" != "undetermined" ]; then return 1; fi
+    _dv_load || return 1
+    if [ "$DV_MODE" != "enforce" ]; then return 1; fi
+    wk_input_box "$WK_SENT_TEXT" >/dev/null
+    if [ "$WK_BOX_CLASS" != "ours" ] || [ "$WK_BOX_BUSY" = "1" ]; then return 1; fi
+    echo "[$(date)] [DELIVERY-PREVENT] agent=$AGENT_ID port=${WK_PORT:-?} screen=undetermined box=ours scrolled=$WK_BOX_SCROLLED rows=$WK_BOX_ROWS — ❯ は見えぬが入力欄は陣の文だけ。Enter を許す" >&2
+    return 0
+}
+
+# ─── wk_recover_residue ───
+# wk_recover_residue <送信口> <送った文> — 入力欄に陣の決まった文だけが残る時の S-53 を機械で行う(enforce の時だけ呼ばれる)。
+#   1. wk_input_box が ours の間、C-u を 1 回ずつ送り、そのたびに読み直す。empty になれば消し終わり。
+#      foreign/unknown が見えたら即座にやめる(他人の字は消さぬ)=aborted_foreign。上限 cu_max 回、
+#      字数も `↑ N` も減らぬ回が 3 回続けば打ち切る=aborted_noprogress。
+#   2. 空になったら、合図 inbox<未読数> を打ち(wk_send_keys)、0.5 秒後に**別の呼び出しで** Enter を 1 回だけ。
+#      その後 2 回読んで、空か働き始めなら result=ok。残れば result=retry_failed(重ねて送らぬ)。
+#   同じ止まりにつき送り直しは 1 回(dv_retry を状態ファイルに残す)。C-u・合図・Enter は全て wk_send_keys(residue 型の関門)を通る。
+# 返り値: 0=ok 1=ok 以外。結果は WK_DV_RESULT と [DELIVERY-RECOVER] の行・_dv_report に残る。
+wk_recover_residue() {
+    local port="${1:-${WK_PORT:-?}}" sent="${2:-}"
+    WK_PORT="$port"
+    _dv_load || return 1
+    if [ "$DV_MODE" != "enforce" ]; then return 1; fi
+    _bg_load
+    if [ "$BG_DV_RETRY" -gt 0 ]; then
+        echo "[$(date)] [DELIVERY-RECOVER] agent=$AGENT_ID port=$port result=skipped reason=already_retried — この止まりでは送り直し済み。重ねて送らぬ" >&2
+        WK_DV_RESULT=retry_failed
+        return 1
+    fi
+    WK_OURS=("$sent" "$(_wk_startup_prompt_text)")
+    WK_RESIDUE=1
+    local rc=0
+    _dv_recover_inner "$port" "$sent" || rc=$?
+    WK_RESIDUE=0
+    WK_OURS=()
+    return "$rc"
+}
+
+_dv_recover_inner() {
+    local port="$1" sent="$2" cu=0 noprog=0 prev_len=-1 prev_hid=-1 head="" cu_max="$DV_CU_MAX" res
+    wk_begin_seq "$port"   # (送信口の名前は元の口のまま。見送りのログも元の口で出る)
+    WK_SENT_TEXT="$sent"
+    while :; do
+        wk_input_box ${WK_OURS[@]+"${WK_OURS[@]}"} >/dev/null
+        case "$WK_BOX_CLASS" in
+            empty) break ;;
+            ours) ;;
+            *)
+                WK_DV_RESULT=aborted_foreign
+                _dv_report aborted_foreign "${WK_BOX_HEAD:-$head}" "$cu"
+                return 1 ;;
+        esac
+        if [ -z "$head" ] && [ -n "$WK_BOX_HEAD" ]; then head="$WK_BOX_HEAD"; fi   # 残った字の先頭は最初に見えた形で記す
+        if [ "$prev_len" -ge 0 ]; then
+            if [ "${#WK_BOX_TEXT}" -lt "$prev_len" ] || [ "$WK_BOX_HIDDEN" -lt "$prev_hid" ]; then noprog=0; else noprog=$((noprog + 1)); fi
+        fi
+        prev_len=${#WK_BOX_TEXT}; prev_hid=$WK_BOX_HIDDEN
+        if [ "$noprog" -ge 3 ] || [ "$cu" -ge "$cu_max" ]; then
+            WK_DV_RESULT=aborted_noprogress
+            echo "[$(date)] [DELIVERY-RECOVER] agent=$AGENT_ID port=$port cu=$cu noprog=$noprog cu_max=$cu_max — C-u が効かぬ・上限。打ち切る" >&2
+            _dv_report aborted_noprogress "$head" "$cu"
+            return 1
+        fi
+        if ! wk_send_soft C-u; then
+            WK_DV_RESULT=aborted_foreign
+            _dv_report aborted_foreign "$head" "$cu"
+            return 1
+        fi
+        cu=$((cu + 1))
+        sleep 0.6
+    done
+    # 空になった: 合図 inboxN を 1 回だけ(文字と Enter は別の呼び出し)
+    local n
+    n=$(_dv_unread_n)
+    _bg_load
+    BG_DV_RETRY=$(_now_epoch)
+    _bg_save
+    if ! wk_send_keys "inbox${n}"; then
+        WK_DV_RESULT=retry_failed
+        _dv_report retry_failed "$head" "$cu"
+        return 1
+    fi
+    sleep 0.5
+    if [ "${DV_TEST_DROP_RETRY_ENTER:-0}" = "1" ]; then
+        echo "[$(date)] [DELIVERY-RECOVER] agent=$AGENT_ID port=$port — DV_TEST_DROP_RETRY_ENTER=1: 送り直しの Enter を落とす(試験)" >&2
+    else
+        wk_send_soft Enter || true
+    fi
+    # 送り直しの確かめ(1 回): 2 回読んで空か働き始めなら ok
+    local i
+    for i in 1 2; do
+        sleep 1.0
+        wk_input_box "inbox${n}" ${WK_OURS[@]+"${WK_OURS[@]}"} >/dev/null
+        if [ "$WK_BOX_CLASS" = "empty" ] || [ "$WK_BOX_BUSY" = "1" ]; then
+            WK_DV_RESULT=ok
+            _dv_report ok "$head" "$cu"
+            _dv_episode_clear
+            return 0
+        fi
+    done
+    WK_DV_RESULT=retry_failed
+    _dv_report retry_failed "${WK_BOX_HEAD:-$head}" "$cu"
+    return 1
+}
+
+# ─── _dv_tick ───
+# busy_guard_tick の最後(状態を保存した後)から 1 周期に 1 回。入力欄を読み、
+#   ・empty なら止まりの記録を戻す  ・未読が無い/働き始め/確認画面なら何もせぬ(数え直す)
+#   ・foreign・unknown(枠が読めぬ)・居座る ours が同じ中身で続くとき、未読があれば
+#       foreign_karo_minutes 分で家老へ inbox・foreign_lord_minutes 分で殿へ ntfy(同じ止まりにつき各 1 通)
+#   ・enforce で ours が 60 秒居座り、まだ送り直していなければ wk_recover_residue(見張り役の再起動後・打ちかけの取りこぼしを拾う)
+# 他人の字には一切キーを送らぬ。busy_guard の 30/60 分の知らせとは別(早い方が先に出る)。
+_dv_tick() {
+    local unread="${1:-}" now="${2:-}"
+    _dv_active || return 0
+    [ -n "$now" ] || now=$(_now_epoch)
+    local startup cls why busy head sig
+    startup=$(_wk_startup_prompt_text)
+    wk_input_box "$startup" >/dev/null
+    cls="$WK_BOX_CLASS"; why="$WK_BOX_WHY"; busy="$WK_BOX_BUSY"; head="$WK_BOX_HEAD"
+    sig=$(printf '%s:%s' "$cls" "$WK_BOX_TEXT" | cksum | cut -d' ' -f1)
+    case "$sig" in ''|*[!0-9]*) sig=1 ;; esac
+
+    _bg_load
+    if [ "$cls" = "empty" ]; then
+        if _dv_state_any; then _dv_state_zero; _bg_save; echo "[$(date)] [DELIVERY-CLEAR] agent=$AGENT_ID port=tick — 入力欄は空。止まりの記録を戻した" >&2; fi
+        return 0
+    fi
+    # 画面を取れぬ・確認画面(別の知らせがある)・働き始め: 保持して何もせぬ
+    if [ "$why" = "capfail" ] || [ "$why" = "confirm" ] || [ "$busy" = "1" ]; then return 0; fi
+    # 未読が無い: 知らせる相手がおらぬ。分数の数えは戻す(未読が読めぬ=空のときは保持)
+    if [ "$unread" = "0" ]; then
+        if [ "$BG_DV_SINCE" -gt 0 ]; then
+            BG_DV_SINCE=0; BG_DV_SIG=0; BG_DV_KARO_SENT=0; BG_DV_LORD_SENT=0; BG_DV_KARO_ATTEMPT=0; BG_DV_LORD_ATTEMPT=0
+            _bg_save
+        fi
+        return 0
+    fi
+    [ -n "$unread" ] || return 0
+
+    local changed=0 elapsed mins
+    if [ "$BG_DV_SINCE" -eq 0 ] || [ "$BG_DV_SIG" != "$sig" ]; then
+        BG_DV_SINCE=$now; BG_DV_SIG=$sig
+        BG_DV_KARO_SENT=0; BG_DV_LORD_SENT=0; BG_DV_KARO_ATTEMPT=0; BG_DV_LORD_ATTEMPT=0
+        changed=1
+    fi
+    elapsed=$((now - BG_DV_SINCE)); mins=$((elapsed / 60))
+    if [ "$elapsed" -ge 60 ] && [ "$BG_DV_STUCK" -eq 0 ]; then BG_DV_STUCK=$now; changed=1; fi
+
+    local do_recover=0 do_karo=0 do_lord=0
+    if [ "$cls" = "ours" ] && [ "$DV_MODE" = "enforce" ] && [ "$elapsed" -ge 60 ] && [ "$BG_DV_RETRY" -eq 0 ]; then
+        do_recover=1
+    fi
+    if [ "$elapsed" -ge "$((DV_FOREIGN_KARO_MIN * 60))" ] && [ "$BG_DV_KARO_SENT" -eq 0 ] && [ "$do_recover" -eq 0 ] && [ "$BG_DV_IMM" -eq 0 ] \
+       && { [ "$BG_DV_KARO_ATTEMPT" -eq 0 ] || [ "$((now - BG_DV_KARO_ATTEMPT))" -ge "$BUSYGUARD_RETRY_SEC" ]; }; then
+        do_karo=1; BG_DV_KARO_ATTEMPT=$now; changed=1
+    fi
+    if [ "$elapsed" -ge "$((DV_FOREIGN_LORD_MIN * 60))" ] && [ "$BG_DV_LORD_SENT" -eq 0 ] && [ "$do_recover" -eq 0 ] && [ "$BG_DV_IMM" -eq 0 ] \
+       && { [ "$BG_DV_LORD_ATTEMPT" -eq 0 ] || [ "$((now - BG_DV_LORD_ATTEMPT))" -ge "$BUSYGUARD_RETRY_SEC" ]; }; then
+        do_lord=1; BG_DV_LORD_ATTEMPT=$now; changed=1
+    fi
+    if [ "$changed" -eq 1 ]; then _bg_save; fi
+
+    local label="$cls${why:+($why)}"
+    if [ "$do_recover" -eq 1 ]; then
+        echo "[$(date)] [DELIVERY-STUCK] agent=$AGENT_ID port=tick stage=lingering kind=ours box=$cls head=\"${head}\" lingered=${elapsed}s mode=$DV_MODE" >&2
+        wk_recover_residue tick "$startup" || true
+        return 0
+    fi
+    if [ "$do_karo" -eq 1 ]; then
+        local jl
+        WK_PORT=tick
+        jl=$(_dv_journal_line "${label}_${mins}min" "$head")
+        if _dv_karo_inbox "見張り役より: ${AGENT_ID}の入力欄に送られぬ字が${mins}分残っている(${label})。未読${unread}件。見張り役はキーを送っていない(他人の字は触らぬ)。画面を読み(読むだけ)、人の字なら殿へ・陣の文だけなら S-53 で消す。journal 用の 1 行: ${jl}"; then
+            _bg_load; BG_DV_KARO_SENT=$now; _bg_save
+        fi
+    fi
+    if [ "$do_lord" -eq 1 ]; then
+        if _dv_lord_ntfy foreign "⏳ ${AGENT_ID}の入力欄に送られぬ字が${mins}分残っている(${label}・未読${unread}件・残り「${head}」)。キーは送っていない"; then
+            _bg_load; BG_DV_LORD_SENT=$now; _bg_save
+        fi
+    fi
+    return 0
 }
 
 # ─── Send CLI command via pty direct write ───
@@ -1132,6 +1714,7 @@ send_cli_command() {
         wk_send_soft C-c || return 1
         sleep 0.5
     fi
+    WK_SENT_TEXT="$actual_cmd"   # cmd_309: 予防・確かめが読む(陣が打つ文)
     wk_send_soft "$actual_cmd" || return 1
     # /clear needs longer gap before Enter — CLI prompt may not be ready at 0.3s
     if [[ "$actual_cmd" == "/clear" || "$actual_cmd" == "/new" ]]; then
@@ -1139,7 +1722,20 @@ send_cli_command() {
     else
         sleep 0.3
     fi
-    wk_send_soft Enter || return 1
+    if ! wk_send_soft Enter; then
+        # cmd_309: 打ちかけで Enter を関門に止められた(delivery_verify が有効のときだけ記録・知らせ。off では何もせず従来どおり)
+        wk_verify_delivered "$actual_cmd" "cli-command:${cmd%% *}" enter_withheld || true
+        return 1
+    fi
+    # cmd_309: 送った後に入力欄が空になったかを確かめる(off では即戻り)。残りが陣の文だけ・他人の字・読めぬ時は、
+    # 後続(3秒待ち・起動の口上)へ進まぬ: 陣の文だけ=送り直しの有無を問わず 0、他人の字・読めぬ=1(次の周期で再判定)
+    local dv_rc=0
+    wk_verify_delivered "$actual_cmd" "cli-command:${cmd%% *}" || dv_rc=$?
+    case "$dv_rc" in
+        0) ;;
+        1) return 0 ;;
+        *) return 1 ;;
+    esac
 
     # /clear needs extra wait time before follow-up
     if [[ "$actual_cmd" == "/clear" ]]; then
@@ -1183,12 +1779,8 @@ send_startup_prompt() {
     wk_begin_seq "startup-prompt"
 
     local startup_prompt=""
-    if type get_startup_prompt &>/dev/null; then
-        startup_prompt=$(get_startup_prompt "$AGENT_ID" 2>/dev/null || true)
-    fi
-    if [[ -z "$startup_prompt" ]]; then
-        startup_prompt="Session Start — do ALL of this in one turn, do NOT stop early: 1) tmux display-message to identify yourself. 2) Read queue/tasks/${AGENT_ID}.yaml. 3) Read queue/inbox/${AGENT_ID}.yaml, mark read:true. 4) Read context_files. 5) Execute the assigned task to completion — edit files, run commands, write reports. Keep working until done."
-    fi
+    startup_prompt=$(_wk_startup_prompt_text)   # cmd_309: 文は 1 か所(get_startup_prompt、無ければ既定)。内容は従来と同じ
+    WK_SENT_TEXT="$startup_prompt"
     local effective_cli
     effective_cli=$(get_effective_cli_type)
     echo "[$(date)] [STARTUP] Sending startup prompt to $AGENT_ID (${effective_cli}): ${startup_prompt:0:80}..." >&2
@@ -1201,8 +1793,13 @@ send_startup_prompt() {
     fi
     wk_send_soft -l "$startup_prompt" || return 0
     sleep 0.3
-    wk_send_soft Enter || return 0
+    if ! wk_send_soft Enter; then
+        # cmd_309: 口上は打ったが Enter を関門に止められた(2026-11-27 足軽3・6)。有効のときだけ記録・送り直し・知らせ
+        wk_verify_delivered "$startup_prompt" "startup-prompt" enter_withheld || true
+        return 0
+    fi
     STARTUP_PROMPT_SENT=1
+    wk_verify_delivered "$startup_prompt" "startup-prompt" || true   # off では即戻り
 }
 
 # ─── Send context reset before new task ───
@@ -1531,6 +2128,7 @@ except Exception as e:
         sleep 0.3
     fi
 
+    WK_SENT_TEXT="$nudge"   # cmd_309: 予防・確かめが読む(陣が打つ文)
     # 行クリア（残存テキスト除去）→ nudge送信 → Enter → 確認 → 最大2回リトライ
     local max_retries=2
     local attempt=0
@@ -1546,7 +2144,11 @@ except Exception as e:
             continue
         fi
         sleep 0.3
-        wk_send_soft Enter || return 0
+        if ! wk_send_soft Enter; then
+            # cmd_309: 打ちかけで Enter を関門に止められた(有効のときだけ記録・知らせ。off では何もせず従来どおり)
+            wk_verify_delivered "$nudge" "nudge" enter_withheld || true
+            return 0
+        fi
         sleep 0.5
         if [[ "$effective_cli_for_nudge" == "codex" ]]; then
             # Codex echoes submitted text in the transcript; seeing inboxN after
@@ -1555,6 +2157,14 @@ except Exception as e:
             echo "[$(date)] Wake-up sent to $AGENT_ID (${unread_count} unread, attempt $((attempt+1)), cli=codex)" >&2
             return 0
         fi
+        # 送信確認
+        if _dv_active; then
+            # cmd_309: delivery_verify が有効 — 入力欄の枠で確かめる(下の旧い確かめ=末尾5行に文字列があるか、は使わぬ)。
+            # 届かなかった(陣の文だけ・他人の字・読めぬ)時は、重ねて送らず呼び側へ戻る(送り直しは wk_recover_residue が 1 回だけ)
+            local dv_rc=0
+            wk_verify_delivered "$nudge" "nudge" || dv_rc=$?
+            if [ "$dv_rc" -ne 0 ]; then return 0; fi
+        else
         # 送信確認: capture-pane でプロンプトにnudgeテキストが残っていないか確認
         local pane_content
         pane_content=$(timeout 3 tmux capture-pane -t "$PANE_TARGET" -p 2>/dev/null | tail -5 || echo "")
@@ -1565,6 +2175,7 @@ except Exception as e:
             sleep 0.3
             attempt=$((attempt+1))
             continue
+        fi
         fi
         # 送信成功
         # NOTE: アイドルフラグは削除しない。nudge送信≠エージェント起動確認。
@@ -1683,6 +2294,7 @@ _bg_load() {
     BG_AI_NTFY_SENT=0; BG_AI_ATTEMPT=0; BG_AI_NTFY_ATTEMPT=0; BG_AI_STATE=0
     BG_UNREAD_KARO=0; BG_UNREAD_KARO_ATTEMPT=0
     BG_LR_WOKE=(); BG_LR_NTFY=(); BG_LR_NTFY_ATTEMPT=0
+    _dv_state_zero   # cmd_309: delivery_verify の状態(dv_* の鍵)
     local f k v
     f=$(_bg_state_file)
     [ -f "$f" ] || return 0
@@ -1720,6 +2332,15 @@ _bg_load() {
             unread_karo) BG_UNREAD_KARO=$v ;;
             unread_karo_attempt) BG_UNREAD_KARO_ATTEMPT=$v ;;
             lr_ntfy_attempt) BG_LR_NTFY_ATTEMPT=$v ;;
+            dv_stuck) BG_DV_STUCK=$v ;;
+            dv_retry) BG_DV_RETRY=$v ;;
+            dv_imm) BG_DV_IMM=$v ;;
+            dv_since) BG_DV_SINCE=$v ;;
+            dv_sig) BG_DV_SIG=$v ;;
+            dv_karo_sent) BG_DV_KARO_SENT=$v ;;
+            dv_lord_sent) BG_DV_LORD_SENT=$v ;;
+            dv_karo_attempt) BG_DV_KARO_ATTEMPT=$v ;;
+            dv_lord_attempt) BG_DV_LORD_ATTEMPT=$v ;;
             lr_woke_*) if [[ "${k#lr_woke_}" =~ ^[A-Za-z0-9_]+$ ]]; then BG_LR_WOKE[${k#lr_woke_}]=$v; fi ;;
             lr_ntfy_*) if [[ "${k#lr_ntfy_}" =~ ^[A-Za-z0-9_]+$ ]]; then BG_LR_NTFY[${k#lr_ntfy_}]=$v; fi ;;
         esac
@@ -1768,6 +2389,17 @@ _bg_save() {
         for _lr_id in "${!BG_LR_WOKE[@]}"; do echo "lr_woke_${_lr_id}=${BG_LR_WOKE[$_lr_id]}"; done
         for _lr_id in "${!BG_LR_NTFY[@]}"; do echo "lr_ntfy_${_lr_id}=${BG_LR_NTFY[$_lr_id]}"; done
         if [ "${BG_LR_NTFY_ATTEMPT:-0}" != 0 ]; then echo "lr_ntfy_attempt=$BG_LR_NTFY_ATTEMPT"; fi
+        # cmd_309: delivery_verify の状態(0 の鍵は書かぬ=off の時に状態ファイルの中身は変わらぬ)
+        # (if 文で書く: 最後の行が偽でも、この波括弧の戻り値を 1 にして状態ファイルの更新を落とさぬため)
+        if [ "${BG_DV_STUCK:-0}" != 0 ]; then echo "dv_stuck=$BG_DV_STUCK"; fi
+        if [ "${BG_DV_RETRY:-0}" != 0 ]; then echo "dv_retry=$BG_DV_RETRY"; fi
+        if [ "${BG_DV_IMM:-0}" != 0 ]; then echo "dv_imm=$BG_DV_IMM"; fi
+        if [ "${BG_DV_SINCE:-0}" != 0 ]; then echo "dv_since=$BG_DV_SINCE"; fi
+        if [ "${BG_DV_SIG:-0}" != 0 ]; then echo "dv_sig=$BG_DV_SIG"; fi
+        if [ "${BG_DV_KARO_SENT:-0}" != 0 ]; then echo "dv_karo_sent=$BG_DV_KARO_SENT"; fi
+        if [ "${BG_DV_LORD_SENT:-0}" != 0 ]; then echo "dv_lord_sent=$BG_DV_LORD_SENT"; fi
+        if [ "${BG_DV_KARO_ATTEMPT:-0}" != 0 ]; then echo "dv_karo_attempt=$BG_DV_KARO_ATTEMPT"; fi
+        if [ "${BG_DV_LORD_ATTEMPT:-0}" != 0 ]; then echo "dv_lord_attempt=$BG_DV_LORD_ATTEMPT"; fi
     } > "$tmp" 2>/dev/null && mv -f "$tmp" "$f" 2>/dev/null || rm -f "$tmp" 2>/dev/null
     return 0
 }
@@ -2072,9 +2704,15 @@ _st_tick() {
             _st_log_state "screen_failed" "skip agent=$AGENT_ID reason=screen_failed — 画面を取れず待機か判じられぬ。時計は保持する"
             return 0 ;;
         *)
-            _st_reset_run
-            _st_log_state "not_idle_screen:$cls" "skip agent=$AGENT_ID reason=not_idle_screen screen=$cls — 待機でない(働き中/確認画面/判別不能)。待機の時計は捨てた"
-            return 0 ;;
+            # cmd_309: 送りの止まり(dv_stuck)を記録済みなら、判別不能の画面でも待機の時計を捨てぬ(入力欄に残った字が
+            # 『待機でない』に見せて止まりの追跡を塞ぐのを防ぐ)。delivery_verify が有効のときだけ
+            if [ "$cls" = "undetermined" ] && [ "${BG_DV_STUCK:-0}" -gt 0 ] && _dv_active; then
+                _st_log_state "dv_stuck_hold" "hold agent=$AGENT_ID reason=delivery_stuck screen=$cls — 送りの止まりを記録済み。待機の時計を捨てずに数え続ける"
+            else
+                _st_reset_run
+                _st_log_state "not_idle_screen:$cls" "skip agent=$AGENT_ID reason=not_idle_screen screen=$cls — 待機でない(働き中/確認画面/判別不能)。待機の時計は捨てた"
+                return 0
+            fi ;;
     esac
     if [ ! -f "${IDLE_FLAG_DIR:-/tmp}/shogun_idle_${AGENT_ID}" ]; then
         _st_reset_run
@@ -2682,6 +3320,9 @@ busy_guard_tick() {
     fi
 
     _bg_save
+    # cmd_309: 送りが入力欄に残る・他人の字が居座る止まりの早い知らせ(delivery_verify が有効のときだけ。off では即戻り)。
+    # 状態を保存した後に呼ぶ(中で状態を読み直し・書き直すため)
+    _dv_tick "$unread" "$now" || true
     return 0
 }
 
