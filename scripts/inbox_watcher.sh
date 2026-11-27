@@ -1480,6 +1480,14 @@ _dv_recover_inner() {
     return 1
 }
 
+# _dv_notified_stop — 0=delivery_verify が今の止まりを既に家老か殿へ知らせている(dv_karo_sent/dv_lord_sent/dv_imm が立つ)。
+# busy_guard の 30/60 分の知らせ(同じ止まりの二重の知らせ)を止めるのに使う(§2.4)。off・無効では常に 1(=止めぬ・従来どおり)。
+# 状態の値が 0 なら _dv_active(設定の読み)も呼ばず即 1。
+_dv_notified_stop() {
+    [ "$((${BG_DV_KARO_SENT:-0} + ${BG_DV_LORD_SENT:-0} + ${BG_DV_IMM:-0}))" -gt 0 ] || return 1
+    _dv_active
+}
+
 # ─── _dv_tick ───
 # busy_guard_tick の最後(状態を保存した後)から 1 周期に 1 回。入力欄を読み、
 #   ・empty なら止まりの記録を戻す  ・未読が無い/働き始め/確認画面なら何もせぬ(数え直す)
@@ -3293,14 +3301,17 @@ busy_guard_tick() {
         fi
 
         # ① 待機と言い切れぬまま未読が残る(cmd_267: まず家老へ inbox、30分で解けなければ殿へ ntfy)
-        if [ "$BG_UNREAD_SINCE" -gt 0 ] && [ "$((now - BG_UNREAD_SINCE))" -ge "$((BUSYGUARD_UNREAD_MIN * 60))" ]; then
+        if [ "$BG_UNREAD_SINCE" -gt 0 ] && [ "$((now - BG_UNREAD_SINCE))" -ge "$((BUSYGUARD_UNREAD_MIN * 60))" ] \
+           && ! _dv_notified_stop; then
             mins=$(( (now - BG_UNREAD_SINCE) / 60 ))
             busy_mins=$(( (now - BG_BUSY_SINCE) / 60 ))
             _bg_unread_stage "$now" "$unread" "$task_id" "$mins" "$busy_mins" "$what" "$cls"
         fi
 
         # ② 未読の有無を問わず待機と言い切れぬ状態が連続(判別不能だけは未読が無ければ知らせぬ=無害な見慣れぬ画面で騒がぬ)
-        if [ "$cls" != "undetermined" ] \
+        if _dv_notified_stop; then
+            :  # cmd_309 §2.4: delivery_verify が同じ止まりを家老・殿へ知らせた間は、30/60 分の汎用の知らせを重ねぬ
+        elif [ "$cls" != "undetermined" ] \
            && [ "$((now - BG_BUSY_SINCE))" -ge "$((BUSYGUARD_CONTINUOUS_MIN * 60))" ] \
            && { [ "$BG_LONG_NOTIFIED" -eq 0 ] || [ "$((now - BG_LONG_NOTIFIED))" -ge "$repeat_sec" ]; } \
            && _bg_lord_recent "$now" "$BG_UNREAD_NOTIFIED"; then
