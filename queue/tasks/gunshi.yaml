@@ -1,13 +1,17 @@
 task:
-  task_id: qc_299_T4_repeatplan
-  parent_cmd: cmd_299
+  task_id: qc_309_1
+  parent_cmd: cmd_309
+  project: multi-agent-shogun
   type: evaluation
-  project: peak-sim
   bloom_level: L5
-  seat_reason: "L5・予測の後の流し直しの段取りが規則と予測を崩さぬかの点検。軍師"
+  seat_reason: "L5・本番の watcher に入る直しの点検(QC1)。軍師"
   status: done
-  timestamp: "2026-11-24T18:32:28"
+  timestamp: "2026-11-27T19:32:29"
   description: |
-    殿に伺い中(lr_20261124_183140_0302・推奨 a=view/{id} の1本だけ除いた40本で新しい DB に繰り返し3周を流し直す)。答えの前に、足軽3 の案 a の下書き queue/reports/cmd299_T4_measure.md §16・§17 を点検せよ(流さぬ)。
-    見るもの: 除く1本の根拠(全ルートの測りで runner_failed=not_measured。合否の数に効かぬか)/--routes の40本が予測 207911e の marked の一覧から機械的に作られ、除くのはその1本だけか/止まった繰り返しの記録が残る形か(別 project・別 out)/網の枠・volume の確かめ/BookStack の4回目の繰り返しの作り(--dbs・--laps・順)と同じか/予測・見積もり・印・合否の規則・測る一覧を変えぬか(繰り返しの入力から測れずの1本を除くことの位置づけ)/殿が b や c を選んだ場合に要る事。
-    出すもの: queue/reports/cmd299_qc_T4_repeatplan.md。bash scripts/inbox_write.sh karo "軍師、qc_299_T4_repeatplan <PASS/直し>。<要旨>" report_received gunshi → bash scripts/done.sh task gunshi qc_299_T4_repeatplan
+    ■ 任: cmd_309 の QC1(おぬしの設計 queue/reports/cmd309_rca.md §6 の QC1)。対象: 7561c97(足軽1・karo.md 項19 に S-53)・aca33f9・24228fe・48f4e05(足軽2・inbox_watcher.sh の delivery_verify)・9e8dc1d(足軽4・tests/unit/test_inbox_watcher_delivery_verify.bats と材料の画面)。報告は queue/reports/cmd309_k19.md・cmd309_T1.md・cmd309_T2.md。読むだけ。repo を書き換えぬ。走らせるのは写しの木か $BATS_TEST_TMPDIR の使い捨ての tmux で(本番の pane・本番の watcher に触れぬ)。
+      1. flag の既定 off: コードの既定(節が無い・読めぬ・誤記 = off)を grep と試験で。config/settings.yaml(追跡外)に delivery_verify 節が mode: off で入っておるか(足軽2 が足したはず)。off の時に今の版(c855812)と送りが一字違わぬか(git diff と試験 O 系)。
+      2. 設計 §2・§5 のとおりか。新しい関数に C-c・Escape・kill・respawn が無いか。将軍の除外。同じ止まりにつき 1 通。
+      3. 新 bats 37 本を自分で走らせ直せ(SKIP 0)。既存の bats の not ok 6 本(test_build_system 2・test_mod_banner/status/toolrow 各 1・test_inbox_watcher_lord_reports T-LR-E4 1)を、足軽4は「delivery_verify と無関係」と書いておる。直しの前の commit(c855812 か 7561c97 の前)の写しでも同じく落ちるかを走らせて確かめよ(自己申告を信じぬ)。
+      4. 作業木の instructions/generated/opencode-karo.md が未 commit で +7 行(karo.md の項19 の追記から生成された物と見える)。commit すべき物か(生成物を追う決まりか)、誰が commit するかを判じて書け。
+      5. 次の段(§4 の実の pane での T1〜T5)へ進めてよいかの判定と、その段の手順の直し(あれば)。T1〜T5 の実行は家老が行う。新しい watcher のコードは、見張り役を起こし直すまで本番で動いておらぬ。起こし直しの道(殿の許しが要るか・watcher_supervisor で 1 本だけ起こし直せるか)も書け。
+    ■ 報告: queue/reports/cmd309_qc1.md(判定 PASS/FAIL・直すべき物は誰のどこを)。刻は date で。済んだら bash scripts/inbox_write.sh karo "軍師、qc_309_1 完了。queue/reports/cmd309_qc1.md" report_received gunshi し、bash scripts/done.sh task gunshi qc_309_1。
