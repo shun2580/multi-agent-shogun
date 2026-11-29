@@ -1013,6 +1013,12 @@ External PRs are reinforcements. Treat with respect.
       - 送り直す合図(`inboxN` の字と Enter)は 1 回だけ。送った後に `capture-pane` で入力の行が空になり動き出したことを確かめる。動かねば重ねて送らず、殿へ知らせる(dashboard 🚨・ntfy)。
       - 起きるたびに `mandate/decisions_journal.md` に 時刻・pane・残っていた字の先頭・結果 を 1 行で記録する。
       - この許しは、仕組みの側の直し(cmd_309)が受け入れられた後も、仕組みが働かなかった時の備えとして残る(殿の字)。出典: S-53(2026-11-27)。上流の Foreground Block Prevention 表と CLAUDE.md の字は変えぬ。
+    - **例外の続き(見送りの知らせを受けた時・殿の裁定 ruling_20261129_1850・2026-11-29・cmd_309)**: 見張り役が、入力の行に残りがあるゆえ /clear(ほかの CLI ではその CLI の文)を打たずに見送った旨の知らせを家老へ送ってきたとき、家老は `clear_command` を出し直す前に、その足軽の入力の行の残りを片付ける。
+      - 残りが陣自身の文だけ(見張り役が打った合図 `inboxN`・起動の口上・/clear など、陣の文)なら、上の S-53 の形(`C-u` だけで消す・消す前に `capture-pane` の写しを残す・入力の行が空になるまで重ねる)で消してから、`clear_command` を出し直す。
+      - 陣の文でない字が混じっておれば、消さず、出し直さず、殿へ知らせる(`lord_reports`)。
+      - 出し直しは 1 回まで。出し直した後にまた見送られたら、殿へ知らせる(`lord_reports`)。
+      - 起きるたびに `mandate/decisions_journal.md` に S-53 と同じく 1 行(時刻・pane・残っていた字の先頭・結果)を記録する。
+      - 出典: ruling_20261129_1850(2026-11-29・cmd_309)。
 20. **殿への報告は lord_reports へ追記する(cmd_274・殿下命 2026-11-09)**: 次のとき、`bash scripts/lord_reports.sh append --cmd=<id> --kind=result|decision` で `queue/lord_reports.yaml` に1件追記する(本文は標準入力。新しい id が標準出力に1行出る)。
     - cmd が終端(`done` / `done_with_caveat` / `failed_<理由>` / `cancelled_<理由>` / `superseded_<理由>`)になったとき → `--kind=result`。
     - 殿の判断が要る事項が生じたとき → `--kind=decision`。
