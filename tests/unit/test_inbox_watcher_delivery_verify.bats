@@ -148,6 +148,9 @@ ROWS = int(os.environ.get("FB_ROWS", "7"))
 RECV = os.environ.get("FB_RECV", "/dev/null")
 DROP = int(os.environ.get("FB_DROP_ENTER", "0"))
 CU_MODE = os.environ.get("FB_CU_MODE", "line")
+MANGLE = os.environ.get("FB_MANGLE", "")            # dropfirst: 空の入力欄に最初に打たれた 1 字だけが落ちる(打った文が Enter の前に崩れる形。穴 J の試験)
+PLACEHOLDER = os.environ.get("FB_PLACEHOLDER", "")  # 空の入力欄に薄字(SGR 2)の提案文を出す。1 字でも打てば消える
+mangled = False
 NBSP = " "
 buf = ""
 hist = []
@@ -183,7 +186,7 @@ def render():
     else:
         out.append("─" * W)
     if not shown:
-        out.append("❯" + NBSP)
+        out.append("❯" + NBSP + (("\x1b[2m" + PLACEHOLDER + "\x1b[0m") if PLACEHOLDER else ""))
     else:
         for i, l in enumerate(shown):
             out.append(("❯ " if (i == 0 and not hidden) else "  ") + l)
@@ -213,7 +216,7 @@ def cu():
     buf = "\n".join(lines[:-1]) if lines else ""
 
 def main():
-    global buf, DROP
+    global buf, DROP, mangled
     fd = sys.stdin.fileno()
     old = termios.tcgetattr(fd)
     tty.setraw(fd)
@@ -238,6 +241,9 @@ def main():
                 elif ch == "\x03" or ch == "\x1b":
                     pass
                 elif ch >= " ":
+                    if MANGLE == "dropfirst" and not mangled and buf == "":
+                        mangled = True
+                        continue
                     buf += ch
             render()
     finally:
@@ -451,6 +457,19 @@ run_verify() {
     stop_pane
 }
 
+# cmds_cmp <port> <今の版の .cmds> <新版の .cmds> — tmux への呼び出しの列を比べる。
+#   /clear の口(clear)だけは、穴 J の直しで『打つ前』と『Enter の前』に入力の行を読む(capture-pane)ぶん、読みが増えてよい。
+#   増えてよいのは capture-pane だけ: それを除いた列(send-keys・show-options ほか)は一字違わず、capture-pane は今の版以上。
+#   起動の口上・合図の口は読みも増えぬ(従来どおり全く同じ列)。
+cmds_cmp() {
+    if [ "$1" = clear ]; then
+        diff <(grep -v '^capture-pane$' "$2") <(grep -v '^capture-pane$' "$3")
+        [ "$(grep -c '^capture-pane$' "$3" || true)" -ge "$(grep -c '^capture-pane$' "$2" || true)" ]
+    else
+        diff "$2" "$3"
+    fi
+}
+
 init_file() { printf '%s\n' "$1" > "$WORK/fb_init.txt"; echo "$WORK/fb_init.txt"; }
 ncount() { grep -c . "$WORK/notify.out" || true; }
 icount() { grep -c . "$WORK/inbox_calls.log" || true; }
@@ -599,7 +618,8 @@ set_off_variant() {
             diff "$WORK/out/old_$port.keys" "$WORK/out/new_${port}_$v.keys"
             diff "$WORK/out/old_$port.recv" "$WORK/out/new_${port}_$v.recv"
             # tmux への呼び出しの列(capture-pane・show-options ほか全て)も同じ=off では画面を余分に読みもせぬ
-            diff "$WORK/out/old_$port.cmds" "$WORK/out/new_${port}_$v.cmds"
+            #   ただし /clear の口だけ、穴 J の直し(打つ前・Enter の前に入力の行を読む)で capture-pane が増える(cmds_cmp)
+            cmds_cmp "$port" "$WORK/out/old_$port.cmds" "$WORK/out/new_${port}_$v.cmds"
             [ ! -s "$WORK/dv_called" ]
             if grep -q 'DELIVERY' "$WORK/out/new_${port}_$v.log"; then false; fi
             [ ! -s "$WORK/out/new_${port}_$v.notify" ]
@@ -1470,7 +1490,7 @@ tick_run() {
         run_port new "$port" "t6_new_$port" "${opts[@]}"
         diff "$WORK/out/t6_old_$port.keys" "$WORK/out/t6_new_$port.keys"
         diff "$WORK/out/t6_old_$port.recv" "$WORK/out/t6_new_$port.recv"
-        diff "$WORK/out/t6_old_$port.cmds" "$WORK/out/t6_new_$port.cmds"
+        cmds_cmp "$port" "$WORK/out/t6_old_$port.cmds" "$WORK/out/t6_new_$port.cmds"   # /clear の口だけ capture-pane が増えてよい(穴 J・cmds_cmp)
         [ ! -s "$WORK/dv_called" ]
         if grep -q 'DELIVERY' "$WORK/out/t6_new_$port.log"; then false; fi
         [ ! -s "$WORK/out/t6_new_$port.notify" ]
@@ -1489,4 +1509,366 @@ tick_run() {
     run_snippet 'if agent_has_self_watch; then echo SELF=yes; else echo SELF=no; fi' KG_AGENT=shogun
     echo "$output"
     echo "$output" | tail -1 | grep -qx 'SELF=no'
+}
+
+# ═══════════════════════════════════════════════════════════════
+# J. /clear を打つ二つの口は、入力の行に残りがあれば打たぬ(穴 J・cmd_309 subtask_309_J_test)
+# ═══════════════════════════════════════════════════════════════
+# 背景: 関門(_wk_classify)は入力の行が inboxN だけなら『待機』と読んで通す(合図の口は打つ前に C-u で消すので困らぬ)。ところが /clear を打つ
+#   二つの口 — send_context_reset(task_assigned の前の /clear)と send_cli_command(clear_command・段上げ Phase 3 の /clear・/model。C-c の後)—
+#   は打つ前に行を消さず、働き中に C-c を受けても入力の行は残る。残りの inbox1 に /clear が継ぎ足され『inbox1/clear』の一文が送られ、/clear は効かぬ。
+#   off でも起き(11-01 足軽5・11-29 足軽6 の会話の記録に各 1 件)、送った後は空になるので確かめ(DELIVERY-OK)でも拾えぬ。設計: queue/reports/cmd309_J.md。
+# 殿の裁定(ruling_20261129_1835 (1))の直し: ①打つ前に入力の行を読み、空(薄字の提案文を含む)でなければ打たず 1 で戻し、家老へ inbox 1 通(全ての mode)・ログ 1 行。
+#   ②打った後 Enter の直前に入力の行が打った文と一字違わぬかを確かめ、違えば Enter を送らず 1 で戻す(全ての mode)。
+#   ③send_context_reset も、打った後に /clear が届いたかを wk_verify_delivered(cli-command:/clear)の道に乗せる(observe/enforce。off は即戻り)。
+#   ④delivery_verify が止まりを知らせた後は、入力の行が空になるまで全ての口のキーを見送る(KEY-WITHHELD reason=dv_notified・observe/enforce のみ)。
+#   ⑤関門が入力の行の inboxN を待機と読んで通した時に [KEY-GATE] … prompt=inboxN の 1 行。 ⑥見張り役は起動の時に commit をログに 1 行。
+# ログの字の名は下の 3 つの定数(実装が違えばここだけ合わせる)。
+J_TAG_RESIDUE="CMD-RESIDUE"       # ①の見送り(入力の行に残りがあり打たなかった)
+J_TAG_MISMATCH="CMD-MISMATCH"     # ②の見送り(Enter の直前に打った文と一致せず Enter を送らなかった)
+J_TAG_COMMIT="WATCHER-COMMIT"     # ⑥の起動の行。同じ行に git の HEAD の短い hash と dirty=0(未 commit の差分なし)/dirty=1(あり)
+J_TAG_HELD="CMD-HELD"           # 穴 J-c: ①で見送った周期は合図の口・段上げへ進まず戻る(process_unread が 1 行記す)
+
+write_j_driver() {
+    cat > "$WORK/jport.sh" <<'EOF'
+export ASW_PHASE=1
+touch "$IDLE_FLAG_DIR/shogun_idle_${AGENT_ID}"
+NEW_CONTEXT_SENT=0; STARTUP_PROMPT_SENT=0; LAST_CLEAR_TS=0; LAST_NUDGE_TS=0; LAST_NUDGE_COUNT=""; LAST_ASSIGNMENT_TS=0; FIRST_UNREAD_SEEN=0
+case "$KG_JPORT" in
+    reset) send_context_reset && echo "J_RC=0" || echo "J_RC=$?" ;;
+    cli)   send_cli_command "$KG_JCMD" && echo "J_RC=0" || echo "J_RC=$?" ;;
+esac
+echo "J_LAST_CLEAR_TS=$LAST_CLEAR_TS"
+echo PORT_DONE
+EOF
+}
+
+# run_j <reset|cli> <tag> <cli の文(reset では空)> [FB_...=...] — 偽の入力欄を立て、口(send_context_reset / send_cli_command)を 1 回呼ぶ。記録は $WORK/out/<tag>.*
+run_j() {
+    local kind="$1" tag="$2" cmd="$3"; shift 3
+    : > "$KEYLOG"; : > "$WORK/recv.log"; : > "$WORK/notify.out"; : > "$WORK/inbox_calls.log"; : > "$WORK/tmuxcmds.log"
+    install_watcher "$NEW_WATCHER"
+    start_box "$@"
+    write_j_driver
+    run_snippet 'source "$KG_WORK/jport.sh"' KG_JPORT="$kind" KG_JCMD="$cmd" WK_STARTUP_WAIT_TRIES=1
+    [[ "$output" == *"PORT_DONE"* ]]
+    command sleep 0.5
+    cp "$KEYLOG" "$WORK/out/$tag.keys"; cp "$WORK/recv.log" "$WORK/out/$tag.recv"; cp "$WORK/snippet.log" "$WORK/out/$tag.log"
+    cp "$WORK/notify.out" "$WORK/out/$tag.notify"; cp "$WORK/inbox_calls.log" "$WORK/out/$tag.inbox"; cp "$WORK/tmuxcmds.log" "$WORK/out/$tag.cmds"
+    stop_pane
+}
+
+j_rc() { grep -o 'J_RC=[0-9]*' "$WORK/out/$1.log" | tail -1 | cut -d= -f2; }
+j_tag_count() { grep -c "\[$2\]" "$WORK/out/$1.log" || true; }
+j_karo_calls() { grep -c -P '^karo\t' "$WORK/out/$1.inbox" || true; }
+j_show() {   # 失敗の読み取り用に実の記録を出す
+    echo "--- [$1] keys ---"; cat "$WORK/out/$1.keys"; echo "--- recv ---"; cat "$WORK/out/$1.recv"
+    echo "--- log ---"; grep -E 'J_RC|J_LAST|CMD-|KEY-|DELIVERY|CONTEXT-RESET|SEND-KEYS' "$WORK/out/$1.log" || true; echo "--- inbox ---"; cat "$WORK/out/$1.inbox"
+}
+
+# j_expect_refused <tag> <reset|cli> — ①の見送り: 打たず(reset はキー 0・cli は C-c の後で止まる=C-c のほかのキー 0)、受理 0 文、1 で戻り、
+#   LAST_CLEAR_TS が立たず、家老へ inbox 1 通(足軽名つき)、ログ 1 行。
+j_expect_refused() {
+    local tag="$1" kind="$2"
+    j_show "$tag"
+    if [ "$kind" = reset ]; then
+        [ ! -s "$WORK/out/$tag.keys" ]
+    else
+        # C-c は打つ前の消しの試み(Codex 以外)。その後は何も打たぬ: 文字列も Enter も C-u も無い
+        if grep -v -P '^KEY\t0\tC-c$' "$WORK/out/$tag.keys"; then false; fi
+    fi
+    [ ! -s "$WORK/out/$tag.recv" ]
+    [ "$(j_rc "$tag")" = "1" ]
+    grep -q 'J_LAST_CLEAR_TS=0$' "$WORK/out/$tag.log"
+    [ "$(j_karo_calls "$tag")" -eq 1 ]
+    grep -P '^karo\t' "$WORK/out/$tag.inbox" | grep -q 'ashigaru9'
+    [ "$(j_tag_count "$tag" "$J_TAG_RESIDUE")" -eq 1 ]
+}
+
+# j_expect_mismatch <tag> — ②の見送り: 文は打ったが Enter を送らず、受理 0 文、1 で戻り、LAST_CLEAR_TS が立たず、ログ 1 行。
+j_expect_mismatch() {
+    local tag="$1"
+    j_show "$tag"
+    [ "$(keys_enter_of "$tag")" -eq 0 ]
+    [ ! -s "$WORK/out/$tag.recv" ]
+    [ "$(j_rc "$tag")" = "1" ]
+    grep -q 'J_LAST_CLEAR_TS=0$' "$WORK/out/$tag.log"
+    [ "$(j_tag_count "$tag" "$J_TAG_MISMATCH")" -eq 1 ]
+    [ "$(j_tag_count "$tag" "$J_TAG_RESIDUE")" -eq 0 ]
+}
+keys_enter_of() { grep -c -P '^KEY\t1\t' "$WORK/out/$1.keys" || true; }
+
+# j_expect_passed <tag> <文> — 対照: 今までどおり打って Enter まで届く(受理の最初の文が <文>・0 で戻り・見送りの記録も家老への知らせも無い)
+j_expect_passed() {
+    local tag="$1" want="$2"
+    j_show "$tag"
+    [ "$(head -1 "$WORK/out/$tag.recv")" = "$want" ]
+    [ "$(j_rc "$tag")" = "0" ]
+    [ "$(keys_enter_of "$tag")" -ge 1 ]
+    [ "$(j_tag_count "$tag" "$J_TAG_RESIDUE")" -eq 0 ]
+    [ "$(j_tag_count "$tag" "$J_TAG_MISMATCH")" -eq 0 ]
+    [ "$(j_karo_calls "$tag")" -eq 0 ]
+}
+
+@test "T-DV-J1: off — 入力の行に inbox1 が残る時、send_context_reset は /clear を打たぬ(キー 0・受理 0 文)・1 で戻る(呼び手は NEW_CONTEXT_SENT を立てぬ)・家老へ inbox 1 通・ログ 1 行。11-29 足軽6 の『inbox1/clear』の型" {
+    settings_fresh
+    run_j reset j1_off "" "FB_INIT=$(init_file 'inbox1')"
+    j_expect_refused j1_off reset
+    # off では delivery_verify の記帳(STUCK・RECOVER・OK)は出ず、殿への ntfy も無い。家老への inbox(DELIVERY-NOTICE の行)だけが出る
+    if grep -q -E 'DELIVERY-(STUCK|RECOVER|OK)' "$WORK/out/j1_off.log"; then false; fi
+    [ ! -s "$WORK/out/j1_off.notify" ]
+}
+
+@test "T-DV-J2: observe・enforce でも同じ — send_context_reset は inbox1 の残りに /clear を打たず、1 で戻り、家老へ inbox 1 通・ログ 1 行(全ての mode)" {
+    local mode
+    for mode in observe enforce; do
+        set_dv "$mode"
+        run_j reset "j2_$mode" "" "FB_INIT=$(init_file 'inbox1')"
+        j_expect_refused "j2_$mode" reset
+    done
+}
+
+@test "T-DV-J3: send_cli_command(/clear・/model)も同じ — C-c で消えぬ inbox1 の残りに /clear・/model を打たず(C-c のほかのキー 0)、1 で戻り(呼び手は clear_sent を立てぬ)、家老へ inbox 1 通・ログ 1 行。off・observe・enforce の全てで。11-01 足軽5 の型" {
+    local mode cmd n=0
+    for mode in off observe enforce; do
+        if [ "$mode" = off ]; then settings_fresh; else set_dv "$mode"; fi
+        for cmd in "/clear" "/model sonnet"; do
+            n=$((n + 1))
+            run_j cli "j3_$n" "$cmd" "FB_INIT=$(init_file 'inbox1')"
+            echo "=== mode=$mode cmd=$cmd ==="
+            j_expect_refused "j3_$n" cli
+        done
+    done
+}
+
+@test "T-DV-J4: Enter の直前に打った文と入力の行が一字違えば Enter を送らず 1 で戻る — 最初の 1 字が落ちて『clear』になる形(FB_MANGLE=dropfirst)で、send_context_reset・send_cli_command の両方。off・enforce の全てで Enter 0 回・受理 0 文・ログ 1 行" {
+    local mode kind
+    for mode in off enforce; do
+        if [ "$mode" = off ]; then settings_fresh; else set_dv enforce; fi
+        for kind in reset cli; do
+            run_j "$kind" "j4_${mode}_$kind" "/clear" "FB_INIT=" "FB_MANGLE=dropfirst"
+            echo "=== mode=$mode kind=$kind ==="
+            j_expect_mismatch "j4_${mode}_$kind"
+            # 打った文字列は 1 回だけ(崩れた行へ重ねて打たぬ)
+            [ "$(grep -c -P '^KEY\t0\t(-l )?text\(' "$WORK/out/j4_${mode}_$kind.keys")" -le 1 ]
+        done
+    done
+}
+
+@test "T-DV-J5: 対照 — 空の行・薄字の提案文だけの行は今どおり /clear が通り(受理の最初の文が /clear・0 で戻る・見送りの記録も家老への知らせも無い)、他人の字(zz-test)にはキーを一つも送らず 1 で戻る(send_context_reset・send_cli_command の両方)" {
+    settings_fresh
+    local kind
+    for kind in reset cli; do
+        run_j "$kind" "j5_${kind}_empty" "/clear" "FB_INIT="
+        j_expect_passed "j5_${kind}_empty" "/clear"
+        run_j "$kind" "j5_${kind}_dim" "/clear" "FB_INIT=" "FB_PLACEHOLDER=Try \"refactor inbox_watcher.sh\""
+        j_expect_passed "j5_${kind}_dim" "/clear"
+        run_j "$kind" "j5_${kind}_foreign" "/clear" "FB_INIT=$(init_file 'zz-test')"
+        j_show "j5_${kind}_foreign"
+        [ ! -s "$WORK/out/j5_${kind}_foreign.keys" ]
+        [ ! -s "$WORK/out/j5_${kind}_foreign.recv" ]
+        [ "$(j_rc "j5_${kind}_foreign")" = "1" ]
+        grep -q 'KEY-WITHHELD' "$WORK/out/j5_${kind}_foreign.log"
+    done
+}
+
+@test "T-DV-J6: 止まりの後は入力の行が空になるまで全ての口のキーを見送る — enforce・observe で retry_failed の後(状態に dv_imm)・task_assigned の未読・入力の行に inbox1 のまま 1 周期(process_unread)回してもキー 0・KEY-WITHHELD reason=dv_notified。行を空にすれば次の周期から打つ。off では止めぬ(状態に印が残っていても)" {
+    local mode
+    for mode in observe enforce; do
+        set_dv "$mode"
+        write_inbox_n 1
+        rm -f "$WORK"/logs/watcher_busy/*.state
+        install_watcher "$NEW_WATCHER"
+        start_box "FB_INIT=$(init_file 'inbox1')"
+        # 止まりを知らせた印(dv_imm)を、retry_failed の記帳でそのまま作る(T5 の 18:29:16 と同じ)
+        run_snippet '_dv_load || true; WK_PORT=startup-prompt; _dv_report retry_failed "inbox1" 3 >/dev/null 2>&1 || true; echo MARK_DONE'
+        [[ "$output" == *"MARK_DONE"* ]]
+        grep -q '^dv_imm=' "$WORK/logs/watcher_busy/ashigaru9.state"
+        # 1 周期: 印が立っている間、context-reset も合図も(全ての口が)キーを送らぬ
+        run_cycle "j6_${mode}_held"
+        echo "=== mode=$mode (held) ==="; cat "$WORK/out/j6_${mode}_held.keys"; grep -E 'KEY-|CONTEXT-RESET|CMD-' "$WORK/out/j6_${mode}_held.log" || true
+        [ ! -s "$WORK/out/j6_${mode}_held.keys" ]
+        [ ! -s "$WORK/out/j6_${mode}_held.recv" ]
+        grep -q 'KEY-WITHHELD.*reason=dv_notified' "$WORK/out/j6_${mode}_held.log"
+        # 行を空にする(家老の S-53 のあと・足軽が自ら打ち残しを送った後と同じ)→ 次の周期から打つ(最大 2 周期)
+        iso_tmux send-keys -t bgt:0.0 C-u
+        command sleep 0.5
+        local c
+        for c in 1 2; do
+            run_cycle "j6_${mode}_released_$c"
+            if [ -s "$WORK/out/j6_${mode}_released_$c.keys" ]; then break; fi
+        done
+        echo "=== mode=$mode (released after $c cycle) ==="; cat "$WORK/out/j6_${mode}_released_$c.keys"
+        [ -s "$WORK/out/j6_${mode}_released_$c.keys" ]
+        if grep -q 'reason=dv_notified' "$WORK/out/j6_${mode}_released_$c.log"; then false; fi
+        stop_pane
+    done
+    # off: 状態(enforce の間に作った印)が残っていても止めぬ。入力の行が空なら /clear が通り、reason=dv_notified の見送りは出ぬ
+    set_dv enforce
+    write_inbox_n 1
+    rm -f "$WORK"/logs/watcher_busy/*.state
+    install_watcher "$NEW_WATCHER"
+    start_box "FB_INIT="
+    run_snippet '_dv_load || true; WK_PORT=startup-prompt; _dv_report retry_failed "inbox1" 3 >/dev/null 2>&1 || true; echo MARK_DONE'
+    [[ "$output" == *"MARK_DONE"* ]]
+    grep -q '^dv_imm=' "$WORK/logs/watcher_busy/ashigaru9.state"
+    settings_fresh
+    run_cycle j6_off_empty
+    echo "=== off / 印あり・入力の行は空 ==="; cat "$WORK/out/j6_off_empty.keys"; grep -E 'KEY-|CONTEXT-RESET' "$WORK/out/j6_off_empty.log" || true
+    [ -s "$WORK/out/j6_off_empty.keys" ]
+    grep -qx '/clear' "$WORK/out/j6_off_empty.recv"
+    if grep -q 'reason=dv_notified' "$WORK/out/j6_off_empty.log"; then false; fi
+    stop_pane
+    # off・入力の行に inbox1: 見送りの理由は①(残り)であって dv_notified ではない
+    write_inbox_n 1
+    start_box "FB_INIT=$(init_file 'inbox1')"
+    run_cycle j6_off_inbox1
+    echo "=== off / 印あり・inbox1 ==="; cat "$WORK/out/j6_off_inbox1.keys"; grep -E 'KEY-|CONTEXT-RESET|CMD-' "$WORK/out/j6_off_inbox1.log" || true
+    if grep -q 'reason=dv_notified' "$WORK/out/j6_off_inbox1.log"; then false; fi
+    if grep -qx '/clear' "$WORK/out/j6_off_inbox1.recv"; then false; fi
+    if grep -q 'inbox1/clear' "$WORK/out/j6_off_inbox1.recv"; then false; fi
+    # 穴 J-c(QC3): 見送った同じ周期に合図の口も打たぬ — キー 0・受理 0・家老へ見送りの 1 通(T-DV-J10 が全 mode で詳しく見る)
+    [ ! -s "$WORK/out/j6_off_inbox1.keys" ]
+    [ ! -s "$WORK/out/j6_off_inbox1.recv" ]
+    [ "$(j_tag_count j6_off_inbox1 "$J_TAG_HELD")" -eq 1 ]
+    [ "$(j_karo_calls j6_off_inbox1)" -eq 1 ]
+}
+
+# run_cycle <tag> — process_unread を 1 周期(未読の task_assigned・NEW_CONTEXT_SENT=0)。入力の行は触らず、いま立っている偽の入力欄に対して回す
+run_cycle() {
+    : > "$KEYLOG"; : > "$WORK/recv.log"; : > "$WORK/notify.out"; : > "$WORK/inbox_calls.log"; : > "$WORK/tmuxcmds.log"
+    run_snippet 'export ASW_PHASE=1; touch "$IDLE_FLAG_DIR/shogun_idle_${AGENT_ID}"
+        NEW_CONTEXT_SENT=0; STARTUP_PROMPT_SENT=0; LAST_CLEAR_TS=0; LAST_NUDGE_TS=0; LAST_NUDGE_COUNT=""; LAST_ASSIGNMENT_TS=0; FIRST_UNREAD_SEEN=0
+        process_unread timeout || true
+        echo CYCLE_DONE' WK_STARTUP_WAIT_TRIES=1
+    [[ "$output" == *"CYCLE_DONE"* ]]
+    command sleep 0.5
+    cp "$KEYLOG" "$WORK/out/$1.keys"; cp "$WORK/recv.log" "$WORK/out/$1.recv"; cp "$WORK/snippet.log" "$WORK/out/$1.log"
+    cp "$WORK/notify.out" "$WORK/out/$1.notify"; cp "$WORK/inbox_calls.log" "$WORK/out/$1.inbox"
+}
+
+@test "T-DV-J7: 関門が入力の行の inboxN を待機と読んで通した時は [KEY-GATE] … prompt=inboxN の 1 行を残す(off・enforce とも・キーは増やさぬ)。空の行・他人の字では出さず、薄字の提案文は従来の placeholder=dim の行のまま" {
+    local mode
+    for mode in off enforce; do
+        if [ "$mode" = off ]; then settings_fresh; else set_dv enforce; fi
+        install_watcher "$NEW_WATCHER"
+        local init want
+        for init in "inbox1" "inbox12"; do
+            start_box "FB_INIT=$(init_file "$init")"
+            : > "$KEYLOG"
+            run_snippet 'wk_gate test-port && echo "GATE_RC=0" || echo "GATE_RC=$?"; echo GATE_DONE'
+            echo "=== mode=$mode init=$init ==="; grep -E 'KEY-GATE|GATE_RC' "$WORK/snippet.log" || true
+            grep -q 'GATE_RC=0' "$WORK/snippet.log"
+            [ "$(grep -c '\[KEY-GATE\].*prompt='"$init"'\( \|$\)' "$WORK/snippet.log" || true)" -eq 1 ]
+            [ "$(grep -c '\[KEY-GATE\]' "$WORK/snippet.log" || true)" -eq 1 ]
+            [ "$(keys_total)" -eq 0 ]
+            stop_pane
+        done
+        # 空の行: 通るが記さぬ
+        start_box "FB_INIT="
+        run_snippet 'wk_gate test-port && echo "GATE_RC=0" || echo "GATE_RC=$?"; echo GATE_DONE'
+        grep -q 'GATE_RC=0' "$WORK/snippet.log"
+        if grep -q 'KEY-GATE' "$WORK/snippet.log"; then false; fi
+        stop_pane
+        # 他人の字: 通さぬ(見送り)。KEY-GATE は出さぬ
+        start_box "FB_INIT=$(init_file 'zz-test')"
+        run_snippet 'wk_gate test-port && echo "GATE_RC=0" || echo "GATE_RC=$?"; echo GATE_DONE'
+        grep -q 'GATE_RC=1' "$WORK/snippet.log"
+        if grep -q 'KEY-GATE' "$WORK/snippet.log"; then false; fi
+        stop_pane
+        # 薄字の提案文: 従来の placeholder=dim の 1 行(prompt=inboxN の行は出ぬ)
+        start_box "FB_INIT=" "FB_PLACEHOLDER=Try \"refactor inbox_watcher.sh\""
+        run_snippet 'wk_gate test-port && echo "GATE_RC=0" || echo "GATE_RC=$?"; echo GATE_DONE'
+        grep -q 'GATE_RC=0' "$WORK/snippet.log"
+        [ "$(grep -c '\[KEY-GATE\].*placeholder=dim' "$WORK/snippet.log" || true)" -eq 1 ]
+        if grep -q 'prompt=inbox' "$WORK/snippet.log"; then false; fi
+        stop_pane
+    done
+}
+
+@test "T-DV-J8: 見張り役は起動の時に commit をログに 1 行出す — git の HEAD の短い hash と、scripts/inbox_watcher.sh に未 commit の差分があるか(dirty=0/1)。差分が無ければ dirty=0、見張り役を書き換えれば dirty=1" {
+    install_watcher "$NEW_WATCHER"
+    git -C "$WORK" init -q
+    git -C "$WORK" add scripts/inbox_watcher.sh
+    git -C "$WORK" -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false commit -q -m "chore: seed" -- scripts/inbox_watcher.sh
+    local short
+    short="$(git -C "$WORK" rev-parse --short HEAD)"
+    local variant
+    for variant in clean dirty; do
+        if [ "$variant" = dirty ]; then printf '\n# uncommitted change\n' >> "$WORK/scripts/inbox_watcher.sh"; fi
+        # 本物の見張り役を使い捨ての木で数秒だけ起こす(起動の行だけ見る。30 秒の待ちには入らぬ)。tmux へは触れぬ
+        run env PATH="$WORK/bin:$PATH" KG_WORK="$WORK" IDLE_FLAG_DIR="$WORK/flags" TMUX_TMPDIR="$WORK/tmux" \
+            BUSYGUARD_STATE_DIR="$WORK/logs/watcher_busy" METRICS_FILE="$WORK/queue/metrics/ashigaru9_selfwatch.yaml" \
+            timeout 4 bash "$WORK/scripts/inbox_watcher.sh" ashigaru9 bgt:0.0 claude
+        echo "=== $variant ==="; echo "$output" | head -12
+        [ "$(echo "$output" | grep -c "\[$J_TAG_COMMIT\]")" -eq 1 ]
+        echo "$output" | grep "\[$J_TAG_COMMIT\]" | grep -q -F "$short"
+        if [ "$variant" = clean ]; then
+            echo "$output" | grep "\[$J_TAG_COMMIT\]" | grep -q 'dirty=0'
+        else
+            echo "$output" | grep "\[$J_TAG_COMMIT\]" | grep -q 'dirty=1'
+        fi
+    done
+}
+
+@test "T-DV-J9: send_context_reset も打った後に /clear が届いたかを確かめる道(cli-command:/clear)に乗る — enforce の空の行なら DELIVERY-OK、Enter が落ちた残りは C-u で消すだけで inboxN を打たず 1 で戻り clear_undelivered(家老へ 1 通・殿へ出さぬ)、observe は記録だけでキーを足さず 1 で戻る。off は DELIVERY の行が出ず今どおり /clear が通る" {
+    # enforce・通る
+    set_dv enforce
+    run_j reset j9_ok "" "FB_INIT="
+    j_show j9_ok
+    grep -qx '/clear' "$WORK/out/j9_ok.recv"
+    [ "$(j_rc j9_ok)" = "0" ]
+    grep -q '\[DELIVERY-OK\].*port=cli-command:/clear' "$WORK/out/j9_ok.log"
+    # enforce・Enter が落ちて /clear が残る
+    run_j reset j9_resid "" "FB_DROP_ENTER=1"
+    j_show j9_resid
+    [ ! -s "$WORK/out/j9_resid.recv" ]
+    [ "$(grep -c -P '^KEY\t0\t(-l )?text\(' "$WORK/out/j9_resid.keys")" -eq 1 ]   # 打った文字列は /clear の 1 回だけ(inboxN を打たぬ)
+    [ "$(keys_enter_of j9_resid)" -eq 1 ]
+    [ "$(grep -c -P '^KEY\t0\tC-u$' "$WORK/out/j9_resid.keys")" -ge 1 ]
+    [ "$(j_rc j9_resid)" = "1" ]
+    grep -q 'DELIVERY-STUCK.*port=cli-command:/clear' "$WORK/out/j9_resid.log"
+    recover_line "$WORK/out/j9_resid.log" | grep -q 'result=clear_undelivered'
+    [ "$(j_karo_calls j9_resid)" -eq 1 ]
+    [ ! -s "$WORK/out/j9_resid.notify" ]
+    # observe・Enter が落ちて /clear が残る: 記録だけ(C-u なし)・1 で戻る
+    set_dv observe
+    run_j reset j9_obs "" "FB_DROP_ENTER=1"
+    j_show j9_obs
+    grep -q 'DELIVERY-STUCK.*port=cli-command:/clear' "$WORK/out/j9_obs.log"
+    [ "$(grep -c -P '^KEY\t0\tC-u$' "$WORK/out/j9_obs.keys")" -eq 0 ]
+    [ "$(grep -c -P '^KEY\t0\t(-l )?text\(' "$WORK/out/j9_obs.keys")" -eq 1 ]
+    [ "$(j_rc j9_obs)" = "1" ]
+    # off: 確かめに入らず(DELIVERY の行なし)、今どおり /clear が通る
+    settings_fresh
+    run_j reset j9_off "" "FB_INIT="
+    j_show j9_off
+    grep -qx '/clear' "$WORK/out/j9_off.recv"
+    [ "$(j_rc j9_off)" = "0" ]
+    if grep -q -E 'DELIVERY-(STUCK|RECOVER|OK)' "$WORK/out/j9_off.log"; then false; fi
+}
+
+@test "T-DV-J10: 穴 J-c — task_assigned の未読・入力の行に inbox1 のまま 1 周期(process_unread)回すと、context-reset が /clear を見送った同じ周期に合図の口も打たず(C-u→inbox1→Enter を送らず)、キー 0・受理 0・合図(Wake-up)の記録なし・家老へ見送りの 1 通。off・observe・enforce の全てで" {
+    local mode
+    for mode in off observe enforce; do
+        if [ "$mode" = off ]; then settings_fresh; else set_dv "$mode"; fi
+        write_inbox_n 1
+        rm -f "$WORK"/logs/watcher_busy/*.state
+        install_watcher "$NEW_WATCHER"
+        start_box "FB_INIT=$(init_file 'inbox1')"
+        run_cycle "j10_$mode"
+        echo "=== mode=$mode ==="; j_show "j10_$mode"
+        # 見送り(①)は 1 回だけ記され、家老へ 1 通(足軽名つき)
+        [ "$(j_tag_count "j10_$mode" "$J_TAG_RESIDUE")" -eq 1 ]
+        [ "$(j_karo_calls "j10_$mode")" -eq 1 ]
+        [ "$(j_tag_count "j10_$mode" "$J_TAG_HELD")" -eq 1 ]   # 見送った周期は『戻った』と 1 行で言う
+        grep -P '^karo\t' "$WORK/out/j10_$mode.inbox" | grep -q 'ashigaru9'
+        # 見送った周期は合図へ進まず戻る: キーは一つも送らず(C-u も inbox1 も Enter も)、足軽へ受理された文も無い
+        [ ! -s "$WORK/out/j10_$mode.keys" ]
+        [ ! -s "$WORK/out/j10_$mode.recv" ]
+        if grep -q -E 'Sending nudge|Wake-up sent' "$WORK/out/j10_$mode.log"; then false; fi
+        # 入力の行の残りはそのまま(消しも書き足しもせぬ)
+        iso_tmux capture-pane -p -t bgt:0.0 | grep -q 'inbox1'
+        stop_pane
+    done
 }
