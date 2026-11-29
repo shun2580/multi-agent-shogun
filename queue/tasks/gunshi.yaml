@@ -1,17 +1,19 @@
 task:
-  task_id: qc_309_1
+  task_id: qc_309_3
   parent_cmd: cmd_309
   project: multi-agent-shogun
   type: evaluation
   bloom_level: L5
-  seat_reason: "L5・本番の watcher に入る直しの点検(QC1)。軍師"
+  seat_reason: "L5・G・B''・J・k19b の点検(QC3)。QC1・QC2・J の設計を出した軍師"
   status: done
-  timestamp: "2026-11-27T19:32:29"
+  timestamp: "2026-11-29T19:08:43"
   description: |
-    ■ 任: cmd_309 の QC1(おぬしの設計 queue/reports/cmd309_rca.md §6 の QC1)。対象: 7561c97(足軽1・karo.md 項19 に S-53)・aca33f9・24228fe・48f4e05(足軽2・inbox_watcher.sh の delivery_verify)・9e8dc1d(足軽4・tests/unit/test_inbox_watcher_delivery_verify.bats と材料の画面)。報告は queue/reports/cmd309_k19.md・cmd309_T1.md・cmd309_T2.md。読むだけ。repo を書き換えぬ。走らせるのは写しの木か $BATS_TEST_TMPDIR の使い捨ての tmux で(本番の pane・本番の watcher に触れぬ)。
-      1. flag の既定 off: コードの既定(節が無い・読めぬ・誤記 = off)を grep と試験で。config/settings.yaml(追跡外)に delivery_verify 節が mode: off で入っておるか(足軽2 が足したはず)。off の時に今の版(c855812)と送りが一字違わぬか(git diff と試験 O 系)。
-      2. 設計 §2・§5 のとおりか。新しい関数に C-c・Escape・kill・respawn が無いか。将軍の除外。同じ止まりにつき 1 通。
-      3. 新 bats 37 本を自分で走らせ直せ(SKIP 0)。既存の bats の not ok 6 本(test_build_system 2・test_mod_banner/status/toolrow 各 1・test_inbox_watcher_lord_reports T-LR-E4 1)を、足軽4は「delivery_verify と無関係」と書いておる。直しの前の commit(c855812 か 7561c97 の前)の写しでも同じく落ちるかを走らせて確かめよ(自己申告を信じぬ)。
-      4. 作業木の instructions/generated/opencode-karo.md が未 commit で +7 行(karo.md の項19 の追記から生成された物と見える)。commit すべき物か(生成物を追う決まりか)、誰が commit するかを判じて書け。
-      5. 次の段(§4 の実の pane での T1〜T5)へ進めてよいかの判定と、その段の手順の直し(あれば)。T1〜T5 の実行は家老が行う。新しい watcher のコードは、見張り役を起こし直すまで本番で動いておらぬ。起こし直しの道(殿の許しが要るか・watcher_supervisor で 1 本だけ起こし直せるか)も書け。
-    ■ 報告: queue/reports/cmd309_qc1.md(判定 PASS/FAIL・直すべき物は誰のどこを)。刻は date で。済んだら bash scripts/inbox_write.sh karo "軍師、qc_309_1 完了。queue/reports/cmd309_qc1.md" report_received gunshi し、bash scripts/done.sh task gunshi qc_309_1。
+    ■ 任: cmd_309 の QC3。殿の望みで 21:00 ごろまでに cmd_309 を終える(deadline_note_20261129_1906)。一本道で待たず、commit 済みの分から先に見よ(Local additions 11: QC は既 commit 分から先に・最後は差分だけ)。
+    ■ 対象と順:
+      1. 今すぐ: 6abe3f3(足軽4・B''。報告 queue/reports/cmd309_B2.md)と 196e58b(足軽1・karo.md 項19 の例外の続き=ruling_20261129_1850。報告 queue/reports/cmd309_k19b.md)。
+      2. 足軽2 の G の commit(subtask_309_GJ の (一)・報告 queue/reports/cmd309_G.md)。足軽2 は G の commit の知らせをおぬしへ送り、点検を待たず J へ進む。
+      3. 足軽2 の J の commit(報告 queue/reports/cmd309_J_impl.md)と足軽4 の J の試験(subtask_309_J_test・報告 queue/reports/cmd309_J_test.md)。J の形は殿の字(打つ前に入力の行を読み、空でなければ打たず家老へ。おぬしの R1 ではない)+ Enter の直前の一致の確かめ + §4 の止め + R3 のログ + 起動時の版の 1 行。足軽2 への task は queue/tasks/ashigaru2.yaml。
+    ■ 見る所: QC2 §5.3 の G・B''・H の受け入れ/J の設計(cmd309_J.md)と殿の字(ruling_1835 (1)・1850)に合うか/off で入力の行が空の時の送りが直しの前と一字違わぬか(J は残りがある時だけ off の振る舞いを変える)/新しい行に C-c・Escape・kill・respawn が無いか/bats を自分で走らせ直し(delivery_verify 全本を 2 回・SKIP 0・関連の組)/起動時の版の 1 行が、殿が見張り役を止めた後の確かめ(ruling_1845 (3))に使える形か/k19b の字が殿の字と食い違わぬか。
+    ■ 判定の出し方: 1 は先に一言を家老へ inbox でよい(PASS/直す所)。最後に G・J を含めた全体の判定を、殿が足軽6 の見張り役を止めてよいか(ruling_1845)と、家老の実の pane の T5 の再演へ進めてよいかとして書け。
+    ■ 守ること: 読むだけ。repo を書き換えぬ。試験は写しの木か $BATS_TEST_TMPDIR の使い捨ての tmux で(本番の pane・見張り役・config/settings.yaml に触れぬ)。写しは S-55(queue/reports/cmd309_trial/qc3/ の下・置く前に git check-ignore -v・済んだら自分で消す。qc2/・J/ の写しも、ここで用が済めば消す)。push せぬ。advisory-runbook に触れぬ。
+    ■ 報告: queue/reports/cmd309_qc3.md(判定 PASS/FAIL・直すべき物は誰のどこを)。刻は date で。数は実の値のみ。済んだら bash scripts/inbox_write.sh karo "軍師、qc_309_3 完了。queue/reports/cmd309_qc3.md" report_received gunshi し、bash scripts/done.sh task gunshi qc_309_3。
