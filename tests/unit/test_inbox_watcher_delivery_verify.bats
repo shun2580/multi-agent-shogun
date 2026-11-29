@@ -1246,6 +1246,98 @@ tick_run() {
 }
 
 # ═══════════════════════════════════════════════════════════════
+# G. 周期(tick)の居座りの口も /clear の残りに合図を打たぬ(QC2 の指摘 G・subtask_309_B2)
+# ═══════════════════════════════════════════════════════════════
+# 背景: A は送り口が cli-command:* の時だけ『C-u で消して止まる』にした。だが見張りの周期(busy_guard_tick → _dv_tick)は、入力欄が ours のまま
+#   60 秒居座れば wk_recover_residue tick を呼ぶ。送り口の名が tick ゆえ A の分岐に当たらず、居座った /clear(/new・/new-chat)の残りを C-u で消した後に
+#   合図 inboxN を打ち result=ok と記す。足軽は /clear されぬまま前の task の文脈で起こされ、成功に見える(QC1 指摘 1 と同じ型)。
+#   直し: 送り口の名でなく『最初に見えた残りの中身』が CLI の文(/clear・/new・/new-chat)なら、tick でも clear_undelivered の道へ回す。
+
+@test "T-DV-G1: tick の居座りの /clear・/new・/new-chat(enforce・未読 1・60 秒超)— C-u だけを送り、inboxN も文字列も Enter も打たず(受理 0 文)、clear_undelivered が port=tick で記帳され、家老へ 1 通・殿へは ntfy を出さぬ" {
+    set_dv enforce
+    write_inbox_n 1
+    install_watcher "$NEW_WATCHER"
+    local cmd
+    for cmd in /clear /new /new-chat; do
+        : > "$WORK/notify.out"; : > "$WORK/inbox_calls.log"; : > "$WORK/tmuxcmds.log"; : > "$KEYLOG"; : > "$WORK/recv.log"; rm -f "$WORK"/logs/watcher_busy/*.state
+        start_box "FB_INIT=$(init_file "$cmd")"
+        tick_run 1 "0 70 140"
+        echo "--- [$cmd] keys ---"; cat "$KEYLOG"; echo "--- recv ---"; cat "$WORK/recv.log"
+        echo "--- log ---"; grep -E 'DELIVERY' "$WORK/snippet.log" || true; echo "--- inbox ---"; cat "$WORK/inbox_calls.log"
+        # 居座りを見つけて(port=tick・lingering)動いた
+        grep -q 'DELIVERY-STUCK.*port=tick.*stage=lingering' "$WORK/snippet.log"
+        # 送ったキーは C-u だけ(1 回以上)。文字列(inbox1 の text(6))も Enter も無い
+        [ "$(keys_cu)" -ge 1 ]
+        [ "$(keys_total)" -eq "$(keys_cu)" ]
+        [ "$(keys_enter)" -eq 0 ]
+        if grep -q -P '\ttext\(' "$KEYLOG"; then false; fi
+        # 受理された文が無い(inbox1 も /clear も送信されておらぬ)
+        [ ! -s "$WORK/recv.log" ]
+        # 記帳は clear_undelivered(ok ではない)・口の名は tick
+        recover_line "$WORK/snippet.log" | grep -q 'result=clear_undelivered'
+        recover_line "$WORK/snippet.log" | grep -q 'port=tick'
+        if grep -q '\[DELIVERY-RECOVER\].*result=ok' "$WORK/snippet.log"; then false; fi
+        # 家老へ 1 通(足軽名つき)・殿へは出さぬ
+        [ "$(icount)" -eq 1 ]
+        head -1 "$WORK/inbox_calls.log" | grep -q -P '^karo\t'
+        head -1 "$WORK/inbox_calls.log" | grep -q 'ashigaru9'
+        [ "$(ncount)" -eq 0 ]
+        stop_pane
+    done
+}
+
+@test "T-DV-G2: 対照 — tick の居座りが合図(inbox1)・起動の口上なら、今まで通り C-u の後 inbox1 を送り直して result=ok(G の変更は CLI の文の残りだけ)。受理は inbox1 の 1 回・clear_undelivered も出ず・殿へも出さぬ" {
+    set_dv enforce
+    write_inbox_n 1
+    install_watcher "$NEW_WATCHER"
+    local init
+    for init in "inbox1" "$SP9"; do
+        : > "$WORK/notify.out"; : > "$WORK/inbox_calls.log"; : > "$WORK/tmuxcmds.log"; : > "$KEYLOG"; : > "$WORK/recv.log"; rm -f "$WORK"/logs/watcher_busy/*.state
+        start_box "FB_INIT=$(init_file "$init")"
+        tick_run 1 "0 70 140"
+        echo "--- [${init:0:12}] keys ---"; cat "$KEYLOG"; echo "--- recv ---"; cat "$WORK/recv.log"
+        echo "--- log ---"; grep -E 'DELIVERY' "$WORK/snippet.log" || true; echo "--- inbox ---"; cat "$WORK/inbox_calls.log"
+        grep -q 'DELIVERY-STUCK.*port=tick.*stage=lingering' "$WORK/snippet.log"
+        # 受理は inbox1 の 1 回(C-u の後の送り直し)
+        [ "$(cat "$WORK/recv.log")" = "inbox1" ]
+        [ "$(keys_cu)" -ge 1 ]
+        [ "$(keys_enter)" -eq 1 ]
+        recover_line "$WORK/snippet.log" | grep -q 'result=ok'
+        if grep -q 'clear_undelivered' "$WORK/snippet.log"; then false; fi
+        # 家老への文に clear_command の出し直しを求める文は出ぬ・殿へも出さぬ
+        if grep -q 'clear_command' "$WORK/inbox_calls.log"; then false; fi
+        [ "$(ncount)" -eq 0 ]
+        stop_pane
+    done
+}
+
+@test "T-DV-G3: 家老への文は C-u の回数で書き分ける(QC2 の H)— C-u で消した(cu>=1)なら『C-u で消した』、C-u の前に空だった(cu=0=/clear が遅れて通った見込み)なら『C-u の前に空になっていた』で、C-u で消した事実を偽らぬ。どちらも clear_undelivered・家老へ 1 通・殿へは出さぬ" {
+    set_dv enforce
+    install_watcher "$NEW_WATCHER"
+    local cu line
+    for cu in 3 0; do
+        : > "$WORK/notify.out"; : > "$WORK/inbox_calls.log"
+        run_snippet '_dv_load || true; WK_PORT=tick; _dv_report clear_undelivered "/clear" "$KG_CU"; echo REPORT_DONE' KG_CU="$cu"
+        echo "--- [cu=$cu] ---"; cat "$WORK/snippet.log"; cat "$WORK/inbox_calls.log"
+        [[ "$output" == *"REPORT_DONE"* ]]
+        grep -q "port=tick head=\"/clear\" cu=$cu result=clear_undelivered" "$WORK/snippet.log"
+        [ "$(icount)" -eq 1 ]
+        line="$(head -1 "$WORK/inbox_calls.log")"
+        [[ "$line" == karo$'\t'* ]]
+        [[ "$line" == *ashigaru9* ]]
+        [[ "$line" == *clear_command* ]]
+        [ "$(ncount)" -eq 0 ]
+        if [ "$cu" -eq 0 ]; then
+            [[ "$line" == *"C-u の前に空"* ]]
+            if [[ "$line" == *"C-u で消した"* ]]; then false; fi
+        else
+            [[ "$line" == *"C-u で消した"* ]]
+            if [[ "$line" == *"C-u の前に空"* ]]; then false; fi
+        fi
+    done
+}
+
+# ═══════════════════════════════════════════════════════════════
 # T. 試験の口は settings の delivery_verify.test の鍵からも読む(QC1 B・subtask_309_T1b の B)
 # ═══════════════════════════════════════════════════════════════
 # 環境変数(DV_TEST_*)は本番の見張り役へ渡せぬため、鍵(disable_prevent・drop_retry_enter・ntfy_tag)を tick ごとに読む。
