@@ -535,3 +535,4 @@ REJECT型の場合は`--extra=journal_reject:<一行要約>`とする。CORRECT�
 2026-11-29 | DELIVERY-RECOVER(見張り役・cmd_309 T5b・直しの後) | 2026-11-29 20:39:22 ashigaru6 multiagent:agents.6 port=startup-prompt 残った字の先頭「inbox1」 結果=retry_failed(試験の鍵で送り直しの Enter を落とした)。その後 20:39:30〜20:41:08 は KEY-WITHHELD reason=dv_notified で全ての口がキーを送らず、「inbox1/clear」は送られなかった(会話の記録 TOTAL broken=0)。
 2026-11-29 | S-53 適用(片付け) | 20:42 multiagent:agents.6(足軽6)。T5b の残り「inbox1」(陣の文だけ)を C-u 1 回で消した(写し queue/reports/cmd309_trial/real/T5b_pane6_residue_*)。合図は送らず、見張り役が自ら 20:42:12 に /clear・20:43:01 に合図を送り、足軽6 は動き出した。
 2026-11-29 | 戻し | 20:42:01 cmd_309 の T5b を終え、config/settings.yaml の delivery_verify を元へ戻した。読み `off - 10 20 40 000`(test の鍵は全て false)。
+2026-11-29 | 陣仕舞い | 20:52 cmd_312。全員の task は済み・未読 0・8 pane とも待機。delivery_verify は off(読み off - 10 20 40 000)。起動経路の未 commit の差分なし(scripts/inbox_watcher.sh は 23694d9)。再出陣の後に見張り役 10 本の WATCHER-COMMIT を PID と並べて確かめ、合わねば段 4 に進まぬ。cmd_311 は殿の受け入れ待ち・cmd_313 は明日の昼まで blocked。
