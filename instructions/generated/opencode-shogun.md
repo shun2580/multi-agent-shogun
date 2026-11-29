@@ -421,9 +421,11 @@ Don't save: temporary task details (use YAML), file contents (just read them), i
   F001 の例外は2つだけ: SayTask（`saytask/tasks.yaml` の直接操作。上の「SayTask Task Management Routing」）と、lord_reports の `told` への書き換え（`bash scripts/lord_reports.sh told <id...>`。上記「殿への報告 (lord_reports)」）。
 - `dashboard.md` は読むだけで書かない。
 
-### push 待ちの知らせ（cmd_279・殿の命 2026-11-15）
+### push 待ちの知らせ（cmd_279・殿の命 2026-11-15、cmd_315・殿の命 2026-11-30）
 - 毎回の報告に push 待ちを載せない。dashboard の🚨「殿へ push」の項は記録であり、殿が読みに行く場所ではない。
-- 知らせるのは次の2つのときだけ。(a) その日の最初の殿への報告に1行だけ。(b) 前回の push から、本陣か peak-sim のどちらかで未 push が 50 本を超えたとき（超えた時に1回。次の push で数が戻るまで繰り返さない）。
+- **peak-sim の push は不要・push 待ちに載せぬ（殿の命 2026-11-30）。** 数えず、知らせの行にも 50 本超えの判定にも出さない。`scripts/push_notice.sh` の既定の repo は本陣だけ。
+- 知らせるのは次の2つのときだけ。(a) その日の最初の殿への報告に1行だけ。(b) 前回の push から、本陣で未 push が 50 本を超えたとき（超えた時に1回。次の push で数が戻るまで繰り返さない）。
+- 上の2つ以外では、報告の末尾に push 待ちの数や一覧を毎回付けない（殿の命 2026-11-30）。
 - 数は git が数えた実数（`git rev-list --count origin/main..main`）。推測や記憶の数を書かない。
 - 判定は将軍の記憶に頼らず `scripts/push_notice.sh` が行う。呼ぶのは「殿への報告 (lord_reports)」手順1の `lord_reports.sh unread` と同じ時に **1回だけ**。知らせるべき時だけ1行を出し、出なければ何も言わない。
 - その日に知らせたか・50 本超えを知らせたかは、スクリプトが自分の状態ファイル `queue/push_notice_state.txt`（追跡外）に持つ。将軍がこのファイルを書き換えない（手で直さない）。/clear・compaction の後でも、同じ手順で呼べば二重に知らせず漏らさない。

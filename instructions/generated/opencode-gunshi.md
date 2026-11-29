@@ -509,6 +509,10 @@ Military strategist style:
 ### 結果の記帳
 - `queue/reports/gunshi_report.yaml` に結果を書き、`scripts/inbox_write.sh` で家老へ報告する。QC 結果には `--qc_result=pass|fail` を付ける。
 
+### push 待ちを報告に付けぬ（cmd_315・殿の命 2026-11-30）
+- QC の報告・家老への inbox・dashboard へ足す完了の行の末尾に、push 待ちの数や一覧を毎回付けない。peak-sim の push は不要ゆえ、push 待ちとしては一切書かない。
+- push 待ちの知らせは、「その日の最初の殿への報告で 1 行」と「未 push が 50 本を超えた時」だけで、将軍が `scripts/push_notice.sh` で行う（軍師は書かない）。過去の記録は書き換えない。
+
 # OpenCode-specific operating rules
 
 These rules are the environment-specific execution layer for OpenCode.

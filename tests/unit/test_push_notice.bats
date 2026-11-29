@@ -1,6 +1,8 @@
 #!/usr/bin/env bats
 
 # Tests for scripts/push_notice.sh (cmd_279: push 待ちの知らせを、知らせるべき時だけ1行出す)
+# cmd_315(殿の命 2026-11-30): peak-sim の push は不要=既定の repo は本陣だけ。複数 repo の数え方は
+# PUSH_NOTICE_REPOS で渡す口(試験では2つ目に『別repo』を渡す)で確かめ、既定に peak-sim が無いことは末尾の試験で確かめる。
 # 本物の状態・本物の repo は触らない: 使い捨ての git repo を BATS_TEST_TMPDIR に作り、
 # origin/main の ref は `git update-ref` で動かして作る(送り出し=push の操作は打たぬ)。
 
@@ -13,7 +15,7 @@ setup() {
   B="$BATS_TEST_TMPDIR/repo_b"
   mkrepo "$A"
   mkrepo "$B"
-  export PUSH_NOTICE_REPOS="本陣=$A peak-sim=$B"
+  export PUSH_NOTICE_REPOS="本陣=$A 別repo=$B"
 }
 
 # mkrepo <path>: main に初期 commit を1つ置き、origin/main をそこへ向ける(未 push = 0)
@@ -46,7 +48,7 @@ seed_today() {
   commits "$B" 7
   run bash "$SCRIPT"
   [ "$status" -eq 0 ]
-  [ "$output" = "push 待ち: 本陣 3 本・peak-sim 7 本" ]
+  [ "$output" = "push 待ち: 本陣 3 本・別repo 7 本" ]
 }
 
 @test "(a) 同じ日の2回目は何も出ない" {
@@ -64,7 +66,7 @@ seed_today() {
   [ -n "$output" ]
   PUSH_NOTICE_TODAY="2026-11-16" run bash "$SCRIPT"
   [ "$status" -eq 0 ]
-  [ "$output" = "push 待ち: 本陣 2 本・peak-sim 0 本" ]
+  [ "$output" = "push 待ち: 本陣 2 本・別repo 0 本" ]
   PUSH_NOTICE_TODAY="2026-11-16" run bash "$SCRIPT"
   [ -z "$output" ]
 }
@@ -78,7 +80,7 @@ seed_today() {
   commits "$A" 1
   run bash "$SCRIPT"
   [ "$status" -eq 0 ]
-  [ "$output" = "push 待ち: 本陣 51 本・peak-sim 0 本(50 本超: 本陣)" ]
+  [ "$output" = "push 待ち: 本陣 51 本・別repo 0 本(50 本超: 本陣)" ]
 }
 
 @test "(b) 超えたままの2回目は出ない(さらに本数が増えても出ない)" {
@@ -98,17 +100,17 @@ seed_today() {
   seed_today
   commits "$B" 51
   run bash "$SCRIPT"
-  [[ "$output" == *"(50 本超: peak-sim)"* ]]
+  [[ "$output" == *"(50 本超: 別repo)"* ]]
   fake_push "$B"
   run bash "$SCRIPT"
   [ -z "$output" ]
   commits "$B" 51
   run bash "$SCRIPT"
   [ "$status" -eq 0 ]
-  [[ "$output" == *"peak-sim 51 本(50 本超: peak-sim)"* ]]
+  [[ "$output" == *"別repo 51 本(50 本超: 別repo)"* ]]
 }
 
-@test "(b) 本陣と peak-sim は別々に数える(片方を知らせても、もう片方が超えたら出る)" {
+@test "(b) 本陣と 別repo は別々に数える(片方を知らせても、もう片方が超えたら出る)" {
   seed_today
   commits "$A" 51
   run bash "$SCRIPT"
@@ -116,7 +118,7 @@ seed_today() {
   commits "$B" 51
   run bash "$SCRIPT"
   [ "$status" -eq 0 ]
-  [[ "$output" == *"(50 本超: peak-sim)"* ]]
+  [[ "$output" == *"(50 本超: 別repo)"* ]]
   [[ "$output" != *"(50 本超: 本陣"* ]]
 }
 
@@ -125,19 +127,19 @@ seed_today() {
   run bash "$SCRIPT"
   [ "$status" -eq 0 ]
   [ "${#lines[@]}" -eq 1 ]
-  [ "$output" = "push 待ち: 本陣 0 本・peak-sim 60 本(50 本超: peak-sim)" ]
+  [ "$output" = "push 待ち: 本陣 0 本・別repo 60 本(50 本超: 別repo)" ]
 }
 
-@test "初めの状態: 本日の (a) 済み・peak-sim の超えも知らせ済みなら、222 本のままでは何も出ない" {
+@test "初めの状態: 本日の (a) 済み・別repo の超えも知らせ済みなら、222 本のままでは何も出ない" {
   commits "$A" 8
   commits "$B" 222
-  seed_today peak-sim
+  seed_today 別repo
   run bash "$SCRIPT"
   [ "$status" -eq 0 ]
   [ -z "$output" ]
   # 翌日の初回は (a) が出るが、超えの注記は付かない(知らせ済みゆえ)
   PUSH_NOTICE_TODAY="2026-11-16" run bash "$SCRIPT"
-  [ "$output" = "push 待ち: 本陣 8 本・peak-sim 222 本" ]
+  [ "$output" = "push 待ち: 本陣 8 本・別repo 222 本" ]
 }
 
 @test "状態は会話の外(ファイル)にある: 別プロセスからでも二重に知らせない" {
@@ -146,7 +148,7 @@ seed_today() {
   [ -n "$output" ]
   [ -f "$PUSH_NOTICE_STATE" ]
   grep -q '^daily 2026-11-15$' "$PUSH_NOTICE_STATE"
-  grep -q '^over peak-sim$' "$PUSH_NOTICE_STATE"
+  grep -q '^over 別repo$' "$PUSH_NOTICE_STATE"
   run env -i PATH="$PATH" HOME="$HOME" PUSH_NOTICE_STATE="$PUSH_NOTICE_STATE" PUSH_NOTICE_TODAY="$PUSH_NOTICE_TODAY" PUSH_NOTICE_REPOS="$PUSH_NOTICE_REPOS" bash "$SCRIPT"
   [ -z "$output" ]
 }
@@ -165,7 +167,7 @@ seed_today() {
   seed_today
   commits "$A" 3
   PUSH_NOTICE_LIMIT=2 run bash "$SCRIPT"
-  [ "$output" = "push 待ち: 本陣 3 本・peak-sim 0 本(2 本超: 本陣)" ]
+  [ "$output" = "push 待ち: 本陣 3 本・別repo 0 本(2 本超: 本陣)" ]
 }
 
 @test "origin/main が無い repo は警告して外し、取れる repo だけで判定する" {
@@ -174,7 +176,7 @@ seed_today() {
   run bash -c 'bash "$1" 2>"$2"' _ "$SCRIPT" "$BATS_TEST_TMPDIR/err"
   [ "$status" -eq 0 ]
   [ "$output" = "push 待ち: 本陣 2 本" ]
-  grep -q "peak-sim の未 push 数が取れぬ" "$BATS_TEST_TMPDIR/err"
+  grep -q "別repo の未 push 数が取れぬ" "$BATS_TEST_TMPDIR/err"
 }
 
 @test "どの repo も数えられなければ exit 4(黙って知らせなしにしない)" {
@@ -204,4 +206,28 @@ seed_today() {
   before="$(git -C "$B" rev-parse origin/main)"
   run bash "$SCRIPT"
   [ "$(git -C "$B" rev-parse origin/main)" = "$before" ]
+}
+
+@test "既定の repo は本陣だけ: PUSH_NOTICE_REPOS を渡さねば peak-sim は数えず、知らせの行にも出ない(cmd_315)" {
+  # スクリプトを使い捨ての木(<tmp>/scripts/)へ写し、その親(=既定の本陣)を使い捨ての repo にする
+  local T="$BATS_TEST_TMPDIR/default_root"
+  mkrepo "$T"
+  mkdir -p "$T/scripts"
+  cp "$SCRIPT" "$T/scripts/push_notice.sh"
+  commits "$T" 4
+  run env -u PUSH_NOTICE_REPOS bash "$T/scripts/push_notice.sh"
+  [ "$status" -eq 0 ]
+  [ "$output" = "push 待ち: 本陣 4 本" ]
+  [[ "$output" != *peak-sim* ]]
+  # status の表示にも peak-sim は出ない
+  run env -u PUSH_NOTICE_REPOS bash "$T/scripts/push_notice.sh" status
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"本陣: 4 本"* ]]
+  [[ "$output" != *peak-sim* ]]
+}
+
+@test "既定の repo の定義に peak-sim が無い(cmd_315・殿の命 2026-11-30)" {
+  run bash -c 'grep -E "^REPOS=" "$1"' _ "$SCRIPT"
+  [ "$status" -eq 0 ]
+  [[ "$output" != *peak-sim* ]]
 }

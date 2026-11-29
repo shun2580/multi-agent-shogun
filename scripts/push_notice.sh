@@ -3,7 +3,8 @@
 #
 # 殿の命: push 待ちは毎回の報告に載せぬ。知らせるのは
 #   (a) その日の最初の殿への報告に1行だけ
-#   (b) 前回の push から、本陣か peak-sim のどちらかで未 push が 50 本を超えたとき(超えた時に1回・数が戻るまで繰り返さぬ)
+#   (b) 前回の push から、本陣で未 push が 50 本を超えたとき(超えた時に1回・数が戻るまで繰り返さぬ)
+# peak-sim の push は不要=数えず、知らせの行にも 50 本超えの判定にも出さぬ(殿の命 2026-11-30・cmd_315)。
 # だけ。数は git が数えた実数(git rev-list --count origin/main..main)。
 #
 # 将軍は lord_reports の unread を見るのと同じ時に、これを1回呼ぶ。何も出なければ何も言わぬ。
@@ -16,7 +17,7 @@
 #   bash scripts/push_notice.sh seed --daily=<YYYY-MM-DD> [--over=<repo名>[,<repo名>...]]
 #       状態を明示的に書く(導入時の初期状態を置く用。通常は使わぬ)。
 #
-# 出す1行の形: 「push 待ち: 本陣 N 本・peak-sim M 本」。(b) に当たった repo があれば末尾に
+# 出す1行の形: 「push 待ち: 本陣 N 本」。(b) に当たった repo があれば末尾に
 #              「(50 本超: <repo名>)」を足す。(a)(b) が同時でも1行。
 #
 # 状態ファイル(queue/push_notice_state.txt・.gitignore の * で追跡外・commit しない):
@@ -32,8 +33,8 @@
 #
 # 環境変数(試験で差し替える):
 #   PUSH_NOTICE_STATE   状態ファイルの場所(既定: <このスクリプトの親>/queue/push_notice_state.txt)
-#   PUSH_NOTICE_REPOS   数える repo。「名前=パス」を空白区切り(既定: 本陣=<このスクリプトの親> と
-#                       peak-sim=/home/nishikawa/projects/peak-sim)
+#   PUSH_NOTICE_REPOS   数える repo。「名前=パス」を空白区切り(既定: 本陣=<このスクリプトの親> のみ。
+#                       peak-sim は既定に含めぬ。試験や臨時に他の repo を数えたい時だけ、ここで渡す)
 #   PUSH_NOTICE_TODAY   「今日」の日付 YYYY-MM-DD(既定: date +%F)
 #   PUSH_NOTICE_LIMIT   (b) の閾値(既定 50。この数『を超えた』とき)
 #
@@ -44,7 +45,7 @@ set -u
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT_DIR="$(dirname "$SCRIPT_DIR")"
 STATE="${PUSH_NOTICE_STATE:-$ROOT_DIR/queue/push_notice_state.txt}"
-REPOS="${PUSH_NOTICE_REPOS:-本陣=$ROOT_DIR peak-sim=/home/nishikawa/projects/peak-sim}"
+REPOS="${PUSH_NOTICE_REPOS:-本陣=$ROOT_DIR}"
 TODAY="${PUSH_NOTICE_TODAY:-$(date +%F)}"
 LIMIT="${PUSH_NOTICE_LIMIT:-50}"
 
