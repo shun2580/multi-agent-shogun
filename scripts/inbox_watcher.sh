@@ -1282,7 +1282,12 @@ _dv_report() {
         retry_failed|aborted_noprogress|observed_residue) notice=1 ;;
         clear_undelivered)
             # /clear ほかが届かなかった(C-u で消したのみ)。家老へ 1 通だけ(殿へは出さぬ・同じ止まりの既出の知らせとは別の事柄ゆえ抑えぬ)
-            _dv_karo_inbox "見張り役より: ${AGENT_ID}への ${WK_PORT:-cli-command} が入力欄に残っていたため C-u で消した。clear_command が届かず(文脈は消えておらぬ)。必要なら clear_command を出し直せ。見張り役は /clear を打ち直さず、inboxN も打たぬ。journal 用の 1 行: ${jl}" || true
+            if [ "$cu" -eq 0 ]; then
+                # C-u を送る前に入力欄がもう空(2 秒の確かめの後に /clear が遅れて通った形)。C-u で消した事実は無い
+                _dv_karo_inbox "見張り役より: ${AGENT_ID}の入力欄は C-u の前に空になっていた(送り口 ${WK_PORT:-?}・残り「${head}」)。/clear が遅れて通った見込み。口上は送っておらぬ。必要なら clear_command を出し直せ(害なし)。見張り役は /clear を打ち直さず、inboxN も打たぬ。journal 用の 1 行: ${jl}" || true
+            else
+                _dv_karo_inbox "見張り役より: ${AGENT_ID}の入力欄に居座った「${head}」を C-u で消した(送り口 ${WK_PORT:-?})。CLI の文が届かず、文脈は消えておらぬ。必要なら clear_command を出し直せ。見張り役は /clear を打ち直さず、inboxN も打たぬ。journal 用の 1 行: ${jl}" || true
+            fi
             return 0 ;;
     esac
     if [ "$notice" -eq 0 ]; then
@@ -1466,6 +1471,18 @@ _dv_recover_inner() {
     done
     # cmd_309 T1b-1: /clear ほかの送り口(cli-command:*)は C-u の消しまでで止める。inboxN を打つと /clear の代わりに
     # 合図が入り、文脈の消去が黙って抜ける(QC1 指摘 1)。家老へ『届かず・出し直しを』と 1 通。/clear は打ち直さぬ(S-53 の外)。
+    # cmd_309 G: 送り口の名(tick 等)に依らず、最初に見えた残りが CLI の文(/clear・/new・/new-chat・/model…)でも同じ道へ。
+    # tick の居座りの口が居座った /clear を ours と見て inboxN を打ち、result=ok と記す穴を塞ぐ(QC2 指摘 G)。
+    local cmd_residue=0
+    case "$head" in
+        "/clear"|"/clear "*|"/new"|"/new "*|"/new-chat"|"/new-chat "*|"/model"|"/model "*) cmd_residue=1 ;;
+    esac
+    if [ "$cmd_residue" -eq 1 ]; then
+        WK_DV_RESULT=clear_undelivered
+        _dv_report clear_undelivered "$head" "$cu"
+        _dv_episode_clear
+        return 1
+    fi
     case "$port" in
         cli-command:*)
             WK_DV_RESULT=clear_undelivered
