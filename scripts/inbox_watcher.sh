@@ -55,6 +55,14 @@ if [ "${__INBOX_WATCHER_TESTING__:-}" != "1" ]; then
 
     echo "[$(date)] inbox_watcher started — agent: $AGENT_ID, pane: $PANE_TARGET, cli: $CLI_TYPE" >&2
 
+    # cmd_309 J: 起動の時にどの版かをログへ 1 行(HEAD の短い hash と、本ファイルに未 commit の差分があるか)。
+    # 見張り役を起こし直した後、新しい版が入ったことをこの行で確かめる。git が読めぬ時も止まらぬ(unknown と記す)。
+    _wc_head="$(GIT_OPTIONAL_LOCKS=0 timeout 5 git -C "$SCRIPT_DIR" rev-parse --short HEAD 2>/dev/null)" || _wc_head=""
+    _wc_st=0; _wc_diff="$(GIT_OPTIONAL_LOCKS=0 timeout 5 git -C "$SCRIPT_DIR" status --porcelain -- scripts/inbox_watcher.sh 2>/dev/null)" || _wc_st=$?
+    if [ "$_wc_st" -ne 0 ]; then _wc_dirty=unknown; elif [ -n "$_wc_diff" ]; then _wc_dirty=1; else _wc_dirty=0; fi
+    echo "[$(date)] [WATCHER-COMMIT] agent=$AGENT_ID head=${_wc_head:-unknown} dirty=${_wc_dirty} pid=$$ — 起動した見張り役の版(dirty=1 は scripts/inbox_watcher.sh に未 commit の差分あり)" >&2
+    unset _wc_head _wc_st _wc_diff _wc_dirty
+
     # Fix: CLI starts at welcome screen = idle. Create idle flag so watcher
     # doesn't false-busy deadlock waiting for a stop_hook that never fires.
     if [[ "$CLI_TYPE" == "claude" ]]; then
@@ -857,6 +865,7 @@ _wk_classify() {
     WK_PLACEHOLDER=0
     WK_CLASS_RESULT=undetermined
     WK_PROMPT_TEXT=""
+    WK_PROMPT_RAW=""
     local cap rc=0
     # 1回の取得(-e つき)から、属性を落とした文字列と属性つきの生の行を同じ画面で得る(取得の間のずれを避ける)
     cap=$(timeout 2 tmux capture-pane -t "$PANE_TARGET" -p -e 2>/dev/null) || rc=$?
@@ -906,6 +915,7 @@ _wk_classify() {
         text="$t2"
     done
     WK_PROMPT_TEXT="$text"   # cmd_274: 入力欄の文字(整えた後)。合図の Enter の直前の確かめが読む
+    WK_PROMPT_RAW="${RAWL[pi]}"   # cmd_309 J: 入力欄の行(属性つきの生)。打つ前の読みが薄字の提案文かを後から判じる
 
     # 入力欄の上 WK_ABOVE_LINES 行 + 入力欄の文字 + 入力欄より下の全行
     start=$((pi - WK_ABOVE_LINES)); if [ "$start" -lt 0 ]; then start=0; fi
@@ -933,6 +943,7 @@ _wk_classify() {
 WK_CLASS_RESULT=""
 WK_PLACEHOLDER=0
 WK_PROMPT_TEXT=""        # 直近の分類で読んだ入力欄の文字(整えた後。入力欄が見えねば空)
+WK_PROMPT_RAW=""         # 直近の分類で読んだ入力欄の行(属性つきの生。入力欄が見えねば空)
 WK_ALLOW_LR_NUDGE=0      # 1=入力欄が lord_reports の合図の文面だけでも idle と見なす(30分 ntfy の判定専用)
 # wk_screen_class [empty|pending] — 分類を標準出力へ(試験・知らせ用)
 wk_screen_class() { _wk_classify "$@"; echo "$WK_CLASS_RESULT"; }
@@ -970,6 +981,12 @@ wk_send_keys() {
     WK_CALL_REFUSED=0
     if [ "${WK_SEQ_OPEN:-0}" = "1" ]; then mode=pending; fi
     if [ "${WK_RESIDUE:-0}" = "1" ]; then mode=residue; fi   # cmd_309: 残りを消す・送り直す間だけ
+    # cmd_309 J: delivery_verify が止まりを知らせた後は、入力の行が空になるまで全ての口のキーを見送る(observe/enforce のみ)
+    if _dv_hold_keys; then
+        WK_REFUSED=1; WK_CALL_REFUSED=1
+        wk_log_dv_hold
+        return 1
+    fi
     if ! wk_pane_ready "$mode"; then
         # cmd_309 §2.3 の予防: 列の途中の Enter だけ、❯ が見えなくても入力欄が陣の文だけなら許す(enforce の時だけ)
         if ! { [ "$mode" = "pending" ] && _dv_prevent_allows "$@"; }; then
@@ -993,15 +1010,95 @@ wk_send_soft() {
 # wk_gate <送信口> — 列を始める前の事前確認(副作用の前に見送れるように)。0=送ってよい
 wk_gate() {
     wk_begin_seq "$1"
+    # cmd_309 J: 止まりを知らせた後は、入力の行が空になるまで全ての口を見送る(副作用の前に。observe/enforce のみ)
+    if _dv_hold_keys; then
+        WK_REFUSED=1
+        wk_log_dv_hold
+        return 1
+    fi
     if wk_pane_ready empty; then
         if [ "$WK_PLACEHOLDER" = "1" ]; then
             echo "[$(date)] [KEY-GATE] agent=$AGENT_ID port=$1 screen=idle placeholder=dim — 入力欄は薄字の提案文のみ(全字が SGR 2)ゆえ空と見なして送る" >&2
+        elif [[ "$WK_PROMPT_TEXT" =~ ^inbox[0-9]+$ ]]; then
+            # cmd_309 J: 関門は入力の行の inboxN を『合図の残り=待機』と読んで通す(合図の口は打つ前に C-u で消すゆえ)。何が残っていたかを記す
+            echo "[$(date)] [KEY-GATE] agent=$AGENT_ID port=$1 screen=idle prompt=${WK_PROMPT_TEXT} — 入力欄は合図の残りだけ。待機と読んで通す(打つ口はこの後に残りを確かめる)" >&2
         fi
         return 0
     fi
     WK_REFUSED=1
     wk_log_withheld empty
     return 1
+}
+
+# ─── 穴 J: /clear ほかの CLI の文を打つ口の安全(cmd_309 J) ───
+# 関門(_wk_classify)は入力の行が inboxN だけなら『待機』と読んで通す(合図の口は打つ前に C-u で消すので困らぬ)。ところが
+# /clear を打つ二つの口(send_context_reset・send_cli_command)は打つ前に行を消さず、残りの inbox1 に /clear が継ぎ足されて
+# 『inbox1/clear』の一文が送られる(off でも起き、送った後は行が空になるので確かめでも拾えぬ)。直しは殿の字:
+#   ① 打つ前に入力の行を読み、空(薄字の提案文を含む)でなければ打たず 1 で戻す(wk_cmd_pre_check・全ての mode)。
+#   ② 打った後、Enter の直前に入力の行が打った文と一字違わぬかを確かめ、違えば Enter を送らず 1 で戻す(wk_enter_precheck・全ての mode)。
+#   ③ 止まりを知らせた後は、入力の行が空になるまで全ての口のキーを見送る(_dv_hold_keys・observe/enforce のみ)。
+# 新しく足すキーは無い(読むだけ)。C-u・C-c・Escape も足さぬ。
+WK_CMD_RESIDUE_KEY=""   # 家老へ知らせた見送り(口の名|残りの先頭)。同じ止まりで重ねて知らせぬ
+WK_CMD_RESIDUE_TS=0
+WK_CMD_RESIDUE_REPEAT=${WK_CMD_RESIDUE_REPEAT:-600}   # 同じ見送りを家老へ知らせ直すまでの秒
+# 穴 J-c: wk_cmd_pre_check が残りを理由に /clear を見送った周期は 1。process_unread は呼び手の直後にこの印を見て、同じ周期に
+# 合図の口(send_wakeup・段上げ)へ進まず戻る(進むと C-u→inbox1→Enter が残りを消して送り、家老への『キーは一つも送っておらぬ』が嘘になる)。
+# 残りが消えて pre_check が空を読んだ時・process_unread の周期の頭で 0 に戻る。
+WK_CMD_HELD=0
+
+# _dv_hold_keys — 0=今は全ての口のキーを見送る(delivery_verify が止まりを家老か殿へ知らせた後で、入力の行がまだ空でない)。
+# off・対象外・将軍・Claude 以外・止まりを知らせておらぬ時・残りを消す送り直しの間(WK_RESIDUE=1)は常に 1(=止めぬ・従来どおり)。
+_dv_hold_keys() {
+    if [ "${WK_RESIDUE:-0}" = "1" ]; then return 1; fi
+    _dv_notified_stop || return 1
+    wk_input_box >/dev/null
+    if [ "$WK_BOX_CLASS" = "empty" ]; then return 1; fi
+    return 0
+}
+wk_log_dv_hold() {
+    echo "[$(date)] [KEY-WITHHELD] agent=$AGENT_ID port=${WK_PORT:-?} reason=dv_notified box=${WK_BOX_CLASS:-?} — delivery_verify が止まりを知らせた後。入力の行が空になるまで全ての口のキーを送らない" >&2
+}
+
+# wk_cmd_pre_check <口の名> <打つ文> — 打つ前に入力の行を読む(キーは送らぬ)。
+#   0=空(薄字の提案文を含む)・または入力の行が読めぬ=従来どおり打ってよい。1=残りがあり、打たず見送った
+#   (ログ 1 行・家老へ inbox 1 通=同じ止まりでは重ねて送らぬ・呼び手は 1 で戻り NEW_CONTEXT_SENT・clear_sent・LAST_CLEAR_TS を立てぬ)。
+wk_cmd_pre_check() {
+    local port="$1" cmd="$2" text head now key
+    WK_CMD_HELD=0
+    _wk_classify empty
+    text="$WK_PROMPT_TEXT"
+    if [ -z "$text" ] || { [ -n "$WK_PROMPT_RAW" ] && wk_prompt_is_dim_placeholder "$WK_PROMPT_RAW"; }; then
+        WK_CMD_RESIDUE_KEY=""   # 残りは無い。次に残りが出れば新しい止まり
+        return 0
+    fi
+    head="${text:0:40}"
+    echo "[$(date)] [CMD-RESIDUE] agent=$AGENT_ID port=$port head=\"${head}\" len=${#text} — 入力の行に残りがあるゆえ ${cmd} を打たず見送った(残りに継ぎ足すと一文に化ける)" >&2
+    WK_REFUSED=1
+    WK_CMD_HELD=1   # J-c: 同じ周期に合図の口へ進ませぬ(process_unread が見る)
+    now=$(_now_epoch)
+    key="${port}|${head}"
+    if [ "$WK_CMD_RESIDUE_KEY" != "$key" ] || [ "$((now - WK_CMD_RESIDUE_TS))" -ge "$WK_CMD_RESIDUE_REPEAT" ]; then
+        if _dv_karo_inbox "見張り役より: ${AGENT_ID}の入力の行に残り「${head}」があるゆえ、送り口 ${port} の ${cmd} を打たず見送った(キーは一つも送っておらぬ)。家老が残りを片付けてから clear_command を出し直せ(残りが陣の文だけなら S-53 の C-u で消す・他人の字が混じれば消さず殿へ・出し直しは 1 回まで)。"; then
+            WK_CMD_RESIDUE_KEY="$key"; WK_CMD_RESIDUE_TS=$now
+        fi
+    fi
+    return 1
+}
+
+# wk_enter_precheck <口の名> <打った文> — Enter の直前に入力の行を読み直す(キーは送らぬ)。
+#   0=Enter を送ってよい(入力の行が打った文と一字違わぬ・または画面が待機と読めぬ=従来どおり Enter の関門が判じる)。
+#   1=入力の行が待機の画面で、打った文と違う字が入っている(最初の 1 字が落ちた・他の字が混じった。空・薄字のみは対象外)=Enter を送らず見送った(ログ 1 行)。
+wk_enter_precheck() {
+    local port="$1" typed="$2"
+    _wk_classify pending
+    # 入力の行が空(打った字が見えぬ=画面が文を映さぬ)・薄字の提案文のみ、は『違う字が入った』ではない=従来どおり Enter の関門に任せる
+    if [ "$WK_CLASS_RESULT" = "idle" ] && [ -n "$WK_PROMPT_TEXT" ] && [ "$WK_PROMPT_TEXT" != "$typed" ] \
+        && ! { [ -n "$WK_PROMPT_RAW" ] && wk_prompt_is_dim_placeholder "$WK_PROMPT_RAW"; }; then
+        echo "[$(date)] [CMD-MISMATCH] agent=$AGENT_ID port=$port typed_len=${#typed} prompt_len=${#WK_PROMPT_TEXT} prompt=\"${WK_PROMPT_TEXT:0:40}\" — 入力の行が打った文と一字違わぬと言えぬゆえ Enter を送らず見送った" >&2
+        WK_REFUSED=1
+        return 1
+    fi
+    return 0
 }
 
 # ─── Delivery verify (cmd_309) ───
@@ -1742,8 +1839,10 @@ send_cli_command() {
                     return 0
                 fi
                 echo "[$(date)] [SEND-KEYS] Cursor /clear→/new-chat: starting new conversation for $AGENT_ID" >&2
+                wk_cmd_pre_check "cli-command:${cmd%% *}" "/new-chat" || return 1   # cmd_309 J(休眠の枝・残りに継ぎ足さぬ)
                 wk_send_soft "/new-chat" || return 1
                 sleep 0.3
+                wk_enter_precheck "cli-command:${cmd%% *}" "/new-chat" || return 1
                 wk_send_soft Enter || return 1
                 sleep 3
                 NEW_CONTEXT_SENT=1
@@ -1766,6 +1865,8 @@ send_cli_command() {
         wk_send_soft C-c || return 1
         sleep 0.5
     fi
+    # cmd_309 J: C-c の後に入力の行を読み、残りがあれば打たず見送る(働き中の C-c は行を消さず、残りの inbox1 に /clear が継ぎ足される)
+    wk_cmd_pre_check "cli-command:${cmd%% *}" "$actual_cmd" || return 1
     WK_SENT_TEXT="$actual_cmd"   # cmd_309: 予防・確かめが読む(陣が打つ文)
     wk_send_soft "$actual_cmd" || return 1
     # /clear needs longer gap before Enter — CLI prompt may not be ready at 0.3s
@@ -1774,6 +1875,8 @@ send_cli_command() {
     else
         sleep 0.3
     fi
+    # cmd_309 J: Enter の直前に入力の行が打った文と一字違わぬかを確かめる(違えば Enter を送らず 1 で戻す)
+    wk_enter_precheck "cli-command:${cmd%% *}" "$actual_cmd" || return 1
     if ! wk_send_soft Enter; then
         # cmd_309: 打ちかけで Enter を関門に止められた(delivery_verify が有効のときだけ記録・知らせ。off では何もせず従来どおり)
         wk_verify_delivered "$actual_cmd" "cli-command:${cmd%% *}" enter_withheld || true
@@ -1895,6 +1998,12 @@ send_context_reset() {
         *)        reset_cmd="/new" ;;  # safe default (codex-safe)
     esac
 
+    # cmd_309 J: 打つ前に入力の行を読み、残りがあれば打たず見送る(Codex/OpenCode は下で C-u を打つゆえ対象外。
+    # Claude ほか・休眠の Cursor は打つ前に消さず、関門が通す inboxN の残りに継ぎ足されていた)
+    if [[ "$effective_cli" != "codex" && "$effective_cli" != "opencode" ]]; then
+        wk_cmd_pre_check "context-reset" "$reset_cmd" || return 1
+    fi
+
     echo "[$(date)] [CONTEXT-RESET] Sending $reset_cmd before task_assigned for $AGENT_ID ($effective_cli)" >&2
 
     # Codex/OpenCode/Cursor: send new-context command as a single atomic operation.
@@ -1912,6 +2021,7 @@ send_context_reset() {
         fi
         wk_send_soft "$reset_cmd" || return 1
         sleep 0.3
+        if [[ "$effective_cli" == "cursor" ]]; then wk_enter_precheck "context-reset" "$reset_cmd" || return 1; fi   # cmd_309 J(休眠の枝)
         wk_send_soft Enter || return 1
         sleep 3
         # Codex: send startup prompt (agent has no auto-loaded instructions).
@@ -1924,10 +2034,22 @@ send_context_reset() {
 
     # Non-Codex CLIs: send /clear and wait for idle
     # Send the command (text and Enter separated for TUI compatibility)
+    WK_SENT_TEXT="$reset_cmd"   # cmd_309 J: 予防・確かめが読む(陣が打つ文)
     wk_send_soft "$reset_cmd" || return 1
     # Longer gap for /clear — CLI prompt rendering needs time
     sleep 1.0
-    wk_send_soft Enter || return 1
+    # cmd_309 J: Enter の直前に入力の行が打った文と一字違わぬかを確かめる(違えば Enter を送らず 1 で戻す)
+    wk_enter_precheck "context-reset" "$reset_cmd" || return 1
+    if ! wk_send_soft Enter; then
+        # 打ちかけで Enter を関門に止められた(delivery_verify が有効のときだけ記録・知らせ。off では何もせず従来どおり)
+        wk_verify_delivered "$reset_cmd" "cli-command:${reset_cmd%% *}" enter_withheld || true
+        return 1
+    fi
+    # cmd_309 J: 送った後に入力の行が空になったかを確かめる(cli-command:/clear の道・off では即戻り)。残りが陣の文だけ・他人の字・
+    # 読めぬ時は 1 で戻す(LAST_CLEAR_TS を立てず、呼び手は NEW_CONTEXT_SENT を立てぬ=次の周期で再判定)
+    local dv_rc=0
+    wk_verify_delivered "$reset_cmd" "cli-command:${reset_cmd%% *}" || dv_rc=$?
+    if [ "$dv_rc" -ne 0 ]; then return 1; fi
     # Mark /clear timestamp so agent_is_busy() treats it as busy during processing
     if [[ "$reset_cmd" == "/clear" ]]; then
         LAST_CLEAR_TS=$(date +%s)
@@ -3390,6 +3512,7 @@ busy_guard_tick() {
 # ─── Process cycle ───
 process_unread() {
     local trigger="${1:-event}"
+    WK_CMD_HELD=0   # cmd_309 J-c: 見送りの印は周期ごとに戻す(この周期で立つのは wk_cmd_pre_check だけ)
 
     # summary-first: unread_count fast-path (Phase 2/3 optimization)
     # unread_count fast-path lets us skip expensive full reads when idle.
@@ -3490,6 +3613,11 @@ for s in data.get('specials', []):
                 if send_cli_command "$cmd"; then
                     [ "$msg_type" = "clear_command" ] && clear_sent=1
                 fi
+                # cmd_309 J-c: 入力の行の残りで見送った周期は、続く合図の口へ進まず戻る(残りを合図が消して送るのを防ぐ)
+                if [ "${WK_CMD_HELD:-0}" = "1" ]; then
+                    echo "[$(date)] [CMD-HELD] agent=$AGENT_ID — ${cmd%% *} を残りゆえ見送った周期。合図の口へ進まず戻る(次の周期で残りを読み直す)" >&2
+                    return 0
+                fi
             fi
         done <<< "$specials"
     fi
@@ -3569,6 +3697,11 @@ for s in data.get('specials', []):
             if send_context_reset; then
                 NEW_CONTEXT_SENT=1
                 LAST_ASSIGNMENT_TS=$(date +%s)
+            fi
+            # cmd_309 J-c: /clear を入力の行の残りゆえ見送った周期は、同じ周期に合図の口へ進まず戻る
+            if [ "${WK_CMD_HELD:-0}" = "1" ]; then
+                echo "[$(date)] [CMD-HELD] agent=$AGENT_ID — /clear を残りゆえ見送った周期。合図の口へ進まず戻る(次の周期で残りを読み直す)" >&2
+                return 0
             fi
         fi
 
