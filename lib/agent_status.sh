@@ -18,6 +18,46 @@
 #   rc=2時、原因種別を AGENT_STATUS_UNKNOWN_REASON に設定する。
 AGENT_STATUS_UNKNOWN_REASON=""
 
+# _agent_status_busy_scan_lines <full_capture>
+# 字による働き中の目印(Working/Sending/処理中 など)を当てる行だけを返す。
+# 利用者の入力の字(入力欄の中・❯/› の後の字)は、見張り役が打った口上や
+# 利用者の書きかけが残っただけで、働き中の証ではない(cmd_317 C2: 口上の
+# "Keep working until done." が「Working」に合い、待機の足軽に /clear を
+# 見送り続けた)。ゆえに次の行は外す:
+#   - 入力欄: 末尾の枠の罫線(行頭の ──。畳まれた "── ↑ N more ──" も罫線)と
+#     その1つ前の罫線の間の行。末尾の罫線の後に3行を超えて行があれば、
+#     それは入力欄の下の状態の行ではないので入力欄とは見ぬ。
+#   - ❯ / › で始まり字が続く行(罫線の無い CLI の入力行・履歴の写し)
+# 窓の幅は従来のまま(捕らえた画面の末尾5行の中だけ。外した行の分だけ上へは広げぬ)。
+# 本当の働き中は、回る記号つきの状態の行と、最後の行の 'esc to'(呼び出し側で
+# 先に捕らえる)が今までどおり拾う。
+_agent_status_busy_scan_lines() {
+    printf '%s\n' "$1" | awk '
+        { line[NR] = $0 }
+        END {
+            n = NR
+            for (i = 1; i <= n; i++) {
+                t = line[i]; sub(/^[ \t]+/, "", t)
+                if (t ~ /^──/) rule[i] = 1
+                if (t ~ /^(❯|›)[ \t]*[^ \t]/) drop[i] = 1
+            }
+            last = 0; prev = 0
+            for (i = n; i >= 1; i--) {
+                if (rule[i]) { if (!last) last = i; else { prev = i; break } }
+            }
+            if (last && prev) {
+                after = 0
+                for (i = last + 1; i <= n; i++) {
+                    t = line[i]; gsub(/[ \t]/, "", t)
+                    if (t != "") after++
+                }
+                if (after <= 3) for (i = prev + 1; i < last; i++) drop[i] = 1
+            }
+            start = n - 4; if (start < 1) start = 1
+            for (i = start; i <= n; i++) if (!drop[i]) print line[i]
+        }'
+}
+
 # agent_is_busy_check <pane_target> [cli_type]
 # tmux paneの末尾5行からCLI固有のidle/busyパターンを検出する。
 # Returns: 0=busy, 1=idle, 2=pane不在
@@ -29,7 +69,8 @@ AGENT_STATUS_UNKNOWN_REASON=""
 #      Claude Code's status bar during active processing. This is the most
 #      reliable busy signal — immune to old spinner text in scroll-back.
 #   3. Idle checks: CLI-specific idle prompts (❯, Codex ? prompt)
-#   4. Text-based busy markers: spinner keywords in bottom 5 lines
+#   4. Text-based busy markers: spinner keywords in bottom 5 lines, outside
+#      the input box (cmd_317 C2)
 #
 # Why this order matters:
 #   - Claude Code shows ❯ prompt even during thinking/working, so idle
@@ -144,10 +185,13 @@ agent_is_busy_check() {
     # ── Text-based busy markers (bottom 5 lines) ──
     # These catch non-Claude-Code CLIs and edge cases where status bar
     # isn't present but spinner text indicates active work.
-    if echo "$pane_tail" | grep -qiF 'background terminal running'; then
+    # 入力欄の中の字(口上の残り・書きかけ)では見ぬ(cmd_317 C2・上の関数の注)。
+    local busy_scan
+    busy_scan=$(_agent_status_busy_scan_lines "$full_capture")
+    if echo "$busy_scan" | grep -qiF 'background terminal running'; then
         return 0
     fi
-    if echo "$pane_tail" | grep -qiE '(Working|Thinking|Planning|Sending|task is in progress|Compacting conversation|thought for|思考中|考え中|計画中|送信中|処理中|実行中)'; then
+    if echo "$busy_scan" | grep -qiE '(Working|Thinking|Planning|Sending|task is in progress|Compacting conversation|thought for|思考中|考え中|計画中|送信中|処理中|実行中)'; then
         return 0
     fi
 
