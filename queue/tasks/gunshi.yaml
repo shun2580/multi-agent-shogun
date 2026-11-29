@@ -1,19 +1,17 @@
 task:
-  task_id: qc_309_3
-  parent_cmd: cmd_309
-  project: multi-agent-shogun
+  task_id: qc_314_final
+  parent_cmd: cmd_314
+  project: advisory-runbook
   type: evaluation
   bloom_level: L5
-  seat_reason: "L5・G・B''・J・k19b の点検(QC3)。QC1・QC2・J の設計を出した軍師"
+  seat_reason: "L5・段 4 の締めくくりの関門(指示書 T6・軍師が HEAD の写しで走らせ直す)ゆえ軍師"
   status: done
-  timestamp: "2026-11-29T19:08:43"
+  timestamp: "2026-11-30T02:14:11"
   description: |
-    ■ 任: cmd_309 の QC3。殿の望みで 21:00 ごろまでに cmd_309 を終える(deadline_note_20261129_1906)。一本道で待たず、commit 済みの分から先に見よ(Local additions 11: QC は既 commit 分から先に・最後は差分だけ)。
-    ■ 対象と順:
-      1. 今すぐ: 6abe3f3(足軽4・B''。報告 queue/reports/cmd309_B2.md)と 196e58b(足軽1・karo.md 項19 の例外の続き=ruling_20261129_1850。報告 queue/reports/cmd309_k19b.md)。
-      2. 足軽2 の G の commit(subtask_309_GJ の (一)・報告 queue/reports/cmd309_G.md)。足軽2 は G の commit の知らせをおぬしへ送り、点検を待たず J へ進む。
-      3. 足軽2 の J の commit(報告 queue/reports/cmd309_J_impl.md)と足軽4 の J の試験(subtask_309_J_test・報告 queue/reports/cmd309_J_test.md)。J の形は殿の字(打つ前に入力の行を読み、空でなければ打たず家老へ。おぬしの R1 ではない)+ Enter の直前の一致の確かめ + §4 の止め + R3 のログ + 起動時の版の 1 行。足軽2 への task は queue/tasks/ashigaru2.yaml。
-    ■ 見る所: QC2 §5.3 の G・B''・H の受け入れ/J の設計(cmd309_J.md)と殿の字(ruling_1835 (1)・1850)に合うか/off で入力の行が空の時の送りが直しの前と一字違わぬか(J は残りがある時だけ off の振る舞いを変える)/新しい行に C-c・Escape・kill・respawn が無いか/bats を自分で走らせ直し(delivery_verify 全本を 2 回・SKIP 0・関連の組)/起動時の版の 1 行が、殿が見張り役を止めた後の確かめ(ruling_1845 (3))に使える形か/k19b の字が殿の字と食い違わぬか。
-    ■ 判定の出し方: 1 は先に一言を家老へ inbox でよい(PASS/直す所)。最後に G・J を含めた全体の判定を、殿が足軽6 の見張り役を止めてよいか(ruling_1845)と、家老の実の pane の T5 の再演へ進めてよいかとして書け。
-    ■ 守ること: 読むだけ。repo を書き換えぬ。試験は写しの木か $BATS_TEST_TMPDIR の使い捨ての tmux で(本番の pane・見張り役・config/settings.yaml に触れぬ)。写しは S-55(queue/reports/cmd309_trial/qc3/ の下・置く前に git check-ignore -v・済んだら自分で消す。qc2/・J/ の写しも、ここで用が済めば消す)。push せぬ。advisory-runbook に触れぬ。
-    ■ 報告: queue/reports/cmd309_qc3.md(判定 PASS/FAIL・直すべき物は誰のどこを)。刻は date で。数は実の値のみ。済んだら bash scripts/inbox_write.sh karo "軍師、qc_309_3 完了。queue/reports/cmd309_qc3.md" report_received gunshi し、bash scripts/done.sh task gunshi qc_309_3。
+    cmd_314(advisory-runbook #04)の締めくくりの関門。指示書 T6「pytest・mypy --strict・ruff がすべて通る。SKIP 0。全出力をログに保存し、路を報告に書く。軍師が自分で、HEAD の写しの木で走らせ直して確かめる」。
+
+    ■ 1. HEAD cfee8c8 の写しの木(repo の中の .work/qc_314_final/。git archive cfee8c8 で展開・git check-ignore で確かめ記録・済んだら消す)で、pytest(SKIP 0・件数)・mypy --strict・ruff check・ruff format --check を走らせ、全出力を queue/reports/cmd314_qc_final_logs/ に。HEAD が cfee8c8 から進んでいれば、その HEAD で走らせ、進んだ commit を報告に。
+    ■ 2. 指示書 T6 の残り: 本物の claude -p の回数を記録の数で(~/projects/advisory-runbook-trials/variance-20261130/ の回のフォルダ・record の stream の数。12 か)/T3 のコンテナの実行のログ・判定の記録・片付けの出力が揃っているか(docs/judgment-tests.md・queue/reports/cmd314_T3_*)/.shogun/ が履歴に無いこと(git log --all -- .shogun が空)/内部語が e9b9d97..HEAD の追加行と message に 0 か。
+    ■ 3. 最終の報告の下書き queue/reports/cmd314_final.md(足軽2)の点検: 「報告に入れること」1〜8 が揃うか・各数が出典と合うか・事実と評価が分かれているか・仮の数が実の値のように書かれていないか。5(全履歴の点検)は足軽5 が最後の HEAD で走らせ直しておる(queue/reports/cmd314_T5_history_scan_final.md・届けば照らせ。届かぬ間は 1・2・3 を先に)。6 は本 task の 1 の結果で埋まる物。
+    ■ 4. 判定: PASS なら家老が報告の 5・6 を埋めさせて cmd を閉じる。直す物があれば file:line で。結果を queue/reports/gunshi_report.yaml に書き、家老へ inbox(bash scripts/inbox_write.sh karo "<一行>" report_received gunshi)。その後 bash scripts/done.sh task gunshi qc_314_final。
+    ■ 縛り: repo は読むだけ。本物の claude -p は走らせぬ。push せぬ。
