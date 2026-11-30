@@ -453,7 +453,7 @@ matrix_run() {
     start_pane "$scene"
     write_matrix_driver
     # 偽ペインの画面を、場面名どおりのまま保つ(送信の影響を受けぬ静的な画面)
-    run_snippet 'source "$KG_WORK/matrix.sh"' KG_FLAG="$flag" KG_ONLY_PORT="$only" WK_STARTUP_WAIT_TRIES=1
+    run_snippet 'source "$KG_WORK/matrix.sh"' KG_FLAG="$flag" KG_ONLY_PORT="$only" WK_STARTUP_WAIT_TRIES=1 BUSYGUARD_CONFIRM_GRACE_MIN=0
     out="$output"
     echo "$out" | grep -q "MATRIX_DONE"
     # 運転が終わるまで待ち、偽ペインが入力を書き終えるのを待つ
@@ -492,7 +492,7 @@ IDLE_SCENES="idle fx_idle_placeholder fx_idle_suggestion_after_turn"
     done
 }
 
-@test "T-KG-M2: 【直した後】新版 — 打鍵ゼロの間、見送りが [KEY-WITHHELD] で記録される(黙って捨てない)。確認画面の足軽には即時の知らせが出る" {
+@test "T-KG-M2: 【直した後】新版 — 打鍵ゼロの間、見送りが [KEY-WITHHELD] で記録される(黙って捨てない)。確認画面の足軽には(猶予 0 なら)知らせが出る" {
     local f="$BATS_FILE_TMPDIR/matrix/new_confirm_present.log"
     [ -f "$f" ]
     grep -q "\[KEY-WITHHELD\]" "$f"
@@ -601,7 +601,9 @@ IDLE_SCENES="idle fx_idle_placeholder fx_idle_suggestion_after_turn"
             echo "$scene / flag=$flag / $p: old=$(port_count "$fp" "$p" total) new=$(port_count "$fn" "$p" total)"
             [ "$(port_count "$fp" "$p" total)" = "$(port_count "$fn" "$p" total)" ]
         done
-        diff "$BATS_FILE_TMPDIR/matrix/old_${scene}_${flag}.recv" "$BATS_FILE_TMPDIR/matrix/new_${scene}_${flag}.recv"
+        # 起動の口上の字だけは cmd_317 C1 で短くなった(T-KG-C1a〜c が見る)。口上の行を除いて入力列が同じ・口上の行数も同じ
+        diff <(grep -v '^Session Start' "$BATS_FILE_TMPDIR/matrix/old_${scene}_${flag}.recv") <(grep -v '^Session Start' "$BATS_FILE_TMPDIR/matrix/new_${scene}_${flag}.recv")
+        [ "$(grep -c '^Session Start' "$BATS_FILE_TMPDIR/matrix/old_${scene}_${flag}.recv")" = "$(grep -c '^Session Start' "$BATS_FILE_TMPDIR/matrix/new_${scene}_${flag}.recv")" ]
     done
     done
 }
@@ -703,10 +705,10 @@ tick_run() {
 }
 ncount() { grep -c . "$WORK/notify.out" || true; }
 
-@test "T-KG-N1: 確認画面と判じたときは待たずにすぐ1回知らせる(60分待ちにせぬ)。足軽名・task_id・状態が載り、秘匿値は載らぬ" {
+@test "T-KG-N1: 確認画面と判じたとき(猶予 0)は待たずにすぐ1回知らせる(60分待ちにせぬ)。足軽名・task_id・状態が載り、秘匿値は載らぬ" {
     install_watcher "$NEW_WATCHER"
     start_pane confirm
-    tick_run 0 "0" NTFY_TOPIC=ZZ_FAKE_SECRET_TOPIC_77c1
+    tick_run 0 "0" NTFY_TOPIC=ZZ_FAKE_SECRET_TOPIC_77c1 BUSYGUARD_CONFIRM_GRACE_MIN=0
     echo "--- notify.out ---"; cat "$WORK/notify.out"
     [ "$(ncount)" -eq 1 ]
     grep -q "ashigaru9" "$WORK/notify.out"
@@ -716,40 +718,42 @@ ncount() { grep -c . "$WORK/notify.out" || true; }
     ! grep -qiE "topic|token|bearer|password" "$WORK/notify.out"
 }
 
-@test "T-KG-N2: 同じ確認画面が続く間は毎tick送らず、30分で1回だけ再通知する(30秒刻みの観測を含む)" {
+@test "T-KG-N2: 同じ確認画面が続く間は毎tick送らず、30分で1回だけ再通知する(猶予 0・30秒刻みの観測を含む)" {
     install_watcher "$NEW_WATCHER"
     start_pane confirm
     local offs="" t
     for t in $(seq 0 30 1770); do offs="$offs $t"; done      # 0〜29分30秒を30秒刻み(60回)
-    tick_run 0 "$offs"
+    tick_run 0 "$offs" BUSYGUARD_CONFIRM_GRACE_MIN=0
     [ "$(ncount)" -eq 1 ]
-    tick_run 0 "1800 1830 1860"
+    tick_run 0 "1800 1830 1860" BUSYGUARD_CONFIRM_GRACE_MIN=0
     [ "$(ncount)" -eq 2 ]
-    tick_run 0 "3599"
+    tick_run 0 "3599" BUSYGUARD_CONFIRM_GRACE_MIN=0
     [ "$(ncount)" -eq 2 ]
-    tick_run 0 "3600"
+    tick_run 0 "3600" BUSYGUARD_CONFIRM_GRACE_MIN=0
     # 3600秒: 確認画面の再通知(30分ぶり)と、連続60分の知らせ
     echo "--- notify.out ---"; cat "$WORK/notify.out"
     [ "$(grep -c '確認画面で止まっている' "$WORK/notify.out")" -eq 3 ]
 }
 
-@test "T-KG-N3: 別の確認画面に変わったら(画面の署名が違う)待たずにすぐ知らせ、待機を挟んで再び確認画面になってもすぐ知らせる" {
+@test "T-KG-N3: 【A1で改】別の確認画面に変わっても(画面の署名が違っても)数え直さず再通知しない。確認画面でない回を挟んだら数え直し、知らせた後の閉じた 1 行が出る(猶予 0)" {
     install_watcher "$NEW_WATCHER"
     start_pane confirm
-    tick_run 0 "0 60"
+    tick_run 0 "0 60" BUSYGUARD_CONFIRM_GRACE_MIN=0
     [ "$(ncount)" -eq 1 ]
     stop_pane
     start_pane confirm2
-    tick_run 0 "120"
-    [ "$(ncount)" -eq 2 ]
+    tick_run 0 "120" BUSYGUARD_CONFIRM_GRACE_MIN=0
+    [ "$(ncount)" -eq 1 ]
     stop_pane
     start_pane idle
-    tick_run 0 "180"
+    tick_run 0 "180" BUSYGUARD_CONFIRM_GRACE_MIN=0
+    # 知らせを出していた確認画面が閉じた → 閉じた 1 行(2 通目)
     [ "$(ncount)" -eq 2 ]
+    grep -q "閉じた" "$WORK/notify.out"
     grep -q "^confirm_since=0$" "$WORK/logs/watcher_busy/ashigaru9.state"
     stop_pane
     start_pane confirm
-    tick_run 0 "240"
+    tick_run 0 "240" BUSYGUARD_CONFIRM_GRACE_MIN=0
     [ "$(ncount)" -eq 3 ]
 }
 
@@ -831,6 +835,208 @@ ncount() { grep -c . "$WORK/notify.out" || true; }
     [ "$(ncount)" -eq 0 ]
 }
 
+# ───────────────────────────────────────────────────────────────
+# cmd_317: 確認画面の通知 — A1(印が変わっても数え直さぬ)/ A3+B2(猶予 G=3 分・30 分ごと・閉じた時の 1 行)
+#   2026-11-30 の足軽5: 許可の画面(2 分で時間切れ)の末尾の字が毎回変わり、30 秒おきに 3 通出た(「継続0分」)。
+#   末尾の字が毎回変わる偽の画面は、見張りの 1 回ごとに偽ペインを立て直して作る(confirm_vary N)。
+# ───────────────────────────────────────────────────────────────
+
+# confirm_vary <名> <N> — 確認画面。最終行の字が N ごとに違う(経過の秒の数えを模す)=画面の印が毎回変わる
+confirm_vary() {
+    local name="$1" n="$2"
+    printf ' Bash command\n\n   rm -rf "$T"\n   Remove the directory named by T\n\n Dangerous rm operation on possibly-empty variable path\n Do you want to proceed?\n ❯ 1. Yes\n   2. No\n\n Esc to cancel · Tab to amend · timeout in %ss\n' "$((120 - n))" > "$WORK/$name"
+}
+# vary_tick <オフセット秒...> — 偽ペインを毎回立て直し(末尾の字が違う確認画面)、各時刻で1回見張る。猶予などの env は呼び側が export
+vary_tick() {
+    local off i=0
+    for off in "$@"; do
+        i=$((i + 1))
+        stop_pane
+        confirm_vary "vary.txt" "$i"
+        start_pane fxfile claude "$WORK/vary.txt"
+        tick_run 0 "$off" "${VARY_ENV[@]}"
+    done
+}
+VARY_ENV=(KG_DUMMY=1)
+
+@test "T-KG-N20: 【A1】確認画面が続く間は、画面の末尾の字が毎回変わっても数え直さず、知らせは 1 通(猶予 0 で旧来の即時)。直す前の版は 3 通" {
+    VARY_ENV=(BUSYGUARD_CONFIRM_GRACE_MIN=0)
+    install_watcher "$NEW_WATCHER"
+    vary_tick 0 30 60
+    echo "--- new notify.out ---"; cat "$WORK/notify.out"
+    [ "$(ncount)" -eq 1 ]
+    # 比較: 直す前の版(cmd_317 着手時の本陣 HEAD=2569082)は、同じ場面で印が変わるたび数え直して 3 通になる
+    : > "$WORK/notify.out"; rm -f "$WORK/logs/watcher_busy/ashigaru9.state"
+    git -C "$SCRIPT_DIR" show "2569082:scripts/inbox_watcher.sh" > "$BATS_TEST_TMPDIR/old_2569082.sh"
+    install_watcher "$BATS_TEST_TMPDIR/old_2569082.sh"
+    VARY_ENV=(KG_DUMMY=1)
+    vary_tick 0 30 60
+    echo "--- old notify.out ---"; cat "$WORK/notify.out"
+    [ "$(ncount)" -eq 3 ]
+}
+
+@test "T-KG-N21: 【A3】確認画面が 2 分で閉じたら知らせ 0 通(猶予 3 分の内)。閉じた時の 1 行も出ぬ(知らせを出していないゆえ)" {
+    install_watcher "$NEW_WATCHER"
+    VARY_ENV=(KG_DUMMY=1)
+    vary_tick 0 60 119
+    [ "$(ncount)" -eq 0 ]
+    stop_pane
+    start_pane idle
+    tick_run 0 "125"
+    echo "--- notify.out ---"; cat "$WORK/notify.out"
+    [ "$(ncount)" -eq 0 ]
+    grep -q "^confirm_since=0$" "$WORK/logs/watcher_busy/ashigaru9.state"
+}
+
+@test "T-KG-N22: 【B2】確認画面が 3 分続けば 1 通(字に継続の分数)、続けば 30 分ごと(3 分から数えて 33 分で 2 通目)" {
+    install_watcher "$NEW_WATCHER"
+    VARY_ENV=(KG_DUMMY=1)
+    vary_tick 0 60 119
+    [ "$(ncount)" -eq 0 ]
+    vary_tick 180
+    echo "--- notify.out ---"; cat "$WORK/notify.out"
+    [ "$(ncount)" -eq 1 ]
+    grep -q "確認画面で止まっている" "$WORK/notify.out"
+    grep -q "継続3分" "$WORK/notify.out"
+    vary_tick 1000 1979
+    [ "$(ncount)" -eq 1 ]
+    vary_tick 1980
+    echo "--- notify.out ---"; cat "$WORK/notify.out"
+    [ "$(ncount)" -eq 2 ]
+    grep -q "継続33分" "$WORK/notify.out"
+}
+
+@test "T-KG-N23: 【B2】知らせを出していた確認画面が閉じた時だけ 1 行(閉じた・継続 N 分)。待機へ戻っても作業中へ戻っても。2 度は出ぬ" {
+    install_watcher "$NEW_WATCHER"
+    VARY_ENV=(KG_DUMMY=1)
+    vary_tick 0 60 120 180
+    [ "$(ncount)" -eq 1 ]
+    stop_pane
+    start_pane idle
+    tick_run 0 "200 230"
+    echo "--- notify.out ---"; cat "$WORK/notify.out"
+    [ "$(ncount)" -eq 2 ]
+    tail -1 "$WORK/notify.out" | grep -q "確認画面が閉じた(継続3分"
+    grep -q "ashigaru9" "$WORK/notify.out"
+    # 作業中へ戻る型でも 1 行(知らせを出していた場合)
+    stop_pane
+    : > "$WORK/notify.out"; rm -f "$WORK/logs/watcher_busy/ashigaru9.state"
+    vary_tick 1000 1060 1120 1180
+    [ "$(ncount)" -eq 1 ]
+    stop_pane
+    start_pane working
+    tick_run 0 "1200"
+    [ "$(ncount)" -eq 2 ]
+    tail -1 "$WORK/notify.out" | grep -q "確認画面が閉じた(継続3分"
+}
+
+@test "T-KG-N24: 【A1】確認画面でない回を挟めば再び数える(挟んだ後の確認画面は新しく猶予 3 分から)。知らせを出していなければ挟んでも 1 行は出ぬ" {
+    install_watcher "$NEW_WATCHER"
+    VARY_ENV=(KG_DUMMY=1)
+    vary_tick 0 60
+    stop_pane
+    start_pane working
+    tick_run 0 "90"
+    VARY_ENV=(KG_DUMMY=1)
+    vary_tick 120 180 239
+    # 120 から数え直し: 239 は 119 秒目(猶予の内)。最初の確認画面から数えていれば 180 で出ているはず
+    [ "$(ncount)" -eq 0 ]
+    vary_tick 300
+    echo "--- notify.out ---"; cat "$WORK/notify.out"
+    [ "$(ncount)" -eq 1 ]
+    grep -q "継続3分" "$WORK/notify.out"
+}
+
+@test "T-KG-N25: 猶予 G は設定の値(env BUSYGUARD_CONFIRM_GRACE_MIN)。5 分なら 4 分では出ず 5 分で出る。誤記は既定 3 へ、0 は猶予なし" {
+    install_watcher "$NEW_WATCHER"
+    start_pane confirm
+    tick_run 0 "0 240" BUSYGUARD_CONFIRM_GRACE_MIN=5
+    [ "$(ncount)" -eq 0 ]
+    tick_run 0 "300" BUSYGUARD_CONFIRM_GRACE_MIN=5
+    [ "$(ncount)" -eq 1 ]
+    grep -q "継続5分" "$WORK/notify.out"
+    run_snippet 'echo "G=$BUSYGUARD_CONFIRM_GRACE_MIN"' BUSYGUARD_CONFIRM_GRACE_MIN=abc
+    echo "$output" | grep -qx "G=3"
+    run_snippet 'echo "G=$BUSYGUARD_CONFIRM_GRACE_MIN"' BUSYGUARD_CONFIRM_GRACE_MIN=0
+    echo "$output" | grep -qx "G=0"
+    run_snippet 'echo "G=$BUSYGUARD_CONFIRM_GRACE_MIN"'
+    echo "$output" | grep -qx "G=3"
+    grep -q "confirm_grace_minutes: 3" "$SCRIPT_DIR/config/settings.yaml.example"
+}
+
+# ───────────────────────────────────────────────────────────────
+# cmd_317 C1: 回復の文(口上)は 52 桁の pane で折り返しても WK_PROMPT_WINDOW に収まり、働き中の目印の語を含まぬ
+#   旧い口上(330 字)は 52 桁で 8 行に折り返して `↑ 1 more` に畳まれ、❯ が画面から消えて Enter が控えられた(足軽6・2026-11-30 01:05)。
+# ───────────────────────────────────────────────────────────────
+
+# prompt_screen <文> <幅> — 52 桁の pane を模す画面(罫線 + ❯ と折り返した行 + 罫線 + 状態 2 行)。折り返しは fold -s で幅 <幅>
+prompt_screen() {
+    local text="$1" width="$2" first=1 line
+    local RULE52='────────────────────────────────────────────────────'
+    {
+        printf '%s\n' "$RULE52"
+        while IFS= read -r line; do
+            if [ "$first" = 1 ]; then printf '❯ %s\n' "$line"; first=0; else printf '  %s\n' "$line"; fi
+        done < <(printf '%s' "$text" | fold -s -w "$width")
+        printf '%s\n  ⏵⏵ bypass permissions on (shift+tab to cycle)\n  Context: 0%% used\n' "$RULE52"
+    } > "$WORK/prompt_screen.txt"
+}
+
+@test "T-KG-C1a: 回復の文は 52 桁の pane で折り返しても入力欄の頭の ❯ が WK_PROMPT_WINDOW の中に残る。旧い口上は押し出される(直す前の欠陥の再現)" {
+    install_watcher "$NEW_WATCHER"
+    start_pane idle
+    run_snippet 'printf "%s" "$(_wk_startup_prompt_text)"'
+    local newt="$output"
+    echo "新しい文(${#newt} 字): $newt"
+    [ "${#newt}" -le 200 ]
+    local oldt="Session Start — do ALL of this in one turn, do NOT stop early: 1) tmux display-message to identify yourself. 2) Read queue/tasks/ashigaru9.yaml. 3) Read queue/inbox/ashigaru9.yaml, mark read:true. 4) Read context_files. 5) Execute the assigned task to completion — edit files, run commands, write reports. Keep working until done."
+    stop_pane
+    # 新しい文: ❯ が窓の中で見え、入力欄の字として読める
+    prompt_screen "$newt" 46
+    start_pane fxfile claude "$WORK/prompt_screen.txt"
+    run_snippet '_wk_classify empty; echo "PROMPT=${WK_PROMPT_TEXT:0:20}"; echo "CLASS=$WK_CLASS_RESULT"'
+    echo "$output"
+    [[ "$output" == *"PROMPT=Session Start: ident"* ]]
+    stop_pane
+    # 旧い文: 同じ幅で折り返すと ❯ が窓の外へ出て、入力欄が見えぬ(PROMPT 空)
+    prompt_screen "$oldt" 46
+    start_pane fxfile claude "$WORK/prompt_screen.txt"
+    run_snippet '_wk_classify empty; echo "PROMPT=[${WK_PROMPT_TEXT:0:20}]"'
+    echo "$output"
+    [[ "$output" == *"PROMPT=[]"* ]]
+}
+
+@test "T-KG-C1b: 回復の文は働き中の目印(lib/agent_status.sh の字による目印)を含まず、手順の中身(自己識別・task YAML・inbox・最後まで)を落とさぬ" {
+    install_watcher "$NEW_WATCHER"
+    start_pane idle
+    run_snippet 'printf "%s" "$(_wk_startup_prompt_text)"'
+    local t="$output"
+    stop_pane
+    # 目印の語(agent_status.sh:150 と同じ式。大小を問わず)に合わぬ
+    if printf '%s' "$t" | grep -qiE '(Working|Thinking|Planning|Sending|task is in progress|Compacting conversation|thought for|思考中|考え中|計画中|送信中|処理中|実行中)'; then false; fi
+    if printf '%s' "$t" | grep -qiE 'esc to|background terminal running'; then false; fi
+    # 実際の判定でも働き中にならぬ: 口上が入力欄に折り返して残った画面を agent_is_busy_check に当てる
+    prompt_screen "$t" 46
+    start_pane fxfile claude "$WORK/prompt_screen.txt"
+    run bash -c 'source "'"$WORK"'/lib/agent_status.sh"; export TMUX_TMPDIR="'"$WORK"'/tmux"; unset TMUX TMUX_PANE; agent_is_busy_check bgt:0.0 claude; echo "rc=$?"'
+    echo "$output"
+    [[ "$output" == *"rc=1"* ]]
+    # 中身: 自己識別・自分の task YAML・inbox・最後まで
+    [[ "$t" == *"Session Start"* ]]
+    [[ "$t" == *"@agent_id"* ]]
+    [[ "$t" == *"queue/tasks/ashigaru9.yaml"* ]]
+    [[ "$t" == *"queue/inbox/ashigaru9.yaml"* ]]
+    [[ "$t" == *"mark read:true"* ]]
+    [[ "$t" == *"to completion"* ]]
+}
+
+@test "T-KG-C1c: 別の字を返す CLI(codex)の口上は変えぬ — get_startup_prompt の字がそのまま使われる" {
+    install_watcher "$NEW_WATCHER"
+    start_pane idle
+    run_snippet 'get_startup_prompt() { printf "%s" "CODEX-OWN-PROMPT"; }; printf "%s" "$(_wk_startup_prompt_text)"'
+    [ "$output" = "CODEX-OWN-PROMPT" ]
+}
+
 # ═══════════════════════════════════════════════════════════════
 # F. ntfy の送達成否をログに残す(軍師指摘1)
 # ═══════════════════════════════════════════════════════════════
@@ -843,7 +1049,7 @@ ncount() { grep -c . "$WORK/notify.out" || true; }
 exit 3
 EOF
     chmod +x "$WORK/notify_fail.sh"
-    tick_run 0 "0 60 120" KG_NOTIFY_CMD="$WORK/notify_fail.sh"
+    tick_run 0 "0 60 120" KG_NOTIFY_CMD="$WORK/notify_fail.sh" BUSYGUARD_CONFIRM_GRACE_MIN=0
     echo "--- log ---"; grep -E "NOTIFY|notify\(" "$WORK/snippet.log"
     # 落ちていない(TICKS_DONE は tick_run が確認済み)
     [ "$(grep -c '\[NOTIFY-FAIL\]' "$WORK/snippet.log")" -eq 1 ]
@@ -852,12 +1058,12 @@ EOF
     # 失敗は『送れた』と記帳されない(次の周期で再試行される)
     grep -q "^confirm_notified=0$" "$WORK/logs/watcher_busy/ashigaru9.state"
     # 300秒後に再試行(もう1回 FAIL)
-    tick_run 0 "299"
+    tick_run 0 "299" BUSYGUARD_CONFIRM_GRACE_MIN=0
     [ "$(grep -c '\[NOTIFY-FAIL\]' "$WORK/snippet.log")" -eq 0 ]
-    tick_run 0 "301" KG_NOTIFY_CMD="$WORK/notify_fail.sh"
+    tick_run 0 "301" KG_NOTIFY_CMD="$WORK/notify_fail.sh" BUSYGUARD_CONFIRM_GRACE_MIN=0
     [ "$(grep -c '\[NOTIFY-FAIL\]' "$WORK/snippet.log")" -eq 1 ]
     # 直った(成功する差替)→ [NOTIFY-OK] rc=0 を記録し、送れたと記帳
-    tick_run 0 "602"
+    tick_run 0 "602" BUSYGUARD_CONFIRM_GRACE_MIN=0
     grep -q "\[NOTIFY-OK\] kind=confirm agent=ashigaru9 rc=0" "$WORK/snippet.log"
     ! grep -q "^confirm_notified=0$" "$WORK/logs/watcher_busy/ashigaru9.state"
     [ "$(ncount)" -eq 1 ]
@@ -876,7 +1082,7 @@ EOF
         printf '#!/usr/bin/env bash\necho %q >&2\nexit 1\n' "$msg" > "$WORK/notify_err.sh"
         chmod +x "$WORK/notify_err.sh"
         rm -f "$WORK/logs/watcher_busy/ashigaru9.state"
-        tick_run 0 "0" KG_NOTIFY_CMD="$WORK/notify_err.sh" NTFY_TOPIC=ZZ_FAKE_SECRET_TOPIC_77c1
+        tick_run 0 "0" KG_NOTIFY_CMD="$WORK/notify_err.sh" NTFY_TOPIC=ZZ_FAKE_SECRET_TOPIC_77c1 BUSYGUARD_CONFIRM_GRACE_MIN=0
         echo "case=$reason: $(grep '\[NOTIFY-FAIL\]' "$WORK/snippet.log")"
         grep -q "\[NOTIFY-FAIL\] kind=confirm agent=ashigaru9 rc=1 reason=$reason " "$WORK/snippet.log"
         ! grep -q "zz_path" "$WORK/snippet.log"
@@ -890,11 +1096,34 @@ EOF
     start_pane confirm
     # BUSYGUARD_NOTIFY_CMD を空にして実物の経路(scripts/ntfy.sh)を通す。secrets の置場は存在しないパス
     run_snippet 'export BUSYGUARD_NOTIFY_CMD=""; export INBOX_WATCHER_TEST_NOW=1800000000; busy_guard_tick 0; echo TICKS_DONE' \
-        SHOGUN_SECRETS_FILE="$WORK/no_such_dir/secrets.env"
+        SHOGUN_SECRETS_FILE="$WORK/no_such_dir/secrets.env" BUSYGUARD_CONFIRM_GRACE_MIN=0
     echo "$output" | grep -E "NOTIFY|TICKS"
     [[ "$output" == *"TICKS_DONE"* ]]
     echo "$output" | grep -q "\[NOTIFY-FAIL\] kind=confirm agent=ashigaru9 rc=1 reason=secrets_file_missing"
     ! echo "$output" | grep -q "no_such_dir"
+}
+
+@test "T-KG-C1d: ESCALATION Phase 3(/clear)の後の回復の文も同じ短い文 — Phase 3 は /clear を送り、続けて回復の文を打つ口 send_startup_prompt が打つ文は _wk_startup_prompt_text の 1 か所で、旧い文は陣のコードのどこにも残らぬ" {
+    install_watcher "$NEW_WATCHER"
+    start_pane idle
+    run_snippet 'printf "%s" "$(_wk_startup_prompt_text)"'
+    local want="$output"
+    stop_pane
+    # (1) Phase 3: 600 秒近く未読が動かぬ型で /clear が届く(従来どおり)
+    matrix_run new idle present phase3-clear
+    grep -q '^/clear' "$BATS_FILE_TMPDIR/matrix/new_idle_present_phase3-clear.recv"
+    # (2) その /clear の後に回復の文を打つ口(send_startup_prompt)が打つ文は、短い新しい文そのもの。
+    #     /clear の後に文を打つ道(CONTEXT-RESET・Phase 3 後の再開・送り直し)はどれもこの口を通る
+    matrix_run new idle present startup-prompt
+    local r="$BATS_FILE_TMPDIR/matrix/new_idle_present_startup-prompt.recv"
+    echo "--- recv ---"; cat "$r"
+    grep -qxF -- "$want" "$r"
+    ! grep -qi 'Keep working' "$r"
+    # (3) 回復の文の字は 1 か所(旧い 330 字の文は scripts/ lib/ のどこにも残らぬ)
+    local left
+    left=$(grep -rn 'Keep working until done' "$SCRIPT_DIR/scripts" "$SCRIPT_DIR/lib" | grep -vE ':[0-9]+:[[:space:]]*#' || true)   # コメント(経緯の注)は除く
+    echo "left=[$left]"
+    [ -z "$left" ]
 }
 
 # ═══════════════════════════════════════════════════════════════

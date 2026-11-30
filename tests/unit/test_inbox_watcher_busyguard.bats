@@ -275,8 +275,11 @@ recv() { cat "$WORK/recv.log"; }
     done
     echo "--- old recv ---"; echo "$got_old"
     echo "--- new  recv ---"; echo "$got_new"
-    # 退行なし: 同一の入力列
-    [ "$got_old" = "$got_new" ]
+    # 退行なし: 同一の入力列。ただし cmd_317 C1 で起動の口上の字だけは短くなった(旧版の長い文 → 新版の短い文)ゆえ、
+    # 口上の 1 行(Session Start で始まる行)は同じ印に置き換えて比べる
+    [ "$(printf '%s\n' "$got_old" | grep -c '^Session Start')" -eq 1 ]
+    [ "$(printf '%s\n' "$got_new" | grep -c '^Session Start')" -eq 1 ]
+    [ "$(printf '%s\n' "$got_old" | sed 's/^Session Start.*/<STARTUP>/')" = "$(printf '%s\n' "$got_new" | sed 's/^Session Start.*/<STARTUP>/')" ]
     # 段階が実際に働いている: Phase2 の nudge と Phase3 の /clear が含まれる
     echo "$got_new" | grep -qx "inbox1"
     echo "$got_new" | grep -qx "/clear"
@@ -489,7 +492,7 @@ confirm_screen() {
     echo "$tail_" | tail -1 | grep -qiE 'esc to cancel' && echo "$tail_" | grep -qE '❯ *1\. *Yes'
 }
 
-@test "T-BG-D1: 確認画面で待つ足軽: 現行の画面判定は busy と読むが、新版 は『確認画面』と判じ、待たずに即時に1回知らせ(60分待ちにせぬ)、キーは一切送らない" {
+@test "T-BG-D1: 確認画面で待つ足軽: 現行の画面判定は busy と読むが、新版 は『確認画面』と判じ、猶予 3 分の後に1回知らせ(60分待ちにせぬ)、キーは一切送らない" {
     install_watcher "$NEW_WATCHER"
     start_pane confirm
     iso_tmux capture-pane -t bgt:0.0 -p | grep -q "Do you want to proceed?"
@@ -497,19 +500,22 @@ confirm_screen() {
     run bash -c 'source "'"$WORK"'/lib/agent_status.sh"; export TMUX_TMPDIR="'"$WORK"'/tmux"; unset TMUX TMUX_PANE; agent_is_busy_check bgt:0.0 claude; echo "rc=$?"'
     echo "agent_is_busy_check on confirmation screen: $output"
     [[ "$output" == *"rc=0"* ]]
-    # 未読を既読にして(①を除く)。最初の観測(0秒)で即時に1回
+    # 未読を既読にして(①を除く)。cmd_317 A3/B2: 確認画面が続いて猶予 3 分たってから 1 回(見た時にすぐではない)
     sed -i 's/read: false/read: true/' "$WORK/queue/inbox/ashigaru9.yaml"
-    run_driver CYC_AGE=0 CYC_CTX=1 CYC_INJECT=1 CYC_BASE=1800000000 CYC_OFFSETS="0" BUSYGUARD_RESUME_GAP_SEC=1000000
+    run_driver CYC_AGE=0 CYC_CTX=1 CYC_INJECT=1 CYC_BASE=1800000000 CYC_OFFSETS="0 60 120 179" BUSYGUARD_RESUME_GAP_SEC=1000000
     [[ "$output" == *"DRIVER_DONE"* ]]
-    echo "--- notify.out (0秒) ---"; cat "$WORK/notify.out"
+    [ "$(notify_count)" -eq 0 ]
+    run_driver CYC_AGE=0 CYC_CTX=1 CYC_INJECT=1 CYC_BASE=1800000000 CYC_OFFSETS="180" BUSYGUARD_RESUME_GAP_SEC=1000000
+    echo "--- notify.out (180秒) ---"; cat "$WORK/notify.out"
     [ "$(notify_count)" -eq 1 ]
     grep -q "確認画面" "$WORK/notify.out"
+    grep -q "継続3分" "$WORK/notify.out"
     grep -q "ashigaru9" "$WORK/notify.out"
-    # 同じ確認画面が続く間は毎tick送らぬ: 29分59秒までは増えない
-    run_driver CYC_AGE=0 CYC_CTX=1 CYC_INJECT=1 CYC_BASE=1800000000 CYC_OFFSETS="30 60 300 600 1200 1799" BUSYGUARD_RESUME_GAP_SEC=1000000
+    # 同じ確認画面が続く間は毎tick送らぬ: 知らせから 29分59秒(=1979秒)までは増えない
+    run_driver CYC_AGE=0 CYC_CTX=1 CYC_INJECT=1 CYC_BASE=1800000000 CYC_OFFSETS="210 300 600 1200 1979" BUSYGUARD_RESUME_GAP_SEC=1000000
     [ "$(notify_count)" -eq 1 ]
-    # 30分で再通知(妥当な間隔で1回)
-    run_driver CYC_AGE=0 CYC_CTX=1 CYC_INJECT=1 CYC_BASE=1800000000 CYC_OFFSETS="1800 1830" BUSYGUARD_RESUME_GAP_SEC=1000000
+    # 知らせから30分(1980秒)で再通知(妥当な間隔で1回)
+    run_driver CYC_AGE=0 CYC_CTX=1 CYC_INJECT=1 CYC_BASE=1800000000 CYC_OFFSETS="1980 2010" BUSYGUARD_RESUME_GAP_SEC=1000000
     [ "$(notify_count)" -eq 2 ]
     [ ! -s "$WORK/recv.log" ]
 }

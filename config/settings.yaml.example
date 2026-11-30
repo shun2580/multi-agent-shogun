@@ -33,7 +33,8 @@ busy_guard:  # cmd_231: 働き中の足軽へ /clear は送らぬ。働き中が
   unread_notify_minutes: 30  # 働き中のまま未読が残る分数 → 知らせ
   continuous_notify_minutes: 60  # 未読の有無を問わず働き中が連続する分数 → 知らせ
   repeat_notify_minutes: 60  # 知らせた後、続く間の再通知間隔
-  confirm_repeat_notify_minutes: 30  # cmd_231 工程B: 確認画面で止まった足軽は待たず即時に1回知らせ、同じ画面が続く間はこの分ごとに1回
+  confirm_repeat_notify_minutes: 30  # cmd_231 工程B: 確認画面が続く間の再通知間隔(分)
+  confirm_grace_minutes: 3  # cmd_317: 確認画面が途切れず続いてこの分数たってから1回知らせる(0=見た時にすぐ)。3 は 2 分で時間切れになった 1 件から置いた値で公式の値ではない。知らせを出した時だけ、閉じた時に1行出す
   # cmd_252: task を持ったまま待機が続く agent の2段の起こし(1段目=本人へ inbox、2段目=殿へ ntfy)。無ければこの既定で動く。
   stalled_task_minutes: 20  # task が assigned/in_progress のまま、待機(画面idle+idleフラグ)が続く分数 → 1段目
   stalled_first_repeat_minutes: 30  # 同じ task への1段目を再送する最短間隔

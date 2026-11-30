@@ -281,6 +281,18 @@ if printf 'x\n' | grep -qiE -- "$BUSYGUARD_CONFIRM_RE" 2>/dev/null; [ $? -eq 2 ]
     BUSYGUARD_CONFIRM_RE=$_BUSYGUARD_CONFIRM_RE_DEFAULT
 fi
 BUSYGUARD_CONFIRM_REPEAT_MIN=$(_bg_posint "${BUSYGUARD_CONFIRM_REPEAT_MIN:-$(_read_busy_guard_setting confirm_repeat_notify_minutes 30)}" 30)
+# cmd_317 A3/B2(K317-2): 確認画面が途切れずに続いてから、この分数たって初めて1回知らせる(猶予 G)。続けば上の分ごとに再通知し、
+#   知らせを出していた時だけ閉じた時に1行(「閉じた(継続 N 分)」)を同じ殿の ntfy へ出す。0 は猶予なし(従来どおり見た時にすぐ)。
+#   ※ 既定の 3 分は、足軽5 の件(Claude Code の許可の画面が 2 分で時間切れになり自ら閉じた・2026-11-30)から置いた値で、
+#     Claude Code の時間切れの長さを公式の頁で確かめた値ではない。誤記(0 以上の整数でない)は既定へ戻る。
+#   settings: busy_guard.confirm_grace_minutes / env: BUSYGUARD_CONFIRM_GRACE_MIN
+_bg_nonneg() {
+    case "${1:-}" in
+        ''|*[!0-9]*) echo "$2" ;;
+        *) echo "$1" ;;
+    esac
+}
+BUSYGUARD_CONFIRM_GRACE_MIN=$(_bg_nonneg "${BUSYGUARD_CONFIRM_GRACE_MIN:-$(_read_busy_guard_setting confirm_grace_minutes 3)}" 3)
 
 # ─── Stalled-task wake-up config (cmd_252 / 殿命 2026-11-02) ───
 # task を持ったまま待機が続く agent(例: 裏の長い処理を待つと言ったまま誰にも起こされない足軽)を2段で起こす。
@@ -1188,7 +1200,12 @@ _wk_startup_prompt_text() {
         t=$(get_startup_prompt "$AGENT_ID" 2>/dev/null || true)
     fi
     if [[ -z "$t" ]]; then
-        t="Session Start — do ALL of this in one turn, do NOT stop early: 1) tmux display-message to identify yourself. 2) Read queue/tasks/${AGENT_ID}.yaml. 3) Read queue/inbox/${AGENT_ID}.yaml, mark read:true. 4) Read context_files. 5) Execute the assigned task to completion — edit files, run commands, write reports. Keep working until done."
+        # cmd_317 C1(K317-3): 短い文。旧い 330 字の文は 52 桁の pane で 8 行に折り返して `↑ 1 more` に畳まれ、入力欄の頭の ❯ が画面から消えて
+        #   口上の Enter を控え(KEY-WITHHELD screen=undetermined)、末尾の `Keep working` が lib/agent_status.sh の働き中の目印(Working)に
+        #   合って /clear も見送られていた。ゆえに (1) 52 桁で折り返しても WK_PROMPT_WINDOW(7 行)に収まる長さ (2) 働き中の目印の語
+        #   (Working・Thinking・Planning・Sending 等)を含まぬ字、に保つ。手順の詳細は CLAUDE.md が自動で読まれるのでそこにある
+        #   (lib/cli_adapter.sh の get_startup_prompt の注)。get_startup_prompt が別の字を返す CLI(codex)はそちらのまま。
+        t="Session Start: identify yourself (tmux @agent_id), read queue/tasks/${AGENT_ID}.yaml and queue/inbox/${AGENT_ID}.yaml (mark read:true), then do the task to completion."
     fi
     printf '%s' "$t"
 }
@@ -2596,6 +2613,19 @@ _bg_task_id() {
     echo "${t:-不明}"
 }
 
+# _bg_confirm_closed <now> <task_id> — cmd_317 B2: 確認画面が閉じた(確認画面でない回が来た)。知らせを出していた時だけ
+#   「閉じた(継続 N 分)」を1行、知らせた先と同じ殿の ntfy へ出す。出していなければ黙る(猶予の内に閉じた=2分で自ら閉じた型は 0 通)。
+#   どちらでも確認画面の状態は戻す(数え直し)。送りに失敗しても再送せぬ(ログに [NOTIFY-FAIL] が残る)。
+_bg_confirm_closed() {
+    local now="$1" task_id="$2" mins
+    if [ "$BG_CONFIRM_SINCE" -gt 0 ] && [ "$BG_CONFIRM_NOTIFIED" -gt 0 ]; then
+        mins=$(( (now - BG_CONFIRM_SINCE) / 60 ))
+        echo "[$(date)] [BUSY-GUARD] notify(confirm-closed) agent=$AGENT_ID confirm_for=${mins}m task=$task_id" >&2
+        _bg_notify confirm_closed "✅ ${AGENT_ID}の確認画面が閉じた(継続${mins}分、task=${task_id})" || true
+    fi
+    _bg_reset_confirm
+}
+
 # _bg_notify <種別> <本文> — 0=送れた。送り先は BUSYGUARD_NOTIFY_CMD(試験の写し)、無ければ scripts/ntfy.sh。
 # cmd_231 工程B(軍師指摘1): 戻り値(終了コード)を必ずログに残す。失敗は [NOTIFY-FAIL] で見えるようにし、黙って捨てぬ。
 # ログに載せるのは 種別・足軽名・終了コード・失敗の分類のみ(本文・topic・認証・ntfy.sh の生のエラー文は載せない)。
@@ -3430,6 +3460,7 @@ busy_guard_tick() {
             fi
             ;;
         idle)  # 待機 — 連続はここで止まる
+            _bg_confirm_closed "$now" "$(_bg_task_id)"   # cmd_317 B2: 知らせを出していた確認画面が閉じたなら1行
             _bg_reset_run
             ;;
         *)  : ;;  # failed — 保持
@@ -3452,15 +3483,17 @@ busy_guard_tick() {
         local task_id msg mins busy_mins
         task_id=$(_bg_task_id)
 
-        # ⓪ 確認画面: 待たずにすぐ1回。同じ画面が続く間は BUSYGUARD_CONFIRM_REPEAT_MIN 分ごとに1回(毎tick送らぬ)
+        # ⓪ 確認画面(cmd_317 A1/A3/B2): 途切れずに続いて猶予 BUSYGUARD_CONFIRM_GRACE_MIN 分たってから1回。続く間は
+        #   BUSYGUARD_CONFIRM_REPEAT_MIN 分ごとに1回(毎tick送らぬ)。確認画面でない回を挟んだ時だけ数え直す。
+        #   画面の印(_bg_screen_sig)が変わっても数え直さぬ(末尾に回る数・経過の字が入ると毎回別の画面に見え、間引きが効かなかった)
         if [ "$cls" = "confirm" ]; then
-            local sig
-            sig=$(_bg_screen_sig)
-            if [ "$BG_CONFIRM_SINCE" -eq 0 ] || [ "$BG_CONFIRM_SIG" != "$sig" ]; then
-                # 初めて見た確認画面、または別の確認画面 → 数え直して即時に知らせる
-                BG_CONFIRM_SINCE=$now; BG_CONFIRM_SIG=$sig; BG_CONFIRM_NOTIFIED=0; BG_CONFIRM_ATTEMPT=0
+            if [ "$BG_CONFIRM_SINCE" -eq 0 ]; then
+                # 確認画面の始まり → 数え始める(まだ知らせぬ。猶予の後に出す)
+                BG_CONFIRM_SINCE=$now; BG_CONFIRM_NOTIFIED=0; BG_CONFIRM_ATTEMPT=0
             fi
-            if { [ "$BG_CONFIRM_NOTIFIED" -eq 0 ] || [ "$((now - BG_CONFIRM_NOTIFIED))" -ge "$((BUSYGUARD_CONFIRM_REPEAT_MIN * 60))" ]; } \
+            BG_CONFIRM_SIG=$(_bg_screen_sig)   # 記録のみ(判定には使わぬ)
+            if [ "$((now - BG_CONFIRM_SINCE))" -ge "$((BUSYGUARD_CONFIRM_GRACE_MIN * 60))" ] \
+               && { [ "$BG_CONFIRM_NOTIFIED" -eq 0 ] || [ "$((now - BG_CONFIRM_NOTIFIED))" -ge "$((BUSYGUARD_CONFIRM_REPEAT_MIN * 60))" ]; } \
                && { [ "$BG_CONFIRM_ATTEMPT" -eq 0 ] || [ "$((now - BG_CONFIRM_ATTEMPT))" -ge "$BUSYGUARD_RETRY_SEC" ]; }; then
                 mins=$(( (now - BG_CONFIRM_SINCE) / 60 ))
                 msg="🛑 ${AGENT_ID}が確認画面で止まっている(task=${task_id}、継続${mins}分、未読${unread:-?}件)。キーは一切送っていない。人の手で答えが要る"
@@ -3468,6 +3501,8 @@ busy_guard_tick() {
                 BG_CONFIRM_ATTEMPT=$now
                 if _bg_notify confirm "$msg"; then BG_CONFIRM_NOTIFIED=$now; fi
             fi
+        elif [ "$cls" != "failed" ]; then
+            _bg_confirm_closed "$now" "$task_id"
         else
             _bg_reset_confirm
         fi

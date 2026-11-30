@@ -32,8 +32,12 @@ OLD_WATCHER=""                  # setup() が $BATS_TEST_TMPDIR へ git show で
 FX_DIR="$SCRIPT_DIR/tests/fixtures/claude_screens"
 NEW_WATCHER="${DV_WATCHER_UNDER_TEST:-$SCRIPT_DIR/scripts/inbox_watcher.sh}"   # 既定は本番。試験の試験(変異を入れた写しに当てて、試験が落ちることを確かめる)にだけ環境変数で差し替える
 
-# 起動の口上(scripts/inbox_watcher.sh の send_startup_prompt が claude に打つ既定の文。足軽9用)。T-DV-B1 が実際に打つ文と一致することを確かめる
+# 起動の口上。cmd_317 C1 の前の既定の文(330 字・足軽9用)。52 桁の pane では 8 行に折り返して `↑ 1 more` に畳まれ、口上の Enter が止まる
+#   事故の型(T0)を作る文であり、delivery_verify の試験はこの型を再現して検知・送り直しを確かめる。ゆえに、これらの試験は見張り役の
+#   get_startup_prompt をこの文へ差し替えて(write_preamble の KG_LONG_PROMPT)走らせる。実画面の写し(足軽3・6)にも残っている字。
 SP9="Session Start — do ALL of this in one turn, do NOT stop early: 1) tmux display-message to identify yourself. 2) Read queue/tasks/ashigaru9.yaml. 3) Read queue/inbox/ashigaru9.yaml, mark read:true. 4) Read context_files. 5) Execute the assigned task to completion — edit files, run commands, write reports. Keep working until done."
+# cmd_317 C1 で短くした今の既定の文(足軽9用)。T-DV-B1 が、差し替え無しの新版が実際に打つ文と一致することを確かめる
+SP9_NEW="Session Start: identify yourself (tmux @agent_id), read queue/tasks/ashigaru9.yaml and queue/inbox/ashigaru9.yaml (mark read:true), then do the task to completion."
 
 setup() {
     WORK="$BATS_TEST_TMPDIR/w"
@@ -375,6 +379,10 @@ unset TMUX TMUX_PANE
 source "$KG_WORK/scripts/inbox_watcher.sh"
 set -euo pipefail
 sleep() { command sleep 0.15; }
+# cmd_317 C1: 口上の文を、事故の型(T0)を作る旧い長い文へ差し替える(空なら差し替えず、見張り役の既定の文のまま)
+if [ -n "${KG_LONG_PROMPT:-}" ]; then
+    get_startup_prompt() { printf '%s' "${KG_LONG_PROMPT//ashigaru9/$AGENT_ID}"; }
+fi
 EOF
 }
 
@@ -382,7 +390,7 @@ run_snippet() {   # run_snippet <bash 断片> [env...]
     local snippet="$1"; shift
     write_preamble
     printf '%s\n' "$snippet" > "$WORK/snippet.sh"
-    run env KG_WORK="$WORK" "$@" bash -c 'source "$KG_WORK/preamble.sh"; source "$KG_WORK/snippet.sh"'
+    run env KG_WORK="$WORK" KG_LONG_PROMPT="$SP9" "$@" bash -c 'source "$KG_WORK/preamble.sh"; source "$KG_WORK/snippet.sh"'
     printf '%s\n' "$output" > "$WORK/snippet.log"
 }
 
@@ -489,10 +497,10 @@ recover_line() { grep '\[DELIVERY-RECOVER\]' "$1" | tail -1; }
 }
 
 @test "T-DV-B1: 試験の前提 — 口上の定数 SP9 は send_startup_prompt が実際に打つ文と一致し、実画面の写し(足軽6)の入力欄の字はその連続した一部" {
-    install_watcher "$OLD_WATCHER"   # 今の版(flag に依らぬ)で『実際に打つ文』を採る。折り返さぬ幅 200 の画面で(T0 の幅では Enter が止まる=事故の型そのもの)
+    install_watcher "$OLD_WATCHER"   # cmd_317 C1 の前の版(flag に依らぬ)で『実際に打つ文』を採る(口上の差し替え無し)。折り返さぬ幅 200 の画面で(T0 の幅では Enter が止まる=事故の型そのもの)
     FB_W=200 start_box
     write_port_driver
-    run_snippet 'source "$KG_WORK/port.sh"' KG_PORT=startup WK_STARTUP_WAIT_TRIES=1
+    run_snippet 'source "$KG_WORK/port.sh"' KG_PORT=startup WK_STARTUP_WAIT_TRIES=1 KG_LONG_PROMPT=
     [[ "$output" == *"PORT_DONE"* ]]
     command sleep 0.5
     echo "recv: $(cat "$WORK/recv.log")"
@@ -505,6 +513,19 @@ recover_line() { grep '\[DELIVERY-RECOVER\]' "$1" | tail -1; }
     echo "seen=${seen:0:60}…"
     [ -n "$seen" ]
     [[ "$sent" == *"$seen"* ]]
+}
+
+@test "T-DV-B1b: cmd_317 C1 — 差し替え無しの新版が打つ口上は短い既定の文 SP9_NEW と一致し、折り返さぬ幅 200 の画面でも 52 桁でも入力欄の字として読める" {
+    install_watcher "$NEW_WATCHER"
+    FB_W=200 start_box
+    write_port_driver
+    run_snippet 'source "$KG_WORK/port.sh"' KG_PORT=startup WK_STARTUP_WAIT_TRIES=1 KG_LONG_PROMPT=
+    [[ "$output" == *"PORT_DONE"* ]]
+    command sleep 0.5
+    echo "recv: $(cat "$WORK/recv.log")"
+    [ "$(cat "$WORK/recv.log")" = "$SP9_NEW" ]
+    [ "${#SP9_NEW}" -lt 200 ]
+    stop_pane
 }
 
 @test "T-DV-B2: wk_input_box = empty — 空の入力欄(❯ だけ・NBSP)/薄字の提案文/実画面の写し(働き中でも入力欄が空)/履歴に ❯ /clear があっても入力欄が空" {
