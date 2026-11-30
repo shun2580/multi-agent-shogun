@@ -2327,6 +2327,9 @@ send_wakeup() {
         return 0
     fi
 
+    # cmd_321: 関門と間引きを通り、キーを打つ列に入った印(shogun_inbox_guard_tick が「合図を打った」と記帳する根拠)
+    WK_NUDGE_ATTEMPTED=1
+
     # Shogun: deliver nudge via send-keys like other agents.
     # ntfy messages must reach Claude Code directly.
 
@@ -2525,6 +2528,11 @@ _bg_state_file() { echo "${BUSYGUARD_STATE_DIR}/${AGENT_ID}.state"; }
 # cmd_274: lord_reports の合図済み・ntfy 済みの id → 時刻(epoch)。状態ファイルの lr_woke_<id> / lr_ntfy_<id> 行
 declare -A BG_LR_WOKE=() BG_LR_NTFY=()
 BG_LR_NTFY_ATTEMPT=0
+# cmd_321: 将軍の受信箱の見張り(shogun_inbox_guard_tick)の状態。si_seen_<id>=その未読 id を最初に観測した epoch /
+#   si_recheck=数え直しの合図を最後に打った epoch / si_notified=殿へ最後に ntfy した epoch / si_ep_first=知らせた止まりの始め /
+#   si_attempt=ntfy 失敗の最後の試み。将軍の state だけが持つ(0 の鍵・空は 1 行も書かぬ)
+declare -A BG_SI_SEEN=()
+BG_SI_RECHECK=0; BG_SI_NOTIFIED=0; BG_SI_EP_FIRST=0; BG_SI_ATTEMPT=0
 
 _bg_load() {
     BG_BUSY_SINCE=0; BG_UNREAD_SINCE=0; BG_LAST_SEEN=0
@@ -2536,6 +2544,7 @@ _bg_load() {
     BG_AI_NTFY_SENT=0; BG_AI_ATTEMPT=0; BG_AI_NTFY_ATTEMPT=0; BG_AI_STATE=0
     BG_UNREAD_KARO=0; BG_UNREAD_KARO_ATTEMPT=0
     BG_LR_WOKE=(); BG_LR_NTFY=(); BG_LR_NTFY_ATTEMPT=0
+    BG_SI_SEEN=(); BG_SI_RECHECK=0; BG_SI_NOTIFIED=0; BG_SI_EP_FIRST=0; BG_SI_ATTEMPT=0
     _dv_state_zero   # cmd_309: delivery_verify の状態(dv_* の鍵)
     BG_DV_CFG=0      # cmd_317 W3: 止まりの記録を付けた時の設定(1=observe・2=enforce・0=記録なし/不明)。_dv_state_zero では戻さぬ(止まりの記録ではないゆえ)
     local f k v
@@ -2575,6 +2584,10 @@ _bg_load() {
             unread_karo) BG_UNREAD_KARO=$v ;;
             unread_karo_attempt) BG_UNREAD_KARO_ATTEMPT=$v ;;
             lr_ntfy_attempt) BG_LR_NTFY_ATTEMPT=$v ;;
+            si_recheck) BG_SI_RECHECK=$v ;;
+            si_notified) BG_SI_NOTIFIED=$v ;;
+            si_ep_first) BG_SI_EP_FIRST=$v ;;
+            si_attempt) BG_SI_ATTEMPT=$v ;;
             dv_stuck) BG_DV_STUCK=$v ;;
             dv_retry) BG_DV_RETRY=$v ;;
             dv_imm) BG_DV_IMM=$v ;;
@@ -2587,6 +2600,7 @@ _bg_load() {
             dv_cfg) BG_DV_CFG=$v ;;
             lr_woke_*) if [[ "${k#lr_woke_}" =~ ^[A-Za-z0-9_]+$ ]]; then BG_LR_WOKE[${k#lr_woke_}]=$v; fi ;;
             lr_ntfy_*) if [[ "${k#lr_ntfy_}" =~ ^[A-Za-z0-9_]+$ ]]; then BG_LR_NTFY[${k#lr_ntfy_}]=$v; fi ;;
+            si_seen_*) if [[ "${k#si_seen_}" =~ ^[A-Za-z0-9_]+$ ]]; then BG_SI_SEEN[${k#si_seen_}]=$v; fi ;;
         esac
     done < "$f"
     return 0
@@ -2633,6 +2647,13 @@ _bg_save() {
         for _lr_id in "${!BG_LR_WOKE[@]}"; do echo "lr_woke_${_lr_id}=${BG_LR_WOKE[$_lr_id]}"; done
         for _lr_id in "${!BG_LR_NTFY[@]}"; do echo "lr_ntfy_${_lr_id}=${BG_LR_NTFY[$_lr_id]}"; done
         if [ "${BG_LR_NTFY_ATTEMPT:-0}" != 0 ]; then echo "lr_ntfy_attempt=$BG_LR_NTFY_ATTEMPT"; fi
+        # cmd_321: 将軍の受信箱の見張り(si_*)。0・空は書かぬ
+        local _si_id
+        for _si_id in "${!BG_SI_SEEN[@]}"; do echo "si_seen_${_si_id}=${BG_SI_SEEN[$_si_id]}"; done
+        if [ "${BG_SI_RECHECK:-0}" != 0 ]; then echo "si_recheck=$BG_SI_RECHECK"; fi
+        if [ "${BG_SI_NOTIFIED:-0}" != 0 ]; then echo "si_notified=$BG_SI_NOTIFIED"; fi
+        if [ "${BG_SI_EP_FIRST:-0}" != 0 ]; then echo "si_ep_first=$BG_SI_EP_FIRST"; fi
+        if [ "${BG_SI_ATTEMPT:-0}" != 0 ]; then echo "si_attempt=$BG_SI_ATTEMPT"; fi
         # cmd_309: delivery_verify の状態(0 の鍵は書かぬ=off の時に状態ファイルの中身は変わらぬ)
         # (if 文で書く: 最後の行が偽でも、この波括弧の戻り値を 1 にして状態ファイルの更新を落とさぬため)
         if [ "${BG_DV_STUCK:-0}" != 0 ]; then echo "dv_stuck=$BG_DV_STUCK"; fi
@@ -2851,6 +2872,223 @@ lord_reports_tick() {
                     BG_LR_NTFY_ATTEMPT=$now
                 fi
                 changed=1
+            fi
+        fi
+    fi
+
+    if [ "$changed" -eq 1 ]; then _bg_save; fi
+    return 0
+}
+
+# ─── 将軍の受信箱の見張り: 記録・数え直し・30分の知らせ (cmd_321 / 殿裁定 2026-11-30 12:14 の A1-3・A2-1・A2-3) ───
+# 将軍の受信箱(queue/inbox/shogun.yaml)への書き込みの取りこぼし・未読の放置を、見張り役が自分で追えるようにする。
+#   A1-3 記録(常に on・読み専用): 受信箱の変更の事象ごと(trigger=event)と 30 秒の周期ごと(trigger=tick)に、
+#        項の id の一覧と hash を logs/shogun_inbox_audit/YYYYMMDD.log へ 1 行追記する(1 日 1 ファイル・30 日より古い日の分は消す)。
+#        対象は将軍の受信箱だけ(殿の名の文 from: lord が入るのは将軍の受信箱だけ。全員にすると量と読みが 9 倍になるだけで正確さは上がらぬ)。
+#        受信箱は読むだけ(ロックも取らず書き換えぬ)。読めぬ・解けぬときは probe-failed の 1 行(0 件とは書かぬ)。
+#   A2-1 数え直し(flag shogun_guard.recheck_enabled・既定 off): timeout の周期で未読の数だけを読み、1 件以上なら send_wakeup へ進む。
+#        process_unread・check_auto_heal・/clear・入力欄の掃除には入らぬ。殿の字が入力欄にある・働き中・確認画面・読めぬ画面は、
+#        send_wakeup の中の KEY-GATE(wk_gate)が 1 キーも送らず戻す。連打せぬよう最短 SHOGUN_GUARD_NUDGE_INTERVAL 秒(既定 120)あける。
+#   A2-3 30 分の知らせ(flag shogun_guard.notify_enabled・既定 off): 未読が notify_after_minutes(既定 30)分残ったら殿へ ntfy、続けば同じ間隔ごと、
+#        既読で閉じたら知らせていた時だけ 1 行(cmd_317 K317-2 の形)。経過は見張り役が観測した時刻(受信箱の手書きの timestamp は使わぬ)。
+# 呼ばれる所: メインループ。timeout の枝(lord_reports_tick の次)=記録+数え直し+知らせ / event の枝(process_unread の前)=記録だけ。AGENT_ID=shogun のときだけ入る。
+# flag は config/settings.yaml の shogun_guard: 節(tick ごとに読む)。節が無い・誤記・読めぬは両方 false(安全側)。off の間は未読の判定にも入らぬ。
+SHOGUN_GUARD_NUDGE_INTERVAL=${SHOGUN_GUARD_NUDGE_INTERVAL:-120}
+SHOGUN_AUDIT_KEEP_DAYS=${SHOGUN_AUDIT_KEEP_DAYS:-30}
+WK_NUDGE_ATTEMPTED=0
+SI_LAST_SKIP=""   # 数え直しを見送った理由(変わった時だけログに出す)
+
+# _read_shogun_guard_settings — 『<recheck> <notify> <分>』を 1 行で出す。読めぬ・節が無い・誤記は false false 30(安全側)
+_read_shogun_guard_settings() {
+    "$SCRIPT_DIR/.venv/bin/python3" -c "
+import yaml
+r, n, m = 'false', 'false', 30
+try:
+    with open('${SCRIPT_DIR}/config/settings.yaml', encoding='utf-8') as f:
+        data = yaml.safe_load(f) or {}
+    sec = data.get('shogun_guard')
+    if isinstance(sec, dict):
+        if sec.get('recheck_enabled') is True: r = 'true'
+        if sec.get('notify_enabled') is True: n = 'true'
+        v = sec.get('notify_after_minutes')
+        if isinstance(v, int) and not isinstance(v, bool) and v > 0: m = v
+except Exception:
+    pass
+print(r, n, m)
+" 2>/dev/null || echo "false false 30"
+}
+
+# _si_fmt_epoch <epoch> <date の書式> — GNU date と BSD date の両方で epoch を整形する
+_si_fmt_epoch() {
+    date -d "@$1" "+$2" 2>/dev/null || date -r "$1" "+$2" 2>/dev/null || echo "unknown"
+}
+
+# _si_probe — 将軍の受信箱を読み専用で読む(ロックを取らぬ)。成功なら 0 とし SI_N / SI_UNREAD / SI_HASH / SI_IDS(配列=id:from:r|u) /
+#   SI_UNREAD_IDS(配列=未読の id)を埋める。読めぬ・解けぬなら 1(SI_ERR に分類)。0 件と取り違えぬ(cmd_126 の決め)。
+#   hash=各項(全ての鍵)を整列した JSON にして連ねた sha1 の先頭 16 字。id は ^[A-Za-z0-9_]+$ に整える(状態の鍵に使うため)。
+_si_probe() {
+    local out rc=0 kind a b c d
+    SI_N=0; SI_UNREAD=0; SI_HASH=""; SI_IDS=(); SI_UNREAD_IDS=(); SI_ERR=""
+    out=$(INBOX_PATH="$INBOX" timeout 10 "$SCRIPT_DIR/.venv/bin/python3" - 2>/dev/null << 'PY'
+import hashlib, json, os, re, sys
+import yaml
+try:
+    with open(os.environ.get("INBOX_PATH", ""), "r", encoding="utf-8") as f:
+        data = yaml.safe_load(f) or {}
+    msgs = data.get("messages", []) or []
+    if not isinstance(msgs, list):
+        raise ValueError("messages is not a list")
+    h = hashlib.sha1()
+    rows = []
+    unread = 0
+    for i, m in enumerate(msgs):
+        if not isinstance(m, dict):
+            m = {"_raw": str(m)}
+        h.update(json.dumps(m, sort_keys=True, ensure_ascii=False, default=str).encode("utf-8"))
+        h.update(b"\n")
+        mid = re.sub(r"[^A-Za-z0-9_]", "_", str(m.get("id") or "noid%d" % i))
+        frm = re.sub(r"[^A-Za-z0-9_]", "_", str(m.get("from") or "-"))[:12]
+        is_read = bool(m.get("read", False))
+        if not is_read:
+            unread += 1
+        rows.append((mid, frm, "r" if is_read else "u"))
+    print("OK\t%d\t%d\t%s" % (len(rows), unread, h.hexdigest()[:16]))
+    for mid, frm, st in rows:
+        print("M\t%s\t%s\t%s" % (mid, frm, st))
+except Exception as e:
+    print("ERR\t%s" % type(e).__name__)
+PY
+    ) || rc=$?
+    if [ "$rc" -ne 0 ] || [ -z "$out" ]; then SI_ERR="probe_failed"; return 1; fi
+    while IFS=$'\t' read -r kind a b c d; do
+        case "$kind" in
+            OK)
+                [[ "$a" =~ ^[0-9]+$ ]] && [[ "$b" =~ ^[0-9]+$ ]] || { SI_ERR="bad_output"; return 1; }
+                SI_N=$a; SI_UNREAD=$b; SI_HASH=$c ;;
+            M)
+                SI_IDS+=("${a}:${b}:${c}")
+                if [ "$c" = "u" ]; then SI_UNREAD_IDS+=("$a"); fi ;;
+            ERR) SI_ERR="${a:-parse_failed}"; return 1 ;;
+        esac
+    done <<< "$out"
+    if [ -z "$SI_HASH" ]; then SI_ERR="no_header"; return 1; fi
+    return 0
+}
+
+# _si_audit <trigger> <now> — A1-3: 1 行追記する。書けなくても戻り値は 0(見張り役を落とさぬ)。受信箱には触れぬ。
+_si_audit() {
+    local trig="$1" now="$2" dir day file iso line prev="" lasth
+    dir="${SCRIPT_DIR}/logs/shogun_inbox_audit"
+    mkdir -p "$dir" 2>/dev/null || return 0
+    day=$(_si_fmt_epoch "$now" %Y%m%d); iso=$(_si_fmt_epoch "$now" %Y-%m-%dT%H:%M:%S%z)
+    file="${dir}/${day}.log"
+    if [ -n "$SI_ERR" ]; then
+        line="${iso} trigger=${trig} probe-failed reason=${SI_ERR}"
+    else
+        lasth="${dir}/.last_hash"
+        [ -f "$lasth" ] && prev=$(head -c 64 "$lasth" 2>/dev/null || true)
+        local ids_csv="" x
+        for x in "${SI_IDS[@]}"; do ids_csv+="${ids_csv:+,}${x}"; done
+        line="${iso} trigger=${trig} n=${SI_N} unread=${SI_UNREAD} hash=${SI_HASH}"
+        if [ -n "$prev" ] && [ "$prev" != "$SI_HASH" ]; then line+=" changed=1"; fi
+        line+=" ids=${ids_csv:--}"
+        if [ "$prev" != "$SI_HASH" ]; then printf '%s\n' "$SI_HASH" > "$lasth" 2>/dev/null || true; fi
+    fi
+    printf '%s\n' "$line" >> "$file" 2>/dev/null || true
+    # 30 日より古い日の分(*.log だけ)を消す。1 日 1 本ゆえ 1 回に高々 1 本。日が替わった最初の書き込みの時だけ走らせる
+    if [ ! -e "${dir}/.pruned_${day}" ]; then
+        : > "${dir}/.pruned_${day}" 2>/dev/null || true
+        find "$dir" -maxdepth 1 -type f \( -name '*.log' -o -name '.pruned_*' \) -mtime +"$SHOGUN_AUDIT_KEEP_DAYS" -delete 2>/dev/null || true
+    fi
+    return 0
+}
+
+# _si_log_skip <理由> <本文> — 見送りの理由が変わった時だけログに出す(30 秒ごとに同じ行を出さぬ)
+_si_log_skip() {
+    if [ "$SI_LAST_SKIP" != "$1" ]; then
+        SI_LAST_SKIP="$1"
+        echo "[$(date)] [SHOGUN-GUARD] $2" >&2
+    fi
+}
+
+shogun_inbox_guard_tick() {
+    [ "$AGENT_ID" = "shogun" ] || return 0
+    local trig="${1:-tick}" now
+    now=$(_now_epoch)
+    local probe_ok=1
+    _si_probe || probe_ok=0
+    _si_audit "$trig" "$now"
+    [ "$trig" = "tick" ] || return 0
+
+    local recheck notify mins
+    read -r recheck notify mins < <(_read_shogun_guard_settings) || true
+    if [ "${recheck:-false}" != true ] && [ "${notify:-false}" != true ]; then return 0; fi
+    mins=$(_bg_posint "${mins:-30}" 30)
+    if [ "$probe_ok" -ne 1 ]; then
+        _si_log_skip "probe_failed" "受信箱を読めぬ(${SI_ERR})— この周期は数え直しも知らせもせぬ(0 件とは読まぬ)"
+        return 0
+    fi
+
+    _bg_load
+    local changed=0 id i
+    local -A present=()
+    for id in "${SI_UNREAD_IDS[@]}"; do present[$id]=1; done
+
+    # A2-3: 観測時刻の記帳(未読の id ごとに最初に見た epoch)。既読になった id は掃除する
+    if [ "$notify" = true ]; then
+        for id in "${SI_UNREAD_IDS[@]}"; do
+            if [ -z "${BG_SI_SEEN[$id]:-}" ]; then BG_SI_SEEN[$id]=$now; changed=1; fi
+        done
+        for id in "${!BG_SI_SEEN[@]}"; do
+            if [ -z "${present[$id]:-}" ]; then unset "BG_SI_SEEN[$id]"; changed=1; fi
+        done
+        if [ "$SI_UNREAD" -eq 0 ]; then
+            if [ "$BG_SI_NOTIFIED" -gt 0 ]; then
+                local cmins=$(( (now - (BG_SI_EP_FIRST > 0 ? BG_SI_EP_FIRST : BG_SI_NOTIFIED)) / 60 ))
+                [ "$cmins" -lt 0 ] && cmins=0
+                echo "[$(date)] [SHOGUN-GUARD] notify(closed) unread=0 held_for=${cmins}m" >&2
+                _bg_notify shogun_inbox_closed "✅ 将軍の受信箱の未読が既読になった(継続${cmins}分)" || true
+                BG_SI_NOTIFIED=0; BG_SI_EP_FIRST=0; BG_SI_ATTEMPT=0; changed=1
+            fi
+        else
+            local oldest=$now s
+            for id in "${SI_UNREAD_IDS[@]}"; do
+                s=${BG_SI_SEEN[$id]:-$now}
+                [ "$s" -lt "$oldest" ] && oldest=$s
+            done
+            local age=$((now - oldest))
+            local due=0
+            if [ "$age" -ge $((mins * 60)) ]; then
+                if [ "$BG_SI_NOTIFIED" -eq 0 ] || [ $((now - BG_SI_NOTIFIED)) -ge $((mins * 60)) ]; then due=1; fi
+            fi
+            if [ "$due" -eq 1 ] && { [ "$BG_SI_ATTEMPT" -eq 0 ] || [ $((now - BG_SI_ATTEMPT)) -ge "$BUSYGUARD_RETRY_SEC" ]; }; then
+                local amins=$((age / 60))
+                echo "[$(date)] [SHOGUN-GUARD] notify unread=${SI_UNREAD} oldest_for=${amins}m" >&2
+                if _bg_notify shogun_inbox "🚨 将軍の受信箱の未読が${amins}分残っておる(${SI_UNREAD}件)"; then
+                    [ "$BG_SI_EP_FIRST" -eq 0 ] && BG_SI_EP_FIRST=$oldest
+                    BG_SI_NOTIFIED=$now; BG_SI_ATTEMPT=0
+                else
+                    BG_SI_ATTEMPT=$now
+                fi
+                changed=1
+            fi
+        fi
+    fi
+
+    # A2-1: 数え直し。未読 1 件以上のとき send_wakeup(KEY-GATE を通る既存の口)へ進む。最短の間をあける
+    if [ "$recheck" = true ]; then
+        if [ "$SI_UNREAD" -eq 0 ]; then
+            SI_LAST_SKIP=""
+        elif [ "$BG_SI_RECHECK" -gt 0 ] && [ $((now - BG_SI_RECHECK)) -lt "$SHOGUN_GUARD_NUDGE_INTERVAL" ]; then
+            _si_log_skip "interval" "recheck unread=${SI_UNREAD} skipped reason=interval(最短 ${SHOGUN_GUARD_NUDGE_INTERVAL} 秒)"
+        else
+            WK_NUDGE_ATTEMPTED=0
+            send_wakeup "$SI_UNREAD" || true
+            if [ "${WK_NUDGE_ATTEMPTED:-0}" = "1" ]; then
+                BG_SI_RECHECK=$now; changed=1; SI_LAST_SKIP=""
+                echo "[$(date)] [SHOGUN-GUARD] recheck unread=${SI_UNREAD} → send_wakeup" >&2
+            else
+                _si_log_skip "gate:${WK_LAST_CLASS:-?}" "recheck unread=${SI_UNREAD} skipped reason=gate/throttle screen=${WK_LAST_CLASS:-?} — 待機と入力欄の空を言い切れぬ(または間引き・self-watch)ゆえキーは送らぬ"
             fi
         fi
     fi
@@ -4194,10 +4432,14 @@ while true; do
         check_and_heal_dead_cli
         # cmd_274: 殿への報告(lord_reports)の合図・30分の fail-loud。将軍かつ flag on のときだけ中で動く(既定 off)
         lord_reports_tick || true
+        # cmd_321: 将軍の受信箱の記録(常に)・数え直し・30分の知らせ(flag on のときだけ)。将軍だけ。process_unread には入らぬ
+        shogun_inbox_guard_tick tick || true
         if [ "${ASW_PROCESS_TIMEOUT:-1}" = "1" ]; then
             process_unread "timeout"
         fi
     else
+        # cmd_321: 受信箱の変更の事象ごとの記録だけ(数え直し・知らせは timeout の周期でだけ)
+        shogun_inbox_guard_tick event || true
         process_unread "event"
     fi
 done
