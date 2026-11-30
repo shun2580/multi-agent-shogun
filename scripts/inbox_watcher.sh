@@ -1344,10 +1344,20 @@ _dv_state_zero() {
 _dv_state_any() {
     [ "$((BG_DV_STUCK + BG_DV_RETRY + BG_DV_IMM + BG_DV_SINCE + BG_DV_KARO_SENT + BG_DV_LORD_SENT))" -gt 0 ]
 }
+# _dv_stamp_cfg — 止まりの記録を新しく付ける直前(dv_stuck・dv_retry・dv_imm を 0 から立てる前)に呼ぶ(cmd_317 W3)。
+#   記録に設定の目印(dv_cfg)を付け、_dv_tick の『mode が違う記録は戻す』が、今の設定で付けた記録を戻さぬようにする。
+#   目印が無いのに他の記録が残っている(古い版・試験の残り)なら、その残りは今の止まりの物ではないゆえ先に戻す。
+#   呼ぶ前に _dv_load 済み(DV_MODE が今の設定)・_bg_load 済みであること。
+_dv_stamp_cfg() {
+    [ "${BG_DV_CFG:-0}" = 0 ] || return 0
+    if _dv_state_any; then _dv_state_zero; fi
+    case "${DV_MODE:-off}" in observe) BG_DV_CFG=1 ;; enforce) BG_DV_CFG=2 ;; esac
+    return 0
+}
 # _dv_mark_stuck — 止まりを記す(STALLED-TASK の目印)
 _dv_mark_stuck() {
     _bg_load
-    if [ "$BG_DV_STUCK" -eq 0 ]; then BG_DV_STUCK=$(_now_epoch); _bg_save; fi
+    if [ "$BG_DV_STUCK" -eq 0 ]; then _dv_stamp_cfg; BG_DV_STUCK=$(_now_epoch); _bg_save; fi
     return 0
 }
 # _dv_episode_clear — 入力欄が空になった(届いた・直った)。止まりの記録を全て戻す
@@ -1359,6 +1369,30 @@ _dv_episode_clear() {
         echo "[$(date)] [DELIVERY-CLEAR] agent=$AGENT_ID port=${WK_PORT:-tick} — 入力欄が空になった。止まりの記録を戻した" >&2
     fi
     return 0
+}
+
+# _dv_state_stale_reset <理由> — 止まりの記録(dv_* の全ての鍵)を戻して保存し、[DELIVERY-RESET] を 1 行出す(cmd_317 W3)。
+#   古い試験・前の設定の記録(dv_retry=送り直し済み・dv_imm=知らせ済み)が、後の enforce の送り直しと知らせを黙って止める穴を塞ぐ
+#   (2026-11-30 足軽6: 昨日 20:39 の cmd_309 の試験の dv_retry・dv_imm が off の間も残り、今朝の enforce で _dv_tick が何もせず抜けた)。
+#   呼ぶ前に _bg_load 済みであること。dv_cfg(設定の目印)は呼び手が置く。
+#   時刻で古い記録を見限る形は採らぬ: 1 つの止まりは何時間も続きうる(送り直しの後も残る・知らせは出し済み)。時刻で捨てれば同じ止まりへ
+#   送り直しが重なり(1 つの止まりに 1 回の約束が崩れる)、止まりが本当に終われば入力欄が空になって _dv_episode_clear が戻す。
+_dv_state_stale_reset() {
+    _dv_state_zero
+    BG_DV_CFG=0
+    _bg_save
+    echo "[$(date)] [DELIVERY-RESET] agent=$AGENT_ID reason=${1:-unknown} — 古い止まりの記録(dv_*)を戻した" >&2
+    return 0
+}
+# _dv_inactive_reset — delivery_verify が無効(off・対象外・Claude 以外)の周期に、状態に dv_* が残っておれば戻す(1 回だけ。戻した後は鍵が無いゆえ
+#   次の周期から状態ファイルを読みも書きもせぬ=off の時に状態ファイルが変わらぬ従来の性質は、残りが無い限り保つ)
+_dv_inactive_reset() {
+    local f
+    f=$(_bg_state_file)
+    [ -f "$f" ] || return 0
+    grep -q '^dv_' "$f" 2>/dev/null || return 0
+    _bg_load
+    _dv_state_stale_reset inactive
 }
 
 # ─── 知らせ ───
@@ -1419,7 +1453,7 @@ _dv_report() {
     lord_msg="🚨 ${AGENT_ID}の入力欄に送りが残ったまま直らぬ(${WK_PORT:-?}・${result}・残り「${head}」)。家老へ inbox で知らせた"
     if _dv_karo_inbox "$karo_msg"; then sent=1; fi
     if _dv_lord_ntfy "$result" "$lord_msg"; then sent=1; fi
-    if [ "$sent" -eq 1 ]; then BG_DV_IMM=$now; _bg_save; fi
+    if [ "$sent" -eq 1 ]; then _dv_stamp_cfg; BG_DV_IMM=$now; _bg_save; fi
     return 0
 }
 
@@ -1608,6 +1642,7 @@ _dv_recover_inner() {
     local n
     n=$(_dv_unread_n)
     _bg_load
+    _dv_stamp_cfg
     BG_DV_RETRY=$(_now_epoch)
     _bg_save
     if ! wk_send_keys "inbox${n}"; then
@@ -1655,9 +1690,9 @@ _dv_notified_stop() {
 # 他人の字には一切キーを送らぬ。busy_guard の 30/60 分の知らせとは別(早い方が先に出る)。
 _dv_tick() {
     local unread="${1:-}" now="${2:-}"
-    _dv_active || return 0
+    if ! _dv_active; then _dv_inactive_reset; return 0; fi
     [ -n "$now" ] || now=$(_now_epoch)
-    local startup cls why busy head sig
+    local startup cls why busy head sig cfg
     startup=$(_wk_startup_prompt_text)
     wk_input_box "$startup" >/dev/null
     cls="$WK_BOX_CLASS"; why="$WK_BOX_WHY"; busy="$WK_BOX_BUSY"; head="$WK_BOX_HEAD"
@@ -1665,6 +1700,13 @@ _dv_tick() {
     case "$sig" in ''|*[!0-9]*) sig=1 ;; esac
 
     _bg_load
+    # cmd_317 W3: 設定の mode が前の周期と違う(入れ替わり・記録が付いた時の設定が不明=古い版・試験の残り)なら、前の止まりの記録を戻す
+    case "$DV_MODE" in observe) cfg=1 ;; enforce) cfg=2 ;; *) cfg=0 ;; esac
+    if [ "$BG_DV_CFG" != "$cfg" ]; then
+        if _dv_state_any; then _dv_state_stale_reset mode_changed; fi
+        BG_DV_CFG=$cfg
+        _bg_save
+    fi
     if [ "$cls" = "empty" ]; then
         if _dv_state_any; then _dv_state_zero; _bg_save; echo "[$(date)] [DELIVERY-CLEAR] agent=$AGENT_ID port=tick — 入力欄は空。止まりの記録を戻した" >&2; fi
         return 0
@@ -2486,6 +2528,7 @@ _bg_load() {
     BG_UNREAD_KARO=0; BG_UNREAD_KARO_ATTEMPT=0
     BG_LR_WOKE=(); BG_LR_NTFY=(); BG_LR_NTFY_ATTEMPT=0
     _dv_state_zero   # cmd_309: delivery_verify の状態(dv_* の鍵)
+    BG_DV_CFG=0      # cmd_317 W3: 止まりの記録を付けた時の設定(1=observe・2=enforce・0=記録なし/不明)。_dv_state_zero では戻さぬ(止まりの記録ではないゆえ)
     local f k v
     f=$(_bg_state_file)
     [ -f "$f" ] || return 0
@@ -2532,6 +2575,7 @@ _bg_load() {
             dv_lord_sent) BG_DV_LORD_SENT=$v ;;
             dv_karo_attempt) BG_DV_KARO_ATTEMPT=$v ;;
             dv_lord_attempt) BG_DV_LORD_ATTEMPT=$v ;;
+            dv_cfg) BG_DV_CFG=$v ;;
             lr_woke_*) if [[ "${k#lr_woke_}" =~ ^[A-Za-z0-9_]+$ ]]; then BG_LR_WOKE[${k#lr_woke_}]=$v; fi ;;
             lr_ntfy_*) if [[ "${k#lr_ntfy_}" =~ ^[A-Za-z0-9_]+$ ]]; then BG_LR_NTFY[${k#lr_ntfy_}]=$v; fi ;;
         esac
@@ -2591,6 +2635,7 @@ _bg_save() {
         if [ "${BG_DV_LORD_SENT:-0}" != 0 ]; then echo "dv_lord_sent=$BG_DV_LORD_SENT"; fi
         if [ "${BG_DV_KARO_ATTEMPT:-0}" != 0 ]; then echo "dv_karo_attempt=$BG_DV_KARO_ATTEMPT"; fi
         if [ "${BG_DV_LORD_ATTEMPT:-0}" != 0 ]; then echo "dv_lord_attempt=$BG_DV_LORD_ATTEMPT"; fi
+        if [ "${BG_DV_CFG:-0}" != 0 ]; then echo "dv_cfg=$BG_DV_CFG"; fi
     } > "$tmp" 2>/dev/null && mv -f "$tmp" "$f" 2>/dev/null || rm -f "$tmp" 2>/dev/null
     return 0
 }

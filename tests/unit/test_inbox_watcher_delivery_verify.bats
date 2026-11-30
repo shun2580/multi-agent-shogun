@@ -1893,3 +1893,163 @@ run_cycle() {
         stop_pane
     done
 }
+
+# ═══════════════════════════════════════════════════════════════
+# W. 止まりの記録(dv_*)の戻し(cmd_317 W3)
+#   2026-11-30 足軽6: 昨日 20:39 の cmd_309 の試験の dv_retry・dv_imm・dv_stuck が、off の間も状態ファイルに残り、
+#   今朝 enforce にしても _dv_tick が『この止まりは送り直し済み・知らせ済み』と読んで何もせず抜けた。
+#   off・対象外の間・mode が変わった時に戻し、同じ止まりの中では送り直しが 1 回きりのままであることを示す。
+# ═══════════════════════════════════════════════════════════════
+
+# seed_stale_dv [dv_cfg の値] — 古い試験の止まりの記録(送り直し済み・知らせ済み)を足軽9の状態ファイルへ書く
+seed_stale_dv() {
+    mkdir -p "$WORK/logs/watcher_busy"
+    local old=$((NBASE - 50000))
+    {
+        echo "dv_stuck=$old"; echo "dv_retry=$((old + 8))"; echo "dv_imm=$((old + 11))"
+        echo "dv_since=$((NBASE - 3600))"; echo "dv_sig=1383982591"
+        if [ -n "${1:-}" ]; then echo "dv_cfg=$1"; fi
+    } > "$WORK/logs/watcher_busy/ashigaru9.state"
+}
+dv_state_keys() { grep -c '^dv_' "$WORK/logs/watcher_busy/ashigaru9.state" || true; }
+reset_lines() { grep -c 'DELIVERY-RESET' "$WORK/snippet.log" || true; }
+
+@test "T-DV-W1: 古い dv_retry・dv_imm が残る状態で off→enforce にすると、off の間に dv_* が戻り、enforce の次の止まりで送り直しが 1 回走る(cmd_318 の足軽6 の型)" {
+    write_inbox_n 1
+    settings_fresh   # off
+    install_watcher "$NEW_WATCHER"
+    seed_stale_dv
+    start_box "FB_INIT=$(init_file 'inbox1')"
+    # off の間: キーは一つも送らず、止まりの記録が戻り、戻した行は 1 回だけ
+    tick_run 1 "0 70 140" "DV_TEST_NONE=1"
+    echo "--- off ---"; grep -E 'DELIVERY' "$WORK/snippet.log" || true; cat "$WORK/logs/watcher_busy/ashigaru9.state"
+    [ "$(dv_state_keys)" -eq 0 ]
+    [ "$(reset_lines)" -eq 1 ]
+    grep -q 'DELIVERY-RESET.*reason=inactive' "$WORK/snippet.log"
+    [ "$(keys_total)" -eq 0 ]
+    [ ! -s "$WORK/recv.log" ]
+    # enforce にする(見張り役の起こし直しなし=同じ状態ファイル): 次の止まりで送り直しが 1 回(C-u→inbox1→Enter)
+    set_dv enforce
+    tick_run 1 "200 270 340"
+    echo "--- enforce ---"; grep -E 'DELIVERY' "$WORK/snippet.log" || true; cat "$WORK/logs/watcher_busy/ashigaru9.state"
+    grep -q 'DELIVERY-STUCK.*port=tick.*stage=lingering' "$WORK/snippet.log"
+    [ "$(cat "$WORK/recv.log")" = "inbox1" ]
+    [ "$(keys_enter)" -eq 1 ]
+    recover_line "$WORK/snippet.log" | grep -q 'result=ok'
+    stop_pane
+}
+
+@test "T-DV-W2: 対照 — 戻しが無ければ(今の版 = 戻しの前の版)同じ状態で enforce の送り直しは走らぬ。この試験が W1 の穴の再現になっていることを示す" {
+    # 戻しの入る前の版(HEAD の _dv_tick)から、戻しの 2 か所を除いた写しを作る
+    local mut="$BATS_TEST_TMPDIR/inbox_watcher.nowipe.sh"
+    python3 - "$NEW_WATCHER" "$mut" <<'PY'
+import sys
+s = open(sys.argv[1], encoding='utf-8').read()
+a = "if ! _dv_active; then _dv_inactive_reset; return 0; fi"
+b = "    if [ \"$BG_DV_CFG\" != \"$cfg\" ]; then"
+assert s.count(a) == 1 and s.count(b) == 1
+s = s.replace(a, "_dv_active || return 0")
+s = s.replace(b, "    if false; then")
+open(sys.argv[2], 'w', encoding='utf-8').write(s)
+PY
+    write_inbox_n 1
+    settings_fresh
+    install_watcher "$mut"
+    seed_stale_dv
+    start_box "FB_INIT=$(init_file 'inbox1')"
+    tick_run 1 "0 70 140"
+    [ "$(dv_state_keys)" -ge 3 ]
+    set_dv enforce
+    tick_run 1 "200 270 340"
+    echo "--- enforce(戻し無し) ---"; grep -E 'DELIVERY' "$WORK/snippet.log" || true
+    [ "$(keys_total)" -eq 0 ]
+    [ ! -s "$WORK/recv.log" ]
+    stop_pane
+}
+
+@test "T-DV-W3: 対象外の足軽(agents に居ない)でも戻る — 他の足軽だけが対象の enforce で、足軽9 の古い dv_* が戻り、キーは送らぬ。対象に加えれば送り直しが 1 回走る" {
+    write_inbox_n 1
+    set_dv enforce "agents: [ashigaru3]"
+    install_watcher "$NEW_WATCHER"
+    seed_stale_dv 2
+    start_box "FB_INIT=$(init_file 'inbox1')"
+    tick_run 1 "0 70 140"
+    echo "--- 対象外 ---"; grep -E 'DELIVERY' "$WORK/snippet.log" || true
+    [ "$(dv_state_keys)" -eq 0 ]
+    [ "$(reset_lines)" -eq 1 ]
+    [ "$(keys_total)" -eq 0 ]
+    set_dv enforce "agents: [ashigaru3, ashigaru9]"
+    tick_run 1 "200 270 340"
+    grep -q 'DELIVERY-STUCK.*port=tick.*stage=lingering' "$WORK/snippet.log"
+    [ "$(cat "$WORK/recv.log")" = "inbox1" ]
+    recover_line "$WORK/snippet.log" | grep -q 'result=ok'
+    stop_pane
+}
+
+@test "T-DV-W4: mode の入れ替わり(observe→enforce)・記録の設定が不明(古い版の記録)でも前の止まりの記録を戻し、enforce の送り直しが 1 回走る。設定が同じなら戻さぬ(dv_cfg が mode を示す)" {
+    write_inbox_n 1
+    install_watcher "$NEW_WATCHER"
+    local seed
+    for seed in 1 ""; do   # 1=observe の時の記録・空=設定の目印が無い記録
+        set_dv enforce
+        : > "$WORK/recv.log"; : > "$KEYLOG"
+        seed_stale_dv "$seed"
+        start_box "FB_INIT=$(init_file 'inbox1')"
+        tick_run 1 "0 70 140"
+        echo "--- seed=[$seed] ---"; grep -E 'DELIVERY' "$WORK/snippet.log" || true; cat "$WORK/logs/watcher_busy/ashigaru9.state"
+        grep -q 'DELIVERY-RESET.*reason=mode_changed' "$WORK/snippet.log"
+        [ "$(reset_lines)" -eq 1 ]
+        grep -q '^dv_cfg=2$' "$WORK/logs/watcher_busy/ashigaru9.state"
+        [ "$(cat "$WORK/recv.log")" = "inbox1" ]
+        stop_pane
+    done
+    # 設定が同じ(enforce・dv_cfg=2)の記録は戻さぬ: 送り直し済みの止まりに、もう 1 回送らぬ
+    set_dv enforce
+    : > "$WORK/recv.log"; : > "$KEYLOG"
+    seed_stale_dv 2
+    start_box "FB_INIT=$(init_file 'inbox1')"
+    tick_run 1 "0 70 140"
+    [ "$(reset_lines)" -eq 0 ]
+    [ "$(keys_total)" -eq 0 ]
+    [ ! -s "$WORK/recv.log" ]
+    stop_pane
+}
+
+@test "T-DV-W5: 同じ止まりの中では送り直しは 1 回きりのまま — 送り直しが失敗した(Enter を落とす試験の鍵)止まりが 10 分続いても、送り直しの記帳は 1 回・C-u も 1 回分・戻しの行は出ず(dv_cfg が安定)、dv_retry は残る" {
+    write_inbox_n 1
+    set_dv enforce
+    install_watcher "$NEW_WATCHER"
+    rm -f "$WORK"/logs/watcher_busy/*.state
+    start_box "FB_INIT=$(init_file 'inbox1')" "FB_DROP_ENTER=1"
+    tick_run 1 "0 70 140" DV_TEST_DROP_RETRY_ENTER=1
+    local cu1
+    cu1=$(keys_cu)
+    echo "--- 1 回目 ---"; grep -E 'DELIVERY' "$WORK/snippet.log" || true
+    [ "$(grep -c '\[DELIVERY-RECOVER\].*result=' "$WORK/snippet.log")" -eq 1 ]
+    grep -q '^dv_retry=' "$WORK/logs/watcher_busy/ashigaru9.state"
+    tick_run 1 "200 300 400 500 600 700" DV_TEST_DROP_RETRY_ENTER=1
+    echo "--- 続き ---"; grep -E 'DELIVERY' "$WORK/snippet.log" || true
+    [ "$(grep -c '\[DELIVERY-RECOVER\]' "$WORK/snippet.log")" -eq 0 ]
+    [ "$(reset_lines)" -eq 0 ]
+    [ "$(keys_cu)" -eq "$cu1" ]
+    grep -q '^dv_retry=' "$WORK/logs/watcher_busy/ashigaru9.state"
+    grep -q '^dv_cfg=2$' "$WORK/logs/watcher_busy/ashigaru9.state"
+    stop_pane
+}
+
+@test "T-DV-W6: 戻す物が無ければ何もせぬ — off で dv_* が無い状態は dv の鍵を足さず、戻しの行も出ぬ" {
+    settings_fresh
+    install_watcher "$NEW_WATCHER"
+    mkdir -p "$WORK/logs/watcher_busy"
+    printf 'busy_since=0\nlast_seen=1799999000\n' > "$WORK/logs/watcher_busy/ashigaru9.state"
+    local before after
+    before=$(cksum < "$WORK/logs/watcher_busy/ashigaru9.state")
+    mkscreen working_empty "⏺ Bash(sleep 100)\n\n✻ Cogitating… (12s · esc to interrupt)\n\n$RULE\n❯ \n$RULE\n  ⏵⏵ bypass permissions on (shift+tab to cycle) · esc to interrupt\n"
+    start_static "$WORK/screens/working_empty.txt"
+    tick_run 0 "0 70 140"
+    after=$(cksum < "$WORK/logs/watcher_busy/ashigaru9.state")
+    echo "before=$before after=$after"
+    [ "$(reset_lines)" -eq 0 ]
+    [ "$(dv_state_keys)" -eq 0 ]
+    stop_pane
+}
