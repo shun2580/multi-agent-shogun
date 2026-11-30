@@ -8,7 +8,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "bash scripts/session_start_hook.sh",
+            "command": "bash \"${CLAUDE_PROJECT_DIR}\"/scripts/session_start_hook.sh",
             "timeout": 10
           }
         ]
@@ -19,7 +19,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "bash scripts/stop_hook_inbox.sh",
+            "command": "bash \"${CLAUDE_PROJECT_DIR}\"/scripts/stop_hook_inbox.sh",
             "timeout": 60
           }
         ]
@@ -30,7 +30,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "bash scripts/pretooluse_clear_idle.sh",
+            "command": "bash \"${CLAUDE_PROJECT_DIR}\"/scripts/pretooluse_clear_idle.sh",
             "timeout": 5
           }
         ]
@@ -40,7 +40,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "bash scripts/pretooluse_yaml_guard.sh",
+            "command": "bash \"${CLAUDE_PROJECT_DIR}\"/scripts/pretooluse_yaml_guard.sh",
             "timeout": 5
           }
         ]
@@ -50,8 +50,9 @@
         "hooks": [
           {
             "type": "command",
-            "command": "bash scripts/pretooluse_git_push_block.sh",
-            "timeout": 5
+            "command": "bash \"${CLAUDE_PROJECT_DIR}\"/scripts/pretooluse_git_push_block.sh || exit 2",
+            "timeout": 5,
+            "onFailure": "block"
           }
         ]
       }
