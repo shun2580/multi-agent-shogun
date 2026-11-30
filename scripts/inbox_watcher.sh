@@ -3548,9 +3548,9 @@ busy_guard_tick() {
             fi
         elif [ "$cls" != "failed" ]; then
             _bg_confirm_closed "$now" "$task_id"
-        else
-            _bg_reset_confirm
         fi
+        # cls=failed(画面を読めなかった回): 確認画面でない証ではない。時計・知らせ済みの記録は何も変えず保持する
+        # (cmd_317 W1b: 戻すと読み取りの失敗が続く間、知らせも閉じた時の 1 行も出ず黙って止まった)
 
         # ① 待機と言い切れぬまま未読が残る(cmd_267: まず家老へ inbox、30分で解けなければ殿へ ntfy)
         if [ "$BG_UNREAD_SINCE" -gt 0 ] && [ "$((now - BG_UNREAD_SINCE))" -ge "$((BUSYGUARD_UNREAD_MIN * 60))" ] \

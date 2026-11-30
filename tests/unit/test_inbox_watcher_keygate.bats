@@ -947,6 +947,49 @@ VARY_ENV=(KG_DUMMY=1)
     grep -q "継続3分" "$WORK/notify.out"
 }
 
+@test "T-KG-N26: 【W1b】確認画面の途中に画面の読み取りの失敗を挟んでも時計は戻らず、猶予 3 分で 1 通。直す前(f165b62)は戻って知らせが出ぬ" {
+    install_watcher "$NEW_WATCHER"
+    VARY_ENV=(KG_DUMMY=1)
+    vary_tick 0 60
+    stop_pane   # 以降 pane が無い = 画面の読み取りは failed
+    tick_run 0 "90 120"
+    grep -q "^confirm_since=$NBASE$" "$WORK/logs/watcher_busy/ashigaru9.state"
+    [ "$(ncount)" -eq 0 ]
+    vary_tick 180
+    echo "--- new notify.out ---"; cat "$WORK/notify.out"
+    [ "$(ncount)" -eq 1 ]
+    grep -q "継続3分" "$WORK/notify.out"
+    # 対照: 失敗の回に時計を戻す版(f165b62)は、同じ列で 180 に出ぬ
+    stop_pane
+    : > "$WORK/notify.out"; rm -f "$WORK/logs/watcher_busy/ashigaru9.state"
+    git -C "$SCRIPT_DIR" show "f165b62:scripts/inbox_watcher.sh" > "$BATS_TEST_TMPDIR/old_f165b62.sh"
+    install_watcher "$BATS_TEST_TMPDIR/old_f165b62.sh"
+    vary_tick 0 60
+    stop_pane
+    tick_run 0 "90 120"
+    vary_tick 180
+    echo "--- old notify.out ---"; cat "$WORK/notify.out"
+    [ "$(ncount)" -eq 0 ]
+}
+
+@test "T-KG-N27: 【W1b】読み取りの失敗だけが続く間は知らせ済みの記録が戻らず、閉じた時の 1 行は出る。失敗では再送もせぬ" {
+    install_watcher "$NEW_WATCHER"
+    VARY_ENV=(KG_DUMMY=1)
+    vary_tick 0 60 120 180
+    [ "$(ncount)" -eq 1 ]
+    stop_pane
+    tick_run 0 "200 230 260 290 320"
+    echo "--- notify.out ---"; cat "$WORK/notify.out"
+    [ "$(ncount)" -eq 1 ]
+    grep -q "^confirm_since=$NBASE$" "$WORK/logs/watcher_busy/ashigaru9.state"
+    ! grep -q "^confirm_notified=0$" "$WORK/logs/watcher_busy/ashigaru9.state"
+    start_pane idle
+    tick_run 0 "350"
+    [ "$(ncount)" -eq 2 ]
+    tail -1 "$WORK/notify.out" | grep -q "確認画面が閉じた(継続5分"
+    grep -q "^confirm_since=0$" "$WORK/logs/watcher_busy/ashigaru9.state"
+}
+
 @test "T-KG-N25: 猶予 G は設定の値(env BUSYGUARD_CONFIRM_GRACE_MIN)。5 分なら 4 分では出ず 5 分で出る。誤記は既定 3 へ、0 は猶予なし" {
     install_watcher "$NEW_WATCHER"
     start_pane confirm
