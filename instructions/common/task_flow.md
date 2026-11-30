@@ -71,6 +71,8 @@ forbidden. If found during archive, normalize to the canonical set above.
 
 ### Ashigaru Task File: `queue/tasks/ashigaruN.yaml`
 
+rm を含む作業の task は、description に「`instructions/common/forbidden_actions.md` の『rm を含む呼びの書き方の作法』に従え」の 1 行を入れる(cmd_324)。
+
 Meanings and allowed/forbidden actions (short):
 
 - `assigned`: start now

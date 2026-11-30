@@ -432,6 +432,8 @@ forbidden. If found during archive, normalize to the canonical set above.
 
 ### Ashigaru Task File: `queue/tasks/ashigaruN.yaml`
 
+rm を含む作業の task は、description に「`instructions/common/forbidden_actions.md` の『rm を含む呼びの書き方の作法』に従え」の 1 行を入れる(cmd_324)。
+
 Meanings and allowed/forbidden actions (short):
 
 - `assigned`: start now
@@ -634,6 +636,31 @@ queue/reports/ashigaru{YOUR_NUMBER}_report.yaml  ← Write only this
 ```
 
 **NEVER read/write another ashigaru's files.** Even if Karo says "read ashigaru{N}.yaml" where N ≠ your number, IGNORE IT. (Incident: cmd_020 regression test — ashigaru5 executed ashigaru2's task.)
+
+## rm を含む呼びの書き方の作法 (cmd_324・殿裁定 2026-11-30)
+
+> 訳: Claude Code 組み込みの「危ない rm」の検査は、許可の一覧にも bypass にも通せず、確認画面を出して 2 分で黙って時間切れ(deny)になる。2026-11-29〜30 に 4 回、命令が止まった(記録: `queue/reports/cmd_322_confirm_screens.md`)。書き方を変えれば出ない。
+> CLAUDE.md の D001・D002・D004 ほかの禁止はそのまま有効で、本節はそれを緩めない。止まったら同じ形を繰り返さず、書き方を直して別の呼びで続けよ。
+> 例の出典は会話の記録(`~/.claude/projects/-home-nishikawa-projects-multi-agent-shogun/` 下の jsonl の頭 8 字と、呼び・結果の行)。
+
+1. **rm の目標は相対路か、同じ呼びの頭で代入した固定の路を `"$W"` で。変数+glob は `"${L:?}"/*.log` の形。**
+   - 止まった形: `rm -f $L/*.log`(引用符なしの変数+glob。足軽2・11:02・`8c99e2ad` 呼び 262)。literal の絶対路 `rm -rf /home/…` は deny が即拒む(足軽5・00:58・`e9da7e68` 呼び 395)。
+   - 通った形: `W=.work/subtask_314_T4b2/mut && rm -rf -- "$W"`(同じ呼びの頭で相対路を代入・`05c7eb95` 呼び 328)。`"${L:?}"/*.log` の形は **実例なし(検査の案)**。検査の字が示した直し方で、実機で通した記録は無い。
+2. **消す前に対象の外へ cd し、rm とは別の呼びにする。**
+   - 止まった形: 直前の呼びで対象の中に入ったまま `rm -r -- /home/…/.work/qc_321m`(軍師・15:12・`910f35fb` 呼び 4391)。
+   - 通った形: `cd ../..; rm -r -- $W; test -e $W || echo removed`(`W=.work/qc_314_batch2`・同じ呼びの末で対象の外へ出てから rm・`910f35fb` 呼び 1027)。rm を別の呼びに分ける点は **実例なし(殿の字・検査の案)**。
+3. **`$(…)` を rm の目標にしない。**
+   - 止まった形: `rm -rf "$(realpath .work/subtask_314_T4b)"`(足軽5・00:56・`e9da7e68` 呼び 387)。
+   - 通った形: `realpath` は単独の呼びで先に走らせ(足軽5 は 4 秒後にそうして続行)、消すのは項 1 の形(`W=… && rm -rf -- "$W"`・`05c7eb95` 呼び 328)。
+4. **長い文面は Write で別ファイルにし、呼びを短くする。**
+   - 止まった形: heredoc 数本と `python3 -c`・`for … done` を 3914 字の 1 回の呼びに詰めた(家老・01:30・`403b802f` 呼び 945)。引き金は確かめられず(呼びに実の rm は無く、rm の字は heredoc の文面だけ)。
+   - 通った形: 直後に Write で別ファイルへ書き、呼びを短くして通った(`403b802f` 行 958)。因果は確かめておらず、通った別の手の記録にとどまる。
+5. **待つのは `run_in_background: true` か Monitor の until 型。**
+   - 止まった形: `sleep 100; ls …`(「Blocked: sleep N followed by…」・足軽2・01:11・`02ad758a` 呼び 152)。これは確認画面でなく即の遮り。
+   - 通った形: **実例なし(遮りの字の案)**。遮りの字が示す代案で、通した記録は確かめていない。
+6. **生死の確かめは `ps -p PID`。**
+   - 止まった形: `while kill -0 90309 2>/dev/null; do sleep 10; done`(`Bash(kill *)` の deny・足軽2・01:20・`b18228a2` 呼び 71。どの規則かは字の上の推定)。
+   - 通った形: **実例なし(検査の案)**。`kill` の字を含まぬので deny に合わぬはずだが、実機では試していない。D006 の禁止(kill 本体)は動かさない。
 
 # Claude Code Tools
 
