@@ -2037,6 +2037,39 @@ PY
     stop_pane
 }
 
+@test "T-DV-W7: 【K317-7】enforce のまま settings の試験の鍵だけを戻す(drop_retry_enter 1→0)と、試験の鍵の下で付いた dv_* が戻り、鍵なしの enforce の送り直しが走る。鍵が同じ間は戻さぬ(目印に試験の 3 桁が入る)" {
+    write_inbox_n 1
+    install_watcher "$NEW_WATCHER"
+    rm -f "$WORK"/logs/watcher_busy/*.state
+    # (a) 試験の鍵 drop_retry_enter: true の下で送り直しが失敗した止まり(dv_retry が付く)。目印は 2 + 010
+    set_dv enforce "test:" "  drop_retry_enter: true"
+    start_box "FB_INIT=$(init_file 'inbox1')" "FB_DROP_ENTER=1"
+    tick_run 1 "0 70 140"
+    echo "--- (a) ---"; grep -E 'DELIVERY' "$WORK/snippet.log" || true; cat "$WORK/logs/watcher_busy/ashigaru9.state"
+    grep -q '^dv_retry=' "$WORK/logs/watcher_busy/ashigaru9.state"
+    grep -q '^dv_cfg=2010$' "$WORK/logs/watcher_busy/ashigaru9.state"
+    stop_pane
+    # (b) 鍵が同じ間は戻さぬ(もう 1 回送らぬ・戻しの行も出ぬ)
+    : > "$WORK/recv.log"; : > "$KEYLOG"
+    start_box "FB_INIT=$(init_file 'inbox1')" "FB_DROP_ENTER=1"
+    tick_run 1 "200 300 400"
+    [ "$(reset_lines)" -eq 0 ]
+    [ "$(keys_total)" -eq 0 ]
+    grep -q '^dv_retry=' "$WORK/logs/watcher_busy/ashigaru9.state"
+    stop_pane
+    # (c) enforce のまま鍵だけ 1→0(settings の試験の節を外す): 目印が 2010→2 に変わり、dv_* が戻って、鍵なしの送り直しが 1 回走る
+    set_dv enforce
+    : > "$WORK/recv.log"; : > "$KEYLOG"
+    start_box "FB_INIT=$(init_file 'inbox1')"
+    tick_run 1 "500 570 640"
+    echo "--- (c) ---"; grep -E 'DELIVERY' "$WORK/snippet.log" || true; cat "$WORK/logs/watcher_busy/ashigaru9.state"
+    grep -q 'DELIVERY-RESET.*reason=mode_changed' "$WORK/snippet.log"
+    [ "$(reset_lines)" -eq 1 ]
+    grep -q '^dv_cfg=2$' "$WORK/logs/watcher_busy/ashigaru9.state"
+    [ "$(cat "$WORK/recv.log")" = "inbox1" ]
+    stop_pane
+}
+
 @test "T-DV-W6: 戻す物が無ければ何もせぬ — off で dv_* が無い状態は dv の鍵を足さず、戻しの行も出ぬ" {
     settings_fresh
     install_watcher "$NEW_WATCHER"

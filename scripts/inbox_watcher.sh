@@ -1344,6 +1344,15 @@ _dv_state_zero() {
 _dv_state_any() {
     [ "$((BG_DV_STUCK + BG_DV_RETRY + BG_DV_IMM + BG_DV_SINCE + BG_DV_KARO_SENT + BG_DV_LORD_SENT))" -gt 0 ]
 }
+# _dv_cfg_code — 今の設定の目印(dv_cfg に置く数)を出す(cmd_317 W1b・K317-7)。mode(observe=1・enforce=2・それ以外=0)に、
+#   試験の鍵の 3 桁(DV_T=disable_prevent・drop_retry_enter・ntfy_tag の 0/1)が 000 でなければ、その 3 桁を後ろに足す(例: enforce+disable_prevent=2100)。
+#   試験の鍵が全て 0(既定)の間は mode の 1 桁のまま=従来の値と同じ(W3 で付いた記録をそのまま読める)。
+#   試験の鍵だけを変えても目印が変わり、前の設定の止まりの記録(試験の送り直し済み・知らせ済み)が次の周期で戻る。呼ぶ前に _dv_load 済み(DV_MODE・DV_T が今の設定)。
+_dv_cfg_code() {
+    local m
+    case "${DV_MODE:-off}" in observe) m=1 ;; enforce) m=2 ;; *) echo 0; return 0 ;; esac
+    if [ "${DV_T:-000}" = 000 ]; then echo "$m"; else echo "${m}${DV_T}"; fi
+}
 # _dv_stamp_cfg — 止まりの記録を新しく付ける直前(dv_stuck・dv_retry・dv_imm を 0 から立てる前)に呼ぶ(cmd_317 W3)。
 #   記録に設定の目印(dv_cfg)を付け、_dv_tick の『mode が違う記録は戻す』が、今の設定で付けた記録を戻さぬようにする。
 #   目印が無いのに他の記録が残っている(古い版・試験の残り)なら、その残りは今の止まりの物ではないゆえ先に戻す。
@@ -1351,7 +1360,7 @@ _dv_state_any() {
 _dv_stamp_cfg() {
     [ "${BG_DV_CFG:-0}" = 0 ] || return 0
     if _dv_state_any; then _dv_state_zero; fi
-    case "${DV_MODE:-off}" in observe) BG_DV_CFG=1 ;; enforce) BG_DV_CFG=2 ;; esac
+    BG_DV_CFG=$(_dv_cfg_code)
     return 0
 }
 # _dv_mark_stuck — 止まりを記す(STALLED-TASK の目印)
@@ -1700,8 +1709,8 @@ _dv_tick() {
     case "$sig" in ''|*[!0-9]*) sig=1 ;; esac
 
     _bg_load
-    # cmd_317 W3: 設定の mode が前の周期と違う(入れ替わり・記録が付いた時の設定が不明=古い版・試験の残り)なら、前の止まりの記録を戻す
-    case "$DV_MODE" in observe) cfg=1 ;; enforce) cfg=2 ;; *) cfg=0 ;; esac
+    # cmd_317 W3: 設定の mode(W1b: と試験の鍵の 3 桁)が前の周期と違う(入れ替わり・記録が付いた時の設定が不明=古い版・試験の残り)なら、前の止まりの記録を戻す
+    cfg=$(_dv_cfg_code)
     if [ "$BG_DV_CFG" != "$cfg" ]; then
         if _dv_state_any; then _dv_state_stale_reset mode_changed; fi
         BG_DV_CFG=$cfg
