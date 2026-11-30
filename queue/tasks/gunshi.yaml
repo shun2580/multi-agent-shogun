@@ -1,17 +1,24 @@
 task:
-  task_id: qc_314_final
-  parent_cmd: cmd_314
-  project: advisory-runbook
+  task_id: subtask_321_qc
+  parent_cmd: cmd_321
+  project: multi-agent-shogun
   type: evaluation
   bloom_level: L5
-  seat_reason: "L5・段 4 の締めくくりの関門(指示書 T6・軍師が HEAD の写しで走らせ直す)ゆえ軍師"
+  seat_reason: "L5・見張り役の改修の品質確認ゆえ軍師"
   status: done
-  timestamp: "2026-11-30T02:14:11"
+  timestamp: "2026-11-30T15:11:16"
   description: |
-    cmd_314(advisory-runbook #04)の締めくくりの関門。指示書 T6「pytest・mypy --strict・ruff がすべて通る。SKIP 0。全出力をログに保存し、路を報告に書く。軍師が自分で、HEAD の写しの木で走らせ直して確かめる」。
+    cmd_321 の品質確認(足軽4 の subtask_321_a・commit 4cb2179・worktree .trials/wt321・ブランチ cmd321-shogun-inbox・2c3f146 の 1 つ先)。14:44 に足軽4 から点検の依頼(msg_20261130_144416_08c94971)が届いておるが、まだ点検の結果が出ておらぬゆえ、task として改めて渡す。
+    材料: queue/shogun_to_karo.yaml の cmd_321 と cmd_317 の addition_20261130_1215(全文)・queue/reports/ashigaru4_report.yaml・queue/reports/cmd321_logs/・queue/reports/cmd321_karo_decisions.md(K321-1・K321-2)・queue/reports/cmd320_A3_options.md。
 
-    ■ 1. HEAD cfee8c8 の写しの木(repo の中の .work/qc_314_final/。git archive cfee8c8 で展開・git check-ignore で確かめ記録・済んだら消す)で、pytest(SKIP 0・件数)・mypy --strict・ruff check・ruff format --check を走らせ、全出力を queue/reports/cmd314_qc_final_logs/ に。HEAD が cfee8c8 から進んでいれば、その HEAD で走らせ、進んだ commit を報告に。
-    ■ 2. 指示書 T6 の残り: 本物の claude -p の回数を記録の数で(~/projects/advisory-runbook-trials/variance-20261130/ の回のフォルダ・record の stream の数。12 か)/T3 のコンテナの実行のログ・判定の記録・片付けの出力が揃っているか(docs/judgment-tests.md・queue/reports/cmd314_T3_*)/.shogun/ が履歴に無いこと(git log --all -- .shogun が空)/内部語が e9b9d97..HEAD の追加行と message に 0 か。
-    ■ 3. 最終の報告の下書き queue/reports/cmd314_final.md(足軽2)の点検: 「報告に入れること」1〜8 が揃うか・各数が出典と合うか・事実と評価が分かれているか・仮の数が実の値のように書かれていないか。5(全履歴の点検)は足軽5 が最後の HEAD で走らせ直しておる(queue/reports/cmd314_T5_history_scan_final.md・届けば照らせ。届かぬ間は 1・2・3 を先に)。6 は本 task の 1 の結果で埋まる物。
-    ■ 4. 判定: PASS なら家老が報告の 5・6 を埋めさせて cmd を閉じる。直す物があれば file:line で。結果を queue/reports/gunshi_report.yaml に書き、家老へ inbox(bash scripts/inbox_write.sh karo "<一行>" report_received gunshi)。その後 bash scripts/done.sh task gunshi qc_314_final。
-    ■ 縛り: repo は読むだけ。本物の claude -p は走らせぬ。push せぬ。
+    ■ 見る事(受け入れの条件 1〜4 と、家老の気がかり):
+      1. 隔離: 本陣の作業木の scripts/inbox_watcher.sh・watcher_supervisor.sh が変わっておらぬ(git -C 本陣 diff)。4cb2179 の親が 2c3f146 で、cmd317-watcher-screen の先頭も 2c3f146 のまま=main ← cmd317 ← cmd321 で fast-forward できる。
+      2. flag の既定 off(wiring-verification skill の標準): A2-1・A2-3 は config/settings.yaml に shogun_guard の節が無い=既定で off。節なし・誤記・読めぬで false になるかを grep と試験で見よ。「flag=off は判定に一切入らず素通り」の試験が、本来なら送るはずの条件(未読あり・入力欄が空・待機)を与えた上で打鍵 0・ntfy 0 を示しておるか。
+      3. A1-3 の記録は flag の外で常に動く(既定の振る舞いの変化 1・2: 30 秒ごとに python 1 回・約 0.7 MB/日・30 日で自動削除)。殿の裁定(12:14)と K321-2 に照らし、flag の外に置いてよいか、flag の内に入れるべきかを判じよ。30 日超の削除が logs/shogun_inbox_audit/ の外を消し得ぬか(路の組み立て)も見よ。
+      4. A2-1: 未読 1 以上で既存の KEY-GATE(send_wakeup)へ進むだけで、process_unread 全体・C-u の単独送信・/clear に入らぬか。殿の字・働き中の画面の写しで合図を送らぬか。最短 120 秒。send_wakeup に足した WK_NUDGE_ATTEMPTED の 1 行が既存の振る舞いを変えぬか。
+      5. A2-3: 30 分で 1 通・30 分ごと・閉じたら 1 行(K317-2 の形)。本文に id・内容・hash を載せぬ。si_* 鍵が lr_* 鍵と共存。
+      6. 試験: 新 bats 43 件 ok・SKIP 0。全 unit の not ok 6 件が main の 11 件の部分集合か(ログで確かめよ)。task の「環境に依る 4 件」と数が違う訳(6 件)が、この変更の所為でないことを確かめられるか。tests/test_helper を worktree に補った件が commit に混じっておらぬか。
+      7. 報告の注: 本陣の .gitignore の負の写し(!*/)が .git/info/exclude の .trials/ に勝つゆえ、.trials/ は「追われぬ」と言い切れぬ件。事実か確かめ、取り込みに障るかを一行で(直すかは家老が決める)。
+    ■ 書く物: queue/reports/gunshi_qc_321.yaml(PASS/FAIL・直す所は file:line で)。
+    ■ 縛り: 読むだけ(worktree の中の bats を走らせるのは可)。見張り役の kill・起こし直し・設定の変更・実の pane へのキー・main への取り込み・push はせぬ。
+    ■ 済んだら家老へ inbox(bash scripts/inbox_write.sh karo "<一行>" report_received gunshi)。その後 bash scripts/done.sh task gunshi subtask_321_qc。
