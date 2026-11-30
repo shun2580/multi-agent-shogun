@@ -51,7 +51,7 @@
           {
             "type": "command",
             "command": "bash \"${CLAUDE_PROJECT_DIR}\"/scripts/pretooluse_git_push_block.sh || exit 2",
-            "timeout": 5,
+            "timeout": 30,
             "onFailure": "block"
           }
         ]

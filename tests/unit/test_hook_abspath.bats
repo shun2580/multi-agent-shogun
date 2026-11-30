@@ -172,6 +172,25 @@ SCRIPTS=(session_start_hook stop_hook_inbox pretooluse_clear_idle pretooluse_yam
     [ "$output" = "block" ]
 }
 
+@test "push block hook timeout is 30 (onFailure=block makes a timeout stop every Bash call)" {
+    run get_field pretooluse_git_push_block.sh timeout
+    [ "$status" -eq 0 ]
+    [ "$output" = "30" ]
+}
+
+@test "push block hook keeps the '|| exit 2' fail-closed tail in its command" {
+    run get_cmd pretooluse_git_push_block.sh
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"|| exit 2" ]]
+}
+
+@test "the other four hooks keep their original timeouts (10, 60, 5, 5)" {
+    [ "$(get_field session_start_hook.sh timeout)" = "10" ]
+    [ "$(get_field stop_hook_inbox.sh timeout)" = "60" ]
+    [ "$(get_field pretooluse_clear_idle.sh timeout)" = "5" ]
+    [ "$(get_field pretooluse_yaml_guard.sh timeout)" = "5" ]
+}
+
 # ─── 他の4つ: 既定(非ブロック)のまま。台本の欠け・変数の未設定は 127 で終わる ───
 
 @test "the other four hooks keep non-blocking semantics: missing script exits 127 (not 0, not 2)" {
