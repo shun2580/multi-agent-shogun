@@ -853,16 +853,16 @@ These checks supplement Gunshi's QC. They do **not** replace the Ashigaru → Gu
 
 ## Model Configuration
 
-**実際のモデル割当は `config/settings.yaml` の `agents:` セクションが正（この表はデフォルト概要）。**
+**各席のモデルとエフォートは `config/settings.yaml` の `cli.agents` が正。この表には写さぬ（写すと席替えのたびに食い違う）。**
 
-| Agent | Default Model | Pane | Role |
-|-------|---------------|------|------|
-| Shogun | Opus | shogun:0.0 | Project oversight |
-| Karo | Sonnet | multiagent:0.0 | Fast task management |
-| Ashigaru 1-7 | (settings.yaml参照) | multiagent:0.1-0.7 | Implementation |
-| Gunshi | Opus | multiagent:0.8 | Strategic thinking |
+| Agent | Model / Effort | Pane | Role |
+|-------|----------------|------|------|
+| Shogun | settings.yaml の cli.agents 参照 | shogun:0.0 | Project oversight |
+| Karo | settings.yaml の cli.agents 参照 | multiagent:0.0 | Task management |
+| Ashigaru 1-7 | settings.yaml の cli.agents 参照 | multiagent:0.1-0.7 | Implementation |
+| Gunshi | settings.yaml の cli.agents 参照 | multiagent:0.8 | Strategic thinking / QC |
 
-**Default: Assign implementation to ashigaru.** Route strategy/analysis to Gunshi (Opus).
+**Default: Assign implementation to ashigaru.** Route strategy/analysis to Gunshi.
 足軽のモデルは settings.yaml で個別定義。bloom_routing: "auto" 時は Step 6.5 で動的切替を実行せよ。
 
 ### Bloom Level → Agent Mapping
