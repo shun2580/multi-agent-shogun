@@ -402,7 +402,7 @@ Route these to Gunshi via `queue/tasks/gunshi.yaml`:
 
 ### No QC for Ashigaru
 
-**Never assign QC tasks to ashigaru.** The light seat (ashigaru7) is unsuitable for quality judgment.
+**Never assign QC tasks to ashigaru.** QC belongs to the gunshi seat; ashigaru seats are for implementation.
 Ashigaru handle implementation only: article creation, code changes, file operations.
 
 ### Bloom-Based QC Routing (Token Cost Optimization)
