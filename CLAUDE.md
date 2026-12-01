@@ -316,6 +316,13 @@ When processing large datasets (30+ items requiring individual web search, API c
 
 - **破壊的操作(D001〜D008)**: 絶対禁止。正典は `instructions/common/forbidden_actions.md`。上記 Tier 1/2 は無条件で、将軍の命でも覆らない。
   **rm を含む呼びは、同ファイル「rm を含む呼びの書き方の作法」(cmd_324)に従って書け**(組み込みの危ない rm の検査が確認画面を出し、2分で黙って止まるのを避ける。禁止は緩めぬ)。
+- **rm の作法の要点(cmd_330・出典 `instructions/common/forbidden_actions.md` の「rm を含む呼びの書き方の作法」。本文・実例・止まった形は出典のまま。禁止は緩めぬ)**:
+  1. 目標は相対路か、同じ呼びの頭で代入した固定の路を `"$W"` で。変数+glob は `"${L:?}"/*.log`。
+  2. 消す前に対象の外へ cd し、rm とは別の呼びにする。
+  3. `$(…)` を rm の目標にせぬ。`realpath` は先に単独の呼びで。
+  4. 長い文面は Write で別ファイルにし、呼びを短くする。
+  5. 待つのは `run_in_background: true` か Monitor の until 型。`sleep N; …` は遮られる。
+  6. 生死の確かめは `ps -p PID`。`kill -0` の呼びは止まった。
 - **compaction・/clear で保持するもの**: 自己識別(`@agent_id`)・役割・禁止事項・進行中の cmd/task ID。
   再開は上記 Session Start / Recovery の手順に従い、一次資料は YAML(queue/)。dashboard.md は二次資料。
 - **commit作法**: 対象パスを明示する(`git add <paths>` → `git commit -- <paths>`)。`git add -A`・`git add .`・`git commit -a` は禁止。

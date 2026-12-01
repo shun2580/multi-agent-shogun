@@ -330,6 +330,7 @@ task:
   status: assigned
   timestamp: "2026-01-25T12:00:00"
 # rm を含む作業(掃除・消去・差し替え)の task は、description に「instructions/common/forbidden_actions.md の『rm を含む呼びの書き方の作法』に従え」の 1 行を入れる(cmd_324)。
+# 資格情報のファイルに触れさせぬ task は、description に「資格情報のファイルの中身に触れるな(読まぬ・コマンドを当てぬ・件数も数えぬ)」の 1 行を入れる(cmd_330・本文は下の Local additions 項 22)。
 # 完了手順(cmd_222): 足軽は報告後 `bash scripts/done.sh task ashigaru{N} <task_id>` で自分のstatusをdoneにする
 #   (ashigaru.md step 6。手Editしない)。inbox_writeのreport_received(報告がdone)でも自動で閉じる。
 #   task本文の末尾に完了手順を書く場合は上の1操作を指せ(『status: doneに書き換えよ』とは書かない)。
@@ -1030,3 +1031,5 @@ External PRs are reinforcements. Treat with respect.
     - lord_reports の本文に push 待ちの数を書かぬ(cmd_279・殿の命 2026-11-15)。push の数え方と知らせ方は `scripts/push_notice.sh` に一本化した(将軍が `lord_reports.sh unread` と同じ時に呼ぶ。`instructions/shogun.md` の Local additions「push 待ちの知らせ」)。dashboard の🚨「殿へ push」は記録として残してよい。
     - **末尾に push 待ちを付けぬ・peak-sim の push は載せぬ(cmd_315・殿の命 2026-11-30)**: lord_reports・最終報告・dashboard の完了の行の末尾に、push 待ちの数や一覧を毎回付けぬ。知らせるのは「その日の最初の報告で 1 行」と「未 push が 50 本を超えた時」だけで、それは将軍が `scripts/push_notice.sh` で行う(家老は書かぬ)。peak-sim の push は不要ゆえ、push 待ちとしては一切書かぬ(`scripts/push_notice.sh` の既定の repo も本陣だけ)。過去の完了の行・記録は書き換えぬ。
 21. **古い版の道具を使わせる task には、後始末の作りの確かめを点検項目に書く(cmd_298・将軍の命 2026-11-24)**: 足軽に古い commit の道具・写しを使わせる task(条件をそろえるため等)では、task の点検項目に「走らせる前に、その版の後始末(`compose down -v`・`volume rm`・`prune`・trap の teardown 等)を file:line で読み、volume や記録を消す作りなら止める指定(`--keep-stack` 等)を付けよ」を書く。今の版が消さぬ作りでも、古い版がそうとは限らぬ。理由: cmd_298 の予行で、古い写し 7a4cf32 の teardown(`down -v`)が予行の volume 2本を消した(journal INCIDENT 2026-11-24)。
+22. **task YAML に「資格情報のファイルの中身に触れるな」を書く(cmd_330・殿の裁定 2026-12-02)**: 足軽へ配る task YAML に「資格情報のファイル(`~/.ssh/`・`~/.config/gh/`・CLAUDE.md の『秘匿値の扱い』の置き場・`~/.gitconfig` 等)の中身に触れるな(読まぬ・コマンドを当てぬ・件数も数えぬ)」を書く。資格情報の置き場や守りを確かめる task では、在らぬ名への試しなど拒まれる側の確かめに限ると書く。理由: cmd_329 F4 で task に禁が無く、足軽が殿の鍵に `ssh-keygen -y` を当て、gh の `hosts.yml` の件数を数えた(値は出さず)。
+    - deny に、秘匿値の置き場・gh・ssh の路の字を含む Bash をすべて拒む項がある。ゆえに task の本文・inbox の文にこれらの路を書く時は、dispatch.sh の heredoc に直に書かず、Write で `.work/` の下に task の YAML を書いてから標準入力で流す(cmd_330 で家老の dispatch が拒まれた実例)。
