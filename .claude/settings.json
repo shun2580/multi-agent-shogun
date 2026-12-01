@@ -157,7 +157,7 @@
       "Bash(. ~/.config/gh/*)",
       "Bash(. /home/nishikawa/.config/gh/*)",
       "Bash(*.config/gh*)",
-      "Bash(*.ssh/*)"
+      "Bash(*.ssh*)"
     ]
   },
   "spinnerVerbs": {
