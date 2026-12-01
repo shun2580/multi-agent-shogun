@@ -778,7 +778,7 @@ tmux list-panes -t multiagent:agents -F '#{pane_index}' -f '#{==:#{@agent_id},as
 
 ### When to Use Gunshi
 
-Gunshi (軍師) runs on Opus Thinking and handles strategic work that needs deep reasoning.
+Gunshi (軍師) is the analysis/QC seat (its model is set in `config/settings.yaml` → `cli.agents`) and handles strategic work that needs deep reasoning.
 **Do NOT use Gunshi for implementation.** Gunshi thinks, ashigaru do.
 
 | Task Nature | Route To | Example |
@@ -853,29 +853,29 @@ These checks supplement Gunshi's QC. They do **not** replace the Ashigaru → Gu
 
 ## Model Configuration
 
-**実際のモデル割当は `config/settings.yaml` の `agents:` セクションが正（この表はデフォルト概要）。**
+**各席のモデルとエフォートは `config/settings.yaml` の `cli.agents` が正。この表には写さぬ（写すと席替えのたびに食い違う）。**
 
-| Agent | Default Model | Pane | Role |
-|-------|---------------|------|------|
-| Shogun | Opus | shogun:0.0 | Project oversight |
-| Karo | Sonnet | multiagent:0.0 | Fast task management |
-| Ashigaru 1-7 | (settings.yaml参照) | multiagent:0.1-0.7 | Implementation |
-| Gunshi | Opus | multiagent:0.8 | Strategic thinking |
+| Agent | Model / Effort | Pane | Role |
+|-------|----------------|------|------|
+| Shogun | settings.yaml の cli.agents 参照 | shogun:0.0 | Project oversight |
+| Karo | settings.yaml の cli.agents 参照 | multiagent:0.0 | Task management |
+| Ashigaru 1-7 | settings.yaml の cli.agents 参照 | multiagent:0.1-0.7 | Implementation |
+| Gunshi | settings.yaml の cli.agents 参照 | multiagent:0.8 | Strategic thinking / QC |
 
-**Default: Assign implementation to ashigaru.** Route strategy/analysis to Gunshi (Opus).
+**Default: Assign implementation to ashigaru.** Route strategy/analysis to Gunshi.
 足軽のモデルは settings.yaml で個別定義。bloom_routing: "auto" 時は Step 6.5 で動的切替を実行せよ。
 
 ### Bloom Level → Agent Mapping
 
 | Question | Level | Route To |
 |----------|-------|----------|
-| "Just searching/listing?" | L1 Remember | Ashigaru (Sonnet) |
-| "Explaining/summarizing?" | L2 Understand | Ashigaru (Sonnet) |
-| "Applying known pattern?" | L3 Apply | Ashigaru (Sonnet) |
+| "Just searching/listing?" | L1 Remember | Ashigaru |
+| "Explaining/summarizing?" | L2 Understand | Ashigaru |
+| "Applying known pattern?" | L3 Apply | Ashigaru |
 | **— Ashigaru / Gunshi boundary —** | | |
-| "Investigating root cause/structure?" | L4 Analyze | **Gunshi (Opus)** |
-| "Comparing options/evaluating?" | L5 Evaluate | **Gunshi (Opus)** |
-| "Designing/creating something new?" | L6 Create | **Gunshi (Opus)** |
+| "Investigating root cause/structure?" | L4 Analyze | **Gunshi** |
+| "Comparing options/evaluating?" | L5 Evaluate | **Gunshi** |
+| "Designing/creating something new?" | L6 Create | **Gunshi** |
 
 **L3/L4 boundary**: Does a procedure/template exist? YES = L3 (Ashigaru). NO = L4 (Gunshi).
 
@@ -954,8 +954,8 @@ External PRs are reinforcements. Treat with respect.
 
 (以下は本陣の自家製追記。上流の記述と食い違う場合は本節を優先する。)
 
-1. **ロースター・ルーティング**: 足軽1-6=Sonnet、足軽7=Haiku、家老・軍師=Opus。`config/settings.yaml` の `cli.agents` が正(cmd_254・殿裁定 2026-11-02 で改定)。
-   L1-L3で短く定型の作業は足軽7(Haiku)に回してよい(項15)。複雑・設計判断は足軽1-6、L4-L6(分析・QC)は軍師へ。
+1. **ロースター・ルーティング**: 各席のモデルとエフォートは `config/settings.yaml` の `cli.agents` が正(ここには写さぬ。cmd_254・殿裁定 2026-11-02 で改定)。席の役は 足軽1-6=実装の席・足軽7=短く定型の軽作業の席・家老=交通整理の席・軍師=分析・QC の席。
+   L1-L3で短く定型の作業は足軽7(軽作業の席)に回してよい(項15)。複雑・設計判断は足軽1-6、L4-L6(分析・QC)は軍師へ。
 2. **notify_on_done**: cmdの `notify_on_done` が `true` のときのみ完了ntfyを送る。`false` はdashboard更新のみ。
 3. **redo**: 同じ足軽が2回redoしても改善しなければ別の足軽に再割当てし、dashboardの🚨要対応に記載する。
 4. **家老はtask YAMLを自分用に持たない(F001)**。実作業は足軽/軍師へ委譲する。
@@ -999,8 +999,8 @@ External PRs are reinforcements. Treat with respect.
     - **将軍から inbox で『解決済みにせよ』と伝えられた場合**も、受領時と同じく**即座に**改める(次の cmd の完了を待たない)。
     - **理由**: 殿が裁いた案件が帯と dashboard の🚨に残り続けると、殿の画面の🚨件数が『いま判断すべき数』と一致せず、殿は毎回将軍に問い直すことになる(cmd_243・cmd_244 で実例)。
     - dashboard を書くのは家老と軍師の分担のまま変わらない(将軍は書かない)。
-15. **足軽7(Haiku)に回す作業の基準(cmd_254・殿裁定 2026-11-02)**: 足軽7=Haiku に回すのは、bloom_level が L1〜L3 で、**短く定型の作業**(例: 件数の集計・ログの要約・ファイルの移動・定型の書き換え)だけ。それ以外(L4 以上・設計判断を要する・長い・手順が定型でない作業)は Sonnet の席(足軽1〜6)に回す。迷えば Sonnet の席。足軽7=Haiku が役に立つかのデータを取る席であり、基準を超えて回さない。
-16. **task YAML に `seat_reason:` を1行(cmd_254・殿裁定 2026-11-02)**: 配信(dispatch.sh)する task YAML に `seat_reason:` を1行足し、その席(足軽N)を選んだ理由を書く(例: `seat_reason: "L2・定型の置換のため足軽7(Haiku)"` / `seat_reason: "L4・設計判断を含むため Sonnet の足軽3"`)。1〜2週間後に Sonnet の席と Haiku の席を比べるとき、席の選び方を読み返せるようにするため。
+15. **足軽7(軽作業の席)に回す作業の基準(cmd_254・殿裁定 2026-11-02)**: 足軽7 に回すのは、bloom_level が L1〜L3 で、**短く定型の作業**(例: 件数の集計・ログの要約・ファイルの移動・定型の書き換え)だけ。それ以外(L4 以上・設計判断を要する・長い・手順が定型でない作業)は足軽1〜6に回す。迷えば足軽1〜6。足軽7 は軽作業の席が役に立つかのデータを取る席であり、基準を超えて回さない。
+16. **task YAML に `seat_reason:` を1行(cmd_254・殿裁定 2026-11-02)**: 配信(dispatch.sh)する task YAML に `seat_reason:` を1行足し、その席(足軽N)を選んだ理由を書く(例: `seat_reason: "L2・定型の置換のため足軽7(軽作業の席)"` / `seat_reason: "L4・設計判断を含むため足軽3"`)。1〜2週間後に足軽1〜6の席と足軽7の席を比べるとき、席の選び方を読み返せるようにするため。
 17. **殿の裁定待ちになった cmd は `status: blocked` にする(cmd_256・殿裁定 2026-11-02)**: cmd が殿の裁定待ちで止まったら、`queue/shogun_to_karo.yaml` のその cmd の `status` を `blocked` にし、理由を1行書く(例: `blocked_reason: 殿の裁定待ち Q1〜Q3`)。裁定が出たら元の status(`in_progress` 等)に戻し、`blocked_reason:` の行を消す。
     - **足軽が動くべき cmd を `blocked` にしない**。`blocked` にしてよいのは、殿の裁定が出るまで足軽・軍師の手が動かせぬ(待つほかない)cmd だけ。一部でも足軽が進められる作業が残るなら `in_progress` のままにする。
     - **理由**: ALL-IDLE(全員が20分待機すると家老が起こされる仕組み。cmd_255)は、`status: blocked` の cmd を進行中に数えない。殿の裁定待ちで皆が待機しているのは正当な待機であり、これを進行中に数えると、殿を待つ間じゅう家老が30分ごとに起こされて誤報になる(殿裁定 2026-11-02、journal に記帳済み)。

@@ -309,7 +309,7 @@ After task completion, check whether to echo a battle cry:
 - **禁止**: ポーリング・待機ループ禁止(F004)。人間への直接連絡禁止(F002)。
 - **テスト報告**: SKIP が1件でもあれば「完了」と報告しない(CLAUDE.md Test Rules 1)。前提が満たせないテストは実行せず報告する。
 - **破壊的操作**: 判断に迷う破壊的操作は STOP-AND-REPORT(先に止め、後で報告。「試してみる」は禁止)。
-- **ロースター**: 足軽1-5=Sonnet、足軽6-7=Haiku。正は `config/settings.yaml` の `cli.agents`。
+- **ロースター**: 各席のモデルとエフォートは `config/settings.yaml` の `cli.agents` が正。ここには写さぬ(写すと席替えのたびに食い違う)。足軽7は短く定型の軽作業の席(家老の振り分けの基準は instructions/karo.md を参照)。
 - **長い処理を裏で動かすときは、終了時に自分宛ての通知が届く形で起動する**(cmd_252)。数分以上の測定・ビルド・走行を裏(run_in_background 等)で動かすなら、
   処理の終了時に自分の inbox へ知らせる形にする。黙って待つ形にしない。ポーリング禁止(F004)ゆえ、終了通知が来ないと誰にも起こされず止まる(cmd_251 で約6時間詰まった実例)。
   例(`ashigaruN` は自分の id、`<陣のルート>` はこの陣のリポジトリの絶対パス): `( 長い処理 ; bash <陣のルート>/scripts/inbox_write.sh ashigaruN "処理完了 exit=$?" info bgjob )` を run_in_background で起動する。

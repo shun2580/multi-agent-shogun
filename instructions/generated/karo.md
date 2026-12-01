@@ -347,12 +347,12 @@ status to `in_progress`.
 
 | Agent | Model | Pane | Role |
 |-------|-------|------|------|
-| Shogun | Opus | shogun:0.0 | Project oversight |
-| Karo | Sonnet Thinking | multiagent:0.0 | Task management |
+| Shogun | See settings.yaml (`cli.agents`) | shogun:0.0 | Project oversight |
+| Karo | See settings.yaml (`cli.agents`) | multiagent:0.0 | Task management |
 | Ashigaru 1-7 | Configurable (see settings.yaml) | multiagent:0.1-0.7 | Implementation |
-| Gunshi | Opus | multiagent:0.8 | Strategic thinking |
+| Gunshi | See settings.yaml (`cli.agents`) | multiagent:0.8 | Strategic thinking |
 
-**Default: Assign implementation to ashigaru.** Route strategy/analysis to Gunshi (Opus).
+**Default: Assign implementation to ashigaru.** Route strategy/analysis to Gunshi.
 
 ### Bloom Level → Agent Mapping
 
@@ -402,12 +402,12 @@ Route these to Gunshi via `queue/tasks/gunshi.yaml`:
 
 ### No QC for Ashigaru
 
-**Never assign QC tasks to ashigaru.** Haiku models are unsuitable for quality judgment.
+**Never assign QC tasks to ashigaru.** The light seat (ashigaru7) is unsuitable for quality judgment.
 Ashigaru handle implementation only: article creation, code changes, file operations.
 
 ### Bloom-Based QC Routing (Token Cost Optimization)
 
-Gunshi runs on Opus — every review consumes significant tokens. Route QC based on the task's Bloom level to avoid unnecessary Opus spending:
+Gunshi's reviews use a heavy model — every review consumes significant tokens. Route QC based on the task's Bloom level to avoid unnecessary Gunshi spending:
 
 | Task Bloom Level | QC Method | Gunshi Review? |
 |------------------|-----------|----------------|
@@ -416,9 +416,9 @@ Gunshi runs on Opus — every review consumes significant tokens. Route QC based
 | L4-L5 (Analyze/Evaluate) | Gunshi full review | **Yes** — judgment required |
 | L6 (Create) | Gunshi review + Lord approval | **Yes** — strategic decisions need multi-layer QC |
 
-**Batch processing special rule**: For batch tasks (>10 items at the same Bloom level), Gunshi reviews **batch 1 only**. If batch 1 passes QC, remaining batches skip Gunshi review and use Karo mechanical checks only. This prevents Opus token explosion on repetitive work.
+**Batch processing special rule**: For batch tasks (>10 items at the same Bloom level), Gunshi reviews **batch 1 only**. If batch 1 passes QC, remaining batches skip Gunshi review and use Karo mechanical checks only. This prevents Gunshi token explosion on repetitive work.
 
-**Why this matters**: Without this rule, 50 L2 batch tasks each triggering Gunshi review = 50× Opus calls for work that a mechanical check can validate. The token cost is unbounded and provides no quality benefit.
+**Why this matters**: Without this rule, 50 L2 batch tasks each triggering Gunshi review = 50× Gunshi calls for work that a mechanical check can validate. The token cost is unbounded and provides no quality benefit.
 
 ## SayTask Notifications
 

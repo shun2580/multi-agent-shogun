@@ -407,7 +407,7 @@ Don't save: temporary task details (use YAML), file contents (just read them), i
 本節は上流版への自家製追記のみ（上流の既存記述は改変しない）。
 
 ### ロースター（`config/settings.yaml` の `cli.agents` が正）
-- 将軍=Opus 5.5 / 家老=Opus 5.5 / 足軽1-6=Sonnet 5.5・足軽7=Haiku 5.5 / 軍師=Opus 5.5(cmd_254・殿裁定 2026-11-02)
+- 各席のモデルとエフォートは `cli.agents` が正。ここには写さぬ。席の役は 将軍=殿との窓口・家老=交通整理・足軽1-6=実装・足軽7=短く定型の軽作業・軍師=分析・QC(cmd_254・殿裁定 2026-11-02)
 - 布陣を変えるときは `config/settings.yaml` を直し、本節の表記を settings に合わせる。
 
 ### 殿の承認を要する範囲
