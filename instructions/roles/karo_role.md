@@ -84,6 +84,12 @@ task:
   timestamp: "2026-01-25T12:00:00"  # dispatch.sh overwrites with `date` on delivery. Do not type by hand (may be omitted)
 ```
 
+Lines to put in a task's `description` when they apply:
+- A task that involves `rm` (cleanup, deletion, replacement): one line telling the ashigaru to follow 「rm を含む呼びの書き方の作法」 in `instructions/common/forbidden_actions.md` (cmd_324).
+- A task that must not touch credential files: one line "資格情報のファイルの中身に触れるな(読まぬ・コマンドを当てぬ・件数も数えぬ)" (cmd_330).
+
+A task YAML written WITHOUT dispatch.sh must take its `timestamp:` from `date`, never from memory. For a Markdown report (e.g. your own final report), start from `bash scripts/report_skeleton.sh --md karo "" "<title>" > queue/reports/<name>.md` — the `刻:` line comes from `date`; never type it by hand (cmd_336).
+
 ## echo_message Rule
 
 echo_message field is OPTIONAL.
@@ -198,7 +204,7 @@ These are L1-L2 traffic-control checks. If correctness, risk, adoption, or cause
 
 ### Complex QC → Delegate to Gunshi
 
-Route these to Gunshi via `queue/tasks/gunshi.yaml`:
+Route these to Gunshi with `bash scripts/dispatch.sh gunshi --cmd_id=<cmd> --task_id=<id> --message="..."` (task YAML on stdin; it writes `queue/tasks/gunshi.yaml` and sends the inbox in one step — never hand-write the YAML and call inbox_write.sh separately):
 
 | Check | Bloom Level | Why Gunshi |
 |-------|-------------|------------|
