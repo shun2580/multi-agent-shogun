@@ -3,10 +3,11 @@
 - 作成: 2026-12-02(足軽5・subtask_332d)
 - 更新: 2026-12-02(足軽5・subtask_338b。殿の決め(1)(4)・裁定 §5 の戻し方に合わせて直した)
 - 更新: 2026-12-02(画面で入れる値を今の決めに合わせて見直した)
+- 更新: 2026-12-02(段階3の画面の操作の後、実の値を書き入れた。値は claude.ai の Claude が GitHub の画面で確かめ、殿が承認した物。2026-12-02 18:45)
 - 画面の操作(App の作成・peak-sim への導入・ルールセット)は、claude.ai の Claude が殿の Chrome で行い、押す前に殿の確認を取る(2026-12-02 の殿の決め)。秘密鍵のダウンロードと sudo は殿の手。「**未決**」と書いた値は、押す前の確認で殿が決める
 - 対象: 設計書(`docs/factory-design.md`)の段階3。GitHub App の作成、peak-sim への導入、main のルールセット、CODEOWNERS
 - 作り方: すべて docs.github.com の公式の記述を読んで起こした。各手順に出典の記号〔S1〕などを付け、末尾の「出典の一覧」に URL を並べた
-- 陣は GitHub の画面も API も触っていない。ここに書いた手順は画面で実際に動かして確かめたものではない。公式の記述に無い所・読みが割れる所は推し量らず「**未確認**」と書き、先頭の「殿が決めること」か「試験」に回した
+- 陣は GitHub の画面も API も触っていない。ここに書いた手順の字は、画面と突き合わせて確かめたものではない。段階3で入れた実の値は各節の「実の値」に書いた。公式の記述に無い所・読みが割れる所は推し量らず「**未確認**」と書き、先頭の「殿が決めること」か「試験」に回した
 - 画面の項目名は公式の本文の字による。画面の版が変わると字が違うことがある。その時は意味の近い項目を選び、違いを将軍に知らせよ
 - 秘密鍵・トークンの値は、この書にも repo にも会話にも貼らない
 
@@ -16,7 +17,7 @@
 
 - 殿の決め: peak-sim は GitHub で既に Public。Public のまま進める。無料のプランでルールセットが使える(設計書「決定済み」)。旧版が置いた「private の peak-sim」「プランの確かめ」の前提は外した
 - 補足(設計書): private の製品でルールセットを使うには GitHub Pro 以上が要る。これは公式の「GitHub のプラン」の頁が、Pro の「Advanced tools and insights in private repositories」に「Required pull request reviewers」「Protected branches」「Code owners」を載せ、Free の一覧には載せぬこと〔S22〕と矛盾せぬ。金銭の判断は private の製品を載せる時に行う(peak-sim には要らぬ)
-- 公式の頁での裏付け: Public の repo の Free でルールセット・コードオーナーが強制されるという記述を、この書の作成時には公式の頁で見つけておらぬ(**未確認**・U1)。殿の決めを前提とし、試験 T1 で実際に見る
+- 公式の頁での裏付け: Public の repo の Free でルールセット・コードオーナーが強制されるという記述を、この書の作成時には公式の頁で見つけておらぬ(**未確認**・U1)。殿の決めを前提とする。専用の試験(T1)は省いたため、**未確認**のまま残る
 - 帰結: 作業ブランチの push も公開になる。push 前の秘匿値・内部語の関門は `scripts/githooks/common/leak_gate.py`(登録簿で factory の製品だけに効く。設計書「手元の守り」)。この書の範囲外
 - 参考(private の repo の Actions。将来 private の製品を載せる時の目安): 含まれる実行量は Free が月 12 USD 分、Pro が月 18 USD 分。private の repo の標準ランナーはこの枠から引かれる〔S23〕
 
@@ -40,27 +41,30 @@
 - 公式は、ルールの迂回は「bypass list」に入れた者だけの話として書く。管理者が既定で免除されるとは**書かない**(未確認)〔S14〕
 - 迂回に入れられる者に「Repository admins」「GitHub Apps」などが挙がる。各者の既定は「Always allow」で、直接 push もできる。「For pull requests only」は「直接 push はさせずに迂回を許す」ための選択肢〔S12〕
 - 設計書の「殿の手作業の push には影響しない設定」を実現する公式の記述上の手は、殿(Repository admin)を **Always allow** で迂回の一覧に入れること。**App は入れぬ**(設計書「bot はルールを迂回できない」)
-- 個人の repo の所有者が「Repository admin」の役に当たるかは公式に**記述が無い**(未確認)。試験 T3 で確かめる
-- **決定**(2026-12-02): 殿(Repository admin)を Always allow で迂回の一覧に入れる。GitHub App は入れぬ。代償: 殿の push は PR・必須チェック・CODEOWNERS のどれにも止められぬ。個人の repo の所有者が Repository admin に当たるかは、上の通り**未確認**のまま残し、T3 で確かめる
+- 個人の repo の所有者が「Repository admin」の役に当たるかは公式に**記述が無い**(未確認)。試験(T3)は省き、段階4〜5 の初の PR で殿の迂回を実の挙動で確かめる
+- **決定**(2026-12-02): 殿(Repository admin)を Always allow で迂回の一覧に入れる。GitHub App は入れぬ。代償: 殿の push は PR・必須チェック・CODEOWNERS のどれにも止められぬ。個人の repo の所有者が Repository admin に当たるかは、上の通り**未確認**のまま残し、段階4〜5 の初の PR で確かめる(T3 は省いた)
 
 ### D5. 承認 0 件と「コードオーナーの承認を要す」の両立(未確認・ダークの自動マージの成否に直結)
 
 - 公式は、規則「Require a pull request before merging」の説明に「Optionally, you can choose to require reviews from code owners. If you do, any pull request that modifies content with a code owner must be approved by that code owner before the pull request can be merged」と書く〔S13〕。分岐する書き方はこの 1 文だけで、承認の必要数が 0 の時にどうなるかは**どの頁にも書かれていない**〔S13〕〔S20〕
 - 「承認 0 件」に触れる文は、チームのレビュー者の規則「Requiring zero approvals means that the team will be added for visibility」(コードオーナーの話ではない)だけ〔S13〕
-- よって「PR の承認は 0 件だがコードオーナーの触れる PR だけ殿の承認を要す」が成り立つかは、**公式の記述では答えが出せぬ**。試験 T2 で実際に見る
+- よって「PR の承認は 0 件だがコードオーナーの触れる PR だけ殿の承認を要す」が成り立つかは、**公式の記述では答えが出せぬ**。試験(T2)は省き、段階4〜5 の初の PR で実の挙動を見る
 - もし成り立たぬ(0 件だとコードオーナーの承認も要らぬ)と分かったら、設計書の「ダーク=承認なしで自動マージ」と「ライト=殿の承認」の両立ができぬ。承認を 1 件にすると、ダークの PR も殿の承認が要る。この時は殿の判断(設計の見直し)
 
 ### D6. Metadata の権限
 
 - 設計書の権限の表に無い「Metadata」が画面に出る。公式の REST の頁は metadata を「access repository metadata」の権限と説明するが、必須か自動で付くかは**記述が無い**〔S9〕〔S10〕
 - 画面で Metadata が読み取り専用で自動で付く場合は、そのまま受ける(外せぬ物を外そうとせぬ)。外せる物で、かつ表に無いなら付けず、動かぬ時に将軍へ知らせよ。表への追記は将軍・家老が行う
+- 実の値(2026-12-02): 作った App の Metadata は read のみ。必須か自動で付くかは**未確認**のまま
 
 ## 殿の手番の順序(一覧)
+
+状態(2026-12-02): 順 2〜7 は済。順 1 の試験用 repo での T1〜T3 は省いた(下の「試験」)。順 8 は段階5以降。WSL の interop は切った(`docs/factory/interop-off.md`)。Q58 改定の発効の 4 条件(App は peak-sim のみ・ルールセット・interop を切った・CODEOWNERS)は揃った(殿の確かめ)。段階3の完了を殿が確かめるまで Q58 改定を適用せぬ、の待ちは解けた。
 
 | 順 | 何を | 節 |
 | --- | --- | --- |
 | 0 | D5・D6 の判断(D1〜D4 は殿の決めで解決済み) | 上 |
-| 1 | 試験用の public repo(peak-sim と同じ条件)を 1 つ作り、試験 T1〜T3 で未確認を潰す。T4 は段階5以降 | 試験 |
+| 1 | (T1〜T3 は省いた 2026-12-02。段階4〜5 の初の PR で、承認 0 とコードオーナー承認の両立・殿の迂回を実の挙動で確かめる)T4 は段階5以降 | 試験 |
 | 2 | GitHub App を作る | §1 |
 | 3 | 秘密鍵を作り、鍵の境界の置き場へ移す | §3 |
 | 4 | peak-sim だけにインストール | §2 |
@@ -72,6 +76,21 @@
 ## §1. GitHub App を作る
 
 殿の個人アカウントの下に作る。
+
+### 実の値(2026-12-02・作成済み)
+
+| 項目 | 値 |
+| --- | --- |
+| App の名 | `shun2580-factory-bot` |
+| App ID | 6022594 |
+| installation ID | 188189253 |
+| 導入先 | peak-sim のみ |
+| 権限 | Contents・Issues・Pull requests・Commit statuses が Read & write、Metadata が read のみ |
+| Webhook | 無し |
+| 入れられる先 | Only on this account |
+| 秘密鍵 | 1 本。指紋(公開の指紋)`SHA256:iQLC6S6/LcC78tgrFVzImPX/AnjqbQIvg/yLzJq9/uw=` |
+
+### 作る手順
 
 1. 右上のプロフィール画像 → Settings → 左の Developer settings → GitHub Apps → 「New GitHub App」〔S1〕。個人アカウントの App は Settings から入る〔S1〕
 2. 「GitHub App name」に名前を入れる。34 字まで、GitHub 全体で重ならぬ名〔S1〕。名は `shun2580-factory-bot` に決めた(家老の裁き・2026-12-02。理由: 持ち主と用途が分かり、公開の PR に出ても内輪の呼び名を含まぬ)。重なりで拒まれたら別の名を殿に確かめる
@@ -122,10 +141,16 @@
 ### 書く場所
 
 - App の id・installation の id は秘匿値ではない。ただし書く場所は殿の手: `/etc/shogun-factory/issue-token.conf`(root:root 0644)。書式は `scripts/factory/issue-token` に合わせる
+- 実の値(2026-12-02): App は peak-sim のみに導入した。App ID は 6022594、installation ID は 188189253。ID は `/etc` の issuer の設定に入れた
 
 ## §3. 秘密鍵
 
 鍵の境界(専用ユーザー・置き場・権限の設定)は **`docs/factory/setup-key-boundary.md`**(足軽4 の作)に従う。ここには GitHub 側の手と、移した後の扱いだけを書く。
+
+### 実の値(2026-12-02)
+
+- 秘密鍵は 1 本。指紋 `SHA256:iQLC6S6/LcC78tgrFVzImPX/AnjqbQIvg/yLzJq9/uw=`。指紋は ghapp の身で取り、一致した
+- 殿が `setup-key-boundary.sh` を打ち、`--check` は RESULT: PASS(git・gh の両方でトークン発行に成功)
 
 ### 作る・落とす
 
@@ -156,15 +181,30 @@
 
 peak-sim の repo の Settings → 左の「Code, planning, and automation」の下の「Rulesets」→「New branch ruleset」〔S12〕。画面の名が違う時は近い物を選べ。
 
+### 実の値(2026-12-02・作成済み)
+
+| 項目 | 値 |
+| --- | --- |
+| Ruleset name | `main-protection` |
+| Enforcement status | Active |
+| 対象 | 既定のブランチ |
+| Restrict deletions | 入れた |
+| Block force pushes | 入れた |
+| Require a pull request before merging | 入れた。承認 0・Require review from Code Owners・マージの方法は Squash のみ |
+| Bypass list | Repository admin の Always allow のみ。GitHub App は入れていない |
+| 必須チェック | 無し(§4-4 で後から足す) |
+
+初期値で残った Copilot の追加承認の項目は、承認 0 では効かぬ。
+
 ### 4-1. 先に整える順序
 
 1. CODEOWNERS を main に置く(§5)。コードオーナーの規則を効かせるには CODEOWNERS が **PR の取り込み先のブランチ**にある必要がある〔S19〕。ルールセットを有効にした後では、殿の手の push が止まりうる(D4)ので、**ルールセットの前に**置く
-2. 試験用の repo で T1〜T3 を終える(未確認が残るので)。T4 は CI・ステータスが動く段階5以降
+2. 試験用の repo での T1〜T3 は省いた(2026-12-02)。代わりに段階4〜5 の初の PR で、承認 0 とコードオーナー承認の両立・殿の迂回を実の挙動で確かめる。T4 は CI・ステータスが動く段階5以降
 3. その後に peak-sim でルールセットを作る
 
 ### 4-2. 設定する項目(必須チェック抜き)
 
-- 「Ruleset name」: 例 `main-protection`
+- 「Ruleset name」: `main-protection`
 - 「Enforcement status」: 仕上がりの値は **Active**。公式の作成の頁が挙げるのは **Active**(作った時から強制)と **Disabled**(強制せぬ)の 2 つ〔S12〕。「Evaluate」という状態は、公式の頁では別の規則の説明の中にだけ出る。個人アカウントで使えるかは未確認〔S12〕。設定を整える間は Disabled でよい
 - 「Bypass list」: 殿の裁定(2026-12-02 16:31・D4 の (a))。殿(Repository admin)を **Always allow** で迂回の一覧に入れる。迂回に入れられる者は管理者の役・書き込みの役・チーム・GitHub App などだが〔S12〕、**GitHub App は入れぬ**
 - 「Target branches」: 「Add a target」で既定のブランチ(main)を対象にする〔S12〕
@@ -173,7 +213,7 @@ peak-sim の repo の Settings → 左の「Code, planning, and automation」の
   - 「Block force pushes」(force push の禁止): 既定で有効〔S13〕
   - 「Require a pull request before merging」(PR 必須): PR は開かれていればよく、承認が必須かは別設定〔S13〕
     - 必要な承認の数: **0**(設計書。画面の項目の字は公式の本文に無く、「a specific number of approving reviews」とだけある〔S13〕)
-    - 「Require review from Code Owners」: **入れる**。ただし 0 件との両立は D5・T2
+    - 「Require review from Code Owners」: **入れる**。ただし 0 件との両立は未確認(D5。段階4〜5 の初の PR で確かめる)
     - 許すマージの方法: squash merge のみ(設計書。画面の字は公式の本文で未確認)
     - 設計書が触れぬ項目(「Dismiss stale pull request approvals」「Require approval of the most recent reviewable push」ほか)は入れぬ
   - 必須チェックはまだ入れぬ(次の 4-4)
@@ -183,7 +223,7 @@ peak-sim の repo の Settings → 左の「Code, planning, and automation」の
 
 - 公式の記述の範囲では、**迂回の一覧に殿(Repository admin)を Always allow で入れる**ことで、ルールセットに止められずに直接 push できる、という形になる〔S12〕〔S14〕
 - 管理者が既定で免除される(一覧に入れずとも通る)という記述は**無い**〔S14〕。「Repository owners and administrators can merge a pull request even if it hasn't received an approving review」という記述は、承認が足りぬ PR のマージについて、必須の PR レビューの頁にあるのみ〔S21〕で、ルールセットの迂回の規則とは別の話
-- 個人の repo の所有者が「Repository admin」に当たるかは未確認。T3 で確かめる
+- 個人の repo の所有者が「Repository admin」に当たるかは未確認。段階4〜5 の初の PR で確かめる(T3 は省いた)
 - 戻す時(§7)は、ルールセットを Disabled か削除にすれば、迂回の有無に関わらず元に戻る
 
 ### 4-4. 必須チェックを足す(段階5で初めて動いた後)
@@ -201,11 +241,13 @@ peak-sim の repo の Settings → 左の「Code, planning, and automation」の
 
 ## §5. CODEOWNERS
 
+実の値(2026-12-02): CODEOWNERS は peak-sim の main に在る(commit `5ab1845`)。
+
 ### 置く場所・書き方
 
 - 置き場所: peak-sim の `.github/CODEOWNERS`(`.github/`・ルート・`docs/` の順に探し、最初に見つかった 1 つだけを使う〔S19〕)
 - 書き方: 各行は「パス 所有者」。パスは gitignore とほぼ同じ規則、所有者は `@ユーザー名` か `@組織/チーム名`。**最後に当たった行が最優先**〔S19〕。`!` による否定と `[ ]` の字の範囲は効かない〔S19〕
-- 所有者は repo への write の権限が要る(殿は所有者ゆえ満たす)。在らぬ者や権限の無い者を書くと、コードオーナーは割り当てられず、構文の誤りの行は読み飛ばされる〔S19〕。**黙って効かなくなる**ため、T2 で効くことを実際に見る
+- 所有者は repo への write の権限が要る(殿は所有者ゆえ満たす)。在らぬ者や権限の無い者を書くと、コードオーナーは割り当てられず、構文の誤りの行は読み飛ばされる〔S19〕。**黙って効かなくなる**ため、段階4〜5 の初の PR で効くことを実際に見る(T2 は省いた)
 - 大きさは 3 MB 未満〔S19〕
 - GitHub App をコードオーナーにできるかは公式に記述が無い(未確認)。所有者に使うのは構文上ユーザー・チーム・メールのみ〔S19〕。この設計では殿のアカウントだけを書く
 
@@ -219,7 +261,7 @@ peak-sim の repo の Settings → 左の「Code, planning, and automation」の
 ### 承認の流れ
 
 - PR を出すのは GitHub App(作者)、承認するのは殿。「Pull request authors cannot approve their own pull requests.」〔S21〕。作者が App なら殿は承認できる。**殿の名で出した PR は殿が承認できぬ**(殿の手の PR でコードオーナーのパスに触れる時は、迂回の権限で押す形になる)
-- 承認の必要数 0 とコードオーナー承認の両立は D5・T2
+- 承認の必要数 0 とコードオーナー承認の両立は D5(段階4〜5 の初の PR で確かめる)
 
 ### 置く手順(殿の手の push)
 
@@ -232,11 +274,13 @@ peak-sim の repo の Settings → 左の「Code, planning, and automation」の
 D1 に集約した。要点の再掲:
 
 - peak-sim は Public のまま進める(殿の決め 2026-12-02)。無料のプランでルールセットが使える(設計書)
-- Public の repo の Free でルールセット・コードオーナーが強制されることは、公式の頁ではこの書の作成時に確かめておらぬ(U1)。確かめは T1
+- Public の repo の Free でルールセット・コードオーナーが強制されることは、公式の頁ではこの書の作成時に確かめておらぬ(U1)。T1 は省いたため未確認のまま
 - 作業ブランチの push も公開になる。push 前の秘匿値・内部語の関門は `scripts/githooks/common/leak_gate.py`
 - private の製品を載せる時は、Pro 以上が要る(設計書)。公式の「GitHub のプラン」の頁は、Pro の private repo の機能に「Protected branches」「Code owners」「Required pull request reviewers」を載せ、Free には載せぬ〔S22〕。金銭の判断はその時に殿が行う
 
 ## 試験(殿の手番・試験用の repo で)
+
+**試験用の repo での T1〜T3 は省いた(2026-12-02)。** 代わりに段階4〜5 の初の PR で、承認 0 とコードオーナー承認の両立・殿の迂回を実の挙動で確かめる。以下の準備と表は、省いた試験の中身の記録として残す。T4 は省いていない(段階5以降)。
 
 未確認を、peak-sim に触る前に潰す。peak-sim とは別に、内容の無い **public の試験用 repo**(peak-sim と同じ Public の条件で見るため)を 1 つ作る。試験の後は repo ごと消してよい。内容が公開になるため、秘匿値・内部語を置かぬ。
 
@@ -268,7 +312,7 @@ D1 に集約した。要点の再掲:
 
 - 一時的に強制を止める: peak-sim → Settings → Rulesets → 対象のルールセットを開き、Enforcement status を「Disabled」にして「Save changes」〔S12〕〔S15〕
 - 消す: 対象のルールセットの名 → 「Open additional options」(三点)→ 「Delete ruleset」〔S15〕
-- 設計書の「戻し方」は「ルールセットは残してかまわない(殿の手作業の push には影響しない設定にする)」。殿を Always allow で迂回の一覧に入れてあれば、残しても殿の push は通る(D4。T3 で確認)
+- 設計書の「戻し方」は「ルールセットは残してかまわない(殿の手作業の push には影響しない設定にする)」。殿を Always allow で迂回の一覧に入れてあれば、残しても殿の push は通る(D4。段階4〜5 の初の PR で殿の迂回を確認)
 
 ### 戻した後
 
@@ -285,12 +329,12 @@ D1 に集約した。要点の再掲:
 
 | # | 事柄 | 扱い |
 | --- | --- | --- |
-| U1 | Public の repo の Free(個人アカウント)で、ルールセット・コードオーナーが強制されることの公式の頁での裏付け(殿の決め・設計書は「使える」) | D1・T1 |
-| U2 | 承認 0 件とコードオーナー承認要の両立 | D5・T2 |
-| U3 | 個人の repo の所有者が「Repository admin」の迂回に当たるか。管理者の既定の免除の有無 | D4・T3 |
+| U1 | Public の repo の Free(個人アカウント)で、ルールセット・コードオーナーが強制されることの公式の頁での裏付け(殿の決め・設計書は「使える」) | D1(T1 は省いた) |
+| U2 | 承認 0 件とコードオーナー承認要の両立 | D5・段階4〜5 の初の PR(T2 は省いた) |
+| U3 | 個人の repo の所有者が「Repository admin」の迂回に当たるか。管理者の既定の免除の有無 | D4・段階4〜5 の初の PR で殿の迂回を見る(T3 は省いた) |
 | U4 | 在らぬ名の必須チェックを足せるか(段階5で動いた後に足す順序なら、この問いは避けられる) | D3・T4 |
 | U5 | コミットステータスを Source 指定なしで必須にした時の挙動 | §4-4・T4 |
-| U6 | Metadata 権限が必須・自動か | D6 |
+| U6 | Metadata 権限が必須・自動か(作った App では read のみ) | D6 |
 | U7 | App の id が画面のどこに出るか。installation の id が設定頁の URL に出るか | §2 |
 | U8 | 「Homepage URL」が必須か | §1 |
 | U9 | 「Evaluate」の状態が個人アカウントで使えるか | §4-2 |
