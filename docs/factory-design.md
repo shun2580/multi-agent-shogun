@@ -176,7 +176,7 @@ stop_when で止まった契約は、将軍が原因を分ける。契約の不�
 - gh や API の呼び出しも、発行してから呼ぶラッパーを通す
 - トークンを環境変数や remote の URL に書き込まない(書くと1時間後に切れ、ログにも残る)
 - 発行に失敗したら、理由を書いたエラーで止める(fail-loud)
-- 何かあれば殿が GitHub 上で鍵を失効させる
+- 何かあれば殿が GitHub 上で App を Suspend する
 
 ### 鍵の境界(2026-12-02 決定)
 
@@ -193,7 +193,7 @@ stop_when で止まった契約は、将軍が原因を分ける。契約の不�
 ### mainの保護(ルールセット)
 
 - PRを経由しないとmainに入れない。force pushと削除は禁止
-- 必須チェック: CI、`security`、`ai-review`。どれかが通らないとマージ不可
+- 必須チェック: CI、`security`、`ai-review`。どれかが通らないとマージ不可(一度動いてからでないと選べないため、段階5で足す)
 - bot(GitHub App)はルールを迂回できない
 - CODEOWNERS に殿が判断すべきパス(`.github/**`、依存関係の定義、秘匿値まわり)を殿として登録し、そこに触れるPRは殿の承認を必須にする。承認0件とコードオーナー承認必須を両立できるかは設定画面で確認する
 
@@ -214,15 +214,15 @@ main(保護) ← ctr-<issue番号>-<短い名前>(契約1件に1本、マージ�
 ### 手元の守り
 
 - 既存の pre-push hook(秘匿値の照合、全リポジトリ共通)は残す
-- 製品リポジトリは公開までprivateにする。publicへのpushは公開と同じになるため
+- 公開前の製品は private にする。peak-sim は既に Public なので、登録簿で factory の製品だけに効く内部語の関門(`scripts/githooks/common/leak_gate.py`、cmd_339)を pre-push に足す
 
 ### 現行から変える必要があるもの(調査結果より)
 
-- `pretooluse_git_push_block.sh`(enforce)は、`PUSH_APPROVED=1` の無い `git push` を、Bash の呼びの字に `git push` が見える形で止めている。スクリプトの中での push や変数で分けた形は通る(字面の照合で、止めるのは「うっかり」。`scripts/pretooluse_git_push_block.sh:17-18`)。本当の境界は GitHub 側のルールセットとする。製品リポジトリへの GitHub App の push だけ通し、将軍環境リポジトリへの push は止め続ける条件に変える。これは守りを緩める変更なので、殿が差分を確認する
-- 今の push の止めは、スクリプトが見つからない時だけ止まり(fail-closed)、スクリプトの内側の失敗や設定の欠落は通す(fail-open/off)作り(cmd_329 F4 X2)。段階5で条件を変える前に、内側の失敗を通すか止めるかを先に決める
+- `pretooluse_git_push_block.sh`(enforce)は、`PUSH_APPROVED=1` の無い `git push` を、Bash の呼びの字に `git push` が見える形で止めている。スクリプトの中での push や変数で分けた形は通る(字面の照合で、止めるのは「うっかり」。`scripts/pretooluse_git_push_block.sh:17-18`)。本当の境界は GitHub 側のルールセットとする。cmd_334 の案Qで、worktree の ctr ブランチを登録簿の HTTPS へ push する1形だけ通し、本陣・main・force は止め続ける(実装はブランチ `factory/push-allow-q`、cmd_338。取り込みは殿が差分を見てから)
+- 今の push の止めは、スクリプトが見つからない時だけ止まり(fail-closed)、スクリプトの内側の失敗や設定の欠落は通す(fail-open/off)作り(cmd_329 F4 X2)。案Q では、内側が壊れても git push に見える呼びだけは止める(2026-12-02 決定)
 - 製品の push 先は今は殿の鍵(`github-lord`)。GitHub App 用の push 先(HTTPS)を別に用意し、殿の鍵はエージェントの手の外に置いたままにする
 - 全員が `--dangerously-skip-permissions` で動いているため、同じ利用者のファイルはエージェントから読める。殿の push の鍵 `~/.ssh/id_ed25519_lord` も読める位置にある(cmd_329 F4 R16)。cmd_330 で `~/.ssh` と `~/.config/gh` を deny に足したが、字面の照合なので本当の守りは今もパスフレーズ。Read の deny は Read の道具にしか効かず、Bash の cat などは止めきれない(「うっかり」を止める層)
-- GitHub App の秘密鍵は、トークン発行の helper が対話なしで使うためパスフレーズで守れない。段階3の前に、秘密鍵をエージェントの利用者から読めない場所に置き、トークンの発行だけをエージェントに許す形(鍵の境界)を決める。最後の防御は「ルールセットを App が迂回できない」こと
+- GitHub App の秘密鍵は、トークン発行の helper が対話なしで使うためパスフレーズで守れない。「鍵の境界」節の方式で守り、WSL の interop を切って root への抜け道を塞ぐ。最後の防御は「ルールセットを App が迂回できない」こと
 
 ## AIレビューと受け入れ
 
@@ -368,7 +368,7 @@ main(保護) ← ctr-<issue番号>-<短い名前>(契約1件に1本、マージ�
 
 1. 準備(殿・将軍): この設計書を `docs/factory-design.md` に置く(済)。導入前の計測値を取る(済: `queue/reports/factory_baseline_20261202.md`)。Q58 の改定を裁定書にする(済)
 2. 事前に潰す(将軍): rm の確認画面で2分止まる件を直す(作法は cmd_324 で入り、11-30 15:14 以降の再発は 0。足軽に作法の中身が届かない穴が残る=cmd329_f3 の案1 を殿が判断)。指示ファイルのモデルの記述を `settings.yaml` に合わせる(済: 3da5f94・ddce3b6・9274cb8)
-3. GitHub の準備(殿): GitHub App を用意し、最初の製品リポジトリ(private)にルールセットと CODEOWNERS を設定する
+3. GitHub の準備(殿): WSL の interop を切る(`docs/factory/interop-off.md`)。鍵の境界を設定する(`docs/factory/setup-key-boundary.md`)。GitHub App を用意し、peak-sim(Public)にルールセットと CODEOWNERS を設定する(`docs/factory/github-setup.md`。必須チェックは段階5で足す)。内部語の関門(leak_gate)を入れる
 4. 契約から作業場所まで(将軍): 試験用の契約1件で、issue・worktree・ブランチが作られることを実ファイルで確認する
 5. CI と push(将軍): 試験 PR で CI が落ちる・通ることを確認する。わざと脆弱なコードを入れた PR で `security` が落ちることを確認する。将軍環境リポジトリへの push が引き続き止まることを確認する
 6. AI レビュー(将軍): 否になる試験 PR がマージできないことを確認する
@@ -379,7 +379,7 @@ main(保護) ← ctr-<issue番号>-<短い名前>(契約1件に1本、マージ�
 ### 戻し方
 
 - push の止めの hook は条件変更の commit を revert すれば元に戻る
-- GitHub App の秘密鍵を失効させれば、エージェントは GitHub を操作できなくなる
+- GitHub App を Suspend かアンインストールすれば、エージェントは GitHub を操作できなくなる(秘密鍵は複数ありうるため、鍵の失効だけでは止まらない)
 - ルールセットは残してかまわない(殿の手作業の push には影響しない設定にする)
 - 製品は main への直接 commit の流れにいつでも戻せる
 
