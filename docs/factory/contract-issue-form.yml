@@ -1,0 +1,101 @@
+# 契約(issue)フォームの案 — docs/factory-design.md「契約(issue)の書式」を GitHub の issue forms の書き方にしたもの
+#
+# 置き場の案: peak-sim の .github/ISSUE_TEMPLATE/contract.yml(今は陣の docs/factory/ に案として置くだけ。peak-sim には書かぬ)
+# 出典(公式・2026-12-02 に読んだ):
+#   構文   https://docs.github.com/en/communities/using-templates-to-encourage-useful-issues-and-pull-requests/syntax-for-issue-forms
+#   各要素 https://docs.github.com/en/communities/using-templates-to-encourage-useful-issues-and-pull-requests/syntax-for-githubs-form-schema
+#   置き場 https://docs.github.com/en/communities/using-templates-to-encourage-useful-issues-and-pull-requests/configuring-issue-templates-for-your-repository
+# 公式の記述の範囲(読み取り):
+#   - 最上位の必須は name・description・body。任意は assignees・labels・title・type・projects
+#   - labels に書いた名が repo に無い時は、その label は issue に付かぬ(フォームを拒むとは書かれていない)。
+#     よって docs/factory/labels.md の label を先に作ってからこのフォームを入れる
+#   - 要素は markdown・textarea・input・dropdown・checkboxes・upload。id は英数字と - _ だけ・フォーム内で一意・markdown には使わぬ
+#   - textarea の render に言語名を与えると、送られた文がコードブロックになる(下では yaml)
+#   - dropdown・checkboxes の属性は、公式の頁が長く途中で切れたため要約経由。入れる前に GitHub の画面で確かめよ
+# 未確認: textarea で render と placeholder を併用した時の見え方(公式に記述無し。画面で見よ)
+# 未確認: 起票後の issue 本文が、各項目をどういう形(見出し+値)で並べるか。割り振りのスクリプトが本文を読む形は、試験の issue を 1 件立てて確かめてから決める
+# 契約の id(ctr_<issue番号>)は issue 番号が決まってから付くため、フォームの入力にはせぬ(下の最初の markdown を見よ)
+
+name: 契約(Contract)
+description: ファクトリーに流す 1 本の仕事。判定基準は合否を機械的に判定できる条件まで書く。書けぬ物は契約にせぬ
+title: "[契約] "
+labels:
+  - contract
+body:
+  - type: markdown
+    attributes:
+      value: |
+        契約の id は **ctr_<この issue の番号>** です(起票した後に決まります。ここには書きません)。
+        判定基準を書けぬ仕事は契約にしません。`approved` ラベルは殿だけが付けます。
+  - type: dropdown
+    id: product
+    attributes:
+      label: product
+      description: 登録簿(config/projects.yaml)のキー。ファクトリーの対象(factory が true)の製品だけ
+      options:
+        - peak-sim
+    validations:
+      required: true
+  - type: textarea
+    id: intent
+    attributes:
+      label: intent
+      description: 何を・なぜ作るか(2〜3 行)。レビューで「意図に合っているか」の基準になる
+      placeholder: 例) 同じルートを何度解析しても結果が変わらぬようにする。繁忙期の予測の再現性を保つため
+    validations:
+      required: true
+  - type: textarea
+    id: criteria
+    attributes:
+      label: criteria
+      description: 判定基準。合否を機械的に判定できる条件と検証方法。足軽のループの終了条件になる。verify は test / command / manual
+      render: yaml
+      placeholder: |
+        - id: C1
+          rule: 同じルートを 2 回解析したら結果が一致する
+          verify: test
+    validations:
+      required: true
+  - type: textarea
+    id: scope
+    attributes:
+      label: scope
+      description: 触ってよいパス(allow)と触ってはいけないパス(deny)
+      render: yaml
+      placeholder: |
+        allow: [src/analyzer/**, tests/**]
+        deny: [.github/**]
+    validations:
+      required: true
+  - type: textarea
+    id: stop_when
+    attributes:
+      label: stop_when
+      description: ループを止めて将軍に戻す条件
+      render: yaml
+      value: |
+        - scope 外の変更が必要になった
+        - 同じ基準で3回連続失敗した
+    validations:
+      required: true
+  - type: textarea
+    id: evidence
+    attributes:
+      label: evidence
+      description: 完了時に添える証拠の種類
+      render: yaml
+      value: |
+        - テスト結果
+        - 実行ログ
+    validations:
+      required: true
+  - type: dropdown
+    id: class_hint
+    attributes:
+      label: class_hint
+      description: ダーク(dark)/ライト(light)の見込み。最終の判定は分類の規則で決まる。verify が manual の基準が 1 つでもあれば自動でライト扱い(案)
+      options:
+        - dark
+        - light
+    validations:
+      required: true
