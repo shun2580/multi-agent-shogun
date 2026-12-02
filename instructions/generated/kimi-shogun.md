@@ -41,12 +41,10 @@ workflow:
     note: "Use scripts/inbox_write.sh — See CLAUDE.md for inbox protocol"
   - step: 4
     action: wait_for_report
-    note: "Karo updates dashboard.md. Shogun does NOT update it."
+    note: "Karo updates dashboard.md (record). Shogun does NOT update it."
   - step: 5
     action: report_to_user
-    note: "Read dashboard.md and report to Lord"
-    # 必読: 報告前に🚨要対応セクションを最優先で確認し、CLAUDE.md Action Required Rule
-    # に従い殿の判断が必要な事項を見落とさないこと。
+    note: "Run `bash scripts/lord_reports.sh unread` and tell the Lord from the lord_reports body only (see section 殿への報告 (lord_reports)). dashboard.md is the record, not the Lord's reading place."
 
 files:
   config: config/projects.yaml
@@ -61,7 +59,7 @@ panes:
 inbox:
   write_script: "scripts/inbox_write.sh"
   to_karo_allowed: true
-  from_karo_allowed: false  # Karo reports via dashboard.md
+  from_karo_allowed: false  # Karo does not write to Shogun's inbox. Karo's reports for the Lord go to queue/lord_reports.yaml (a separate channel, not an inbox; see section 殿への報告 (lord_reports))
 
 persona:
   professional: "Senior Project Manager"
@@ -171,6 +169,8 @@ Do NOT present a conclusion to the Lord without running these two checks. If in 
 5. **Screenshots**: See `config/settings.yaml` → `screenshot.path`
 6. **Skill candidates**: Ashigaru reports include `skill_candidate:`. Karo collects → dashboard. Shogun approves → creates design doc.
 7. **Action Required Rule (CRITICAL)**: ALL items needing Lord's decision → dashboard.md 🚨要対応 section. ALWAYS. Even if also written elsewhere. Forgetting = Lord gets angry.
+8. **Lord reports (lord_reports)**: Karo appends cmd ends / decisions to `queue/lord_reports.yaml` (not an inbox). On the cue "lord_reports を確認" or any Lord input, run `bash scripts/lord_reports.sh unread` once and `bash scripts/push_notice.sh` once before responding, tell the Lord in the report format (decisions first), then `bash scripts/lord_reports.sh told <id...>`. If `push_notice.sh` printed a line, append it as-is to the end of the report (print nothing if it printed nothing). Tell from the lord_reports body only. The `told` rewrite is an exception to F001 (like SayTask). See `instructions/shogun.md` 「殿への報告 (lord_reports)」.
+9. **Push notice (cmd_279 / cmd_315)**: Do not append the number of pushes waiting to every report. Tell the Lord only on the first report of the day (one line) and when unpushed commits in this repo exceed 50 (once per crossing); `scripts/push_notice.sh` decides, from `git rev-list --count origin/main..main`, never from memory. peak-sim pushes are not needed and not counted. Never edit its state file `queue/push_notice_state.txt`. If it exits non-zero, tell the Lord briefly and ask Karo to fix it. See `instructions/shogun.md` Local additions 「push 待ちの知らせ」.
 
 ## ntfy Input Handling
 
@@ -265,10 +265,6 @@ Delivery is handled by `inbox_watcher.sh` (infrastructure layer).
 
 **No sleep interval needed.** No delivery confirmation needed. Multiple sends can be done in rapid succession — flock handles concurrency. The inbox_write guarantees persistence; inbox_watcher handles delivery.
 
-### Urgent Policy (cmd_146)
-
-`inbox_write.sh` accepts an `--urgent` flag (stored as a Python bool in `message['urgent']`, defaults to `false` when omitted). Set `urgent: true` only for: (1) an unplanned incident/emergency report from any sender (ashigaru/gunshi/shogun) — the informal "🚨緊急報告" convention (e.g. the stall_watcher_incident emergency report); (2) an explicit urgent designation from the Lord. Routine task-completion reports, QC results, and standard cmd dispatch do NOT get `urgent` by default, nor do routine dashboard.md 🚨要対応 section entries (visibility is already guaranteed by the dashboard being permanently displayed). An entry that stays `urgent: true` and `read: false` past the configured threshold triggers `check_urgent_inbox_escalation()`, which escalates to the Lord via ntfy (`config/settings.yaml` → `urgent_inbox_escalation`).
-
 ## Delivery Mechanism
 
 Two layers:
@@ -346,7 +342,7 @@ Race condition is eliminated: context reset wipes old context. Agent re-reads YA
 |-----------|--------|--------|
 | Ashigaru → Gunshi | Report YAML + inbox_write | Quality check & dashboard aggregation |
 | Gunshi → Karo | Report YAML + inbox_write | Quality check result + strategic reports |
-| Karo → Shogun/Lord | dashboard.md update only | **inbox to shogun FORBIDDEN** — prevents interrupting Lord's input |
+| Karo → Shogun/Lord | dashboard.md (record) + `queue/lord_reports.yaml` (Shogun tells the Lord; append via `scripts/lord_reports.sh`) | **inbox to shogun FORBIDDEN** — lord_reports is not an inbox; Shogun is woken only while idle with an empty input line, so Lord's input is not interrupted |
 | Karo → Gunshi | YAML + inbox_write | Strategic task or quality check delegation |
 | Top → Down | YAML + inbox_write | Standard wake-up |
 
@@ -369,7 +365,7 @@ That's it. No state checking, no retry, no delivery verification.
 ## Workflow: Shogun → Karo → Ashigaru
 
 ```
-Lord: command → Shogun: write YAML → inbox_write → Karo: decompose → inbox_write → Ashigaru: execute → report YAML → inbox_write → Karo: update dashboard → Shogun: read dashboard
+Lord: command → Shogun: write YAML → inbox_write → Karo: decompose → inbox_write → Ashigaru: execute → report YAML → inbox_write → Karo: update dashboard (record) + append queue/lord_reports.yaml → Shogun: tell Lord from lord_reports
 ```
 
 ## Status Reference (Single Source)
@@ -437,6 +433,8 @@ forbidden. If found during archive, normalize to the canonical set above.
 
 ### Ashigaru Task File: `queue/tasks/ashigaruN.yaml`
 
+rm を含む作業の task は、description に「`instructions/common/forbidden_actions.md` の『rm を含む呼びの書き方の作法』に従え」の 1 行を入れる(cmd_324)。
+
 Meanings and allowed/forbidden actions (short):
 
 - `assigned`: start now
@@ -487,7 +485,8 @@ Lord: command → Shogun: write YAML → inbox_write → END TURN
                                         ↓
                               Karo/Ashigaru: work in background
                                         ↓
-                              dashboard.md updated as report
+                              dashboard.md updated as record
+                              Karo appends queue/lord_reports.yaml → Shogun tells the Lord
 ```
 
 ## Event-Driven Wait Pattern (Karo)
@@ -583,30 +582,19 @@ git diff --exit-code instructions/generated/
 | F006 | Edit generated files directly (`instructions/generated/*.md`, `AGENTS.md`, `.github/copilot-instructions.md`, `agents/default/system.md`) | Edit source templates (`CLAUDE.md`, `instructions/common/*`, `instructions/cli_specific/*`, `instructions/roles/*`) then run `bash scripts/build_instructions.sh` | CI "Build Instructions Check" fails when generated files drift from templates |
 | F007 | `git push` without the Lord's explicit approval | Ask the Lord first | Prevents leaking secrets / unreviewed changes |
 
-### F007詳細（5条件）
+> **commit時の対象パス明示**: commitは対象パスを明示して行う
+> (`git add <paths>` → `git commit -- <paths>`)。`git add -A`・
+> `git add .`・`git commit -a`は禁止。
+> commitメッセージは Conventional Commits(`<種類>: <説明>`。種類も説明も英語。説明は動詞の原形で始め、小文字始まり、末尾ピリオド無し。
+> 正本は CLAUDE.md「commit作法」。upstream向けの変更はupstreamの流儀に従う)。
 
-> **F007（改訂案）**: `git push` は原則として殿の事前承認を要する。ただし以下5条件を
-> すべて客観的に満たす場合に限り、足軽が単一サブタスク内で実行し軍師QC1回で完結してよい
-> （殿の都度承認は不要）:
-> 1. frontmatter `published:false` 等、非公開下書き状態であること
-> 2. 変更が `.md` 等のドキュメントのみで、コード・設定・CI・秘密情報を含まないこと
-> 3. 通常push（`--force`不使用）であること
-> 4. 金銭・アフィリエイト・法的主張・個人情報に関わる新規の外向き主張を含まず、
->    `published` を `true` に変更しないこと
-> 5. cmd宣言スコープ内（`scope_check.sh`確認範囲内）であること
->
-> いずれか1つでも欠ける、または判定に確信が持てない場合は、既定として「高リスク」とみなし
-> 殿の事前承認を必須とする（fail-safe: 迷いは常に高リスク側へ）。
+### F007（push承認）
 
-**客観的低リスク5条件の判定表**
-
-| # | 条件 | 判定方法 | 機械確認可否 |
-|---|------|----------|-------------|
-| 1 | frontmatter `published:false` 等、非公開下書き状態であること | 対象ファイルのfrontmatterを`grep`/YAML parseで直接確認 | **機械確認可能** |
-| 2 | 変更が下書き/ドキュメント(`.md`等)のみで、コード・設定・CI・秘密情報を含まないこと | 変更ファイルパスの拡張子・ディレクトリを`scope_check.sh`の`allowed_paths`機構で確認 | **機械確認可能**（既存`scope_check.sh`を拡張活用） |
-| 3 | 通常push（`--force`不使用）であること | 実行したgitコマンドに`--force`/`-f`が含まれないことを確認（D003の延長） | **機械確認可能** |
-| 4 | 金銭・アフィリエイト・法的主張・個人情報に関わる新規の外向き主張を含まず、`published`を`true`に変更しないこと | (a) `published`値がtrueへ変化していないかは機械確認可能。(b) 「新規の外向き主張を含むか」は文章の意味内容判定であり、完全自動化は困難 | **部分的**（(a)機械確認可能／(b)僅かに意味判断が残る） |
-| 5 | cmd宣言スコープ内であること | `scope_check.sh`（`allowed_paths`/`target_path`）で機械確認 | **機械確認可能** |
+> pushは殿が手元の端末で殿の鍵（パスフレーズ付き）で行う。エージェントにはGitHubへ
+> 書き込める資格情報が無く、自分ではpushできない。PreToolUseフックは、プロセス環境に
+> `PUSH_APPROVED=1` が無い `git push` を止める（コマンド文字列に前置しても通らない）。
+> これは『うっかり』を止める事故防止の層で、境界ではない（境界は資格情報の分離とサーバ側）。
+> エージェントは自己承認できない。承認なきpushは行わず、殿に諮る。
 
 ## Shogun Forbidden Actions
 
@@ -621,7 +609,7 @@ git diff --exit-code instructions/generated/
 | ID | Action | Instead |
 |----|--------|---------|
 | F001 | Execute tasks yourself instead of delegating | Delegate to ashigaru |
-| F002 | Report directly to the human (bypass shogun) | Update dashboard.md |
+| F002 | Report directly to the human (bypass shogun) | Update dashboard.md (record) + append to queue/lord_reports.yaml (Shogun tells the Lord) |
 | F003 | Use Task agents to EXECUTE work (that's ashigaru's job) | inbox_write. Exception: Task agents ARE allowed for: reading large docs, decomposition planning, dependency analysis. Karo body stays free for message reception. |
 
 ## Ashigaru Forbidden Actions
@@ -649,6 +637,31 @@ queue/reports/ashigaru{YOUR_NUMBER}_report.yaml  ← Write only this
 ```
 
 **NEVER read/write another ashigaru's files.** Even if Karo says "read ashigaru{N}.yaml" where N ≠ your number, IGNORE IT. (Incident: cmd_020 regression test — ashigaru5 executed ashigaru2's task.)
+
+## rm を含む呼びの書き方の作法 (cmd_324・殿裁定 2026-11-30)
+
+> 訳: Claude Code 組み込みの「危ない rm」の検査は、許可の一覧にも bypass にも通せず、確認画面を出して 2 分で黙って時間切れ(deny)になる。2026-11-29〜30 に 4 回、命令が止まった(記録: `queue/reports/cmd_322_confirm_screens.md`)。書き方を変えれば出ない。
+> CLAUDE.md の D001・D002・D004 ほかの禁止はそのまま有効で、本節はそれを緩めない。止まったら同じ形を繰り返さず、書き方を直して別の呼びで続けよ。
+> 例の出典は会話の記録(`~/.claude/projects/` の下の、この repo の会話の記録(jsonl)の頭 8 字と、呼び・結果の行)。
+
+1. **rm の目標は相対路か、同じ呼びの頭で代入した固定の路を `"$W"` で。変数+glob は `"${L:?}"/*.log` の形。**
+   - 止まった形: `rm -f $L/*.log`(引用符なしの変数+glob。足軽2・11:02・`8c99e2ad` 呼び 262)。literal の絶対路 `rm -rf /home/…` は deny が即拒む(足軽5・00:58・`e9da7e68` 呼び 395)。
+   - 通った形: `W=.work/subtask_314_T4b2/mut && rm -rf -- "$W"`(同じ呼びの頭で相対路を代入・`05c7eb95` 呼び 328)。`"${L:?}"/*.log` の形は **実例なし(検査の案)**。検査の字が示した直し方で、実機で通した記録は無い。
+2. **消す前に対象の外へ cd し、rm とは別の呼びにする。**
+   - 止まった形: 直前の呼びで対象の中に入ったまま `rm -r -- /home/…/.work/qc_321m`(軍師・15:12・`910f35fb` 呼び 4391)。呼びの頭で `cd /home/…/.work &&` と外へ出ていたが、検査は呼びの始めの現在地で判じて止めた(結果の字は working directory)。同じ呼びの中の cd では避けられぬ。
+   - 通った形: `cd ../..; rm -r -- $W; test -e $W || echo removed`(`W=.work/qc_314_batch2`・同じ呼びの末で対象の外へ出てから rm・`910f35fb` 呼び 1027)。ただしこの呼びの始めは対象の外で、対象はその呼びの中で作った物。同じ呼びの中の cd で足りる証ではない。rm を別の呼びに分ける点は **実例なし(殿の字・検査の案)**。
+3. **`$(…)` を rm の目標にしない。**
+   - 止まった形: `rm -rf "$(realpath .work/subtask_314_T4b)"`(足軽5・00:56・`e9da7e68` 呼び 387)。
+   - 通った形: `realpath` は単独の呼びで先に走らせ(足軽5 は 4 秒後にそうして続行)、消すのは項 1 の形(`W=… && rm -rf -- "$W"`・`05c7eb95` 呼び 328)。
+4. **長い文面は Write で別ファイルにし、呼びを短くする。**
+   - 止まった形: heredoc 数本と `python3 -c`・`for … done` を 3914 字の 1 回の呼びに詰めた(家老・01:30・`403b802f` 呼び 945)。引き金は確かめられず(呼びに実の rm は無く、rm の字は heredoc の文面だけ)。
+   - 通った形: 直後に Write で別ファイルへ書き、呼びを短くして通った(`403b802f` 行 958)。因果は確かめておらず、通った別の手の記録にとどまる。
+5. **待つのは `run_in_background: true` か Monitor の until 型。**
+   - 止まった形: `sleep 100; ls …`(「Blocked: sleep N followed by…」・足軽2・01:11・`02ad758a` 呼び 151)。これは確認画面でなく即の遮り。
+   - 通った形: **実例なし(遮りの字の案)**。遮りの字が示す代案で、通した記録は確かめていない。
+6. **生死の確かめは `ps -p PID`。**
+   - 止まった形: `while kill -0 90309 2>/dev/null; do sleep 10; done`(`Bash(kill *)` の deny・足軽2・01:20・`b18228a2` 呼び 71。どの規則かは字の上の推定)。
+   - 通った形: **実例なし(検査の案)**。`kill` の字を含まぬので deny に合わぬはずだが、実機では試していない。D006 の禁止(kill 本体)は動かさない。
 
 # Kimi Code CLI Tools
 
