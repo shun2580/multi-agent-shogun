@@ -2,6 +2,8 @@
 
 - 作成: 2026-12-02(足軽5・subtask_332d)
 - 更新: 2026-12-02(足軽5・subtask_338b。殿の決め(1)(4)・裁定 §5 の戻し方に合わせて直した)
+- 更新: 2026-12-02(画面で入れる値を今の決めに合わせて見直した)
+- 画面の操作(App の作成・peak-sim への導入・ルールセット)は、claude.ai の Claude が殿の Chrome で行い、押す前に殿の確認を取る(2026-12-02 の殿の決め)。秘密鍵のダウンロードと sudo は殿の手。「**未決**」と書いた値は、押す前の確認で殿が決める
 - 対象: 設計書(`docs/factory-design.md`)の段階3。GitHub App の作成、peak-sim への導入、main のルールセット、CODEOWNERS
 - 作り方: すべて docs.github.com の公式の記述を読んで起こした。各手順に出典の記号〔S1〕などを付け、末尾の「出典の一覧」に URL を並べた
 - 陣は GitHub の画面も API も触っていない。ここに書いた手順は画面で実際に動かして確かめたものではない。公式の記述に無い所・読みが割れる所は推し量らず「**未確認**」と書き、先頭の「殿が決めること」か「試験」に回した
@@ -15,15 +17,14 @@
 - 殿の決め: peak-sim は GitHub で既に Public。Public のまま進める。無料のプランでルールセットが使える(設計書「決定済み」)。旧版が置いた「private の peak-sim」「プランの確かめ」の前提は外した
 - 補足(設計書): private の製品でルールセットを使うには GitHub Pro 以上が要る。これは公式の「GitHub のプラン」の頁が、Pro の「Advanced tools and insights in private repositories」に「Required pull request reviewers」「Protected branches」「Code owners」を載せ、Free の一覧には載せぬこと〔S22〕と矛盾せぬ。金銭の判断は private の製品を載せる時に行う(peak-sim には要らぬ)
 - 公式の頁での裏付け: Public の repo の Free でルールセット・コードオーナーが強制されるという記述を、この書の作成時には公式の頁で見つけておらぬ(**未確認**・U1)。殿の決めを前提とし、試験 T1 で実際に見る
-- 帰結: 作業ブランチの push も公開になる。push 前の秘匿値・内部語の検査の関門は別 cmd(cmd_339)で作る。この書の範囲外
+- 帰結: 作業ブランチの push も公開になる。push 前の秘匿値・内部語の関門は `scripts/githooks/common/leak_gate.py`(登録簿で factory の製品だけに効く。設計書「手元の守り」)。この書の範囲外
 - 参考(private の repo の Actions。将来 private の製品を載せる時の目安): 含まれる実行量は Free が月 12 USD 分、Pro が月 18 USD 分。private の repo の標準ランナーはこの枠から引かれる〔S23〕
 
-### D2. 「秘密鍵の失効で全面停止」は、公式の文言のままでは成り立たぬ
+### D2. 「秘密鍵の失効で全面停止」は、公式の文言のままでは成り立たぬ(解決済み)
 
-- 設計書の「戻し方」は「秘密鍵を失効させれば GitHub を操作できなくなる」とする(殿が直した Q58 裁定 §5 は、既に「App の Suspend かアンインストール」に改まっている)
+- 戻し方は「GitHub App の Suspend かアンインストール」(設計書「決定済み」「戻し方」・Q58 裁定 §5)。秘密鍵の失効では戻らぬ
 - 公式は「You can remove a lost or compromised private key by deleting it, but you must regenerate a new key before you can delete the existing key.」と書く〔S5〕。つまり**鍵を 1 本しか持たぬ時、その 1 本は消せぬ**。鍵の削除は「漏れた鍵を新しい鍵に替える」ためで、「App を止める」ためではない
 - App を止める確かな手は、インストールの停止(Suspend)・アンインストール・App の削除である〔S6〕〔S7〕。「戻し方」はこちらを正にする。殿の決め(2026-12-02)・設計書「決定済み」・Q58 裁定 §5(`~/fable_ruling_20261202_q58_factory.md`)はこの形で揃っており、この書の §3・§7 も揃えた。「鍵の失効」は替える時の手として §3 に残す
-- 残る食い違い(殿の手番ではなく将軍・家老の直し): 設計書の「戻し方」の項(「秘密鍵を失効させれば…」)の字が、決め・裁定の字とまだ違う。この書は設計書に手を入れぬ
 
 ### D3. 必須チェックは「先に在らぬ名」では入れられぬ恐れが強い。順序と、Q58 の発効条件の字
 
@@ -32,7 +33,7 @@
 - CI・security・ai-review が実際に動くのは設計書の段階5(CI・security)・段階6(ai-review)。段階3(いま)では在らぬ
 - 殿の決め(2026-12-02): 必須チェックは**段階5で初めて動いた後**にルールセットへ足す(設計書「決定済み」)。よって段階3では、必須チェック**抜き**のルールセットを入れ、動いた後に必須へ足す(下の §4-4)
 - Q58 裁定 §2 も同じ字に直っている(段階3の条件は「PR 必須・force push と削除の禁止・App は迂回不可」。必須チェックは段階5で動いた後に足す)。以前ここに置いた「段階3の完了を必須チェック抜きで可とするか」の問いは、この決めで解けた
-- ai-review は設計書の段階6で初めて動く。決め・裁定の字は「段階5で初めて動いた後」とだけ書く。ai-review を必須へ足す時期は、動いた後(段階6の後)とするのが公式の制約(過去 7 日以内に成功したもの)に合う。字の確認は将軍・家老
+- **未決**(段階3の画面の値には影響せぬ): ai-review を必須へ足す時期。設計書「mainの保護」・決め・裁定の字は「段階5で(初めて動いた後に)足す」だが、ai-review が動くのは段階6。推し: ai-review は段階6で一度動いた後に足す(理由: 必須に選べるのは過去 7 日以内に成功したチェックだけ〔S17〕)
 
 ### D4. 殿の手の push を通す設定にするには、殿を迂回の一覧に入れる(Repository admin・Always allow)
 
@@ -40,7 +41,7 @@
 - 迂回に入れられる者に「Repository admins」「GitHub Apps」などが挙がる。各者の既定は「Always allow」で、直接 push もできる。「For pull requests only」は「直接 push はさせずに迂回を許す」ための選択肢〔S12〕
 - 設計書の「殿の手作業の push には影響しない設定」を実現する公式の記述上の手は、殿(Repository admin)を **Always allow** で迂回の一覧に入れること。**App は入れぬ**(設計書「bot はルールを迂回できない」)
 - 個人の repo の所有者が「Repository admin」の役に当たるかは公式に**記述が無い**(未確認)。試験 T3 で確かめる
-- 殿の手番: 殿を Always allow で入れてよいか(殿の push は、PR・必須チェック・CODEOWNERS のどれにも止められなくなる)を決める。入れぬなら、殿の手の push も PR 経由になる
+- **未決**(殿の手番): 殿を Always allow で入れてよいか(殿の push は、PR・必須チェック・CODEOWNERS のどれにも止められなくなる)を決める。入れぬなら、殿の手の push も PR 経由になる。推し: 入れる(Repository admin・Always allow。理由: 設計書「戻し方」の「殿の手作業の push には影響しない設定にする」に合う)
 
 ### D5. 承認 0 件と「コードオーナーの承認を要す」の両立(未確認・ダークの自動マージの成否に直結)
 
@@ -73,8 +74,8 @@
 殿の個人アカウントの下に作る。
 
 1. 右上のプロフィール画像 → Settings → 左の Developer settings → GitHub Apps → 「New GitHub App」〔S1〕。個人アカウントの App は Settings から入る〔S1〕
-2. 「GitHub App name」に名前を入れる。34 字まで、GitHub 全体で重ならぬ名〔S1〕
-3. 「Homepage URL」に完全な URL を入れる〔S1〕。必須かの明記は公式に無い(未確認)。画面が求めたら殿のプロフィールの URL などでよい
+2. 「GitHub App name」に名前を入れる。34 字まで、GitHub 全体で重ならぬ名〔S1〕。名は**未決**。推し: `shun2580-factory-bot`(理由: 持ち主と用途が分かり、公開の PR に出ても内輪の呼び名を含まぬ)。重なりで拒まれたら別の名を殿に確かめる
+3. 「Homepage URL」に完全な URL を入れる〔S1〕。必須かの明記は公式に無い(未確認)。値は**未決**。推し: `https://github.com/shun2580/peak-sim`(理由: App を入れる唯一の製品で、公開の URL)
 4. **Webhook**: 「Active」のチェックを外す〔S1〕。Active を外せば Webhook URL は要らぬ(Active の時だけ URL を入れる、という書き方)〔S1〕
 5. **Permissions**(Repository permissions のみ。各項目のプルダウンで Read-only / Read & write / No access を選ぶ〔S1〕)。「必要な最小限だけ選べ」と公式にある〔S2〕:
 
@@ -108,7 +109,7 @@
 ### App の id
 
 - 公式は「You can also find the app ID on the settings page for your app. The app ID is different from the client ID.」と書く〔S4〕。画面の**どこ**かは公式に記述が無い(未確認)。App の設定の頁(Developer settings → GitHub Apps → Edit)の上の方に「App ID」「Client ID」が並ぶ
-- JWT の `iss` には「The client ID or application ID of your GitHub App」を使える。公式は client ID を勧める〔S11〕。`/etc/shogun-factory/issue-token.conf` に書く値は「App の id」と決まっている(家老の取り決め)。`iss` に何を使うかは `scripts/factory/issue-token` の実装(別の足軽の作)に合わせる。食い違いがあれば将軍へ
+- JWT の `iss` には「The client ID or application ID of your GitHub App」を使える。公式は client ID を勧める〔S11〕。`/etc/shogun-factory/issue-token.conf` の `APP_ID` に書く値は「App ID」(`docs/factory/setup-key-boundary.md` 3-2)。`scripts/factory/issue-token` は `APP_ID` の値をそのまま `iss` に使う
 
 ### installation の id
 
@@ -164,8 +165,8 @@ peak-sim の repo の Settings → 左の「Code, planning, and automation」の
 ### 4-2. 設定する項目(必須チェック抜き)
 
 - 「Ruleset name」: 例 `main-protection`
-- 「Enforcement status」: 公式の作成の頁が挙げるのは **Active**(作った時から強制)と **Disabled**(強制せぬ)の 2 つ〔S12〕。「Evaluate」という状態は、公式の頁では別の規則の説明の中にだけ出る。個人アカウントで使えるかは未確認〔S12〕。設定を整える間は Disabled でよい
-- 「Bypass list」: D4 で殿が「入れる」と決めた時は、「Repository admin」の役を **Always allow** で入れる。迂回に入れられる者は管理者の役・書き込みの役・チーム・GitHub App などだが〔S12〕、**GitHub App は入れぬ**
+- 「Enforcement status」: 仕上がりの値は **Active**。公式の作成の頁が挙げるのは **Active**(作った時から強制)と **Disabled**(強制せぬ)の 2 つ〔S12〕。「Evaluate」という状態は、公式の頁では別の規則の説明の中にだけ出る。個人アカウントで使えるかは未確認〔S12〕。設定を整える間は Disabled でよい
+- 「Bypass list」: **未決**(D4。推しは入れる)。D4 で殿が「入れる」と決めた時は、「Repository admin」の役を **Always allow** で入れる。迂回に入れられる者は管理者の役・書き込みの役・チーム・GitHub App などだが〔S12〕、**GitHub App は入れぬ**
 - 「Target branches」: 「Add a target」で既定のブランチ(main)を対象にする〔S12〕
 - 規則(チェックを入れる物)。名は公式の規則の一覧による〔S13〕:
   - 「Restrict deletions」(削除の禁止): 既定で選択済み。迂回の権限の者だけが消せる〔S13〕
@@ -213,15 +214,15 @@ peak-sim の repo の Settings → 左の「Code, planning, and automation」の
 設計書「mainの保護」「セキュリティ検査」から: `.github/**`(CI の定義・Dependabot の設定・CODEOWNERS 自身)、依存関係の定義、秘匿値まわり。peak-sim は PHP(Laravel)の製品である。下の書き出しは**案**で、依存の定義ファイルの実在は将軍が peak-sim で確かめて直す。
 
 ```
-/.github/            @殿のGitHubユーザー名
-/composer.json       @殿のGitHubユーザー名
-/composer.lock       @殿のGitHubユーザー名
-/package.json        @殿のGitHubユーザー名
-/package-lock.json   @殿のGitHubユーザー名
-/.env*               @殿のGitHubユーザー名
+/.github/            @shun2580
+/composer.json       @shun2580
+/composer.lock       @shun2580
+/package.json        @shun2580
+/package-lock.json   @shun2580
+/.env*               @shun2580
 ```
 
-- `@殿のGitHubユーザー名` は殿の実のハンドルに置き換える(この書には書かぬ)
+- 所有者は `@shun2580`(殿のアカウント)
 - 行を足す前提: 殿が判断すべきパスは設計書の「ライト」の条件(CODEOWNERS のパスに触れる)と同じ集合。行を足す・減らすのは「守りを緩める/強める変更」ゆえ、`.github/` 配下で自身を縛る形になる
 
 ### 承認の流れ
@@ -231,7 +232,7 @@ peak-sim の repo の Settings → 左の「Code, planning, and automation」の
 
 ### 置く手順(殿の手の push)
 
-1. CODEOWNERS の案を将軍が peak-sim の作業場所で用意する(殿の確認の後に)
+1. CODEOWNERS は、エージェントが peak-sim の main に 1 commit で用意する(push はせぬ)
 2. **ルールセットを作る前**に、殿の手で main に push する(§4-1)
 3. push 後、ルールセットを作る
 
@@ -241,7 +242,7 @@ D1 に集約した。要点の再掲:
 
 - peak-sim は Public のまま進める(殿の決め 2026-12-02)。無料のプランでルールセットが使える(設計書)
 - Public の repo の Free でルールセット・コードオーナーが強制されることは、公式の頁ではこの書の作成時に確かめておらぬ(U1)。確かめは T1
-- 作業ブランチの push も公開になる。push 前の秘匿値・内部語の検査の関門は別 cmd(cmd_339)で作る
+- 作業ブランチの push も公開になる。push 前の秘匿値・内部語の関門は `scripts/githooks/common/leak_gate.py`
 - private の製品を載せる時は、Pro 以上が要る(設計書)。公式の「GitHub のプラン」の頁は、Pro の private repo の機能に「Protected branches」「Code owners」「Required pull request reviewers」を載せ、Free には載せぬ〔S22〕。金銭の判断はその時に殿が行う
 
 ## 試験(殿の手番・試験用の repo で)
