@@ -4,7 +4,7 @@
 - 対象: ファクトリーに 2 つ目以降の製品リポジトリを足す。設計は `docs/factory-design.md` の「決定済み」の「製品の追加(段階9)」
 - 方針: 流れは「将軍が用意 → 殿が sudo 1 行 → claude.ai の Claude が画面で App の導入先の追加とルールセットの読み込み」。Organization のルールセット(有料)は使わない。App を全リポジトリに入れる形は採らない。GitHub への作成と push は殿の手番
 - 確かめの度合い: この手順を、新しい製品で通しで打ったことはない。手元で試した命令と、試していない命令は、末尾の「未確認」に分けて書いた
-- `--add-project` は `scripts/factory/setup-key-boundary.sh` の物。書き起こした時は作業中の版を読んだ。打つ前に、commit 済みの版であることを確かめる(2)
+- `--add-project` は `scripts/factory/setup-key-boundary.sh` の物。本書は commit `9cf5f2e` の版と突き合わせた。打つ前に、commit 済みの版であることを確かめる(2)
 
 ## 流れ(誰が何を打つか)
 
@@ -198,15 +198,21 @@ sudo -k
 - 「新しく許す」が、足す id **だけ**であること
 - 「許しを外す」が出ていないこと
 - 登録簿の写しの差分が、足した塊だけであること。「正本 sha256」が上の値と同じこと
-- sudoers の差分が、足す製品の 2 行(`git`・`gh`)の追加で、既にある行の字が変わっていないこと。`*` が無いこと
+- sudoers の差分が、足す製品の 2 行(`git`・`gh`)の追加と、呼びの数を書いた注記 1 行(`# <利用者> may run exactly …`。製品が 1 つから 2 つになる時は `two` が `4` に替わる)の差し替えだけで、既にある発行の行の字が変わっていないこと。`*` が無いこと
 
 替わるのは、登録簿の写し(`/etc/shogun-factory/projects.yaml`)と sudoers(`/etc/sudoers.d/shogun-factory`)の 2 つだけ。
 
 ### この時点の合否の読み方
 
-`--add-project` は最後に合否を出し、製品ごとにトークンの発行を実際に打つ。**この時点では App が新しい repo にまだ入っていないため、足した製品の `git`・`gh` の発行 2 行は FAIL になり、`RESULT: FAIL` で終わる見込み**(推定。実で打っていない)。
+`--add-project` は最後に合否を出し、製品ごとにトークンの発行を実際に打つ。**この時点では App が新しい repo にまだ入っていないため、App ID・installation ID を入れた後の合否では、足した製品の `git`・`gh` の発行 2 行が FAIL になり、`RESULT: FAIL` で終わる見込み**(推定。実で打っていない)。出る字の形は次のとおり。
 
-- その 2 行**だけ**が FAIL なら、3 へ進み、4-1 で打ち直して PASS を確かめる。写しと sudoers は置かれたまま残る
+```text
+  FAIL  sudo -n -u ghapp issue-token <id> git: sudo は通ったが発行に失敗: issue-token: …
+  FAIL  sudo -n -u ghapp issue-token <id> gh: sudo は通ったが発行に失敗: issue-token: …
+RESULT: FAIL(2 件。上の FAIL の行を見よ)
+```
+
+- その 2 行**だけ**が FAIL なら、3 へ進み、App を入れた後に 4-1 の `--check` を打って PASS を確かめる。写しと sudoers は置かれたまま残る
 - ほかの行に FAIL があれば、進まない
 
 ## 3. 画面の 2 操作(claude.ai の Claude・押す前に殿の承認)
@@ -330,14 +336,14 @@ echo "exit=$?"
 
 ## 配線(どこから呼ばれ、何を読むか)
 
-行の番号は 2026-12-02 に読んだ時の物。`setup-key-boundary.sh` は作業中の版の番号。
+行の番号は 2026-12-02 に読んだ時の物。`setup-key-boundary.sh` は commit `9cf5f2e` の版の番号。
 
 | 物 | 呼ぶ者(file:line) | 読む物(file:line) |
 | --- | --- | --- |
-| `--add-project` | 殿の手の 1 行だけ。ほかの script は呼ばない。`scripts/factory/setup-key-boundary.sh:919`(引数)→ `:897`(`run_add_project`) | 登録簿の正本 `config/projects.yaml`(`:126`・`:502`)。読み方は据え付け済みの `issue-token`(`:492` の `preflight_add`)。sudoers の中身は `:157`、合否は `:761` |
+| `--add-project` | 殿の手の 1 行だけ。ほかの script は呼ばない。`scripts/factory/setup-key-boundary.sh:920`(引数)→ `:944`(呼び)→ `:898`(`run_add_project`) | 登録簿の正本 `config/projects.yaml`(`:126`・`:502`)。読み方は据え付け済みの `issue-token`(`:492` の `preflight_add`)。sudoers の中身は `:157`、合否は `:762` |
 | テンプレート `.work/factory-template/` | code からは呼ばれない。殿が GitHub に Template repository として置き、画面の「Use this template」で使う(1-1) | `.github/CODEOWNERS`・`.github/dependabot.yml` は GitHub が読む。`# ` を外すのは 1-4 の手 |
 | ルールセットの JSON | code からは呼ばれない。画面の「Import a ruleset」(3-2)。手順は `docs/factory/ruleset-main-protection.md:20-21` | `docs/factory/ruleset-main-protection.json:1-37` |
-| 内部語の関門 `leak_gate.py` | git の push → 共通の pre-push(`scripts/githooks/common/pre-push:256-261`)。写しを置くのは `scripts/githooks/common/install.sh:36,45-47` | 登録簿の在り処 `leak_gate.root`(`scripts/githooks/common/leak_gate.py:287-309`)→ 正本の `factory: true` と `path`(`:312-337`)。対象の判定は `:381-387`。登録簿に足すだけで効き、入れ直しは要らない |
+| 内部語の関門 `leak_gate.py` | git の push → 共通の pre-push(`scripts/githooks/common/pre-push:256-261`)。写しを置くのは `scripts/githooks/common/install.sh:37-39` | 登録簿の在り処 `leak_gate.root`(`scripts/githooks/common/leak_gate.py:287-309`)→ 正本の `factory: true` と `path`(`:312-337`)。対象の判定は `:381-387`。登録簿に足すだけで効き、入れ直しは要らない |
 | 登録簿の正本 `config/projects.yaml` | 手で書く(1-3) | `scripts/factory/git-credential-shogun-factory:97,100-145`(remote から id)・`scripts/factory/worktree.sh:41,53-86`(path・default_branch)・`scripts/pretooluse_git_push_block.sh:112,319-325`(push 先の一致)・関門・`--add-project` |
 | 登録簿の写し(root 持ち) | `--add-project` が置く | `scripts/factory/issue-token:99-132`(設定の `REGISTRY_PATH`)・`:156-205`(`factory: true` と remote) |
 | 発行の呼び | `scripts/factory/git-credential-shogun-factory:150-155`(git)・`scripts/factory/gh-factory:58-62`(gh) | sudoers の行(製品の id まで固定) |
