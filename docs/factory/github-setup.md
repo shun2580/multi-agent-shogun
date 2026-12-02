@@ -74,8 +74,8 @@
 殿の個人アカウントの下に作る。
 
 1. 右上のプロフィール画像 → Settings → 左の Developer settings → GitHub Apps → 「New GitHub App」〔S1〕。個人アカウントの App は Settings から入る〔S1〕
-2. 「GitHub App name」に名前を入れる。34 字まで、GitHub 全体で重ならぬ名〔S1〕。名は**未決**。推し: `shun2580-factory-bot`(理由: 持ち主と用途が分かり、公開の PR に出ても内輪の呼び名を含まぬ)。重なりで拒まれたら別の名を殿に確かめる
-3. 「Homepage URL」に完全な URL を入れる〔S1〕。必須かの明記は公式に無い(未確認)。値は**未決**。推し: `https://github.com/shun2580/peak-sim`(理由: App を入れる唯一の製品で、公開の URL)
+2. 「GitHub App name」に名前を入れる。34 字まで、GitHub 全体で重ならぬ名〔S1〕。名は `shun2580-factory-bot` に決めた(家老の裁き・2026-12-02。理由: 持ち主と用途が分かり、公開の PR に出ても内輪の呼び名を含まぬ)。重なりで拒まれたら別の名を殿に確かめる
+3. 「Homepage URL」に完全な URL を入れる〔S1〕。必須かの明記は公式に無い(未確認)。値は `https://github.com/shun2580/peak-sim` に決めた(家老の裁き・2026-12-02。理由: App を入れる唯一の製品で、公開の URL)
 4. **Webhook**: 「Active」のチェックを外す〔S1〕。Active を外せば Webhook URL は要らぬ(Active の時だけ URL を入れる、という書き方)〔S1〕
 5. **Permissions**(Repository permissions のみ。各項目のプルダウンで Read-only / Read & write / No access を選ぶ〔S1〕)。「必要な最小限だけ選べ」と公式にある〔S2〕:
 
@@ -211,16 +211,7 @@ peak-sim の repo の Settings → 左の「Code, planning, and automation」の
 
 ### 殿として登録するパス
 
-設計書「mainの保護」「セキュリティ検査」から: `.github/**`(CI の定義・Dependabot の設定・CODEOWNERS 自身)、依存関係の定義、秘匿値まわり。peak-sim は PHP(Laravel)の製品である。下の書き出しは**案**で、依存の定義ファイルの実在は将軍が peak-sim で確かめて直す。
-
-```
-/.github/            @shun2580
-/composer.json       @shun2580
-/composer.lock       @shun2580
-/package.json        @shun2580
-/package-lock.json   @shun2580
-/.env*               @shun2580
-```
+設計書「mainの保護」「セキュリティ検査」から: `.github/**`(CI の定義・Dependabot の設定・CODEOWNERS 自身)、依存関係の定義、秘匿値まわり。peak-sim は PHP(Laravel)の製品である。実物は peak-sim の `.github/CODEOWNERS` を正とする(ここに全文は貼らぬ。実物の行は peak-sim で直接読むこと)。
 
 - 所有者は `@shun2580`(殿のアカウント)
 - 行を足す前提: 殿が判断すべきパスは設計書の「ライト」の条件(CODEOWNERS のパスに触れる)と同じ集合。行を足す・減らすのは「守りを緩める/強める変更」ゆえ、`.github/` 配下で自身を縛る形になる
