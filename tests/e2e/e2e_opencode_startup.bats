@@ -1,12 +1,12 @@
 #!/usr/bin/env bats
 # ═══════════════════════════════════════════════════════════════
-# E2E-009: OpenCode CLI task startup after /new
+# E2E-009: OpenCode CLI and the key gate of inbox_watcher
 # ═══════════════════════════════════════════════════════════════
-# Validates that inbox_watcher correctly handles OpenCode CLI agents:
-#   1. Sends /new for context reset
-#   2. Does NOT send a startup prompt because OpenCode loads role via --agent
-#   3. Sends a normal inbox nudge so the agent processes the assigned task
-#   4. Watcher log shows the OpenCode-specific /new path
+# Dormant CLI: restore the original /new and task-done checks when OpenCode is revived.
+# While the watcher cannot judge the OpenCode screen, it must:
+#   1. Withhold the /new context reset and the inbox nudge (KEY-WITHHELD)
+#   2. Leave the pane, the task and the unread message untouched
+#   3. Not send a startup prompt
 # ═══════════════════════════════════════════════════════════════
 
 # bats file_tags=e2e
@@ -49,10 +49,10 @@ dump_watcher_log() {
 }
 
 # ═══════════════════════════════════════════════════════════════
-# E2E-009-A: OpenCode agent resets with /new and processes the assigned task
+# E2E-009-A: no key reaches an OpenCode pane whose screen cannot be judged
 # ═══════════════════════════════════════════════════════════════
 
-@test "E2E-009-A: OpenCode /new reset triggers task processing via inbox_watcher" {
+@test "E2E-009-A: OpenCode keys are withheld (dormant CLI; restore the original checks on revival)" {
     local ashigaru1_pane
     ashigaru1_pane=$(pane_target 1)
 
@@ -70,39 +70,39 @@ dump_watcher_log() {
     bash "$E2E_QUEUE/scripts/inbox_write.sh" "ashigaru1" \
         "タスクYAMLを読んで作業開始せよ。" "task_assigned" "karo"
 
-    # 4. Start inbox_watcher with OpenCode CLI type
+    # 4. Remember the pane, then start inbox_watcher with OpenCode CLI type
+    run wait_for_pane_text "$ashigaru1_pane" "Ask anything" 10
+    assert_success
+    local pane_before pane_after
+    pane_before=$(tmux capture-pane -t "$ashigaru1_pane" -p -J -S -)
+
     local watcher_pid log_file
     watcher_pid=$(start_inbox_watcher "ashigaru1" 1 "opencode")
     log_file="${E2E_SCRATCH:?E2E_SCRATCH unset}/e2e_inbox_watcher_ashigaru1_$$.log"
 
-    # 5. Wait for task to complete
-    run wait_for_yaml_value "$E2E_QUEUE/queue/tasks/ashigaru1.yaml" "task.status" "done" 45
-    if [ "$status" -ne 0 ]; then
-        dump_watcher_log "$log_file"
-    fi
+    # 5. Let the watcher run past both escalation timers (10s and 20s)
+    sleep 30
+    dump_watcher_log "$log_file"
+
+    # 6. Both the context reset and the nudge are withheld
+    run grep "KEY-WITHHELD.*port=context-reset screen=undetermined" "$log_file"
     assert_success
 
-    # 6. Verify report was written
-    run wait_for_file "$E2E_QUEUE/queue/reports/ashigaru1_report.yaml" 10
+    run grep "KEY-WITHHELD.*port=nudge screen=undetermined" "$log_file"
     assert_success
 
-    # 7. Verify report content
-    assert_yaml_field "$E2E_QUEUE/queue/reports/ashigaru1_report.yaml" "status" "done"
-    assert_yaml_field "$E2E_QUEUE/queue/reports/ashigaru1_report.yaml" "task_id" "subtask_test_001a"
+    run grep "CONTEXT-RESET.*Sending /new" "$log_file"
+    assert_failure
 
-    # 8. Verify OpenCode does NOT receive a startup prompt; --agent handles bootstrap
     run grep "Sending startup prompt" "$log_file"
     assert_failure
 
-    run grep "CONTEXT-RESET.*Sending /new" "$log_file"
-    assert_success
-
-    # 9. Verify the OpenCode-style mock prompt appeared in the pane output
-    run wait_for_pane_text "$ashigaru1_pane" "Ask anything" 10
-    if [ "$status" -ne 0 ]; then
-        dump_watcher_log "$log_file"
-    fi
-    assert_success
+    # 7. Nothing was typed into the pane, and the work is still waiting
+    pane_after=$(tmux capture-pane -t "$ashigaru1_pane" -p -J -S -)
+    assert_equal "$pane_after" "$pane_before"
+    assert_yaml_field "$E2E_QUEUE/queue/tasks/ashigaru1.yaml" "task.status" "assigned"
+    assert [ ! -e "$E2E_QUEUE/queue/reports/ashigaru1_report.yaml" ]
+    assert_inbox_unread_count "$E2E_QUEUE/queue/inbox/ashigaru1.yaml" 1
 
     # Cleanup
     stop_inbox_watcher "$watcher_pid"
