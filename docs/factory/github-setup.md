@@ -41,7 +41,7 @@
 - 迂回に入れられる者に「Repository admins」「GitHub Apps」などが挙がる。各者の既定は「Always allow」で、直接 push もできる。「For pull requests only」は「直接 push はさせずに迂回を許す」ための選択肢〔S12〕
 - 設計書の「殿の手作業の push には影響しない設定」を実現する公式の記述上の手は、殿(Repository admin)を **Always allow** で迂回の一覧に入れること。**App は入れぬ**(設計書「bot はルールを迂回できない」)
 - 個人の repo の所有者が「Repository admin」の役に当たるかは公式に**記述が無い**(未確認)。試験 T3 で確かめる
-- **未決**(殿の手番): 殿を Always allow で入れてよいか(殿の push は、PR・必須チェック・CODEOWNERS のどれにも止められなくなる)を決める。入れぬなら、殿の手の push も PR 経由になる。推し: 入れる(Repository admin・Always allow。理由: 設計書「戻し方」の「殿の手作業の push には影響しない設定にする」に合う)
+- **決定**(2026-12-02): 殿(Repository admin)を Always allow で迂回の一覧に入れる。GitHub App は入れぬ。代償: 殿の push は PR・必須チェック・CODEOWNERS のどれにも止められぬ。個人の repo の所有者が Repository admin に当たるかは、上の通り**未確認**のまま残し、T3 で確かめる
 
 ### D5. 承認 0 件と「コードオーナーの承認を要す」の両立(未確認・ダークの自動マージの成否に直結)
 
@@ -59,7 +59,7 @@
 
 | 順 | 何を | 節 |
 | --- | --- | --- |
-| 0 | D4〜D6 の判断(D1〜D3 は殿の決めで解決済み) | 上 |
+| 0 | D5・D6 の判断(D1〜D4 は殿の決めで解決済み) | 上 |
 | 1 | 試験用の public repo(peak-sim と同じ条件)を 1 つ作り、試験 T1〜T3 で未確認を潰す。T4 は段階5以降 | 試験 |
 | 2 | GitHub App を作る | §1 |
 | 3 | 秘密鍵を作り、鍵の境界の置き場へ移す | §3 |
