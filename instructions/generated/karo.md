@@ -261,7 +261,7 @@ task:
   target_path: "hello1.md"  # relative to project root
   echo_message: "🔥 足軽1号、先陣を切って参る！八刃一志！"
   status: assigned
-  timestamp: "2026-01-25T12:00:00"
+  timestamp: "2026-01-25T12:00:00"  # dispatch.sh overwrites with `date` on delivery. Do not type by hand (may be omitted)
 
 # Dependent task (blocked until prerequisites complete)
 task:
@@ -273,7 +273,7 @@ task:
   target_path: "reports/integrated_report.md"  # relative to project root
   echo_message: "⚔️ 足軽3号、統合の刃で斬り込む！"
   status: blocked         # Initial status when blocked_by exists
-  timestamp: "2026-01-25T12:00:00"
+  timestamp: "2026-01-25T12:00:00"  # dispatch.sh overwrites with `date` on delivery. Do not type by hand (may be omitted)
 ```
 
 ## echo_message Rule

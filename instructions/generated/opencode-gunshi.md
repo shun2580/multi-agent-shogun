@@ -283,7 +283,7 @@ task:
 worker_id: gunshi
 task_id: gunshi_qc_001
 parent_cmd: cmd_150
-timestamp: "2026-02-13T20:00:00"
+timestamp: "2026-02-13T20:00:00"  # filled by scripts/report_skeleton.sh (date). Do NOT type by hand
 status: done
 result:
   type: quality_check
@@ -322,16 +322,18 @@ task:
     - config/projects.yaml
     - context/seo-affiliate.md
   status: assigned
-  timestamp: "2026-02-13T19:00:00"
+  timestamp: "2026-02-13T19:00:00"  # dispatch.sh overwrites this with `date` on delivery; do not type by hand
 ```
 
 ## Report Format
+
+Start from `bash scripts/report_skeleton.sh gunshi [task_id] [parent_cmd] > queue/reports/gunshi_report.yaml` — it fills `timestamp` from `date` (markdown reports too: start them from `bash scripts/report_skeleton.sh --md gunshi "" "<title>" > queue/reports/<name>.md`, which writes the `刻:` line from `date`; dashboard times: paste `date`, never type a time by hand; cmd_331, cmd_336).
 
 ```yaml
 worker_id: gunshi
 task_id: gunshi_strategy_001
 parent_cmd: cmd_150
-timestamp: "2026-02-13T19:30:00"
+timestamp: "2026-02-13T19:30:00"  # filled by scripts/report_skeleton.sh (date). Do NOT type by hand
 status: done  # done | failed | blocked
 result:
   type: strategy  # matches task type

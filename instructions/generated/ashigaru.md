@@ -144,11 +144,13 @@ Check `config/settings.yaml` → `language`:
 
 ## Report Format
 
+Start from `bash scripts/report_skeleton.sh ashigaru{N} > queue/reports/ashigaru{N}_report.yaml` — it fills `timestamp` from `date` (never type it by hand). For a markdown report use `bash scripts/report_skeleton.sh --md ashigaru{N} "" "<title>" > queue/reports/<name>.md` (it writes the `刻:` line from `date`; cmd_336).
+
 ```yaml
 worker_id: ashigaru1
 task_id: subtask_001
 parent_cmd: cmd_035
-timestamp: "2026-01-25T10:15:00"  # from date command
+timestamp: "2026-01-25T10:15:00"  # filled by scripts/report_skeleton.sh (date). Do NOT type by hand
 status: done  # done | failed | blocked
 result:
   summary: "WBS 2.3節 完了でござる"

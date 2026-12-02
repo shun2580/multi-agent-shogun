@@ -187,11 +187,13 @@ north_star_alignment:
 
 ## Report Format
 
+Start from `bash scripts/report_skeleton.sh gunshi [task_id] [parent_cmd] > queue/reports/gunshi_report.yaml` — it fills `timestamp` from `date` (never type it by hand). For a markdown report use `bash scripts/report_skeleton.sh --md gunshi "" "<title>" > queue/reports/<name>.md` (it writes the `刻:` line from `date`; cmd_336).
+
 ```yaml
 worker_id: gunshi
 task_id: gunshi_strategy_001
 parent_cmd: cmd_150
-timestamp: "2026-02-13T19:30:00"
+timestamp: "2026-02-13T19:30:00"  # filled by scripts/report_skeleton.sh (date). Do NOT type by hand
 status: done  # done | failed | blocked
 result:
   type: strategy  # strategy | analysis | design | evaluation | decomposition
