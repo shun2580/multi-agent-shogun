@@ -19,7 +19,6 @@
 setup_file() {
     export PROJECT_ROOT="$(cd "$(dirname "$BATS_TEST_FILENAME")/../.." && pwd)"
     export BUILD_SCRIPT="$PROJECT_ROOT/scripts/build_instructions.sh"
-    export OUTPUT_DIR="$PROJECT_ROOT/instructions/generated"
 
     # パーツディレクトリの存在確認（前提条件）
     [ -d "$PROJECT_ROOT/instructions/roles" ] || return 1
@@ -27,13 +26,31 @@ setup_file() {
     [ -d "$PROJECT_ROOT/instructions/cli_specific" ] || return 1
 
     # ビルド実行（全テストの前に1回のみ）
+    # 出力先は試験専用の一時の箱(repo 内の追われぬ .work/ の下)。本物の
+    # instructions/generated/・AGENTS.md・.github/・agents/・.opencode/ へは書かない(cmd_336)。
+    # 同期ガードで生成を拒否された写しは、実の build と同じく既存の写しが残る形にするため、
+    # 追跡中の写しを箱へ先に写しておく。
+    mkdir -p "$PROJECT_ROOT/.work"
+    export BUILD_OUT="$(mktemp -d "$PROJECT_ROOT/.work/bats_build_out.XXXXXX")"
+    export BUILD_OUTPUT_ROOT="$BUILD_OUT"
+    export OUTPUT_DIR="$BUILD_OUT/instructions/generated"
+    mkdir -p "$OUTPUT_DIR"
+    cp -p "$PROJECT_ROOT"/instructions/generated/*.md "$OUTPUT_DIR/"
+
     bash "$BUILD_SCRIPT" > /dev/null 2>&1 || true
+}
+
+teardown_file() {
+    # 一時の箱は .work/bats_build_out.* の名前のものだけを消す
+    case "${BUILD_OUT:-}" in
+        "$PROJECT_ROOT"/.work/bats_build_out.*) rm -rf "$BUILD_OUT" ;;
+    esac
 }
 
 setup() {
     PROJECT_ROOT="$(cd "$(dirname "$BATS_TEST_FILENAME")/../.." && pwd)"
     BUILD_SCRIPT="$PROJECT_ROOT/scripts/build_instructions.sh"
-    OUTPUT_DIR="$PROJECT_ROOT/instructions/generated"
+    OUTPUT_DIR="$BUILD_OUT/instructions/generated"
 }
 
 # =============================================================================
@@ -122,7 +139,7 @@ setup() {
 @test "opencode: generated markdown is LF-only and has no trailing whitespace [R6]" {
     local file
 
-    for file in "$OUTPUT_DIR"/opencode-*.md "$PROJECT_ROOT"/.opencode/agents/*.md; do
+    for file in "$OUTPUT_DIR"/opencode-*.md "$BUILD_OUT"/.opencode/agents/*.md; do
         [ -f "$file" ] || continue
 
         if LC_ALL=C grep -n $'\r' "$file"; then
@@ -279,11 +296,11 @@ setup() {
 # =============================================================================
 
 @test "agents: AGENTS.md generated [Phase 2+3]" {
-    [ -f "$PROJECT_ROOT/AGENTS.md" ]
+    [ -f "$BUILD_OUT/AGENTS.md" ]
 }
 
 @test "agents: AGENTS.md contains Codex-specific content [Phase 2+3]" {
-    [ -f "$PROJECT_ROOT/AGENTS.md" ] && grep -qi "codex\|agent" "$PROJECT_ROOT/AGENTS.md"
+    [ -f "$BUILD_OUT/AGENTS.md" ] && grep -qi "codex\|agent" "$BUILD_OUT/AGENTS.md"
 }
 
 # =============================================================================
@@ -307,11 +324,11 @@ setup() {
 }
 
 @test "opencode-agent: .opencode/agents/shogun.md generated [R6]" {
-    [ -f "$PROJECT_ROOT/.opencode/agents/shogun.md" ]
+    [ -f "$BUILD_OUT/.opencode/agents/shogun.md" ]
 }
 
 @test "opencode-agent: generated agent frontmatter contains permission section [R6]" {
-    grep -q '^permission:' "$PROJECT_ROOT/.opencode/agents/shogun.md"
+    grep -q '^permission:' "$BUILD_OUT/.opencode/agents/shogun.md"
 }
 
 @test "opencode-agent: tracked agent frontmatter excludes runtime routing [R6]" {
@@ -320,7 +337,7 @@ from pathlib import Path
 import os
 import yaml
 
-project_root = Path(os.environ["PROJECT_ROOT"])
+project_root = Path(os.environ["BUILD_OUT"])
 agents_dir = project_root / ".opencode" / "agents"
 for path in sorted(agents_dir.glob("*.md")):
     if path.name.endswith("-runtime.md"):
@@ -338,7 +355,7 @@ from pathlib import Path
 import os
 import yaml
 
-project_root = Path(os.environ["PROJECT_ROOT"])
+project_root = Path(os.environ["BUILD_OUT"])
 text = (project_root / ".opencode/agents/ashigaru1.md").read_text(encoding="utf-8")
 parts = text.split("---", 2)
 frontmatter = yaml.safe_load(parts[1])
@@ -368,7 +385,7 @@ from pathlib import Path
 import os
 import yaml
 
-agents_dir = Path(os.environ["PROJECT_ROOT"]) / ".opencode/agents"
+agents_dir = Path(os.environ["BUILD_OUT"]) / ".opencode/agents"
 for path in sorted(agents_dir.glob("*.md")):
     text = path.read_text(encoding="utf-8")
     frontmatter = yaml.safe_load(text.split("---", 2)[1])
@@ -384,7 +401,7 @@ from pathlib import Path
 import os
 import yaml
 
-path = Path(os.environ["PROJECT_ROOT"]) / ".opencode/agents/shogun.md"
+path = Path(os.environ["BUILD_OUT"]) / ".opencode/agents/shogun.md"
 text = path.read_text(encoding="utf-8")
 frontmatter = yaml.safe_load(text.split("---", 2)[1])
 perm = frontmatter["permission"]
@@ -402,7 +419,7 @@ from pathlib import Path
 import os
 import yaml
 
-agents_dir = Path(os.environ["PROJECT_ROOT"]) / ".opencode/agents"
+agents_dir = Path(os.environ["BUILD_OUT"]) / ".opencode/agents"
 for path in sorted(agents_dir.glob("*.md")):
     text = path.read_text(encoding="utf-8")
     frontmatter = yaml.safe_load(text.split("---", 2)[1])
@@ -452,12 +469,12 @@ PYEOF
 # =============================================================================
 
 @test "copilot-inst: .github/copilot-instructions.md generated [Phase 2+3]" {
-    [ -f "$PROJECT_ROOT/.github/copilot-instructions.md" ]
+    [ -f "$BUILD_OUT/.github/copilot-instructions.md" ]
 }
 
 @test "copilot-inst: contains Copilot-specific content [Phase 2+3]" {
-    [ -f "$PROJECT_ROOT/.github/copilot-instructions.md" ] && \
-        grep -qi "copilot" "$PROJECT_ROOT/.github/copilot-instructions.md"
+    [ -f "$BUILD_OUT/.github/copilot-instructions.md" ] && \
+        grep -qi "copilot" "$BUILD_OUT/.github/copilot-instructions.md"
 }
 
 # =============================================================================
@@ -473,33 +490,33 @@ PYEOF
 
 @test "codex-clear: AGENTS.md has no /clear Recovery section" {
     # /clear Recoveryは/new Recoveryに変換されるべき
-    run grep -c "## /clear Recovery" "$PROJECT_ROOT/AGENTS.md"
+    run grep -c "## /clear Recovery" "$BUILD_OUT/AGENTS.md"
     [ "$output" = "0" ]
 }
 
 @test "codex-clear: AGENTS.md has /new Recovery section" {
-    grep -q "## /new Recovery" "$PROJECT_ROOT/AGENTS.md"
+    grep -q "## /new Recovery" "$BUILD_OUT/AGENTS.md"
 }
 
 @test "codex-clear: AGENTS.md has no 'Forbidden after /clear'" {
-    run grep -c "Forbidden after /clear" "$PROJECT_ROOT/AGENTS.md"
+    run grep -c "Forbidden after /clear" "$BUILD_OUT/AGENTS.md"
     [ "$output" = "0" ]
 }
 
 @test "codex-clear: AGENTS.md has no 'sends \`/clear\` + Enter via send-keys' (unconverted)" {
     # 変換済みは「sends /new + Enter」になっているべき
-    run grep -c 'sends `/clear` + Enter via send-keys$' "$PROJECT_ROOT/AGENTS.md"
+    run grep -c 'sends `/clear` + Enter via send-keys$' "$BUILD_OUT/AGENTS.md"
     [ "$output" = "0" ]
 }
 
 @test "codex-clear: AGENTS.md has no 'delivers \`/clear\` to the agent' (unconverted)" {
     # 変換済みは「delivers /new to the agent」になっているべき
-    run grep -c 'delivers `/clear` to the agent →' "$PROJECT_ROOT/AGENTS.md"
+    run grep -c 'delivers `/clear` to the agent →' "$BUILD_OUT/AGENTS.md"
     [ "$output" = "0" ]
 }
 
 @test "codex-clear: AGENTS.md has no '/clear wipes old context'" {
-    run grep -c '`/clear` wipes old context' "$PROJECT_ROOT/AGENTS.md"
+    run grep -c '`/clear` wipes old context' "$BUILD_OUT/AGENTS.md"
     [ "$output" = "0" ]
 }
 

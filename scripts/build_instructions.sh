@@ -12,7 +12,11 @@ declare -a SYNC_GUARD_SKIPPED=()
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT_DIR="$(dirname "$SCRIPT_DIR")"
 PARTS_DIR="$ROOT_DIR/instructions"
-OUTPUT_DIR="$ROOT_DIR/instructions/generated"
+# Output root (cmd_336): where generated files are written. Defaults to the
+# repository root. Tests set BUILD_OUTPUT_ROOT to a scratch directory so a
+# build never touches the tracked copies. Inputs are always read from ROOT_DIR.
+OUT_ROOT="${BUILD_OUTPUT_ROOT:-$ROOT_DIR}"
+OUTPUT_DIR="$OUT_ROOT/instructions/generated"
 
 mkdir -p "$OUTPUT_DIR"
 
@@ -197,7 +201,7 @@ build_instruction_file "antigravity" "gunshi" "antigravity-gunshi.md" || SYNC_GU
 # Codex CLIはリポジトリルートのAGENTS.mdを自動読み込みする。
 # CLAUDE.mdを正本とし、Claude固有部分をCodex固有に置換して生成。
 generate_agents_md() {
-    local output_path="$ROOT_DIR/AGENTS.md"
+    local output_path="$OUT_ROOT/AGENTS.md"
     local claude_md="$ROOT_DIR/CLAUDE.md"
 
     echo "Generating: AGENTS.md (Codex auto-load)"
@@ -240,7 +244,7 @@ generate_agents_md() {
 # GitHub Copilot CLIは .github/copilot-instructions.md を自動読み込みする。
 # CLAUDE.mdを正本とし、Claude固有部分をCopilot固有に置換して生成。
 generate_copilot_instructions() {
-    local github_dir="$ROOT_DIR/.github"
+    local github_dir="$OUT_ROOT/.github"
     local output_path="$github_dir/copilot-instructions.md"
     local claude_md="$ROOT_DIR/CLAUDE.md"
 
@@ -276,7 +280,7 @@ generate_copilot_instructions() {
 # Kimi K2 CLIは agents/default/agent.yaml + system.md を自動読み込みする。
 # CLAUDE.mdを正本とし、Claude固有部分をKimi固有に置換して生成。
 generate_kimi_instructions() {
-    local agents_dir="$ROOT_DIR/agents/default"
+    local agents_dir="$OUT_ROOT/agents/default"
     local system_md_path="$agents_dir/system.md"
     local agent_yaml_path="$agents_dir/agent.yaml"
     local claude_md="$ROOT_DIR/CLAUDE.md"
@@ -339,7 +343,7 @@ EOFYAML
 # Arguments: none
 # Returns: 0 on success, 1 if generation is skipped or unavailable
 generate_opencode_agents() {
-    local agents_dir="$ROOT_DIR/.opencode/agents"
+    local agents_dir="$OUT_ROOT/.opencode/agents"
     local permissions_file="${OPENCODE_PERMISSIONS_FILE:-$ROOT_DIR/config/opencode-permissions.yaml}"
     local python_bin
 
@@ -646,10 +650,10 @@ echo "Generated instruction files:"
 ls -lh "$OUTPUT_DIR"/*.md
 echo ""
 echo "CLI auto-load files:"
-[ -f "$ROOT_DIR/AGENTS.md" ] && ls -lh "$ROOT_DIR/AGENTS.md"
-[ -f "$ROOT_DIR/.github/copilot-instructions.md" ] && ls -lh "$ROOT_DIR/.github/copilot-instructions.md"
-[ -f "$ROOT_DIR/agents/default/system.md" ] && ls -lh "$ROOT_DIR/agents/default/system.md"
-[ -f "$ROOT_DIR/agents/default/agent.yaml" ] && ls -lh "$ROOT_DIR/agents/default/agent.yaml"
+[ -f "$OUT_ROOT/AGENTS.md" ] && ls -lh "$OUT_ROOT/AGENTS.md"
+[ -f "$OUT_ROOT/.github/copilot-instructions.md" ] && ls -lh "$OUT_ROOT/.github/copilot-instructions.md"
+[ -f "$OUT_ROOT/agents/default/system.md" ] && ls -lh "$OUT_ROOT/agents/default/system.md"
+[ -f "$OUT_ROOT/agents/default/agent.yaml" ] && ls -lh "$OUT_ROOT/agents/default/agent.yaml"
 echo ""
 echo "OpenCode agent definitions:"
-ls -lh "$ROOT_DIR/.opencode/agents/"*.md 2>/dev/null || echo "  (none)"
+ls -lh "$OUT_ROOT/.opencode/agents/"*.md 2>/dev/null || echo "  (none)"
