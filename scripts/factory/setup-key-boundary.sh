@@ -110,7 +110,7 @@ init_env() {
 
     local c
     for c in useradd passwd getent install visudo runuser sudo openssl python3 stat \
-        sha256sum cmp diff mktemp realpath chown chmod; do
+        sha256sum cmp diff mktemp realpath chown chmod find; do
         command -v "$c" >/dev/null 2>&1 || die "必要な命令が無い: $c"
     done
 
@@ -236,6 +236,14 @@ key_parses() { openssl pkey -in "$1" -passin pass: -noout </dev/null >/dev/null 
 source_parses() { as_user openssl pkey -in "$1" -passin pass: -noout </dev/null >/dev/null 2>&1; }
 read_source() { as_user cat -- "$1" </dev/null; }
 
+# 元の .pem が Windows のドライブ(/mnt の下)に在るか。試験では /mnt の頭にも $R が付く
+source_on_windows() {
+    case "$KEY_SOURCE_REAL" in
+        "$R"/mnt/*) return 0 ;;
+    esac
+    return 1
+}
+
 # 元の .pem の形を確かめる(中身は出さぬ)
 check_key_source() {
     local f="$1" real
@@ -340,7 +348,11 @@ show_plan() {
         say "2. 鍵の置き場 $KEY_DIR (0700 $GHAPP)を作り、次の .pem を $KEY (0600 $GHAPP)へ写す"
         say "     元: $KEY_SOURCE"
         [ -e "$KEY" ] && say "     ※ 据え付け済みの鍵は、この鍵に差し替わる"
-        say "     写しを確かめた後、元の 1 ファイルを消す(shred -u。無ければ rm)"
+        if source_on_windows; then
+            say "     写しを確かめた後、元の 1 ファイルを消す(/mnt の下ゆえ shred は使わず rm)"
+        else
+            say "     写しを確かめた後、元の 1 ファイルを消す(shred -u。無ければ rm)"
+        fi
     else
         say "2. ※ 元の .pem は無い: $KEY_SOURCE"
         say "     据え付け済みの鍵 $KEY をそのまま使う(鍵は替わらぬ・何も消さぬ)"
@@ -390,6 +402,48 @@ apply_user() {
     say "OK 1 利用者 $GHAPP"
 }
 
+# 元の 1 ファイルだけを、元の利用者の権で消す(root の権で他を壊さぬ)
+remove_source() {
+    local ino rc=0
+    if source_on_windows; then
+        # NTFS の上の shred -u(uutils)は、改名した後に panic して残りを置いて行く
+        as_user rm -f -- "$KEY_SOURCE" </dev/null || die "元の .pem を rm で消せなかった"
+        say "   元の .pem は /mnt の下(Windows の NTFS)ゆえ rm で消した(確実な消去ではない)"
+    elif command -v shred >/dev/null 2>&1; then
+        ino="$(as_user stat -c '%i' -- "$KEY_SOURCE" </dev/null)" || die "元の .pem を調べられぬ。元は消さぬ"
+        as_user shred -u -- "$KEY_SOURCE" </dev/null || rc=$?
+        if [ "$rc" -ne 0 ]; then
+            report_shred_leftover "$ino"
+            die "元の .pem を shred で消せなかった(exit=$rc)"
+        fi
+    else
+        as_user rm -f -- "$KEY_SOURCE" </dev/null || die "元の .pem を rm で消せなかった"
+    fi
+    [ ! -e "$KEY_SOURCE" ] || die "元の .pem がまだ在る"
+}
+
+# shred が失敗した後の知らせ。shred は消す前に名を 0 の並びへ変えて行くので、元の名が
+# 無くても実体が残りうる。改名では番号(inode)が変わらぬゆえ、それで元の置き場を探す。
+# 見つけた物は消さぬ(消すかは、読んだ人が決める)
+report_shred_leftover() {
+    local ino="$1" dir found rc=0
+    dir="$(dirname -- "$KEY_SOURCE_REAL")"
+    found="$(as_user find "$dir" -maxdepth 1 -type f -inum "$ino" </dev/null)" || rc=$?
+    {
+        printf '\n%s: shred が失敗した。鍵の写しは済み、元との一致も確かめてある: %s\n' "$NAME" "$KEY"
+        if [ -n "$found" ]; then
+            printf '元の .pem の実体が、次の路に残っている(エージェントから読める場所):\n'
+            printf '%s\n' "$found" | sed 's/^/    /'
+        elif [ "$rc" -eq 0 ]; then
+            printf '元の置き場に、元の .pem の実体は見つからなかった: %s\n' "$dir"
+        else
+            printf '元の置き場を調べられなかった: %s\n' "$dir"
+            printf '0 の並びの名(長さは元の名まで)のファイルが残っていないかを見よ。\n'
+        fi
+        printf 'この script は残りを消さぬ。確かめて消すかを決めてから、同じ行を打ち直せ(元の名が無ければ、据え付け済みの鍵を使う)。\n'
+    } >&2
+}
+
 apply_key() {
     STEP="2 鍵"
     install -d -m 0700 -o "$GHAPP" -g "$GHAPP" "$KEY_DIR"
@@ -402,13 +456,7 @@ apply_key() {
         read_source "$KEY_SOURCE" | cmp -s - "$KEY" || die "写した鍵が元と一致せぬ。元は消さぬ"
         key_parses "$KEY" || die "写した鍵が読めぬ。元は消さぬ"
         STEP="2 元の .pem を消す"
-        # 消すのはこの 1 ファイルだけ。元の利用者の権で消す(root の権で他を壊さぬ)
-        if command -v shred >/dev/null 2>&1; then
-            as_user shred -u -- "$KEY_SOURCE" </dev/null || die "元の .pem を shred で消せなかった"
-        else
-            as_user rm -f -- "$KEY_SOURCE" </dev/null || die "元の .pem を rm で消せなかった"
-        fi
-        [ ! -e "$KEY_SOURCE" ] || die "元の .pem がまだ在る"
+        remove_source
         say "OK 2 鍵を写し、元を消した"
     else
         chown "$GHAPP:$GHAPP" "$KEY"
@@ -644,15 +692,11 @@ next_steps() {
     say "  $(set_ids_command)"
     say "入れた後の確かめ: sudo bash scripts/factory/setup-key-boundary.sh --check"
     say "終わったら sudo -k を打つ(認証の記録を捨てる)。"
-    if [ "$KEY_MODE" = install ]; then
-        case "$KEY_SOURCE_REAL" in
-            "$R"/mnt/*)
-                say ""
-                say "注意: 元の .pem は /mnt の下(Windows の NTFS)に在った。上書き消去は確実でない。"
-                say "      ごみ箱・ダウンロードの履歴・同期の写しも見よ。写しが残った疑いがあれば、"
-                say "      GitHub で新しい鍵を作って古い鍵を失効させよ(docs/factory/github-setup.md)。"
-                ;;
-        esac
+    if [ "$KEY_MODE" = install ] && source_on_windows; then
+        say ""
+        say "注意: 元の .pem は /mnt の下(Windows の NTFS)に在った。消去は確実でない。"
+        say "      ごみ箱・ダウンロードの履歴・同期の写しも見よ。写しが残った疑いがあれば、"
+        say "      GitHub で新しい鍵を作って古い鍵を失効させよ(docs/factory/github-setup.md)。"
     fi
 }
 

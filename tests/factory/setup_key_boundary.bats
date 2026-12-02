@@ -385,6 +385,113 @@ PY
   [[ "${lines[-3]}" == *"NTFS"* ]]
 }
 
+# a stand-in for shred that fails; what it does to the file first is the argument.
+# The real one (uutils) renames to zeros of the same length as the name, then
+# shorter ones, and on a Windows drive panics right after a rename.
+fake_shred() {
+  mkdir -p "$T/bin"
+  {
+    echo '#!/usr/bin/bash'
+    echo 'echo "shred $*" >> "$FAKE_STATE/shred_calls"'
+    echo 'f="${!#}"'
+    echo "$1"
+    echo 'echo "thread main panicked: Failed to open renamed file for syncing (simulated)" >&2'
+    echo 'exit 101'
+  } > "$T/bin/shred"
+  chmod 755 "$T/bin/shred"
+  PATH="$T/bin:$PATH"
+}
+
+# a key under the simulated /mnt (under the test root), owned by the agent user
+mnt_key() {
+  MNT="$R/mnt/d/dl"
+  mkdir -p "$MNT"
+  chmod 755 "$R/mnt" "$R/mnt/d" "$MNT"
+  cp "$BASE/key.pem" "$MNT/k.pem"
+  /usr/bin/python3 - "$FAKE_STATE/owners.json" "$MNT" <<'PY'
+import json, sys
+d = sys.argv[2]
+json.dump({d: "tester:tester", d + "/k.pem": "tester:tester"}, open(sys.argv[1], "w"))
+PY
+}
+
+@test "a key under /mnt is removed with rm, never shred, and one line says so" {
+  mnt_key
+  fake_shred ':'
+  apply "$MNT/k.pem"
+  echo "$output"
+  [ "$status" -eq 0 ]
+  [ ! -e "$MNT/k.pem" ]
+  [ ! -e "$FAKE_STATE/shred_calls" ]
+  grep -qxF "runuser -u tester -- rm -f -- $MNT/k.pem" "$FAKE_STATE/calls"
+  cmp "$R/home/ghapp/keys/app.pem" "$BASE/key.pem"
+  [[ "$output" == *"/mnt の下ゆえ shred は使わず rm"* ]]
+  [ "$(grep -c 'ゆえ rm で消した(確実な消去ではない)' <<< "$output")" -eq 1 ]
+  [[ "$output" == *"RESULT: PASS"* ]]
+  no_key_material
+}
+
+@test "a path that only leads under /mnt through a linked directory is treated the same" {
+  mnt_key
+  fake_shred ':'
+  ln -s "$MNT" "$T/dl/win"
+  apply "$T/dl/win/k.pem"
+  echo "$output"
+  [ "$status" -eq 0 ]
+  [ ! -e "$MNT/k.pem" ]
+  [ ! -e "$FAKE_STATE/shred_calls" ]
+}
+
+@test "shred failing after a rename shows the leftover, keeps it, and a rerun completes" {
+  local left="$T/dl/000000000000000000001"
+  : > "$T/dl/0000"      # an unrelated file with a similar name is not pointed at
+  fake_shred 'mv -- "$f" "$(dirname -- "$f")/000000000000000000001"'
+  apply "$PEM"
+  echo "$output"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"shred が失敗した。鍵の写しは済み"* ]]
+  [[ "$output" == *"    $left"* ]]
+  [[ "$output" != *"    $T/dl/0000"$'\n'* ]]
+  [[ "$output" == *"残りを消さぬ"* ]]
+  [[ "$output" == *"FAIL: 元の .pem を shred で消せなかった(exit=101)"* ]]
+  [[ "$output" == *"途中で止まった(段: 2 元の .pem を消す"* ]]
+  [[ "$output" != *"RESULT:"* ]]
+  cmp "$left" "$BASE/key.pem"
+  [ -e "$T/dl/0000" ]
+  cmp "$R/home/ghapp/keys/app.pem" "$BASE/key.pem"
+  [ ! -e "$R/etc/sudoers.d/shogun-factory" ]
+  no_key_material
+  no_leftover_tmp
+  apply "$PEM"
+  echo "$output"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"RESULT: PASS"* ]]
+  cmp "$left" "$BASE/key.pem"
+  [ "$(wc -l < "$FAKE_STATE/shred_calls")" -eq 1 ]
+}
+
+@test "shred failing before any rename shows the source itself and keeps it" {
+  fake_shred ':'
+  apply "$PEM"
+  echo "$output"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"次の路に残っている"* ]]
+  [[ "$output" == *"    $PEM"* ]]
+  [[ "$output" == *"元の .pem はまだ残っている"* ]]
+  cmp "$PEM" "$BASE/key.pem"
+  no_key_material
+}
+
+@test "shred failing with nothing left behind says that nothing was found" {
+  fake_shred 'rm -f -- "$f"'
+  apply "$PEM"
+  echo "$output"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"元の .pem の実体は見つからなかった: $T/dl"* ]]
+  [[ "$output" != *"次の路に残っている"* ]]
+  no_key_material
+}
+
 @test "a relative .pem path works" {
   cd "$T/dl"
   apply app.private-key.pem
