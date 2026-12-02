@@ -114,7 +114,7 @@ def load_conf():
         conf[key] = val
     for key in REQUIRED_CONF:
         if not conf.get(key):
-            fail("the config file has no %s" % key)
+            fail("the config file has no %s (未設定: not set yet)" % key)
     if not re.match(r"^[A-Za-z0-9_-]+$", conf["APP_ID"]):
         fail("APP_ID in the config file is malformed")
     if not re.match(r"^[0-9]+$", conf["INSTALLATION_ID"]):
