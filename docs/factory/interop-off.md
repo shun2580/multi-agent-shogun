@@ -59,7 +59,7 @@ cd /home/nishikawa/projects/multi-agent-shogun
 
 - **`-c`(クリーンスタート)を付けない。** `-c` はキューとダッシュボードをリセットする(`./shutsujin_departure.sh -h` に「キューとダッシュボードをリセットして起動」とある)。付けなければ前回の状態を維持して起動する。
 - 起動すると、最後に `exec tmux attach-session -t shogun` で将軍の画面へ入る。
-- 出陣の後ろの段(`shutsujin_departure.sh` の STEP 8)に、Windows Terminal のタブを自動で開く呼び(`wt.exe …`)がある。切った後は `wt.exe` が見つからず、その枝は飛ばされて出陣は続く。**家老・足軽の画面は殿が手で開く**: `tmux attach-session -t multiagent`(別名 `csm`)。
+- 出陣の後ろの段(`shutsujin_departure.sh` の STEP 8)に、Windows Terminal のタブを自動で開く呼び(`wt.exe …`)がある。切った後は `wt.exe` が見つからず、タブの自動展開は飛ばされて出陣は続き、手で attach する手を知らせる 1 行が出る。**家老・足軽の画面は殿が手で開く**: `tmux attach-session -t multiagent`(3-5)。
 - 陣の起動と日々の働きに要る道具(`claude`・`gh`・`git`・`node`・`npm`・`python3`・`tmux`・`inotifywait`・`curl`・`flock`・`ssh`・`bash`・`docker`)は、すべて `/usr/bin` か `~/.npm-global/bin` の Linux の物で、`/mnt/c` の物は 0(実測。足軽 1・2)。`appendWindowsPath=false` で消えるのは Windows の道だけで、これらは残る。起動のあとの確かめは 3 節(3-5 の先頭で、この道具が `/mnt/` の外から引かれることを見る)。
 - 起動・通知・5 つの hook・inbox の配りは、Windows の物を一つも呼ばぬ(`scripts/` 全体の探しで `.exe` の呼び 0。足軽 1・2)。壊れる呼びは、出陣の `wt.exe`(上の項)と、初回導入の `first_setup.sh` の `cmd.exe` の 2 行だけ。
 
@@ -324,7 +324,16 @@ cd /home/nishikawa/projects/multi-agent-shogun
 ./shutsujin_departure.sh
 ```
 
-- **合格の印**: 出陣の表示が最後まで出て、将軍の画面(`tmux attach-session -t shogun`)に入る。`wt.exe` の行は出ない(見つからないので飛ばされる)。出陣が止まらないこと。
+- **合格の印**: 出陣の表示が最後まで出て、将軍の画面(`tmux attach-session -t shogun`)に入る。`wt.exe` が見つからないのでタブの自動展開は飛ばされ、手で attach する手を知らせる 1 行が出る。出陣が止まらないこと。
+
+出陣の後、`multiagent` のタブは自動で開かぬ(`wt.exe` が無いため)。**殿が別のタブ(端末)を開いて打つ**:
+
+```bash
+tmux attach-session -t multiagent
+```
+
+- **合格の印**: 家老・足軽の陣(tmux のセッション `multiagent`)の画面に入り、エージェントの pane が並んで見える。「can't find session」などが出たら、出陣が最後まで終わっておるかを見る(`tmux list-sessions`)。
+- 将軍の画面に入り直す時は `tmux attach-session -t shogun`。
 
 起動の前に、陣の主な道具が `/mnt/` の外から引かれること(Windows の道が消えても、陣の道具は残る):
 
@@ -366,7 +375,7 @@ bash scripts/ntfy.sh "interop 切断後の疎通の確かめ"
 | 物 | 試し方 | 外れたら |
 | --- | --- | --- |
 | `claude` のログイン(`/login`・ブラウザを開く所)と画像の貼り付け | `claude` を起こして普通に動くか。`/login` を一度、画像の貼り付けを一度(`claude` 本体は `powershell.exe` を絶対路でも持つ。どの機能が使うかは未確認なので、実際に試すしかない) | 4-1 節の `claude` の行。止まっても出陣・inbox・報告・commit には響かぬ見込み。ログインが切れて困るなら 5 節で戻す |
-| 出陣の Windows Terminal のタブ | `./shutsujin_departure.sh` の後、タブは自動で開かぬ。`tmux attach-session -t multiagent`(`csm`)で入れること | 4-1 節の `wt.exe` の行。出陣は止まらぬ見込み(3-5) |
+| 出陣の Windows Terminal のタブ | `./shutsujin_departure.sh` の後、タブは自動で開かぬ。別のタブで `tmux attach-session -t multiagent` を打って入れること(3-5) | 4-1 節の `wt.exe` の行。出陣は止まらぬ見込み(3-5) |
 | `code`(WSL の端末から VS Code) | `code .`(`code` は `/mnt/c/…/bin/code` の shim で、道から消えるので **`command not found` が正しい**) | VS Code 側から Remote-WSL で開く。統合端末のほうは、サーバー側の物を使うので動く見込み |
 | VS Code の Remote-WSL(Windows 側から WSL に繋ぐ) | Windows 側の VS Code で「WSL に接続」。繋がって、フォルダが開けること | 未確認の物(0-5 の (3))。繋がらなければ 5 節で戻す |
 | `git` の認証 | `git ls-remote` を、殿が使う遠隔に対して | 4-1 節の `credential.helper` の行。0-5 の (2) |
@@ -386,6 +395,8 @@ bash scripts/ntfy.sh "interop 切断後の疎通の確かめ"
 > | `wslpath` | 壊れぬ見込み | interop 不要 | どちらも打って確かめておらぬ=**未確認**のまま(3-6 で殿が試す)。使うのは `first_setup.sh:912` だけで、909 が空なら到達もせぬ |
 > | `claude` 本体の `powershell.exe`・`cmd.exe`・`explorer.exe` の字の数 | 33・26・3(前後 50 字の重複を除いた数) | ― | 数え方の違い。生の出現数は 34・28・3(今回、読み取りの `grep -a -o` で数え直した)。**数は意味を持たぬ**。大事なのは、`powershell.exe` を絶対路(`/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe`)でも持つ点で、絶対路は PATH を消しても防げず、interop を切って初めて止まる |
 >
+> 上の表の 1 行目と 4-1 節の行番号は、出陣の script を直す前の読み。直しの後は、`wt.exe` が無ければ `-t` の有無に依らず、手で attach する手を知らせる 1 行が出る。
+>
 > 二人の実測が食い違わぬ所(docker の `credsStore`・壊れる呼びの 2 行・通知と hook が Windows を呼ばぬ事)は、そのまま採った。
 
 「やる事」の欄: **前** = 殿が切る前にやる事、**後** = 切った後にやる事。「確かさ」の欄の **実測** = 陣が読み取りで確かめた事、**殿の実測** = 殿が切った後に打って確かめた事、**推論** = 公式の文書や実測から導いたが打って確かめておらぬ事、**未確認** = 確かめておらぬ事。
@@ -400,7 +411,7 @@ bash scripts/ntfy.sh "interop 切断後の疎通の確かめ"
 | VS Code の Remote-WSL | 切った後も繋がるか、公式の文書で確かめておらぬ | **未確認** | **後**: 0-5 の (3)・3-6 |
 | `code`(WSL の素の端末から VS Code) | 道から消え `command not found`。`/mnt/c/…/bin/code` は 2073 B の shim で Windows の `Code.exe` を起こす | `command -v code` は**実測**。道から消えるのは公式(`appendWindowsPath`) | **後**: Windows 側の VS Code から「WSL に接続」。統合端末の中の `code` はサーバー側の物で動く見込み(推論) |
 | `explorer.exe .`・`clip.exe`・`powershell.exe`・`cmd.exe`・`notepad.exe` など、殿が手で打つ Windows の道具 | 呼べぬ。陣は使わぬ(リポジトリの探しで 0) | 道の外れは**実測**。呼べぬ点は公式(`enabled=false`) | **後**: Windows 側の端末で打つ |
-| `shutsujin_departure.sh:1191,1193` の Windows Terminal のタブ自動展開(`command -v wt.exe` → `wt.exe -w 0 new-tab wsl.exe -e bash -c "tmux attach-session -t multiagent" &`) | `wt.exe` が PATH から消え、1191 が偽になって 1193 は飛ぶ(`set -e` だが `if` の条件ゆえ中断せぬ)。**出陣は止まらぬ**。タブが自動で開かぬだけ。出陣の `-t` を付けた時だけ「`wt.exe` が見つかりません。手動でアタッチしてください。」の 1 行が出る(食い違いの決めは冒頭の表) | **実測**(`shutsujin_departure.sh:1189-1197`。足軽 1・2・本書が同じ行を読んだ) | **後**: 殿が手で `tmux attach-session -t multiagent`(`csm`)。陣の起動に**要らぬ**(便のみ) |
+| `shutsujin_departure.sh:1191,1193` の Windows Terminal のタブ自動展開(`command -v wt.exe` → `wt.exe -w 0 new-tab wsl.exe -e bash -c "tmux attach-session -t multiagent" &`) | `wt.exe` が PATH から消え、1191 が偽になって 1193 は飛ぶ(`set -e` だが `if` の条件ゆえ中断せぬ)。**出陣は止まらぬ**。タブが自動で開かぬだけで、手で attach する手を知らせる 1 行が出る(直し前は `-t` を付けた時だけ出た。冒頭の表) | **実測**(`shutsujin_departure.sh:1189-1197`。足軽 1・2・本書が同じ行を読んだ) | **後**: 殿が別のタブで `tmux attach-session -t multiagent`(3-5)。陣の起動に**要らぬ**(便のみ) |
 | `first_setup.sh:909` の `cmd.exe /C "echo %USERPROFILE%"`(STEP 10.5・`.wslconfig` を探す) | `cmd.exe` が呼べず `WIN_USER_DIR` が空になり、「Windowsユーザーディレクトリの取得に失敗しました」「手動で `%USERPROFILE%\.wslconfig` に追加してください」の枝(`:942-947`)へ落ち、結果の表に「WSL メモリ最適化: 手動設定必要」が残る。**初回の導入の時だけ**で、日々の運用に関わらぬ。`set -e` だが、`cmd.exe … \| tr` の最後は `tr` ゆえ止まらぬ | **実測**(`first_setup.sh:909-947` を読んだ) | **前**または**後**: `.wslconfig` に `[experimental]` と `autoMemoryReclaim=gradual` を足したければ、殿が Windows 側で手で書く。陣の起動に**要らぬ** |
 | `first_setup.sh:912` の `wslpath "$WIN_USER_DIR"` | 909 が空なら到達せぬ。`wslpath` 自体(`/usr/bin/wslpath`)が連携なしで答えるかは**未確認**。使うのはここだけ | **未確認**(足軽 1・2 とも「壊れぬ見込み」。打って確かめておらぬ) | **後**: `wslpath -w /tmp` で試す(3-6)。陣の運用は使わぬので止まらぬ |
 | `first_setup.sh:84-88` の `grep -qi microsoft /proc/version`(WSL か判定) | 壊れぬ。カーネルの文字列で、interop と無関係 | **実測**(足軽 1) | ― |
