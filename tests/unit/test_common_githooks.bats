@@ -321,7 +321,9 @@ exit 3'
         [ -x "$GHOOKS/$h" ] || { echo "missing: $h"; false; }
     done
     [ ! -e "$GHOOKS/push-to-checkout" ]
-    [ "$(find "$GHOOKS" -type f | wc -l)" -eq 27 ]
+    # 27 個の hook + 内部語の関門の 2 ファイル(leak_gate.py・leak_gate.root・cmd_339)
+    [ "$(find "$GHOOKS" -type f | wc -l)" -eq 29 ]
+    [ -f "$GHOOKS/leak_gate.py" ] && [ -f "$GHOOKS/leak_gate.root" ]
 }
 
 @test "17) install.sh は共通の写しでない既存ファイルを上書きせず、何も写さず1で終わる" {
@@ -337,7 +339,7 @@ exit 3'
 @test "18) install.sh は自分の写しなら再実行で上書きできる" {
     run bash "$COMMON_DIR/install.sh" "$GHOOKS"
     [ "$status" -eq 0 ]
-    [ "$(find "$GHOOKS" -type f | wc -l)" -eq 27 ]
+    [ "$(find "$GHOOKS" -type f | wc -l)" -eq 29 ]
 }
 
 @test "19) 写された pre-push は本陣の repo が無くても単体で動く(照合の実体が写しに入っている)" {

@@ -250,6 +250,16 @@ if (( found )); then
     exit 1
 fi
 
+# ---- 内部語の関門(cmd_339): 登録簿(config/projects.yaml)で factory:true の製品への push だけを検める ----
+# 対象か否かの判定・語の一覧・範囲の求めは leak_gate.py が持つ(置き場: この hook の隣)。対象外のリポジトリは何も見ず通す。
+# 動かせぬ(隣に無い・python3 が無い・内部の失敗)時は止める(fail-closed)。入れ方は install.sh が leak_gate.py と leak_gate.root を写す。
+gate="$(cd "$(dirname "$(realpath "$0")")" && pwd)/leak_gate.py"
+if [[ ! -f "$gate" ]] || ! command -v python3 >/dev/null 2>&1; then
+    echo "pre-push: 内部語の関門 (leak_gate.py) か python3 が見つからないため push を拒否します(install.sh を打ち直す)。" >&2
+    exit 1
+fi
+python3 -I "$gate" check "$@" < "$stdin_copy" || exit 1
+
 # ---- 連鎖: そのリポジトリ自身の pre-push があれば同じ引数・同じ stdin で呼び、終了コードに従う ----
 rm -f "$keys" "$vals"   # 値を含む一時ファイルを連鎖先の実行前に消す
 gcd="$(git rev-parse --git-common-dir 2>/dev/null)" && gcd="$(cd "$gcd" 2>/dev/null && pwd -P)" || exit 0

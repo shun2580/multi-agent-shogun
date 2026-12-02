@@ -219,8 +219,10 @@ EOF
     mkdir -p "$WORK/scripts/githooks/common"
     cp "$HOOK_DIR/pre-push" "$WORK/scripts/githooks/pre-push"
     cp "$HOOK_DIR/common/pre-push" "$WORK/scripts/githooks/common/pre-push"
+    # cmd_339: 共通 hook は隣の leak_gate.py(内部語の関門)も呼ぶので、これも一緒に追跡させる
+    cp "$HOOK_DIR/common/leak_gate.py" "$WORK/scripts/githooks/common/leak_gate.py"
     chmod 755 "$WORK/scripts/githooks/pre-push" "$WORK/scripts/githooks/common/pre-push"
-    git -C "$WORK" add scripts/githooks/pre-push scripts/githooks/common/pre-push
+    git -C "$WORK" add scripts/githooks/pre-push scripts/githooks/common/pre-push scripts/githooks/common/leak_gate.py
     git -C "$WORK" commit -q -m "add hook"
     git -C "$WORK" config core.hooksPath scripts/githooks
     git -C "$WORK" push -q origin main
