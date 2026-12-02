@@ -4,7 +4,7 @@
 - 対象: ファクトリーに 2 つ目以降の製品リポジトリを足す。設計は `docs/factory-design.md` の「決定済み」の「製品の追加(段階9)」
 - 方針: 流れは「将軍が用意 → 殿が sudo 1 行 → claude.ai の Claude が画面で App の導入先の追加とルールセットの読み込み」。Organization のルールセット(有料)は使わない。App を全リポジトリに入れる形は採らない。GitHub への作成と push は殿の手番
 - 確かめの度合い: この手順を、新しい製品で通しで打ったことはない。手元で試した命令と、試していない命令は、末尾の「未確認」に分けて書いた
-- `--add-project` は `scripts/factory/setup-key-boundary.sh` の物。本書は commit `9cf5f2e` の版と突き合わせた。打つ前に、commit 済みの版であることを確かめる(2)
+- `--add-project` は `scripts/factory/setup-key-boundary.sh` の物。本書は commit `c53f1d8` の版と突き合わせた。打つ前に、commit 済みの版であることを確かめる(2)
 
 ## 流れ(誰が何を打つか)
 
@@ -199,6 +199,7 @@ sudo -k
 - 「許しを外す」が出ていないこと
 - 登録簿の写しの差分が、足した塊だけであること。「正本 sha256」が上の値と同じこと
 - sudoers の差分が、足す製品の 2 行(`git`・`gh`)の追加と、呼びの数を書いた注記 1 行(`# <利用者> may run exactly …`。製品が 1 つから 2 つになる時は `two` が `4` に替わる)の差し替えだけで、既にある発行の行の字が変わっていないこと。`*` が無いこと
+- 足す id のほかにも新しく許すことになる製品があると、`y` を聞く前にその id を並べて何も変えずに止まる。直し方: 覚えの無い製品なら、誰がいつ登録簿に入れたかを確かめる。その製品の `factory: true` を外し、`config/projects.yaml` の sha256 を取り直してから打ち直す。複数の製品を足す時は、1 つずつ `factory: true` を入れて打つ(外している間は、内部語の関門もその repo を見ない。「元に戻す」の `leak_scan: true`)
 
 替わるのは、登録簿の写し(`/etc/shogun-factory/projects.yaml`)と sudoers(`/etc/sudoers.d/shogun-factory`)の 2 つだけ。
 
@@ -336,11 +337,11 @@ echo "exit=$?"
 
 ## 配線(どこから呼ばれ、何を読むか)
 
-行の番号は 2026-12-02 に読んだ時の物。`setup-key-boundary.sh` は commit `9cf5f2e` の版の番号。
+行の番号は 2026-12-02 に読んだ時の物。`setup-key-boundary.sh` は commit `c53f1d8` の版の番号。
 
 | 物 | 呼ぶ者(file:line) | 読む物(file:line) |
 | --- | --- | --- |
-| `--add-project` | 殿の手の 1 行だけ。ほかの script は呼ばない。`scripts/factory/setup-key-boundary.sh:920`(引数)→ `:944`(呼び)→ `:898`(`run_add_project`) | 登録簿の正本 `config/projects.yaml`(`:126`・`:502`)。読み方は据え付け済みの `issue-token`(`:492` の `preflight_add`)。sudoers の中身は `:157`、合否は `:762` |
+| `--add-project` | 殿の手の 1 行だけ。ほかの script は呼ばない。`scripts/factory/setup-key-boundary.sh:956`(引数)→ `:980`(呼び)→ `:934`(`run_add_project`) | 登録簿の正本 `config/projects.yaml`(`:131`・`:507`)。読み方は据え付け済みの `issue-token`(`:497` の `preflight_add`)。sudoers の中身は `:162`、合否は `:798` |
 | テンプレート `.work/factory-template/` | code からは呼ばれない。殿が GitHub に Template repository として置き、画面の「Use this template」で使う(1-1) | `.github/CODEOWNERS`・`.github/dependabot.yml` は GitHub が読む。`# ` を外すのは 1-4 の手 |
 | ルールセットの JSON | code からは呼ばれない。画面の「Import a ruleset」(3-2)。手順は `docs/factory/ruleset-main-protection.md:20-21` | `docs/factory/ruleset-main-protection.json:1-37` |
 | 内部語の関門 `leak_gate.py` | git の push → 共通の pre-push(`scripts/githooks/common/pre-push:256-261`)。写しを置くのは `scripts/githooks/common/install.sh:37-39` | 登録簿の在り処 `leak_gate.root`(`scripts/githooks/common/leak_gate.py:287-309`)→ 正本の `factory: true` と `path`(`:312-337`)。対象の判定は `:381-387`。登録簿に足すだけで効き、入れ直しは要らない |
