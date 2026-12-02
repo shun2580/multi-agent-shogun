@@ -33,6 +33,35 @@ sudo-rs と元の sudo では、`sudo -l` の出力の字面などが少し違�
 | 5 | 動くことと、拒まれることを確かめる | ― |
 | 6 | (やめる時だけ)元に戻す | ― |
 
+## 一括のスクリプトで打つ(1〜5 節をまとめて)
+
+1〜5 節の手は、`scripts/factory/setup-key-boundary.sh` の 1 行でも打てる。**0 節の確認は先に済ませる。** 打つ場所は上と同じく、エージェントの pane の外の端末。
+
+```bash
+cd /home/nishikawa/projects/multi-agent-shogun
+
+# 打つ前に、スクリプトと正本が commit 済みの物のままかを見る(エージェントが書ける場所にあるため)
+git status --short scripts/factory
+git log -1 --format='%h %s' -- scripts/factory/setup-key-boundary.sh
+
+# 据え付け(これから行うことの一覧が出る。y の時だけ進む。<…> は実の路に替える)
+sudo bash scripts/factory/setup-key-boundary.sh '<秘密鍵の .pem の路>'
+
+# App ID と installation ID を入れる(<…> を実の数字に替える)
+sudo sed -i -e 's/^APP_ID=.*/APP_ID=<App ID>/' -e 's/^INSTALLATION_ID=.*/INSTALLATION_ID=<installation ID>/' /etc/shogun-factory/issue-token.conf
+
+# 確かめだけ(何も変えぬ)。終わったら認証の記録を捨てる
+sudo bash scripts/factory/setup-key-boundary.sh --check
+sudo -k
+```
+
+- 最後の行が `RESULT: PASS` なら合格、`RESULT: FAIL` なら上の `FAIL` の行を見る。ID を入れる前は「発行は未確認」の添え書き付きの PASS になる。
+- ID を入れた後の `--check` は、短命のトークンを 1 本発行する(表示せず捨てる)。
+- 何度打っても同じ形になる。途中で止まったら、理由を直して同じ行を打ち直す。元の `.pem` が消えた後の打ち直しは、据え付け済みの鍵をそのまま使う(一覧にその旨が出る)。
+- 3-4 の「写し直し」もこの行で行える。据え付け済みの script・登録簿との差分が一覧に出るので、**読んでから** `y` を打つ。
+- sudoers の「元の利用者」は、`sudo` を打った利用者(この機では `nishikawa`)になる。
+- 手で打つ手順と違う所: 元の `.pem` を消すのは元の利用者の権の `shred -u`(この節の行が行う)。sudo の確かめは、認証の記録を使わない `sudo -k -n …` の形。
+
 ## 0. 始める前の確認
 
 ### 0-1. いまの sudo が、パスワードなしで何でも通る形になっていないこと
