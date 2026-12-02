@@ -243,6 +243,7 @@ logs/
 !docs/factory/contract-issue-form.yml
 !docs/factory/ruleset-main-protection.json
 !docs/factory/ruleset-main-protection.md
+!docs/factory/add-product.md
 
 # Screenshots (masked — no secrets)
 !images/
