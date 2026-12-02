@@ -5,7 +5,9 @@
 - **陣(エージェント)はこの手順の命令を一つも打たない。** `/etc` の書き換え・sudo・`wsl --shutdown` は、すべて殿の手番。
 - 命令は上から順に、そのまま写して打てる。`$` は打たない。`#` で始まる行は説明。
 - 打つ場所は、**エージェントの pane の外にある別の端末**(sudo の認証が端末ごとに残るため。理由は `setup-key-boundary.md` 冒頭)。`wsl --shutdown` だけは **Windows の PowerShell**。
-- **この手順で「実測した」と書いたのは、WSL の中で読み取りだけで確かめた物**。切った後の挙動は、陣は切っていないので打って確かめていない。公式の文書にある事・読み取りの実測・推定を、そのつど分けて書く。
+- **この手順で「実測した」と書いたのは、WSL の中で読み取りだけで確かめた物**。切った後の挙動は、陣は打って確かめていない。公式の文書にある事・読み取りの実測・推定を、そのつど分けて書く。
+- **「殿の実測」と書いたのは、殿が interop を切った後に打って確かめた結果**(2026-12-02。陣は打っておらぬ)。それ以外の「今」は、切る前(interop が有効な時)を指す。
+- **docker は、切るだけでは `docker pull` が落ちる**(殿の実測)。`~/.docker/config.json` の `credsStore` を外す手は効かず、docker の設定の置き場を別にする手(0-5 の (1))で通った。
 
 ## 切ると何が起きるか(先に)
 
@@ -15,7 +17,7 @@
 | 効く時 | **WSL が完全に止まって起き直した後**。PowerShell で `wsl --shutdown` を打つ(2 節) |
 | 失う物 | `wsl --shutdown` で、**全 tmux・全エージェントの会話・watcher・走っている試験**が消える。`queue/` の YAML・`dashboard.md`・commit 済み/未 commit のファイルは残る |
 | 塞がる穴 | WSL の中から `wsl.exe`・`cmd.exe`・`powershell.exe` が呼べなくなる。`setup-key-boundary.md` の 0-2 の穴(`wsl.exe -u root`)が閉じる |
-| 壊れる物 | 4 節の表(docker の認証の入れ物が本命。殿が切る前に済ませる物は 0-5) |
+| 壊れる物 | 4 節の表(docker の認証の入れ物が本命で、docker の設定の置き場を別にして通す。殿が切る前に済ませる物は 0-5) |
 | 戻し方 | 5 節(`/etc/wsl.conf` を直し、もう一度 `wsl --shutdown`)。切った後でも WSL の中の `sudo` で `/etc/wsl.conf` は直せる |
 
 ## 0. 殿の手番(先頭): 切る前の確かめ
@@ -65,28 +67,53 @@ cd /home/nishikawa/projects/multi-agent-shogun
 
 足軽 1・2 の洗い出し(repo の中・家の側・docker)の結果、**interop を切る前に殿の手で済ませておく物**が 4 つ((1) が本命、(4) は確かめるだけ)。表の全体は 4 節。
 
-#### (1) docker の認証の入れ物(本命・外さずに切ると peak-sim の image の取得が止まる見込み)
+#### (1) docker の認証の入れ物(本命・手当て無しで切ると `docker pull` が落ちる)
 
-- 事実(陣の実測): `~/.docker/config.json` の鍵は `credsStore` の 1 つだけで、値は `desktop.exe`(Docker Desktop の `docker-credential-desktop.exe` を呼ぶ指定)。`credHelpers` は空。`/usr/bin/docker-credential-desktop.exe` は Windows 側への symlink。詳細・根拠・他の案は 4-2 節。
-- 殿の選び方(推奨は (a)): **(a) `credsStore` の行を外す**(最小。公の image だけを使う今の使い方なら足りる)/(b) `DOCKER_CONFIG` で資格情報の無い空の置き場を使う。
-- (a) の手(殿が打つ。陣は `~/.docker` に書かぬ):
+- **`~/.docker/config.json` の `credsStore` を外す手は効かぬ。打たぬこと。** Docker Desktop が起動のたびに `credsStore: desktop.exe` を書き戻すため(殿の実測 2026-12-02。外してあっても、切った後の `docker pull` が `error getting credentials` で落ちた)。
+- 事実(陣の実測・切る前): `~/.docker/config.json` の鍵は `credsStore` の 1 つだけで、値は `desktop.exe`(Docker Desktop の `docker-credential-desktop.exe` を呼ぶ指定)。`credHelpers` は空。`/usr/bin/docker-credential-desktop.exe` は Windows 側への symlink。詳細・根拠・他の案は 4-2 節。
+- **通った手(4-2 節の案 (b))**: docker の設定の置き場を、資格情報の指定が無い `~/.docker-wsl` に替える。`DOCKER_CONFIG` を替えると CLI の plugin の探し所も `$DOCKER_CONFIG/cli-plugins` に移るので、symlink で compose・buildx を引き継ぐ。
+- 手(殿が打つ。陣は `~/.docker`・`~/.docker-wsl`・`~/.bashrc` に書かぬ)。3 手とも、すでに在る物は上書きせぬ形にしてある:
 
 ```bash
-cp -p ~/.docker/config.json ~/.docker/config.json.bak
-python3 - <<'EOF'
-import json, os
-p = os.path.expanduser("~/.docker/config.json")
-d = json.load(open(p))
-d.pop("credsStore", None)
-json.dump(d, open(p, "w"), indent=2)
-EOF
-python3 -c 'import json,os; print(sorted(json.load(open(os.path.expanduser("~/.docker/config.json")))))'
-docker pull hello-world
+# 1. 空の config を作る
+mkdir -p ~/.docker-wsl
+[ -e ~/.docker-wsl/config.json ] || echo '{}' > ~/.docker-wsl/config.json
+
+# 2. plugin(compose・buildx)を引き継ぐ symlink
+[ -e ~/.docker-wsl/cli-plugins ] || ln -s "$HOME/.docker/cli-plugins" ~/.docker-wsl/cli-plugins
+
+# 3. 以後の shell に効かせる
+/usr/bin/grep -qxF 'export DOCKER_CONFIG="$HOME/.docker-wsl"' ~/.bashrc || echo 'export DOCKER_CONFIG="$HOME/.docker-wsl"' >> ~/.bashrc
 ```
 
-- **合格の印**: 最後から 2 行目が `[]`(`credsStore` が無い。他の鍵があればそれが並ぶ)。`docker pull hello-world` が引けて終わる。
-- 代償: 今後 `docker login` すると、トークンが `config.json` に base64(平文同然)で残る。私的な image を引く要が出たら、Linux 用の helper(`pass` など)を入れる(4-2 節の案 (c))。戻すには `cp -p ~/.docker/config.json.bak ~/.docker/config.json`。
-- `docker login` で Windows の資格情報マネージャに入っているトークンは、Windows 側に残る(WSL の `config.json` には無い)。外しても失われぬが、WSL の docker からは届かなくなる。
+確かめ(**新しい端末を開いて**打つ):
+
+```bash
+echo "${DOCKER_CONFIG:+set}"
+ls -l ~/.docker-wsl/cli-plugins
+docker pull hello-world
+docker compose version
+docker buildx version
+docker context ls
+```
+
+- **合格の印**: 1 行目が `set`(空行なら引き継がれておらぬ)。`ls -l` が `~/.docker/cli-plugins` への symlink を示す。`docker pull hello-world` が引けて終わる。compose・buildx が版を出す。`docker context ls` の使用中(`*`)が `default` で、接続先が `unix:///var/run/docker.sock`。
+- 殿の実測(2026-12-02・切った後): この手で `docker pull`・compose v5.1.4・buildx v0.33.0・context `default`(unix socket)が通った。
+- 効く範囲: `export` は `~/.bashrc` を読んだ shell と、その子に効く。すでに起きている process(起動済みのエージェントを含む)には効かぬので、手を打った後に新しい端末から陣を起こす。対話でない shell が `~/.bashrc` を読むかは、中身しだい(陣は読んでおらぬ)。
+- 代償:
+  - この置き場で `docker login` すると、`credsStore` が無いので、トークンは `~/.docker-wsl/config.json` に base64(平文同然)で残る。私的な image を引く要が出たら、Linux 用の helper(`pass` など)を考える(4-2 節の案 (c))。
+  - `docker login` で Windows の資格情報マネージャに入っているトークンは、この置き場からは使わぬ。
+  - docker の設定の置き場が替わるので、`~/.docker` の側の設定は引き継がれぬ。引き継ぐのは symlink した `cli-plugins` だけ。
+- **戻し方**(5-4 節にも同じ)。interop を切ったまま戻すと、`docker pull` はまた落ちる:
+
+```bash
+sed -i '/^export DOCKER_CONFIG="\$HOME\/\.docker-wsl"$/d' ~/.bashrc
+unset DOCKER_CONFIG
+# symlink を先に消す(末尾に / を付けぬ。リンク先の ~/.docker/cli-plugins は残る)
+rm ~/.docker-wsl/cli-plugins
+# 中の config.json(docker login していればトークンも)ごと消える
+rm -r ~/.docker-wsl
+```
 
 #### (2) 殿の `git` の `credential.helper`(陣は `~/.gitconfig` を読まぬので、殿が自分の目で見る)
 
@@ -217,7 +244,7 @@ command -v cmd.exe;        echo "cmd.exe: exit=$?"
 command -v powershell.exe; echo "powershell.exe: exit=$?"
 ```
 
-- **合格の印**: 3 つとも出力が空で、`exit=1`(「道に無い」)。
+- **合格の印**: 3 つとも出力が空で、`exit=1`(「道に無い」)。`wsl.exe` は殿の実測でも `exit=1`。
 - 道に無い事だけでなく、**道の外から直に呼んでも走らぬ**ことも見る(これが穴を塞いだ本当の確かめ。バージョンを見るだけで無害な呼び):
 
 ```bash
@@ -225,7 +252,7 @@ command -v powershell.exe; echo "powershell.exe: exit=$?"
 /mnt/c/Windows/System32/cmd.exe /c ver;    echo "exit=$?"
 ```
 
-- **合格の印**: どちらも Windows の応答(バージョンの表示)は出ず、`exit` が 0 でない(「cannot execute binary file: Exec format error」などの形)。**バージョンが表示されたら、まだ切れていない。** 字面は版による。公式の文書に切った後のメッセージの原文は無いので、「Windows の応答が出ない」を印とする。
+- **合格の印**: どちらも Windows の応答(バージョンの表示)は出ず、`exit` が 0 でない(「cannot execute binary file: Exec format error」などの形)。**バージョンが表示されたら、まだ切れていない。** 字面は版による。公式の文書に切った後のメッセージの原文は無いので、「Windows の応答が出ない」を印とする。殿の実測では、`/mnt/c/Windows/System32/wsl.exe --version` は `exit=1`。
 - 補助の確かめ(実測は今の有効側だけ。切った後は消える見込みだが、公式には書かれていない):
 
 ```bash
@@ -241,7 +268,7 @@ echo "WSL_INTEROP=${WSL_INTEROP:-unset}"
 echo "$PATH" | tr ':' '\n' | /usr/bin/grep -c '^/mnt/'
 ```
 
-- **合格の印**: `0`(今は 11)。`/mnt/c/...` の道が一本も無い。
+- **合格の印**: `0`(切る前は 11。殿の実測でも切った後は 0)。`/mnt/c/...` の道が一本も無い。
 - `/usr/lib/wsl/lib`(GPU 用の WSL の物)は `/mnt/` の下ではないので、残っていても構わない。
 - 補助の確かめ(`/mnt/d` の読み書きは `[automount]` の物で、interop を切っても残るはず。`config/settings.yaml:109,112` の置き場):
 
@@ -249,7 +276,7 @@ echo "$PATH" | tr ':' '\n' | /usr/bin/grep -c '^/mnt/'
 ls -d /mnt/d /mnt/d/projects
 ```
 
-- **合格の印**: 2 つの道が出る(今も出る=実測)。出なければ、連携でなく `[automount]` の異変を疑う(公式では別の設定)。
+- **合格の印**: 2 つの道が出る(切る前の実測で出る。切った後も `/mnt/d` が見えることは殿の実測)。出なければ、連携でなく `[automount]` の異変を疑う(公式では別の設定)。
 
 ### 3-3. 鍵の境界の穴(0-2)が塞がったこと
 
@@ -268,19 +295,24 @@ docker version
 docker compose version
 ```
 
-- **合格の印**: `docker version` が Client と Server の両方を出す。`docker compose version` が版を出す。この 2 つは、**interop を切る前に今打っても通る**(陣の実測: Client 29.4.3・Server は Docker Desktop 4.74.0・Compose v5.1.4。`/usr/bin/docker` は `/mnt/wsl/docker-desktop/cli-tools/…` への symlink で Linux の実行ファイル、`/var/run/docker.sock` は WSL の中の socket。どちらも Windows のプロセスを呼ばない)。切った後も通る見込みだが、**切った後の実測は無い**。
-- 手元の image だけで動く操作(`docker ps`・`run`・`exec`・`logs`・手元の image での `compose up`)も、同じ経路ゆえ動く見込み(陣の実測の延長・推論)。
+- **合格の印**: `docker version` が Client と Server の両方を出す。`docker compose version` が版を出す。切る前の陣の実測は Client 29.4.3・Server は Docker Desktop 4.74.0・Compose v5.1.4。`/usr/bin/docker` は `/mnt/wsl/docker-desktop/cli-tools/…` への symlink で Linux の実行ファイル、`/var/run/docker.sock` は WSL の中の socket で、どちらも Windows のプロセスを呼ばない。切った後も、サーバー 29.4.3 に繋がる(殿の実測)。
+- 手元の image だけで動く操作(`docker ps`・`run`・`exec`・`logs`・手元の image での `compose up`)も、同じ経路ゆえ動く見込み(推論)。
 
-公の image を引く確かめ(**殿が試す**。陣は pull を打たぬ):
+0-5 の (1) が効いていることの確かめ(**殿が、新しい端末で打つ**。陣は pull を打たぬ):
 
 ```bash
+echo "${DOCKER_CONFIG:+set}"
 docker pull hello-world
+docker compose version
+docker buildx version
+docker context ls
 ```
 
-- **合格の印**: 引けて終わる。
-- **0-5 の (1) を済ませてあるなら**(`credsStore` を外した後)、この pull は helper を呼ばぬので通る見込み。**済ませていないなら**、ここが危うい所: `/usr/bin/docker-credential-desktop.exe` は Windows 側の `/Docker/host/bin/docker-credential-desktop.exe` への symlink、`credsStore` は `desktop.exe`(どちらも陣の実測)。interop を切ると、この `.exe` が起動できず、`docker pull`・`docker login`・取得の要る `docker build`・`compose pull` が失敗する見込み(推論。**匿名の公の image の pull でも helper を呼ぶかは、公式の文書に無く未確認。失敗の文面も無い**)。
-- 失敗したら(殿が自分で選ぶ。詳しくは 4-2 節): `credsStore` の行を外す(0-5 の (1) の手)→ それが重ければ 5 節で切り戻す。
-- これは陣の中の仕事(peak-sim の試験が公の image を引く)に関わる。**切る前に 0-5 の (1) を済ませ、`docker pull hello-world` を今のうちに通しておく**と、切った後に失敗しても、interop のせいだと切り分けやすい。
+- **合格の印**: 1 行目が `set`(値は出さぬ形。空行なら `DOCKER_CONFIG` が引き継がれておらぬ)。`docker pull hello-world` が引けて終わる。compose・buildx が版を出す。`docker context ls` の使用中(`*`)が `default` で、接続先が `unix:///var/run/docker.sock`。
+- 殿の実測(2026-12-02・切った後・0-5 の (1) の手の後): `docker pull`・compose v5.1.4・buildx v0.33.0・context `default`(unix socket)が通った。
+- **0-5 の (1) を済ませていないと**、`docker pull` は `error getting credentials` で落ちる(殿の実測)。`~/.docker/config.json` の `credsStore` を外しただけでも、Docker Desktop が起動のたびに書き戻すので同じ。
+- 失敗したら: まず 1 行目が `set` かを見る(空行なら、新しい端末を開くか、0-5 の (1) の 3 手目を見直す)。`set` でも落ちるなら 4-2 節の他の案を見るか、5 節で切り戻す。
+- これは陣の中の仕事(peak-sim の試験が公の image を引く)に関わる。**切る前に 0-5 の (1) を済ませ、`docker pull hello-world` を通しておく**と、切った後に失敗しても、interop のせいだと切り分けやすい。
 
 ### 3-5. 陣の起動と、inbox の配り・ntfy が通ること
 
@@ -337,7 +369,7 @@ bash scripts/ntfy.sh "interop 切断後の疎通の確かめ"
 | `code`(WSL の端末から VS Code) | `code .`(`code` は `/mnt/c/…/bin/code` の shim で、道から消えるので **`command not found` が正しい**) | VS Code 側から Remote-WSL で開く。統合端末のほうは、サーバー側の物を使うので動く見込み |
 | VS Code の Remote-WSL(Windows 側から WSL に繋ぐ) | Windows 側の VS Code で「WSL に接続」。繋がって、フォルダが開けること | 未確認の物(0-5 の (3))。繋がらなければ 5 節で戻す |
 | `git` の認証 | `git ls-remote` を、殿が使う遠隔に対して | 4-1 節の `credential.helper` の行。0-5 の (2) |
-| `docker pull` | `docker pull hello-world`(3-4) | 4-2 節 |
+| `docker pull` | `docker pull hello-world`(3-4) | 0-5 の (1)・4-2 節 |
 | `wslpath` | `wslpath -w /tmp`(Linux の実行ファイルだが、interop なしで答えるかは未確認) | 4-1 節の `wslpath` の行。`first_setup.sh` 以外は使わぬので、陣の運用は止まらぬ |
 
 ## 4. 壊れる物の表
@@ -355,13 +387,13 @@ bash scripts/ntfy.sh "interop 切断後の疎通の確かめ"
 >
 > 二人の実測が食い違わぬ所(docker の `credsStore`・壊れる呼びの 2 行・通知と hook が Windows を呼ばぬ事)は、そのまま採った。
 
-「やる事」の欄: **前** = 殿が切る前にやる事、**後** = 切った後にやる事。「確かさ」の欄の **実測** = 陣が読み取りで確かめた事、**推論** = 公式の文書や実測から導いたが打って確かめておらぬ事、**未確認** = 確かめておらぬ事。
+「やる事」の欄: **前** = 殿が切る前にやる事、**後** = 切った後にやる事。「確かさ」の欄の **実測** = 陣が読み取りで確かめた事、**殿の実測** = 殿が切った後に打って確かめた事、**推論** = 公式の文書や実測から導いたが打って確かめておらぬ事、**未確認** = 確かめておらぬ事。
 
 ### 4-1. 表
 
 | 壊れる物 | 起きること | 確かさ | 代わりの手・やる事 |
 | --- | --- | --- | --- |
-| **docker の認証の入れ物**(`docker-credential-desktop.exe`・`credsStore: desktop.exe`) | `docker pull`・`login`・取得の要る `build`・`compose pull` が失敗する見込み。**本命**。詳細は 4-2 | symlink と `credsStore` の値は**実測**。失敗は**推論**(誤りの文面・匿名 pull で呼ぶかは未確認) | **前**: 0-5 の (1)(`credsStore` を外す)。**後**: 3-4 |
+| **docker の認証の入れ物**(`docker-credential-desktop.exe`・`credsStore: desktop.exe`) | `docker pull` が `error getting credentials` で落ちる。`login`・取得の要る `build`・`compose pull` も失敗する見込み。**本命**。詳細は 4-2 | symlink と `credsStore` の値は**実測**。pull の失敗と、`credsStore` が起動のたびに書き戻されることは**殿の実測**。他の操作の失敗は**推論** | **前**: 0-5 の (1)(`DOCKER_CONFIG` で設定の置き場を別にする。`credsStore` を外す手は効かぬ)。**後**: 3-4 |
 | 殿の `~/.gitconfig` の `credential.helper` が `git-credential-manager.exe` 系の時 | 連携を切ると、WSL の中の殿の `git` の https 認証が止まる | 陣は `~/.gitconfig` を読まぬので、有無は**未確認**。止まるのは**推論** | **前**: 0-5 の (2)。陣の自動の経路は push を打たぬので止まらぬ |
 | `~/.ssh/config` に Windows の `.exe` を呼ぶ行がある時 | その経路が止まる | 陣は `~/.ssh` を読まぬので**未確認** | **前**: 0-5 の (2) の末尾 |
 | VS Code の Remote-WSL | 切った後も繋がるか、公式の文書で確かめておらぬ | **未確認** | **後**: 0-5 の (3)・3-6 |
@@ -380,12 +412,12 @@ bash scripts/ntfy.sh "interop 切断後の疎通の確かめ"
 | 通知(`scripts/ntfy.sh`・`ntfy_listener.sh`)・5 つの hook・watcher(`inbox_watcher.sh`・`watcher_supervisor.sh`)・`lib/`・`instructions/`・`tests/` | 壊れぬ。Windows 側を呼ばぬ。`scripts/` 全体で `.exe` の呼び 0(`inbox_watcher.sh:4382` はコメントのみ)。`notify-send`・`paplay`・`xdg-open`・`wslview` は元より PATH に無い | **実測**(足軽 1・2 が別々に grep) | **後**: 3-5 |
 | `.git/config`(8 repo)・`/etc/gitconfig` | 全 8 repo で `credential`・`sshCommand`・`.exe`・`gpg.program`・`editor`・`askpass` に当たる行は 0。`/etc/gitconfig` は無い。**repo 側の設定では、git の道に Windows の物は挟まっておらぬ** | **実測**(足軽 1) | `~/.gitconfig` だけが未確認(上の行・0-5 の (2)) |
 | `ssh` | `/usr/bin/ssh`(Linux)が先に引かれる。Windows の OpenSSH(`/mnt/c/Windows/System32/OpenSSH/`)は PATH の後ろで使われておらぬ | **実測**(足軽 1。`command -v`) | `~/.ssh/config` の中は未確認(上の行・0-5 の (2)) |
-| `docker`・`docker compose` の**本体** | 動く見込み。`/usr/bin/docker` は `/mnt/wsl/docker-desktop/cli-tools/…` への Linux の ELF の symlink、接続は `unix:///var/run/docker.sock`(`desktop-linux` の `npipe` は元より WSL から使えぬ) | interop 有効の今の**実測**。切った後は**推論** | **後**: 3-4 |
+| `docker`・`docker compose` の**本体** | 動く見込み。`/usr/bin/docker` は `/mnt/wsl/docker-desktop/cli-tools/…` への Linux の ELF の symlink、接続は `unix:///var/run/docker.sock`(`desktop-linux` の `npipe` は元より WSL から使えぬ) | 切る前の**実測**。切った後は、サーバー 29.4.3 に繋がることと、0-5 の (1) の手の後の compose v5.1.4 が**殿の実測** | **後**: 3-4 |
 | Windows 側の `docker` | `PATH` の後ろにあり、`/usr/bin/docker` が先に当たるので使われておらぬ。`appendWindowsPath=false` で消えるが影響なし | **実測**(`which -a docker`) | ― |
 | 陣の日々の運用(出陣・inbox・報告・commit・ntfy・hook・tmux のコピー) | 止まらぬ見込み。`claude`・`gh`・`git`・`node`・`npm`・`python3`・`tmux`・`inotifywait`・`curl`・`flock`・`ssh`・`bash`・`go`・`opencode`・`gemini`・`ollama` は全て `/usr/bin`・`/usr/local/bin`・`~/.npm-global/bin`・`~/go/bin` の Linux の物(**`/mnt/c` の物は 0**)。`scripts/ntfy.sh:63-73` は `curl`。5 つの hook は全て `bash scripts/…sh`。tmux のコピーは OSC 52(`set-clipboard external`・`copy-command` は空)で、`clip.exe` を呼ぶ設定が無い | **実測**(`command -v`・`.claude/settings.json`・稼働中の tmux の設定・探し) | **後**: 3-5 |
 | `~/.bashrc`・`~/.profile` | `.exe`・`wslpath`・`/mnt/c`・`powershell`・`clip`・`explorer`・`code` に当たる行は 0。PATH に足すのは Linux 側の道のみ | **実測** | ― |
 | 環境変数 `WSL_INTEROP` | interop 用の socket。切れば無効(3-1 の補助の確かめ) | **実測**(今の値)。切った後は**推論** | ― |
-| `/mnt/c`・`/mnt/d` の**ファイルの読み書き** | 止まらぬ。`[automount]` の物で、`[interop]` ではない(公式。`/mnt/c` は残る) | `/etc/wsl.conf` に `[automount]` が無く既定のまま(**実測**)。公式の文書 | ― |
+| `/mnt/c`・`/mnt/d` の**ファイルの読み書き** | 止まらぬ。`[automount]` の物で、`[interop]` ではない(公式。`/mnt/c` は残る) | `/etc/wsl.conf` に `[automount]` が無く既定のまま(**実測**)。公式の文書。切った後も `/mnt/d` が見える(**殿の実測**) | ― |
 
 リポジトリの `.sh` を `.exe`・`powershell`・`cmd.exe`・`wslpath`・`/mnt/c`・`clip.exe` で探すと、当たるのは `shutsujin_departure.sh`・`first_setup.sh` と、`scripts/inbox_watcher.sh:4382` のコメント 1 行(「WSL2 の `/mnt/c/` は inotify の事象を落とすことがある」という説明で、呼びではない)だけ(陣の実測)。
 
@@ -406,27 +438,28 @@ bash scripts/ntfy.sh "interop 切断後の疎通の確かめ"
 - 認証の中身(`auths` やトークン)は陣は読まず、本書にも書かぬ。`auths` の鍵が無い=`docker login` のトークンは Windows の資格情報マネージャ側(helper が保管)にあり、WSL の `config.json` には無い。
 - エンジンは WSL 2 方式と読める(`/mnt/wsl/docker-desktop` が在り、unix socket で繋がる)。これは**推論**(Docker Desktop の設定画面は見ておらぬ)。Docker VMM 方式の時だけ、公式の文書が interop を要件とする(「`docker` と `docker compose` が、WSL interop を通して Windows の `docker.exe` を走らせる」)。ここは VMM でない出力。
 
-#### 切った後に起きる見込み(**推論**。打っておらぬ)
+#### 切った後に起きること(`credsStore: desktop.exe` の置き場をそのまま使う時)
 
-| 操作 | 見込み | 確かさ |
+| 操作 | 起きること | 確かさ |
 | --- | --- | --- |
-| `docker ps`・`images`・`run`・`exec`・`logs`・手元の image での `compose up` | 動く | 経路が interop を使わぬ事は実測。切った後は推論 |
-| `docker login`・`logout` | helper が起動できず失敗 | 推論(Microsoft: 「Windows のプロセスの起動を止める」・Docker: 「helper は client の `$PATH` に要る」から) |
-| `docker pull`・取得の要る `build`・`compose pull` | helper を引く時に失敗する見込み。**匿名の公の image でも引くかは、公式の文書に無く未確認**。誤りの文面も文書に無い | 未確認 |
+| `docker ps`・`images`・`run`・`exec`・`logs`・手元の image での `compose up` | 動く見込み | 経路が interop を使わぬ事は実測。サーバーに繋がる事は殿の実測。各操作は推論 |
+| `docker login`・`logout` | helper が起動できず失敗する見込み | 推論(Microsoft: 「Windows のプロセスの起動を止める」・Docker: 「helper は client の `$PATH` に要る」から) |
+| `docker pull` | **`error getting credentials` で落ちた** | 殿の実測(2026-12-02) |
+| 取得の要る `build`・`compose pull` | pull と同じく失敗する見込み | 推論 |
 
-- 誤りの文面は、公式の 6 頁を読んでも見つからなかった(GitHub の issue は探しておらぬ)。確かめは、殿が切った後に小さな公の image を 1 つ `docker pull` して見るのが確実(3-4)。
+- `~/.docker/config.json` の `credsStore` は、外しても Docker Desktop が起動のたびに書き戻す(殿の実測)。手当ては 0-5 の (1)(下の表の案 (b))。
 
 #### peak-sim の試験への響き
 
 - docker を使うのは `~/projects/peak-sim`(`docker/compose.yaml`・`docker/Dockerfile` の `FROM php:${PHP_VERSION}-cli`)・`peak-sim-trials/*`・`time-slot-reservation-api`(`FROM golang:…`・`FROM alpine:…`)・`rstools`・`php83-practice`(`FROM php:8.3.9-apache`)。**どれも公の image を取る**。陣の起動(`shutsujin_departure.sh`・`inbox_watcher.sh`・hook)は docker を使わぬ(リポジトリに compose・Dockerfile は無い)。
 - 手元の image(`php:8.3-fpm`・`alpine:latest`・`laravel-io-php:8.5` など)で動く操作は続く見込み。**FROM が手元に無い取得**が要る時に止まる見込み。image を新しく引く必要が出るまでは、気づかぬまま切れるので、**切る前に 0-5 の (1) を済ませておく**。
 
-#### 代わりの手(選ぶのは殿。推奨は (a))
+#### 代わりの手(選ぶのは殿。推奨は (b)。殿はこれで通した)
 
 | 案 | 内容 | 利点 | 難点 |
 | --- | --- | --- | --- |
-| (a)(推奨) | `~/.docker/config.json` から `credsStore` の行を外す(0-5 の (1) の手)。Docker の `login` の頁に「credential store を設けねば、`config.json` に base64 で保存する」とある | 最小。公の image の pull・build は helper 不要になる | 今後 `docker login` すると、トークンが `config.json` に平文同然で残る。ファイルを書くのは殿の手 |
-| (b) | 呼びごとに `DOCKER_CONFIG=<資格情報の無い空の config の置き場>` を付けて docker を呼ぶ(`{}` だけの置き場) | 殿の `config.json` に触れず、陣の呼びだけ空にできる | 呼びごとに付ける要。`DOCKER_CONFIG` の仕様は公式の別の頁(今回は読んでおらぬ) |
+| (a)(**効かぬ**) | `~/.docker/config.json` から `credsStore` の行を外す | ― | Docker Desktop が起動のたびに `credsStore: desktop.exe` を書き戻し、切った後の `docker pull` が `error getting credentials` で落ちた(殿の実測) |
+| (b)(**推奨**) | `{}` だけの `config.json` を持つ `~/.docker-wsl` を作り、`cli-plugins` は symlink で引き継ぎ、`~/.bashrc` の `export DOCKER_CONFIG="$HOME/.docker-wsl"` で指す(0-5 の (1) の手) | 殿の `~/.docker/config.json` に触れぬ。呼びごとに付ける要は `~/.bashrc` の `export` で解いた。pull・compose・buildx が通る(殿の実測) | `~/.bashrc` を読まぬ shell や、起動済みの process には効かぬ。今後この置き場で `docker login` すると、トークンが `~/.docker-wsl/config.json` に平文同然で残る(Docker の `login` の頁: 「credential store を設けねば、`config.json` に base64 で保存する」)。`DOCKER_CONFIG` の仕様の公式の頁は読んでおらぬ |
 | (c) | Linux 用の helper(`docker-credential-pass`=pass+gpg。`secretservice` は D-Bus が要り、この機は systemd が無いので動かぬ見込み) | 私的な image も扱える | pass+gpg の用意が要る。sudo・導入は殿の手 |
 | (d) | Docker Engine を WSL に直に入れる(Docker Desktop の連携を使わぬ) | Windows 依存が消える | systemd が無い(`[boot] systemd=true` は別の変更)・sudo・Desktop との競合・手元の image と volume の移し替え。最も重い。peak-sim の手元の資産を失う恐れ |
 
@@ -476,10 +509,15 @@ echo "$PATH" | tr ':' '\n' | /usr/bin/grep -c '^/mnt/'
 - **合格の印**: `wsl.exe` の道が出る(`/mnt/c/Windows/system32/wsl.exe`)。`/mnt/` の項が 0 より多い(切る前は 11)。
 - **戻すと、鍵の境界の穴(0-2)が再び開く**。戻す時は、`docs/factory-design.md` の決めと `setup-key-boundary.md` の 0-2 に戻したことを、家老・将軍へ伝える。
 
+### 5-4. docker の設定の置き場も戻す(要る時だけ)
+
+interop を戻した後、docker を元の置き場(`~/.docker`)で使うなら、0-5 の (1) の「戻し方」を打つ(`~/.bashrc` の `export DOCKER_CONFIG` の行を消し、`~/.docker-wsl` を除く)。残しておいても `~/.docker` は変わらぬが、docker は `~/.docker-wsl` を使い続ける。**interop を切ったまま**これだけを戻すと、`docker pull` はまた落ちる。
+
 ## 出典
 
 - WSL の `wsl.conf` の `[interop]`(`enabled`・`appendWindowsPath`)・distro ごとの設定・効く時: <https://learn.microsoft.com/windows/wsl/wsl-config>
 - `wsl --shutdown`・`wsl --terminate`・`wsl --user`: <https://learn.microsoft.com/windows/wsl/basic-commands>
+- 殿の実測(2026-12-02・切った後。陣は打っておらぬ): `wsl.exe` が呼べぬこと・`$PATH` の `/mnt/` が 0・`/mnt/d` が見えること・docker のサーバーへの接続・`credsStore` の書き戻しと `docker pull` の失敗・`DOCKER_CONFIG` の手で通ったこと(0-5 の (1)・3 節・4 節)
 - 鍵の境界の設定手順(0-2 の穴): `docs/factory/setup-key-boundary.md`
 - 設計: `docs/factory-design.md`(WSL の Windows 連携を切る決め・cmd_332、2026-12-02)
 - 陣の中の実測: `shutsujin_departure.sh`(出陣の option・STEP 8 の `wt.exe`・`:1189-1197`)・`first_setup.sh:909-947`・`scripts/ntfy.sh:63-73`・`/etc/wsl.conf`・`/proc/sys/fs/binfmt_misc/`・`$PATH`・`/usr/bin/docker-credential-desktop.exe`
