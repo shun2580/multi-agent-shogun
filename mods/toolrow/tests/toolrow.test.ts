@@ -35,12 +35,21 @@ const ROW = (props: Record<string, unknown>) =>
 async function load($: any, on: any, under?: (e: any, $: any) => any) {
   const seen: any[] = []
   const others: string[] = []
-  for (const ev of ['env.get', 'fs.read', 'fs.write', 'process.run', 'http.fetch', 'tool.check', 'tool.describe']) {
+  for (const ev of ['env.get', 'fs.read', 'fs.write', 'process.run', 'http.fetch']) {
     on(ev, () => {
       others.push(ev)
       return { deny: 'not expected' }
     })
   }
+  // tool.check and tool.describe take their own answer shapes; a test's `$.tool.call` runs tool.check too.
+  on('tool.check', () => {
+    others.push('tool.check')
+    return { decision: 'allow' }
+  })
+  on('tool.describe', ($: any, e: any) => {
+    others.push('tool.describe')
+    return { description: e.description }
+  })
   on('ui.render', { component: 'ToolUse' }, ($: any, e: any, next: any) => {
     seen.push(e.props)
     if (under) return under(e, $)
