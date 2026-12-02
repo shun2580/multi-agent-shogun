@@ -7,6 +7,10 @@
 #   bash scripts/done.sh task <agent_id> [task_id] [--if-reported] [--mentioned-in <text>]
 #                                              # queue/tasks/<agent_id>.yaml の status を done 化 (cmd_222)
 #
+# completed_at (cmd_336 (b)): cmd・task・report を閉じた時、status 行の直後に date の刻 (+09:00 形) を1行書く。
+#   既に completed_at が在れば上書きせず残す (先の刻を保つ)。task は未完了→done へ移った時のみ、report は未完了→done の時のみ書く
+#   (終端 status のものは従来どおり無変更)。cmd は archive 先の block に書く。
+#
 # 環境変数:
 #   DONE_ROOT  書込先ルート (既定=このスクリプトのリポジトリルート)。テストで本番queueを触らないための差替口。
 #
@@ -89,6 +93,28 @@ status_awk() {
 set_status_done() { status_awk "$1" set; }
 status_value()    { status_awk "$1" get; }
 
+# completed_at を最初の status 行の直後へ1行足す (cmd_336 (b))。値は date の実の刻 (ISO 8601・+09:00 形)。
+# 既に completed_at 行が在れば何もせぬ (先の刻を残す)。mode は status_awk と同じ (block|nested=インデント2 / top=行頭)。
+# 引数 $1=mode, $2=刻 (例 2026-12-02T09:20:03+09:00)。標準入力→標準出力。全行をメモリに取ってから書く。
+stamp_completed() {
+  awk -v mode="$1" -v val="'$2'" '
+    { buf[++n] = $0 }
+    END {
+      pre = (mode == "top") ? "" : "  "
+      sp  = (mode == "top") ? "^status:" : "^  status:"
+      cp  = "^" pre "completed_at:"
+      has = 0; at = 0
+      for (i = 1; i <= n; i++) {
+        if (buf[i] ~ cp) has = 1
+        if (!at && buf[i] ~ sp) at = i
+      }
+      for (i = 1; i <= n; i++) {
+        print buf[i]
+        if (i == at && !has) print pre "completed_at: " val
+      }
+    }'
+}
+
 cmd_done() {
   local id="${1:-}"
   [[ "$id" =~ ^cmd_[A-Za-z0-9_]+$ ]] || die "invalid cmd_id: '$id'"
@@ -127,7 +153,9 @@ cmd_done() {
   orig_status=$(sed -n "${first_line},${last_line}p" "$body" | status_value block) || die "status 値の取得に失敗"
 
   # (1) archive先へ書込
-  { echo "commands:"; sed -n "${first_line},${last_line}p" "$body" | set_status_done block; } > "$tmp_dir/block.yaml" \
+  local now
+  now=$(date '+%Y-%m-%dT%H:%M:%S%:z')
+  { echo "commands:"; sed -n "${first_line},${last_line}p" "$body" | set_status_done block | stamp_completed block "$now"; } > "$tmp_dir/block.yaml" \
     || die "ブロック抽出に失敗"
   grep -q "^- id: " "$tmp_dir/block.yaml" || die "ブロック抽出結果が不正"
 
@@ -204,8 +232,9 @@ report_done() {
   if is_terminal "$cur"; then
     shown="$cur"
   else
-    local tmp="$file.tmp.$$"
-    set_status_done "$mode" < "$file" > "$tmp" || { rm -f "$tmp"; die "status書換に失敗: $file"; }
+    local tmp="$file.tmp.$$" now
+    now=$(date '+%Y-%m-%dT%H:%M:%S%:z')
+    set_status_done "$mode" < "$file" | stamp_completed "$mode" "$now" > "$tmp" || { rm -f "$tmp"; die "status書換に失敗: $file"; }
     mv "$tmp" "$file" || { rm -f "$tmp"; die "status書換の確定に失敗: $file"; }
   fi
   echo "done: $file (status: $shown)"
@@ -300,15 +329,19 @@ task_done() {
   fi
 
   # cp -p で権限を引き継いだ一時ファイルへ書き、検証してから置換する (書込中の半端な内容を見せない)
-  local tmp="$file.tmp.$$"
+  local tmp="$file.tmp.$$" now
+  now=$(date '+%Y-%m-%dT%H:%M:%S%:z')
   cp -p "$file" "$tmp" || die "一時ファイルを作れない: $tmp"
-  if ! set_status_done nested < "$file" > "$tmp"; then
+  if ! set_status_done nested < "$file" | stamp_completed nested "$now" > "$tmp"; then
     rm -f "$tmp"; die "status書換に失敗: $file"
   fi
-  local changed
+  # 変わってよいのは status 行 (1行置換) と completed_at 行 (無ければ1行追加) だけ
+  local changed dl
   changed=$(diff "$file" "$tmp" | grep -c '^<' || true)
-  if [[ "$(wc -l < "$file")" -ne "$(wc -l < "$tmp")" || "$changed" -ne 1 \
-        || "$(status_value nested < "$tmp")" != "done" || "$(task_field "$tmp" task_id)" != "$tid" ]]; then
+  dl=$(( $(wc -l < "$tmp") - $(wc -l < "$file") ))
+  if [[ "$dl" -lt 0 || "$dl" -gt 1 || "$changed" -ne 1 \
+        || "$(status_value nested < "$tmp")" != "done" || "$(task_field "$tmp" task_id)" != "$tid" \
+        || "$(grep -c '^  completed_at:' "$tmp" || true)" -ne 1 ]]; then
     rm -f "$tmp"; die "書換結果の検証に失敗 (無変更): $file"
   fi
   mv "$tmp" "$file" || { rm -f "$tmp"; die "status書換の確定に失敗: $file"; }

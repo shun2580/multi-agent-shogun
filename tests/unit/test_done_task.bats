@@ -44,7 +44,8 @@ status_of() { awk '/^  status:/ {print $2; exit}' "$1"; }
   [ "$(status_of "$TASK")" = "done" ]
   run diff "$BATS_TEST_TMPDIR/before.yaml" "$TASK"
   [ "$(printf '%s\n' "$output" | grep -c '^<')" -eq 1 ]
-  [ "$(printf '%s\n' "$output" | grep -c '^>')" -eq 1 ]
+  # 変わるのは status 行(<1行) と completed_at 行(>1行の追加)のみ
+  [ "$(printf '%s\n' "$output" | grep -c '^>')" -eq 2 ]
   grep -q "status: blocked や task_id: subtask_999" "$TASK"
 }
 

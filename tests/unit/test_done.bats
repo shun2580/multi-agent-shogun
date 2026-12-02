@@ -205,8 +205,8 @@ YAML
   run bash "$SCRIPT_PATH" cmd cmd_t215
   [ "$status" -eq 0 ]
   grep -qxF '  status: done_with_caveat  # 理由: 一部未達' "$DONE_ROOT/queue/archive/cmds/cmd_t215.yaml"
-  # archive 全体も元ブロックとバイト一致 (先頭の commands: 行を除く)
-  diff <(tail -n +2 "$DONE_ROOT/queue/archive/cmds/cmd_t215.yaml") <(block_of cmd_t215 "$BATS_TEST_TMPDIR/body.t215")
+  # archive 全体も元ブロックとバイト一致 (先頭の commands: 行と、cmd_336 で足した completed_at 行を除く)
+  diff <(tail -n +2 "$DONE_ROOT/queue/archive/cmds/cmd_t215.yaml" | grep -v '^  completed_at: ') <(block_of cmd_t215 "$BATS_TEST_TMPDIR/body.t215")
 }
 
 @test "(g3) cmd: 終端でない status (pending/in_progress/assigned) は従来どおり done になる" {
