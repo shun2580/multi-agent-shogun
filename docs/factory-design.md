@@ -42,6 +42,8 @@ GitHub など外部のサービスの使い方は、業界標準のベストプ�
 - push の止めの hook は cmd_334 の案Q(worktree の ctr ブランチを登録簿の HTTPS へ push する1形だけ通し、本陣・main・force は止め続ける)。内側の失敗は git push に見える呼びだけ止める(2026-12-02)
 - 必須チェックは段階5で初めて動いた後にルールセットへ足す(GitHub の仕様、cmd_332、2026-12-02)
 - 戻し方は GitHub App の Suspend かアンインストール(鍵の失効だけでは戻らない、cmd_332、2026-12-02)
+- 段階3の殿の手作業は「sudo を1行打つ」と「GitHub の画面での確認・秘密鍵のダウンロード」だけにする。鍵の境界は将軍が一括スクリプト(自分で合否を出す)にし、GitHub App の作成・導入・ルールセットの設定は claude.ai の Claude が殿の Chrome で行う(押す前に殿の確認を取る)。秘密鍵の中身は Claude にも陣にも通さない(cmd_349、2026-12-02)
+- interop を切った WSL の docker は `DOCKER_CONFIG=$HOME/.docker-wsl` を使う。Docker Desktop が起動のたびに `~/.docker/config.json` へ Windows の認証 helper を書き戻すため(cmd_347、2026-12-02)
 
 ### 対象範囲
 
@@ -368,7 +370,7 @@ main(保護) ← ctr-<issue番号>-<短い名前>(契約1件に1本、マージ�
 
 1. 準備(殿・将軍): この設計書を `docs/factory-design.md` に置く(済)。導入前の計測値を取る(済: `queue/reports/factory_baseline_20261202.md`)。Q58 の改定を裁定書にする(済)
 2. 事前に潰す(将軍): rm の確認画面で2分止まる件を直す(作法は cmd_324 で入り、11-30 15:14 以降の再発は 0。足軽に作法の中身が届かない穴が残る=cmd329_f3 の案1 を殿が判断)。指示ファイルのモデルの記述を `settings.yaml` に合わせる(済: 3da5f94・ddce3b6・9274cb8)
-3. GitHub の準備(殿): WSL の interop を切る(`docs/factory/interop-off.md`)。鍵の境界を設定する(`docs/factory/setup-key-boundary.md`)。GitHub App を用意し、peak-sim(Public)にルールセットと CODEOWNERS を設定する(`docs/factory/github-setup.md`。必須チェックは段階5で足す)。内部語の関門(leak_gate)を入れる
+3. GitHub の準備(殿・将軍・claude.ai の Claude): WSL の interop を切る(`docs/factory/interop-off.md`。済 2026-12-02)。内部語の関門(leak_gate)を入れる(据え付け済 2026-12-02。peak-sim の `factory: true` は cmd_349)。鍵の境界を設定する(`docs/factory/setup-key-boundary.md`。一括スクリプトは cmd_349)。GitHub App を用意し、peak-sim(Public)にルールセットと CODEOWNERS を設定する(`docs/factory/github-setup.md`。必須チェックは段階5で足す)。push の止めの差分(`factory/push-allow-q`)を確認して取り込む
 4. 契約から作業場所まで(将軍): 試験用の契約1件で、issue・worktree・ブランチが作られることを実ファイルで確認する
 5. CI と push(将軍): 試験 PR で CI が落ちる・通ることを確認する。わざと脆弱なコードを入れた PR で `security` が落ちることを確認する。将軍環境リポジトリへの push が引き続き止まることを確認する
 6. AI レビュー(将軍): 否になる試験 PR がマージできないことを確認する
@@ -429,4 +431,4 @@ main(保護) ← ctr-<issue番号>-<短い名前>(契約1件に1本、マージ�
 
 - [ ] 製品ごとの security 検査の道具の選定(言語の確認を含む。将軍が設計、殿が差分確認)
 - [ ] 要件: マルチエージェントの使い方の5項目(段階4の前まで)
-- [ ] peak-sim の古いブランチ8本と未 push の commit 57 本の扱い(枝ごとの中身の調査を受けて殿が決める)
+- [x] peak-sim の古いブランチ8本と未 push の commit 57 本の扱い: 履歴の書き換え(本名の除去)と合わせて整理し、GitHub の refs/heads は main のみになった(2026-12-02 force push。古い commit の除去は GitHub Support に依頼中)
