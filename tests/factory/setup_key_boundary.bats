@@ -158,7 +158,12 @@ elif name == "visudo":
 elif name == "runuser":
     assert args[0] == "-u" and args[2] == "--", args
     user, cmd = args[1], args[3:]
+    log()
     if flag("runuser_broken"): sys.stderr.write("runuser: simulated failure\n"); sys.exit(126)
+    if flag("user_cannot_read"):  # a file root could read but this user cannot
+        secret = open(p("user_cannot_read")).read().strip()
+        if secret in cmd and (cmd[0] in ("cat", "openssl") or cmd[:2] == ["test", "-r"]):
+            sys.exit(1)
     if cmd[0] == "test":
         sys.exit(0 if may(user, cmd[1][1], cmd[2]) else 1)
     os.environ["FAKE_AS"] = user
@@ -545,6 +550,32 @@ refused() {
   ln "$PEM" "$T/dl/hard.pem";         apply "$T/dl/hard.pem";  refused "hard link"
   [ -e "$T/dl/bad.pem" ] && [ -e "$T/dl/pub.pem" ] && [ -e "$T/dl/l.pem" ]
   cmp "$PEM" "$BASE/key.pem"
+}
+
+@test "the source key is read only with the agent user's rights" {
+  # readable to whoever runs the script, not to the agent user: nothing is read or installed
+  echo "$PEM" > "$FAKE_STATE/user_cannot_read"
+  apply "$PEM"; refused "の権で元の .pem を読めぬ"
+  cmp "$PEM" "$BASE/key.pem"
+  rm -f -- "$FAKE_STATE/user_cannot_read"
+  : > "$FAKE_STATE/calls"
+  apply "$PEM"
+  echo "$output"
+  [ "$status" -eq 0 ]
+  cmp "$R/home/ghapp/keys/app.pem" "$BASE/key.pem"
+  grep -qxF "runuser -u tester -- openssl pkey -in $PEM -passin pass: -noout" "$FAKE_STATE/calls"
+  grep -qxF "runuser -u tester -- cat -- $PEM" "$FAKE_STATE/calls"
+  # install runs as root and is never handed the source path
+  run grep -E '^install .*app\.private-key\.pem' "$FAKE_STATE/calls"
+  [ "$status" -eq 1 ]
+  # static: the source path never goes to a command that would open it as root
+  run grep -nE '^[^#]*\b(key_parses|install|cmp|openssl)\b[^|;]*"\$(KEY_SOURCE|f)"' "$SCRIPT"
+  [ "$status" -eq 1 ]
+  # and what read_source reads goes only into the installed key or into the comparison
+  run grep -cE '^[^#]*read_source "\$KEY_SOURCE" (>"\$KEY"|\| cmp -s - "\$KEY")' "$SCRIPT"
+  [ "$output" = 2 ]
+  run grep -cE '^[^#]*read_source "' "$SCRIPT"
+  [ "$output" = 2 ]
 }
 
 @test "the installed key itself is refused as a source" {

@@ -232,6 +232,10 @@ if missing:
 
 key_parses() { openssl pkey -in "$1" -passin pass: -noout </dev/null >/dev/null 2>&1; }
 
+# 元の .pem の中身は、元の利用者の権でだけ読む(root の権で、利用者の手の届かぬ路を読まぬ)
+source_parses() { as_user openssl pkey -in "$1" -passin pass: -noout </dev/null >/dev/null 2>&1; }
+read_source() { as_user cat -- "$1" </dev/null; }
+
 # 元の .pem の形を確かめる(中身は出さぬ)
 check_key_source() {
     local f="$1" real
@@ -246,10 +250,11 @@ check_key_source() {
         die "据え付け先そのものは元にできぬ: $f"
     fi
     [ "$(stat -c '%h' -- "$f")" = 1 ] || die "元の .pem に別名(hard link)がある。1 本だけにしてから渡せ: $f"
-    key_parses "$f" || die "秘密鍵として読めぬ(openssl pkey が不合格。パスフレーズ付き・別の形式の疑い): $f"
     # 消すのは元の利用者の権で行う
     as_user test -w "$f" </dev/null || die "$AGENT_USER の権で元の .pem を書けぬゆえ消せぬ: $f"
     as_user test -w "$(dirname -- "$f")" </dev/null || die "$AGENT_USER の権で元の .pem の置き場を書けぬゆえ消せぬ: $f"
+    as_user test -r "$f" </dev/null || die "$AGENT_USER の権で元の .pem を読めぬ: $f"
+    source_parses "$f" || die "秘密鍵として読めぬ(openssl pkey が不合格。パスフレーズ付き・別の形式の疑い): $f"
 }
 
 # 陣の中の正本は、元の利用者の権で読んで写しを取る。
@@ -390,8 +395,11 @@ apply_key() {
     install -d -m 0700 -o "$GHAPP" -g "$GHAPP" "$KEY_DIR"
     if [ "$KEY_MODE" = install ]; then
         check_key_source "$KEY_SOURCE"   # y を待つ間に替わっていないか、もう一度
-        install -m 0600 -o "$GHAPP" -g "$GHAPP" "$KEY_SOURCE" "$KEY"
-        cmp -s -- "$KEY_SOURCE" "$KEY" || die "写した鍵が元と一致せぬ。元は消さぬ"
+        # 持ち主と権限の揃った空のファイルを先に置き、元の利用者の権で読んだ流れを受ける
+        # (uutils の install は、/dev/stdin から既にあるファイルへの上書きに失敗する)
+        install -m 0600 -o "$GHAPP" -g "$GHAPP" /dev/null "$KEY"
+        read_source "$KEY_SOURCE" >"$KEY" || die "$AGENT_USER の権で元の .pem を読めなかった。元は消さぬ"
+        read_source "$KEY_SOURCE" | cmp -s - "$KEY" || die "写した鍵が元と一致せぬ。元は消さぬ"
         key_parses "$KEY" || die "写した鍵が読めぬ。元は消さぬ"
         STEP="2 元の .pem を消す"
         # 消すのはこの 1 ファイルだけ。元の利用者の権で消す(root の権で他を壊さぬ)
