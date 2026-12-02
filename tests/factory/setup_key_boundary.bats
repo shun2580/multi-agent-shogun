@@ -133,6 +133,8 @@ elif name == "install":
     dst = rest[-1]
     if flag("install_fail") and dst.endswith(open(p("install_fail")).read().strip()):
         sys.stderr.write("install: simulated failure\n"); sys.exit(1)
+    if flag("install_fail_from") and rest[0].endswith(open(p("install_fail_from")).read().strip()):
+        sys.stderr.write("install: simulated failure\n"); sys.exit(1)
     if flag("install_fail_once") and dst.endswith(open(p("install_fail_once")).read().strip()):
         os.unlink(p("install_fail_once"))
         if os.path.lexists(dst): os.unlink(dst)  # a failure that already lost the old file
@@ -157,6 +159,7 @@ elif name == "visudo":
     if "-f" in args:
         if flag("visudo_draft_fail"): sys.stderr.write("syntax error (simulated)\n"); sys.exit(1)
         os.execv("/usr/sbin/visudo", ["visudo"] + args)
+    if flag("lock_sudoers_dir"): os.chmod(root + "/etc/sudoers.d", 0o555)  # nothing can be removed
     if flag("visudo_full_fail"): sys.stderr.write("syntax error (simulated)\n"); sys.exit(1)
     print("sudoers: parsed OK (simulated)")
 elif name == "runuser":
@@ -1053,6 +1056,78 @@ EOF
     [ "$(snapshot | grep -v '^/run ')" = "$before" ]
     no_leftover_tmp
   done
+}
+
+@test "--add-project stops when another product would be newly allowed too" {
+  two_products
+  register stray true "https://github.com/fake-owner/stray.git"
+  register stray2 true "https://github.com/fake-owner/stray2.git"
+  add_refused new-tool "新しく許す製品がある: stray stray2"
+  # also when the id that was typed is already allowed
+  add_refused peak-sim "新しく許す製品がある: new-tool stray stray2"
+}
+
+@test "--add-project for an allowed id still stops if a different product slipped in" {
+  two_products
+  add new-tool
+  [ "$status" -eq 0 ]
+  register stray true "https://github.com/fake-owner/stray.git"
+  add_refused new-tool "新しく許す製品がある: stray"
+  # widening and narrowing at once is refused as a whole
+  sed -i '/id: new-tool/,+1 s/factory: true/factory: false/' "$FR/config/projects.yaml"
+  add peak-sim
+  echo "$output"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"新しく許す製品がある: stray"* ]]
+  [ "$(grep -c "^    $TOKEN " "$R/etc/sudoers.d/shogun-factory")" -eq 4 ]
+}
+
+# the restore of the previous sudoers failed: say so, keep the copy, name it
+restore_failure_reported() { # file holding the previous sudoers
+  echo "$output"
+  [ "$status" -eq 1 ]
+  [[ "$output" != *"sudoers は前の内容へ戻した"* ]]
+  [[ "$output" != *"RESULT:"* ]]
+  [[ "$output" == *"FAIL: "*"sudoers を前の内容へ戻せなかった"* ]]
+  local kept
+  kept="$(find "$R/run" -name sudoers.prev)"
+  [ -f "$kept" ]
+  [[ "$output" == *"前の写し: $kept"* ]]
+  [[ "$output" == *"sudo install -m 0440 -o root -g root $kept $R/etc/sudoers.d/shogun-factory"* ]]
+  cmp "$1" "$kept"
+  [ "$(ls -A "$(dirname "$kept")")" = sudoers.prev ]
+}
+
+@test "--add-project: a failed restore of sudoers is not reported as restored" {
+  two_products
+  sudoers > "$T/prev"
+  echo sudoers.prev > "$FAKE_STATE/install_fail_from"
+  touch "$FAKE_STATE/visudo_full_fail"
+  add new-tool
+  restore_failure_reported "$T/prev"
+  [[ "$output" == *"全体の visudo -c が通らぬ"* ]]
+  [[ "$output" == *"登録簿の写しは前の内容へ戻した"* ]]
+}
+
+@test "a failed restore after a failed sudoers placement is not reported as restored" {
+  installed
+  sudoers > "$T/prev"
+  echo sudoers.prev > "$FAKE_STATE/install_fail_from"
+  echo sudoers.d/shogun-factory > "$FAKE_STATE/install_fail_once"
+  apply "$PEM"
+  restore_failure_reported "$T/prev"
+  [[ "$output" == *"sudoers を置けなかった"* ]]
+}
+
+@test "a new sudoers that cannot be removed is not reported as removed" {
+  touch "$FAKE_STATE/visudo_full_fail" "$FAKE_STATE/lock_sudoers_dir"
+  apply "$PEM"
+  chmod 755 "$R/etc/sudoers.d"
+  echo "$output"
+  [ "$status" -eq 1 ]
+  [[ "$output" != *"今置いた sudoers は取り除いた"* ]]
+  [[ "$output" == *"FAIL: "*"今置いた sudoers を取り除けなかった"* ]]
+  [ -e "$R/etc/sudoers.d/shogun-factory" ]
 }
 
 @test "--check fails when the registry copy lists a product that sudoers does not" {

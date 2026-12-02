@@ -16,6 +16,7 @@
 # 発行される(表示せず捨てる)。
 #
 # --add-project <id>: 据え付け済みの境界に製品を足す。登録簿の写しと sudoers だけを替える。
+# 新しく許すことになる製品が <id> のほかにもあれば、何も変えずに止まる。
 #
 # 試験用の差し替え: 環境変数 SKB_TEST_ROOT(<repo> 配下でなく任意の .work/ の下の絶対路)を
 # 置くと、据え付け先の路の頭がそこになり、PATH の偽の命令が使われる。
@@ -33,6 +34,7 @@ TMP=""          # 事前確認の写しの置き場(秘密を置かぬ)
 APPLYING=0
 FINISHED=0
 ROLLBACK_REG=0   # 1 の間に止まれば、登録簿の写しを前の物へ戻す(--add-project)
+KEEP_PREV=0      # 1 なら、終わる時に前の sudoers の写しを残す(戻せなかった時)
 ADD_ID=""        # --add-project の id
 STEP=""
 KEY_SOURCE=""   # 引数の .pem(絶対路)
@@ -77,8 +79,11 @@ on_exit() {
     fi
     if [ -n "$TMP" ] && [ -d "$TMP" ]; then
         rm -f -- "$TMP/issue-token" "$TMP/projects.yaml" "$TMP/issue-token.conf" \
-            "$TMP/shogun-factory.sudoers" "$TMP/sudoers.prev" "$TMP/projects.prev"
-        rmdir -- "$TMP" || true
+            "$TMP/shogun-factory.sudoers" "$TMP/projects.prev"
+        if [ "$KEEP_PREV" -eq 0 ]; then
+            rm -f -- "$TMP/sudoers.prev"
+            rmdir -- "$TMP" || true
+        fi
     fi
 }
 
@@ -507,6 +512,7 @@ preflight_add() {
         || die "登録簿 config/projects.yaml の $ADD_ID が発行に使える形でない。factory: true と remote(https)を直してから打て: ${why##*$'\n'}"
     load_ids "$TOKEN_BIN" "$TMP/projects.yaml" as_user \
         || die "登録簿 config/projects.yaml の factory の製品に、発行に使える形でない物がある。直してから打て: $LOAD_ERR"
+    refuse_other_new_products
 
     sudoers_content >"$TMP/shogun-factory.sudoers"
     chmod 0440 "$TMP/shogun-factory.sudoers"
@@ -514,18 +520,39 @@ preflight_add() {
         || die "sudoers の下書きが visudo -cf の検査に通らぬ。置かぬ"
 }
 
-# 発行を許す製品の増減(今の sudoers の行と、これから置く行の比べ)
-show_product_changes() {
-    local old new id
+# 今の sudoers の行と、これから許す製品(FACTORY_IDS)の比べ。1 行に 1 つの id。
+# $1 が -13 なら新しく許す物、-23 なら許しを外す物
+product_changes() {
+    local old new
     old="$(sed -n "s|^ *$REAL_TOKEN_BIN \([^ ]*\) git.*|\1|p" "$SUDOERS" | sort -u)"
     new="$(printf '%s\n' "${FACTORY_IDS[@]}" | sort -u)"
+    comm "$1" <(printf '%s\n' "$old") <(printf '%s\n' "$new")
+}
+
+# 新しく許すのは、打った id だけ。正本 config/projects.yaml は元の利用者の側で書き換えられる
+# ゆえ、紛れた製品が一緒に許しに入らぬように止める(許しを外す側は止めぬ。打った id が
+# 既に許されていて、新しく許す物が無い時も進む)
+refuse_other_new_products() {
+    local id others=()
+    while read -r id; do
+        if [ -n "$id" ] && [ "$id" != "$ADD_ID" ]; then
+            others+=("$id")
+        fi
+    done < <(product_changes -13)
+    [ "${#others[@]}" -eq 0 ] \
+        || die "--add-project $ADD_ID で打った id のほかにも、新しく許す製品がある: ${others[*]}。何も変えておらぬ。config/projects.yaml でこれらの factory: true を外してから打ち直せ(足す製品が複数なら、1 つずつ factory: true を入れて打つ)"
+}
+
+# 発行を許す製品の増減
+show_product_changes() {
+    local id
     say "   発行を許す製品(これから): ${FACTORY_IDS[*]}"
     while read -r id; do
         [ -n "$id" ] && say "     + 新しく許す: $id"
-    done < <(comm -13 <(printf '%s\n' "$old") <(printf '%s\n' "$new"))
+    done < <(product_changes -13)
     while read -r id; do
         [ -n "$id" ] && say "     - 許しを外す: $id"
-    done < <(comm -23 <(printf '%s\n' "$old") <(printf '%s\n' "$new"))
+    done < <(product_changes -23)
     return 0
 }
 
@@ -659,10 +686,19 @@ apply_files() {
 undo_sudoers() {
     local had_prev="$1" why="$2"
     if [ "$had_prev" -eq 1 ]; then
-        install -m 0440 -o root -g root "$TMP/sudoers.prev" "$SUDOERS"
-        die "$why。sudoers は前の内容へ戻した"
+        if install -m 0440 -o root -g root "$TMP/sudoers.prev" "$SUDOERS"; then
+            die "$why。sudoers は前の内容へ戻した"
+        fi
+        KEEP_PREV=1
+        {
+            printf '%s: 前の写し: %s\n' "$NAME" "$TMP/sudoers.prev"
+            printf '%s: 手で戻す(写しは /run の下ゆえ、再起動の前に。打ち直しより先に):\n' "$NAME"
+            printf '    sudo install -m 0440 -o root -g root %s %s && sudo visudo -c\n' \
+                "$TMP/sudoers.prev" "$SUDOERS"
+        } >&2
+        die "$why。sudoers を前の内容へ戻せなかった(上の写しから手で戻せ)"
     fi
-    rm -f -- "$SUDOERS"
+    rm -f -- "$SUDOERS" || die "$why。今置いた sudoers を取り除けなかった。手で消せ: $SUDOERS"
     die "$why。今置いた sudoers は取り除いた"
 }
 
