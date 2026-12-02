@@ -247,3 +247,84 @@ PY
     assert_success
     refute_output --partial "ntfy inbox is not a list"
 }
+
+# --- cmd_350: the dashboard alert must be one item the status band can count ---
+
+# Print parseAlerts(dashboard) as JSON. lib.js is copied to .mjs so any node version loads it as a module.
+band_alerts() {
+    cp "$PROJECT_ROOT/mods/status/hooks/lib.js" "$TEST_TMPDIR/lib.mjs"
+    node --input-type=module -e '
+        import { readFileSync } from "node:fs"
+        const { parseAlerts } = await import(process.argv[1])
+        console.log(JSON.stringify(parseAlerts(readFileSync(process.argv[2], "utf8"))))
+    ' "$TEST_TMPDIR/lib.mjs" "$SLIM_YAML_DASHBOARD_MD"
+}
+
+alert_items() {
+    grep -c '^- 🚨 \*\*【YAMLパース失敗検知: ' "$SLIM_YAML_DASHBOARD_MD"
+}
+
+@test "parse alert is written as a single dashboard item that parseAlerts counts" {
+    printf '# dashboard\n## 🚨 要対応\n- open item\n\n## next\n' > "$SLIM_YAML_DASHBOARD_MD"
+    write_yaml "$SHOGUN_QUEUE_DIR/shogun_to_karo.yaml" $'queue:\n  bad: [unclosed\n'
+
+    run run_slim karo
+    assert_failure
+
+    [ "$(alert_items)" -eq 1 ]
+    # header, alert, old item, blank, next header: the multi-line parser error adds no extra line
+    [ "$(wc -l < "$SLIM_YAML_DASHBOARD_MD")" -eq 6 ]
+    run sed -n 3p "$SLIM_YAML_DASHBOARD_MD"
+    assert_output --regexp '^- 🚨 \*\*【YAMLパース失敗検知: .*/shogun_to_karo\.yaml】\([0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}\)\*\* .*エラー内容: '
+    run band_alerts
+    assert_success
+    assert_output '{"ok":true,"count":2}'
+}
+
+@test "repeated failure of the same file refreshes the time instead of adding an item" {
+    write_yaml "$SHOGUN_QUEUE_DIR/shogun_to_karo.yaml" $'queue:\n  bad: [unclosed\n'
+    run run_slim karo
+    assert_failure
+    sed -i -E 's/】\([0-9: -]+\)/】(2000-01-01 00:00)/' "$SLIM_YAML_DASHBOARD_MD"
+    printf '  note added by hand\n' >> "$SLIM_YAML_DASHBOARD_MD"
+
+    run run_slim karo
+    assert_failure
+
+    [ "$(alert_items)" -eq 1 ]
+    run cat "$SLIM_YAML_DASHBOARD_MD"
+    refute_output --partial "2000-01-01 00:00"
+    assert_output --partial "note added by hand"
+    run band_alerts
+    assert_output '{"ok":true,"count":1}'
+}
+
+@test "failures of different files get their own items" {
+    write_yaml "$SHOGUN_QUEUE_DIR/shogun_to_karo.yaml" "queue: []"
+    write_yaml "$SHOGUN_QUEUE_DIR/tasks/ashigaru1.yaml" $'status: [unclosed\n'
+    write_yaml "$SHOGUN_QUEUE_DIR/tasks/ashigaru2.yaml" $'status: [unclosed\n'
+
+    run run_slim karo
+    assert_failure
+    run run_slim karo
+    assert_failure
+
+    [ "$(alert_items)" -eq 2 ]
+    run band_alerts
+    assert_output '{"ok":true,"count":2}'
+}
+
+@test "a resolved item does not hide a new failure of the same file" {
+    write_yaml "$SHOGUN_QUEUE_DIR/shogun_to_karo.yaml" $'queue:\n  bad: [unclosed\n'
+    run run_slim karo
+    assert_failure
+    sed -i 's/^- 🚨 /- ✅ /' "$SLIM_YAML_DASHBOARD_MD"
+
+    run run_slim karo
+    assert_failure
+
+    [ "$(alert_items)" -eq 1 ]
+    [ "$(grep -c '^- ✅ ' "$SLIM_YAML_DASHBOARD_MD")" -eq 1 ]
+    run band_alerts
+    assert_output '{"ok":true,"count":1}'
+}

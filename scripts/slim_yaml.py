@@ -106,8 +106,23 @@ def get_dashboard_path():
     return get_queue_dir().parent / 'dashboard.md'
 
 
+def _one_line(text):
+    """Collapse every whitespace run, newlines included, into one space."""
+    return ' '.join(str(text).split())
+
+
 def _append_dashboard_alert(dashboard_path, title, body):
-    """Insert an entry under dashboard.md's '## 🚨 要対応' section header.
+    """Record one list item under dashboard.md's '## 🚨 要対応' section header.
+
+    The item is a single '- 🚨 **【title】(time)** body' line, because the
+    status band (parseAlerts in mods/status/hooks/lib.js) only accepts list
+    items, blank lines, comments and indented continuations in that section;
+    a heading or a bare text line turns its count into '?'.
+
+    If the section already holds an open item with the same title, only its
+    time is refreshed, so a file that stays broken does not pile up items.
+    An item marked as resolved no longer starts with the same prefix, so a
+    new failure after that is recorded again.
 
     No-op (with a stderr note) if dashboard.md or the section header is
     missing, since the ntfy alert already fired and this is a
@@ -128,11 +143,25 @@ def _append_dashboard_alert(dashboard_path, title, body):
         print(f"[alert_parse_failure] '## 🚨 要対応' section not found in {dashboard_path}, skipping", file=sys.stderr)
         return
 
-    timestamp = datetime.now().strftime('%Y-%m-%dT%H:%M:%S')
-    entry = f"<!-- created_at: {timestamp} -->\n### {title}\n{body}\n\n"
-    insert_at = header_idx + 1
-    new_lines = lines[:insert_at] + [entry] + lines[insert_at:]
-    dashboard_path.write_text(''.join(new_lines), encoding='utf-8')
+    timestamp = datetime.now().strftime('%Y-%m-%d %H:%M')
+    prefix = f"- 🚨 **【{_one_line(title)}】("
+
+    for i in range(header_idx + 1, len(lines)):
+        if lines[i].startswith('## '):
+            break
+        if not lines[i].startswith(prefix):
+            continue
+        _, closing, tail = lines[i][len(prefix):].partition(')')
+        if closing:
+            lines[i] = prefix + timestamp + closing + tail
+            dashboard_path.write_text(''.join(lines), encoding='utf-8')
+            return
+
+    if not lines[header_idx].endswith('\n'):
+        lines[header_idx] += '\n'
+    entry = f"{prefix}{timestamp})** {_one_line(body)}\n"
+    lines.insert(header_idx + 1, entry)
+    dashboard_path.write_text(''.join(lines), encoding='utf-8')
 
 
 def alert_parse_failure(filepath, error):
@@ -156,8 +185,8 @@ def alert_parse_failure(filepath, error):
         _append_dashboard_alert(
             get_dashboard_path(),
             f"YAMLパース失敗検知: {filepath}",
-            f"`load_yaml()` が `{filepath}` の読み込みに失敗しました(YAML構文エラー)。\n"
-            f"エラー内容: {error}\n"
+            f"`load_yaml()` が `{filepath}` の読み込みに失敗しました(YAML構文エラー)。"
+            f"エラー内容: {_one_line(error)}。"
             "呼び出し元は「空データ」ではなく「失敗」として処理しています(fail-loud)。"
             "手動で構文を確認し修復してください。",
         )
