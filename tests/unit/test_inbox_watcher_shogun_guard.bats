@@ -4,7 +4,7 @@
 #
 # 隔離(lord_reports.bats と同じ決まり): 試験ごとに $BATS_TEST_TMPDIR に使い捨ての木を作り、専用 TMUX_TMPDIR の別 tmux サーバに偽ペインを立てる。
 #   生きた陣へは繋がらぬ。tmux ラッパは send-keys を1回ずつ KEYLOG へ記録する。本物の ntfy は送らぬ(BUSYGUARD_NOTIFY_CMD で写しへ)。
-#   本物の config/settings.yaml は書き換えぬ(試験は写しに shogun_guard: 節を足す)。時刻は INBOX_WATCHER_TEST_NOW の偽の時刻。
+#   本物の config/settings.yaml は読まぬ・書き換えぬ(試験は雛形の写しに shogun_guard: 節を足す)。時刻は INBOX_WATCHER_TEST_NOW の偽の時刻。
 #
 # T-SG-A* flag=off / 将軍以外: 数え直し・知らせには入らぬ(記録だけは常に on。将軍以外は何もせぬ)
 # T-SG-B* A1-3 記録(読み専用・事象ごと/周期ごと・hash・1日1ファイル・古い日の掃除)
@@ -26,13 +26,8 @@ setup() {
              "$WORK/queue/metrics" "$WORK/flags" "$WORK/tmux" "$WORK/logs" "$WORK/bin"
     for f in "$SCRIPT_DIR"/lib/*.sh; do cp -n "$f" "$WORK/lib/" 2>/dev/null || true; done
     cp "$SCRIPT_DIR/scripts/ntfy.sh" "$WORK/scripts/ntfy.sh"
-    if [ -f "$SCRIPT_DIR/config/settings.yaml" ]; then
-        cp "$SCRIPT_DIR/config/settings.yaml" "$WORK/config/settings.yaml"
-    else
-        cp "$SCRIPT_DIR/config/settings.yaml.example" "$WORK/config/settings.yaml"
-    fi
-    # 試験の設定は常に既定(lord_reports の節は一度消す。本物の settings.yaml は触らぬ)
-    sed -i '/^shogun_guard:/,/^[A-Za-z_]*:/{/^shogun_guard:/d;/^  /d}' "$WORK/config/settings.yaml"
+    # 試験の設定は repo の雛形の写し(生きた config/settings.yaml は読まぬ=手元の設定で結果が変わらぬ)
+    cp "$SCRIPT_DIR/config/settings.yaml.example" "$WORK/config/settings.yaml"
     ln -s "$SCRIPT_DIR/.venv" "$WORK/.venv"
     REAL_TMUX="$(command -v tmux)"
     export REAL_TMUX
@@ -336,12 +331,13 @@ guard_log() { grep -c -F -- "$1" "$WORK/ticks.log" || true; }
     [ "$output" = "1" ]
 }
 
-@test "T-SG-A5: 本物の設定(config/settings.yaml・settings.yaml.example)に shogun_guard 節は無い(既定 off のまま commit)" {
-    local f n=0
-    for f in "$SCRIPT_DIR/config/settings.yaml" "$SCRIPT_DIR/config/settings.yaml.example"; do
-        if [ -f "$f" ]; then n=$((n + $(grep -c '^shogun_guard:' "$f" || true))); fi
+@test "T-SG-A5: repo の雛形と初期設定に shogun_guard 節は無い(既定 off のまま commit)" {
+    local f
+    for f in "$SCRIPT_DIR/config/settings.yaml.example" "$SCRIPT_DIR/first_setup.sh"; do
+        run grep -c '^shogun_guard:' "$f"
+        [ "$status" -eq 1 ]
+        [ "$output" = "0" ]
     done
-    [ "$n" -eq 0 ]
 }
 
 # ═══════════════════════════════════════════════════════════════

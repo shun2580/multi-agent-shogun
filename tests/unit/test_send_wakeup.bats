@@ -99,6 +99,15 @@ MOCK
     export MOCK_PANE_ACTIVE=""
     export MOCK_LIST_CLIENTS=""
 
+    # The harness gets its own root: lib, scripts and .venv are the real ones, config/ is the
+    # test's own (empty = every default), so the live config/settings.yaml cannot change a result.
+    export TEST_ROOT="$TEST_TMPDIR/root"
+    mkdir -p "$TEST_ROOT/config"
+    ln -s "$PROJECT_ROOT/lib" "$TEST_ROOT/lib"
+    ln -s "$PROJECT_ROOT/scripts" "$TEST_ROOT/scripts"
+    ln -s "$PROJECT_ROOT/.venv" "$TEST_ROOT/.venv"
+    : > "$TEST_ROOT/config/settings.yaml"
+
     # Test harness: sets up mocks, then sources the REAL inbox_watcher.sh
     # __INBOX_WATCHER_TESTING__=1 skips arg parsing, inotifywait check, and main loop.
     # Only function definitions are loaded — testing actual production code.
@@ -111,7 +120,7 @@ PANE_TARGET="test:0.0"
 CLI_TYPE="claude"
 INBOX="$TEST_INBOX_DIR/test_agent.yaml"
 LOCKFILE="\${INBOX}.lock"
-SCRIPT_DIR="$PROJECT_ROOT"
+SCRIPT_DIR="$TEST_ROOT"
 export IDLE_FLAG_DIR="$TEST_TMPDIR"
 export BUSYGUARD_STATE_DIR="$TEST_TMPDIR/watcher_busy"
 

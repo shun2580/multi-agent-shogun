@@ -5,7 +5,7 @@
 #
 # 隔離(keygate.bats と同じ決まり): 試験ごとに $BATS_TEST_TMPDIR に使い捨ての木を作り、専用 TMUX_TMPDIR の別 tmux サーバに偽ペインを立てる。
 #   生きた陣(multiagent / shogun)へは繋がらぬ。tmux ラッパは send-keys を1回ずつ KEYLOG へ記録する。本物の ntfy は送らぬ(BUSYGUARD_NOTIFY_CMD で写しへ)。
-#   本物の config/settings.yaml は書き換えぬ(試験は写しに lord_reports: 節を足す)。全31件の keygate は 600 秒を超えるゆえ、本ファイルは別ファイルにした。
+#   本物の config/settings.yaml は読まぬ・書き換えぬ(試験は雛形の写しに lord_reports: 節を足す)。全31件の keygate は 600 秒を超えるゆえ、本ファイルは別ファイルにした。
 #
 # T-LR-A* flag=off / 将軍以外では tick に入らぬ(今と同じ振る舞い。wiring-verification-and-production-safety の標準)
 # T-LR-B* 工程2: 合図(idle かつ入力欄が空のときだけ・1件に1回・再起動後も・新しい id で再び)
@@ -28,13 +28,8 @@ setup() {
              "$WORK/queue/metrics" "$WORK/flags" "$WORK/tmux" "$WORK/logs" "$WORK/bin"
     for f in "$SCRIPT_DIR"/lib/*.sh; do cp -n "$f" "$WORK/lib/" 2>/dev/null || true; done
     cp "$SCRIPT_DIR/scripts/ntfy.sh" "$WORK/scripts/ntfy.sh"
-    if [ -f "$SCRIPT_DIR/config/settings.yaml" ]; then
-        cp "$SCRIPT_DIR/config/settings.yaml" "$WORK/config/settings.yaml"
-    else
-        cp "$SCRIPT_DIR/config/settings.yaml.example" "$WORK/config/settings.yaml"
-    fi
-    # 試験の設定は常に既定(lord_reports の節は一度消す。本物の settings.yaml は触らぬ)
-    sed -i '/^lord_reports:/,/^[A-Za-z_]*:/{/^lord_reports:/d;/^  /d}' "$WORK/config/settings.yaml"
+    # 試験の設定は repo の雛形の写し(生きた config/settings.yaml は読まぬ=手元の設定で結果が変わらぬ)
+    cp "$SCRIPT_DIR/config/settings.yaml.example" "$WORK/config/settings.yaml"
     ln -s "$SCRIPT_DIR/.venv" "$WORK/.venv"
     REAL_TMUX="$(command -v tmux)"
     export REAL_TMUX
@@ -622,12 +617,16 @@ read_settings() {
     [ "$(echo "$output" | tail -1)" = "false true 30" ]
 }
 
-@test "T-LR-E4: 壊れた settings.yaml でも既定(false false 30)・本物の config/settings.yaml に lord_reports 節は無い(既定 off のまま commit)" {
+@test "T-LR-E4: 壊れた settings.yaml でも既定(false false 30)・repo の雛形と初期設定に lord_reports 節は無い(既定 off のまま commit)" {
     printf 'lord_reports: [unclosed\n' >> "$WORK/config/settings.yaml"
     read_settings
     [ "$(echo "$output" | tail -1)" = "false false 30" ]
-    run grep -c '^lord_reports:' "$SCRIPT_DIR/config/settings.yaml"
-    [ "$output" = "0" ]
+    local f
+    for f in "$SCRIPT_DIR/config/settings.yaml.example" "$SCRIPT_DIR/first_setup.sh"; do
+        run grep -c '^lord_reports:' "$f"
+        [ "$status" -eq 1 ]
+        [ "$output" = "0" ]
+    done
 }
 
 # ═══════════════════════════════════════════════════════════════
