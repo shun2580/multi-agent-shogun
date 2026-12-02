@@ -150,8 +150,10 @@ show_prompt() {
         [[ -n "${IDLE_FLAG_DIR:-}" ]] && touch "${IDLE_FLAG_DIR}/shogun_idle_${MOCK_AGENT_ID}" 2>/dev/null || true
     fi
     case "$cli_type" in
-        claude) echo -e "\n\$ " ;;
-        codex)  echo -e "\n? for shortcuts                100% context left\n\$ " ;;
+        # The watcher types only into a pane that shows an input line (❯ / ›) with no busy
+        # marker just above it: scroll the last busy line away, then draw the input line last.
+        claude) printf '\n  -\n  -\n  -\n  -\n❯ ' ;;
+        codex)  printf '\n  -\n  -\n  -\n? for shortcuts                100%% context left\n› ' ;;
         opencode) echo -e "\n  ┃\n  ┃  Ask anything...\n  ┃\n\n                                                ctrl+p commands\n" ;;
         *)      echo -e "\n\$ " ;;
     esac

@@ -23,6 +23,9 @@ set -euo pipefail
 # Ignore SIGINT — real CLIs handle C-c gracefully; mock must survive
 # inbox_watcher sends C-c before /clear to clear stale input.
 trap '' INT
+# Real CLIs read keys in raw mode and never draw "^C" in their input line; keep the tty from
+# echoing it, or the watcher sees leftover input and holds back the command it was about to type.
+stty -echoctl 2>/dev/null || true
 
 MOCK_CLI_TYPE="${MOCK_CLI_TYPE:-claude}"
 MOCK_PROCESSING_DELAY="${MOCK_PROCESSING_DELAY:-2}"
