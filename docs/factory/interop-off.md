@@ -104,16 +104,7 @@ docker context ls
   - この置き場で `docker login` すると、`credsStore` が無いので、トークンは `~/.docker-wsl/config.json` に base64(平文同然)で残る。私的な image を引く要が出たら、Linux 用の helper(`pass` など)を考える(4-2 節の案 (c))。
   - `docker login` で Windows の資格情報マネージャに入っているトークンは、この置き場からは使わぬ。
   - docker の設定の置き場が替わるので、`~/.docker` の側の設定は引き継がれぬ。引き継ぐのは symlink した `cli-plugins` だけ。
-- **戻し方**(5-4 節にも同じ)。interop を切ったまま戻すと、`docker pull` はまた落ちる:
-
-```bash
-sed -i '/^export DOCKER_CONFIG="\$HOME\/\.docker-wsl"$/d' ~/.bashrc
-unset DOCKER_CONFIG
-# symlink を先に消す(末尾に / を付けぬ。リンク先の ~/.docker/cli-plugins は残る)
-rm ~/.docker-wsl/cli-plugins
-# 中の config.json(docker login していればトークンも)ごと消える
-rm -r ~/.docker-wsl
-```
+- 戻し方は 5-4(戻す時だけ打つ物ゆえ、ここには置かぬ)。
 
 #### (2) 殿の `git` の `credential.helper`(陣は `~/.gitconfig` を読まぬので、殿が自分の目で見る)
 
@@ -523,7 +514,20 @@ echo "$PATH" | tr ':' '\n' | /usr/bin/grep -c '^/mnt/'
 
 ### 5-4. docker の設定の置き場も戻す(要る時だけ)
 
-interop を戻した後、docker を元の置き場(`~/.docker`)で使うなら、0-5 の (1) の「戻し方」を打つ(`~/.bashrc` の `export DOCKER_CONFIG` の行を消し、`~/.docker-wsl` を除く)。残しておいても `~/.docker` は変わらぬが、docker は `~/.docker-wsl` を使い続ける。**interop を切ったまま**これだけを戻すと、`docker pull` はまた落ちる。
+**interop を戻した後**、docker を元の置き場(`~/.docker`)で使う時だけ打つ(0-5 の (1) の手を戻す)。残しておいても `~/.docker` は変わらぬが、docker は `~/.docker-wsl` を使い続ける。**interop を切ったまま**これを打つと、`docker pull` はまた落ちる。
+
+`~/.bashrc` の `export DOCKER_CONFIG` の行を消し、`~/.docker-wsl` を除く:
+
+```bash
+sed -i '/^export DOCKER_CONFIG="\$HOME\/\.docker-wsl"$/d' ~/.bashrc
+unset DOCKER_CONFIG
+# symlink を先に消す(末尾に / を付けぬ。リンク先の ~/.docker/cli-plugins は残る)
+rm ~/.docker-wsl/cli-plugins
+# 中の config.json(docker login していればトークンも)ごと消える
+rm -r ~/.docker-wsl
+```
+
+- **合格の印**: 新しい端末で `echo "${DOCKER_CONFIG:+set}"` が空行。すでに起きている process には、起こし直すまで前の値が残る。
 
 ## 出典
 
