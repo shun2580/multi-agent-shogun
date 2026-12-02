@@ -241,6 +241,8 @@ logs/
 !docs/factory/labels.md
 !docs/factory/registry-proposal.md
 !docs/factory/contract-issue-form.yml
+!docs/factory/ruleset-main-protection.json
+!docs/factory/ruleset-main-protection.md
 
 # Screenshots (masked — no secrets)
 !images/
