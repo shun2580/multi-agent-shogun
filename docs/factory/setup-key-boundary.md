@@ -67,6 +67,8 @@ sudo -k
 
 境界を据えた後で、トークンを出してよい製品を 1 つ足す手。先に、登録簿 `config/projects.yaml` のその製品に `factory: true` と `remote: "https://github.com/<owner>/<repo>.git"` が入っていること。GitHub 側で App をその repo にも入れる手は、画面で行う(`docs/factory/github-setup.md`)。
 
+App をその repo に入れる前に打つと、ID を入れた後の合否で、その製品の発行の行が `FAIL` になる(写しと sudoers は置かれたまま)。App を入れてから `--check` を打てばよい。
+
 打つ場所は上と同じく、エージェントの pane の外の端末。
 
 ```bash
