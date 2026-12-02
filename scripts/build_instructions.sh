@@ -181,15 +181,15 @@ build_instruction_file "opencode" "ashigaru" "opencode-ashigaru.md"
 build_instruction_file "opencode" "gunshi" "opencode-gunshi.md"
 
 # Build Cursor Agent instruction files
-build_instruction_file "cursor" "shogun" "cursor-shogun.md"
-build_instruction_file "cursor" "karo" "cursor-karo.md"
-build_instruction_file "cursor" "ashigaru" "cursor-ashigaru.md"
-build_instruction_file "cursor" "gunshi" "cursor-gunshi.md"
+build_instruction_file "cursor" "shogun" "cursor-shogun.md" || SYNC_GUARD_SKIPPED+=("cursor-shogun")
+build_instruction_file "cursor" "karo" "cursor-karo.md" || SYNC_GUARD_SKIPPED+=("cursor-karo")
+build_instruction_file "cursor" "ashigaru" "cursor-ashigaru.md" || SYNC_GUARD_SKIPPED+=("cursor-ashigaru")
+build_instruction_file "cursor" "gunshi" "cursor-gunshi.md" || SYNC_GUARD_SKIPPED+=("cursor-gunshi")
 # Build Antigravity instruction files
-build_instruction_file "antigravity" "shogun" "antigravity-shogun.md"
-build_instruction_file "antigravity" "karo" "antigravity-karo.md"
-build_instruction_file "antigravity" "ashigaru" "antigravity-ashigaru.md"
-build_instruction_file "antigravity" "gunshi" "antigravity-gunshi.md"
+build_instruction_file "antigravity" "shogun" "antigravity-shogun.md" || SYNC_GUARD_SKIPPED+=("antigravity-shogun")
+build_instruction_file "antigravity" "karo" "antigravity-karo.md" || SYNC_GUARD_SKIPPED+=("antigravity-karo")
+build_instruction_file "antigravity" "ashigaru" "antigravity-ashigaru.md" || SYNC_GUARD_SKIPPED+=("antigravity-ashigaru")
+build_instruction_file "antigravity" "gunshi" "antigravity-gunshi.md" || SYNC_GUARD_SKIPPED+=("antigravity-gunshi")
 
 # ============================================================
 # AGENTS.md generation (Codex auto-load file)
