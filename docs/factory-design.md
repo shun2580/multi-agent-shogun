@@ -245,6 +245,23 @@ main(保護) ← ctr-<issue番号>-<短い名前>(契約1件に1本、マージ�
 - 機械で判定できる観点(書式、型、テスト)は観点表に入れず、CIで落とす
 - 観点表のセキュリティ項目は OWASP Top 10 を土台に、製品ごとに選ぶ
 
+### レビューの前の確かめ(軍師の `/clear` が届いたこと)
+
+軍師は PR ごとに `/clear` してからレビューする(殿の裁定 2026-12-02)。「消したはず」で始めないため、レビューの最初に道具で確かめる。
+
+- 道具: `scripts/factory/check-reviewer-clear --since <レビューの task の timestamp>`(相手の既定は gunshi)。見張り役のログ `logs/inbox_watcher_gunshi.log` に、その刻以後の最も新しい `/clear` の送りと、その後の `[DELIVERY-OK]` があれば 0 で PASS。それ以外は非 0 で FAIL(ログが無い・読めない・刻が読めない時も FAIL)
+- `[CLEAR-DEFER]`・`[CLEAR-OVERDUE]`・`[CLEAR-RESEND-FAIL]` の後に届いた印が無い時と、送りの途中でキーが止められた時(`[KEY-WITHHELD]`)も FAIL
+- 前提: 家老は PR 1件につきレビューの task を1件、`bash scripts/dispatch.sh gunshi --type=clear_command` で配る(差し戻し後の再レビューも配り直す)。`config/settings.yaml` の `delivery_verify` の対象に gunshi が入っていること(外れると `[DELIVERY-OK]` が出ず、常に FAIL)
+- FAIL の時: 軍師はレビューせず、PR コメントも `ai-review` ステータスも出さずに止まり、FAIL の1行を添えて家老へ報告する
+
+呼ぶ所(段階は「段階と受け入れ条件」の番号):
+
+| 段階 | 誰がどこで呼ぶか | 呼ぶ口の今の状態 |
+| --- | --- | --- |
+| 4 | PR がまだ無いので呼ばない | - |
+| 5 | 試験 PR を軍師にレビューさせる場合は、軍師がレビューの最初に呼ぶ | 段階5は未着手。手順は `instructions/gunshi.md` にだけある |
+| 6 以降 | 軍師が PR ごとのレビューの最初(差分を読む前)に呼ぶ。PASS の1行をレビューの報告に残す | 段階6は未着手。`ai-review` ステータスを出すスクリプトはまだ無い |
+
 ### ダークとライト
 
 | 分類 | 条件 | マージ |
@@ -379,8 +396,8 @@ main(保護) ← ctr-<issue番号>-<短い名前>(契約1件に1本、マージ�
 2. 事前に潰す(将軍): rm の確認画面で2分止まる件を直す(作法は cmd_324 で入り、11-30 15:14 以降の再発は 0。足軽に作法の中身が届かない穴が残る=cmd329_f3 の案1 を殿が判断)。指示ファイルのモデルの記述を `settings.yaml` に合わせる(済: 3da5f94・ddce3b6・9274cb8)
 3. GitHub の準備(殿・将軍・claude.ai の Claude): WSL の interop を切る(`docs/factory/interop-off.md`。済 2026-12-02)。内部語の関門(leak_gate)を入れる(据え付け済 2026-12-02。peak-sim の `factory: true` は cmd_349)。鍵の境界を設定する(`docs/factory/setup-key-boundary.md`。済 2026-12-02: --check は RESULT: PASS、git・gh の両方でトークン発行に成功)。GitHub App を用意し、peak-sim(Public)にルールセットと CODEOWNERS を設定する(`docs/factory/github-setup.md`。済 2026-12-02: App `shun2580-factory-bot` を peak-sim のみに導入、ルールセット `main-protection` を Active、CODEOWNERS を main に。必須チェックは段階5で足す。試験用 repo での T1〜T3 は省き、段階4〜5 の初の PR で実の挙動を見る)。push の止めの差分(`factory/push-allow-q`)を確認して取り込む
 4. 契約から作業場所まで(将軍): 試験用の契約1件で、issue・worktree・ブランチが作られることを実ファイルで確認する
-5. CI と push(将軍): 試験 PR で CI が落ちる・通ることを確認する。わざと脆弱なコードを入れた PR で `security` が落ちることを確認する。将軍環境リポジトリへの push が引き続き止まることを確認する
-6. AI レビュー(将軍): 否になる試験 PR がマージできないことを確認する
+5. CI と push(将軍): 試験 PR で CI が落ちる・通ることを確認する。わざと脆弱なコードを入れた PR で `security` が落ちることを確認する。将軍環境リポジトリへの push が引き続き止まることを確認する。試験 PR を軍師にレビューさせる場合は、先に `scripts/factory/check-reviewer-clear` を通す(「レビューの前の確かめ」)
+6. AI レビュー(将軍): 否になる試験 PR がマージできないことを確認する。軍師はレビューの最初に `scripts/factory/check-reviewer-clear` を呼び、FAIL ならレビューしないことも確認する
 7. 1製品で本番運用: 契約を数件流して計測する。ダークの自動マージはまだ入れない
 8. ダークの自動マージを入れる
 9. ほかの製品へ広げる

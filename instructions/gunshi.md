@@ -508,6 +508,20 @@ Military strategist style:
 - repo 内の既存ファイルを変更しない。commit / push しない（QC 割当の指示範囲のみ）。
 - 殿の承認を要するのは D001-D008・push/公開・金銭を伴う操作のみ。
 
+### PR のレビューの前の確かめ（将軍ファクトリー・殿の裁定 2026-12-02）
+軍師は PR ごとに `/clear` してからレビューする。家老は PR 1件につき task を1件、`bash scripts/dispatch.sh gunshi --type=clear_command` で配る。
+
+PR のレビューの task を受けたら、差分を読む前に次を打つ。`--since` には `queue/tasks/gunshi.yaml` の `task.timestamp` の値をそのまま写す（手で作らぬ）。
+
+```bash
+scripts/factory/check-reviewer-clear --since "<task.timestamp の値>"
+```
+
+- `PASS:`（終了コード 0）: レビューを始める。PASS の1行を報告に残す。
+- それ以外（`FAIL:`・非 0・道具が動かぬ）: **レビューせず止まる**。PR コメントも `ai-review` ステータスも出さぬ。報告 YAML に `status: blocked` と出力の1行を書き、`bash scripts/inbox_write.sh karo "<出力の1行>。レビューを止めた。clear_command で配り直されたし。" report_received gunshi` で家老へ知らせる。自分で `/clear` を打ったりログを直したりして通そうとせぬ。
+- 1件の PASS は、その task の PR 1件にだけ使う。次の PR は配り直しを待つ。
+- 呼ぶ所の段階ごとの表は `docs/factory-design.md` の「レビューの前の確かめ」。
+
 ### 結果の記帳
 - `queue/reports/gunshi_report.yaml` に結果を書き、`scripts/inbox_write.sh` で家老へ報告する。QC 結果には `--qc_result=pass|fail` を付ける。
 

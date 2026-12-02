@@ -1,0 +1,183 @@
+#!/usr/bin/python3 -I
+"""check-reviewer-clear: confirm that a recent /clear reached an agent's pane.
+
+Usage:  check-reviewer-clear --since <ISO time> [--agent <id>] [--log <path>]
+
+  --since   only watcher lines at or after this time count. Use the timestamp
+            of the task that asked for the review, e.g. 2026-12-03T08:06:55
+            (no offset = local time)
+  --agent   whose pane was cleared (default: gunshi, the reviewer)
+  --log     watcher log to read (default: <repo>/logs/inbox_watcher_<agent>.log)
+
+PASS (exit 0): the latest /clear send at or after --since is followed by the
+  watcher's [DELIVERY-OK] for that send, and nothing after that delivery says
+  another /clear is still on its way.
+FAIL (exit 1): anything else, including a log that is missing or unreadable and
+  a time that cannot be parsed. Exactly one line is printed either way.
+  Bad command lines exit 2, also with a FAIL line.
+
+Watcher lines read (all start with "[<date output>] [<MARK>] "):
+  [SEND-KEYS] Sending CLI command to <agent> (<cli>): /clear
+  [DELIVERY-OK] agent=<agent> port=cli-command:/clear ...
+  [KEY-WITHHELD] agent=<agent> port=cli-command:/clear ...
+      after a send: a key of that send was held back, so a later [DELIVERY-OK]
+      does not prove that /clear was submitted
+  [CLEAR-DEFER] / [CLEAR-OVERDUE] / [CLEAR-RESEND-FAIL] agent=<agent> ...
+      a /clear is pending, overdue or failed until a later delivery
+
+[DELIVERY-OK] is written only while delivery_verify covers the agent
+(config/settings.yaml); without it this check always fails.
+
+The date stamp must be the `date` output of the C / C.UTF-8 locale in the local
+time zone ("Wed Dec  2 22:34:47 JST 2026"). Any other form on a line that
+matters is a failure, never skipped.
+"""
+
+import argparse
+import datetime
+import os
+import re
+import sys
+
+MONTHS = {
+    name: number
+    for number, name in enumerate(
+        "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split(), start=1
+    )
+}
+STAMP_RE = re.compile(
+    r"(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun) (?P<month>[A-Z][a-z]{2}) +(?P<day>\d{1,2}) "
+    r"(?P<hour>\d\d):(?P<minute>\d\d):(?P<second>\d\d) (?P<zone>\S+) (?P<year>\d{4})"
+)
+SINCE_RE = re.compile(
+    r"\d{4}-\d\d-\d\d[T ]\d\d:\d\d(?::\d\d(?:\.\d+)?)?(?:Z|[+-]\d\d:?\d\d)?"
+)
+# Anchored at the head of the line, so that text quoted inside another log line
+# is never taken for an event. Old logs may carry NUL bytes before a line.
+LINE_RE = re.compile(
+    r"^[\x00\s]*\[(?P<stamp>[^\]]*)\] "
+    r"\[(?P<mark>SEND-KEYS|DELIVERY-OK|KEY-WITHHELD|CLEAR-DEFER|CLEAR-OVERDUE|CLEAR-RESEND-FAIL)\] "
+    r"(?P<rest>.*)$"
+)
+PENDING_MARKS = ("CLEAR-DEFER", "CLEAR-OVERDUE", "CLEAR-RESEND-FAIL")
+
+
+class Failure(Exception):
+    pass
+
+
+class Parser(argparse.ArgumentParser):
+    def error(self, message):
+        print(f"FAIL: usage: {message}")
+        sys.exit(2)
+
+
+def parse_since(text):
+    if not SINCE_RE.fullmatch(text):
+        raise Failure(f"cannot read --since time: {text!r}")
+    try:
+        value = datetime.datetime.fromisoformat(text.replace("Z", "+00:00"))
+        return value if value.tzinfo else value.astimezone()
+    except (ValueError, OverflowError, OSError):
+        raise Failure(f"cannot read --since time: {text!r}")
+
+
+def parse_stamp(text, number):
+    match = STAMP_RE.fullmatch(text)
+    if match and match["month"] in MONTHS:
+        try:
+            value = datetime.datetime(
+                int(match["year"]),
+                MONTHS[match["month"]],
+                int(match["day"]),
+                int(match["hour"]),
+                int(match["minute"]),
+                int(match["second"]),
+            ).astimezone()
+        except (ValueError, OverflowError, OSError):
+            value = None
+        # A zone name other than the local one would shift the comparison.
+        if value is not None and value.tzname() == match["zone"]:
+            return value
+    raise Failure(f"cannot read the time on log line {number}: {text!r}")
+
+
+def event_kind(mark, rest, agent):
+    """Return the kind of event a watcher line is for this agent, or None."""
+    who = re.escape(agent)
+    if mark == "SEND-KEYS":
+        sent = re.fullmatch(rf"Sending CLI command to {who} \([^)]*\): /clear\s*", rest)
+        return "send" if sent else None
+    if mark in ("DELIVERY-OK", "KEY-WITHHELD"):
+        if not re.match(rf"agent={who} port=cli-command:/clear(?:\s|$)", rest):
+            return None
+        return "ok" if mark == "DELIVERY-OK" else "withheld"
+    return "pending" if re.match(rf"agent={who}(?:\s|$)", rest) else None
+
+
+def check(log_path, agent, since_text):
+    since = parse_since(since_text)
+    send = None  # latest send still waiting for its [DELIVERY-OK]
+    held = None  # latest send that lost a key and so cannot be confirmed
+    delivered = None  # (send, ok) of the latest confirmed delivery
+    pending = None  # pending/overdue/failed mark with no delivery after it
+    try:
+        if not os.path.isfile(log_path):
+            raise Failure(f"watcher log not found: {log_path}")
+        with open(log_path, "r", encoding="utf-8", errors="replace", newline="\n") as log:
+            for number, line in enumerate(log, start=1):
+                match = LINE_RE.match(line.rstrip("\r\n"))
+                if not match:
+                    continue
+                kind = event_kind(match["mark"], match["rest"], agent)
+                if kind is None:
+                    continue
+                if parse_stamp(match["stamp"], number) < since:
+                    continue
+                here = f"{match['stamp']} (line {number})"
+                if kind == "send":
+                    send, held, delivered = here, None, None
+                elif kind == "withheld" and send:
+                    send, held = None, send
+                elif kind == "ok" and send:
+                    send, held, pending, delivered = None, None, None, (send, here)
+                elif kind == "pending":
+                    pending = f"[{match['mark']}] at {here}"
+    except OSError as exc:
+        raise Failure(f"cannot read watcher log {log_path}: {exc.strerror}")
+
+    if pending:
+        raise Failure(f"{pending} and no /clear delivery to {agent} after it")
+    if held:
+        raise Failure(f"/clear to {agent} sent at {held} had a key held back")
+    if send:
+        raise Failure(f"/clear to {agent} sent at {send} has no [DELIVERY-OK] after it")
+    if not delivered:
+        raise Failure(f"no /clear send to {agent} at or after {since_text} in {log_path}")
+    return f"/clear to {agent} sent at {delivered[0]}, [DELIVERY-OK] at {delivered[1]}"
+
+
+def main():
+    parser = Parser(prog="check-reviewer-clear", allow_abbrev=False)
+    parser.add_argument("--since", required=True)
+    parser.add_argument("--agent", default="gunshi")
+    parser.add_argument("--log")
+    args = parser.parse_args()
+    try:
+        if not re.fullmatch(r"[a-z0-9_]+", args.agent):
+            raise Failure(f"bad agent id: {args.agent!r}")
+        log_path = args.log
+        if log_path is None:
+            root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
+            log_path = os.path.join(root, "logs", f"inbox_watcher_{args.agent}.log")
+        print(f"PASS: {check(log_path, args.agent, args.since)}")
+        return 0
+    except Failure as exc:
+        print(f"FAIL: {exc}")
+    except Exception as exc:  # never let an unforeseen error look like anything but FAIL
+        print(f"FAIL: unexpected error: {type(exc).__name__}: {exc}")
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

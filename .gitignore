@@ -208,6 +208,8 @@ scripts/seo_qc.sh
 !tests/factory/credential_helper_fixtures/fake_git_http.py
 !scripts/factory/setup-key-boundary.sh
 !tests/factory/setup_key_boundary.bats
+!scripts/factory/check-reviewer-clear
+!tests/factory/check_reviewer_clear.bats
 
 
 # SayTask (sample template only, not actual data)
