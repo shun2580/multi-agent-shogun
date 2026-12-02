@@ -1,0 +1,15 @@
+# Fixed model layout for e2e_bloom_routing.bats, so the live config/settings.yaml cannot change a result.
+cli:
+  default: claude
+  agents:
+    ashigaru1: {type: codex, model: gpt-5.3-codex-spark}
+    ashigaru2: {type: codex, model: gpt-5.3-codex-spark}
+    ashigaru3: {type: codex, model: gpt-5.3-codex-spark}
+    ashigaru4: {type: claude, model: claude-sonnet-4-5-20250929}
+    ashigaru5: {type: claude, model: claude-sonnet-4-5-20250929}
+    ashigaru6: {type: claude, model: claude-opus-4-6}
+    ashigaru7: {type: claude, model: claude-opus-4-6}
+capability_tiers:
+  gpt-5.3-codex-spark: {max_bloom: 3, cost_group: chatgpt_pro}
+  claude-sonnet-4-5-20250929: {max_bloom: 5, cost_group: claude_max}
+  claude-opus-4-6: {max_bloom: 6, cost_group: claude_max}

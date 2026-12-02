@@ -8,7 +8,7 @@
 #
 # 事前条件:
 #   - scripts/run_e2e_isolated.sh 経由で走らせること(使い捨てサーバでなければ止まる。SKIP にしない)
-#   - config/settings.yaml の cli.agents (モデル割当) は実物を読む
+#   - モデル割当と capability_tiers は fixtures/settings_bloom.yaml (生きた config/settings.yaml は読まぬ)
 #
 # 実行方法:
 #   bash scripts/run_e2e_isolated.sh tests/e2e/e2e_bloom_routing.bats
@@ -61,7 +61,7 @@ setup() {
 
     # lib/cli_adapter.sh のロード
     export CLI_ADAPTER_PROJECT_ROOT="$PROJECT_ROOT"
-    export CLI_ADAPTER_SETTINGS="${PROJECT_ROOT}/config/settings.yaml"
+    export CLI_ADAPTER_SETTINGS="${PROJECT_ROOT}/tests/e2e/fixtures/settings_bloom.yaml"
     # shellcheck disable=SC1090
     source "${PROJECT_ROOT}/lib/cli_adapter.sh"
     # shellcheck disable=SC1090
