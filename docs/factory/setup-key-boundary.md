@@ -56,12 +56,39 @@ sudo -k
 ```
 
 - 最後の行が `RESULT: PASS` なら合格、`RESULT: FAIL` なら上の `FAIL` の行を見る。ID を入れる前は「発行は未確認」の添え書き付きの PASS になる。
-- ID を入れた後の `--check` は、短命のトークンを 1 本発行する(表示せず捨てる)。
+- ID を入れた後の `--check` は、発行の呼びごと(製品ごとに `git` と `gh`)に短命のトークンを発行する(表示せず捨てる)。
 - 何度打っても同じ形になる。途中で止まったら、理由を直して同じ行を打ち直す。元の `.pem` が消えた後の打ち直しは、据え付け済みの鍵をそのまま使う(一覧にその旨が出る)。
 - 3-4 の「写し直し」もこの行で行える。据え付け済みの script・登録簿との差分が一覧に出るので、**読んでから** `y` を打つ。
 - sudoers の「元の利用者」は、`sudo` を打った利用者(この機では `nishikawa`)になる。
 - 手で打つ手順と違う所: 元の `.pem` は元の利用者の権で消す(この節の行が行う)。`/mnt` の下(Windows のドライブ)なら `rm`、それ以外は `shred -u`。sudo の確かめは、認証の記録を使わない `sudo -k -n …` の形。
 - `shred` が失敗した時は、そこで `FAIL` で止まる(鍵の写しは済んでいる)。`shred` は消す前に名を `0` の並びへ変えて行くので、元の置き場に残りがあれば、その路が表示される。**スクリプトは残りを消さない。** 確かめて消してから、同じ行を打ち直す(据え付け済みの鍵をそのまま使って先へ進む)。
+
+## 製品を足す(`--add-project`)
+
+境界を据えた後で、トークンを出してよい製品を 1 つ足す手。先に、登録簿 `config/projects.yaml` のその製品に `factory: true` と `remote: "https://github.com/<owner>/<repo>.git"` が入っていること。GitHub 側で App をその repo にも入れる手は、画面で行う(`docs/factory/github-setup.md`)。
+
+打つ場所は上と同じく、エージェントの pane の外の端末。
+
+```bash
+cd /home/nishikawa/projects/multi-agent-shogun
+
+# 打つ前に、スクリプトと正本が commit 済みの物のままかを見る
+git status --short scripts/factory config/projects.yaml
+sha256sum scripts/factory/setup-key-boundary.sh config/projects.yaml
+
+# 製品を足す(<id> は登録簿の id)
+sudo bash scripts/factory/setup-key-boundary.sh --add-project <id>
+sudo -k
+```
+
+- 替えるのは 2 つだけ: 登録簿の写し(`/etc/shogun-factory/projects.yaml`)と sudoers(`/etc/sudoers.d/shogun-factory`)。鍵・設定・発行の script は替えない。
+- `y` の前に、発行を許す製品の増減と、2 つの前後の差分が出る。**`<id>` のほかの製品が「新しく許す」に出たら、`y` を打つ前に登録簿の中身を確かめる。** sudoers は登録簿の `factory: true` の製品の全部から作り直すため。`y` 以外は何も変えずに止まる。
+- sudoers は、製品ごとに `git` と `gh` の 2 行を、引数まで字で並べる(wildcard は使わない)。登録簿の末尾に足した製品の行は上に増え、既にある行の字は変わらない。
+- 止まる場合: `<id>` が登録簿に無い・`factory: true` でない・`remote` が無いか `https://github.com/…` でない・`factory: true` の他の製品に使えない物がある・境界がまだ据わっていない。
+- sudoers の下書きは `visudo -cf` を通ってから置く。置いた後の全体の `visudo -c` が通らなければ、sudoers も登録簿の写しも前の内容へ戻る。
+- 最後に `--check` と同じ合否が出る。見るのは、製品ごとの発行・登録簿の `factory` でない project が拒まれること・パスワードなしの許可が発行の呼びだけであること。
+- 同じ `<id>` で二度打っても同じ形になる(一覧は「据え付け済みと同じ」になる)。
+- 製品を外す時は、登録簿の `factory: true` を外してから、残る製品の `<id>` でこの行を打つ(一覧に「許しを外す」が出る)。
 
 ## 0. 始める前の確認
 
@@ -317,7 +344,7 @@ sudo install -m 0644 -o root -g root "$DRAFT" /etc/shogun-factory/issue-token.co
 **2 枚の壁**:
 
 - 1 枚目: 登録簿は root 持ちの写し。陣の中の正本を直しても、殿が差分を読んで写し直す(3-4)まで、鍵を持つ側には届かぬ。
-- 2 枚目: sudoers の引数が `peak-sim` に固定されている(4-1)。写しの登録簿に別の project が足されても、`ghapp` として `issue-token other-project …` を呼ぶこと自体が sudoers に拒まれる。
+- 2 枚目: sudoers の引数が製品の id まで固定されている(4-1。最初は `peak-sim` だけ)。写しの登録簿に別の project が足されても、sudoers を作り直すまで、`ghapp` として `issue-token other-project …` を呼ぶこと自体が sudoers に拒まれる。製品を足す時は「製品を足す(`--add-project`)」の 1 行が、写しと sudoers を揃えて作り直す。
 
 ```bash
 # 写し(root 持ち・0644)

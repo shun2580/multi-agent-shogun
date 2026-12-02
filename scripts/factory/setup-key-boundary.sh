@@ -3,6 +3,7 @@
 #
 # 使い方(エージェントの pane の外の端末で、人が打つ):
 #   sudo bash scripts/factory/setup-key-boundary.sh <秘密鍵の .pem の路>
+#   sudo bash scripts/factory/setup-key-boundary.sh --add-project <id>   # 製品を足す
 #   sudo bash scripts/factory/setup-key-boundary.sh --check     # 確かめだけ(何も変えぬ)
 #
 # 設計と手の根拠は docs/factory/setup-key-boundary.md(1〜5 節)。
@@ -11,7 +12,10 @@
 # (確かめは持ち主・権限・大きさ・`openssl pkey -noout` の成否だけ)。
 #
 # --check の注意: 発行の呼びがパスワードなしで通ることを実際に打って確かめる。
-# App ID・installation ID が入った後は、短命のトークンが 1 本発行される(表示せず捨てる)。
+# App ID・installation ID が入った後は、呼びごと(製品ごとに git・gh)に短命のトークンが
+# 発行される(表示せず捨てる)。
+#
+# --add-project <id>: 据え付け済みの境界に製品を足す。登録簿の写しと sudoers だけを替える。
 #
 # 試験用の差し替え: 環境変数 SKB_TEST_ROOT(<repo> 配下でなく任意の .work/ の下の絶対路)を
 # 置くと、据え付け先の路の頭がそこになり、PATH の偽の命令が使われる。
@@ -28,9 +32,14 @@ R=""            # 据え付け先の路の頭。本番は空
 TMP=""          # 事前確認の写しの置き場(秘密を置かぬ)
 APPLYING=0
 FINISHED=0
+ROLLBACK_REG=0   # 1 の間に止まれば、登録簿の写しを前の物へ戻す(--add-project)
+ADD_ID=""        # --add-project の id
 STEP=""
 KEY_SOURCE=""   # 引数の .pem(絶対路)
 KEY_MODE=""     # install=写して元を消す / keep=据え付け済みの鍵を使う
+FACTORY_IDS=()  # 発行を許す製品(登録簿の factory の project。sudoers に並べる順)
+OTHER_IDS=()    # 登録簿のその他の project
+LOAD_ERR=""     # load_ids が失敗した理由(1 行)
 
 die() {
     printf '%s: FAIL: %s\n' "$NAME" "$*" >&2
@@ -42,6 +51,7 @@ say() { printf '%s\n' "$*"; }
 usage() {
     cat >&2 <<'EOF'
 usage: sudo bash scripts/factory/setup-key-boundary.sh <秘密鍵の .pem の路>
+       sudo bash scripts/factory/setup-key-boundary.sh --add-project <id>
        sudo bash scripts/factory/setup-key-boundary.sh --check
 EOF
     exit 2
@@ -50,6 +60,13 @@ EOF
 # shellcheck disable=SC2317,SC2329  # trap から呼ぶ
 on_exit() {
     local rc=$?
+    if [ "$ROLLBACK_REG" -eq 1 ] && [ "$FINISHED" -eq 0 ]; then
+        if install -m 0644 -o root -g root "$TMP/projects.prev" "$REG"; then
+            printf '%s: 登録簿の写しは前の内容へ戻した: %s\n' "$NAME" "$REG" >&2
+        else
+            printf '%s: 注意: 登録簿の写しを前の内容へ戻せなかった: %s\n' "$NAME" "$REG" >&2
+        fi
+    fi
     if [ "$APPLYING" -eq 1 ] && [ "$FINISHED" -eq 0 ]; then
         printf '\n%s: FAIL: 途中で止まった(段: %s・exit=%s)。理由は上の行。直して同じ命令を打ち直せ。\n' \
             "$NAME" "$STEP" "$rc" >&2
@@ -60,7 +77,7 @@ on_exit() {
     fi
     if [ -n "$TMP" ] && [ -d "$TMP" ]; then
         rm -f -- "$TMP/issue-token" "$TMP/projects.yaml" "$TMP/issue-token.conf" \
-            "$TMP/shogun-factory.sudoers" "$TMP/sudoers.prev"
+            "$TMP/shogun-factory.sudoers" "$TMP/sudoers.prev" "$TMP/projects.prev"
         rmdir -- "$TMP" || true
     fi
 }
@@ -110,7 +127,7 @@ init_env() {
 
     local c
     for c in useradd passwd getent install visudo runuser sudo openssl python3 stat \
-        sha256sum cmp diff mktemp realpath chown chmod find; do
+        sha256sum cmp diff mktemp realpath chown chmod find comm sed sort; do
         command -v "$c" >/dev/null 2>&1 || die "必要な命令が無い: $c"
     done
 
@@ -128,16 +145,37 @@ as_ghapp() { runuser -u "$GHAPP" -- "$@"; }
 
 # ---------------------------------------------------------------- 中身の定義
 
+# 発行の呼びの全部(FACTORY_IDS の順に、製品ごとに git と gh)。1 行に 1 呼び
+token_commands() {
+    local id
+    for id in "${FACTORY_IDS[@]}"; do
+        printf '%s %s git\n%s %s gh\n' "$REAL_TOKEN_BIN" "$id" "$REAL_TOKEN_BIN" "$id"
+    done
+}
+
+# 引数まで並べた字だけを書く(wildcard は使わぬ)。id の字は load_ids が確かめてある
 sudoers_content() {
-    cat <<EOF
-# /etc/sudoers.d/shogun-factory (mode 0440, root:root)
-# $AGENT_USER may run exactly these two command lines, as user $GHAPP, without a password.
-Cmnd_Alias SHOGUN_FACTORY_TOKEN = \\
-    $REAL_TOKEN_BIN $PROJECT git, \\
-    $REAL_TOKEN_BIN $PROJECT gh
-Defaults!SHOGUN_FACTORY_TOKEN !setenv
-$AGENT_USER ALL = ($GHAPP) NOPASSWD: SHOGUN_FACTORY_TOKEN
-EOF
+    local cmds=() i last
+    mapfile -t cmds < <(token_commands)
+    last=$((${#cmds[@]} - 1))
+    printf '# /etc/sudoers.d/shogun-factory (mode 0440, root:root)\n'
+    if [ "${#cmds[@]}" -eq 2 ]; then
+        printf '# %s may run exactly these two command lines, as user %s, without a password.\n' \
+            "$AGENT_USER" "$GHAPP"
+    else
+        printf '# %s may run exactly these %s command lines, as user %s, without a password.\n' \
+            "$AGENT_USER" "${#cmds[@]}" "$GHAPP"
+    fi
+    printf 'Cmnd_Alias SHOGUN_FACTORY_TOKEN = \\\n'
+    for i in "${!cmds[@]}"; do
+        if [ "$i" -lt "$last" ]; then
+            printf '    %s, \\\n' "${cmds[i]}"
+        else
+            printf '    %s\n' "${cmds[i]}"
+        fi
+    done
+    printf 'Defaults!SHOGUN_FACTORY_TOKEN !setenv\n'
+    printf '%s ALL = (%s) NOPASSWD: SHOGUN_FACTORY_TOKEN\n' "$AGENT_USER" "$GHAPP"
 }
 
 conf_template() {
@@ -173,7 +211,66 @@ except m.Fail as e:
     sys.exit(1)
 '
 
-# sudo -l の出力で、パスワードなしの許可が発行の 2 呼びだけであることを見る。
+# 登録簿の project を並べる(issue-token 自身の読み方で)。「factory <id>」「other <id>」の行。
+# factory の製品は、sudoers にそのまま書ける字の id で、発行に使える形でなければ失敗する。
+# sudoers の順は登録簿の逆順で、最初からの製品(argv[3])は末尾に置く
+# (登録簿に製品を足しても、既にある行の字が変わらぬ)
+LIST_PY='
+import sys
+import importlib.util
+from importlib.machinery import SourceFileLoader
+sys.dont_write_bytecode = True
+loader = SourceFileLoader("issue_token", sys.argv[1])
+spec = importlib.util.spec_from_loader("issue_token", loader)
+m = importlib.util.module_from_spec(spec)
+loader.exec_module(m)
+factory, other = [], []
+try:
+    projects = m.load_registry(sys.argv[2])
+    for p in projects:
+        pid = p.get("id", ("", False))[0]
+        if p.get("factory") != ("true", False):
+            if pid:
+                other.append(pid)
+            continue
+        if not m.PROJECT_ID_RE.match(pid):
+            m.fail("factory project id %r is malformed" % pid)
+        m.find_project(projects, pid)
+        factory.append(pid)
+except m.Fail as e:
+    print(e, file=sys.stderr)
+    sys.exit(1)
+if not factory:
+    sys.exit("the registry has no factory project")
+factory.reverse()
+factory.sort(key=lambda i: i == sys.argv[3])
+for i in factory:
+    print("factory", i)
+for i in other:
+    if i not in factory:
+        print("other", i)
+'
+
+# FACTORY_IDS と OTHER_IDS を埋める。$@ は LIST_PY を走らせる身元の命令
+load_ids() {
+    local bin="$1" reg="$2" out kind id
+    shift 2
+    LOAD_ERR=""
+    out="$("$@" python3 -I -c "$LIST_PY" "$bin" "$reg" "$PROJECT" </dev/null 2>&1)" || {
+        LOAD_ERR="${out##*$'\n'}"
+        return 1
+    }
+    FACTORY_IDS=()
+    OTHER_IDS=()
+    while read -r kind id; do
+        case "$kind" in
+            factory) FACTORY_IDS+=("$id") ;;
+            other) OTHER_IDS+=("$id") ;;
+        esac
+    done <<<"$out"
+}
+
+# sudo -l の出力で、パスワードなしの許可が発行の呼びだけであることを見る。
 # 読めない形の出力は不合格にする(甘くしない)。
 SUDOLIST_PY='
 import re, sys
@@ -222,7 +319,8 @@ for e in entries:
             found.append((runas, item))
 extra = [f for f in found if f[0] != ghapp or f[1] not in expected]
 if extra:
-    sys.exit("発行の 2 呼びの外にパスワードなしの許可がある: " + "; ".join("(%s) %s" % f for f in extra))
+    sys.exit("発行の %d 呼びの外にパスワードなしの許可がある: " % len(expected)
+             + "; ".join("(%s) %s" % f for f in extra))
 missing = expected - {f[1] for f in found}
 if missing:
     sys.exit("発行の呼びのパスワードなしの許可が無い: " + "; ".join(sorted(missing)))
@@ -305,6 +403,8 @@ preflight() {
     snapshot_source "$SRC_REG" "$TMP/projects.yaml"
     as_user python3 -I -c "$REGISTRY_PY" "$TMP/issue-token" "$TMP/projects.yaml" "$PROJECT" </dev/null \
         || die "登録簿 config/projects.yaml の $PROJECT が発行に使える形でない(上の理由)。factory: true と remote を直してから打て"
+    load_ids "$TMP/issue-token" "$TMP/projects.yaml" as_user \
+        || die "登録簿 config/projects.yaml の factory の製品に、発行に使える形でない物がある。直してから打て: $LOAD_ERR"
 
     conf_template >"$TMP/issue-token.conf"
     if [ -e "$CONF" ]; then
@@ -371,7 +471,7 @@ show_plan() {
     show_diff "$REG" "$TMP/projects.yaml"
     say "6. sudoers を置く(下書きは visudo -cf の検査に通った): $SUDOERS (0440 root)"
     sed 's/^/     | /' "$TMP/shogun-factory.sudoers"
-    say "7. 合否を自分で確かめる(発行の呼びを実際に打つ。ID が入っていればトークンが 1 本出る。表示せず捨てる)"
+    say "7. 合否を自分で確かめる(発行の呼びを実際に打つ。ID が入っていればトークンが出る。表示せず捨てる)"
     say ""
 }
 
@@ -385,6 +485,75 @@ confirm() {
         say "中止した。何も変えておらぬ。"
         exit 1
     fi
+}
+
+# ---------------------------------------------------------------- 製品を足す(--add-project)
+
+preflight_add() {
+    local f
+    getent passwd "$GHAPP" >/dev/null || die "利用者 $GHAPP が無い。先に鍵の境界を据えよ(.pem の路を渡す形)"
+    for f in "$TOKEN_BIN" "$CONF" "$REG" "$SUDOERS"; do
+        [ -f "$f" ] && [ ! -L "$f" ] || die "鍵の境界が据わっておらぬ: $f。先に .pem の路を渡す形で据えよ"
+    done
+
+    mkdir -p -- "$R/run"
+    TMP="$(mktemp -d "$R/run/shogun-factory-setup.XXXXXX")"
+    chmod 0755 "$TMP"
+    snapshot_source "$SRC_REG" "$TMP/projects.yaml"
+
+    # 読み方は、鍵を持つ側で実際に決める物(据え付け済みの root 持ちの issue-token)に揃える
+    local why
+    why="$(as_user python3 -I -c "$REGISTRY_PY" "$TOKEN_BIN" "$TMP/projects.yaml" "$ADD_ID" </dev/null 2>&1)" \
+        || die "登録簿 config/projects.yaml の $ADD_ID が発行に使える形でない。factory: true と remote(https)を直してから打て: ${why##*$'\n'}"
+    load_ids "$TOKEN_BIN" "$TMP/projects.yaml" as_user \
+        || die "登録簿 config/projects.yaml の factory の製品に、発行に使える形でない物がある。直してから打て: $LOAD_ERR"
+
+    sudoers_content >"$TMP/shogun-factory.sudoers"
+    chmod 0440 "$TMP/shogun-factory.sudoers"
+    visudo -c -f "$TMP/shogun-factory.sudoers" </dev/null \
+        || die "sudoers の下書きが visudo -cf の検査に通らぬ。置かぬ"
+}
+
+# 発行を許す製品の増減(今の sudoers の行と、これから置く行の比べ)
+show_product_changes() {
+    local old new id
+    old="$(sed -n "s|^ *$REAL_TOKEN_BIN \([^ ]*\) git.*|\1|p" "$SUDOERS" | sort -u)"
+    new="$(printf '%s\n' "${FACTORY_IDS[@]}" | sort -u)"
+    say "   発行を許す製品(これから): ${FACTORY_IDS[*]}"
+    while read -r id; do
+        [ -n "$id" ] && say "     + 新しく許す: $id"
+    done < <(comm -13 <(printf '%s\n' "$old") <(printf '%s\n' "$new"))
+    while read -r id; do
+        [ -n "$id" ] && say "     - 許しを外す: $id"
+    done < <(comm -23 <(printf '%s\n' "$old") <(printf '%s\n' "$new"))
+    return 0
+}
+
+show_plan_add() {
+    say ""
+    say "== これから行うこと: 製品 $ADD_ID を足す(元の利用者: $AGENT_USER)=="
+    say "   鍵・設定・発行の script は変えぬ。替えるのは次の 2 つだけ。"
+    show_product_changes
+    say ""
+    say "1. 登録簿の写しを root 持ち 0644 で置く: $REG"
+    say "     正本 sha256: $(sha256sum <"$TMP/projects.yaml" | cut -d' ' -f1)"
+    show_diff "$REG" "$TMP/projects.yaml"
+    say ""
+    say "2. sudoers を作り直して置く(下書きは visudo -cf の検査に通った): $SUDOERS (0440 root)"
+    show_diff "$SUDOERS" "$TMP/shogun-factory.sudoers"
+    say "   置いた後の全文:"
+    sed 's/^/     | /' "$TMP/shogun-factory.sudoers"
+    say ""
+    say "3. 合否を自分で確かめる(製品ごとに発行の呼びを実際に打つ。ID が入っていればトークンが出る。表示せず捨てる)"
+    say ""
+}
+
+apply_registry_add() {
+    STEP="1 登録簿の写し"
+    cat -- "$REG" >"$TMP/projects.prev"
+    ROLLBACK_REG=1
+    install -m 0644 -o root -g root "$TMP/projects.yaml" "$REG"
+    say "OK 1 $REG"
 }
 
 # ---------------------------------------------------------------- 据え付け
@@ -486,9 +655,20 @@ apply_files() {
     say "OK 5 $REG"
 }
 
+# 差し替えに失敗した sudoers を元へ戻して止まる
+undo_sudoers() {
+    local had_prev="$1" why="$2"
+    if [ "$had_prev" -eq 1 ]; then
+        install -m 0440 -o root -g root "$TMP/sudoers.prev" "$SUDOERS"
+        die "$why。sudoers は前の内容へ戻した"
+    fi
+    rm -f -- "$SUDOERS"
+    die "$why。今置いた sudoers は取り除いた"
+}
+
 apply_sudoers() {
-    local had_prev=0
-    STEP="6 sudoers"
+    local had_prev=0 num="${1:-6}"
+    STEP="$num sudoers"
     [ -d "$SUDOERS_DIR" ] || die "$SUDOERS_DIR が無い"
     visudo -c -f "$TMP/shogun-factory.sudoers" </dev/null >/dev/null \
         || die "sudoers の下書きが visudo -cf の検査に通らぬ。置かぬ"
@@ -496,16 +676,10 @@ apply_sudoers() {
         cat -- "$SUDOERS" >"$TMP/sudoers.prev"
         had_prev=1
     fi
-    install -m 0440 -o root -g root "$TMP/shogun-factory.sudoers" "$SUDOERS"
-    if ! visudo -c </dev/null; then
-        if [ "$had_prev" -eq 1 ]; then
-            install -m 0440 -o root -g root "$TMP/sudoers.prev" "$SUDOERS"
-            die "全体の visudo -c が通らぬ。sudoers は前の内容へ戻した"
-        fi
-        rm -f -- "$SUDOERS"
-        die "全体の visudo -c が通らぬ。今置いた sudoers は取り除いた"
-    fi
-    say "OK 6 $SUDOERS"
+    install -m 0440 -o root -g root "$TMP/shogun-factory.sudoers" "$SUDOERS" \
+        || undo_sudoers "$had_prev" "sudoers を置けなかった"
+    visudo -c </dev/null || undo_sudoers "$had_prev" "全体の visudo -c が通らぬ"
+    say "OK $num $SUDOERS"
 }
 
 # ---------------------------------------------------------------- 合否
@@ -557,9 +731,9 @@ ids_unset() {
 }
 
 expect_token_command_runs() {
-    local profile="$1" label
-    label="sudo -n -u $GHAPP issue-token $PROJECT $profile"
-    probe_sudo -u "$GHAPP" "$REAL_TOKEN_BIN" "$PROJECT" "$profile"
+    local id="$1" profile="$2" label
+    label="sudo -n -u $GHAPP issue-token $id $profile"
+    probe_sudo -u "$GHAPP" "$REAL_TOKEN_BIN" "$id" "$profile"
     if [ "$SUDO_RC" -eq 0 ]; then
         pass "$label: パスワードなしで走り、発行に成功(トークンは表示せず捨てた)"
     elif [[ "$SUDO_ERR" == "issue-token: "* ]]; then
@@ -586,7 +760,7 @@ expect_sudo_refused() {
 }
 
 run_check() {
-    local list rc msg p size d
+    local list rc msg p size d id profile expected=()
     NG=0
     say ""
     say "== 合否の確かめ(元の利用者: $AGENT_USER・何も変えぬ)=="
@@ -638,6 +812,16 @@ run_check() {
         done
     done
 
+    # 対象の製品は、root しか書けぬ登録簿の写しから引く
+    if load_ids "$TOKEN_BIN" "$REG" as_ghapp; then
+        pass "登録簿の写しの factory の製品: ${FACTORY_IDS[*]}"
+    else
+        FACTORY_IDS=("$PROJECT")
+        OTHER_IDS=()
+        ng "登録簿の写しから factory の製品を引けぬ(以下は $PROJECT だけを見る): $LOAD_ERR"
+    fi
+    mapfile -t expected < <(token_commands)
+
     if [ -f "$SUDOERS" ] && cmp -s -- "$SUDOERS" <(sudoers_content); then
         pass "sudoers の中身が定めの字と一致"
     else
@@ -645,11 +829,13 @@ run_check() {
     fi
     if visudo -c </dev/null >/dev/null 2>&1; then pass "visudo -c(全体)"; else ng "visudo -c(全体)が通らぬ"; fi
 
-    if msg="$(as_ghapp python3 -I -c "$REGISTRY_PY" "$TOKEN_BIN" "$REG" "$PROJECT" </dev/null 2>&1)"; then
-        pass "登録簿の写しの $PROJECT は発行の対象に使える形"
-    else
-        ng "登録簿の写しの $PROJECT が使えぬ: ${msg##*$'\n'}"
-    fi
+    for id in "${FACTORY_IDS[@]}"; do
+        if msg="$(as_ghapp python3 -I -c "$REGISTRY_PY" "$TOKEN_BIN" "$REG" "$id" </dev/null 2>&1)"; then
+            pass "登録簿の写しの $id は発行の対象に使える形"
+        else
+            ng "登録簿の写しの $id が使えぬ: ${msg##*$'\n'}"
+        fi
+    done
 
     say "  -- sudo -l -U $AGENT_USER --"
     rc=0
@@ -657,15 +843,22 @@ run_check() {
     printf '%s\n' "$list" | sed 's/^/     | /'
     if [ "$rc" -ne 0 ]; then
         ng "sudo -l -U が失敗(exit=$rc)"
-    elif msg="$(printf '%s\n' "$list" | python3 -I -c "$SUDOLIST_PY" "$GHAPP" \
-        "$REAL_TOKEN_BIN $PROJECT git" "$REAL_TOKEN_BIN $PROJECT gh" 2>&1)"; then
-        pass "パスワードなしの許可は発行の 2 呼びだけ"
+    elif msg="$(printf '%s\n' "$list" | python3 -I -c "$SUDOLIST_PY" "$GHAPP" "${expected[@]}" 2>&1)"; then
+        pass "パスワードなしの許可は発行の ${#expected[@]} 呼びだけ"
     else
         ng "$msg"
     fi
 
-    expect_token_command_runs git
-    expect_token_command_runs gh
+    for id in "${FACTORY_IDS[@]}"; do
+        for profile in git gh; do
+            expect_token_command_runs "$id" "$profile"
+        done
+    done
+    for id in "${OTHER_IDS[@]}"; do
+        for profile in git gh; do
+            expect_sudo_refused "factory でない project: $id $profile" -u "$GHAPP" "$REAL_TOKEN_BIN" "$id" "$profile"
+        done
+    done
     expect_sudo_refused "root で true" /usr/bin/true
     expect_sudo_refused "$GHAPP で id" -u "$GHAPP" /usr/bin/id
     expect_sudo_refused "別の project" -u "$GHAPP" "$REAL_TOKEN_BIN" other-project git
@@ -702,14 +895,37 @@ next_steps() {
 
 # ---------------------------------------------------------------- main
 
+run_add_project() {
+    preflight_add
+    show_plan_add
+    confirm
+
+    APPLYING=1
+    apply_registry_add
+    apply_sudoers 2
+    ROLLBACK_REG=0
+    FINISHED=1
+
+    local rc=0
+    run_check || rc=1
+    say ""
+    say "終わったら sudo -k を打つ(認証の記録を捨てる)。"
+    exit "$rc"
+}
+
 main() {
-    [ "$#" -eq 1 ] || usage
+    [ "$#" -ge 1 ] || usage
     local mode="$1"
     case "$mode" in
-        --check) ;;
+        --add-project)
+            [ "$#" -eq 2 ] || usage
+            ADD_ID="$2"
+            ;;
+        --check) [ "$#" -eq 1 ] || usage ;;
         -h | --help) usage ;;
         -*) usage ;;
         "") usage ;;
+        *) [ "$#" -eq 1 ] || usage ;;
     esac
 
     trap on_exit EXIT
@@ -720,6 +936,12 @@ main() {
     if [ "$mode" = --check ]; then
         run_check || exit 1
         exit 0
+    fi
+
+    if [ "$mode" = --add-project ]; then
+        [[ "$ADD_ID" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$ ]] \
+            || die "id の字が不正(英数字で始まり、英数字と . _ - だけ)"
+        run_add_project
     fi
 
     case "$mode" in

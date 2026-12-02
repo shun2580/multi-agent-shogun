@@ -133,6 +133,10 @@ elif name == "install":
     dst = rest[-1]
     if flag("install_fail") and dst.endswith(open(p("install_fail")).read().strip()):
         sys.stderr.write("install: simulated failure\n"); sys.exit(1)
+    if flag("install_fail_once") and dst.endswith(open(p("install_fail_once")).read().strip()):
+        os.unlink(p("install_fail_once"))
+        if os.path.lexists(dst): os.unlink(dst)  # a failure that already lost the old file
+        sys.stderr.write("install: simulated failure\n"); sys.exit(1)
     if isdir:
         os.makedirs(dst, exist_ok=True)
     else:
@@ -178,7 +182,7 @@ elif name == "sudo":
             print("Runas and Command-specific defaults for %s:\n    Defaults!/usr/local/lib/shogun-factory/issue-token !setenv\n" % user)
             print("User %s may run the following commands on testhost:\n    (ALL : ALL) ALL" % user)
             a = allowed_lines()
-            print("    (ghapp) NOPASSWD: %s,\n        %s" % (a[0], a[1]))
+            print("    (ghapp) NOPASSWD: " + ",\n        ".join(a))
             sys.exit(0)
         print("User %s may run the following commands on testhost:" % user)
         print("    (ALL : ALL) ALL")
@@ -793,6 +797,290 @@ refused() {
   cmp "$T/prev" "$R/etc/sudoers.d/shogun-factory"
 }
 
+# --- --add-project -------------------------------------------------------
+
+TOKEN=/usr/local/lib/shogun-factory/issue-token
+
+# registry entries appended to the fake repository's config/projects.yaml
+register() { # id factory-value remote ('' = no such line)
+  {
+    echo "  - id: $1"
+    [ -z "$2" ] || echo "    factory: $2"
+    [ -z "$3" ] || echo "    remote: \"$3\""
+  } >> "$FR/config/projects.yaml"
+}
+
+two_products() {
+  installed
+  register docs-only "" ""
+  register new-tool true "https://github.com/fake-owner/new-repo.git"
+}
+
+sudoers() { cat "$R/etc/sudoers.d/shogun-factory"; }
+
+add() { run bash "$S" --add-project "$1" <<< "${2-y}"; }
+
+# the run stopped before asking; nothing on the fake machine moved
+add_refused() { # id, expected message
+  local before
+  before="$(snapshot | grep -v '^/run ')"
+  add "$1"
+  echo "$output"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"FAIL: "*"$2"* ]]
+  [[ "$output" != *"y で進む"* ]]
+  [ "$(snapshot | grep -v '^/run ')" = "$before" ]
+  no_leftover_tmp
+}
+
+@test "--add-project writes two literal lines per factory product and leaves the first product's lines as they were" {
+  two_products
+  sudoers > "$T/before"
+  local rest
+  rest="$(snapshot | grep -v -e '^/etc/sudoers.d/shogun-factory ' -e '^/etc/shogun-factory/projects.yaml ' -e '^/run ')"
+  add new-tool
+  echo "$output"
+  [ "$status" -eq 0 ]
+  sudoers > "$T/after"
+  diff <(sed -n '/^Cmnd_Alias/,/^Defaults/p' "$T/after") - <<EOF
+Cmnd_Alias SHOGUN_FACTORY_TOKEN = \\
+    $TOKEN new-tool git, \\
+    $TOKEN new-tool gh, \\
+    $TOKEN peak-sim git, \\
+    $TOKEN peak-sim gh
+Defaults!SHOGUN_FACTORY_TOKEN !setenv
+EOF
+  [ "$(grep -c ' peak-sim ' "$T/before")" -eq 2 ]
+  cmp <(grep ' peak-sim ' "$T/before") <(grep ' peak-sim ' "$T/after")
+  # the only line that disappears is the comment that counts the lines
+  run diff "$T/before" "$T/after"
+  [ "$(grep -c '^<' <<< "$output")" -eq 1 ]
+  [[ "$(grep '^<' <<< "$output")" == "< # tester may run exactly these two command lines"* ]]
+  run grep -F '*' "$T/after"
+  [ "$status" -eq 1 ]
+  /usr/sbin/visudo -c -f "$R/etc/sudoers.d/shogun-factory"
+  cmp "$R/etc/shogun-factory/projects.yaml" "$FR/config/projects.yaml"
+  [ "$(stat -c '%a %U:%G' "$R/etc/shogun-factory/projects.yaml")" = "644 root:root" ]
+  [ "$(stat -c '%a %U:%G' "$R/etc/sudoers.d/shogun-factory")" = "440 root:root" ]
+  # key, config and issuer are untouched
+  [ "$(snapshot | grep -v -e '^/etc/sudoers.d/shogun-factory ' -e '^/etc/shogun-factory/projects.yaml ' -e '^/run ')" = "$rest" ]
+  no_leftover_tmp
+  no_key_material
+}
+
+@test "--add-project shows both differences before asking and reports the checks after" {
+  two_products
+  add new-tool
+  echo "$output"
+  [ "$status" -eq 0 ]
+  local plan="${output%%y で進む*}" result="${output#*y で進む}"
+  [[ "$plan" == *"+ 新しく許す: new-tool"* ]]
+  [[ "$plan" == *"+  - id: new-tool"* ]]
+  [[ "$plan" == *"+    $TOKEN new-tool git, "* ]]
+  [[ "$plan" == *"+    $TOKEN new-tool gh, "* ]]
+  [[ "$plan" != *"許しを外す"* ]]
+  [[ "$result" == *"PASS  sudo -n -u ghapp issue-token peak-sim git: "* ]]
+  [[ "$result" == *"PASS  sudo -n -u ghapp issue-token peak-sim gh: "* ]]
+  [[ "$result" == *"PASS  sudo -n -u ghapp issue-token new-tool git: "* ]]
+  [[ "$result" == *"PASS  sudo -n -u ghapp issue-token new-tool gh: "* ]]
+  [[ "$result" == *"PASS  拒まれる: factory でない project: docs-only git"* ]]
+  [[ "$result" == *"PASS  拒まれる: factory でない project: docs-only gh"* ]]
+  [[ "$result" == *"PASS  パスワードなしの許可は発行の 4 呼びだけ"* ]]
+  [[ "$result" != *"  FAIL  "* ]]
+  [[ "$result" == *"RESULT: PASS"* ]]
+}
+
+@test "--add-project: anything but y changes nothing" {
+  two_products
+  local before ans
+  before="$(snapshot | grep -v '^/run ')"
+  for ans in n yes Y "" ; do
+    add new-tool "$ans"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"中止した。何も変えておらぬ"* ]]
+    [ "$(snapshot | grep -v '^/run ')" = "$before" ]
+    no_leftover_tmp
+  done
+}
+
+@test "--add-project twice with the same id gives the same machine" {
+  two_products
+  add new-tool
+  [ "$status" -eq 0 ]
+  local first
+  first="$(snapshot)"
+  add new-tool
+  echo "$output"
+  [ "$status" -eq 0 ]
+  [ "$(grep -c '(据え付け済みと同じ)' <<< "$output")" -eq 2 ]
+  [[ "$output" != *"新しく許す"* ]]
+  [[ "$output" == *"RESULT: PASS"* ]]
+  [ "$(snapshot)" = "$first" ]
+}
+
+@test "after --add-project each product really gets its own token" {
+  two_products
+  add new-tool
+  [ "$status" -eq 0 ]
+  sed -i -e 's/^APP_ID=.*/APP_ID=12345/' -e 's/^INSTALLATION_ID=.*/INSTALLATION_ID=67890/' \
+    "$R/etc/shogun-factory/issue-token.conf"
+  : > "$BASE/api/requests.jsonl"
+  run bash "$S" --check
+  echo "$output"
+  [ "$status" -eq 0 ]
+  [ "${lines[-1]}" = "RESULT: PASS" ]
+  [[ "$output" != *"ghs_"* ]]
+  [ "$(wc -l < "$BASE/api/requests.jsonl")" -eq 4 ]
+  [ "$(grep -c '"repositories": \["new-repo"\]' "$BASE/api/requests.jsonl")" -eq 2 ]
+  [ "$(grep -c '"repositories": \["fake-repo"\]' "$BASE/api/requests.jsonl")" -eq 2 ]
+  no_key_material
+}
+
+@test "a third product only adds lines; rerunning the full install keeps all of them" {
+  two_products
+  add new-tool
+  [ "$status" -eq 0 ]
+  sudoers > "$T/before"
+  register third.tool_3 true "https://github.com/fake-owner/third"
+  add third.tool_3
+  echo "$output"
+  [ "$status" -eq 0 ]
+  sudoers > "$T/after"
+  cmp <(grep "^    $TOKEN " "$T/before") <(grep "^    $TOKEN " "$T/after" | grep -v third)
+  [ "$(grep -c "^    $TOKEN " "$T/after")" -eq 6 ]
+  /usr/sbin/visudo -c -f "$R/etc/sudoers.d/shogun-factory"
+  apply "$PEM"
+  echo "$output"
+  [ "$status" -eq 0 ]
+  cmp "$T/after" <(sudoers)
+  [[ "$output" == *"PASS  パスワードなしの許可は発行の 6 呼びだけ"* ]]
+}
+
+@test "taking factory off a product removes its lines, and the plan says so" {
+  two_products
+  add new-tool
+  [ "$status" -eq 0 ]
+  sed -i '/id: new-tool/,+1 s/factory: true/factory: false/' "$FR/config/projects.yaml"
+  add peak-sim
+  echo "$output"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"- 許しを外す: new-tool"* ]]
+  [ "$(grep -c "^    $TOKEN " "$R/etc/sudoers.d/shogun-factory")" -eq 2 ]
+  [[ "$output" == *"PASS  拒まれる: factory でない project: new-tool git"* ]]
+}
+
+@test "--add-project refuses an id that cannot be issued for" {
+  installed
+  register off false "https://github.com/fake-owner/off.git"
+  register unset "" "https://github.com/fake-owner/unset.git"
+  register quoted '"true"' "https://github.com/fake-owner/quoted.git"
+  add_refused nowhere "is not in the registry"
+  add_refused off "is not a factory project"
+  add_refused unset "is not a factory project"
+  add_refused quoted "is not a factory project"
+}
+
+@test "--add-project refuses a factory product without an https remote" {
+  installed
+  cp "$FR/config/projects.yaml" "$T/base.yaml"
+  local remote
+  for remote in "" "git@github.com:fake-owner/x.git" "ssh://git@github.com/fake-owner/x.git" \
+                "http://github.com/fake-owner/x.git" "https://example.com/fake-owner/x.git"; do
+    cp "$T/base.yaml" "$FR/config/projects.yaml"
+    register bad true "$remote"
+    add_refused bad "has no usable remote"
+  done
+}
+
+@test "--add-project refuses ids that are not plain words, and other broken factory entries" {
+  installed
+  register new-tool true "https://github.com/fake-owner/new-repo.git"
+  local id
+  for id in '*' 'peak*' 'a b' 'a,b' '-x' '.x' 'a/b' ''; do
+    add_refused "$id" "id の字が不正"
+  done
+  cp "$FR/config/projects.yaml" "$T/base.yaml"
+  register 'wild*' true "https://github.com/fake-owner/wild.git"
+  add_refused new-tool "is malformed"
+  cp "$T/base.yaml" "$FR/config/projects.yaml"
+  register half true ""
+  add_refused new-tool "has no usable remote"
+  cp "$T/base.yaml" "$FR/config/projects.yaml"
+  register new-tool true "https://github.com/fake-owner/again.git"
+  add_refused new-tool "more than once"
+}
+
+@test "--add-project needs an installed boundary" {
+  register new-tool true "https://github.com/fake-owner/new-repo.git"
+  add new-tool
+  echo "$output"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"FAIL: "*"先に鍵の境界を据えよ"* ]]
+  nothing_installed
+}
+
+@test "--add-project: a draft that fails visudo -cf is never placed" {
+  two_products
+  touch "$FAKE_STATE/visudo_draft_fail"
+  add_refused new-tool "置かぬ"
+}
+
+@test "--add-project: if the whole sudoers check fails, sudoers and registry go back" {
+  two_products
+  local before
+  before="$(snapshot | grep -v '^/run ')"
+  touch "$FAKE_STATE/visudo_full_fail"
+  add new-tool
+  echo "$output"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"sudoers は前の内容へ戻した"* ]]
+  [[ "$output" == *"登録簿の写しは前の内容へ戻した"* ]]
+  [[ "$output" != *"RESULT:"* ]]
+  [ "$(snapshot | grep -v '^/run ')" = "$before" ]
+  no_leftover_tmp
+}
+
+@test "--add-project: if placing sudoers or the registry fails, both stay as before" {
+  two_products
+  local before target
+  before="$(snapshot | grep -v '^/run ')"
+  for target in sudoers.d/shogun-factory shogun-factory/projects.yaml; do
+    echo "$target" > "$FAKE_STATE/install_fail_once"
+    add new-tool
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [ ! -e "$FAKE_STATE/install_fail_once" ]
+    [ "$(snapshot | grep -v '^/run ')" = "$before" ]
+    no_leftover_tmp
+  done
+}
+
+@test "--check fails when the registry copy lists a product that sudoers does not" {
+  two_products
+  cp "$FR/config/projects.yaml" "$R/etc/shogun-factory/projects.yaml"
+  run bash "$S" --check
+  echo "$output"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"FAIL  sudoers が無いか、定めの字と違う"* ]]
+  [[ "$output" == *"FAIL  sudo -n -u ghapp issue-token new-tool git: 走らぬ"* ]]
+}
+
+@test "--check with two products reads the wrapped sudo list and still fails on anything extra" {
+  two_products
+  add new-tool
+  [ "$status" -eq 0 ]
+  touch "$FAKE_STATE/sudo_gnu"
+  run bash "$S" --check
+  echo "$output"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"PASS  パスワードなしの許可は発行の 4 呼びだけ"* ]]
+  rm -f -- "$FAKE_STATE/sudo_gnu"
+  echo "    (ghapp) NOPASSWD: $TOKEN docs-only git" > "$FAKE_STATE/sudo_extra"
+  run bash "$S" --check
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"FAIL  発行の 4 呼びの外にパスワードなしの許可がある"* ]]
+}
+
 # --- guards -------------------------------------------------------------
 
 @test "without the test root, a non-root run stops at once" {
@@ -821,6 +1109,12 @@ refused() {
   run bash "$S" a.pem b.pem
   [ "$status" -eq 2 ]
   run bash "$S" --force
+  [ "$status" -eq 2 ]
+  run bash "$S" --add-project
+  [ "$status" -eq 2 ]
+  run bash "$S" --add-project a b
+  [ "$status" -eq 2 ]
+  run bash "$S" --check extra
   [ "$status" -eq 2 ]
 }
 
