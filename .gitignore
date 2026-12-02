@@ -223,6 +223,8 @@ logs/
 !docs/watcher_switchover.md
 !docs/harness_audit.md
 !docs/factory-design.md
+!docs/factory/
+!docs/factory/setup-key-boundary.md
 
 # Screenshots (masked — no secrets)
 !images/
