@@ -234,6 +234,7 @@ logs/
 !docs/factory-design.md
 !docs/factory/
 !docs/factory/setup-key-boundary.md
+!docs/factory/interop-off.md
 !docs/factory/github-setup.md
 !docs/factory/labels.md
 !docs/factory/registry-proposal.md
