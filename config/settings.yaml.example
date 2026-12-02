@@ -17,6 +17,9 @@ features:
   reporting_mode: <exception|verbose>
   reversibility_check_enabled: <off|observe>
   parent_cmd_done_gate_enabled: <off|observe|enforce>
+  git_push_block_enabled: <off|observe|enforce>  # scripts/pretooluse_git_push_block.sh
+  git_push_fail_mode: closed  # open|closed。closed = hook の内側の失敗(時間切れを含む)や旗の読み違いで、git push に見える呼びだけを止める
+  git_push_factory_allow: off  # off|on。on = 登録されたファクトリーの作業場所からの ctr-* ブランチの push を、条件がすべて揃う時だけ通す
 auto_heal:
   silent_heal_enabled: <true|false>
   escalation_window_minutes: <integer>

@@ -77,6 +77,12 @@ setup_file() {
     mk_wt resethelper ctr-6 ctr-6-x
     # シンボリックリンク: worktrees の下に見える名前で、実体は本陣(self)
     ln -sfn "$FX/self" "$FX/worktrees/prodrepo/ctr-99"
+    # push の行き先の上書きを試す作業場所(上書きは各試験が入れる。1 試験 1 repo)
+    local n
+    for n in 20 21 22 23 24 25 26; do
+        mk_main "ov$n" "https://github.com/lord/ov$n.git" yes
+        mk_wt "ov$n" "ctr-$n" "ctr-$n-x"
+    done
 
     # ── 試しの登録簿(config/projects.yaml そのものは使わぬ・変えぬ) ──
     cat > "$FX/projects.yaml" <<'EOF'
@@ -91,6 +97,9 @@ projects:
   - {id: resethelper,  factory: true,  remote: "https://github.com/lord/resethelper.git"}
   - {id: self,         factory: true,  remote: "https://github.com/lord/self.git"}   # 登録簿が誤って true でも hook は通さぬ、の試験
 EOF
+    for n in 20 21 22 23 24 25 26; do
+        echo "  - {id: ov$n, factory: true, remote: \"https://github.com/lord/ov$n.git\"}" >> "$FX/projects.yaml"
+    done
     printf 'projects: [ {id: x, factory: true\n' > "$FX/projects_broken.yaml"
 
     # ── 設定ファイルの変種(旗の組み合わせ) ──
@@ -113,6 +122,15 @@ EOF
     # 『python が落ちる』の代役(終了コード 3)
     printf '#!/bin/sh\nexit 3\n' > "$FX/py_fail.sh"
     chmod +x "$FX/py_fail.sh"
+    # 『python が返らぬ』の代役(hook の timeout が切る)
+    printf '#!/bin/sh\nexec sleep 10\n' > "$FX/py_slow.sh"
+    chmod +x "$FX/py_slow.sh"
+    # 『遅い git』の代役: 呼びを記録し、SLOW_GIT_SEC 秒(既定 0)待ってから本物の git を呼ぶ
+    mkdir -p "$FX/slowgit"
+    # shellcheck disable=SC2016  # $* などは代役の台本の側で展開する
+    printf '#!/bin/sh\necho "$*" >> "%s/slowgit.calls"\nsleep "${SLOW_GIT_SEC:-0}"\nexec "%s" "$@"\n' \
+        "$FX" "$(command -v git)" > "$FX/slowgit/git"
+    chmod +x "$FX/slowgit/git"
 }
 
 setup() {
@@ -123,6 +141,7 @@ setup() {
     P="git push -u origin ctr-12-add-foo"
     : > "$FX/log.txt"
     : > "$FX/ntfy.log"
+    : > "$FX/slowgit.calls"
 }
 
 # run_hook <cmd> <cwd|-> <settings-name|path> [registry] [python] [K=V ...]
@@ -464,4 +483,169 @@ assert_allow() {
 @test "E4: 旗が既定の時、PUSH_APPROVED=1 なら通る" {
     run_hook "git push origin main" "$CTR12" open "$FX/projects.yaml" "$PROJECT_ROOT/.venv/bin/python3" PUSH_APPROVED=1
     assert_allow
+}
+
+# ───────────── O: push の行き先の上書きが在れば通さぬ(旗 factory on) ─────────────
+# 各試験は「上書きを入れる前は通る → 入れると止まる」の順で、止まる理由が上書きであることを示す。
+
+# before_after <番号> <git config の引数...>
+before_after() {
+    local n="$1"; shift
+    local wt="$WT/ov$n/ctr-$n"
+    run_hook "git push origin ctr-$n-x" "$wt" on_open
+    assert_allow
+    git -C "$wt" config "$@"
+    run_hook "git push origin ctr-$n-x" "$wt" on_open
+    assert_deny
+}
+
+@test "O1: remote.origin.push の上書き(ctr の枝を main へ)が在ると止まる" {
+    before_after 20 remote.origin.push refs/heads/ctr-20-x:refs/heads/main
+}
+
+@test "O2: branch.<今の枝>.pushRemote の上書きが在ると止まる" {
+    before_after 21 branch.ctr-21-x.pushRemote origin
+}
+
+@test "O3: remote.pushDefault の上書きが在ると止まる" {
+    before_after 22 remote.pushDefault origin
+}
+
+@test "O4: push.default の上書き(upstream + 追跡先 main)が在ると止まる" {
+    git -C "$WT/ov23/ctr-23" config branch.ctr-23-x.remote origin
+    git -C "$WT/ov23/ctr-23" config branch.ctr-23-x.merge refs/heads/main
+    before_after 23 push.default upstream
+}
+
+@test "O5: global の設定に在る push.default でも止まる" {
+    local wt="$WT/ov24/ctr-24"
+    printf '[push]\n\tdefault = simple\n' > "$FX/global_override.gitconfig"
+    run_hook "git push origin ctr-24-x" "$wt" on_open
+    assert_allow
+    run_hook "git push origin ctr-24-x" "$wt" on_open "$FX/projects.yaml" "$PROJECT_ROOT/.venv/bin/python3" \
+        GIT_CONFIG_GLOBAL="$FX/global_override.gitconfig"
+    assert_deny
+}
+
+@test "O6: include.path で取り込んだファイルの remote.origin.push でも止まる" {
+    printf '[remote "origin"]\n\tpush = refs/heads/ctr-25-x:refs/heads/main\n' > "$FX/included.gitconfig"
+    before_after 25 include.path "$FX/included.gitconfig"
+}
+
+@test "O7: worktree だけの設定(config.worktree)の remote.pushDefault でも止まる" {
+    git -C "$WT/ov26/ctr-26" config extensions.worktreeConfig true
+    before_after 26 --worktree remote.pushDefault origin
+}
+
+@test "O8: 上書きに当たらぬ鍵(別の枝の pushRemote・追跡先)が在っても、今まで通る形は通る" {
+    git -C "$FX/main/resethelper" config branch.main.pushRemote origin
+    git -C "$FX/main/resethelper" config branch.ctr-6-x.remote origin
+    git -C "$FX/main/resethelper" config branch.ctr-6-x.merge refs/heads/ctr-6-x
+    run_hook "git push origin ctr-6-x" "$WT/resethelper/ctr-6" on_open
+    assert_allow
+}
+
+# ───────────── T: 時間切れ(python 全体の timeout) ─────────────
+
+# slow_hook <git の遅れ秒> <cmd> <cwd> <settings-name>
+slow_hook() {
+    run_hook "$2" "$3" "$4" "$FX/projects.yaml" "$PROJECT_ROOT/.venv/bin/python3" \
+        PATH="$FX/slowgit:$PATH" SLOW_GIT_SEC="$1"
+}
+
+git_calls() {
+    wc -l < "$FX/slowgit.calls" | tr -d ' '
+}
+
+@test "T1: [対照] 遅れ 0 の代役 git なら適合の呼びは通り、git の呼びは 6 回" {
+    slow_hook 0 "$P" "$CTR12" on_closed
+    assert_allow
+    [ "$(git_calls)" -eq 6 ]
+}
+
+@test "T2: [closed] git 1 回 1 秒(個々は上限内)で合計が全体の上限を超える → 時間切れで止まる(exit=124)" {
+    slow_hook 1 "$P" "$CTR12" on_closed
+    assert_deny
+    /usr/bin/grep -q "FAIL-CLOSED-DENY .*exit=124" "$FX/log.txt"
+    [ "$(git_calls)" -ge 2 ]
+    [ "$(git_calls)" -lt 6 ]
+}
+
+@test "T3: [open] 同じ時間切れは FAIL-OPEN で通る(closed が要る理由)" {
+    slow_hook 1 "$P" "$CTR12" on_open
+    assert_allow
+    /usr/bin/grep -q "FAIL-OPEN .*exit=124" "$FX/log.txt"
+}
+
+@test "T4: [closed] git が遅くても、git push に見えぬ呼び(git status・echo pushed)は止まらぬ" {
+    slow_hook 1 "git status" "$CTR12" on_closed
+    assert_allow
+    slow_hook 1 "echo pushed" "$CTR12" on_closed
+    assert_allow
+    [ "$(git_calls)" -eq 0 ]
+}
+
+@test "T5: [closed] git の呼び 1 回が個々の上限を超えると、通し条件が不成立で止まる" {
+    slow_hook 3 "$P" "$CTR12" on_closed
+    assert_deny
+    [ "$(git_calls)" -eq 1 ]
+    /usr/bin/grep -q "] DENY " "$FX/log.txt"
+}
+
+@test "T6: [closed] python が返らぬ(時間切れ)+ git push origin main は止まる" {
+    run_hook "git push origin main" "$CTR12" closed "$FX/projects.yaml" "$FX/py_slow.sh"
+    assert_deny
+    /usr/bin/grep -q "FAIL-CLOSED-DENY .*exit=124" "$FX/log.txt"
+}
+
+@test "T7: [closed] python が返らぬ時も、git push に見えぬ呼び(echo pushed)は通る" {
+    run_hook "echo pushed" "$CTR12" closed "$FX/projects.yaml" "$FX/py_slow.sh"
+    assert_allow
+    /usr/bin/grep -q "FAIL-OPEN .*exit=124" "$FX/log.txt"
+}
+
+@test "T8: [closed] 語をタブで区切った git push も、時間切れで止まる" {
+    slow_hook 1 "git"$'\t'"push origin ctr-12-add-foo" "$CTR12" on_closed
+    assert_deny
+    /usr/bin/grep -q "FAIL-CLOSED-DENY .*exit=124" "$FX/log.txt"
+}
+
+# ───────────── S: 設定ファイルが読めぬ時(冒頭の注記どおり closed) ─────────────
+# 「無い」場合は F8(止まる)・F9(通る)。
+
+@test "S1: [読む権限が無い] git push origin main は止まる・ls は通る" {
+    cp "$FX/s_off_open.yaml" "$FX/unreadable.yaml"
+    chmod 000 "$FX/unreadable.yaml"
+    [ ! -r "$FX/unreadable.yaml" ]
+    run_hook "git push origin main" "$CTR12" "$FX/unreadable.yaml"
+    assert_deny
+    run_hook "ls" "$CTR12" "$FX/unreadable.yaml"
+    assert_allow
+}
+
+@test "S2: [通常のファイルでない(ディレクトリ)] git push origin main は止まる・ls は通る" {
+    mkdir -p "$FX/settings_dir"
+    # run_hook は通常のファイルでない路を旗の組の名と読むゆえ、環境変数で直に渡す
+    run_hook "git push origin main" "$CTR12" open "$FX/projects.yaml" "$PROJECT_ROOT/.venv/bin/python3" \
+        GIT_PUSH_BLOCK_SETTINGS="$FX/settings_dir"
+    assert_deny
+    run_hook "ls" "$CTR12" open "$FX/projects.yaml" "$PROJECT_ROOT/.venv/bin/python3" \
+        GIT_PUSH_BLOCK_SETTINGS="$FX/settings_dir"
+    assert_allow
+}
+
+@test "S3: [python 異常終了 + closed] タブ区切りの git push origin main も止まる" {
+    run_hook "git"$'\t'"push origin main" "$CTR12" closed "$FX/projects.yaml" "$FX/py_fail.sh"
+    assert_deny
+    /usr/bin/grep -q "FAIL-CLOSED-DENY" "$FX/log.txt"
+}
+
+@test "S4: settings.yaml.example の 2 旗(fail_mode closed・factory off)をそのまま使うと、内側の失敗で止まる" {
+    { echo "features:"; echo "  git_push_block_enabled: enforce"
+      /usr/bin/grep -E '^  git_push_(fail_mode|factory_allow):' "$PROJECT_ROOT/config/settings.yaml.example"; } > "$FX/s_from_example.yaml"
+    [ "$(wc -l < "$FX/s_from_example.yaml")" -eq 4 ]
+    run_hook "$P" "$CTR12" from_example
+    assert_deny
+    run_hook "git push origin main" "$CTR12" from_example "$FX/projects.yaml" "$FX/py_fail.sh"
+    assert_deny
 }

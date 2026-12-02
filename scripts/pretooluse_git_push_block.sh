@@ -29,7 +29,16 @@
 #   off      … 完全無効化(早期リターン、python起動なし)
 #   observe … 検証は完全実行するがdenyせず、WOULD-DENYをlogs/へ記録して通す
 #   enforce … 未承認push(環境変数PUSH_APPROVED=1なし)を実際にdeny
-# 未知値・空値・設定ファイル欠落は必ずoffへ倒す(fail-safe)。
+# 設定が読めぬ・旗が読み違いの時の倒れ方(features.git_push_fail_mode: open|closed):
+#   設定ファイルが無い・読めぬ・通常のファイルでない
+#       … fail_mode の指定に関わらず closed。enforce となり、git push に見える呼びを止める
+#   設定は読め、fail_mode が closed で、上の旗が欠落・空・未知値
+#       … enforce に倒す(明示の off だけは off のまま)
+#   設定は読め、fail_mode が closed でない(欠落・open・打ち違い)で、上の旗が欠落・空・未知値
+#       … off
+# closed の時は、内側の失敗(pythonの異常終了・時間切れ)でも git push に見える呼びを止める。
+# git push に見えぬ呼びは、どの場合も止めない。内側の失敗の時の「見える」は呼びの字面だけの
+# 照合ゆえ、引用の中に git push と書いた呼びも止まる。
 set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -95,8 +104,9 @@ read_flag() {
 }
 FAIL_MODE="open"
 [ "$(read_flag git_push_fail_mode)" = "closed" ] && FAIL_MODE="closed"
-# 設定ファイルそのものが読めない時は、旗も読めぬ。異常とみなして closed に倒す(現行は黙って off)。
-[ -r "$SETTINGS" ] || FAIL_MODE="closed"
+# 設定ファイルそのものが読めない時(無い・読む権限が無い・通常のファイルでない)は、旗も読めぬ。
+# 異常とみなして closed に倒す。
+{ [ -f "$SETTINGS" ] && [ -r "$SETTINGS" ]; } || FAIL_MODE="closed"
 FACTORY_ALLOW="off"
 [ "$(read_flag git_push_factory_allow)" = "on" ] && FACTORY_ALLOW="on"
 REGISTRY="${GIT_PUSH_BLOCK_REGISTRY:-$SCRIPT_DIR/config/projects.yaml}"
@@ -262,6 +272,11 @@ if not any(GIT_PUSH_RE.search(seg) for seg in segments):
 #      project の remote(HTTPS)とちょうど1件一致し、URL の repo 名が <repo> と一致
 #  (4) 将軍の本陣 repo(SCRIPT_DIR の .git)は、登録簿に何と書いてあっても通さない
 #  (5) 実効の credential.helper の並びが、最後の空値(並びの消去)の後に shogun-factory の helper 1つだけ
+#  (6) 実効の設定(system/global/local/worktree/include の全層)に、push の行き先を替え得る
+#      remote.origin.push・branch.<今の枝>.pushRemote・remote.pushDefault・push.default が1つも無い
+#      (値は問わない。在るだけで通さない)
+# 時間の上限: git の呼び1回は _git の timeout、python 全体は下の `timeout` が切る。呼びの合計は
+# 全体の上限を超え得る。超えた時は内側の失敗となり、closed なら止まり、open なら通る。
 FACTORY_PUSH_RE = re.compile(
     r"git(?:\s+-C\s+(?P<dir>[A-Za-z0-9_./-]+))?\s+push"
     r"(?:\s+(?:-u|--set-upstream))?\s+origin\s+(?P<br>ctr-[0-9]+-[a-z0-9][a-z0-9-]*)"
@@ -313,6 +328,11 @@ def factory_push_allowed(cmd, pl):
         br = m.group("br")
         if br != _git(top, "symbolic-ref", "--short", "-q", "HEAD") or not br.startswith(wt + "-"):
             return False
+        # push の行き先の上書き。`--name-only` の鍵名は節と変数名が小文字になる(枝名の部分はそのまま)
+        keys = set(_git(top, "config", "--list", "--name-only", "-z").split("\0"))
+        if keys & {"remote.origin.push", "remote.pushdefault", "push.default",
+                   f"branch.{br}.pushremote"}:
+            return False
         # helper の並びは「空で並びを消した後に、shogun-factory の物だけ」(helper の設計の雛形と同じ形)
         hs = _git(top, "config", "--get-all", "credential.helper").split("\n")
         tail = hs[len(hs) - 1 - hs[::-1].index(""):][1:] if "" in hs else hs
@@ -359,8 +379,9 @@ if [ "$PY_EXIT" -ne 0 ]; then
     ERR_MSG="$(tail -1 "$ERR_TMP" 2>/dev/null)"
     # git_push_fail_mode=closed の時: python が落ちても、bash だけの粗い照合で『git push に
     # 見える呼び』なら止める(push を含まぬ呼びは上の早期リターン3で既に通過済み=巻き込まぬ)。
+    # INPUT は生の JSON ゆえ、語の区切りのタブは2文字の \t になっている。空白に直してから照合する。
     if [ "$FAIL_MODE" = "closed" ] && [ "$MODE" = "enforce" ] \
-       && printf '%s' "$INPUT" | grep -qE 'git([[:space:]]+(-[A-Za-z][[:space:]]*[^[:space:]]*|--[^[:space:]]+))*[[:space:]]+push'; then
+       && printf '%s' "$INPUT" | sed 's/\\t/ /g' | grep -qE 'git([[:space:]]+(-[A-Za-z][[:space:]]*[^[:space:]]*|--[^[:space:]]+))*[[:space:]]+push'; then
         echo "[$(date -Iseconds)] FAIL-CLOSED-DENY mode=$MODE session=$SESSION_ID tool=$TOOL_NAME exit=$PY_EXIT err=$ERR_MSG" >> "$LOG_FILE"
         (bash "$NTFY_SCRIPT" "⚠️ pretooluse_git_push_block.sh fail-closed: exit=$PY_EXIT err=$ERR_MSG" >/dev/null 2>&1 &) || true
         printf '%s\n' '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"git push blocked (cmd_334): the push-block hook failed internally; only the Lord can fix it"}}'
