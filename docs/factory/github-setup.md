@@ -166,7 +166,7 @@ peak-sim の repo の Settings → 左の「Code, planning, and automation」の
 
 - 「Ruleset name」: 例 `main-protection`
 - 「Enforcement status」: 仕上がりの値は **Active**。公式の作成の頁が挙げるのは **Active**(作った時から強制)と **Disabled**(強制せぬ)の 2 つ〔S12〕。「Evaluate」という状態は、公式の頁では別の規則の説明の中にだけ出る。個人アカウントで使えるかは未確認〔S12〕。設定を整える間は Disabled でよい
-- 「Bypass list」: **未決**(D4。推しは入れる)。D4 で殿が「入れる」と決めた時は、「Repository admin」の役を **Always allow** で入れる。迂回に入れられる者は管理者の役・書き込みの役・チーム・GitHub App などだが〔S12〕、**GitHub App は入れぬ**
+- 「Bypass list」: 殿の裁定(2026-12-02 16:31・D4 の (a))。殿(Repository admin)を **Always allow** で迂回の一覧に入れる。迂回に入れられる者は管理者の役・書き込みの役・チーム・GitHub App などだが〔S12〕、**GitHub App は入れぬ**
 - 「Target branches」: 「Add a target」で既定のブランチ(main)を対象にする〔S12〕
 - 規則(チェックを入れる物)。名は公式の規則の一覧による〔S13〕:
   - 「Restrict deletions」(削除の禁止): 既定で選択済み。迂回の権限の者だけが消せる〔S13〕
