@@ -15,7 +15,7 @@
 | 効く時 | **WSL が完全に止まって起き直した後**。PowerShell で `wsl --shutdown` を打つ(2 節) |
 | 失う物 | `wsl --shutdown` で、**全 tmux・全エージェントの会話・watcher・走っている試験**が消える。`queue/` の YAML・`dashboard.md`・commit 済み/未 commit のファイルは残る |
 | 塞がる穴 | WSL の中から `wsl.exe`・`cmd.exe`・`powershell.exe` が呼べなくなる。`setup-key-boundary.md` の 0-2 の穴(`wsl.exe -u root`)が閉じる |
-| 壊れる物 | 4 節の表 |
+| 壊れる物 | 4 節の表(docker の認証の入れ物が本命。殿が切る前に済ませる物は 0-5) |
 | 戻し方 | 5 節(`/etc/wsl.conf` を直し、もう一度 `wsl --shutdown`)。切った後でも WSL の中の `sudo` で `/etc/wsl.conf` は直せる |
 
 ## 0. 殿の手番(先頭): 切る前の確かめ
@@ -58,7 +58,57 @@ cd /home/nishikawa/projects/multi-agent-shogun
 - **`-c`(クリーンスタート)を付けない。** `-c` はキューとダッシュボードをリセットする(`./shutsujin_departure.sh -h` に「キューとダッシュボードをリセットして起動」とある)。付けなければ前回の状態を維持して起動する。
 - 起動すると、最後に `exec tmux attach-session -t shogun` で将軍の画面へ入る。
 - 出陣の後ろの段(`shutsujin_departure.sh` の STEP 8)に、Windows Terminal のタブを自動で開く呼び(`wt.exe …`)がある。切った後は `wt.exe` が見つからず、その枝は飛ばされて出陣は続く。**家老・足軽の画面は殿が手で開く**: `tmux attach-session -t multiagent`(別名 `csm`)。
-- 起動のあとの確かめは 3 節。
+- 陣の起動と日々の働きに要る道具(`claude`・`gh`・`git`・`node`・`npm`・`python3`・`tmux`・`inotifywait`・`curl`・`flock`・`ssh`・`bash`・`docker`)は、すべて `/usr/bin` か `~/.npm-global/bin` の Linux の物で、`/mnt/c` の物は 0(実測。足軽 1・2)。`appendWindowsPath=false` で消えるのは Windows の道だけで、これらは残る。起動のあとの確かめは 3 節(3-5 の先頭で、この道具が `/mnt/` の外から引かれることを見る)。
+- 起動・通知・5 つの hook・inbox の配りは、Windows の物を一つも呼ばぬ(`scripts/` 全体の探しで `.exe` の呼び 0。足軽 1・2)。壊れる呼びは、出陣の `wt.exe`(上の項)と、初回導入の `first_setup.sh` の `cmd.exe` の 2 行だけ。
+
+### 0-5. 切る前に、殿が決める・確かめる物(壊れる見込みの物)
+
+足軽 1・2 の洗い出し(repo の中・家の側・docker)の結果、**interop を切る前に殿の手で済ませておく物**が 4 つ((1) が本命、(4) は確かめるだけ)。表の全体は 4 節。
+
+#### (1) docker の認証の入れ物(本命・外さずに切ると peak-sim の image の取得が止まる見込み)
+
+- 事実(陣の実測): `~/.docker/config.json` の鍵は `credsStore` の 1 つだけで、値は `desktop.exe`(Docker Desktop の `docker-credential-desktop.exe` を呼ぶ指定)。`credHelpers` は空。`/usr/bin/docker-credential-desktop.exe` は Windows 側への symlink。詳細・根拠・他の案は 4-2 節。
+- 殿の選び方(推奨は (a)): **(a) `credsStore` の行を外す**(最小。公の image だけを使う今の使い方なら足りる)/(b) `DOCKER_CONFIG` で資格情報の無い空の置き場を使う。
+- (a) の手(殿が打つ。陣は `~/.docker` に書かぬ):
+
+```bash
+cp -p ~/.docker/config.json ~/.docker/config.json.bak
+python3 - <<'EOF'
+import json, os
+p = os.path.expanduser("~/.docker/config.json")
+d = json.load(open(p))
+d.pop("credsStore", None)
+json.dump(d, open(p, "w"), indent=2)
+EOF
+python3 -c 'import json,os; print(sorted(json.load(open(os.path.expanduser("~/.docker/config.json")))))'
+docker pull hello-world
+```
+
+- **合格の印**: 最後から 2 行目が `[]`(`credsStore` が無い。他の鍵があればそれが並ぶ)。`docker pull hello-world` が引けて終わる。
+- 代償: 今後 `docker login` すると、トークンが `config.json` に base64(平文同然)で残る。私的な image を引く要が出たら、Linux 用の helper(`pass` など)を入れる(4-2 節の案 (c))。戻すには `cp -p ~/.docker/config.json.bak ~/.docker/config.json`。
+- `docker login` で Windows の資格情報マネージャに入っているトークンは、Windows 側に残る(WSL の `config.json` には無い)。外しても失われぬが、WSL の docker からは届かなくなる。
+
+#### (2) 殿の `git` の `credential.helper`(陣は `~/.gitconfig` を読まぬので、殿が自分の目で見る)
+
+```bash
+git config --show-origin --get-all credential.helper
+```
+
+- **合格の印**: 出力が空、または `.exe`・`git-credential-manager` を含まぬ(`store`・`cache`・`gh auth git-credential` など Linux の物)。
+- **`.exe` や `git-credential-manager` を含んでいたら**、interop を切ると Windows の GCM を呼べず、WSL の中の殿の `git` の https 認証が止まる(推定。公式の文書で確かめておらぬ)。切る前に別の helper に替える(例: `gh auth setup-git`、または ssh の遠隔へ)。
+- 殿の push は「殿が手元の端末で殿の鍵で打つ」運用(CLAUDE.md の push 承認の運用)。ssh の鍵で通るなら、この helper には頼らぬので影響は無い見込み(推定)。陣の自動の経路は、そもそも push を打たぬ(F007)。
+- `~/.ssh/config` に Windows の `.exe`(ssh-agent を橋渡しする物など)を呼ぶ行が無いかも、殿が見る: `/usr/bin/grep -n '\.exe' ~/.ssh/config`(**合格の印**: 何も出ない。陣は `~/.ssh` を読まぬので未確認)。
+- 陣が確かめて**合った**所(殿の確かめを軽くする): 8 つの repo の `.git/config` には `credential`・`sshCommand`・`.exe`・`gpg.program`・`askpass` の行が 0、`/etc/gitconfig` は無く、`ssh` は Linux の `/usr/bin/ssh` が引かれる(足軽 1)。つまり **未確認で残るのは `~/.gitconfig` と `~/.ssh/config` の中だけ**。陣は両方とも読まぬ。
+
+#### (3) VS Code の Remote-WSL(未確認・切った後に殿が試す)
+
+- `~/.vscode-server` は在る。VS Code を **Windows 側から**「WSL に接続」で開く向きは、WSL から Windows を呼ばぬので影響が小さいと見るが、**公式の文書で確かめておらぬ**(推定ですらない)。
+- 切った後に一度、Windows 側の VS Code から WSL に繋いでみる(3-6 の表)。繋がらなければ 5 節で戻す。
+
+#### (4) `claude` が今ログイン済みで動いていること(確かめるだけ・切る前の手は無い)
+
+- `claude` 本体は `powershell.exe` を絶対路でも持つ(4-1 の `claude` の行)。ログインのブラウザの起動などが、interop を切ると止まるかもしれぬが、**どの機能かは未確認**。
+- 切る前にやる事は無い。今のログインが保たれているなら、切った後も日々の働き(出陣・inbox・報告・commit)は続く見込み(陣の呼びは claude の外の `.exe` が 0)。切った後に `/login` と画像の貼り付けを一度試す(3-6)。**再ログインが要る時にだけ**響く見込みなので、切る日は、ログインが切れていない(`claude` が普通に動く)ことを先に見ておく。
 
 ## 1. `/etc/wsl.conf` の書き方
 
@@ -193,6 +243,13 @@ echo "$PATH" | tr ':' '\n' | /usr/bin/grep -c '^/mnt/'
 
 - **合格の印**: `0`(今は 11)。`/mnt/c/...` の道が一本も無い。
 - `/usr/lib/wsl/lib`(GPU 用の WSL の物)は `/mnt/` の下ではないので、残っていても構わない。
+- 補助の確かめ(`/mnt/d` の読み書きは `[automount]` の物で、interop を切っても残るはず。`config/settings.yaml:109,112` の置き場):
+
+```bash
+ls -d /mnt/d /mnt/d/projects
+```
+
+- **合格の印**: 2 つの道が出る(今も出る=実測)。出なければ、連携でなく `[automount]` の異変を疑う(公式では別の設定)。
 
 ### 3-3. 鍵の境界の穴(0-2)が塞がったこと
 
@@ -211,7 +268,8 @@ docker version
 docker compose version
 ```
 
-- **合格の印**: `docker version` が Client と Server の両方を出す。`docker compose version` が版を出す。この 2 つは、**interop を切る前に今打っても通る**(陣の実測: Client 29.4.3・Server は Docker Desktop 4.74.0・Compose v5.1.4。`/var/run/docker.sock` は WSL の中の socket で、Windows のプロセスを呼ばない)。
+- **合格の印**: `docker version` が Client と Server の両方を出す。`docker compose version` が版を出す。この 2 つは、**interop を切る前に今打っても通る**(陣の実測: Client 29.4.3・Server は Docker Desktop 4.74.0・Compose v5.1.4。`/usr/bin/docker` は `/mnt/wsl/docker-desktop/cli-tools/…` への symlink で Linux の実行ファイル、`/var/run/docker.sock` は WSL の中の socket。どちらも Windows のプロセスを呼ばない)。切った後も通る見込みだが、**切った後の実測は無い**。
+- 手元の image だけで動く操作(`docker ps`・`run`・`exec`・`logs`・手元の image での `compose up`)も、同じ経路ゆえ動く見込み(陣の実測の延長・推論)。
 
 公の image を引く確かめ(**殿が試す**。陣は pull を打たぬ):
 
@@ -220,11 +278,9 @@ docker pull hello-world
 ```
 
 - **合格の印**: 引けて終わる。
-- **ここが危うい所**: この機の `/usr/bin/docker-credential-desktop.exe` は、Windows 側の `/Docker/host/bin/docker-credential-desktop.exe` への symlink(実測)。docker の設定が認証の入れ物に Docker Desktop の物(`credsStore: desktop` など)を指していると、`docker pull`・`docker login` の度にこの `.exe` を呼ぶ。**interop を切ると呼べず、`error getting credentials` の類で pull が失敗する見込み**(推定。docker の設定の中身を陣は読まぬので、指しているかは分からぬ。足軽 2 の表に依る)。
-- 失敗したら(殿が自分で選ぶ):
-  1. 認証の入れ物の指定を外す。docker の設定のファイルの `credsStore`(と `credHelpers` の desktop を指す行)の行を、殿が手で外す。公の image の pull は認証なしで通る。ログイン済みの私的な image は使えなくなる。外す前に `.bak` を取る。
-  2. それが重ければ、5 節で切り戻して、別の方法を考える。
-- これは陣の中の仕事(peak-sim の試験で docker を使う物)に関わる。**切る前に、殿が一度 `docker pull hello-world` を interop が有効な今のうちに打ち、通ることを確かめておく**と、切った後の失敗が interop のせいだと切り分けやすい。
+- **0-5 の (1) を済ませてあるなら**(`credsStore` を外した後)、この pull は helper を呼ばぬので通る見込み。**済ませていないなら**、ここが危うい所: `/usr/bin/docker-credential-desktop.exe` は Windows 側の `/Docker/host/bin/docker-credential-desktop.exe` への symlink、`credsStore` は `desktop.exe`(どちらも陣の実測)。interop を切ると、この `.exe` が起動できず、`docker pull`・`docker login`・取得の要る `docker build`・`compose pull` が失敗する見込み(推論。**匿名の公の image の pull でも helper を呼ぶかは、公式の文書に無く未確認。失敗の文面も無い**)。
+- 失敗したら(殿が自分で選ぶ。詳しくは 4-2 節): `credsStore` の行を外す(0-5 の (1) の手)→ それが重ければ 5 節で切り戻す。
+- これは陣の中の仕事(peak-sim の試験が公の image を引く)に関わる。**切る前に 0-5 の (1) を済ませ、`docker pull hello-world` を今のうちに通しておく**と、切った後に失敗しても、interop のせいだと切り分けやすい。
 
 ### 3-5. 陣の起動と、inbox の配り・ntfy が通ること
 
@@ -236,6 +292,16 @@ cd /home/nishikawa/projects/multi-agent-shogun
 ```
 
 - **合格の印**: 出陣の表示が最後まで出て、将軍の画面(`tmux attach-session -t shogun`)に入る。`wt.exe` の行は出ない(見つからないので飛ばされる)。出陣が止まらないこと。
+
+起動の前に、陣の主な道具が `/mnt/` の外から引かれること(Windows の道が消えても、陣の道具は残る):
+
+```bash
+for c in claude gh git node npm python3 tmux inotifywait curl flock ssh bash docker; do
+  printf '%s=%s\n' "$c" "$(command -v "$c" || echo MISSING)"
+done
+```
+
+- **合格の印**: 12 行すべてに `MISSING` が無く、道が `/mnt/` で始まらぬ(`claude` は `~/.npm-global/bin`、他は `/usr/bin`。今も同じ=実測)。`/mnt/` で始まる物や `MISSING` があれば、陣の起動の前に、その道具の入れ所を見直す。
 
 起動後に、別の端末で:
 
@@ -257,7 +323,7 @@ bash scripts/inbox_write.sh karo "interop を切った後の疎通の確かめ�
 bash scripts/ntfy.sh "interop 切断後の疎通の確かめ"
 ```
 
-- **合格の印**: 殿のスマホに通知が届く。`logs/ntfy.log` に失敗(`FAIL`)が出ない。`scripts/ntfy.sh` は `curl` で ntfy へ送る Linux 側の物で、Windows の連携に頼らぬ(読み取りで確認)。
+- **合格の印**: 殿のスマホに通知が届く。`logs/ntfy.log` に失敗(`FAIL`)が出ない。`scripts/ntfy.sh` は `curl` で ntfy へ送る Linux 側の物(`:63-73`)で、Windows の連携に頼らぬ(読み取りで確認。`scripts/`・`lib/`・`config/` を `.exe`・`powershell`・`cmd.exe`・`wslpath`・`/mnt/c` で探すと、当たるのは `scripts/inbox_watcher.sh:4382` のコメント 1 行だけで呼びではない。呼びは出陣の `shutsujin_departure.sh` と初回の `first_setup.sh` の 2 本のみ=足軽 2 の洗い出し)。リポジトリの 5 つの hook(`.claude/settings.json`)も全部 `bash scripts/…sh` で、Windows の物を呼ばぬ。
 - 届かなければ、interop とは別の原因(ネットワーク・設定)を先に疑う。
 
 ### 3-6. 切った後に殿が一度試すとよい物
@@ -266,31 +332,105 @@ bash scripts/ntfy.sh "interop 切断後の疎通の確かめ"
 
 | 物 | 試し方 | 外れたら |
 | --- | --- | --- |
-| `claude` のログインと画像の貼り付け | `claude` を起こして動くか。画像の貼り付けを一度 | 4 節の `claude` の行 |
-| `code`(WSL の端末から VS Code) | `code .` | VS Code 側から Remote-WSL で開く。統合端末のほうは、サーバー側の物を使うので動く見込み |
-| `git` の認証 | `git ls-remote` を、殿が使う遠隔に対して | 4 節の `git-credential-manager` の行 |
+| `claude` のログイン(`/login`・ブラウザを開く所)と画像の貼り付け | `claude` を起こして普通に動くか。`/login` を一度、画像の貼り付けを一度(`claude` 本体は `powershell.exe` を絶対路でも持つ。どの機能が使うかは未確認なので、実際に試すしかない) | 4-1 節の `claude` の行。止まっても出陣・inbox・報告・commit には響かぬ見込み。ログインが切れて困るなら 5 節で戻す |
+| 出陣の Windows Terminal のタブ | `./shutsujin_departure.sh` の後、タブは自動で開かぬ。`tmux attach-session -t multiagent`(`csm`)で入れること | 4-1 節の `wt.exe` の行。出陣は止まらぬ見込み(3-5) |
+| `code`(WSL の端末から VS Code) | `code .`(`code` は `/mnt/c/…/bin/code` の shim で、道から消えるので **`command not found` が正しい**) | VS Code 側から Remote-WSL で開く。統合端末のほうは、サーバー側の物を使うので動く見込み |
+| VS Code の Remote-WSL(Windows 側から WSL に繋ぐ) | Windows 側の VS Code で「WSL に接続」。繋がって、フォルダが開けること | 未確認の物(0-5 の (3))。繋がらなければ 5 節で戻す |
+| `git` の認証 | `git ls-remote` を、殿が使う遠隔に対して | 4-1 節の `credential.helper` の行。0-5 の (2) |
+| `docker pull` | `docker pull hello-world`(3-4) | 4-2 節 |
+| `wslpath` | `wslpath -w /tmp`(Linux の実行ファイルだが、interop なしで答えるかは未確認) | 4-1 節の `wslpath` の行。`first_setup.sh` 以外は使わぬので、陣の運用は止まらぬ |
 
 ## 4. 壊れる物の表
 
-> **取り込み状況(2026-12-02)**: 足軽 1 の表(repo の中の `.exe` の呼びの洗い出し・`queue/reports/cmd337a_exe_calls.md`)と足軽 2 の表(家の側と docker・`queue/reports/cmd337b_host_side.md`)は、この版を書いた時点でまだ無い。下は**先に陣が読み取りで洗った物**(`setup-key-boundary.md` の 0-2「案 A の代償」と、docker の実測)から起こした暫定の表。二人の表が出来たら取り込み、差分を足す。
+> **取り込み状況(2026-12-02)**: 足軽 2 の表(家の側と docker・`queue/reports/cmd337b_host_side.md`)と足軽 1 の表(repo の中の `.exe` の呼び・`queue/reports/cmd337a_exe_calls.md`)は、どちらも軍師 PASS で、取り込み済み。重なる行は一つにした。
+>
+> **二人の表の食い違いと、決めた理由**(決めるにあたり、コードと実機を読み直した):
+>
+> | 食い違い | 足軽 1 | 足軽 2 | 決め |
+> | --- | --- | --- | --- |
+> | `wt.exe` が無い時の案内の行 | `-t` を付けた時だけ出る | 常に出る | **`-t` を付けた時だけ**。`shutsujin_departure.sh:1189-1197` は `if [ … ] && command -v wt.exe` の `elif [ "$OPEN_TERMINAL" = true ]` の枝(コードを読んだ) |
+> | `first_setup.sh:909` で `cmd.exe` が無い時 | 「手動で追加してください」の枝へ落ちる | 工程を飛ばす | **枝へ落ちて案内を出す**(`:942-947`)。飛ばすのでなく、手で足す案内が出る(コードを読んだ) |
+> | `wslpath` | 壊れぬ見込み | interop 不要 | どちらも打って確かめておらぬ=**未確認**のまま(3-6 で殿が試す)。使うのは `first_setup.sh:912` だけで、909 が空なら到達もせぬ |
+> | `claude` 本体の `powershell.exe`・`cmd.exe`・`explorer.exe` の字の数 | 33・26・3(前後 50 字の重複を除いた数) | ― | 数え方の違い。生の出現数は 34・28・3(今回、読み取りの `grep -a -o` で数え直した)。**数は意味を持たぬ**。大事なのは、`powershell.exe` を絶対路(`/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe`)でも持つ点で、絶対路は PATH を消しても防げず、interop を切って初めて止まる |
+>
+> 二人の実測が食い違わぬ所(docker の `credsStore`・壊れる呼びの 2 行・通知と hook が Windows を呼ばぬ事)は、そのまま採った。
 
-「やる事」の欄: **前** = 殿が切る前にやる事、**後** = 切った後にやる事。
+「やる事」の欄: **前** = 殿が切る前にやる事、**後** = 切った後にやる事。「確かさ」の欄の **実測** = 陣が読み取りで確かめた事、**推論** = 公式の文書や実測から導いたが打って確かめておらぬ事、**未確認** = 確かめておらぬ事。
 
-| 壊れる物 | 起きること | 確かさ | 代わりの手 |
+### 4-1. 表
+
+| 壊れる物 | 起きること | 確かさ | 代わりの手・やる事 |
 | --- | --- | --- | --- |
-| `shutsujin_departure.sh` の Windows Terminal のタブ自動展開(`wt.exe`) | `appendWindowsPath=false` で `wt.exe` が道から消え、その枝は飛ばされる。**出陣は止まらぬ** | 読み取りの実測(`shutsujin_departure.sh:1191-1193`) | **後**: 殿が手で `tmux attach-session -t multiagent`(`csm`) |
-| `first_setup.sh` の STEP 10.5(`cmd.exe /C "echo %USERPROFILE%"` で `.wslconfig` を探す) | `cmd.exe` が呼べず、「取得に失敗・手動で追加してください」の枝へ落ちる。`.wslconfig` の自動追記が無くなる | 読み取りの実測(`first_setup.sh:909`)。**初回セットアップの時だけ**で、日々の運用に関わらぬ | **前**または**後**: `.wslconfig` に足したい物があれば、殿が Windows 側で手で書く |
-| `code` コマンド(WSL の端末から VS Code を開く) | 道から消え `command not found` | `command -v code` の結果は実測。統合端末の件は推定 | **後**: VS Code から Remote-WSL で開く。統合端末の中の `code` はサーバー側の物で動く見込み |
-| `explorer.exe .`・`clip.exe`・`powershell.exe`・`notepad.exe` など殿が手で打つ Windows の道具 | 呼べぬ | 道の外れ(実測)。呼べぬ点は公式(`enabled=false`) | **後**: Windows 側の端末で打つ。クリップボードへ入れたい時は、Windows 側で |
-| `wslpath` | 路の変換だけの Linux の物(`/usr/bin/wslpath`) | **連携なしで動くかは未確認** | **後**: 試す(`wslpath -w /tmp` など) |
-| `claude` の本体の、Windows 側を呼ぶ機能 | 本体は Linux の ELF だが、`powershell.exe`(34 件)・`cmd.exe`(28 件)・`explorer.exe`(3 件)の字を含む。クリップボードの画像・ブラウザの起動(ログイン)が**あるかもしれぬ** | 文字列があるだけ。どの機能が使うかは**未確認** | **前**: 要る画像・ログインを済ませておく。**後**: 3-6 の確かめ |
-| `docker`・`docker compose` の**本体** | 動く見込み。Linux の socket(`/var/run/docker.sock`)を使う | 陣の実測(interop 有効の今)。切った後は未確認 | **後**: 3-4 |
-| **docker の認証の入れ物**(`docker-credential-desktop.exe`) | `credsStore` が desktop を指していれば、`docker pull`・`docker login` が失敗する見込み | symlink の存在は実測。指しているかは**陣は読まぬ**。失敗は推定 | **前**: 今のうちに `docker pull hello-world` が通ることを確かめる。**後**: 3-4 の手 |
-| `~/.gitconfig` の `credential.helper` が `git-credential-manager.exe` 系の時 | 連携を切ると止まる | 陣は `~/.gitconfig` を読まぬので、有無は分からぬ。**殿が自分で見る**(`git config --global --get-all credential.helper` の出力に `.exe` があるか) | **前**: 有れば、別の helper に替える。陣の push は、殿の手元の端末で殿の鍵(`PUSH_APPROVED`)で打つ運用なので、陣の自動の経路は止まらぬ |
-| 陣の日々の運用(出陣・inbox・報告・commit・ntfy) | 止まらぬ見込み。`claude`・`node`・`python3`・`git`・`gh`・`tmux`・`inotifywait`・`curl`・`ssh`・`bats` は Linux の物 | 読み取りの実測(`command -v` で道を見た) | **後**: 3-5 |
-| `/mnt/c`・`/mnt/d` の**ファイルの読み書き** | 止まらぬ。`[automount]` の物で、`[interop]` ではない | `/etc/wsl.conf` に `[automount]` が無く既定のまま(実測) | ― |
+| **docker の認証の入れ物**(`docker-credential-desktop.exe`・`credsStore: desktop.exe`) | `docker pull`・`login`・取得の要る `build`・`compose pull` が失敗する見込み。**本命**。詳細は 4-2 | symlink と `credsStore` の値は**実測**。失敗は**推論**(誤りの文面・匿名 pull で呼ぶかは未確認) | **前**: 0-5 の (1)(`credsStore` を外す)。**後**: 3-4 |
+| 殿の `~/.gitconfig` の `credential.helper` が `git-credential-manager.exe` 系の時 | 連携を切ると、WSL の中の殿の `git` の https 認証が止まる | 陣は `~/.gitconfig` を読まぬので、有無は**未確認**。止まるのは**推論** | **前**: 0-5 の (2)。陣の自動の経路は push を打たぬので止まらぬ |
+| `~/.ssh/config` に Windows の `.exe` を呼ぶ行がある時 | その経路が止まる | 陣は `~/.ssh` を読まぬので**未確認** | **前**: 0-5 の (2) の末尾 |
+| VS Code の Remote-WSL | 切った後も繋がるか、公式の文書で確かめておらぬ | **未確認** | **後**: 0-5 の (3)・3-6 |
+| `code`(WSL の素の端末から VS Code) | 道から消え `command not found`。`/mnt/c/…/bin/code` は 2073 B の shim で Windows の `Code.exe` を起こす | `command -v code` は**実測**。道から消えるのは公式(`appendWindowsPath`) | **後**: Windows 側の VS Code から「WSL に接続」。統合端末の中の `code` はサーバー側の物で動く見込み(推論) |
+| `explorer.exe .`・`clip.exe`・`powershell.exe`・`cmd.exe`・`notepad.exe` など、殿が手で打つ Windows の道具 | 呼べぬ。陣は使わぬ(リポジトリの探しで 0) | 道の外れは**実測**。呼べぬ点は公式(`enabled=false`) | **後**: Windows 側の端末で打つ |
+| `shutsujin_departure.sh:1191,1193` の Windows Terminal のタブ自動展開(`command -v wt.exe` → `wt.exe -w 0 new-tab wsl.exe -e bash -c "tmux attach-session -t multiagent" &`) | `wt.exe` が PATH から消え、1191 が偽になって 1193 は飛ぶ(`set -e` だが `if` の条件ゆえ中断せぬ)。**出陣は止まらぬ**。タブが自動で開かぬだけ。出陣の `-t` を付けた時だけ「`wt.exe` が見つかりません。手動でアタッチしてください。」の 1 行が出る(食い違いの決めは冒頭の表) | **実測**(`shutsujin_departure.sh:1189-1197`。足軽 1・2・本書が同じ行を読んだ) | **後**: 殿が手で `tmux attach-session -t multiagent`(`csm`)。陣の起動に**要らぬ**(便のみ) |
+| `first_setup.sh:909` の `cmd.exe /C "echo %USERPROFILE%"`(STEP 10.5・`.wslconfig` を探す) | `cmd.exe` が呼べず `WIN_USER_DIR` が空になり、「Windowsユーザーディレクトリの取得に失敗しました」「手動で `%USERPROFILE%\.wslconfig` に追加してください」の枝(`:942-947`)へ落ち、結果の表に「WSL メモリ最適化: 手動設定必要」が残る。**初回の導入の時だけ**で、日々の運用に関わらぬ。`set -e` だが、`cmd.exe … \| tr` の最後は `tr` ゆえ止まらぬ | **実測**(`first_setup.sh:909-947` を読んだ) | **前**または**後**: `.wslconfig` に `[experimental]` と `autoMemoryReclaim=gradual` を足したければ、殿が Windows 側で手で書く。陣の起動に**要らぬ** |
+| `first_setup.sh:912` の `wslpath "$WIN_USER_DIR"` | 909 が空なら到達せぬ。`wslpath` 自体(`/usr/bin/wslpath`)が連携なしで答えるかは**未確認**。使うのはここだけ | **未確認**(足軽 1・2 とも「壊れぬ見込み」。打って確かめておらぬ) | **後**: `wslpath -w /tmp` で試す(3-6)。陣の運用は使わぬので止まらぬ |
+| `first_setup.sh:84-88` の `grep -qi microsoft /proc/version`(WSL か判定) | 壊れぬ。カーネルの文字列で、interop と無関係 | **実測**(足軽 1) | ― |
+| `first_setup.sh`・`config/settings.yaml` ほかの、`wsl --shutdown`・「Windows の PowerShell で」の**案内の字** | 壊れぬ。字を出すだけで呼ばぬ | **実測**(足軽 1。`first_setup.sh:484,545,896,929,938`) | ― |
+| `config/settings.yaml:109,112` の `/mnt/d/projects/multi-agent-shogun/logs/`・`…/skills/`(`logging.path`・`skill.local_path`) | 壊れぬ。`/mnt/d` の読み書きは `[automount]` の物で、`[interop]` ではない。`/mnt/d`・`/mnt/d/projects` は今在る(`ls -d` で確認)。この 2 つのキーを読む所は `scripts/`・`lib/`・`shutsujin_departure.sh` に 0 件(設定だけで読み手が無い) | **実測**(足軽 1 の grep と本書の `ls -d`)。切った後は公式の文書(`/mnt/c` は残る)からの推論 | **後**: 3-2 の補助の確かめ |
+| `install.bat`(`wsl.exe --version`・`powershell -Command "wsl --install …"` ほか 10 行) | 壊れぬ。**Windows 側で走る**初回のインストーラで、WSL の中の呼びではない(interop の設定の外) | **実測**(足軽 1) | ― |
+| `.trials/*` の写し(本陣の `shutsujin_departure.sh`・`first_setup.sh` などの複製・追われぬ) | 上の 2 行と同じ行が複製されている。試験で走らせた時だけ、同じ形で壊れる | **実測**(足軽 1) | 試験の時に同じ代わりの手 |
+| 他の repo(peak-sim・portforio-v2・time-slot-reservation-api・advisory-runbook 系・go-harvester・rstools・zenn-content・inline-paste-for-claude・php83-practice) | **WSL から Windows を呼ぶ物は 0**。当たりは `.gitignore` の `*.exe`・Go の `GOOS=windows` の成果物名(GitHub のランナーで走る)・コメントの「WSL」の字・`advisory-runbook` が `claude --disallowedTools` に渡す道具名の `"PowerShell"`(Windows を呼ぶのではない)・`node_modules`/`vendor` の第三者の物のみ。**peak-sim は docker だけ**(4-2) | **実測**(足軽 1 の grep。docs と `*.md`・`*.json` は除く) | ― |
+| `claude` の本体の、Windows 側を呼ぶ機能 | 本体は Linux の ELF(`claude.exe` の名だが `file` で ELF 64-bit)。`powershell.exe`・`cmd.exe`・`explorer.exe` の字を含み、**`/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe` を絶対路でも持つ**(PATH を消しても防げず、interop を切って初めて止まる)。読めた文脈に、レジストリの読み(`HKCU:\Softw…`・既定のブラウザの検出に見えるが**未確認**)がある。`wslpath` は `/usr/bin/wslpath` を直に呼ぶ(Linux の変換ゆえ残る見込み)。`cmd.exe` は Windows ネイティブの分岐の字で、WSL からの呼びは未確認。`explorer.exe` はプロセス名の判別の字で呼びではない | 字の在りは**実測**(足軽 1・本書の `grep -a -o` の数え直し)。**どの機能が止まるかは未確認**(打って試すのは Windows の物を走らせるゆえ陣は不可) | **前**: 殿が今のログインで動いている事を確かめておく(0-5 の (4))。**後**: 3-6 の `/login`・画像の貼り付け。止まっても出陣・inbox・報告・commit には響かぬ見込み(陣の呼びは claude の外の `.exe` が 0) |
+| 通知(`scripts/ntfy.sh`・`ntfy_listener.sh`)・5 つの hook・watcher(`inbox_watcher.sh`・`watcher_supervisor.sh`)・`lib/`・`instructions/`・`tests/` | 壊れぬ。Windows 側を呼ばぬ。`scripts/` 全体で `.exe` の呼び 0(`inbox_watcher.sh:4382` はコメントのみ)。`notify-send`・`paplay`・`xdg-open`・`wslview` は元より PATH に無い | **実測**(足軽 1・2 が別々に grep) | **後**: 3-5 |
+| `.git/config`(8 repo)・`/etc/gitconfig` | 全 8 repo で `credential`・`sshCommand`・`.exe`・`gpg.program`・`editor`・`askpass` に当たる行は 0。`/etc/gitconfig` は無い。**repo 側の設定では、git の道に Windows の物は挟まっておらぬ** | **実測**(足軽 1) | `~/.gitconfig` だけが未確認(上の行・0-5 の (2)) |
+| `ssh` | `/usr/bin/ssh`(Linux)が先に引かれる。Windows の OpenSSH(`/mnt/c/Windows/System32/OpenSSH/`)は PATH の後ろで使われておらぬ | **実測**(足軽 1。`command -v`) | `~/.ssh/config` の中は未確認(上の行・0-5 の (2)) |
+| `docker`・`docker compose` の**本体** | 動く見込み。`/usr/bin/docker` は `/mnt/wsl/docker-desktop/cli-tools/…` への Linux の ELF の symlink、接続は `unix:///var/run/docker.sock`(`desktop-linux` の `npipe` は元より WSL から使えぬ) | interop 有効の今の**実測**。切った後は**推論** | **後**: 3-4 |
+| Windows 側の `docker` | `PATH` の後ろにあり、`/usr/bin/docker` が先に当たるので使われておらぬ。`appendWindowsPath=false` で消えるが影響なし | **実測**(`which -a docker`) | ― |
+| 陣の日々の運用(出陣・inbox・報告・commit・ntfy・hook・tmux のコピー) | 止まらぬ見込み。`claude`・`gh`・`git`・`node`・`npm`・`python3`・`tmux`・`inotifywait`・`curl`・`flock`・`ssh`・`bash`・`go`・`opencode`・`gemini`・`ollama` は全て `/usr/bin`・`/usr/local/bin`・`~/.npm-global/bin`・`~/go/bin` の Linux の物(**`/mnt/c` の物は 0**)。`scripts/ntfy.sh:63-73` は `curl`。5 つの hook は全て `bash scripts/…sh`。tmux のコピーは OSC 52(`set-clipboard external`・`copy-command` は空)で、`clip.exe` を呼ぶ設定が無い | **実測**(`command -v`・`.claude/settings.json`・稼働中の tmux の設定・探し) | **後**: 3-5 |
+| `~/.bashrc`・`~/.profile` | `.exe`・`wslpath`・`/mnt/c`・`powershell`・`clip`・`explorer`・`code` に当たる行は 0。PATH に足すのは Linux 側の道のみ | **実測** | ― |
+| 環境変数 `WSL_INTEROP` | interop 用の socket。切れば無効(3-1 の補助の確かめ) | **実測**(今の値)。切った後は**推論** | ― |
+| `/mnt/c`・`/mnt/d` の**ファイルの読み書き** | 止まらぬ。`[automount]` の物で、`[interop]` ではない(公式。`/mnt/c` は残る) | `/etc/wsl.conf` に `[automount]` が無く既定のまま(**実測**)。公式の文書 | ― |
 
-> 足軽 1・2 の表が出来たら、ここに行を足す。**その時、上の暫定の行と食い違う所は、足軽 1・2 の実測を正とする。**
+リポジトリの `.sh` を `.exe`・`powershell`・`cmd.exe`・`wslpath`・`/mnt/c`・`clip.exe` で探すと、当たるのは `shutsujin_departure.sh`・`first_setup.sh` と、`scripts/inbox_watcher.sh:4382` のコメント 1 行(「WSL2 の `/mnt/c/` は inotify の事象を落とすことがある」という説明で、呼びではない)だけ(陣の実測)。
+
+もとから無い物(interop とは無関係): `jq`・`yq`・`codex`・`notify-send`・`xdg-open`・`wslview`(いずれも `command -v` が無い)。殿の手元のデスクトップ通知(BurntToast など)の呼びも、リポジトリには無い(探して 0)。通知は ntfy(スマホ)のみと読める。
+
+### 4-2. docker の節
+
+#### 何が Windows 側に頼るか(実測)
+
+| 物 | 実の姿 | interop |
+| --- | --- | --- |
+| `docker` 本体 | `/usr/bin/docker` → `/mnt/wsl/docker-desktop/cli-tools/usr/bin/docker`(Linux の ELF。Docker Desktop が `docker-desktop` distro から bind マウントした物) | 要らぬ |
+| `docker compose` | v5.1.4。`/usr/bin/docker-compose` → `/mnt/wsl/docker-desktop/cli-tools/usr/local/lib/docker/cli-plugins/docker-compose` | 要らぬ |
+| 接続 | `docker context ls` の `default *` = `unix:///var/run/docker.sock`(使用中)。`desktop-linux` は Windows の名前付きパイプ(WSL からは元より使えぬ) | 要らぬ |
+| `docker version` | Client 29.4.3 / Server: Docker Desktop 4.74.0・Engine 29.4.3(linux/amd64)。今、通る | 要らぬ |
+| **認証の入れ物** | `~/.docker/config.json` の鍵は `credsStore` の 1 つだけ。値は `desktop.exe`(helper の名で、秘匿値ではない)。`credHelpers` は空。`/usr/bin/docker-credential-desktop.exe` → `/Docker/host/bin/docker-credential-desktop.exe`(`/Docker/host` は `C:\Program Files\Docker\Docker\resources` の 9p マウント。実体は PE の `.exe`・約 15.6 MB。陣の確かめ: symlink であることを `ls -l` で確認) | **要る** |
+
+- 認証の中身(`auths` やトークン)は陣は読まず、本書にも書かぬ。`auths` の鍵が無い=`docker login` のトークンは Windows の資格情報マネージャ側(helper が保管)にあり、WSL の `config.json` には無い。
+- エンジンは WSL 2 方式と読める(`/mnt/wsl/docker-desktop` が在り、unix socket で繋がる)。これは**推論**(Docker Desktop の設定画面は見ておらぬ)。Docker VMM 方式の時だけ、公式の文書が interop を要件とする(「`docker` と `docker compose` が、WSL interop を通して Windows の `docker.exe` を走らせる」)。ここは VMM でない出力。
+
+#### 切った後に起きる見込み(**推論**。打っておらぬ)
+
+| 操作 | 見込み | 確かさ |
+| --- | --- | --- |
+| `docker ps`・`images`・`run`・`exec`・`logs`・手元の image での `compose up` | 動く | 経路が interop を使わぬ事は実測。切った後は推論 |
+| `docker login`・`logout` | helper が起動できず失敗 | 推論(Microsoft: 「Windows のプロセスの起動を止める」・Docker: 「helper は client の `$PATH` に要る」から) |
+| `docker pull`・取得の要る `build`・`compose pull` | helper を引く時に失敗する見込み。**匿名の公の image でも引くかは、公式の文書に無く未確認**。誤りの文面も文書に無い | 未確認 |
+
+- 誤りの文面は、公式の 6 頁を読んでも見つからなかった(GitHub の issue は探しておらぬ)。確かめは、殿が切った後に小さな公の image を 1 つ `docker pull` して見るのが確実(3-4)。
+
+#### peak-sim の試験への響き
+
+- docker を使うのは `~/projects/peak-sim`(`docker/compose.yaml`・`docker/Dockerfile` の `FROM php:${PHP_VERSION}-cli`)・`peak-sim-trials/*`・`time-slot-reservation-api`(`FROM golang:…`・`FROM alpine:…`)・`rstools`・`php83-practice`(`FROM php:8.3.9-apache`)。**どれも公の image を取る**。陣の起動(`shutsujin_departure.sh`・`inbox_watcher.sh`・hook)は docker を使わぬ(リポジトリに compose・Dockerfile は無い)。
+- 手元の image(`php:8.3-fpm`・`alpine:latest`・`laravel-io-php:8.5` など)で動く操作は続く見込み。**FROM が手元に無い取得**が要る時に止まる見込み。image を新しく引く必要が出るまでは、気づかぬまま切れるので、**切る前に 0-5 の (1) を済ませておく**。
+
+#### 代わりの手(選ぶのは殿。推奨は (a))
+
+| 案 | 内容 | 利点 | 難点 |
+| --- | --- | --- | --- |
+| (a)(推奨) | `~/.docker/config.json` から `credsStore` の行を外す(0-5 の (1) の手)。Docker の `login` の頁に「credential store を設けねば、`config.json` に base64 で保存する」とある | 最小。公の image の pull・build は helper 不要になる | 今後 `docker login` すると、トークンが `config.json` に平文同然で残る。ファイルを書くのは殿の手 |
+| (b) | 呼びごとに `DOCKER_CONFIG=<資格情報の無い空の config の置き場>` を付けて docker を呼ぶ(`{}` だけの置き場) | 殿の `config.json` に触れず、陣の呼びだけ空にできる | 呼びごとに付ける要。`DOCKER_CONFIG` の仕様は公式の別の頁(今回は読んでおらぬ) |
+| (c) | Linux 用の helper(`docker-credential-pass`=pass+gpg。`secretservice` は D-Bus が要り、この機は systemd が無いので動かぬ見込み) | 私的な image も扱える | pass+gpg の用意が要る。sudo・導入は殿の手 |
+| (d) | Docker Engine を WSL に直に入れる(Docker Desktop の連携を使わぬ) | Windows 依存が消える | systemd が無い(`[boot] systemd=true` は別の変更)・sudo・Desktop との競合・手元の image と volume の移し替え。最も重い。peak-sim の手元の資産を失う恐れ |
+
+出典: <https://docs.docker.com/desktop/features/wsl/>・<https://docs.docker.com/reference/cli/docker/login/>(足軽 2 が 2026-12-02 に読んだ。本書は引用を短い抜粋に留める)。
 
 ## 5. 戻し方
 
@@ -342,4 +482,6 @@ echo "$PATH" | tr ':' '\n' | /usr/bin/grep -c '^/mnt/'
 - `wsl --shutdown`・`wsl --terminate`・`wsl --user`: <https://learn.microsoft.com/windows/wsl/basic-commands>
 - 鍵の境界の設定手順(0-2 の穴): `docs/factory/setup-key-boundary.md`
 - 設計: `docs/factory-design.md`(WSL の Windows 連携を切る決め・cmd_332、2026-12-02)
-- 陣の中の実測: `shutsujin_departure.sh`(出陣の option・STEP 8 の `wt.exe`)・`first_setup.sh:909`・`/etc/wsl.conf`・`/proc/sys/fs/binfmt_misc/`・`$PATH`・`/usr/bin/docker-credential-desktop.exe`
+- 陣の中の実測: `shutsujin_departure.sh`(出陣の option・STEP 8 の `wt.exe`・`:1189-1197`)・`first_setup.sh:909-947`・`scripts/ntfy.sh:63-73`・`/etc/wsl.conf`・`/proc/sys/fs/binfmt_misc/`・`$PATH`・`/usr/bin/docker-credential-desktop.exe`
+- repo の中の Windows の呼びの洗い出し(足軽 1・軍師 PASS): `queue/reports/cmd337a_exe_calls.md`(`shutsujin_departure.sh:1189-1197`・`first_setup.sh:909-947`・`config/settings.yaml:109,112`・`claude` 本体の字の読み)。
+- 家の側と docker の洗い出し(足軽 2・軍師 PASS): `queue/reports/cmd337b_host_side.md`。docker の公式の頁: <https://docs.docker.com/desktop/features/wsl/>・<https://docs.docker.com/reference/cli/docker/login/>
