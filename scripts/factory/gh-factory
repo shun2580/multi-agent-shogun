@@ -1,0 +1,77 @@
+#!/usr/bin/env bash
+# gh-factory — gh のラッパー(将軍ファクトリー)
+#
+# 使い方: gh-factory <project_id> <gh の引数…>
+#   例:   gh-factory peak-sim issue list --repo OWNER/REPO
+#
+# 役目: 呼ばれるたびに、その場でトークンを発行(profile=gh)し、子の gh の呼びの間だけ
+#       環境変数 GH_TOKEN で渡す。トークンを親のシェルの環境・ファイル・gh の設定に残さない
+#       (設計書「トークンの扱い」)。
+#
+# 作り:
+#   - 発行の標準出力(token 1 行)を、このスクリプトの中の変数に受ける。export しない。
+#   - gh は `GH_TOKEN=… exec gh …` で起こす。代入は exec される gh の環境にだけ入り、
+#     引数(argv)には載らない(argv は ps で他の利用者にも見える。環境は同じ利用者と root だけ)。
+#     exec するので、gh が終わった後に token を持つプロセスは残らず、終了コードも gh のまま返る。
+#   - gh が殿の設定(~/.config/gh の hosts.yml など)を読まぬよう、GH_CONFIG_DIR を専用の
+#     空の置き場に向ける。置き場は陣の根の .work/gh-factory/ghcfg(追われぬ所・0700)。
+#     殿の gh の設定には読みにも書きにも行かぬ。token は gh の設定に書かれない
+#     (GH_TOKEN の認証は gh が hosts.yml に保存しない)。
+#   - 親から継がれる GITHUB_TOKEN・GH_ENTERPRISE_TOKEN・GITHUB_ENTERPRISE_TOKEN・GH_HOST は
+#     外す(別の身元・宛先に化けさせぬ)。
+#   - 端末の問い・更新の通知は止める(GH_PROMPT_DISABLED・GH_NO_UPDATE_NOTIFIER 等)。
+#
+# 差し替え(試験用。ラッパーは殿と同じ利用者で動くゆえ、これは境界ではない。境界は sudo の先):
+#   SHOGUN_FACTORY_ISSUE_TOKEN_BIN   発行の実行ファイル。未設定なら本番の呼び
+#       sudo -n -u ghapp /usr/local/lib/shogun-factory/issue-token <project_id> gh
+#   SHOGUN_FACTORY_GH_CONFIG_DIR     gh の設定の置き場。未設定なら <陣の根>/.work/gh-factory/ghcfg
+#   gh の実行ファイルは PATH の gh(試験は PATH の先頭に偽の gh を置く)。
+set -u
+set -o pipefail
+
+NAME="gh-factory"
+
+fail() {
+    printf '%s: %s\n' "$NAME" "$*" >&2
+    exit 1
+}
+
+[ "$#" -ge 2 ] || {
+    printf 'usage: %s <project_id> <gh args...>\n' "$NAME" >&2
+    exit 2
+}
+
+project_id="$1"
+shift
+
+# project_id の字を縛る(sudo の先の引数になるゆえ。先頭 - での引数への化けも防ぐ)
+[[ "$project_id" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || fail "project_id の字が不正: $project_id"
+
+self="$(readlink -f "${BASH_SOURCE[0]}")"
+root="$(cd "$(dirname "$self")/../.." && pwd)"
+config_dir="${SHOGUN_FACTORY_GH_CONFIG_DIR:-$root/.work/gh-factory/ghcfg}"
+
+mkdir -p "$config_dir" || fail "gh の設定の置き場を作れぬ: $config_dir"
+chmod 700 "$config_dir" 2>/dev/null || true
+
+# --- 発行(profile=gh)。標準エラー(理由)はそのまま流す ---
+if [ -n "${SHOGUN_FACTORY_ISSUE_TOKEN_BIN:-}" ]; then
+    token="$("$SHOGUN_FACTORY_ISSUE_TOKEN_BIN" "$project_id" gh)"
+else
+    token="$(sudo -n -u ghapp /usr/local/lib/shogun-factory/issue-token "$project_id" gh)"
+fi
+rc=$?
+[ "$rc" -eq 0 ] || fail "token の発行に失敗した(project=$project_id, exit=$rc)"
+[ -n "$token" ] || fail "発行の出力が空(project=$project_id)"
+[[ "$token" =~ ^[A-Za-z0-9_.-]+$ ]] || fail "発行の出力が token の形でない(project=$project_id)"
+
+# 別の身元・宛先に化けさせぬ
+unset GITHUB_TOKEN GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN GH_HOST
+
+export GH_CONFIG_DIR="$config_dir"
+export GH_PROMPT_DISABLED=1
+export GH_NO_UPDATE_NOTIFIER=1
+export GH_NO_EXTENSION_UPDATE_NOTIFIER=1
+
+# GH_TOKEN は exec する gh の環境にだけ置く(この行の代入は export ではない)
+GH_TOKEN="$token" exec gh "$@"

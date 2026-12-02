@@ -1,0 +1,47 @@
+#!/usr/bin/env bash
+# 偽のトークン発行(試験用)。本物の issue-token と同じ約束:
+#   fake-issue-token <project_id> <profile>
+#   成功: 標準出力に token 1 行・exit 0 / 失敗: 標準出力は空・標準エラーに理由 1 行・exit 非 0
+# 環境変数(試験が決める):
+#   FAKE_ISSUE_DIR   記録の置き場(必須)
+#     calls.log      呼びの記録(project_id・profile だけ。token は書かぬ)
+#     counter        発行の通し番号
+#     secret/issued.txt  発行した token と、その Basic 認証の base64 の写し(照合専用・grep の対象の外に置く)
+#   FAKE_ISSUE_MODE  ok(既定) | fail | empty | multiline | badchars
+set -u
+dir="${FAKE_ISSUE_DIR:?FAKE_ISSUE_DIR required}"
+mkdir -p "$dir/secret"
+project_id="${1:-}"
+profile="${2:-}"
+printf 'project=%s profile=%s\n' "$project_id" "$profile" >>"$dir/calls.log"
+
+case "${FAKE_ISSUE_MODE:-ok}" in
+    fail)
+        echo "fake-issue-token: App is not installed on project $project_id" >&2
+        exit 3
+        ;;
+    empty)
+        exit 0
+        ;;
+    multiline)
+        printf 'ghs_FAKE_line1\nghs_FAKE_line2\n'
+        exit 0
+        ;;
+    badchars)
+        printf 'ghs FAKE with space\n'
+        exit 0
+        ;;
+esac
+
+n=0
+[ -f "$dir/counter" ] && n="$(cat "$dir/counter")"
+n=$((n + 1))
+printf '%s' "$n" >"$dir/counter"
+token="ghs_FAKE_${n}_$(printf '%s' "$project_id$profile$n" | sha256sum | cut -c1-24)"
+{
+    printf '%s\n' "$token"
+    printf '%s' "x-access-token:$token" | base64 -w0
+    printf '\n'
+} >>"$dir/secret/issued.txt"
+printf '%s' "$token" >"$dir/secret/last_token"
+printf '%s\n' "$token"

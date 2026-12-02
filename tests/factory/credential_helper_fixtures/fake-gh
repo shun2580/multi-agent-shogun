@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+# 偽の gh(試験用)。本物の gh は走らせぬ。
+# 渡された token の有無・引数・環境(名前だけ。値は書かぬ)を FAKE_GH_LOG に残す。
+#   FAKE_GH_LOG      記録の出力先(必須)
+#   FAKE_GH_EXPECT   期待する token を書いたファイルの路(secret の下)。一致を yes/no で記録する
+#   FAKE_GH_EXIT     返す終了コード(既定 0)
+set -u
+log="${FAKE_GH_LOG:?FAKE_GH_LOG required}"
+{
+    echo "argc=$#"
+    for a in "$@"; do printf 'arg=%s\n' "$a"; done
+    if [ -n "${GH_TOKEN:-}" ]; then echo "gh_token_present=yes"; else echo "gh_token_present=no"; fi
+    if [ -n "${FAKE_GH_EXPECT:-}" ] && [ -f "$FAKE_GH_EXPECT" ] && [ "${GH_TOKEN:-}" = "$(cat "$FAKE_GH_EXPECT")" ]; then
+        echo "gh_token_matches_last_issued=yes"
+    else
+        echo "gh_token_matches_last_issued=no"
+    fi
+    echo "gh_config_dir=${GH_CONFIG_DIR:-}"
+    echo "gh_prompt_disabled=${GH_PROMPT_DISABLED:-}"
+    echo "github_token_present=$([ -n "${GITHUB_TOKEN:-}" ] && echo yes || echo no)"
+    echo "gh_enterprise_token_present=$([ -n "${GH_ENTERPRISE_TOKEN:-}" ] && echo yes || echo no)"
+    echo "gh_host_present=$([ -n "${GH_HOST:-}" ] && echo yes || echo no)"
+    # token の置き場の確認(値は書かぬ。有無だけ)
+    #   environ: 子が動く間は同じ利用者から読める(残る危うさの実証)
+    #   cmdline: 引数に token が載っていないこと(ps で誰にでも見える所)
+    if [ -n "${GH_TOKEN:-}" ] && tr '\0' '\n' </proc/$$/environ | grep -qxF "GH_TOKEN=$GH_TOKEN"; then
+        echo "proc_environ_has_token=yes"
+    else
+        echo "proc_environ_has_token=no"
+    fi
+    if [ -n "${GH_TOKEN:-}" ] && tr '\0' '\n' </proc/$$/cmdline | grep -qF "$GH_TOKEN"; then
+        echo "proc_cmdline_has_token=yes"
+    else
+        echo "proc_cmdline_has_token=no"
+    fi
+    echo "parent_comm=$(cat /proc/$PPID/comm 2>/dev/null)"
+    # 環境の名前だけ(値は書かぬ)
+    echo "env_names=$(env | sed 's/=.*//' | sort | tr '\n' ' ')"
+} >>"$log"
+exit "${FAKE_GH_EXIT:-0}"
