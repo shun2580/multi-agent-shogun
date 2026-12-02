@@ -82,6 +82,32 @@ case "$RAW_VALUE" in
     *) MODE="off" ;;  # off/空/未知値はすべてfail-safeでoff
 esac
 
+# cmd_334 件K 案Q: 新しい2つの旗(どちらも既定は現行と同じ挙動)。
+#   git_push_factory_allow: off|on     … on の時だけ「ファクトリーの作業場所からの
+#                                         ctr-* ブランチの push」を通す(既定 off)
+#   git_push_fail_mode:     open|closed … closed の時、hook 内側の失敗や旗の読み違いで
+#                                         『git push に見える呼び』を通さず止める(既定 open)
+read_flag() {
+    grep -E "^[[:space:]]*$1:" "$SETTINGS" 2>/dev/null | head -1 | sed -E \
+        -e "s/^[[:space:]]*$1:[[:space:]]*//" \
+        -e 's/[[:space:]]*#.*$//' -e 's/[[:space:]]*$//' \
+        -e 's/^"(.*)"$/\1/' -e "s/^'(.*)'\$/\1/"
+}
+FAIL_MODE="open"
+[ "$(read_flag git_push_fail_mode)" = "closed" ] && FAIL_MODE="closed"
+# 設定ファイルそのものが読めない時は、旗も読めぬ。異常とみなして closed に倒す(現行は黙って off)。
+[ -r "$SETTINGS" ] || FAIL_MODE="closed"
+FACTORY_ALLOW="off"
+[ "$(read_flag git_push_factory_allow)" = "on" ] && FACTORY_ALLOW="on"
+REGISTRY="${GIT_PUSH_BLOCK_REGISTRY:-$SCRIPT_DIR/config/projects.yaml}"
+FACTORY_ROOT="${GIT_PUSH_BLOCK_FACTORY_ROOT:-/home/nishikawa/worktrees}"
+# closed の時は、明示の `off` 以外(旗の欠落・空・打ち間違い・設定ファイルの欠落)を enforce に
+# 倒す。止めるのは push に見える呼びだけ(下の早期リターン3が bash だけで先に通すため、
+# push を含まぬ Bash には何も起きない)。
+if [ "$FAIL_MODE" = "closed" ] && [ "$MODE" = "off" ] && [ "$RAW_VALUE" != "off" ]; then
+    MODE="enforce"
+fi
+
 if [ "$MODE" = "off" ]; then
     echo "[$(date -Iseconds)] OFF mode=off" >> "$LOG_FILE" 2>/dev/null || true
     exit 0
@@ -114,6 +140,7 @@ read -r -d '' PYCODE <<'PYEOF' || true
 import json
 import os
 import re
+import subprocess
 import sys
 
 
@@ -225,11 +252,85 @@ GIT_PUSH_RE = re.compile(
 if not any(GIT_PUSH_RE.search(seg) for seg in segments):
     sys.exit(0)
 
+# ─── ファクトリー通し条件(cmd_334 件K 案Q) ───
+# 通すのは次を『すべて』満たす呼びだけ。1つでも欠ける・読めない・例外が出れば通さない
+# (下の deny へ落ちる=fail-closed)。
+#  (1) 呼び全体が `git [-C <dir>] push [-u] origin ctr-<N>-<名>` の1文だけ(&& ; | $ " 等を含めば不一致)
+#  (2) 実効の作業場所(-C の dir、無ければ payload の cwd)の git toplevel が
+#      <FACTORY_ROOT>/<repo>/ctr-<N> であり、ブランチ名が ctr-<N>-… で今の HEAD と一致
+#  (3) その repo の push 先(`git remote get-url --push origin`)が、登録簿の factory: true の
+#      project の remote(HTTPS)とちょうど1件一致し、URL の repo 名が <repo> と一致
+#  (4) 将軍の本陣 repo(SCRIPT_DIR の .git)は、登録簿に何と書いてあっても通さない
+#  (5) 実効の credential.helper の並びが、最後の空値(並びの消去)の後に shogun-factory の helper 1つだけ
+FACTORY_PUSH_RE = re.compile(
+    r"git(?:\s+-C\s+(?P<dir>[A-Za-z0-9_./-]+))?\s+push"
+    r"(?:\s+(?:-u|--set-upstream))?\s+origin\s+(?P<br>ctr-[0-9]+-[a-z0-9][a-z0-9-]*)"
+)
+
+
+def _git(top, *args):
+    r = subprocess.run(
+        ["git", "-C", top, *args], capture_output=True, text=True, timeout=2,
+        env={**os.environ, "GIT_TERMINAL_PROMPT": "0", "GIT_OPTIONAL_LOCKS": "0"},
+    )
+    if r.returncode != 0:
+        raise RuntimeError(f"git {args[0]} failed")
+    return r.stdout.strip()
+
+
+def factory_push_allowed(cmd, pl):
+    if os.environ.get("GP_FACTORY_ALLOW") != "on":
+        return False
+    try:
+        m = FACTORY_PUSH_RE.fullmatch(cmd.strip())
+        if not m:
+            return False
+        base = pl.get("cwd") or ""
+        d = m.group("dir") or base
+        if d and not os.path.isabs(d):
+            d = os.path.join(base, d)
+        if not d or not os.path.isabs(d):
+            return False
+        root = os.path.realpath(os.environ["GP_ROOT"])
+        self_dir = os.path.realpath(os.environ["GP_SELF"])
+        top = os.path.realpath(_git(os.path.realpath(d), "rev-parse", "--show-toplevel"))
+        mm = re.fullmatch(re.escape(root) + r"/([A-Za-z0-9._-]+)/(ctr-[0-9]+)", top)
+        if not mm:
+            return False
+        repo, wt = mm.groups()
+        common = os.path.realpath(os.path.join(top, _git(top, "rev-parse", "--git-common-dir")))
+        if common == os.path.join(self_dir, ".git") or top.startswith(self_dir + "/"):
+            return False
+        url = _git(top, "remote", "get-url", "--push", "origin")
+        if not url.startswith("https://github.com/") or url.rsplit("/", 1)[-1] != repo + ".git":
+            return False
+        import yaml
+        with open(os.environ["GP_REGISTRY"], encoding="utf-8") as f:
+            reg = yaml.safe_load(f)
+        hits = [p for p in reg["projects"] if p.get("factory") is True and p.get("remote") == url]
+        if len(hits) != 1:
+            return False
+        br = m.group("br")
+        if br != _git(top, "symbolic-ref", "--short", "-q", "HEAD") or not br.startswith(wt + "-"):
+            return False
+        # helper の並びは「空で並びを消した後に、shogun-factory の物だけ」(helper の設計の雛形と同じ形)
+        hs = _git(top, "config", "--get-all", "credential.helper").split("\n")
+        tail = hs[len(hs) - 1 - hs[::-1].index(""):][1:] if "" in hs else hs
+        if len(tail) != 1 or not tail[0].endswith("/scripts/factory/git-credential-shogun-factory"):
+            return False
+        return True
+    except Exception:
+        return False
+
+
 # ─── 承認判定 ───
 # フック自身のプロセス環境(os.environ)に PUSH_APPROVED=1 が立っているときのみ
 # 承認扱い。command文字列は一切見ない(前置された`PUSH_APPROVED=1`や旧
 # `PUSH_APPROVED_ID=`接頭辞では通らない)。
 if os.environ.get("PUSH_APPROVED") == "1":
+    sys.exit(0)
+
+if factory_push_allowed(command, payload):
     sys.exit(0)
 
 reason = "PUSH_APPROVED=1 is not set in the hook process environment (only the Lord may set it; a command-string prefix does not count)"
@@ -249,13 +350,22 @@ PYCODE="${PYCODE//__LIB_DIR__/$SCRIPT_DIR/lib}"
 ERR_TMP="$(mktemp)"
 trap 'rm -f "$ERR_TMP"' EXIT
 
-OUTPUT="$(printf '%s' "$INPUT" | timeout 4 "$PYTHON_BIN" -c "$PYCODE" 2>"$ERR_TMP")"
+OUTPUT="$(printf '%s' "$INPUT" | GP_FACTORY_ALLOW="$FACTORY_ALLOW" GP_ROOT="$FACTORY_ROOT" GP_SELF="$SCRIPT_DIR" GP_REGISTRY="$REGISTRY" timeout 4 "$PYTHON_BIN" -c "$PYCODE" 2>"$ERR_TMP")"
 PY_EXIT=$?
 
 # ─── ログ形式(pretooluse_yaml_guard.shに倣う): 1評価1行・追記型・
 # grep -cで機械集計可能な形式。VERDICT ∈ {ALLOW, WOULD-DENY, DENY, FAIL-OPEN}。
 if [ "$PY_EXIT" -ne 0 ]; then
     ERR_MSG="$(tail -1 "$ERR_TMP" 2>/dev/null)"
+    # git_push_fail_mode=closed の時: python が落ちても、bash だけの粗い照合で『git push に
+    # 見える呼び』なら止める(push を含まぬ呼びは上の早期リターン3で既に通過済み=巻き込まぬ)。
+    if [ "$FAIL_MODE" = "closed" ] && [ "$MODE" = "enforce" ] \
+       && printf '%s' "$INPUT" | grep -qE 'git([[:space:]]+(-[A-Za-z][[:space:]]*[^[:space:]]*|--[^[:space:]]+))*[[:space:]]+push'; then
+        echo "[$(date -Iseconds)] FAIL-CLOSED-DENY mode=$MODE session=$SESSION_ID tool=$TOOL_NAME exit=$PY_EXIT err=$ERR_MSG" >> "$LOG_FILE"
+        (bash "$NTFY_SCRIPT" "⚠️ pretooluse_git_push_block.sh fail-closed: exit=$PY_EXIT err=$ERR_MSG" >/dev/null 2>&1 &) || true
+        printf '%s\n' '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"git push blocked (cmd_334): the push-block hook failed internally; only the Lord can fix it"}}'
+        exit 0
+    fi
     echo "[$(date -Iseconds)] FAIL-OPEN mode=$MODE session=$SESSION_ID tool=$TOOL_NAME exit=$PY_EXIT err=$ERR_MSG" >> "$LOG_FILE"
     (bash "$NTFY_SCRIPT" "⚠️ pretooluse_git_push_block.sh fail-open: exit=$PY_EXIT err=$ERR_MSG" >/dev/null 2>&1 &) || true
     exit 0
