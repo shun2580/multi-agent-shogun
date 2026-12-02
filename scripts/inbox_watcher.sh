@@ -250,6 +250,19 @@ BUSYGUARD_RESUME_GAP_SEC=${BUSYGUARD_RESUME_GAP_SEC:-300}
 BUSYGUARD_RETRY_SEC=${BUSYGUARD_RETRY_SEC:-300}
 BUSYGUARD_STATE_DIR=${BUSYGUARD_STATE_DIR:-${SCRIPT_DIR}/logs/watcher_busy}
 BUSYGUARD_NOTIFY_CMD=${BUSYGUARD_NOTIFY_CMD:-}
+# ─── Held special commands (/clear, /model) ───
+# A clear_command / model_switch that cannot be sent right away is kept in
+# <BUSYGUARD_STATE_DIR>/<agent>.<clear|model>_pending (untracked) until it has really been sent.
+#   clear_pending_notify_minutes  minutes a command may stay unsent before the coordinator is told (default 15)
+#                                 settings: busy_guard.clear_pending_notify_minutes / env: HELD_NOTIFY_MIN
+#                                 env CLEAR_DEFER_OVERDUE_SEC gives the same limit in seconds (for tests)
+#   HELD_RETRY_SEC                wait before typing again after a send that typed the command and failed
+#                                 (default 300, the same spacing as ESCALATE_COOLDOWN for /clear)
+HELD_NOTIFY_MIN=$(_bg_posint "${HELD_NOTIFY_MIN:-$(_read_busy_guard_setting clear_pending_notify_minutes 15)}" 15)
+HELD_NOTIFY_SEC=$(_bg_posint "${CLEAR_DEFER_OVERDUE_SEC:-}" "$((HELD_NOTIFY_MIN * 60))")
+HELD_RETRY_SEC=${HELD_RETRY_SEC:-300}
+WK_KEYS_TYPED=0     # 1 = the latest send_cli_command typed the command text into the pane
+SEND_BUSY_SKIPPED=0 # 1 = the latest send_cli_command returned 0 but sent nothing because the agent is busy
 
 # ─── Key gate config (cmd_231 工程B / 殿命 S-19 追補 00:20) ───
 # 見張り役がキー(起こしの文字・Enter・Escape・C-u・/clear・起動の口上 ほか全て)を送ってよいのは、
@@ -708,13 +721,37 @@ get_unread_info() {
             exit 0
         fi
         trap release_inbox_lock EXIT
-        INBOX_PATH="$INBOX" "$SCRIPT_DIR/.venv/bin/python3" - << 'PY'
+        INBOX_PATH="$INBOX" HELD_DIR="$BUSYGUARD_STATE_DIR" HELD_AGENT="${AGENT_ID:-}" HELD_NOW="$(_now_epoch)" \
+            "$SCRIPT_DIR/.venv/bin/python3" - << 'PY'
 import json
 import os
+import re
 import sys
 import yaml
 
 inbox = os.environ.get("INBOX_PATH", "")
+held_dir = os.environ.get("HELD_DIR", "")
+agent = os.environ.get("HELD_AGENT", "")
+
+
+def hold(kind, command):
+    # Keep one pending entry per kind. A newer request joins it: the start time and the
+    # "already notified" marks stay, and the retry wait is dropped.
+    os.makedirs(held_dir, exist_ok=True)
+    path = os.path.join(held_dir, f"{agent}.{kind}_pending")
+    kv = {}
+    if os.path.exists(path):
+        with open(path, "r", encoding="utf-8") as f:
+            kv = dict(line.rstrip("\n").split("=", 1) for line in f if "=" in line)
+    kv.setdefault("since", os.environ.get("HELD_NOW", "0"))
+    kv["cmd"] = command
+    kv["fail_at"] = "0"
+    tmp = f"{path}.tmp.{os.getpid()}"
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write("".join(f"{k}={v}\n" for k, v in kv.items()))
+    os.replace(tmp, path)
+
+
 try:
     with open(inbox, "r", encoding="utf-8") as f:
         data = yaml.safe_load(f) or {}
@@ -723,6 +760,17 @@ try:
     unread = [m for m in messages if not m.get("read", False)]
     special_types = ("clear_command", "model_switch", "cli_restart")
     specials = [m for m in unread if m.get("type") in special_types]
+
+    # Persist what has to be sent BEFORE the message is marked read: if this fails, the
+    # inbox stays untouched and the next cycle tries again. The shogun pane is never driven.
+    if agent != "shogun":
+        for m in specials:
+            if m.get("type") == "clear_command":
+                hold("clear", "/clear")
+            elif m.get("type") == "model_switch":
+                text = (m.get("content", "") or "").replace("\t", " ").replace("\n", " ").strip()
+                if re.match(r"/model\s+\S", text):
+                    hold("model", text)
 
     if specials:
         for m in messages:
@@ -1409,6 +1457,10 @@ _dv_inactive_reset() {
 _dv_karo_inbox() {
     if [ "$AGENT_ID" = "karo" ]; then return 1; fi
     local rc=0
+    # A notice that asks for a re-issue is corrected when the watcher still holds the command
+    if [[ "$1" == *clear_command* ]] && _held_any; then
+        set -- "$1 追記: この送りは保留に残してある。待機になれば見張り役が送り直すゆえ、出し直しは要らぬ。"
+    fi
     timeout 20 bash "${SCRIPT_DIR}/scripts/inbox_write.sh" karo "$1" info inbox_watcher \
         --task_id="deliveryverify_${AGENT_ID}" >/dev/null 2>&1 || rc=$?
     if [ "$rc" -eq 0 ]; then
@@ -1785,6 +1837,8 @@ _dv_tick() {
 # 実行時にtmux paneの @agent_cli を再確認し、ドリフト時はpane値を優先する。
 send_cli_command() {
     local cmd="$1"
+    WK_KEYS_TYPED=0
+    SEND_BUSY_SKIPPED=0
     local effective_cli
     effective_cli=$(get_effective_cli_type)
 
@@ -1792,11 +1846,18 @@ send_cli_command() {
     if [[ "$cmd" == __CLI_RESTART__:* ]]; then
         local restart_args="${cmd#__CLI_RESTART__:}"
         echo "[$(date)] [CLI-RESTART] Delegating to switch_cli.sh for $AGENT_ID: ${restart_args}" >&2
-        bash "${SCRIPT_DIR}/scripts/switch_cli.sh" "$AGENT_ID" $restart_args 2>&1 | while IFS= read -r line; do  # SCRIPT_DIR=project_root
+        local restart_rc=0
+        if bash "${SCRIPT_DIR}/scripts/switch_cli.sh" "$AGENT_ID" $restart_args 2>&1 | while IFS= read -r line; do  # SCRIPT_DIR=project_root
             echo "[$(date)] [switch_cli] $line" >&2
-        done
+        done; then restart_rc=${PIPESTATUS[0]}; else restart_rc=${PIPESTATUS[0]}; fi
         # Update effective CLI type after restart
         CLI_TYPE=$(tmux show-options -p -t "$PANE_TARGET" -v @agent_cli 2>/dev/null || echo "$CLI_TYPE")
+        if [ "$restart_rc" -ne 0 ]; then
+            # Not retried automatically: a restart is not safe to repeat blindly. Say so loudly instead.
+            echo "[$(date)] [CLI-RESTART-FAIL] agent=$AGENT_ID rc=$restart_rc — switch_cli.sh failed; not retried" >&2
+            _held_notify "見張り役より: ${AGENT_ID} の CLI の起こし直し(switch_cli.sh ${restart_args})が失敗した(rc=${restart_rc})。見張り役は自動でやり直さぬ。画面を読んで(読むだけ)確かめ、要れば出し直せ。" || true
+            return 1
+        fi
         return 0
     fi
 
@@ -1818,6 +1879,7 @@ send_cli_command() {
     fi
     if [[ "$cmd" == "/clear" ]] && ! [[ "$effective_cli" == "opencode" && -z "${pane_snapshot//[[:space:]]/}" ]] && agent_is_busy_for_clear; then
         echo "[$(date)] [SKIP] Agent is busy — /clear deferred to next cycle (agent=$AGENT_ID)" >&2
+        SEND_BUSY_SKIPPED=1   # nothing was sent: the caller must not count it as sent
         return 0
     fi
 
@@ -1937,6 +1999,7 @@ send_cli_command() {
     wk_cmd_pre_check "cli-command:${cmd%% *}" "$actual_cmd" || return 1
     WK_SENT_TEXT="$actual_cmd"   # cmd_309: 予防・確かめが読む(陣が打つ文)
     wk_send_soft "$actual_cmd" || return 1
+    WK_KEYS_TYPED=1
     # /clear needs longer gap before Enter — CLI prompt may not be ready at 0.3s
     if [[ "$actual_cmd" == "/clear" || "$actual_cmd" == "/new" ]]; then
         sleep 1.0
@@ -3836,6 +3899,147 @@ busy_guard_tick() {
     return 0
 }
 
+# ─── Held special commands ───
+# State of one pending command: since / cmd / fail_at / fail_notified / overdue_notified / notify_attempt
+_held_file() { echo "${BUSYGUARD_STATE_DIR}/${AGENT_ID}.$1_pending"; }
+_held_exists() { [ -f "$(_held_file "$1")" ]; }
+_held_any() { _held_exists clear || _held_exists model; }
+
+# _held_load <kind> — 1 when nothing is pending (the HP_* values are then empty defaults)
+_held_load() {
+    HP_SINCE=0; HP_CMD=""; HP_FAIL_AT=0; HP_FAIL_NOTIFIED=0; HP_OVERDUE_NOTIFIED=0; HP_NOTIFY_ATTEMPT=0
+    local f k v
+    f=$(_held_file "$1")
+    [ -f "$f" ] || return 1
+    while IFS='=' read -r k v; do
+        if [ "$k" = "cmd" ]; then HP_CMD=$v; continue; fi
+        case "$v" in ''|*[!0-9]*) continue ;; esac
+        case "$k" in
+            since) HP_SINCE=$v ;;
+            fail_at) HP_FAIL_AT=$v ;;
+            fail_notified) HP_FAIL_NOTIFIED=$v ;;
+            overdue_notified) HP_OVERDUE_NOTIFIED=$v ;;
+            notify_attempt) HP_NOTIFY_ATTEMPT=$v ;;
+        esac
+    done < "$f"
+    # A damaged file must not lose the command: fall back to what the kind itself says
+    if [ -z "$HP_CMD" ] && [ "$1" = "clear" ]; then HP_CMD="/clear"; fi
+    if [ "$HP_SINCE" -eq 0 ]; then HP_SINCE=$(_now_epoch); fi
+    return 0
+}
+
+_held_save() {
+    local f tmp
+    f=$(_held_file "$1")
+    tmp="${f}.tmp.$$"
+    if mkdir -p "$BUSYGUARD_STATE_DIR" 2>/dev/null \
+        && printf 'since=%s\ncmd=%s\nfail_at=%s\nfail_notified=%s\noverdue_notified=%s\nnotify_attempt=%s\n' \
+            "$HP_SINCE" "$HP_CMD" "$HP_FAIL_AT" "$HP_FAIL_NOTIFIED" "$HP_OVERDUE_NOTIFIED" "$HP_NOTIFY_ATTEMPT" > "$tmp" 2>/dev/null \
+        && mv -f "$tmp" "$f" 2>/dev/null; then
+        return 0
+    fi
+    echo "[$(date)] [HELD-STATE-FAIL] agent=$AGENT_ID kind=$1 — could not write the pending state" >&2
+    return 0
+}
+
+# _held_done <kind> — only after the command has really gone out
+_held_done() {
+    local f
+    f=$(_held_file "$1")
+    rm -f "$f" 2>/dev/null || echo "[$(date)] [HELD-STATE-FAIL] agent=$AGENT_ID kind=$1 — could not remove the pending state" >&2
+}
+
+# _held_notify <body> — 0 = somebody was told. The coordinator gets an inbox message; when that is
+# impossible (this is the coordinator's own watcher, or the write failed) the phone notice is used.
+_held_notify() {
+    local rc=0
+    if [ "$AGENT_ID" != "karo" ]; then
+        timeout 20 bash "${SCRIPT_DIR}/scripts/inbox_write.sh" karo "$1" info inbox_watcher \
+            --task_id="heldcommand_${AGENT_ID}" >/dev/null 2>&1 || rc=$?
+        if [ "$rc" -eq 0 ]; then return 0; fi
+        echo "[$(date)] [HELD-NOTICE-FAIL] agent=$AGENT_ID rc=$rc — inbox_write.sh failed; using ntfy" >&2
+    fi
+    _bg_notify held_command "$1"
+}
+
+# _held_overdue <kind> — once per pending command
+_held_overdue() {
+    local kind="$1" now held
+    _held_load "$kind" || return 0
+    now=$(_now_epoch)
+    held=$((now - HP_SINCE))
+    [ "$held" -ge "$HELD_NOTIFY_SEC" ] || return 0
+    [ "$HP_OVERDUE_NOTIFIED" -eq 0 ] || return 0
+    if [ "$HP_NOTIFY_ATTEMPT" -gt 0 ] && [ "$((now - HP_NOTIFY_ATTEMPT))" -lt "$BUSYGUARD_RETRY_SEC" ]; then return 0; fi
+    HP_NOTIFY_ATTEMPT=$now
+    if _held_notify "見張り役より: ${AGENT_ID} への ${HP_CMD} を送れぬまま $((held / 60)) 分たった。保留に残してあり、待機になれば送り直す。画面を読んで(読むだけ)止まりの訳を確かめよ。"; then
+        HP_OVERDUE_NOTIFIED=$now
+        echo "[$(date)] [${kind^^}-OVERDUE] agent=$AGENT_ID held=${held}s — over ${HELD_NOTIFY_SEC}s and still unsent; notice sent" >&2
+    fi
+    _held_save "$kind"
+}
+
+# _held_send <kind> <fresh|held> [command] — try to send a pending command.
+#   fresh = the request was read in this cycle / held = left over from an earlier cycle
+#   0 = sent (pending state removed) / 1 = still pending
+_held_send() {
+    local kind="$1" origin="$2" now held rc=0 prev_context_sent="${NEW_CONTEXT_SENT:-0}"
+    now=$(_now_epoch)
+    if ! _held_load "$kind"; then
+        HP_SINCE=$now; HP_CMD="${3:-}"
+        _held_save "$kind"
+    fi
+    held=$((now - HP_SINCE))
+
+    if [ "$origin" = "fresh" ]; then
+        # Busy guard: /clear during active work destroys in-progress context.
+        if [ "$kind" = "clear" ] && agent_is_busy_for_clear; then
+            echo "[$(date)] [SKIP] Agent $AGENT_ID is busy — /clear (clear_command) deferred to next cycle" >&2
+            echo "[$(date)] [CLEAR-DEFER] agent=$AGENT_ID — busy; /clear is kept as pending" >&2
+            _held_overdue "$kind"
+            return 1
+        fi
+    else
+        # Wait quietly until the pane is really idle (the overdue notice covers a long wait)
+        if { [ "$HP_FAIL_AT" -gt 0 ] && [ "$((now - HP_FAIL_AT))" -lt "$HELD_RETRY_SEC" ]; } \
+            || agent_is_busy_for_clear || _dv_hold_keys || ! wk_pane_ready empty; then
+            _held_overdue "$kind"
+            return 1
+        fi
+        echo "[$(date)] [${kind^^}-RESEND] agent=$AGENT_ID held=${held}s — idle now; sending the pending ${HP_CMD}" >&2
+        # A context reset sent before the agent got busy does not make this one a duplicate
+        if [ "$kind" = "clear" ]; then NEW_CONTEXT_SENT=0; fi
+    fi
+
+    send_cli_command "$HP_CMD" || rc=$?
+    # Only the CLIs that mark their own new context leave it set; otherwise the batch mark is unchanged
+    if [ "${NEW_CONTEXT_SENT:-0}" -eq 0 ]; then NEW_CONTEXT_SENT=$prev_context_sent; fi
+    if [ "$rc" -eq 0 ] && [ "$SEND_BUSY_SKIPPED" = "1" ]; then rc=3; fi   # 3 = busy, nothing sent
+    if [ "$rc" -eq 0 ]; then
+        _held_done "$kind"
+        return 0
+    fi
+
+    _held_load "$kind" || return 1
+    if [ "$WK_KEYS_TYPED" = "1" ]; then HP_FAIL_AT=$now; fi
+    if [ "$origin" = "fresh" ] || [ "$rc" -eq 3 ]; then
+        echo "[$(date)] [${kind^^}-DEFER] agent=$AGENT_ID — not sent (rc=$rc); ${HP_CMD} is kept as pending" >&2
+    else
+        local told="notice already sent"
+        if [ "$HP_FAIL_NOTIFIED" -eq 0 ]; then
+            if _held_notify "見張り役より: ${AGENT_ID} への保留の ${HP_CMD} の送り直しが失敗した(rc=${rc})。保留は残し、後で送り直す。画面を読んで(読むだけ)確かめよ。"; then
+                HP_FAIL_NOTIFIED=$now; told="notice sent"
+            else
+                told="notice failed"
+            fi
+        fi
+        echo "[$(date)] [${kind^^}-RESEND-FAIL] agent=$AGENT_ID rc=$rc — resend failed, kept as pending; $told" >&2
+    fi
+    _held_save "$kind"
+    _held_overdue "$kind"
+    return 1
+}
+
 # ─── Process cycle ───
 process_unread() {
     local trigger="${1:-event}"
@@ -3866,7 +4070,7 @@ print(c if c is not None else '')
         echo "[$(date)] [ERROR] $AGENT_ID: get_unread_count_fast failed to read/parse inbox — NOT assuming unread=0, falling back to full read" >&2
     fi
 
-    if [ "$fast_err" = "0" ] && no_idle_full_read "$trigger" && [ "$fast_count" -eq 0 ] 2>/dev/null; then
+    if [ "$fast_err" = "0" ] && no_idle_full_read "$trigger" && ! _held_any && [ "$fast_count" -eq 0 ] 2>/dev/null; then
         # no_idle_full_read guard: unread=0 and timeout path → no full inbox read
         if [ "$FIRST_UNREAD_SEEN" -ne 0 ]; then
             echo "[$(date)] All messages read for $AGENT_ID — escalation reset (fast-path)" >&2
@@ -3922,31 +4126,56 @@ for s in data.get('specials', []):
 
     local clear_seen=0
     local clear_sent=0  # tracks if /clear was actually sent (not just seen)
+    local model_seen=0 residue_stop="" kind origin
     if [ -n "$specials" ]; then
         local msg_type msg_content cmd
         while IFS=$'\t' read -r msg_type msg_content; do
             [ -n "$msg_type" ] || continue
+            kind=""
             if [ "$msg_type" = "clear_command" ]; then
+                # Several clear requests are one pending command
+                if [ "$clear_seen" -eq 1 ] && [ "$AGENT_ID" != "shogun" ]; then continue; fi
                 clear_seen=1
-                # Busy guard: skip /clear if agent is currently processing.
-                # Sending /clear during active work destroys in-progress context.
-                if agent_is_busy_for_clear && [[ "$AGENT_ID" != "shogun" ]]; then
-                    echo "[$(date)] [SKIP] Agent $AGENT_ID is busy — /clear (clear_command) deferred to next cycle" >&2
-                    continue
-                fi
+                kind=clear
             fi
             cmd=$(normalize_special_command "$msg_type" "$msg_content")
-            if [ -n "$cmd" ]; then
-                if send_cli_command "$cmd"; then
-                    [ "$msg_type" = "clear_command" ] && clear_sent=1
+            if [ -z "$cmd" ]; then
+                if [ "$msg_type" = "model_switch" ]; then
+                    _held_notify "見張り役より: ${AGENT_ID} 宛の model_switch の中身が不正ゆえ送れなかった。正しい /model の文で出し直せ。" || true
                 fi
-                # cmd_309 J-c: 入力の行の残りで見送った周期は、続く合図の口へ進まず戻る(残りを合図が消して送るのを防ぐ)
-                if [ "${WK_CMD_HELD:-0}" = "1" ]; then
-                    echo "[$(date)] [CMD-HELD] agent=$AGENT_ID — ${cmd%% *} を残りゆえ見送った周期。合図の口へ進まず戻る(次の周期で残りを読み直す)" >&2
-                    return 0
-                fi
+                continue
             fi
+            if [ "$msg_type" = "model_switch" ]; then
+                if [ "$model_seen" -eq 1 ] && [ "$AGENT_ID" != "shogun" ]; then continue; fi
+                model_seen=1
+                kind=model
+            fi
+            if [ -n "$kind" ] && [ "$AGENT_ID" != "shogun" ]; then
+                if _held_send "$kind" fresh "$cmd" && [ "$kind" = "clear" ]; then clear_sent=1; fi
+            else
+                # cli_restart, and the shogun pane (CLI injection stays suppressed there)
+                send_cli_command "$cmd" || true
+            fi
+            # A residue on the input line stopped this send: do not go on to the nudge, which would
+            # erase the residue and send
+            if [ "${WK_CMD_HELD:-0}" = "1" ]; then residue_stop="$cmd"; break; fi
         done <<< "$specials"
+    fi
+
+    # Commands left pending by earlier cycles (or by an earlier run of this watcher)
+    if [ -z "$residue_stop" ] && [ "$AGENT_ID" != "shogun" ]; then
+        for kind in clear model; do
+            if [ "$kind" = "clear" ]; then origin=$clear_seen; else origin=$model_seen; fi
+            if [ "$origin" -eq 1 ] || ! _held_exists "$kind"; then continue; fi
+            # A pending /clear also stands in for the context reset of a new task
+            if [ "$kind" = "clear" ]; then clear_seen=1; fi
+            if _held_send "$kind" held && [ "$kind" = "clear" ]; then clear_sent=1; fi
+            if [ "${WK_CMD_HELD:-0}" = "1" ]; then residue_stop="/$kind"; break; fi
+        done
+    fi
+    if [ -n "$residue_stop" ]; then
+        echo "[$(date)] [CMD-HELD] agent=$AGENT_ID — ${residue_stop%% *} を残りゆえ見送った周期。合図の口へ進まず戻る(次の周期で残りを読み直す)" >&2
+        if [ "$clear_sent" -ne 1 ]; then return 0; fi
     fi
 
     # /clear は Codex で /new へ変換される。再起動直後の取りこぼし防止として
@@ -3973,6 +4202,9 @@ for s in data.get('specials', []):
             return 0
         fi
     fi
+
+    # A /clear went out but a later command met a residue: stop here, after the recovery message
+    if [ -n "$residue_stop" ]; then return 0; fi
 
     # Send wake-up nudge for normal messages (with escalation)
     local normal_count
@@ -4123,7 +4355,11 @@ for s in data.get('specials', []):
                     echo "[$(date)] ESCALATION Phase 3: Agent $AGENT_ID unresponsive for ${age}s. Sending /clear." >&2
                     # cmd_231 工程B: 画面が待機中のプロンプトと言い切れず見送られた(return 1)ときは、送った扱いにしない
                     # (時計も cooldown も動かさず、次の周期で見直す。長く続けば busy_guard_tick が殿へ知らせる)。
-                    if send_cli_command "/clear"; then
+                    if send_cli_command "/clear" && [ "$SEND_BUSY_SKIPPED" != "1" ]; then
+                        if _held_exists clear; then
+                            echo "[$(date)] [CLEAR-HELD-DONE] agent=$AGENT_ID — the escalation /clear fulfils the pending one" >&2
+                            _held_done clear
+                        fi
                         LAST_CLEAR_TS=$now
                         FIRST_UNREAD_SEEN=0  # Reset — will re-detect on next cycle
                         NEW_CONTEXT_SENT=0
