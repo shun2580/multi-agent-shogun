@@ -1,6 +1,7 @@
 # GitHub の準備手順(殿の手番)
 
 - 作成: 2026-12-02(足軽5・subtask_332d)
+- 更新: 2026-12-02(足軽5・subtask_338b。殿の決め(1)(4)・裁定 §5 の戻し方に合わせて直した)
 - 対象: 設計書(`docs/factory-design.md`)の段階3。GitHub App の作成、peak-sim への導入、main のルールセット、CODEOWNERS
 - 作り方: すべて docs.github.com の公式の記述を読んで起こした。各手順に出典の記号〔S1〕などを付け、末尾の「出典の一覧」に URL を並べた
 - 陣は GitHub の画面も API も触っていない。ここに書いた手順は画面で実際に動かして確かめたものではない。公式の記述に無い所・読みが割れる所は推し量らず「**未確認**」と書き、先頭の「殿が決めること」か「試験」に回した
@@ -9,28 +10,29 @@
 
 ## 殿が決めること(先に読め)
 
-### D1. 殿のプランで private の repo にルールセット・必須チェック・CODEOWNERS の強制が効くか(未確認)
+### D1. peak-sim は Public のまま進める(殿の決め 2026-12-02・解決済み)
 
-- 公式の「GitHub のプラン」の頁は、個人アカウントの Pro に「Advanced tools and insights in private repositories」として「Required pull request reviewers」「Multiple pull request reviewers」「Protected branches」「Code owners」を載せる。Free の一覧にはこれらが載っていない〔S22〕
-- ルールセット(rulesets)の頁(概要・作成・規則の一覧)には、個人アカウントの Free・Pro でどこまで使えるかという記述が見つからなかった〔S12〕〔S13〕〔S14〕。概要の頁は組織について「GitHub Team and GitHub Enterprise plans」と書くのみ〔S14〕。CODEOWNERS の頁にも private の repo に関するプランの記述は無い〔S19〕
-- よって「殿の今のプランで、private の peak-sim にルールセットの PR 必須・必須チェック・コードオーナー承認が**強制される**」ことは、公式の記述だけでは**確かめられなかった**
-- 殿の手番: ①今のプランを確かめる ②下の「試験」T1 で、強制されるかを試験用の repo で実際に見る ③強制されぬなら、プランの変更(有料)か設計の見直しかを殿が決める。金銭を伴うゆえ殿の事項(Q58)
-- 参考(private の repo の Actions): 含まれる実行量は Free が月 12 USD 分、Pro が月 18 USD 分。private の repo の標準ランナーはこの枠から引かれる〔S23〕。設計書の「無料で使える実行時間の上限」の件の目安
+- 殿の決め: peak-sim は GitHub で既に Public。Public のまま進める。無料のプランでルールセットが使える(設計書「決定済み」)。旧版が置いた「private の peak-sim」「プランの確かめ」の前提は外した
+- 補足(設計書): private の製品でルールセットを使うには GitHub Pro 以上が要る。これは公式の「GitHub のプラン」の頁が、Pro の「Advanced tools and insights in private repositories」に「Required pull request reviewers」「Protected branches」「Code owners」を載せ、Free の一覧には載せぬこと〔S22〕と矛盾せぬ。金銭の判断は private の製品を載せる時に行う(peak-sim には要らぬ)
+- 公式の頁での裏付け: Public の repo の Free でルールセット・コードオーナーが強制されるという記述を、この書の作成時には公式の頁で見つけておらぬ(**未確認**・U1)。殿の決めを前提とし、試験 T1 で実際に見る
+- 帰結: 作業ブランチの push も公開になる。push 前の秘匿値・内部語の検査の関門は別 cmd(cmd_339)で作る。この書の範囲外
+- 参考(private の repo の Actions。将来 private の製品を載せる時の目安): 含まれる実行量は Free が月 12 USD 分、Pro が月 18 USD 分。private の repo の標準ランナーはこの枠から引かれる〔S23〕
 
 ### D2. 「秘密鍵の失効で全面停止」は、公式の文言のままでは成り立たぬ
 
-- 設計書の「戻し方」と Q58 裁定 §5 は「秘密鍵を失効させれば GitHub を操作できなくなる」とする
+- 設計書の「戻し方」は「秘密鍵を失効させれば GitHub を操作できなくなる」とする(殿が直した Q58 裁定 §5 は、既に「App の Suspend かアンインストール」に改まっている)
 - 公式は「You can remove a lost or compromised private key by deleting it, but you must regenerate a new key before you can delete the existing key.」と書く〔S5〕。つまり**鍵を 1 本しか持たぬ時、その 1 本は消せぬ**。鍵の削除は「漏れた鍵を新しい鍵に替える」ためで、「App を止める」ためではない
-- App を止める確かな手は、インストールの停止(Suspend)・アンインストール・App の削除である〔S6〕〔S7〕。「戻し方」はこちらを正にするのがよい
-- 殿の手番: 設計書「戻し方」と Q58 裁定 §5 の文言を、「鍵の失効(替える時)」と「アンインストール・停止(止める時)」に分けて直すか決める。直すのは将軍・家老(殿の承認事項=裁定の字の変更)
+- App を止める確かな手は、インストールの停止(Suspend)・アンインストール・App の削除である〔S6〕〔S7〕。「戻し方」はこちらを正にする。殿の決め(2026-12-02)・設計書「決定済み」・Q58 裁定 §5(`~/fable_ruling_20261202_q58_factory.md`)はこの形で揃っており、この書の §3・§7 も揃えた。「鍵の失効」は替える時の手として §3 に残す
+- 残る食い違い(殿の手番ではなく将軍・家老の直し): 設計書の「戻し方」の項(「秘密鍵を失効させれば…」)の字が、決め・裁定の字とまだ違う。この書は設計書に手を入れぬ
 
 ### D3. 必須チェックは「先に在らぬ名」では入れられぬ恐れが強い。順序と、Q58 の発効条件の字
 
 - 必須チェックに選べるのは、選ぶ repo で**過去 7 日以内に成功した**チェックだけ、と公式は書く〔S17〕。名を打ち込んで足す手順も載る〔S12〕が、在らぬ名を足せるかは**未確認**
 - 在らぬ名を必須にすると、その PR は「Waiting for status to be reported」で止まる、という記述がある(経路の絞り込みの例の中)〔S17〕
-- CI・security・ai-review が実際に動くのは設計書の段階5・6。段階3(いま)では在らぬ
-- よって段階3では、必須チェック**抜き**のルールセットを入れ、段階5・6でそれぞれが一度動いた後に必須へ足す順序にする(下の §4)
-- 一方 Q58 裁定 §2 の発効条件は「ルールセット(PR 必須・必須チェック・force push と削除の禁止・App は迂回不可)を設定した」と書く。必須チェックが条件に入っているため、段階3の完了を「必須チェック抜きで可」とするかを殿が決める(裁定の字の確認)
+- CI・security・ai-review が実際に動くのは設計書の段階5(CI・security)・段階6(ai-review)。段階3(いま)では在らぬ
+- 殿の決め(2026-12-02): 必須チェックは**段階5で初めて動いた後**にルールセットへ足す(設計書「決定済み」)。よって段階3では、必須チェック**抜き**のルールセットを入れ、動いた後に必須へ足す(下の §4-4)
+- Q58 裁定 §2 も同じ字に直っている(段階3の条件は「PR 必須・force push と削除の禁止・App は迂回不可」。必須チェックは段階5で動いた後に足す)。以前ここに置いた「段階3の完了を必須チェック抜きで可とするか」の問いは、この決めで解けた
+- ai-review は設計書の段階6で初めて動く。決め・裁定の字は「段階5で初めて動いた後」とだけ書く。ai-review を必須へ足す時期は、動いた後(段階6の後)とするのが公式の制約(過去 7 日以内に成功したもの)に合う。字の確認は将軍・家老
 
 ### D4. 殿の手の push を通す設定にするには、殿を迂回の一覧に入れる(Repository admin・Always allow)
 
@@ -56,15 +58,15 @@
 
 | 順 | 何を | 節 |
 | --- | --- | --- |
-| 0 | プランの確認(D1)・D2〜D6 の判断 | 上 |
-| 1 | 試験用の private repo を 1 つ作り、試験 T1〜T4 で未確認を潰す | 試験 |
+| 0 | D4〜D6 の判断(D1〜D3 は殿の決めで解決済み) | 上 |
+| 1 | 試験用の public repo(peak-sim と同じ条件)を 1 つ作り、試験 T1〜T3 で未確認を潰す。T4 は段階5以降 | 試験 |
 | 2 | GitHub App を作る | §1 |
 | 3 | 秘密鍵を作り、鍵の境界の置き場へ移す | §3 |
 | 4 | peak-sim だけにインストール | §2 |
 | 5 | App ID・installation ID を控え、`/etc/shogun-factory/issue-token.conf` に書く | §2 |
 | 6 | CODEOWNERS を peak-sim の main に置く(殿の手の push) | §5 |
 | 7 | main のルールセットを作る(必須チェックは抜き) | §4 |
-| 8 | 段階5・6で CI・security・ai-review が動いた後、必須チェックを足す | §4-4 |
+| 8 | 段階5で CI・security が初めて動いた後、必須チェックを足す(ai-review は段階6で動いた後) | §4-4 |
 
 ## §1. GitHub App を作る
 
@@ -100,7 +102,7 @@
 
 1. Settings → Developer settings → GitHub Apps → 作った App の横の「Edit」→ 「Install App」→ 殿のアカウントの横の「Install」〔S3〕
 2. 「**Only select repositories**」を選び、「Select repositories」で **peak-sim だけ**を選んで「Install」〔S3〕
-3. 注意: 公式は「The app will always have at least read-only access to all public repositories on GitHub.」と書く〔S3〕。peak-sim は private だが、殿が他に public の repo を持つなら、この App はそれらを(読み取りだけ)読める。書き込みはできぬ
+3. 注意: 公式は「The app will always have at least read-only access to all public repositories on GitHub.」と書く〔S3〕。peak-sim は Public のため、この点は peak-sim にもそのまま当たる(読み取りは元から誰にでもできる)。書き込みは選んだ repo(peak-sim)だけ。殿が他に public の repo を持つなら、この App はそれらも(読み取りだけ)読める
 4. 「If the app creates any repositories, the app will automatically be granted access to those repositories as well.」〔S3〕。この App が repo を作る操作は設計に無い。作れるか否かは公式の文言からは判じられぬ(未確認)。作らせぬことは権限の最小化(§1)で担う
 
 ### App の id
@@ -147,7 +149,7 @@
 1. 「Key pairs」で「New key」を押し、**新しい鍵を先に作る**。1 つの App に鍵は 25 本まで持て、「鍵を替えるのに止まらぬよう複数持て」と公式にある〔S5〕
 2. 新しい鍵を置き場へ移す(上と同じ)。トークン発行が通ることを確かめる
 3. 古い鍵の右の「Delete」を押し、確認で「Delete」〔S5〕。「新しい鍵を作ってからでないと、今ある鍵は消せぬ」〔S5〕
-4. 漏れた疑いがある時は、1〜3 を直ちに行い、続けて §7 の停止も検討する(殿の判断)
+4. 漏れた疑いがある時は、1〜3 を直ちに行い、続けて §7 の停止(Suspend)かアンインストールも検討する(殿の判断)。鍵の削除だけでは App は止まらず、古い鍵を消しても新しい鍵が生きている(D2)
 
 ## §4. peak-sim の main のルールセット
 
@@ -156,7 +158,7 @@ peak-sim の repo の Settings → 左の「Code, planning, and automation」の
 ### 4-1. 先に整える順序
 
 1. CODEOWNERS を main に置く(§5)。コードオーナーの規則を効かせるには CODEOWNERS が **PR の取り込み先のブランチ**にある必要がある〔S19〕。ルールセットを有効にした後では、殿の手の push が止まりうる(D4)ので、**ルールセットの前に**置く
-2. 試験用の repo で T1〜T4 を終える(未確認が残るので)
+2. 試験用の repo で T1〜T3 を終える(未確認が残るので)。T4 は CI・ステータスが動く段階5以降
 3. その後に peak-sim でルールセットを作る
 
 ### 4-2. 設定する項目(必須チェック抜き)
@@ -183,9 +185,9 @@ peak-sim の repo の Settings → 左の「Code, planning, and automation」の
 - 個人の repo の所有者が「Repository admin」に当たるかは未確認。T3 で確かめる
 - 戻す時(§7)は、ルールセットを Disabled か削除にすれば、迂回の有無に関わらず元に戻る
 
-### 4-4. 必須チェックを足す(段階5・6の後)
+### 4-4. 必須チェックを足す(段階5で初めて動いた後)
 
-CI・`security`・`ai-review` がそれぞれ一度動いてから足す。
+殿の決め(2026-12-02): 必須チェックは**段階5で初めて動いた後**に足す。CI・`security` は段階5で一度動いてから、`ai-review` は段階6で一度動いてから足す(D3)。
 
 - 公式の制約: 必須にできるのは「過去 7 日以内に成功した」チェック〔S17〕。足す画面では、名を打ち込んで追加のボタンを押す〔S12〕。在らぬ名を足せるかは**未確認**(D3)
 - 名の付き方: ワークフローのジョブは `<job name>`、その他のチェックは `<check name>`〔S16〕。`ai-review` は軍師が App の身元でコミットステータスとして書く。**同じ名のチェックとコミットステータスがあると、両方が通る必要がある**〔S17〕。名を `ai-review` と別の物と重ねぬこと
@@ -233,24 +235,24 @@ CI・`security`・`ai-review` がそれぞれ一度動いてから足す。
 2. **ルールセットを作る前**に、殿の手で main に push する(§4-1)
 3. push 後、ルールセットを作る
 
-## §6. 殿の手番の注意(private の repo とプランの制約)
+## §6. 殿の手番の注意(Public の repo・プランの確認)
 
 D1 に集約した。要点の再掲:
 
-- private の repo でルールセット・必須チェック・コードオーナーが強制されるかは、公式の記述では**確かめられなかった**
-- 公式の「GitHub のプラン」の頁は、Pro の private repo の機能に「Protected branches」「Code owners」「Required pull request reviewers」を載せる。Free には載らぬ〔S22〕
-- 「ルールセット」そのもののプラン別の記述は見つからなかった〔S12〕〔S13〕〔S14〕
-- 確かめは T1
+- peak-sim は Public のまま進める(殿の決め 2026-12-02)。無料のプランでルールセットが使える(設計書)
+- Public の repo の Free でルールセット・コードオーナーが強制されることは、公式の頁ではこの書の作成時に確かめておらぬ(U1)。確かめは T1
+- 作業ブランチの push も公開になる。push 前の秘匿値・内部語の検査の関門は別 cmd(cmd_339)で作る
+- private の製品を載せる時は、Pro 以上が要る(設計書)。公式の「GitHub のプラン」の頁は、Pro の private repo の機能に「Protected branches」「Code owners」「Required pull request reviewers」を載せ、Free には載せぬ〔S22〕。金銭の判断はその時に殿が行う
 
 ## 試験(殿の手番・試験用の repo で)
 
-未確認を、peak-sim に触る前に潰す。peak-sim とは別に、内容の無い **private の試験用 repo** を 1 つ作る。試験の後は repo ごと消してよい。
+未確認を、peak-sim に触る前に潰す。peak-sim とは別に、内容の無い **public の試験用 repo**(peak-sim と同じ Public の条件で見るため)を 1 つ作る。試験の後は repo ごと消してよい。内容が公開になるため、秘匿値・内部語を置かぬ。
 
 準備: 試験用 repo に、§5 と同じ形の CODEOWNERS(`/.github/` と 1〜2 行)を main に置く。次に §4 と同じ設定のルールセットを Active で作る。ただし T1・T2 の間は迂回の一覧に殿を**入れぬ**。
 
 | 試験 | やること | 見る物 | 分かること |
 | --- | --- | --- | --- |
-| T1 | 殿が main へ直接 push する(迂回の一覧に殿が居らぬ状態) | 拒まれるか。画面に「強制されぬ」旨の表示が出ぬか | プランの制約(D1)。通ってしまえば private では強制されておらぬ |
+| T1 | 殿が main へ直接 push する(迂回の一覧に殿が居らぬ状態) | 拒まれるか。画面に「強制されぬ」旨の表示が出ぬか | Public の repo の Free で強制されるか(D1・U1)。通ってしまえば強制されておらぬ |
 | T2 | 承認 0・コードオーナー要で、`.github/` の下を触る PR と、触らぬ PR を出す | 前者がマージ不可、後者がマージ可か | D5(0 件とコードオーナーの両立) |
 | T3 | 殿を Repository admin・Always allow で迂回の一覧に入れ、main へ直接 push する | 通るか | D4(個人の所有者が Repository admin に当たるか) |
 | T4 | (CI・ステータスを作れる段階になってから)在らぬ名を必須に足せるか。足した PR の表示。足した名でコミットステータスを 1 度書いた後の挙動 | 足せるか。「Waiting for status to be reported」の表示 | D3(在らぬ名の扱い)・§4-4 の Source の件 |
@@ -262,13 +264,13 @@ D1 に集約した。要点の再掲:
 ### App の止め方(確かな順)
 
 1. **停止(Suspend)**: Settings → Applications(Integrations)→ Installed GitHub Apps → 対象 App の「Configure」→ 「Suspend」。一時的に、殿のアカウントの資源へのアクセスを止める。後で戻せる〔S6〕
-2. **アンインストール**: 同じ頁で「Uninstall」。App は殿のアカウントの資源に触れなくなる〔S6〕。この時点で Q58 裁定 §5 の「戻る」条件を満たす(裁定の字は「失効」か「アンインストール」)
+2. **アンインストール**: 同じ頁で「Uninstall」。App は殿のアカウントの資源に触れなくなる〔S6〕。停止(Suspend)かこのアンインストールのどちらかを行った時点で、Q58 裁定 §5 の「戻る」条件を満たす(裁定 §5 の字: 「殿が GitHub App を Suspend するか、アンインストールした時点で…鍵の失効だけでは戻らない」)
 3. **App の削除**: Developer settings → GitHub Apps → 対象 App → 左の「Advanced」→「Delete GitHub App」→ App の名を打つ → 「I understand the consequences, delete this GitHub App」。「When you delete a GitHub App registration, the app will be uninstalled from all accounts that the app is installed on.」〔S7〕。鍵も含め、App の登録そのものが消える
 4. 補足: 公式は、App が殿の名でのユーザー認可を持つ場合は「Authorized GitHub Apps」の頁で取り消せと書く〔S6〕。この設計の App はユーザー認可を使わぬ
 
-### 鍵の失効
+### 鍵の失効(戻す手ではない)
 
-- 鍵の削除は §3 のとおり**新しい鍵を先に作ってから**〔S5〕。「止める」ためには使えぬ(D2)
+- 鍵の削除は §3 のとおり**新しい鍵を先に作ってから**〔S5〕。秘密鍵は複数ありうるため、鍵の失効だけでは戻らぬ。「止める」ためには使えぬ(D2)。戻す手は上の Suspend かアンインストール
 
 ### ルールセットを外す
 
@@ -291,10 +293,10 @@ D1 に集約した。要点の再掲:
 
 | # | 事柄 | 扱い |
 | --- | --- | --- |
-| U1 | 個人アカウントの private repo で、ルールセット・必須チェック・コードオーナーが強制されるプラン | D1・T1 |
+| U1 | Public の repo の Free(個人アカウント)で、ルールセット・コードオーナーが強制されることの公式の頁での裏付け(殿の決め・設計書は「使える」) | D1・T1 |
 | U2 | 承認 0 件とコードオーナー承認要の両立 | D5・T2 |
 | U3 | 個人の repo の所有者が「Repository admin」の迂回に当たるか。管理者の既定の免除の有無 | D4・T3 |
-| U4 | 在らぬ名の必須チェックを足せるか | D3・T4 |
+| U4 | 在らぬ名の必須チェックを足せるか(段階5で動いた後に足す順序なら、この問いは避けられる) | D3・T4 |
 | U5 | コミットステータスを Source 指定なしで必須にした時の挙動 | §4-4・T4 |
 | U6 | Metadata 権限が必須・自動か | D6 |
 | U7 | App の id が画面のどこに出るか。installation の id が設定頁の URL に出るか | §2 |
@@ -358,7 +360,7 @@ D1 に集約した。要点の再掲:
 | §5 write 権限 | 「explicit write access to the repository」 | S19 |
 | §5 コードオーナー承認 | 「any pull request that modifies content with a code owner must be approved by that code owner」 | S13・S20 |
 | §5 自己承認 | 「Pull request authors cannot approve their own pull requests.」 | S21 |
-| §6 プラン | Pro: 「Protected branches」「Code owners」「Required pull request reviewers」(private の repo) | S22 |
+| §6 プラン | Pro: 「Protected branches」「Code owners」「Required pull request reviewers」(private の repo。将来 private の製品を載せる時の根拠) | S22 |
 | §7 停止・解除 | 「Suspend」「Uninstall」 | S6 |
 | §7 App の削除 | 「Advanced」「Delete GitHub App」「uninstalled from all accounts」 | S7 |
 | §7 ルールセット | 「Disabled」「Delete ruleset」 | S12・S15 |
