@@ -62,7 +62,13 @@ REMOTE_RE = re.compile(
     r"^https://github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+?)(?:\.git)?/?$"
 )
 PROJECT_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
-TOKEN_RE = re.compile(r"^[A-Za-z0-9_.-]{8,512}$")
+# Do not check the token against a shape. GitHub documents installation tokens
+# as opaque; newly issued ones are `ghs_<id>_<header>.<payload>.<signature>`,
+# about 520 characters and varying in length. Only refuse what could not be
+# one line of a credential: empty/short, or anything but printable,
+# non-space ASCII (so no newline, space or control character). `\A..\Z`
+# because `$` would let a trailing newline through.
+TOKEN_RE = re.compile(r"\A[\x21-\x7e]{8,4096}\Z")
 
 
 class Fail(Exception):

@@ -320,6 +320,28 @@ PY
   done
 }
 
+@test "a new-style long installation token (~520 chars, ghs_<id>_<jwt>) is accepted whole" {
+  echo longtoken > "$A/mode"
+  run --separate-stderr "$TOK" fx-ok git
+  [ "$status" -eq 0 ]
+  [ "${#lines[@]}" -eq 1 ]
+  [ -z "$stderr" ]
+  [[ "$output" == ghs_12345_*.*.* ]]
+  [ "${#output}" -ge 500 ]
+  [ "${#output}" -le 540 ]
+  [ "$(nreq "$A")" -eq 1 ]
+}
+
+@test "a token that is not one clean line (space, newline, too short, huge) is refused" {
+  local m
+  for m in tokenspace tokennewline tokenshort tokenhuge; do
+    echo "$m" > "$A/mode"
+    run --separate-stderr "$TOK" fx-ok git
+    assert_clean_failure
+    [[ "$stderr" == *"no usable token"* ]]
+  done
+}
+
 @test "the HTTP status is named in the reason" {
   echo http403 > "$A/mode"
   run --separate-stderr "$TOK" fx-ok git

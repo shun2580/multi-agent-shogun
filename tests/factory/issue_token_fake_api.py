@@ -125,12 +125,26 @@ class H(BaseHTTPRequestHandler):
             perms["workflows"] = "write"
         if m == "otherrepo":
             repos = repos + ["some-other-repo"]
+        token = FAKE_TOKEN
+        if m == "longtoken":
+            # new-style stateless token: ghs_<id>_<header>.<payload>.<sig>, ~520 chars
+            token = "ghs_12345_" + ".".join(
+                ["eyJhbGciOiJSUzI1NiJ9" + "A" * 20, "B" * 336, "C" * 134]
+            )
+        elif m == "tokenspace":
+            token = "ghs_has a space_0123456789"
+        elif m == "tokennewline":
+            token = "ghs_has\nnewline_0123456789"
+        elif m == "tokenshort":
+            token = "ghs_1"
+        elif m == "tokenhuge":
+            token = "ghs_" + "A" * 5000
         granted = dict(perms)
         granted["metadata"] = "read"
         return self.send(
             201,
             {
-                "token": FAKE_TOKEN,
+                "token": token,
                 "expires_at": "2099-01-01T00:00:00Z",
                 "permissions": granted,
                 "repository_selection": "selected",
