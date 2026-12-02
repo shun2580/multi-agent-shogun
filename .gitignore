@@ -199,6 +199,13 @@ scripts/seo_qc.sh
 !tests/factory/issue_token_fake_api.py
 !scripts/factory/worktree.sh
 !tests/factory/worktree.bats
+!scripts/factory/gh-factory
+!scripts/factory/git-credential-shogun-factory
+!tests/factory/credential_helper.bats
+!tests/factory/credential_helper_fixtures/
+!tests/factory/credential_helper_fixtures/fake-gh
+!tests/factory/credential_helper_fixtures/fake-issue-token
+!tests/factory/credential_helper_fixtures/fake_git_http.py
 
 
 # SayTask (sample template only, not actual data)
@@ -228,6 +235,9 @@ logs/
 !docs/factory/
 !docs/factory/setup-key-boundary.md
 !docs/factory/github-setup.md
+!docs/factory/labels.md
+!docs/factory/registry-proposal.md
+!docs/factory/contract-issue-form.yml
 
 # Screenshots (masked — no secrets)
 !images/
