@@ -28,8 +28,8 @@ sudo-rs と元の sudo では、`sudo -l` の出力の字面などが少し違�
 | 0 | sudo が全般にパスワード要求のままか確かめる。WSL の穴(0-2)を見る | **WSL の Windows 連携を切るか(0-2)** |
 | 1 | ユーザー `ghapp` を作る | ― |
 | 2 | 鍵を `ghapp` の置き場へ移し、元を消す | ― |
-| 3 | スクリプト・設定・登録簿の写しを置く | **登録簿の置き方(3-3。家老の裁き待ち)** |
-| 4 | sudoers の 1 行を書く | 許す project の範囲(今は peak-sim だけ) |
+| 3 | スクリプト・設定・登録簿の写し(root 持ち・`/etc/shogun-factory/projects.yaml`)を置く | ―(登録簿の置き方は家老の裁きで確定。3-3) |
+| 4 | sudoers の 1 行を書く | 許す project の範囲(今は peak-sim だけ。sudoers の引数も peak-sim に固定) |
 | 5 | 動くことと、拒まれることを確かめる | ― |
 | 6 | (やめる時だけ)元に戻す | ― |
 
@@ -68,7 +68,7 @@ id
 
 | 案 | 内容 | 代償 |
 | --- | --- | --- |
-| A. 連携を切る | `/etc/wsl.conf` の `[interop]` に `enabled=false` と `appendWindowsPath=false` を書き、PowerShell で `wsl --shutdown` して入れ直す(公式: [wsl.conf の interop 節](https://learn.microsoft.com/windows/wsl/wsl-config))。エージェントが Windows の実行ファイルを呼べなくなる | `powershell.exe`・`cmd.exe`・`clip.exe` などを使う手順(スクリーンショットの取り込みなど、Windows の道具を呼ぶもの)が動かなくなる。**何が壊れるかは家老に洗い出させてから決める** |
+| A. 連携を切る | `/etc/wsl.conf` の `[interop]` に `enabled=false` と `appendWindowsPath=false` を書き、PowerShell で `wsl --shutdown` して入れ直す(公式: [wsl.conf の interop 節](https://learn.microsoft.com/windows/wsl/wsl-config))。エージェントが Windows の実行ファイルを呼べなくなる | `powershell.exe`・`cmd.exe`・`clip.exe` などを使う手順(スクリーンショットの取り込みなど、Windows の道具を呼ぶもの)が動かなくなる。**陣の中の洗い出しは、下の「案 A の代償」** |
 | B. 残す | そのままにして、deny と hook(「うっかり」を止める層)に頼る。残る危うさとして受ける | 鍵の境界は、エージェントが意図して `wsl.exe` を打てば破れる |
 
 `/etc/wsl.conf` の今の中身は `[user]` の `default=nishikawa` だけ(読み取りで確認)。案 A を採るなら、次を**追記**する(殿が手で。書き換えは `sudo` を付けて、エディタで開く):
@@ -78,6 +78,41 @@ id
 enabled=false
 appendWindowsPath=false
 ```
+
+#### 案 A の代償(陣の中の洗い出し。2026-12-02)
+
+探し方: `/usr/bin/grep -rnIE` で、`scripts/`・`lib/`・`config/`・`instructions/`・`.claude/`・`shutsujin_departure.sh`・`first_setup.sh`・`setup.sh`・`Makefile`・`mods/`・`agents/`・`skills/`・`templates/` の中から、`*.exe` の呼び・`cmd.exe`・`powershell.exe`・`clip.exe`・`explorer.exe`・`wslpath`・`wslview`・`/mnt/c`・`/mnt/d` を探した(さらに `saytask/`・`tests/`・`install.bat` も)。**打って確かめてはいない**(`wsl.exe`・`cmd.exe`・`powershell.exe` は一度も走らせていない)。
+
+**(a) 連携を切ると止まるもの**(Windows の実行ファイルを呼ぶ所)
+
+| 場所 | 何を呼ぶか | 止まるもの |
+| --- | --- | --- |
+| `shutsujin_departure.sh:1191-1193` | `command -v wt.exe` で見つかれば `wt.exe -w 0 new-tab wsl.exe -e bash -c "tmux attach-session -t multiagent"` | `appendWindowsPath=false` で `wt.exe` が PATH から消え、`elif` の枝(`-t` を付けた時だけ「手動でアタッチしてください」と出す)へ落ちる(`1196-1197`)。**出陣そのものは止まらず**、Windows Terminal のタブの自動展開だけ無くなる。殿が手で `tmux attach-session -t multiagent` を打つ |
+| `first_setup.sh:909` | `cmd.exe /C "echo %USERPROFILE%"`(`912` で `wslpath` に渡して `.wslconfig` を探す) | 初回セットアップの STEP 10.5 だけ。`cmd.exe` が呼べず `WIN_USER_DIR` が空になり(`set -e` だが `$(… \| tr)` の終了は `tr` のもので 0)、`942-947` の「取得に失敗・手動で追加してください」の枝へ落ちる。`.wslconfig` の自動追記が無くなるだけで、手でも足せる。**出陣後の日々の運用には関わらぬ** |
+
+**(b) 連携を切っても止まらぬもの**(分けて書く)
+
+| 場所 | 中身 | 理由 |
+| --- | --- | --- |
+| `config/settings.yaml:109,112` | `/mnt/d/projects/multi-agent-shogun/logs/`・`…/skills/` | `/mnt/c`・`/mnt/d` の**ファイルの路の読み書き**は、`[interop]` ではなく `[automount]` の物(`wsl.conf` に `[automount]` は無く、既定のまま)。連携を切っても使える |
+| `scripts/inbox_watcher.sh:4382`・`shutsujin_departure.sh:379` | `/mnt/c` の inotify が取りこぼす旨の注釈 | 呼びではなく注釈 |
+| `first_setup.sh:484,545,896,1047` | 殿に見せる案内の字(「Windows の PowerShell で」など) | 呼ばぬ。字だけ |
+| `install.bat` | `wsl.exe`・`powershell` を呼ぶ | **Windows 側で走る**(WSL の中からではない)。連携の設定の外 |
+| `.claude/settings.json:65-66`・`agents/default/system.md:166` | `rm -rf /mnt/*` を拒む deny の字 | 呼びではない |
+| `/usr/bin/docker`・`docker-compose` | `/mnt/wsl/docker-desktop/…` への symlink | Linux の実行ファイルで、Windows の連携は使わぬ(陣の中は docker を呼ばぬ。0 件) |
+| `claude`・`node`・`npm`・`python3`・`git`・`gh`・`tmux`・`inotifywait`・`curl`・`ssh`・`bats` | すべて `/usr/bin` か `~/.npm-global/bin`(Linux) | PATH の Windows 側の道に頼らぬ |
+
+**(c) 殿の手元・分かる範囲で止まりうるもの**
+
+| 物 | 何が起きうるか | 確かさ |
+| --- | --- | --- |
+| `code` コマンド(WSL の端末から VS Code を開く) | 今は `/mnt/c/Users/…/Microsoft VS Code/bin/code` が PATH から引かれている。`appendWindowsPath=false` で PATH から消え、`command not found` になる。VS Code の Remote-WSL 側の統合端末は、サーバー側の `code`(Linux 側の物)を使うので、そちらは使える見込み | `command -v code` の結果は実測。統合端末の件は公式の仕組みからの推定で、陣は試さぬ |
+| Windows の道具の名前呼び(`explorer.exe .`・`clip.exe`・`powershell.exe`・`notepad.exe` など、殿が手で打つもの) | PATH から消え、呼びも拒まれる。`wslpath` は路の変換だけの Linux の物(`/usr/bin/wslpath`)で、残る見込み | `wslpath` が連携なしで動くかは**未確認** |
+| `claude` の本体(`…/claude-code/bin/claude.exe`。名は `.exe` だが `file` では Linux の ELF) | 文字列として `powershell.exe`(34 件)・`cmd.exe`(28 件)・`explorer.exe`(3 件)を含む。クリップボードの画像の貼り付け・ブラウザの起動(ログイン)など、Windows 側の呼びに頼る機能が**あるかもしれぬ** | 文字列があるだけ。どの機能が使うかは**未確認**。切った後、殿が `/login` と画像の貼り付けを一度試すとよい |
+| `~/.gitconfig` の credential helper(`git-credential-manager.exe` など) | もし殿の設定にあれば、連携を切ると止まる。**陣は `~/.gitconfig` を読まぬ**ので、有無は分からぬ | 殿が自分で確かめる |
+| WSL の外から入る道(殿が PowerShell で打つ `wsl -u root`、4-2 の逃げ道) | **止まらぬ**。`[interop]` は「Linux 側から Windows を呼ぶ」向きの設定で、Windows 側から WSL を呼ぶ向きには効かぬ | 公式の文言からの推定 |
+
+**まとめ**: 陣の中で連携に頼るのは、Windows Terminal のタブ自動展開と、初回セットアップの `.wslconfig` 追記の 2 か所だけで、どちらも手で代えられる。日々の運用(出陣・inbox・報告・commit)は止まらぬ見込み。止まりうるのは、殿の手元の `code`・Windows の道具の名前呼びと、`claude` の一部の機能(未確認)。
 
 案 A を採るか B で行くかを、家老へ伝える。この手順書の 1 以降は、どちらでも同じ。
 
@@ -204,7 +239,7 @@ namei -l /usr/local/lib/shogun-factory/issue-token
 | `INSTALLATION_ID` | App をインストールした先の ID(インストール後の設定画面の URL に出る) |
 | `KEY_PATH` | `/home/ghapp/keys/app.pem` |
 | `API_BASE` | `https://api.github.com` |
-| `REGISTRY_PATH` | 登録簿の写しの路(3-3 で決める) |
+| `REGISTRY_PATH` | `/etc/shogun-factory/projects.yaml`(root 持ちの写し。3-3) |
 
 書き方は `KEY=VALUE` を 1 行に 1 つ(同じ欄を二度書かない)。**雛形の中身は、足軽 1 の報告に出る。今はこの項目の一覧だけ。**
 
@@ -219,18 +254,21 @@ DRAFT=/home/nishikawa/projects/multi-agent-shogun/.work/issue-token.conf.draft
 sudo install -m 0644 -o root -g root "$DRAFT" /etc/shogun-factory/issue-token.conf
 ```
 
-### 3-3. 登録簿の写し(**家老の裁き待ち**)
+### 3-3. 登録簿の写し(家老の裁き。2026-12-02 確定)
 
-**ここに、設計の取り合わせの食い違いが一つある。** 家老が決めた取り合わせでは、スクリプトは登録簿として陣の中の `config/projects.yaml` を読む。だが実測では:
+**何のため**: スクリプトが「どの project にトークンを出してよいか」を引く登録簿を、エージェントが書き換えられない所に置く。
 
-1. `/home/nishikawa` の権限は **0750**(持ち主と同グループだけが入れる)。`ghapp` はその中に入れず、**スクリプトは登録簿を読めずに失敗する**。
-2. 仮に `ghapp` を入れる形にしても、`config/projects.yaml` と、その箱は **エージェントが書ける**(ファイルは 0644 殿持ち、箱 `config/` は 0777)。エージェントが登録簿に project を足せば、**トークンを出す対象の絞りが、エージェントの手で広げられる**。
+**裁き**: スクリプトは、陣の中の `config/projects.yaml` ではなく、**root 持ちの写し `/etc/shogun-factory/projects.yaml`** を読む。設定の `REGISTRY_PATH`(3-2)をそこへ向ける。さらに sudoers の 1 行(4)は、**引数を `peak-sim` に固定**する。この 2 枚が壁になる。
 
-したがって、本書は次の形を勧める。**これは家老の決めた取り合わせからの変更**ゆえ、家老と殿の裁きを待つ(勝手に決めない)。
+**理由**(陣の中の正本を直に読ませない):
 
-- 登録簿の**写し**を root 持ちで `/etc/shogun-factory/projects.yaml` に置き、設定の `REGISTRY_PATH` をそこへ向ける。
-- 陣の中の正本を直した時は、殿が差分を読んでから写し直す(3-4)。登録簿が殿の目を通った物になる。
-- 補強として、sudoers の側(4)でも project を `peak-sim` に固定する(2 枚の壁)。
+1. `/home/nishikawa` の権限は **0750**(持ち主と同グループだけが入れる)。`ghapp` はその中に入れず、陣の中の `config/projects.yaml` を読めない(読ませようとすれば失敗する)。
+2. `config/projects.yaml` と、その箱 `config/` は **エージェントが書ける**(ファイルは 0644 殿持ち、箱は 0777)。エージェントが登録簿に project を足せば、トークンを出す対象の絞りを、エージェントの手で広げられる。
+
+**2 枚の壁**:
+
+- 1 枚目: 登録簿は root 持ちの写し。陣の中の正本を直しても、殿が差分を読んで写し直す(3-4)まで、鍵を持つ側には届かぬ。
+- 2 枚目: sudoers の引数が `peak-sim` に固定されている(4-1)。写しの登録簿に別の project が足されても、`ghapp` として `issue-token other-project …` を呼ぶこと自体が sudoers に拒まれる。
 
 ```bash
 # 写し(root 持ち・0644)
@@ -239,7 +277,7 @@ sudo install -m 0644 -o root -g root \
     /etc/shogun-factory/projects.yaml
 ```
 
-別の案(`ghapp` をグループ `nishikawa` に入れて home を読ませる等)は、殿の home の全体を `ghapp` に読ませる広い権限になり、登録簿をエージェントが書ける問題も残るので勧めない。
+退けた案: `ghapp` をグループ `nishikawa` に入れて home を読ませる形は、殿の home の全体を `ghapp` に読ませる広い権限になり、登録簿をエージェントが書ける問題も残るので採らぬ。
 
 ### 3-4. 陣の中の正本を直したあとの写し直し
 
@@ -446,9 +484,14 @@ getent group ghapp
 
 - 出典: `userdel(8)`(`-r`/`--remove`)。同名のグループは、`USERGROUPS_ENAB yes`(この機の設定)で、ユーザーと一緒に消える。
 
-### 6-4. GitHub 側(鍵の失効・App のインストールの解除)
+### 6-4. GitHub 側(App を止める・鍵を替える)
 
-GitHub 側の手は、足軽 5 の `docs/factory/github-setup.md` に従う。**ローカルの 6-1〜6-3 を終えても、GitHub 側に鍵が残っている間は、鍵を持つ者が使える。** 鍵を失効させるまでが「戻した」。すでに発行されたトークンは、有効期限(1 時間)までは使える(設計書「トークンの扱い」)。
+GitHub 側の手は、足軽 5 の `docs/factory/github-setup.md` に従う。**ローカルの 6-1〜6-3 を終えても、GitHub 側に App のインストールが残っている間は、鍵を持つ者がトークンを出せる。** すでに発行されたトークンは、有効期限(1 時間)までは使える(設計書「トークンの扱い」)。
+
+止めることと鍵の失効は、**別の手**である。
+
+- **止める**: App の **Suspend(停止)・アンインストール**を先に行う。これが「戻した」の確かな手で、`github-setup.md` の §7「App の止め方」(1 停止・2 アンインストール・3 App の削除)に従う。
+- **鍵の失効は「止める」手ではない**。公式は「鍵は削除できるが、既存の鍵を消す前に新しい鍵を作らねばならぬ」と書く。つまり**鍵が 1 本しか無い時、その 1 本は消せぬ**。鍵の削除は、漏れた(疑いの)鍵を**新しい鍵に替える**ための手で、`github-setup.md` の D2 と §3「鍵を替える」・§7「鍵の失効」に従う。鍵を 1 本に保ったまま止めたい時は、アンインストールか App の削除(App の削除で鍵ごと消える)。
 
 ### 6-5. WSL の設定を元に戻す(0-2 で案 A を採った時だけ)
 
@@ -463,7 +506,7 @@ GitHub 側の手は、足軽 5 の `docs/factory/github-setup.md` に従う。**
 3. **WSL の Windows 連携(0-2)**。切らなければ、エージェントが意図して `wsl.exe` を打てば境界は破れる。deny と hook は「うっかり」を止める層で、境界ではない。
 4. **トークンの発行そのものは、エージェントに許している**。エージェントは、発行された**1 時間の短命の installation token** を手にできる(設計どおり)。その権限は、GitHub App の権限(Contents・Issues・Pull requests・Commit statuses の読み書き。Workflows と Administration は無し)とインストール先の製品リポジトリだけに限られる。最後の防御は、GitHub 側のルールセット(App は迂回できない)。
 5. **陣の中の正本は、エージェントが書ける**。root 持ちの写しに替える時に殿が差分を読む(3-4)ことが、関門。差分を読まずに写すと、境界が内側から破れる。
-6. **登録簿を、陣の中の物のまま読ませる形**を採ると(3-3 の元の取り合わせ)、エージェントが登録簿に project を足せる。その時は、sudoers で project を固定してあること(4-1)だけが壁になる。
+6. **登録簿を、陣の中の物のまま読ませる形**は採らぬ(3-3 で退けた元の取り合わせ)。採ってしまうと、エージェントが登録簿に project を足せ、sudoers で project を固定してあること(4-1)だけが壁になる。
 7. **`ghapp` で動く常駐プロセスは置かない**設計なので、`ghapp` のプロセスを乗っ取る経路は小さい。ただし `issue-token` 自体に欠陥があれば、鍵を使う側で動く。3-4 で差分を読む時に見る。
 
 ## 出典
