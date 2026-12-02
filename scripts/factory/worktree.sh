@@ -1,0 +1,224 @@
+#!/usr/bin/env bash
+# worktree.sh — 契約ごとの作業場所(git worktree)とブランチを作り・片付ける(将軍ファクトリー cmd_333 subtask_333b)
+#
+# 使い方:
+#   worktree.sh create <project_id> <issue番号> <短い名>
+#   worktree.sh remove <project_id> <issue番号>
+#
+# 作業場所: <worktree の根>/<repo>/ctr-<issue番号>   (既定の根 /home/nishikawa/worktrees。<repo> は登録簿の path の末尾の名)
+# ブランチ: ctr-<issue番号>-<短い名>                 (default_branch の手元の先頭から切る)
+#
+# create:
+#   - 登録簿(config/projects.yaml)の project_id を引き、factory: true・path・default_branch が揃うことを確かめる。
+#     登録簿に無い・factory が true でない・path/default_branch が無い project は、理由を標準エラーに出して止める
+#     (設計書「登録簿にない製品の契約は、割り振りの段階でエラーにして止める」)
+#   - issue番号は正の整数、短い名は小文字・数字・ハイフン(先頭は英数・最大 40 字)。それ以外(空白・/・..・大文字など)は止める
+#   - 作業場所が既にある・ブランチ ctr-<issue番号>-* が既にある(別の名でも)なら止める
+#   - fetch はせぬ(GitHub へ繋がぬ。手元の default_branch から切る)
+#   - 成功したら作った worktree の絶対パスを標準出力に 1 行だけ出す
+#
+# remove:
+#   - 作業場所が登録された worktree であり、そのブランチが ctr-<issue番号>-* であることを確かめる
+#   - 未 commit の変更(追跡外のファイルを含む)があれば --force を使わず止める。何も消えぬ
+#   - worktree は git worktree remove(--force なし)で外す。rm -rf では消さぬ
+#   - ブランチは default_branch に入っておる時だけ git branch -d で消す。未マージなら残す(-D は使わぬ)
+#
+# 差し替え(試験用。既定は本番の値。呼び手が変えられる=境界ではなく、試験のための手):
+#   SHOGUN_FACTORY_REGISTRY       登録簿の路。未設定なら <陣の根>/config/projects.yaml
+#   SHOGUN_FACTORY_WORKTREE_ROOT  worktree の根。未設定なら /home/nishikawa/worktrees
+#
+# 終了コード: 0=成功 / 1=止めた(理由は標準エラーの 'worktree.sh: ERROR: …') / 2=使い方の誤り
+#             / 3=remove で worktree は外したがブランチを git が消さなかった(残っておる。理由を出す)
+set -u
+# [a-z] が地域の並びで大文字に及ばぬように
+export LC_ALL=C
+
+# 呼び手の環境から git の対象を乗っ取られぬように
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_NAMESPACE
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SHOGUN_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
+REGISTRY="${SHOGUN_FACTORY_REGISTRY:-$SHOGUN_ROOT/config/projects.yaml}"
+WORKTREE_ROOT="${SHOGUN_FACTORY_WORKTREE_ROOT:-/home/nishikawa/worktrees}"
+
+die() { echo "worktree.sh: ERROR: $*" >&2; exit 1; }
+usage() {
+    echo "Usage: worktree.sh create <project_id> <issue番号> <短い名>" >&2
+    echo "       worktree.sh remove <project_id> <issue番号>" >&2
+    exit 2
+}
+
+# ── 登録簿から project の path・default_branch・factory を引く ─────────────────
+# 成功: 大域変数 PROJ_PATH / DEFAULT_BRANCH を設定。失敗: die。
+lookup_project() {
+    local pid="$1" out rc
+    [ -f "$REGISTRY" ] || die "registry not found: $REGISTRY"
+    out="$(python3 - "$REGISTRY" "$pid" <<'PY'
+import sys
+import yaml
+
+path, pid = sys.argv[1], sys.argv[2]
+try:
+    with open(path, encoding="utf-8") as f:
+        doc = yaml.safe_load(f)
+except Exception as e:
+    print("cannot read registry: %s" % str(e).replace("\n", " "), file=sys.stderr)
+    sys.exit(2)
+projects = (doc or {}).get("projects") if isinstance(doc, dict) else None
+if not isinstance(projects, list):
+    print("registry has no 'projects' list", file=sys.stderr)
+    sys.exit(2)
+hit = [p for p in projects if isinstance(p, dict) and str(p.get("id")) == pid]
+if not hit:
+    print("project '%s' is not in the registry; the factory handles registered projects only" % pid, file=sys.stderr)
+    sys.exit(3)
+p = hit[0]
+if p.get("factory") is not True:
+    print("project '%s' is not a factory project (factory: true is required in the registry)" % pid, file=sys.stderr)
+    sys.exit(3)
+for key in ("path", "default_branch"):
+    v = p.get(key)
+    if not isinstance(v, str) or not v.strip():
+        print("project '%s' has no '%s' in the registry" % (pid, key), file=sys.stderr)
+        sys.exit(3)
+print(p["path"].strip())
+print(p["default_branch"].strip())
+PY
+    )"
+    rc=$?
+    # python の標準エラーは既に端末へ出ておる。ここでは止めるだけ。
+    [ "$rc" -eq 0 ] || die "cannot use project '$pid' (see above)"
+    PROJ_PATH="$(printf '%s\n' "$out" | sed -n '1p')"
+    DEFAULT_BRANCH="$(printf '%s\n' "$out" | sed -n '2p')"
+    [ -n "$PROJ_PATH" ] && [ -n "$DEFAULT_BRANCH" ] || die "registry returned an empty path/default_branch for '$pid'"
+    case "$PROJ_PATH" in
+        /*) ;;
+        *) die "registry path for '$pid' must be absolute: $PROJ_PATH" ;;
+    esac
+    [ -d "$PROJ_PATH" ] || die "registry path for '$pid' does not exist: $PROJ_PATH"
+    git -C "$PROJ_PATH" rev-parse --git-dir >/dev/null 2>&1 || die "registry path for '$pid' is not a git repository: $PROJ_PATH"
+    case "$DEFAULT_BRANCH" in
+        -*|*" "*|*..*) die "invalid default_branch for '$pid': $DEFAULT_BRANCH" ;;
+    esac
+}
+
+validate_project_id() {
+    case "$1" in
+        ""|*[!A-Za-z0-9._-]*|-*|.*) die "invalid project_id: '$1' (letters, digits, '.', '_', '-' only; not starting with '-' or '.')" ;;
+    esac
+    case "$1" in *..*) die "invalid project_id: '$1' (contains '..')" ;; esac
+}
+
+validate_issue() {
+    case "$1" in
+        ""|*[!0-9]*|0*) die "invalid issue number: '$1' (a positive integer without leading zeros is required)" ;;
+    esac
+    [ "${#1}" -le 9 ] || die "invalid issue number: '$1' (too long)"
+}
+
+validate_name() {
+    local n="$1"
+    [ -n "$n" ] || die "invalid short name: empty"
+    [ "${#n}" -le 40 ] || die "invalid short name: '$n' is longer than 40 characters"
+    case "$n" in
+        [a-z0-9]) return 0 ;;
+        [a-z0-9]*[!a-z0-9-]*|[!a-z0-9]*) die "invalid short name: '$n' (lowercase letters, digits and '-' only; must start with a letter or digit)" ;;
+    esac
+}
+
+# ── 足軽2 の credential helper を worktree に結ぶ設定を入れる場所の目印 ──────────
+# TODO(cmd_333・足軽2 の報告待ち): git-credential-shogun-factory の冒頭にある『worktree ごとの設定の雛形』
+#   (extensions.worktreeConfig と credential.helper の並び・credential.useHttpPath・core.askPass)をここで入れるか、
+#   足軽2 の報告を見て決める。それまでは何も入れぬ(殿の ~/.gitconfig にも触れぬ)。呼ぶ場所は create の最後。
+configure_worktree_credentials() {
+    local _worktree="$1"
+    : "$_worktree"
+    return 0
+}
+
+do_create() {
+    local pid="$1" issue="$2" name="$3" repo wt branch existing
+    validate_project_id "$pid"
+    validate_issue "$issue"
+    validate_name "$name"
+    lookup_project "$pid"
+
+    repo="$(basename "$PROJ_PATH")"
+    wt="$WORKTREE_ROOT/$repo/ctr-$issue"
+    branch="ctr-$issue-$name"
+
+    git -C "$PROJ_PATH" rev-parse --verify --quiet "refs/heads/$DEFAULT_BRANCH" >/dev/null \
+        || die "default branch '$DEFAULT_BRANCH' does not exist locally in $PROJ_PATH (this script does not fetch)"
+    [ ! -e "$wt" ] || die "worktree path already exists: $wt"
+    existing="$(git -C "$PROJ_PATH" for-each-ref --format='%(refname:short)' "refs/heads/ctr-$issue-*" | head -n 3 | tr '\n' ' ')"
+    [ -z "$existing" ] || die "branch(es) for issue $issue already exist: $existing(finish or remove them first)"
+    git -C "$PROJ_PATH" check-ref-format --branch "$branch" >/dev/null 2>&1 || die "invalid branch name: $branch"
+
+    mkdir -p "$WORKTREE_ROOT/$repo" || die "cannot create $WORKTREE_ROOT/$repo"
+    if ! git -C "$PROJ_PATH" worktree add -b "$branch" "$wt" "$DEFAULT_BRANCH" >&2; then
+        die "git worktree add failed (nothing was created that this script knows of)"
+    fi
+    configure_worktree_credentials "$wt"
+    printf '%s\n' "$wt"
+}
+
+do_remove() {
+    local pid="$1" issue="$2" repo wt branch dirty listed rc
+    validate_project_id "$pid"
+    validate_issue "$issue"
+    lookup_project "$pid"
+
+    repo="$(basename "$PROJ_PATH")"
+    wt="$WORKTREE_ROOT/$repo/ctr-$issue"
+
+    [ -d "$wt" ] || die "worktree does not exist: $wt (nothing to remove)"
+    listed="$(git -C "$PROJ_PATH" worktree list --porcelain | sed -n 's/^worktree //p')"
+    printf '%s\n' "$listed" | grep -Fxq -- "$wt" || die "$wt is not a registered worktree of $PROJ_PATH; refusing to touch it"
+
+    branch="$(git -C "$wt" symbolic-ref --short -q HEAD)" || die "worktree $wt has a detached HEAD; refusing to guess the branch"
+    case "$branch" in
+        "ctr-$issue-"*) ;;
+        *) die "worktree $wt is on branch '$branch', not ctr-$issue-*; refusing to remove it" ;;
+    esac
+
+    dirty="$(git -C "$wt" status --porcelain --untracked-files=all 2>&1)" || die "cannot read the state of $wt: $dirty"
+    if [ -n "$dirty" ]; then
+        echo "worktree.sh: ERROR: $wt has uncommitted or untracked changes; nothing was removed:" >&2
+        printf '%s\n' "$dirty" | head -n 20 >&2
+        exit 1
+    fi
+
+    git -C "$PROJ_PATH" rev-parse --verify --quiet "refs/heads/$DEFAULT_BRANCH" >/dev/null \
+        || die "default branch '$DEFAULT_BRANCH' does not exist locally in $PROJ_PATH; cannot judge whether '$branch' is merged"
+
+    # マージ済みか(ブランチの先頭が default_branch の祖先か)。worktree を外す前に調べる
+    local merged=0
+    if git -C "$PROJ_PATH" merge-base --is-ancestor "refs/heads/$branch" "refs/heads/$DEFAULT_BRANCH"; then
+        merged=1
+    fi
+
+    git -C "$PROJ_PATH" worktree remove "$wt" >&2 || die "git worktree remove refused for $wt (no --force is used)"
+    # 空になった <repo> の入れ物だけ外す(rmdir は空の時しか消さぬ)
+    rmdir "$WORKTREE_ROOT/$repo" 2>/dev/null || true
+
+    if [ "$merged" -eq 1 ]; then
+        git -C "$PROJ_PATH" branch -d "$branch" >&2
+        rc=$?
+        if [ "$rc" -ne 0 ]; then
+            echo "worktree.sh: worktree removed, but git refused 'branch -d $branch' (kept; -D is never used)" >&2
+            exit 3
+        fi
+        echo "removed worktree $wt and merged branch $branch"
+    else
+        echo "removed worktree $wt (branch $branch kept: NOT merged into $DEFAULT_BRANCH)"
+    fi
+}
+
+[ $# -ge 1 ] || usage
+sub="$1"; shift
+case "$sub" in
+    create) [ $# -eq 3 ] || usage; do_create "$1" "$2" "$3" ;;
+    remove) [ $# -eq 2 ] || usage; do_remove "$1" "$2" ;;
+    -h|--help) usage ;;
+    *) usage ;;
+esac

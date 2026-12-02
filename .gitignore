@@ -197,6 +197,8 @@ scripts/seo_qc.sh
 !tests/factory/
 !tests/factory/issue_token.bats
 !tests/factory/issue_token_fake_api.py
+!scripts/factory/worktree.sh
+!tests/factory/worktree.bats
 
 
 # SayTask (sample template only, not actual data)
