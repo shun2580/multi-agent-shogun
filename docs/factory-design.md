@@ -43,6 +43,7 @@ GitHub など外部のサービスの使い方は、業界標準のベストプ�
 - 必須チェックは段階5で初めて動いた後にルールセットへ足す(GitHub の仕様、cmd_332、2026-12-02)
 - 戻し方は GitHub App の Suspend かアンインストール(鍵の失効だけでは戻らない、cmd_332、2026-12-02)
 - 段階3の殿の手作業は「sudo を1行打つ」と「GitHub の画面での確認・秘密鍵のダウンロード」だけにする。鍵の境界は将軍が一括スクリプト(自分で合否を出す)にし、GitHub App の作成・導入・ルールセットの設定は claude.ai の Claude が殿の Chrome で行う(押す前に殿の確認を取る)。秘密鍵の中身は Claude にも陣にも通さない(cmd_349、2026-12-02)
+- 製品の追加(段階9)は「将軍が用意→殿が sudo 1 行→claude.ai の Claude が画面で App の導入先の追加とルールセットの読み込み」の形にする。ファイル(CODEOWNERS・CI・Dependabot)はテンプレート用リポジトリ、ルールセットは JSON を本陣に置いて読み込む。Organization のルールセットは GitHub Team(有料)が要るため使わない。App を全リポジトリに入れる形は権限が広がるため採らない。トークンを出してよい製品は root しか書けない登録簿の写しで決め続ける(2026-12-02)
 - interop を切った WSL の docker は `DOCKER_CONFIG=$HOME/.docker-wsl` を使う。Docker Desktop が起動のたびに `~/.docker/config.json` へ Windows の認証 helper を書き戻すため(cmd_347、2026-12-02)
 
 ### 対象範囲
