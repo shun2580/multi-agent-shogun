@@ -175,6 +175,7 @@ scripts/seo_qc.sh
 !scripts/setup_cron.sh
 !scripts/resume_auto_heal.sh
 !scripts/dispatch.sh
+!scripts/report_skeleton.sh
 !scripts/done.sh
 !scripts/lord_reports.sh
 !scripts/push_notice.sh

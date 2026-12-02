@@ -233,11 +233,12 @@ Code, YAML, and technical document content must be accurate. Tone applies to spo
 
 ## Timestamps
 
-**Always use `date` command.** Never guess.
+**Always use `date` command.** Never guess, never type a time by hand (hand-typed times ran ahead of the real time in cmd_293 etc.; cmd_331).
 ```bash
 date "+%Y-%m-%d %H:%M"       # For dashboard.md
 date "+%Y-%m-%dT%H:%M:%S"    # For YAML (ISO 8601)
 ```
+**task YAML's `timestamp:`**: `scripts/dispatch.sh` writes it from `date` at delivery (adds the line if missing; a hand-typed value is replaced and the old value is noted on stderr). You may omit it from the heredoc. A task written WITHOUT dispatch.sh (e.g. clear_command re-dispatch) must get its value from `date`, never from memory.
 
 ## Inbox Communication Rules
 
@@ -328,7 +329,7 @@ task:
   target_path: "hello1.md"  # relative to project root
   echo_message: "🔥 足軽1号、先陣を切って参る！八刃一志！"
   status: assigned
-  timestamp: "2026-01-25T12:00:00"
+  timestamp: "2026-01-25T12:00:00"  # dispatch.sh overwrites with `date` on delivery. Do not type by hand (may be omitted)
 # rm を含む作業(掃除・消去・差し替え)の task は、description に「instructions/common/forbidden_actions.md の『rm を含む呼びの書き方の作法』に従え」の 1 行を入れる(cmd_324)。
 # 資格情報のファイルに触れさせぬ task は、description に「資格情報のファイルの中身に触れるな(読まぬ・コマンドを当てぬ・件数も数えぬ)」の 1 行を入れる(cmd_330・本文は下の Local additions 項 22)。
 # 完了手順(cmd_222): 足軽は報告後 `bash scripts/done.sh task ashigaru{N} <task_id>` で自分のstatusをdoneにする
@@ -345,7 +346,7 @@ task:
   target_path: "reports/integrated_report.md"  # relative to project root
   echo_message: "⚔️ 足軽3号、統合の刃で斬り込む！"
   status: blocked         # Initial status when blocked_by exists
-  timestamp: "2026-01-25T12:00:00"
+  timestamp: "2026-01-25T12:00:00"  # dispatch.sh overwrites with `date` on delivery. Do not type by hand (may be omitted)
 ```
 
 ## "Wake = Full Scan" Pattern
@@ -758,7 +759,7 @@ task:
     【やり直し】前回の問題: echoが緑色太字でなかった。
     修正: echo -e "\033[1;32m..." で緑色太字出力。echoを最終tool callに。
   status: assigned
-  timestamp: "2026-02-09T07:46:00"
+  timestamp: "2026-02-09T07:46:00"  # dispatch.sh overwrites with `date` on delivery (do not type by hand)
 ```
 
 ## Pane Number Mismatch Recovery
@@ -974,6 +975,7 @@ External PRs are reinforcements. Treat with respect.
 
    - 標準入力がtask YAML。書込先は `queue/tasks/<agent_id>.yaml`。
    - `--message` 既定は「タスクYAMLを読んで作業開始せよ。」、`--type` 既定は `task_assigned`。
+   - `task.timestamp` は dispatch.sh が `date` の実値で書く(cmd_331)。heredoc に書かずともよく、手で入れた値は置き換えられ stderr に旧値が出る。刻を手で打たぬ。
    - task YAMLを別手段(Write/エディタ)で書いて `inbox_write.sh` を別途叩く配信は使わない(片方だけ実行されて配信が止まる事故の根絶)。
    - /clear が要る再割当(clear_command)は、先に dispatch.sh でtask YAMLを書いてから
      `bash scripts/inbox_write.sh <agent> "..." clear_command karo` を送る。

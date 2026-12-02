@@ -181,3 +181,74 @@ EOF"
     run bash -n "$DISPATCH"
     [ "$status" -eq 0 ]
 }
+
+# ---- cmd_331 件H: task.timestamp は date の実値で書く ----
+
+ts_of() { sed -n 's/^  timestamp: "\(.*\)"$/\1/p' "$1"; }
+
+@test "timestamp: 無い task には date の実値が末尾に足され、他の行は不変" {
+    before="$(date '+%Y-%m-%dT%H:%M:%S')"
+    printf 'task:\n  task_id: s1\n  parent_cmd: cmd_1\n  description: |\n    本文\n    二行目\n  status: assigned\n' | bash "$DISPATCH" ashigaru1
+    after="$(date '+%Y-%m-%dT%H:%M:%S')"
+    f="$TEST_ROOT/queue/tasks/ashigaru1.yaml"
+    got="$(ts_of "$f")"
+    [ -n "$got" ]
+    [[ ! "$got" < "$before" ]]
+    [[ ! "$got" > "$after" ]]
+    # 元の7行はそのまま、足されたのは timestamp 1行だけ
+    [ "$(wc -l < "$f")" -eq 8 ]
+    diff <(head -7 "$f") <(printf 'task:\n  task_id: s1\n  parent_cmd: cmd_1\n  description: |\n    本文\n    二行目\n  status: assigned\n' | head -7)
+    python3 -c "import yaml,sys; d=yaml.safe_load(open(sys.argv[1])); assert d['task']['timestamp']==sys.argv[2]" "$f" "$got"
+}
+
+@test "timestamp: 手で打った先の刻は date の値に置き換わり、stderr に旧値が出る" {
+    before="$(date '+%Y-%m-%dT%H:%M:%S')"
+    run bash -c "printf 'task:\n  task_id: s2\n  parent_cmd: cmd_2\n  timestamp: \"2099-01-01T00:00:00\"\n  status: assigned\n' | bash '$DISPATCH' ashigaru2 2>&1 >/dev/null"
+    after="$(date '+%Y-%m-%dT%H:%M:%S')"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"2099-01-01T00:00:00"* ]]
+    f="$TEST_ROOT/queue/tasks/ashigaru2.yaml"
+    got="$(ts_of "$f")"
+    [[ ! "$got" < "$before" ]]
+    [[ ! "$got" > "$after" ]]
+    [ "$(grep -c 'timestamp:' "$f")" -eq 1 ]
+    grep -qx '  status: assigned' "$f"
+}
+
+@test "timestamp: 空値・コメント付き・末尾以外の位置でも1行だけ置き換わる" {
+    printf 'task:\n  task_id: s3\n  timestamp:   # 仮\n  parent_cmd: cmd_3\n' | bash "$DISPATCH" ashigaru3
+    f="$TEST_ROOT/queue/tasks/ashigaru3.yaml"
+    [ "$(grep -c 'timestamp:' "$f")" -eq 1 ]
+    [ -n "$(ts_of "$f")" ]
+    grep -qx '  parent_cmd: cmd_3' "$f"
+    grep -qx '  task_id: s3' "$f"
+}
+
+@test "timestamp: task の後ろに別のトップレベルキーがあっても task の中に入る" {
+    printf 'task:\n  task_id: s4\n  parent_cmd: cmd_4\nextra:\n  k: v\n' | bash "$DISPATCH" ashigaru4
+    f="$TEST_ROOT/queue/tasks/ashigaru4.yaml"
+    python3 -c "
+import yaml,sys
+d=yaml.safe_load(open(sys.argv[1]))
+assert 'timestamp' in d['task'], d
+assert 'timestamp' not in d['extra'], d
+assert d['extra']=={'k':'v'}, d
+" "$f"
+}
+
+@test "timestamp: 末尾が複数行の block scalar でも壊さず足される" {
+    printf 'task:\n  task_id: s5\n  parent_cmd: cmd_5\n  description: |\n    行1\n\n    行3\n' | bash "$DISPATCH" ashigaru5
+    f="$TEST_ROOT/queue/tasks/ashigaru5.yaml"
+    python3 -c "
+import yaml,sys
+d=yaml.safe_load(open(sys.argv[1]))['task']
+assert d['description']=='行1\n\n行3\n', repr(d['description'])
+assert d['timestamp']
+" "$f"
+}
+
+@test "timestamp: 検証失敗時は何も書かれない(刻の処理が検証の後)" {
+    run bash -c "printf 'not: [valid' | bash '$DISPATCH' ashigaru6"
+    [ "$status" -eq 1 ]
+    [ ! -e "$TEST_ROOT/queue/tasks/ashigaru6.yaml" ]
+}

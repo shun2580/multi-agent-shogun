@@ -15,10 +15,13 @@
 # - 書込は同ディレクトリの一時ファイル→mv で原子的
 # - inbox_write.sh が失敗したら exit 非0 + 「YAMLは書込済みだが通知失敗」をstderrに明示（サイレント片側成功を許さない）
 # - 送信元(from)は karo 固定。scripts/inbox_write.sh は無改変で呼ぶ
+# - task.timestamp は常に date の実値で書く(cmd_331 件H)。無ければ task の末尾へ足し、手で入れた値(仮・先の刻を含む)は
+#   date の値で置き換えて stderr に旧値を1行知らせる(止めはせぬ)。task の他の行は不変。刻を手で打つ余地を無くすための措置
 #
 # テスト用の差し替え:
 #   DISPATCH_ROOT  リポジトリルート（既定=このスクリプトの1つ上）。queue/tasks はここ基準
 #   INBOX_WRITE    inbox_write.sh のパス（既定=$DISPATCH_ROOT/scripts/inbox_write.sh）
+#   (timestamp は呼出時の date を使う。試験は呼出の前後の date で挟んで検める)
 
 set -u
 
@@ -127,6 +130,63 @@ print(str(tid).strip())
 print("" if pc is None else str(pc).strip())
 PY
 )" || die "task YAML validation failed (see above); nothing written"
+
+# task.timestamp を date の実値で埋める(cmd_331 件H)。手で打った刻は先の刻になる誤りが繰り返されたため、道具が書く。
+# 検証を通った YAML だけが対象。task が flow 形式などで行を特定できぬ時は警告して素通し(配信は止めぬ)。
+STAMP_TS="$(date '+%Y-%m-%dT%H:%M:%S')"
+STAMP_NOTE="$("$PYTHON" - "$TMP_FILE" "$STAMP_TS" <<'PY'
+import sys
+import yaml
+
+path, ts = sys.argv[1], sys.argv[2]
+with open(path, encoding="utf-8") as f:
+    text = f.read()
+root = yaml.compose(text)
+task = None
+for k, v in root.value:
+    if k.value == "task":
+        task = v
+if task is None or task.flow_style or not task.value:
+    print("WARN: task is not a block mapping; timestamp not stamped")
+    sys.exit(0)
+lines = text.splitlines(keepends=True)
+indent = task.value[0][0].start_mark.column
+new = " " * indent + 'timestamp: "%s"\n' % ts
+old_pair = None
+for k, v in task.value:
+    if k.value == "timestamp":
+        old_pair = (k, v)
+if old_pair is not None:
+    k, v = old_pair
+    first = k.start_mark.line
+    last = v.end_mark.line
+    if v.end_mark.column == 0 and last > first:
+        last -= 1
+    old = "" if v.value is None else str(v.value)
+    lines[first:last + 1] = [new]
+    print("REPLACED:%s" % old)
+else:
+    v = task.value[-1][1]
+    pos = v.end_mark.line if (v.end_mark.column == 0 and v.end_mark.line > task.value[-1][0].start_mark.line) else v.end_mark.line + 1
+    if pos > len(lines):
+        pos = len(lines)
+    if pos > 0 and not lines[pos - 1].endswith("\n"):
+        lines[pos - 1] += "\n"
+    lines.insert(pos, new)
+    print("ADDED")
+with open(path, "w", encoding="utf-8") as f:
+    f.write("".join(lines))
+PY
+)" || die "timestamp stamping failed; nothing written"
+case "$STAMP_NOTE" in
+    REPLACED:*)
+        OLD_TS="${STAMP_NOTE#REPLACED:}"
+        if [ "$OLD_TS" != "$STAMP_TS" ]; then
+            echo "[dispatch] NOTE: task.timestamp '$OLD_TS' replaced by date value '$STAMP_TS' (do not type timestamps by hand)" >&2
+        fi
+        ;;
+    WARN:*) echo "[dispatch] $STAMP_NOTE" >&2 ;;
+esac
 
 YAML_TASK_ID="$(printf '%s\n' "$VALIDATE_OUT" | sed -n '1p')"
 YAML_PARENT_CMD="$(printf '%s\n' "$VALIDATE_OUT" | sed -n '2p')"
