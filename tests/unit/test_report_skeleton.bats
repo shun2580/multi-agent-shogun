@@ -95,6 +95,26 @@ md_ts_of() { sed -n 's/^- 刻: \([0-9T:-]*\)(.*$/\1/p'; }
     [ -n "$(printf '%s\n' "$output" | md_ts_of)" ]
 }
 
+@test "--md: 軍師の task が idle(task_id 空)でも止まらず、担当だけの行で刻は date と一致" {
+    printf 'task:\n  task_id: ""\n  status: idle\n' > "$TEST_ROOT/queue/tasks/gunshi.yaml"
+    before="$(date '+%Y-%m-%dT%H:%M:%S')"
+    run bash "$SKEL" --md gunshi "" "idle 中の報告"
+    after="$(date '+%Y-%m-%dT%H:%M:%S')"
+    [ "$status" -eq 0 ]
+    [ "$(printf '%s\n' "$output" | sed -n '1p')" = "# idle 中の報告" ]
+    [[ "$output" == *"- 担当: gunshi"* ]]
+    [[ "$output" != *"task:"* ]]
+    got="$(printf '%s\n' "$output" | md_ts_of)"
+    [[ ! "$got" < "$before" ]]
+    [[ ! "$got" > "$after" ]]
+}
+
+@test "--md: 足軽は task_id が空なら従来どおり止まる(軍師だけ緩める)" {
+    printf 'task:\n  task_id: ""\n  status: idle\n' > "$TEST_ROOT/queue/tasks/ashigaru6.yaml"
+    run bash "$SKEL" --md ashigaru6
+    [ "$status" -ne 0 ]
+}
+
 @test "--md: 家老は --md の時だけ。task YAML も agent も無ければ拒否" {
     run bash "$SKEL" karo
     [ "$status" -ne 0 ]

@@ -12,6 +12,7 @@
 #                   md の報告は書式が自由で、刻を手で打つ余地が残っていたため、この道具で頭だけを作る。
 #                   --md では karo も agent_id に使える(家老の最終報告など)。task_id を省くと、karo 以外は
 #                   queue/tasks/<agent_id>.yaml から読む。karo で省くと「task:」を出さず担当だけにする。
+#                   gunshi も、task が idle 等で task_id が空なら止めず、同じく担当だけにする(足軽は止める)。
 #                   title を省くと「<題名を書く>」の穴を出す。
 # - <agent_id>   : ashigaru1〜7 | gunshi
 # - task_id / parent_cmd を省くと queue/tasks/<agent_id>.yaml の task.task_id / task.parent_cmd から読む
@@ -65,7 +66,9 @@ t = (doc or {}).get("task") or {}
 print(str(t.get("task_id") or "").strip())
 PY
 )" || die "cannot read $TASK_FILE"
-        [ -n "$TASK_ID" ] || die "task_id is empty"
+        # 軍師は task を持たずに md の報告を書くことがある(task が idle で task_id が空)。家老と同じく止めず、
+        # 「task:」を出さず担当だけにする。足軽は task を持つ前提ゆえ従来どおり止める。
+        [ -n "$TASK_ID" ] || [ "$AGENT_ID" = "gunshi" ] || die "task_id is empty"
     fi
     TS="$(date '+%Y-%m-%dT%H:%M:%S')"
     printf '# %s\n\n' "${TITLE:-<題名を書く>}"
