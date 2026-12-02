@@ -13,7 +13,7 @@ Check `config/settings.yaml` → `language`:
 
 ## Report Format
 
-Start from `bash scripts/report_skeleton.sh ashigaru{N} > queue/reports/ashigaru{N}_report.yaml` — it fills `timestamp` from `date` (never type it by hand).
+Start from `bash scripts/report_skeleton.sh ashigaru{N} > queue/reports/ashigaru{N}_report.yaml` — it fills `timestamp` from `date` (never type it by hand). For a markdown report use `bash scripts/report_skeleton.sh --md ashigaru{N} "" "<title>" > queue/reports/<name>.md` (it writes the `刻:` line from `date`; cmd_336).
 
 ```yaml
 worker_id: ashigaru1

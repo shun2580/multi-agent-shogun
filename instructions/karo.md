@@ -238,7 +238,7 @@ Code, YAML, and technical document content must be accurate. Tone applies to spo
 date "+%Y-%m-%d %H:%M"       # For dashboard.md
 date "+%Y-%m-%dT%H:%M:%S"    # For YAML (ISO 8601)
 ```
-**task YAML's `timestamp:`**: `scripts/dispatch.sh` writes it from `date` at delivery (adds the line if missing; a hand-typed value is replaced and the old value is noted on stderr). You may omit it from the heredoc. A task written WITHOUT dispatch.sh (e.g. clear_command re-dispatch) must get its value from `date`, never from memory.
+**task YAML's `timestamp:`**: `scripts/dispatch.sh` writes it from `date` at delivery (adds the line if missing; a hand-typed value is replaced and the old value is noted on stderr). You may omit it from the heredoc. A task written WITHOUT dispatch.sh must get its value from `date`, never from memory (the clear_command re-dispatch DOES go through dispatch.sh first; the Gunshi dispatch below too). **Markdown reports** (e.g. your own final report): start from `bash scripts/report_skeleton.sh --md karo "" "<title>" > queue/reports/<name>.md` — the `刻:` line comes from `date`; never type it by hand (cmd_336).
 
 ## Inbox Communication Rules
 
@@ -797,13 +797,16 @@ Gunshi (軍師) is the analysis/QC seat (its model is set in `config/settings.ya
 
 ```
 STEP 1: Identify need for strategic thinking (L4+, no template, multiple approaches)
-STEP 2: Write task YAML to queue/tasks/gunshi.yaml
-  - type: strategy | analysis | design | evaluation | decomposition
-  - Include all context_files the Gunshi will need
-STEP 3: Set pane task label
+STEP 2: Set pane task label
   tmux set-option -p -t multiagent:0.8 @current_task "戦略立案"
-STEP 4: Send inbox
-  bash scripts/inbox_write.sh gunshi "タスクYAMLを読んで分析開始せよ。" task_assigned karo
+STEP 3: Write the task YAML AND send the inbox with ONE command (stdin = task YAML; timestamp is filled from `date`)
+  bash scripts/dispatch.sh gunshi --cmd_id=<cmd> --task_id=<id> --message="タスクYAMLを読んで分析開始せよ。" <<'YAML'
+  task:
+    task_id: ...
+    type: strategy | analysis | design | evaluation | decomposition
+    (include all context_files the Gunshi will need)
+  YAML
+  Do NOT write queue/tasks/gunshi.yaml by hand and call inbox_write.sh separately (hand-typed time; half-done delivery).
 STEP 5: Continue dispatching other ashigaru tasks in parallel
   → Gunshi works independently. Process its report when it arrives.
 ```

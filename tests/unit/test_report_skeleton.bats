@@ -55,6 +55,63 @@ assert d['worker_id']=='gunshi' and d['timestamp'] and d['result']['type']
     [ "$status" -ne 0 ]
 }
 
+# ---- cmd_336 (c): md の報告の頭 (--md) ----
+
+md_ts_of() { sed -n 's/^- 刻: \([0-9T:-]*\)(.*$/\1/p'; }
+
+@test "--md: 刻の行は date の実値で、題名・task・担当が付く" {
+    before="$(date '+%Y-%m-%dT%H:%M:%S')"
+    run bash "$SKEL" --md ashigaru3 "" "cmd_77 件X の報告"
+    after="$(date '+%Y-%m-%dT%H:%M:%S')"
+    [ "$status" -eq 0 ]
+    [ "$(printf '%s\n' "$output" | sed -n '1p')" = "# cmd_77 件X の報告" ]
+    [[ "$output" == *"- task: subtask_77a / 担当: ashigaru3"* ]]
+    got="$(printf '%s\n' "$output" | md_ts_of)"
+    [ -n "$got" ]
+    [[ ! "$got" < "$before" ]]
+    [[ ! "$got" > "$after" ]]
+    [[ "$output" == *"date で入れた値。手で打たぬ"* ]]
+}
+
+@test "--md: task_id を引数で渡せる(task YAML が無くてもよい)・題名を省くと穴が出る" {
+    run bash "$SKEL" --md ashigaru5 subtask_9
+    [ "$status" -eq 0 ]
+    [[ "$output" == "# <題名を書く>"* ]]
+    [[ "$output" == *"- task: subtask_9 / 担当: ashigaru5"* ]]
+}
+
+@test "--md: 軍師も使える" {
+    run bash "$SKEL" --md gunshi gunshi_qc_1 "QC の報告"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"- task: gunshi_qc_1 / 担当: gunshi"* ]]
+    [ -n "$(printf '%s\n' "$output" | md_ts_of)" ]
+}
+
+@test "--md: 家老は task を省いて使える(担当だけの行になる)" {
+    run bash "$SKEL" --md karo
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"- 担当: karo"* ]]
+    [[ "$output" != *"- task:"* ]]
+    [ -n "$(printf '%s\n' "$output" | md_ts_of)" ]
+}
+
+@test "--md: 家老は --md の時だけ。task YAML も agent も無ければ拒否" {
+    run bash "$SKEL" karo
+    [ "$status" -ne 0 ]
+    run bash "$SKEL" --md ashigaru6
+    [ "$status" -ne 0 ]
+    run bash "$SKEL" --md ashigaru9 x
+    [ "$status" -ne 0 ]
+    run bash "$SKEL" --md
+    [ "$status" -ne 0 ]
+}
+
+@test "--md を付けない呼びは従来どおり YAML(既存の挙動を壊さぬ)" {
+    run bash "$SKEL" ashigaru3
+    [ "$status" -eq 0 ]
+    [[ "$output" == "worker_id: ashigaru3"* ]]
+}
+
 @test "構文チェック" {
     run bash -n "$SKEL"
     [ "$status" -eq 0 ]

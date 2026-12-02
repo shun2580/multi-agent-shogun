@@ -177,6 +177,7 @@ bash scripts/report_skeleton.sh ashigaru{N} > queue/reports/ashigaru{N}_report.y
 # then fill only result.summary / files_modified / notes (leave timestamp untouched)
 ```
 If you must write a time elsewhere (journal etc.), paste the output of `date "+%Y-%m-%dT%H:%M:%S"`. After editing a report, re-run the skeleton or re-paste `date` to refresh the field.
+For a markdown report (a free-form `queue/reports/*.md`), start from `bash scripts/report_skeleton.sh --md ashigaru{N} "" "<title>" > queue/reports/<name>.md` (empty task_id = read from your task YAML). It writes the title, the task and the `刻:` line from `date`; write the body below it. Never type the `刻:` line by hand; if you rewrite the report later, run the tool again and paste the new `刻:` value (cmd_336).
 
 ## Report Notification Protocol
 

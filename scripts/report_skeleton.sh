@@ -6,7 +6,13 @@
 #
 # Usage:
 #   bash scripts/report_skeleton.sh <agent_id> [task_id] [parent_cmd] > queue/reports/<agent_id>_report.yaml
+#   bash scripts/report_skeleton.sh --md <agent_id> [task_id] [title] > queue/reports/<name>.md   (md の報告の頭。cmd_336)
 #
+# - --md          : markdown の報告の頭(題名・担当・刻の 3 行)を出す。刻の行は date の実値。
+#                   md の報告は書式が自由で、刻を手で打つ余地が残っていたため、この道具で頭だけを作る。
+#                   --md では karo も agent_id に使える(家老の最終報告など)。task_id を省くと、karo 以外は
+#                   queue/tasks/<agent_id>.yaml から読む。karo で省くと「task:」を出さず担当だけにする。
+#                   title を省くと「<題名を書く>」の穴を出す。
 # - <agent_id>   : ashigaru1〜7 | gunshi
 # - task_id / parent_cmd を省くと queue/tasks/<agent_id>.yaml の task.task_id / task.parent_cmd から読む
 # - 標準出力へ骨組みを出す (既存の報告を勝手に上書きせぬ)。出した後、summary 等の中身だけを埋めよ
@@ -21,17 +27,56 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 ROOT="${REPORT_SKELETON_ROOT:-$SCRIPT_DIR}"
 
 die() { echo "report_skeleton.sh: ERROR: $*" >&2; exit 1; }
-usage() { echo "Usage: report_skeleton.sh <ashigaru1-7|gunshi> [task_id] [parent_cmd]" >&2; }
+usage() { echo "Usage: report_skeleton.sh <ashigaru1-7|gunshi> [task_id] [parent_cmd] | --md <ashigaru1-7|gunshi|karo> [task_id] [title]" >&2; }
+
+MD=0
+if [ "${1:-}" = "--md" ]; then
+    MD=1
+    shift
+fi
 
 AGENT_ID="${1:-}"
 TASK_ID="${2:-}"
 PARENT_CMD="${3:-}"
+TITLE=""
+if [ "$MD" = 1 ]; then
+    # md の形: <agent_id> [task_id] [title]。3 つ目は parent_cmd でなく題名
+    TITLE="$PARENT_CMD"
+    PARENT_CMD=""
+fi
 
 [ -n "$AGENT_ID" ] || { usage; die "agent_id is required"; }
 case "$AGENT_ID" in
     ashigaru[1-7]|gunshi) ;;
-    *) die "invalid agent_id '$AGENT_ID' (allowed: ashigaru1-7, gunshi)" ;;
+    karo) [ "$MD" = 1 ] || die "invalid agent_id '$AGENT_ID' (karo is allowed only with --md)" ;;
+    *) die "invalid agent_id '$AGENT_ID' (allowed: ashigaru1-7, gunshi; karo with --md)" ;;
 esac
+
+if [ "$MD" = 1 ]; then
+    if [ -z "$TASK_ID" ] && [ "$AGENT_ID" != "karo" ]; then
+        TASK_FILE="$ROOT/queue/tasks/${AGENT_ID}.yaml"
+        [ -f "$TASK_FILE" ] || die "task_id not given and $TASK_FILE not found"
+        TASK_ID="$(python3 - "$TASK_FILE" <<'PY'
+import sys
+import yaml
+with open(sys.argv[1], encoding="utf-8") as f:
+    doc = yaml.safe_load(f)
+t = (doc or {}).get("task") or {}
+print(str(t.get("task_id") or "").strip())
+PY
+)" || die "cannot read $TASK_FILE"
+        [ -n "$TASK_ID" ] || die "task_id is empty"
+    fi
+    TS="$(date '+%Y-%m-%dT%H:%M:%S')"
+    printf '# %s\n\n' "${TITLE:-<題名を書く>}"
+    if [ -n "$TASK_ID" ]; then
+        printf -- '- task: %s / 担当: %s\n' "$TASK_ID" "$AGENT_ID"
+    else
+        printf -- '- 担当: %s\n' "$AGENT_ID"
+    fi
+    printf -- '- 刻: %s(report_skeleton.sh --md が date で入れた値。手で打たぬ)\n' "$TS"
+    exit 0
+fi
 
 if [ -z "$TASK_ID" ] || [ -z "$PARENT_CMD" ]; then
     TASK_FILE="$ROOT/queue/tasks/${AGENT_ID}.yaml"

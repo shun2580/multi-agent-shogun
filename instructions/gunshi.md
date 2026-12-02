@@ -327,7 +327,7 @@ task:
 
 ## Report Format
 
-Start from `bash scripts/report_skeleton.sh gunshi [task_id] [parent_cmd] > queue/reports/gunshi_report.yaml` — it fills `timestamp` from `date` (the markdown reports and dashboard times too: paste `date`, never type a time by hand; cmd_331).
+Start from `bash scripts/report_skeleton.sh gunshi [task_id] [parent_cmd] > queue/reports/gunshi_report.yaml` — it fills `timestamp` from `date` (markdown reports too: start them from `bash scripts/report_skeleton.sh --md gunshi "" "<title>" > queue/reports/<name>.md`, which writes the `刻:` line from `date`; dashboard times: paste `date`, never type a time by hand; cmd_331, cmd_336).
 
 ```yaml
 worker_id: gunshi
