@@ -243,10 +243,10 @@ while [[ $# -gt 0 ]]; do
             echo "  shout（デフォルト）:  タスク完了時に戦国風echo表示"
             echo "  silent（--silent）:   echo表示なし（API節約）"
             echo ""
-            echo "エイリアス:"
-            echo "  csst  → cd $HOME/multi-agent-shogun && ./shutsujin_departure.sh"
-            echo "  css   → tmux attach-session -t shogun"
-            echo "  csm   → tmux attach-session -t multiagent"
+            echo "出陣と接続:"
+            echo "  出陣:                 cd $SCRIPT_DIR && ./shutsujin_departure.sh"
+            echo "  将軍の本陣に接続:     tmux attach-session -t shogun"
+            echo "  家老・足軽の陣に接続: tmux attach-session -t multiagent"
             echo ""
             exit 0
             ;;
@@ -553,7 +553,7 @@ if ! tmux has-session -t shogun 2>/dev/null; then
 fi
 
 # スマホ等の小画面クライアント対策: aggressive-resize + latest
-# css関数がスマホ用に専用ウィンドウを作るので、PCのウィンドウに干渉しない
+# スマホから専用ウィンドウで接続しても、PCのウィンドウに干渉しないようにする
 tmux set-option -g window-size latest
 tmux set-option -g aggressive-resize on
 
@@ -1172,10 +1172,10 @@ fi
 echo "  次のステップ:"
 echo "  ┌──────────────────────────────────────────────────────────┐"
 echo "  │  将軍の本陣にアタッチして命令を開始:                      │"
-echo "  │     tmux attach-session -t shogun   (または: css)        │"
+echo "  │     tmux attach-session -t shogun                        │"
 echo "  │                                                          │"
 echo "  │  家老・足軽の陣を確認する:                                │"
-echo "  │     tmux attach-session -t multiagent   (または: csm)    │"
+echo "  │     tmux attach-session -t multiagent                    │"
 echo "  │                                                          │"
 echo "  │  ※ 各エージェントは指示書を読み込み済み。                 │"
 echo "  │    すぐに命令を開始できます。                             │"
@@ -1188,13 +1188,14 @@ echo ""
 
 # STEP 8: Windows Terminal 自動タブ展開（wt.exe 環境では常時実行）
 # -t フラグは後方互換のため残すが、wt.exe があれば常に自動実行する
+# wt.exe が無ければ（WSL の interop を切った環境など）-t の有無によらず手動の接続を案内する
 if [ "$SETUP_ONLY" = false ] && command -v wt.exe &>/dev/null; then
     log_info "📺 Windows Terminal で multiagent タブを自動展開中..."
     wt.exe -w 0 new-tab wsl.exe -e bash -c "tmux attach-session -t multiagent" &
     log_success "  └─ multiagent タブを展開完了（新タブで自動表示されます）"
     echo ""
-elif [ "$OPEN_TERMINAL" = true ]; then
-    log_info "📺 wt.exe が見つかりません。手動でアタッチしてください。"
+elif [ "$SETUP_ONLY" = false ] || [ "$OPEN_TERMINAL" = true ]; then
+    log_info "📺 wt.exe が見つかりません。別のタブ（端末）で tmux attach-session -t multiagent を打ってください。"
     echo ""
 fi
 
