@@ -21,7 +21,8 @@ setup_file() {
 }
 
 @test "validate: handles only session.start and the AbovePrompt render site" {
-    hooks="$(grep -E '^\s*❯ \./register\.js hooks:' "$VALIDATE_OUT" | sed 's/.*hooks: //')"
+    # newer claude versions append a note that the band hook hears only the Mod's own row; drop that note only
+    hooks="$(grep -E '^\s*❯ \./register\.js hooks:' "$VALIDATE_OUT" | sed 's/.*hooks: //; s/ (default matcher key: plugin)$//')"
     [ "$hooks" = "session.start, ui.render{component=AbovePrompt}" ]
 }
 
