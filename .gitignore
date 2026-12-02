@@ -191,6 +191,13 @@ scripts/seo_qc.sh
 !queue/tasks/gunshi.yaml
 !scripts/mcp_health_check.sh
 
+# Software factory (cmd_332): GitHub App token issuer and its tests
+!scripts/factory/
+!scripts/factory/issue-token
+!tests/factory/
+!tests/factory/issue_token.bats
+!tests/factory/issue_token_fake_api.py
+
 
 # SayTask (sample template only, not actual data)
 !saytask/

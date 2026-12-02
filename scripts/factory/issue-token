@@ -1,0 +1,347 @@
+#!/usr/bin/python3 -I
+"""issue-token: print a short-lived GitHub App installation token on stdout.
+
+Usage:  issue-token <project_id> <profile>
+
+  project_id  an id in the project registry whose entry has `factory: true`
+  profile     git  - permissions needed to push (contents: write)
+              gh   - git + issues / pull requests / commit statuses
+
+Contract (shared with the credential helper and the gh wrapper):
+  success: exactly one line (the token) on stdout, exit 0
+  failure: nothing on stdout, one reason line on stderr, exit non-zero
+
+Trust boundary:
+  This program is meant to be installed root-owned and run as the dedicated
+  `ghapp` user through a sudoers rule. The caller must not be able to steer
+  it, so it reads NOTHING from the environment and takes NOTHING but the two
+  arguments above. Where the key lives, which API to talk to and which
+  registry to read all come from one fixed, root-owned config file.
+  (`-I` on the shebang line additionally makes Python ignore PYTHON* variables
+  and the current directory.)
+
+Secrets: the private key is read only by `openssl`, never by this process.
+The JWT, the key and API responses are never printed or logged.
+"""
+
+import base64
+import json
+import re
+import ssl
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+
+# The only place configuration comes from. Deliberately a constant: there is
+# no flag, no environment variable and no argument that changes it.
+CONF_PATH = "/etc/shogun-factory/issue-token.conf"
+
+OPENSSL = "/usr/bin/openssl"
+CA_FILE = "/etc/ssl/certs/ca-certificates.crt"
+HTTP_TIMEOUT = 15
+MAX_BODY = 1 << 20  # never read more than 1 MiB of a response or a file
+
+# Permissions per profile. Keep within the permission table of the factory
+# design document. `workflows` and `administration` are never requested.
+PROFILES = {
+    "git": {"contents": "write"},
+    "gh": {
+        "contents": "write",
+        "issues": "write",
+        "pull_requests": "write",
+        "statuses": "write",
+    },
+}
+NEVER_GRANT = ("workflows", "administration")
+
+REQUIRED_CONF = ("APP_ID", "INSTALLATION_ID", "KEY_PATH", "API_BASE", "REGISTRY_PATH")
+REMOTE_RE = re.compile(
+    r"^https://github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+?)(?:\.git)?/?$"
+)
+PROJECT_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+TOKEN_RE = re.compile(r"^[A-Za-z0-9_.-]{8,512}$")
+
+
+class Fail(Exception):
+    """A fail-loud stop. The message is the single stderr line."""
+
+
+def fail(msg):
+    raise Fail(msg)
+
+
+# ---------------------------------------------------------------- reading
+
+
+def read_text(path, what):
+    try:
+        with open(path, "rb") as f:
+            data = f.read(MAX_BODY + 1)
+    except OSError as e:
+        fail("cannot read %s (%s)" % (what, type(e).__name__))
+    if len(data) > MAX_BODY:
+        fail("%s is too large" % what)
+    try:
+        return data.decode("utf-8")
+    except UnicodeDecodeError:
+        fail("%s is not valid UTF-8" % what)
+
+
+def load_conf():
+    text = read_text(CONF_PATH, "the config file")
+    conf = {}
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        m = re.match(r"^([A-Z][A-Z0-9_]*)\s*=\s*(.*)$", line)
+        if not m:
+            fail("the config file has a line that is not KEY=VALUE")
+        key, val = m.group(1), m.group(2).strip()
+        if len(val) >= 2 and val[0] == val[-1] and val[0] in "\"'":
+            val = val[1:-1]
+        if key in conf:
+            fail("the config file sets %s twice" % key)
+        conf[key] = val
+    for key in REQUIRED_CONF:
+        if not conf.get(key):
+            fail("the config file has no %s" % key)
+    if not re.match(r"^[A-Za-z0-9_-]+$", conf["APP_ID"]):
+        fail("APP_ID in the config file is malformed")
+    if not re.match(r"^[0-9]+$", conf["INSTALLATION_ID"]):
+        fail("INSTALLATION_ID in the config file is malformed")
+    for key in ("KEY_PATH", "REGISTRY_PATH"):
+        if not conf[key].startswith("/"):
+            fail("%s in the config file must be an absolute path" % key)
+    conf["API_BASE"] = conf["API_BASE"].rstrip("/")
+    u = urllib.parse.urlsplit(conf["API_BASE"])
+    local = u.hostname in ("127.0.0.1", "localhost")
+    if not (u.scheme == "https" or (u.scheme == "http" and local)) or not u.hostname:
+        fail("API_BASE must be https (plain http only for localhost)")
+    if u.query or u.fragment or u.username or u.password:
+        fail("API_BASE in the config file is malformed")
+    return conf
+
+
+# ------------------------------------------------------------ the registry
+# A deliberately small reader for the shape of config/projects.yaml, because
+# only the standard library is available to the ghapp user (no PyYAML).
+# Items are `- key: value` blocks under a top-level `projects:` key; only
+# plain `key: value` lines at the item's own level are read.
+
+
+def parse_scalar(raw):
+    """Return (value, quoted). Strips a trailing comment."""
+    s = raw.strip()
+    if s[:1] in ("'", '"'):
+        end = s.find(s[0], 1)
+        if end == -1:
+            fail("the registry has an unterminated quoted value")
+        return s[1:end], True
+    m = re.search(r"\s#", s)
+    if m:
+        s = s[: m.start()]
+    return s.strip(), False
+
+
+def load_registry(path):
+    text = read_text(path, "the project registry")
+    projects = []
+    in_projects = False
+    dash_indent = None
+    cur = None
+    for line in text.splitlines():
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        if not line[0].isspace() and not line.startswith("-"):
+            in_projects = line.split("#")[0].strip() == "projects:"
+            cur, dash_indent = None, None
+            continue
+        if not in_projects:
+            continue
+        m = re.match(r"^(\s*)-\s+([A-Za-z_][\w-]*):(?:\s+(.*))?$", line)
+        if m and (dash_indent is None or len(m.group(1)) == dash_indent):
+            dash_indent = len(m.group(1))
+            cur = {}
+            projects.append(cur)
+            val, quoted = parse_scalar(m.group(3) or "")
+            cur[m.group(2)] = (val, quoted)
+            continue
+        m = re.match(r"^(\s+)([A-Za-z_][\w-]*):(?:\s+(.*))?$", line)
+        if (
+            m
+            and cur is not None
+            and dash_indent is not None
+            and len(m.group(1)) == dash_indent + 2
+        ):
+            val, quoted = parse_scalar(m.group(3) or "")
+            cur[m.group(2)] = (val, quoted)
+    return projects
+
+
+def find_project(projects, project_id):
+    hits = [p for p in projects if p.get("id", ("", False))[0] == project_id]
+    if not hits:
+        fail("project %r is not in the registry" % project_id)
+    if len(hits) > 1:
+        fail("project %r appears more than once in the registry" % project_id)
+    p = hits[0]
+    factory = p.get("factory")
+    if factory is None or factory != ("true", False):
+        fail("project %r is not a factory project (factory: true is required)" % project_id)
+    remote = p.get("remote", ("", False))[0]
+    m = REMOTE_RE.match(remote)
+    if not m:
+        fail("project %r has no usable remote (https://github.com/<owner>/<repo>.git)" % project_id)
+    return m.group(1), m.group(2)
+
+
+# ------------------------------------------------------------------- JWT
+
+
+def b64url(raw):
+    return base64.urlsafe_b64encode(raw).rstrip(b"=").decode("ascii")
+
+
+def make_jwt(app_id, key_path):
+    now = int(time.time())
+    header = {"alg": "RS256", "typ": "JWT"}
+    # iat 60 s in the past (clock skew); exp 9 min ahead (GitHub allows 10).
+    payload = {"iat": now - 60, "exp": now + 540, "iss": app_id}
+    signing_input = (
+        b64url(json.dumps(header, separators=(",", ":")).encode())
+        + "."
+        + b64url(json.dumps(payload, separators=(",", ":")).encode())
+    )
+    try:
+        r = subprocess.run(
+            [OPENSSL, "dgst", "-sha256", "-sign", key_path],
+            input=signing_input.encode("ascii"),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            env={"LC_ALL": "C"},
+            timeout=15,
+        )
+    except (OSError, subprocess.SubprocessError):
+        fail("cannot run openssl to sign the JWT")
+    if r.returncode != 0 or not r.stdout:
+        fail("cannot sign the JWT with the private key (missing, unreadable or not an RSA key)")
+    return signing_input + "." + b64url(r.stdout)
+
+
+# ------------------------------------------------------------------- API
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+
+def api_message(body):
+    """A short, printable `message` from an error body, or ''."""
+    try:
+        msg = json.loads(body.decode("utf-8", "replace")).get("message", "")
+    except (ValueError, AttributeError):
+        return ""
+    if not isinstance(msg, str):
+        return ""
+    msg = "".join(c for c in msg if c.isprintable())[:100]
+    return msg
+
+
+def request_token(conf, jwt, repo, permissions):
+    url = "%s/app/installations/%s/access_tokens" % (conf["API_BASE"], conf["INSTALLATION_ID"])
+    body = json.dumps({"repositories": [repo], "permissions": permissions}).encode()
+    req = urllib.request.Request(
+        url,
+        data=body,
+        method="POST",
+        headers={
+            "Authorization": "Bearer " + jwt,
+            "Accept": "application/vnd.github+json",
+            "X-GitHub-Api-Version": "2022-11-28",
+            "Content-Type": "application/json",
+            "User-Agent": "shogun-factory-issue-token",
+        },
+    )
+    handlers = [urllib.request.ProxyHandler({}), _NoRedirect()]  # no proxy from the environment
+    if url.startswith("https://"):
+        handlers.append(
+            urllib.request.HTTPSHandler(context=ssl.create_default_context(cafile=CA_FILE))
+        )
+    opener = urllib.request.build_opener(*handlers)
+    try:
+        with opener.open(req, timeout=HTTP_TIMEOUT) as resp:
+            status = resp.status
+            data = resp.read(MAX_BODY + 1)
+    except urllib.error.HTTPError as e:
+        extra = api_message(e.read(4096))
+        fail("the GitHub API answered HTTP %d%s" % (e.code, (": " + extra) if extra else ""))
+    except (urllib.error.URLError, OSError, ssl.SSLError) as e:
+        fail("cannot reach the GitHub API (%s)" % type(getattr(e, "reason", e)).__name__)
+    if status != 201:
+        fail("the GitHub API answered HTTP %d, expected 201" % status)
+    if len(data) > MAX_BODY:
+        fail("the GitHub API response is too large")
+    try:
+        doc = json.loads(data.decode("utf-8"))
+    except ValueError:
+        fail("the GitHub API response is not valid JSON")
+    if not isinstance(doc, dict):
+        fail("the GitHub API response has an unexpected shape")
+    token = doc.get("token")
+    if not isinstance(token, str) or not TOKEN_RE.match(token):
+        fail("the GitHub API response has no usable token")
+
+    # Defence in depth: refuse a token that is wider than what we asked for.
+    granted = doc.get("permissions")
+    if isinstance(granted, dict):
+        for name, level in granted.items():
+            if name in NEVER_GRANT or (
+                name != "metadata" and permissions.get(name) != level
+            ):
+                fail("the issued token has a permission that was not requested (%s)" % name)
+    repos = doc.get("repositories")
+    if isinstance(repos, list):
+        names = sorted(r.get("name") for r in repos if isinstance(r, dict))
+        if names != [repo]:
+            fail("the issued token covers repositories other than the requested one")
+    return token
+
+
+# ------------------------------------------------------------------ main
+
+
+def main(argv):
+    if len(argv) != 3:
+        sys.stderr.write("usage: issue-token <project_id> <profile>\n")
+        return 2
+    project_id, profile = argv[1], argv[2]
+    if not PROJECT_ID_RE.match(project_id):
+        fail("project_id is malformed")
+    if profile not in PROFILES:
+        fail("unknown profile (known: %s)" % ", ".join(sorted(PROFILES)))
+    conf = load_conf()
+    projects = load_registry(conf["REGISTRY_PATH"])
+    _owner, repo = find_project(projects, project_id)
+    jwt = make_jwt(conf["APP_ID"], conf["KEY_PATH"])
+    token = request_token(conf, jwt, repo, dict(PROFILES[profile]))
+    sys.stdout.write(token + "\n")
+    sys.stdout.flush()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.tracebacklimit = 0
+    try:
+        code = main(sys.argv)
+    except Fail as e:
+        sys.stderr.write("issue-token: %s\n" % e)
+        code = 1
+    except Exception as e:  # never let a traceback (and whatever it shows) out
+        sys.stderr.write("issue-token: unexpected error (%s)\n" % type(e).__name__)
+        code = 1
+    sys.exit(code)
