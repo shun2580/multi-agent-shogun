@@ -5,7 +5,7 @@
 - **陣(エージェント)はこの手順の命令を一つも打たない。** `/etc` の書き換え・sudo・`wsl --shutdown` は、すべて殿の手番。
 - 命令は上から順に、そのまま写して打てる。`$` は打たない。`#` で始まる行は説明。
 - 打つ場所は、**エージェントの pane の外にある別の端末**(sudo の認証が端末ごとに残るため。理由は `setup-key-boundary.md` 冒頭)。`wsl --shutdown` だけは **Windows の PowerShell**。
-- **この手順で「実測した」と書いたのは、WSL の中で読み取りだけで確かめた物**。切った後の挙動は、陣は打って確かめていない。公式の文書にある事・読み取りの実測・推定を、そのつど分けて書く。
+- **この手順で「実測した」と書いたのは、WSL の中で読み取りだけで確かめた物**。切った後の挙動は、陣が打って確かめたのは 3-1 の補助の確かめ(読み取り)だけ。公式の文書にある事・読み取りの実測・推定を、そのつど分けて書く。
 - **「殿の実測」と書いたのは、殿が interop を切った後に打って確かめた結果**(2026-12-02。陣は打っておらぬ)。それ以外の「今」は、切る前(interop が有効な時)を指す。
 - **docker は、切るだけでは `docker pull` が落ちる**(殿の実測)。`~/.docker/config.json` の `credsStore` を外す手は効かず、docker の設定の置き場を別にする手(0-5 の (1))で通った。
 
@@ -253,14 +253,15 @@ command -v powershell.exe; echo "powershell.exe: exit=$?"
 ```
 
 - **合格の印**: どちらも Windows の応答(バージョンの表示)は出ず、`exit` が 0 でない(「cannot execute binary file: Exec format error」などの形)。**バージョンが表示されたら、まだ切れていない。** 字面は版による。公式の文書に切った後のメッセージの原文は無いので、「Windows の応答が出ない」を印とする。殿の実測では、`/mnt/c/Windows/System32/wsl.exe --version` は `exit=1`。
-- 補助の確かめ(実測は今の有効側だけ。切った後は消える見込みだが、公式には書かれていない):
+- 補助の確かめ(切れた印になるのは `WSL_INTEROP` の側だけ。`WSLInterop` の有無は印にならぬ):
 
 ```bash
 ls /proc/sys/fs/binfmt_misc/
 echo "WSL_INTEROP=${WSL_INTEROP:-unset}"
 ```
 
-- 今(有効)の実測: `binfmt_misc` に `WSLInterop` があり、`WSL_INTEROP=/run/WSL/<数>_interop`。切った後は、`WSLInterop` が無く、`WSL_INTEROP` が `unset` になる見込み(推定)。
+- 切る前(有効)の実測: `binfmt_misc` に `WSLInterop` があり、`WSL_INTEROP=/run/WSL/<数>_interop`。
+- 切った後の実測(陣が読み取りで見た): `WSL_INTEROP` は `unset`。**`/proc/sys/fs/binfmt_misc/WSLInterop` は残り、`enabled`(`interpreter /init`)のまま。** ゆえに `WSLInterop` の有無は切れた印にならぬ。**印は、上の「直に呼んで Windows が答えぬこと」**。
 
 ### 3-2. Windows の道が `$PATH` に無いこと
 
@@ -333,7 +334,7 @@ for c in claude gh git node npm python3 tmux inotifywait curl flock ssh bash doc
 done
 ```
 
-- **合格の印**: 12 行すべてに `MISSING` が無く、道が `/mnt/` で始まらぬ(`claude` は `~/.npm-global/bin`、他は `/usr/bin`。今も同じ=実測)。`/mnt/` で始まる物や `MISSING` があれば、陣の起動の前に、その道具の入れ所を見直す。
+- **合格の印**: 13 行すべてに `MISSING` が無く、道が `/mnt/` で始まらぬ(`claude` は `~/.npm-global/bin`、他は `/usr/bin`。今も同じ=実測)。`/mnt/` で始まる物や `MISSING` があれば、陣の起動の前に、その道具の入れ所を見直す。
 
 起動後に、別の端末で:
 
@@ -416,7 +417,7 @@ bash scripts/ntfy.sh "interop 切断後の疎通の確かめ"
 | Windows 側の `docker` | `PATH` の後ろにあり、`/usr/bin/docker` が先に当たるので使われておらぬ。`appendWindowsPath=false` で消えるが影響なし | **実測**(`which -a docker`) | ― |
 | 陣の日々の運用(出陣・inbox・報告・commit・ntfy・hook・tmux のコピー) | 止まらぬ見込み。`claude`・`gh`・`git`・`node`・`npm`・`python3`・`tmux`・`inotifywait`・`curl`・`flock`・`ssh`・`bash`・`go`・`opencode`・`gemini`・`ollama` は全て `/usr/bin`・`/usr/local/bin`・`~/.npm-global/bin`・`~/go/bin` の Linux の物(**`/mnt/c` の物は 0**)。`scripts/ntfy.sh:63-73` は `curl`。5 つの hook は全て `bash scripts/…sh`。tmux のコピーは OSC 52(`set-clipboard external`・`copy-command` は空)で、`clip.exe` を呼ぶ設定が無い | **実測**(`command -v`・`.claude/settings.json`・稼働中の tmux の設定・探し) | **後**: 3-5 |
 | `~/.bashrc`・`~/.profile` | `.exe`・`wslpath`・`/mnt/c`・`powershell`・`clip`・`explorer`・`code` に当たる行は 0。PATH に足すのは Linux 側の道のみ | **実測** | ― |
-| 環境変数 `WSL_INTEROP` | interop 用の socket。切れば無効(3-1 の補助の確かめ) | **実測**(今の値)。切った後は**推論** | ― |
+| 環境変数 `WSL_INTEROP` | interop 用の socket。切れば無効(3-1 の補助の確かめ) | **実測**(切る前の値と、切った後の `unset`) | ― |
 | `/mnt/c`・`/mnt/d` の**ファイルの読み書き** | 止まらぬ。`[automount]` の物で、`[interop]` ではない(公式。`/mnt/c` は残る) | `/etc/wsl.conf` に `[automount]` が無く既定のまま(**実測**)。公式の文書。切った後も `/mnt/d` が見える(**殿の実測**) | ― |
 
 リポジトリの `.sh` を `.exe`・`powershell`・`cmd.exe`・`wslpath`・`/mnt/c`・`clip.exe` で探すと、当たるのは `shutsujin_departure.sh`・`first_setup.sh` と、`scripts/inbox_watcher.sh:4382` のコメント 1 行(「WSL2 の `/mnt/c/` は inotify の事象を落とすことがある」という説明で、呼びではない)だけ(陣の実測)。
