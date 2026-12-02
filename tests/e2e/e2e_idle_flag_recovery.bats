@@ -4,7 +4,7 @@
 # ═══════════════════════════════════════════════════════════════
 # Validates:
 #   A) /clear processing restores idle flag (IDLE_FLAG_DIR)
-#   B) stale busy recovery can force idle flag creation
+#   B) a long-busy agent with long-unread mail gets no keys and no /clear; delivery waits until idle
 # ═══════════════════════════════════════════════════════════════
 
 # bats file_tags=e2e
@@ -97,15 +97,14 @@ wait_for_log() {
     rm -rf "$flag_dir"
 }
 
-# ═══ E2E-010-B: stale busy recovery forces idle flag ═══
+# ═══ E2E-010-B: long busy never forces a /clear; delivery waits ═══
 
-@test "E2E-010-B: stale busy recovery forces idle flag creation" {
+@test "E2E-010-B: long-busy agent gets no /clear and receives the task after it is idle" {
     local ashigaru1_pane
     ashigaru1_pane=$(pane_target 1)
     local flag_dir log_file watcher_pid first_unread_seen
 
     flag_dir="$(mktemp -d "${E2E_SCRATCH:?E2E_SCRATCH unset}/e2e_idle_flags_stale_XXXXXX")"
-    local ashigaru_idle_flag="$flag_dir/shogun_idle_ashigaru1"
     first_unread_seen=$(( $(date +%s) - 420 ))
 
     # Start mock in busy state before unread messages arrive.
@@ -122,18 +121,23 @@ wait_for_log() {
     watcher_pid=$(
         IDLE_FLAG_DIR="$flag_dir" \
         FIRST_UNREAD_SEEN="$first_unread_seen" \
-        bash "$E2E_QUEUE/scripts/inbox_watcher.sh" "ashigaru1" "$ashigaru1_pane" "copilot" \
+        INOTIFY_TIMEOUT=5 \
+        bash "$E2E_QUEUE/scripts/inbox_watcher.sh" "ashigaru1" "$ashigaru1_pane" "claude" \
             > "$log_file" 2>&1 &
         echo $!
     )
 
-    run wait_for_log "$log_file" "forcing idle flag"
+    # Unread for "420s" (past the /clear phase) while the pane is working: the /clear is withheld.
+    run wait_for_log "$log_file" "[BUSY-GUARD] ESCALATION Phase 3 withheld for ashigaru1"
     assert_success
 
-    run wait_for_file_within "$ashigaru_idle_flag" 10
-    assert_success
+    # Nothing has been typed into the pane, and the removed stale-busy recovery stays removed.
+    run grep -E "SEND-KEYS|CONTEXT-RESET. Sending|forcing idle flag|stale busy recovery" "$log_file"
+    assert_failure
+    assert_yaml_field "$E2E_QUEUE/queue/tasks/ashigaru1.yaml" "task.status" "assigned"
 
-    run wait_for_yaml_value "$E2E_QUEUE/queue/tasks/ashigaru1.yaml" "task.status" "done" 45
+    # Once the mock is idle again the task is delivered.
+    run wait_for_yaml_value "$E2E_QUEUE/queue/tasks/ashigaru1.yaml" "task.status" "done" 60
     assert_success
 
     stop_inbox_watcher "$watcher_pid"

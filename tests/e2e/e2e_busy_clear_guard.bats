@@ -66,7 +66,7 @@ wait_for_log() {
         "$E2E_QUEUE/queue/tasks/ashigaru1.yaml"
 
     # Keep mock in busy state before clear_command arrives.
-    send_to_pane "$ashigaru1_pane" "busy_hold 2"
+    send_to_pane "$ashigaru1_pane" "busy_hold 12"
     sleep 2
 
     tmux set-option -p -t "$ashigaru1_pane" @agent_cli "copilot"
@@ -92,6 +92,14 @@ wait_for_log() {
     [ "$status" -ne 0 ]
 
     stop_inbox_watcher "$watcher_pid"
+
+    # The mock is shared with the next test: wait until the hold is over and its input line is back.
+    local i
+    for ((i = 0; i < 20; i++)); do
+        [ "$(tmux capture-pane -t "$ashigaru1_pane" -p | grep -v '^[[:space:]]*$' | tail -1)" = "❯" ] && break
+        sleep 1
+    done
+    [ "$i" -lt 20 ]
 }
 
 # ═══ E2E-009-B: clear_command is sent when idle ═══
