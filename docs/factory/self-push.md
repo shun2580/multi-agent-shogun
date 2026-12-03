@@ -12,7 +12,7 @@
 | 押す物 | 本陣の main への fast-forward だけ。force・他のブランチ・他の remote・殿の鍵の道は通さない |
 | 呼ぶ人と時 | 家老。cmd を閉じる時、軍師の QC がすべて PASS の後(`instructions/karo.md`) |
 | 呼ぶ物 | `bash scripts/self_push.sh`(`--dry-run` は push も知らせもせず、押す一覧と判定を出す) |
-| 検査 | 内部語の関門(leak_gate)を押す範囲に当てる。push の時の pre-push が秘匿値の照合と内部語の関門をもう一度走らせる |
+| 検査 | 内部語の関門(leak_gate)を押す範囲に当てる。push の時の pre-push が秘匿値の照合と内部語の関門をもう一度走らせる。本陣に限り、家の路・利用者名・host の名の当たりでは止めず、試験の偽の token 2 件の追加行だけを路と指紋(sha256)の組で通す。語の一覧と、ほかの本物の形の token の検査は効く。他のリポジトリの扱いは変わらない(殿の決め S-60) |
 | 知らせ | push が通るたびに、押した commit の一覧(hash と題)を ntfy で殿へ |
 | 旗 | `config/settings.yaml` の `features.git_push_self_allow`(既定 off) |
 | 登録簿 | `config/projects.yaml` の本陣の項。`push_via_app: true`・`leak_scan: true`。`factory` は付けない(契約・worktree・割り振りに載らない) |
@@ -101,7 +101,7 @@ bash scripts/self_push.sh --dry-run
 
 | 終了コード | 意味 | すること |
 | --- | --- | --- |
-| 1 | 検査で止めた(旗・登録簿・fast-forward・内部語の関門など) | 出力の訳を直す。内部語の関門の当たりは、関門を外して押さず、将軍が殿へ上げる |
+| 1 | 検査で止めた(旗・登録簿・fast-forward・内部語の関門など) | 出力の訳を直す。内部語の関門の当たり(本陣の例外の外の物。語の一覧、ほかの token の形、許した 2 件と違う路の同じ値など)は、関門を外して押さず、将軍が殿へ上げる |
 | 2 | 使い方の誤り | 打ち直す |
 | 3 | `git push` が失敗した(知らせは出ていない) | 出力の訳を直す。別の形で押し直さない |
 | 4 | push は通ったが、知らせか読み返しが失敗した | **押し直さない。** 一覧を手で知らせ、訳を直す |
