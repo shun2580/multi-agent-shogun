@@ -24,6 +24,11 @@
 # force無しの通常pushを`PUSH_APPROVED=1`環境変数経由でのみ通す機構にとどめる
 # (D003の迂回路を新設しない)。
 #
+# Exception for this base repository (features.git_push_self_allow: off|on, default off):
+# when on, exactly one command form that pushes the base's main to the registry entry carrying
+# push_via_app: true passes (conditions: see self_push_allowed below). scripts/self_push.sh
+# reads the same flag; its own internal `git push` is not inspected by this hook (limit above).
+#
 # features.git_push_block_enabled は off|observe|enforce の3値
 # (pretooluse_yaml_guard.shと同方針):
 #   off      … 完全無効化(早期リターン、python起動なし)
@@ -109,6 +114,8 @@ FAIL_MODE="open"
 { [ -f "$SETTINGS" ] && [ -r "$SETTINGS" ]; } || FAIL_MODE="closed"
 FACTORY_ALLOW="off"
 [ "$(read_flag git_push_factory_allow)" = "on" ] && FACTORY_ALLOW="on"
+SELF_ALLOW="off"
+[ "$(read_flag git_push_self_allow)" = "on" ] && SELF_ALLOW="on"
 REGISTRY="${GIT_PUSH_BLOCK_REGISTRY:-$SCRIPT_DIR/config/projects.yaml}"
 FACTORY_ROOT="${GIT_PUSH_BLOCK_FACTORY_ROOT:-/home/nishikawa/worktrees}"
 # closed の時は、明示の `off` 以外(旗の欠落・空・打ち間違い・設定ファイルの欠落)を enforce に
@@ -343,6 +350,94 @@ def factory_push_allowed(cmd, pl):
         return False
 
 
+# ─── Pass condition for the base repository's own main ───
+# Passes only when ALL of the following hold; anything missing, unreadable or raising an
+# exception falls through to the deny below.
+#  (1) the whole command is exactly one statement, words separated by blanks only (no newline):
+#        git [-C <dir>] -c credential.helper= -c credential.helper=<base>/scripts/factory/git-credential-shogun-factory
+#            -c credential.useHttpPath=true push https://github.com/<owner>/<repo>.git main:main
+#      so no force, +refspec, --force-with-lease, --mirror, --tags, --delete, other ref or other remote
+#  (2) the effective directory (-C, else the payload cwd) is the root of the base repository itself
+#      (not a subdirectory, not a linked worktree, not another repository)
+#  (3) exactly one registry entry has push_via_app: true and a path that is the base root; it has
+#      leak_scan: true and default_branch: main, and its remote equals the URL in the command
+#  (4) the effective git config holds nothing that could redirect or widen the push, or bypass the
+#      checks: url.*.insteadOf/pushInsteadOf matching the URL, remote.<URL>.*, URL-scoped credential
+#      helpers, http extra headers, push.followTags / push.recurseSubmodules / submodule.recurse,
+#      and core.hooksPath must be <base>/scripts/githooks (secret-value check and leak gate)
+# Fast-forward is enforced by git itself: the form carries no way to force.
+SELF_PUSH_RE = re.compile(
+    r"git(?:[ \t]+-C[ \t]+(?P<dir>[A-Za-z0-9_./-]+))?"
+    r"[ \t]+-c[ \t]+credential\.helper="
+    r"[ \t]+-c[ \t]+credential\.helper=(?P<helper>[A-Za-z0-9_./-]+)"
+    r"[ \t]+-c[ \t]+credential\.useHttpPath=true"
+    r"[ \t]+push[ \t]+(?P<url>https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\.git)"
+    r"[ \t]+main:main"
+)
+
+
+def self_push_allowed(cmd, pl):
+    if os.environ.get("GP_SELF_ALLOW") != "on":
+        return False
+    try:
+        m = SELF_PUSH_RE.fullmatch(cmd.strip())
+        if not m:
+            return False
+        self_dir = os.path.realpath(os.environ["GP_SELF"])
+        if m.group("helper") != self_dir + "/scripts/factory/git-credential-shogun-factory":
+            return False
+        base = pl.get("cwd") or ""
+        d = m.group("dir") or base
+        if d and not os.path.isabs(d):
+            d = os.path.join(base, d)
+        if not d or not os.path.isabs(d) or os.path.realpath(d) != self_dir:
+            return False
+        if os.path.realpath(_git(self_dir, "rev-parse", "--show-toplevel")) != self_dir:
+            return False
+        common = os.path.realpath(os.path.join(self_dir, _git(self_dir, "rev-parse", "--git-common-dir")))
+        if common != os.path.join(self_dir, ".git"):
+            return False
+        url = m.group("url")
+        import yaml
+        with open(os.environ["GP_REGISTRY"], encoding="utf-8") as f:
+            reg = yaml.safe_load(f)
+        hits = [
+            p for p in reg["projects"]
+            if p.get("push_via_app") is True and p.get("path")
+            and os.path.realpath(os.path.expanduser(p["path"])) == self_dir
+        ]
+        if len(hits) != 1:
+            return False
+        e = hits[0]
+        if e.get("remote") != url or e.get("leak_scan") is not True or e.get("default_branch") != "main":
+            return False
+        hooks_path = None
+        for item in _git(self_dir, "config", "--list", "-z").split("\0"):
+            if not item:
+                continue
+            key, _, value = item.partition("\n")
+            if key.startswith("url.") and key.endswith((".insteadof", ".pushinsteadof")) and url.startswith(value):
+                return False
+            if key.startswith("remote." + url + "."):
+                return False
+            if key.startswith("credential.") and key.count(".") >= 2 and key.endswith(".helper"):
+                return False
+            if key.startswith("http.") and key.endswith(".extraheader"):
+                return False
+            if key in ("push.followtags", "push.recursesubmodules", "submodule.recurse"):
+                return False
+            if key == "core.hookspath":
+                hooks_path = value
+        if not hooks_path:
+            return False
+        hooks_dir = os.path.realpath(os.path.join(self_dir, os.path.expanduser(hooks_path)))
+        if hooks_dir != os.path.join(self_dir, "scripts", "githooks"):
+            return False
+        return os.access(os.path.join(hooks_dir, "pre-push"), os.X_OK)
+    except Exception:
+        return False
+
+
 # ─── 承認判定 ───
 # フック自身のプロセス環境(os.environ)に PUSH_APPROVED=1 が立っているときのみ
 # 承認扱い。command文字列は一切見ない(前置された`PUSH_APPROVED=1`や旧
@@ -351,6 +446,9 @@ if os.environ.get("PUSH_APPROVED") == "1":
     sys.exit(0)
 
 if factory_push_allowed(command, payload):
+    sys.exit(0)
+
+if self_push_allowed(command, payload):
     sys.exit(0)
 
 reason = "PUSH_APPROVED=1 is not set in the hook process environment (only the Lord may set it; a command-string prefix does not count)"
@@ -370,7 +468,7 @@ PYCODE="${PYCODE//__LIB_DIR__/$SCRIPT_DIR/lib}"
 ERR_TMP="$(mktemp)"
 trap 'rm -f "$ERR_TMP"' EXIT
 
-OUTPUT="$(printf '%s' "$INPUT" | GP_FACTORY_ALLOW="$FACTORY_ALLOW" GP_ROOT="$FACTORY_ROOT" GP_SELF="$SCRIPT_DIR" GP_REGISTRY="$REGISTRY" timeout 4 "$PYTHON_BIN" -c "$PYCODE" 2>"$ERR_TMP")"
+OUTPUT="$(printf '%s' "$INPUT" | GP_FACTORY_ALLOW="$FACTORY_ALLOW" GP_SELF_ALLOW="$SELF_ALLOW" GP_ROOT="$FACTORY_ROOT" GP_SELF="$SCRIPT_DIR" GP_REGISTRY="$REGISTRY" timeout 4 "$PYTHON_BIN" -c "$PYCODE" 2>"$ERR_TMP")"
 PY_EXIT=$?
 
 # ─── ログ形式(pretooluse_yaml_guard.shに倣う): 1評価1行・追記型・
