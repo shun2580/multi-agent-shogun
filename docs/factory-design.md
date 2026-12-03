@@ -69,7 +69,7 @@ GitHub など外部のサービスの使い方は、業界標準のベストプ�
   - これ以外は将軍が推しの道で決めて進め、`mandate/decisions_journal.md` に記し、完了の報告に「こう決めた」と書く。殿は後から覆せ、覆したら陣が戻す
   - 迷えば軍師に点検させ、それでも割れた時だけ殿へ上げる。`lord_reports` の `decision` は 6 つに当たる物だけ
   - D001〜D008(破壊的操作)の禁と、他のリポジトリの push・公開の扱い(F007)は、6 つとは別に残る
-- peak-sim(Public・PHP)の `security` 検査の道具(将軍の決め、cmd_363、2026-12-03。後から殿が覆せる。journal の S-58): 秘匿値=gitleaks(CLI を直に使う。gitleaks-action は組織での利用に許諾が要るゆえ使わぬ)/コードの脆弱性=Semgrep CE(PHP の規則)/依存=composer audit/ワークフローの定義=actionlint と zizmor/PHPStan は CI(試験)の側/CodeQL は PHP を対象にせぬゆえ採らぬ。軍師が出典を確かめ中(subtask_364c)=確かめの結果は後で家老が足す
+- peak-sim(Public・PHP)の `security` 検査の道具(将軍の決め、cmd_363、2026-12-03。後から殿が覆せる。journal の S-58): 秘匿値=gitleaks(CLI を直に使う。gitleaks-action は組織での利用に許諾が要るゆえ使わぬ)/コードの脆弱性=Semgrep CE(PHP の規則)/依存=composer audit/ワークフローの定義=actionlint と zizmor/PHPStan は CI(試験)の側/CodeQL は PHP を対象にせぬゆえ採らぬ。軍師が出典を確かめ中(subtask_364c)=確かめの結果は後で家老が足す。出典の確かめ済み(2026-12-03・subtask_364c): CodeQL は PHP を対象にせぬ(https://codeql.github.com/docs/codeql-overview/supported-languages-and-frameworks/)、Semgrep の規則の許諾は自前の CI での使用が典型(https://semgrep.dev/legal/rules-license)
 
 ### 対象範囲
 
