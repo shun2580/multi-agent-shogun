@@ -8,7 +8,7 @@
 1. **dark / light を付ける先**: 設計書は「ダーク/ライト」を PR の分類(自動マージか殿の受け入れか)として書き、契約の `class_hint` は見込みとしてフォームの値に持つ。この案は **dark・light は PR に付ける**(分類の結果)。契約の issue には付けぬ。issue にも付けたければ、PR 側と名が重なる点(GitHub の label は repo で共通)を踏まえて決める
 2. **状態ラベルの数**: 設計書は「contract・dark・light・escalated など」と書く。この案は 5 つに絞った(下の表)。「実装中・レビュー中・完了」を表す label は、GitHub 自身の issue/PR の状態(open/closed・draft・merged)で足りるとして**足さぬ**。足したければ殿が決める
 3. **名と色**: 名は英小文字(`approved`・`contract`・`dark`・`light`・`escalated`)。色は案で、殿の好みで変えてよい
-4. **`approved` の守り**: GitHub の label は write・triage の権限を持つ者なら誰でも付け外せる(この文は GitHub の公式の記述を確かめておらぬ。権限の細目は未確認)。GitHub App(Issues の write を持つ)も付けられる。よって「殿だけ」は GitHub の権限では強制できず、設計書のとおり**割り振りのスクリプトが、付けたのが殿のアカウントかを GitHub の記録(issue のイベントの記録)で確かめる**ことで守る。これが誰の記録に基づくかの実装は別のサブタスク(スクリプト側)で、ここでは決めぬ
+4. **`approved` の守り**: GitHub の label は write・triage の権限を持つ者なら誰でも付け外せる(この文は GitHub の公式の記述を確かめておらぬ。権限の細目は未確認)。GitHub App(Issues の write を持つ)も付けられる。よって「殿だけ」は GitHub の権限では強制できず、設計書のとおり**割り振りのスクリプトが、付けたのが殿のアカウントかを GitHub の記録(issue のイベントの記録)で確かめる**ことで守る。実装は `scripts/factory/assign-contract`(登録簿の `approver` と、issue のイベントの `approved` の最後の付け外しを照らす。`contract` ラベルも要る)
 
 ## ラベルの一覧
 

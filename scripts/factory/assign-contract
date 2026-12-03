@@ -1,0 +1,245 @@
+#!/usr/bin/python3 -I
+"""assign-contract: check who approved a contract issue, then create its worktree.
+
+Usage: assign-contract <project_id> <issue number> <short name>
+
+The gate in front of scripts/factory/worktree.sh. Nothing is created unless
+all of the following hold; anything that cannot be read or judged stops here
+(fail-closed):
+
+  - the project is in the registry (config/projects.yaml) with factory: true,
+    a https://github.com/<owner>/<repo> remote and an 'approver' (the GitHub
+    login whose approval counts)
+  - the issue is an open issue (not a pull request) of that repository
+  - it carries the 'contract' label and the 'approved' label right now
+  - in the issue events, the latest labeled/unlabeled event of 'approved' is
+    'labeled', its actor is a User whose login equals the approver, and it was
+    not performed through a GitHub App
+
+GitHub is read through scripts/factory/gh-factory (a short-lived GitHub App
+token), with GET requests only. This script writes nothing to GitHub.
+
+On success the only line on standard output is the worktree path printed by
+'worktree.sh create'. This is a step of the procedure, not a security
+boundary: a caller can still run worktree.sh directly.
+
+Override for tests: SHOGUN_FACTORY_REGISTRY (same variable as worktree.sh).
+
+Exit status: 0 = worktree created / 1 = stopped ('ERROR: ...' on standard
+error) / 2 = wrong usage.
+"""
+import json
+import os
+import re
+import subprocess
+import sys
+
+import yaml
+
+NAME = "assign-contract"
+APPROVED_LABEL = "approved"
+CONTRACT_LABEL = "contract"
+PER_PAGE = 100
+MAX_PAGES = 20
+API_TIMEOUT_SECONDS = 60
+
+SCRIPT_DIR = os.path.dirname(os.path.realpath(__file__))
+SHOGUN_ROOT = os.path.dirname(os.path.dirname(SCRIPT_DIR))
+GH_FACTORY = os.path.join(SCRIPT_DIR, "gh-factory")
+WORKTREE_SH = os.path.join(SCRIPT_DIR, "worktree.sh")
+
+PROJECT_ID_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._-]*")
+ISSUE_RE = re.compile(r"[1-9][0-9]{0,8}")
+REMOTE_RE = re.compile(
+    r"https://github\.com/([A-Za-z0-9][A-Za-z0-9-]*)/([A-Za-z0-9._-]+?)(?:\.git)?/?"
+)
+LOGIN_RE = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})")
+TIMESTAMP_RE = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z")
+
+
+class Stop(Exception):
+    """A reason not to assign the contract."""
+
+
+def load_project(registry, project_id):
+    """Return (owner, repo, approver) of a factory project."""
+    try:
+        with open(registry, encoding="utf-8") as handle:
+            document = yaml.safe_load(handle)
+    except (OSError, UnicodeError, yaml.YAMLError) as error:
+        raise Stop("cannot read the registry %s: %s" % (registry, one_line(str(error))))
+    projects = document.get("projects") if isinstance(document, dict) else None
+    if not isinstance(projects, list):
+        raise Stop("the registry has no 'projects' list")
+    hits = [p for p in projects if isinstance(p, dict) and str(p.get("id")) == project_id]
+    if not hits:
+        raise Stop("project '%s' is not in the registry" % project_id)
+    if len(hits) > 1:
+        raise Stop("project '%s' is listed more than once in the registry" % project_id)
+    project = hits[0]
+    if project.get("factory") is not True:
+        raise Stop("project '%s' is not a factory project (factory: true is required)" % project_id)
+    remote = project.get("remote")
+    match = REMOTE_RE.fullmatch(remote.strip()) if isinstance(remote, str) else None
+    if match is None or match.group(2) in (".", ".."):
+        raise Stop("project '%s' needs a 'remote' of the form https://github.com/<owner>/<repo>.git" % project_id)
+    approver = project.get("approver")
+    if not isinstance(approver, str) or not LOGIN_RE.fullmatch(approver):
+        raise Stop("project '%s' has no usable 'approver' (a GitHub login) in the registry" % project_id)
+    return match.group(1), match.group(2), approver
+
+
+def one_line(text, limit=300):
+    return " / ".join(line.strip() for line in text.splitlines() if line.strip())[:limit]
+
+
+def api_get(project_id, path):
+    """GET one API path through gh-factory. Return (has_next_page, parsed body)."""
+    env = dict(os.environ)
+    # debug output of gh would mix request details into the messages
+    env.pop("GH_DEBUG", None)
+    env.pop("DEBUG", None)
+    command = [GH_FACTORY, project_id, "api", "--include", "--method", "GET", path]
+    try:
+        result = subprocess.run(command, env=env, stdin=subprocess.DEVNULL,
+                                capture_output=True, timeout=API_TIMEOUT_SECONDS)
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise Stop("cannot read %s: %s" % (path, type(error).__name__))
+    if result.returncode != 0:
+        detail = one_line(result.stderr.decode("utf-8", "replace"))
+        raise Stop("cannot read %s (exit %d): %s" % (path, result.returncode, detail))
+    parts = re.split(rb"\r?\n\r?\n", result.stdout, maxsplit=1)
+    if len(parts) != 2:
+        raise Stop("cannot read %s: the response has no header block" % path)
+    headers = parts[0].decode("iso-8859-1").splitlines()
+    if not headers or not re.match(r"HTTP/\S+ 200\b", headers[0]):
+        raise Stop("cannot read %s: the response is not '200'" % path)
+    has_next = any(
+        line.lower().startswith("link:") and re.search(r'rel\s*=\s*"?next\b', line)
+        for line in headers[1:]
+    )
+    try:
+        body = json.loads(parts[1].decode("utf-8"))
+    except (UnicodeError, ValueError):
+        raise Stop("cannot read %s: the body is not JSON" % path)
+    return has_next, body
+
+
+def label_name(label):
+    if not isinstance(label, dict) or not isinstance(label.get("name"), str):
+        raise Stop("a label without a readable name; cannot judge")
+    # GitHub label names do not differ by case alone
+    return label["name"].lower()
+
+
+def check_issue(project_id, owner, repo, number):
+    path = "repos/%s/%s/issues/%d" % (owner, repo, number)
+    _, issue = api_get(project_id, path)
+    if not isinstance(issue, dict) or issue.get("number") != number:
+        raise Stop("the response for %s is not issue #%d" % (path, number))
+    repository = issue.get("repository_url")
+    if not isinstance(repository, str) or \
+            not repository.lower().endswith(("/repos/%s/%s" % (owner, repo)).lower()):
+        raise Stop("issue #%d does not belong to %s/%s" % (number, owner, repo))
+    if "pull_request" in issue:
+        raise Stop("#%d is a pull request, not a contract issue" % number)
+    if issue.get("state") != "open":
+        raise Stop("issue #%d is not open" % number)
+    labels = issue.get("labels")
+    if not isinstance(labels, list):
+        raise Stop("issue #%d has no readable label list" % number)
+    names = {label_name(label) for label in labels}
+    for wanted in (CONTRACT_LABEL, APPROVED_LABEL):
+        if wanted not in names:
+            raise Stop("issue #%d does not have the '%s' label" % (number, wanted))
+
+
+def read_events(project_id, owner, repo, number):
+    """Return every event of the issue, or stop; a partial list is never used."""
+    events = []
+    for page in range(1, MAX_PAGES + 1):
+        path = "repos/%s/%s/issues/%d/events?per_page=%d&page=%d" % (owner, repo, number, PER_PAGE, page)
+        has_next, body = api_get(project_id, path)
+        if not isinstance(body, list) or not all(isinstance(e, dict) for e in body):
+            raise Stop("cannot read %s: the body is not a list of events" % path)
+        events.extend(body)
+        if not has_next:
+            return events
+    raise Stop("issue #%d has more than %d pages of events; not judging a partial list" % (number, MAX_PAGES))
+
+
+def check_approval(events, number, approver):
+    history = []
+    for event in events:
+        kind = event.get("event")
+        if not isinstance(kind, str):
+            raise Stop("an event without a type; cannot judge")
+        if kind not in ("labeled", "unlabeled"):
+            continue
+        if label_name(event.get("label")) != APPROVED_LABEL:
+            continue
+        created, event_id = event.get("created_at"), event.get("id")
+        if not isinstance(created, str) or not TIMESTAMP_RE.fullmatch(created) \
+                or type(event_id) is not int:
+            raise Stop("an '%s' event without a readable time and id; cannot judge" % APPROVED_LABEL)
+        history.append((created, event_id, event))
+    if not history:
+        raise Stop("no event shows who added '%s' to issue #%d" % (APPROVED_LABEL, number))
+    latest = max(history, key=lambda item: item[:2])[2]
+    if latest["event"] != "labeled":
+        raise Stop("'%s' was removed after it was last added to issue #%d" % (APPROVED_LABEL, number))
+    actor = latest.get("actor")
+    if not isinstance(actor, dict):
+        raise Stop("the actor who added '%s' is unknown" % APPROVED_LABEL)
+    if actor.get("type") != "User":
+        raise Stop("'%s' was added by an actor of type %r, not by a user" % (APPROVED_LABEL, actor.get("type")))
+    if actor.get("login") != approver:
+        raise Stop("'%s' was added by %r, who is not the approver" % (APPROVED_LABEL, actor.get("login")))
+    if latest.get("performed_via_github_app") is not None:
+        raise Stop("'%s' was added through a GitHub App, not by the approver directly" % APPROVED_LABEL)
+
+
+def create_worktree(project_id, number, short_name):
+    command = ["bash", WORKTREE_SH, "create", project_id, str(number), short_name]
+    result = subprocess.run(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE)
+    if result.returncode != 0:
+        raise Stop("worktree.sh create failed (exit %d, see above)" % result.returncode)
+    lines = result.stdout.decode("utf-8", "surrogateescape").splitlines()
+    if len(lines) != 1 or not lines[0].startswith("/"):
+        raise Stop("worktree.sh create did not print exactly one path")
+    return lines[0]
+
+
+def assign(project_id, issue, short_name):
+    if not PROJECT_ID_RE.fullmatch(project_id) or ".." in project_id:
+        raise Stop("invalid project_id: %r" % project_id)
+    if not ISSUE_RE.fullmatch(issue):
+        raise Stop("invalid issue number: %r (a positive integer is required)" % issue)
+    number = int(issue)
+    registry = os.environ.get("SHOGUN_FACTORY_REGISTRY") \
+        or os.path.join(SHOGUN_ROOT, "config", "projects.yaml")
+    owner, repo, approver = load_project(registry, project_id)
+    check_issue(project_id, owner, repo, number)
+    check_approval(read_events(project_id, owner, repo, number), number, approver)
+    return create_worktree(project_id, number, short_name)
+
+
+def main(argv):
+    if len(argv) != 3:
+        print("usage: %s <project_id> <issue number> <short name>" % NAME, file=sys.stderr)
+        return 2
+    try:
+        path = assign(*argv)
+    except Stop as reason:
+        print("ERROR: %s: %s" % (NAME, reason), file=sys.stderr)
+        return 1
+    except Exception as error:  # whatever went wrong, do not pass
+        print("ERROR: %s: unexpected failure: %s: %s" % (NAME, type(error).__name__, one_line(str(error))),
+              file=sys.stderr)
+        return 1
+    print(path)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
