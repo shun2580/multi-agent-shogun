@@ -179,6 +179,7 @@ scripts/seo_qc.sh
 !scripts/done.sh
 !scripts/lord_reports.sh
 !scripts/push_notice.sh
+!scripts/self_push.sh
 !scripts/run_e2e_isolated.sh
 !scripts/model_audit.sh
 !scripts/model_audit_selftest.sh
