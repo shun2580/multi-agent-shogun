@@ -351,3 +351,53 @@ notices()  {
     cycle 600
     [[ "$output" == *"duplicate clear_command merged into the pending one"* ]]
 }
+
+@test "T-HC-18: while a /clear is pending after a failed resend, no wake-up and no escalation keys go out" {
+    put_inbox clear_command redo task_assigned "read the task"
+    screen_working
+    cycle 0
+    screen_idle
+    cycle 30 HC_ON_KEY=/clear HC_THEN_SCREEN='done.\n❯ x/clear\n'
+    [[ "$output" == *"[CLEAR-RESEND-FAIL]"* ]]
+    pending clear
+    # the pane reads idle again, but the retry wait is still running
+    screen_idle
+    : > "$KEYS"
+    touch "$ROOT/flags/shogun_idle_ashigaru9"
+    cycle 200
+    cat "$KEYS"
+    [ ! -s "$KEYS" ]    # no C-u, no inbox nudge, no Enter
+    [[ "$output" == *"[HELD-NUDGE-WAIT] agent=ashigaru9 unread=1"* ]]
+    pending clear
+    # unread for long enough to reach the last escalation stage: still no keys
+    run_watcher 300 "FIRST_UNREAD_SEEN=$((T0 - 1000)); process_unread timeout"
+    [ ! -s "$KEYS" ]
+    [[ "$output" != *"ESCALATION"* ]]
+    [[ "$output" == *"[HELD-NUDGE-WAIT]"* ]]
+    # the wait is over: the /clear goes out first, and wake-ups work again afterwards
+    cycle 330
+    [ "$(sent /clear)" -eq 1 ]
+    ! pending clear
+    : > "$KEYS"
+    screen_idle
+    touch "$ROOT/flags/shogun_idle_ashigaru9"
+    run_watcher 400 'NEW_CONTEXT_SENT=1; process_unread timeout'
+    [[ "$output" != *"[HELD-NUDGE-WAIT]"* ]]
+    grep -q '^inbox' "$KEYS"
+}
+
+@test "T-HC-19: while a /model is pending after a failed resend, the task is not started on the old model" {
+    put_inbox model_switch "/model opus" task_assigned "read the task"
+    screen_working
+    cycle 0
+    screen_idle
+    cycle 30 HC_ON_KEY='/model opus' HC_THEN_SCREEN='done.\n❯ x/model opus\n'
+    [[ "$output" == *"[MODEL-RESEND-FAIL]"* ]]
+    screen_idle
+    : > "$KEYS"
+    touch "$ROOT/flags/shogun_idle_ashigaru9"
+    cycle 200
+    [ ! -s "$KEYS" ]
+    [[ "$output" == *"[HELD-NUDGE-WAIT]"* ]]
+    pending model
+}

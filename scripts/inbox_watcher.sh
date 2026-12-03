@@ -4282,6 +4282,15 @@ for s in data.get('specials', []):
             return 0
         fi
 
+        # A command that is still unsent goes first: a wake-up now would start the next task in the old
+        # context (or on the old model), and the late command would then land in the middle of that work.
+        # The Stop hook may still deliver; the overdue notice reports a long wait.
+        if [ "$AGENT_ID" != "shogun" ] && _held_any; then
+            FIRST_UNREAD_SEEN=$now  # the escalation clock does not run while waiting
+            echo "[$(date)] [HELD-NUDGE-WAIT] agent=$AGENT_ID unread=$normal_count — a command is still pending; no wake-up or escalation this cycle" >&2
+            return 0
+        fi
+
         # ─── Context reset before new task ───
         # Send /new or /clear once when task_assigned is first detected,
         # to clear stale context from the previous task.
@@ -4392,10 +4401,6 @@ for s in data.get('specials', []):
                     # cmd_231 工程B: 画面が待機中のプロンプトと言い切れず見送られた(return 1)ときは、送った扱いにしない
                     # (時計も cooldown も動かさず、次の周期で見直す。長く続けば busy_guard_tick が殿へ知らせる)。
                     if send_cli_command "/clear" && [ "$SEND_BUSY_SKIPPED" != "1" ]; then
-                        if _held_exists clear; then
-                            echo "[$(date)] [CLEAR-HELD-DONE] agent=$AGENT_ID — the escalation /clear fulfils the pending one" >&2
-                            _held_done clear
-                        fi
                         LAST_CLEAR_TS=$now
                         FIRST_UNREAD_SEEN=0  # Reset — will re-detect on next cycle
                         NEW_CONTEXT_SENT=0
