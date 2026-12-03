@@ -260,6 +260,44 @@ if [[ ! -f "$gate" ]] || ! command -v python3 >/dev/null 2>&1; then
 fi
 python3 -I "$gate" check "$@" < "$stdin_copy" || exit 1
 
+# ---- 通しの 1 行: 全ての確かめ(下の連鎖先を含む)を通り、終了コード 0 で終わる時にだけ、何を通したかを ref ごとに標準エラーへ出す ----
+# 行はここで組み(置場の値を含む字を伏せる判定に $vals が要る・下で消す)、出すのは終了時の1か所だけ。
+no_userinfo() { # $1=remote の名か URL → user:pass@ を除いた形(URL を直に指す push では remote の名も URL になる)
+    local u="$1" re='^(([A-Za-z0-9+.-]+::)?[A-Za-z][A-Za-z0-9+.-]*://)(.*)$' scheme rest auth head
+    if [[ "$u" =~ $re ]]; then
+        scheme="${BASH_REMATCH[1]}"
+        rest="${BASH_REMATCH[3]}"
+        auth="${rest%%[/?#]*}"
+        printf '%s%s%s' "$scheme" "${auth##*@}" "${rest:${#auth}}"
+        return
+    fi
+    head="${u%%/*}"   # scp 形 [user@]host:path は、最初の / より前に @ と、その後ろの : がある
+    if [[ "$head" == *@*:* ]]; then
+        printf '%s%s' "${head##*@}" "${u:${#head}}"
+    else
+        printf '%s' "$u"
+    fi
+}
+show_plain() { # $1=字。置場の値を含むときは伏せる
+    if ref_has_secret "$1"; then
+        echo "<withheld: contains a secret value>"
+    else
+        printf '%s' "$1"
+    fi
+}
+pass_remote="$(show_plain "$(no_userinfo "$remote_name")")"
+pass_url="$(show_plain "$(no_userinfo "${2:-}")")"
+passed=()
+while read -r local_ref local_sha remote_ref remote_sha; do
+    tip="${local_sha:0:12}"
+    is_zero "$local_sha" && tip=deleted
+    # 削除する ref の名は上の照合を通っていないので、ここでも show_ref を通す
+    passed+=("pre-push: passed $pass_remote $pass_url $(show_ref "$remote_ref") $tip")
+done < "$stdin_copy"
+(( ${#passed[@]} )) || passed=("pre-push: passed $pass_remote nothing to push")
+# 信号で打ち切られた時も EXIT の trap は $?=0 で走るので、exit の文で終わった時に限る
+trap '(( $? == 0 )) && [[ $BASH_COMMAND == "exit "* ]] && printf "%s\n" "${passed[@]}" >&2; rm -rf "$tmpdir"' EXIT
+
 # ---- 連鎖: そのリポジトリ自身の pre-push があれば同じ引数・同じ stdin で呼び、終了コードに従う ----
 rm -f "$keys" "$vals"   # 値を含む一時ファイルを連鎖先の実行前に消す
 gcd="$(git rev-parse --git-common-dir 2>/dev/null)" && gcd="$(cd "$gcd" 2>/dev/null && pwd -P)" || exit 0
