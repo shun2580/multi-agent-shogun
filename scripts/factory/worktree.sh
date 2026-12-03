@@ -15,6 +15,11 @@
 #   - issue番号は正の整数、短い名は小文字・数字・ハイフン(先頭は英数・最大 40 字)。それ以外(空白・/・..・大文字など)は止める
 #   - 作業場所が既にある・ブランチ ctr-<issue番号>-* が既にある(別の名でも)なら止める
 #   - fetch はせぬ(GitHub へ繋がぬ。手元の default_branch から切る)
+#   - 登録簿の remote が https://github.com/<owner>/<repo>.git で、repo に origin がある時は、その worktree だけに
+#     push の設定を入れる(push 先=登録簿の remote・credential helper は git-credential-shogun-factory だけ)。
+#     repo の設定に足すのは extensions.worktreeConfig=true の 1 つだけで、元の作業場所の push 先・helper は変わらぬ。
+#     条件に当たらぬ時は入れずに理由を標準エラーへ出す(その worktree からの push は hook が通さぬ)。
+#     入れた後の push 先が登録簿の remote 1 つにならぬ時は止める(worktree とブランチは残る。remove で片付ける)
 #   - 成功したら作った worktree の絶対パスを標準出力に 1 行だけ出す
 #
 # remove:
@@ -48,8 +53,8 @@ usage() {
     exit 2
 }
 
-# ── 登録簿から project の path・default_branch・factory を引く ─────────────────
-# 成功: 大域変数 PROJ_PATH / DEFAULT_BRANCH を設定。失敗: die。
+# ── 登録簿から project の path・default_branch・factory・remote を引く ─────────
+# 成功: 大域変数 PROJ_PATH / DEFAULT_BRANCH / REMOTE(無ければ空)を設定。失敗: die。
 lookup_project() {
     local pid="$1" out rc
     [ -f "$REGISTRY" ] || die "registry not found: $REGISTRY"
@@ -83,6 +88,8 @@ for key in ("path", "default_branch"):
         sys.exit(3)
 print(p["path"].strip())
 print(p["default_branch"].strip())
+remote = p.get("remote")
+print(remote.strip() if isinstance(remote, str) else "")
 PY
     )"
     rc=$?
@@ -90,6 +97,7 @@ PY
     [ "$rc" -eq 0 ] || die "cannot use project '$pid' (see above)"
     PROJ_PATH="$(printf '%s\n' "$out" | sed -n '1p')"
     DEFAULT_BRANCH="$(printf '%s\n' "$out" | sed -n '2p')"
+    REMOTE="$(printf '%s\n' "$out" | sed -n '3p')"
     [ -n "$PROJ_PATH" ] && [ -n "$DEFAULT_BRANCH" ] || die "registry returned an empty path/default_branch for '$pid'"
     case "$PROJ_PATH" in
         /*) ;;
@@ -126,13 +134,47 @@ validate_name() {
     esac
 }
 
-# ── 足軽2 の credential helper を worktree に結ぶ設定を入れる場所の目印 ──────────
-# TODO(cmd_333・足軽2 の報告待ち): git-credential-shogun-factory の冒頭にある『worktree ごとの設定の雛形』
-#   (extensions.worktreeConfig と credential.helper の並び・credential.useHttpPath・core.askPass)をここで入れるか、
-#   足軽2 の報告を見て決める。それまでは何も入れぬ(殿の ~/.gitconfig にも触れぬ)。呼ぶ場所は create の最後。
+# ── worktree だけの push の設定(App の身元で登録簿の HTTPS へ) ───────────────────
+# git-credential-shogun-factory の冒頭の『worktree ごとの設定の雛形』に、push 先(remote.origin.pushurl)を足した物。
+# repo の共通の設定に書くのは extensions.worktreeConfig=true だけ。ほかはすべて --worktree(その worktree の
+# config.worktree)に書く。元の作業場所の remote・helper と、利用者の global の設定は変えぬ。
+# 戻り値: 0=入れた、または対象でない(理由を標準エラーへ) / 1=入れ切れなかった
 configure_worktree_credentials() {
-    local _worktree="$1"
-    : "$_worktree"
+    local worktree="$1" repo helper urls
+    repo="$(basename "$PROJ_PATH")"
+    helper="$SCRIPT_DIR/git-credential-shogun-factory"
+
+    if ! { [[ "$REMOTE" =~ ^https://github\.com/[A-Za-z0-9_.-]+/([A-Za-z0-9_.-]+)\.git$ ]] \
+           && [ "${BASH_REMATCH[1]}" = "$repo" ]; }; then
+        echo "worktree.sh: push settings not applied: the registry has no https://github.com/<owner>/$repo.git remote" >&2
+        return 0
+    fi
+    if ! git -C "$PROJ_PATH" config --local --get remote.origin.url >/dev/null; then
+        echo "worktree.sh: push settings not applied: $PROJ_PATH has no remote 'origin'" >&2
+        return 0
+    fi
+    # extensions.worktreeConfig を入れると、共通の設定の core.worktree・core.bare=true は移し替えが要る(git-worktree(1))
+    if [ "$(git -C "$PROJ_PATH" config --local --type=bool --get extensions.worktreeConfig)" != "true" ]; then
+        if git -C "$PROJ_PATH" config --local --get core.worktree >/dev/null \
+           || [ "$(git -C "$PROJ_PATH" config --local --type=bool --get core.bare)" = "true" ]; then
+            echo "worktree.sh: cannot enable extensions.worktreeConfig: $PROJ_PATH sets core.worktree or core.bare=true" >&2
+            return 1
+        fi
+        git -C "$worktree" config extensions.worktreeConfig true || return 1
+    fi
+
+    # helper の並びは、空値で消してから自分だけを足す(順が要る)
+    git -C "$worktree" config --worktree --add credential.helper '' || return 1
+    git -C "$worktree" config --worktree --add credential.helper "$helper" || return 1
+    git -C "$worktree" config --worktree credential.useHttpPath true || return 1
+    git -C "$worktree" config --worktree core.askPass '' || return 1
+    git -C "$worktree" config --worktree remote.origin.pushurl "$REMOTE" || return 1
+
+    urls="$(git -C "$worktree" remote get-url --push --all origin)" || return 1
+    if [ "$urls" != "$REMOTE" ]; then
+        echo "worktree.sh: the effective push URL(s) of origin are not exactly the registry remote $REMOTE" >&2
+        return 1
+    fi
     return 0
 }
 
@@ -158,7 +200,8 @@ do_create() {
     if ! git -C "$PROJ_PATH" worktree add -b "$branch" "$wt" "$DEFAULT_BRANCH" >&2; then
         die "git worktree add failed (nothing was created that this script knows of)"
     fi
-    configure_worktree_credentials "$wt"
+    configure_worktree_credentials "$wt" \
+        || die "worktree $wt and branch $branch were created, but the push settings were not completed (see above); clean up with: worktree.sh remove $pid $issue"
     printf '%s\n' "$wt"
 }
 

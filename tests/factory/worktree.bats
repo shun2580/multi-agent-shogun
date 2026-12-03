@@ -321,6 +321,126 @@ teardown() {
     [[ "$stderr" == *"not a factory project"* ]]
 }
 
+# ── worktree だけの push の設定 ──────────────────────────────────────────────
+
+# origin が SSH の製品 repo と、HTTPS の remote を持つ登録簿を作る(接続はせぬ)
+setup_https_project() {
+    SSH_URL=git@github-lord:lord/demo-app.git
+    HTTPS_URL=https://github.com/lord/demo-app.git
+    git -C "$DEMO" remote add origin "$SSH_URL"
+    cat > "$BASE/projects.yaml" <<EOF
+projects:
+  - id: demo
+    path: "$DEMO"
+    factory: true
+    default_branch: main
+    remote: "$HTTPS_URL"
+EOF
+}
+
+# push の止めの hook に呼びの字を渡して verdict を読む(push は走らぬ)。
+# 本陣の中の .work/ は hook が本陣の下として拒むゆえ、hook の写しを別の偽の本陣に置く
+hook_verdict() {  # <cwd> <command>
+    local self="$BASE/self"
+    if [ ! -d "$self" ]; then
+        mkdir -p "$self/scripts" "$self/lib"
+        cp "$REPO/scripts/pretooluse_git_push_block.sh" "$self/scripts/"
+        cp "$REPO/lib/quote_masking.py" "$self/lib/"
+        ln -s "$REPO/.venv" "$self/.venv"
+        git init -q -b main "$self"
+        printf 'features:\n  git_push_block_enabled: enforce\n  git_push_factory_allow: on\n  git_push_fail_mode: closed\n' > "$BASE/settings.yaml"
+        printf '#!/bin/sh\nexit 0\n' > "$BASE/ntfy.sh"
+    fi
+    python3 -c 'import json,sys; print(json.dumps({"session_id":"t","tool_name":"Bash","cwd":sys.argv[1],"tool_input":{"command":sys.argv[2]}}))' "$1" "$2" > "$BASE/payload.json"
+    run env -u PUSH_APPROVED \
+        GIT_PUSH_BLOCK_SETTINGS="$BASE/settings.yaml" \
+        GIT_PUSH_BLOCK_REGISTRY="$BASE/projects.yaml" \
+        GIT_PUSH_BLOCK_FACTORY_ROOT="$BASE/root" \
+        GIT_PUSH_BLOCK_LOG="$BASE/hook.log" \
+        GIT_PUSH_BLOCK_NTFY_SCRIPT="$BASE/ntfy.sh" \
+        bash "$self/scripts/pretooluse_git_push_block.sh" < "$BASE/payload.json"
+    echo "[$2] @ $1 -> status=$status output=[$output]"
+}
+
+@test "create: HTTPS の remote があれば worktree だけに push の設定が入り、元の作業場所は変わらぬ" {
+    setup_https_project
+    cp "$DEMO/.git/config" "$BASE/config.before"
+    run --separate-stderr bash "$WT" create demo 7 add-thing
+    echo "status=$status stdout=[$output] stderr=[$stderr]"
+    [ "$status" -eq 0 ]
+    W7="$BASE/root/demo-app/ctr-7"
+    [ "$output" = "$W7" ]
+    [ "$(git -C "$W7" remote get-url --push --all origin)" = "$HTTPS_URL" ]
+    [ "$(git -C "$W7" remote get-url --all origin)" = "$SSH_URL" ]
+    [ "$(git -C "$DEMO" remote get-url --push --all origin)" = "$SSH_URL" ]
+    [ "$(git -C "$W7" config --worktree --get-all credential.helper)" = "$(printf '\n%s' "$REPO/scripts/factory/git-credential-shogun-factory")" ]
+    [ "$(git -C "$W7" config --worktree --get credential.useHttpPath)" = "true" ]
+    [ "$(git -C "$W7" config --worktree --get core.askPass)" = "" ]
+    # 共通の設定で増えるのは extensions.worktreeConfig の 2 行だけ
+    diff "$BASE/config.before" "$DEMO/.git/config" > "$BASE/config.diff" || true
+    cat "$BASE/config.diff"
+    [ "$(grep -c '^[<>]' "$BASE/config.diff")" -eq 2 ]
+    grep -q '^> \[extensions\]' "$BASE/config.diff"
+    grep -q '^>[[:space:]]*worktreeConfig = true' "$BASE/config.diff"
+    # 元の作業場所の側には helper も push 先も入らぬ
+    ! git -C "$DEMO" config --local --get-all credential.helper
+    ! git -C "$DEMO" config --local --get-all remote.origin.pushurl
+    [ ! -e "$DEMO/.git/config.worktree" ]
+}
+
+@test "create の後の worktree: hook は ctr の枝の push だけ通し、main と元の作業場所は止める" {
+    setup_https_project
+    run bash "$WT" create demo 7 add-thing
+    [ "$status" -eq 0 ]
+    W7="$BASE/root/demo-app/ctr-7"
+    hook_verdict "$W7" "git push origin ctr-7-add-thing"
+    [ "$status" -eq 0 ]
+    [ -z "$output" ]
+    hook_verdict "$W7" "git push origin main"
+    [[ "$output" == *'"deny"'* ]]
+    hook_verdict "$DEMO" "git push origin ctr-7-add-thing"
+    [[ "$output" == *'"deny"'* ]]
+}
+
+@test "create: 2 本目の worktree にも同じ設定が入る(extensions が既に在る repo)" {
+    setup_https_project
+    run bash "$WT" create demo 7 add-thing
+    [ "$status" -eq 0 ]
+    run --separate-stderr bash "$WT" create demo 8 other-thing
+    echo "status=$status stderr=[$stderr]"
+    [ "$status" -eq 0 ]
+    [ "$(git -C "$BASE/root/demo-app/ctr-8" remote get-url --push --all origin)" = "$HTTPS_URL" ]
+}
+
+@test "create: 登録簿に HTTPS の remote が無い・origin が無い時は、設定を入れず理由を出す" {
+    run --separate-stderr bash "$WT" create demo 7 add-thing
+    echo "no remote: status=$status stderr=[$stderr]"
+    [ "$status" -eq 0 ]
+    [[ "$stderr" == *"push settings not applied"* ]]
+    ! git -C "$DEMO" config --local --get extensions.worktreeConfig
+    setup_https_project
+    git -C "$DEMO" remote remove origin
+    run --separate-stderr bash "$WT" create demo 8 other-thing
+    echo "no origin: status=$status stderr=[$stderr]"
+    [ "$status" -eq 0 ]
+    [[ "$stderr" == *"no remote 'origin'"* ]]
+    ! git -C "$DEMO" config --local --get extensions.worktreeConfig
+}
+
+@test "create: repo の側に別の pushurl が在り push 先が 1 つにならぬ時は止め、remove で片付く" {
+    setup_https_project
+    git -C "$DEMO" config remote.origin.pushurl "$SSH_URL"
+    run --separate-stderr bash "$WT" create demo 7 add-thing
+    echo "status=$status stdout=[$output] stderr=[$stderr]"
+    [ "$status" -eq 1 ]
+    [ -z "$output" ]
+    [[ "$stderr" == *"not exactly the registry remote"* ]]
+    [ "$(git -C "$DEMO" config --local --get-all remote.origin.pushurl)" = "$SSH_URL" ]
+    run bash "$WT" remove demo 7
+    [ "$status" -eq 0 ]
+    [ ! -e "$BASE/root/demo-app/ctr-7" ]
+}
+
 @test "既定の値は本番(差し替えの環境変数が無ければ本番の根と陣の登録簿)" {
     grep -q 'SHOGUN_FACTORY_REGISTRY:-\$SHOGUN_ROOT/config/projects.yaml' "$WT"
     grep -q 'SHOGUN_FACTORY_WORKTREE_ROOT:-/home/nishikawa/worktrees' "$WT"

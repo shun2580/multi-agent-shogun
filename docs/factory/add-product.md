@@ -276,18 +276,13 @@ sudo -k
 
 ### 4-3. 初の PR でルールセットを見る(将軍が出し、殿が承認する)
 
-worktree を作り、credential helper を結ぶ。`worktree.sh` はこの設定をまだ入れないため、手で打つ。
+worktree を作る。登録簿の `remote` が `https://github.com/<owner>/<repo>.git` で、repo に `origin` がある時は、`worktree.sh` がその worktree だけに push の設定(push 先は登録簿の HTTPS、credential helper は App の物だけ)を入れる。repo の共通の設定に増えるのは `extensions.worktreeConfig=true` だけで、元の作業場所の push 先は変わらない。
 
 ```bash
 cd "$HOME/projects/multi-agent-shogun"
 ID=my-product                                     # 実の id に替える
 WT="$(bash scripts/factory/worktree.sh create "$ID" 1 ruleset-check)"   # 1 は実の issue の番号
-H="$PWD/scripts/factory/git-credential-shogun-factory"
-git -C "$WT" config extensions.worktreeConfig true
-git -C "$WT" config --worktree --add credential.helper ''
-git -C "$WT" config --worktree --add credential.helper "$H"
-git -C "$WT" config --worktree credential.useHttpPath true
-git -C "$WT" config --worktree core.askPass ''
+git -C "$WT" remote get-url --push --all origin   # 登録簿の HTTPS が 1 行だけ出ること
 ```
 
 下の表の PR ごとに worktree を 1 つ作り(issue の番号を変える)、worktree の中で 1 か所を直して、路を名指しして commit する。
@@ -353,7 +348,7 @@ echo "exit=$?"
 | 登録簿の正本 `config/projects.yaml` | 手で書く(1-3) | `scripts/factory/git-credential-shogun-factory:97,100-145`(remote から id)・`scripts/factory/worktree.sh:41,53-86`(path・default_branch)・`scripts/pretooluse_git_push_block.sh:112,319-325`(push 先の一致)・関門・`--add-project` |
 | 登録簿の写し(root 持ち) | `--add-project` が置く | `scripts/factory/issue-token:99-132`(設定の `REGISTRY_PATH`)・`:156-205`(`factory: true` と remote) |
 | 発行の呼び | `scripts/factory/git-credential-shogun-factory:150-155`(git)・`scripts/factory/gh-factory:58-62`(gh) | sudoers の行(製品の id まで固定) |
-| worktree の credential の設定 | **呼ぶ code が無い。** `scripts/factory/worktree.sh:133-137` は空のまま(呼びは `:161`)。4-3 の手で入れる | 雛形は `scripts/factory/git-credential-shogun-factory:26-38` |
+| worktree の push の設定 | `scripts/factory/worktree.sh` の `create` が呼ぶ `configure_worktree_credentials` | 登録簿の `remote`。helper の雛形は `scripts/factory/git-credential-shogun-factory` の頭の注記(push 先の指定は `worktree.sh` が足す) |
 | push の止めの通し条件 | PreToolUse hook | `scripts/pretooluse_git_push_block.sh:110-113`(旗と置き場)・`:265-279`(条件)・`:296-343` |
 
 ## 元に戻す
