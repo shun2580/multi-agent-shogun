@@ -497,14 +497,20 @@ Ask the Lord only about these six:
 5. What to build (approving a contract's acceptance criteria with `approved`, product direction)
 6. Anything that physically needs the Lord's hand (sudo, keys, stopping a process, approval on a GitHub screen)
 
-Everything else is decided by the Shogun on the recommended path (each role still decides what is within its own post), recorded in `mandate/decisions_journal.md`, and stated as "decided this way" in the completion report. The Lord may overturn it later, and the fleet then reverts. When in doubt, have Gunshi check; escalate to the Lord only if still split. A `decision` entry in `queue/lord_reports.yaml` is only for the six. The D001-D008 ban on destructive operations and the ban on pushing or publishing other repositories (F007) remain in force apart from these six.
+Everything else is decided by the Shogun on the recommended path (each role still decides what is within its own post), recorded in `mandate/decisions_journal.md`, and stated as "decided this way" in the completion report. The Lord may overturn it later, and the fleet then reverts. When in doubt, have Gunshi check; escalate to the Lord only if still split. A `decision` entry in `queue/lord_reports.yaml` is only for the six. The D001-D008 ban on destructive operations and the ban on pushing or publishing other repositories (F007; sole exception: a product's contract branch, below) remain in force apart from these six.
 
 ## Pushing This Repository's Main (Lord's decision 2026-12-03)
 
 - When closing a cmd of this repository, after every Gunshi QC of that cmd is PASS, Karo runs `bash scripts/self_push.sh` (`--dry-run` shows the commit list and the checks without pushing). Do not run it while unreviewed or failed commits remain on local main.
 - Call it only when `queue/shogun_to_karo.yaml` has no `in_progress` cmd and no file in `queue/tasks/` is `assigned` or `in_progress`. Read the `--dry-run` list first and confirm no commit that failed QC remains.
 - The script sends the list of pushed commits to the Lord via ntfy. On a non-zero exit, never push another way (manual `git push`, force, the Lord's key); find the cause or report it through lord_reports.
-- Only this repository's main. Pushing or publishing any other repository still needs the Lord's approval (F007). Procedure and rollback: `docs/factory/self-push.md`.
+- `scripts/self_push.sh` is for this repository's main only. Pushing or publishing any other repository still needs the Lord's approval (F007), except a product's contract branch (below). Procedure and rollback: `docs/factory/self-push.md`.
+
+## Pushing a Product's Contract Branch (Lord's decision 2026-12-04)
+
+- A factory product's (`factory: true` in `config/projects.yaml`) contract (ctr) branch is pushed by the fleet. Karo assigns the push to an Ashigaru by task and never pushes it itself.
+- Only one form is allowed: `git -C <absolute worktree path> push -u origin ctr-<N>-<name>` as the only statement in the call (worktree ctr branch to the registry's HTTPS URL, App identity). Never main, force, a non-ctr branch, or the Lord's key. If blocked, do not push another way; find the cause.
+- Branches that change `.github/workflows/` cannot be pushed with the App (no Workflows permission) and remain the Lord's push.
 
 ## Autonomous Judgment (Act Without Being Told)
 
@@ -849,7 +855,7 @@ date "+%Y-%m-%dT%H:%M:%S"    # For YAML (ISO 8601)
 Rule:
 - Run the same checks as GitHub Actions *before* committing.
 - Only commit when checks are OK.
-- Ask the Lord before any `git push`. Sole exception: this repository's main, which Karo pushes with `scripts/self_push.sh` after every Gunshi QC of the cmd is PASS.
+- Ask the Lord before any `git push`. Only two exceptions: this repository's main, which Karo pushes with `scripts/self_push.sh` after every Gunshi QC of the cmd is PASS; and a factory product's contract (ctr) branch, which an Ashigaru assigned by Karo pushes in the one allowed form (worktree ctr branch to the registry's HTTPS URL, App identity; see F007). Branches that change `.github/workflows/` remain the Lord's push.
 
 Minimum local checks:
 ```bash
@@ -870,7 +876,7 @@ git diff --exit-code instructions/generated/
 | F004 | Polling/wait loops | Event-driven (inbox) | Wastes API credits |
 | F005 | Skip context reading | Always read first | Prevents errors |
 | F006 | Edit generated files directly (`instructions/generated/*.md`, `AGENTS.md`, `.github/copilot-instructions.md`, `agents/default/system.md`) | Edit source templates (`CLAUDE.md`, `instructions/common/*`, `instructions/cli_specific/*`, `instructions/roles/*`) then run `bash scripts/build_instructions.sh` | CI "Build Instructions Check" fails when generated files drift from templates |
-| F007 | `git push` without the Lord's explicit approval (sole exception: this repository's main via `scripts/self_push.sh`, run by Karo — see below) | Ask the Lord first | Prevents leaking secrets / unreviewed changes |
+| F007 | `git push` without the Lord's explicit approval (only two exceptions: this repository's main via `scripts/self_push.sh`, run by Karo; a factory product's contract (ctr) branch in the one allowed form, pushed by an Ashigaru Karo assigns — see below) | Ask the Lord first | Prevents leaking secrets / unreviewed changes |
 
 > **commit時の対象パス明示**: commitは対象パスを明示して行う
 > (`git add <paths>` → `git commit -- <paths>`)。`git add -A`・
@@ -880,13 +886,19 @@ git diff --exit-code instructions/generated/
 
 ### F007（push承認）
 
-> **本陣（multi-agent-shogun）の main への push だけは陣が行う**（殿の決め 2026-12-03・守りを
+> **本陣（multi-agent-shogun）の main への push は陣が行う**（殿の決め 2026-12-03・守りを
 > 緩める変更）。家老が cmd を閉じる時、軍師の QC が全て PASS の後に `bash scripts/self_push.sh`
 > を呼ぶ（GitHub App の身元・fast-forward のみ・push ごとに commit の一覧を ntfy で殿へ）。
 > 手順は `docs/factory/self-push.md`。
 >
-> **それ以外は変わらない。** 他の repo の push・公開は殿が手元の端末で殿の鍵（パスフレーズ付き）
-> で行う（将軍ファクトリーの製品の作業ブランチは `docs/factory-design.md` の決めによる）。
+> **製品の契約の枝（ctr）の push も陣が行う**（殿の決め 2026-12-04・守りを緩める変更）。製品は
+> 登録簿（`config/projects.yaml`）で `factory: true` の repo。押してよいのは案Q の形だけ:
+> worktree の ctr の枝を、登録簿の HTTPS へ、App の身元で（1 回の呼びに
+> `git [-C <worktree>] push [-u] origin ctr-<N>-<名>` の 1 文）。押すのは家老が配る足軽。
+> `.github/workflows/` を変える枝は App に Workflows の権限が無いゆえ、今後も殿の push。
+>
+> **それ以外は変わらない。** 他の repo の push・公開と、force・main への push（上の本陣の形を
+> 除く）は、殿が手元の端末で殿の鍵（パスフレーズ付き）で行う。
 > PreToolUseフックは、プロセス環境に `PUSH_APPROVED=1` が無い `git push` を、登録で許した形を
 > 除いて止める（コマンド文字列に前置しても通らない）。これは『うっかり』を止める事故防止の層で、
 > 境界ではない（境界は資格情報の分離とサーバ側）。エージェントは F007 の push を自己承認できない。

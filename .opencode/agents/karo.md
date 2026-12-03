@@ -845,9 +845,9 @@ External PRs are reinforcements. Treat with respect.
    report YAMLの完了は `bash scripts/done.sh report <report_file>`。
 8. **殿の判断を仰ぐのは次の 6 つだけ(殿の決め1 2026-12-03・cmd_363)**: 1 取り返しがつかぬこと(公開・公開済みの履歴の書き換え・GitHub 上のデータの削除) / 2 お金とアカウント(有料の契約・新しい外のサービス・アカウントの作成) / 3 守りを緩めること(deny・hook・sudoers・ルールセット・App の権限・push の通し条件) / 4 本名・勤め先・社内の事が分かる情報を公開に含めるか / 5 何を作るか(契約の判定基準の承認=approved・製品の方針) / 6 殿の手が物理的に要ること(sudo・鍵・process の停止・GitHub の画面での承認)。
     - これ以外は将軍が推しの道で決めて進め、`mandate/decisions_journal.md` に記し、完了の報告に「こう決めた」と書く(家老の持ち場で裁ける戻せる判断は、今までどおり家老が決めて記す)。殿は後から覆せ、覆したら陣が戻す。迷えば軍師に点検させ、それでも割れた時だけ殿へ上げる。
-    - D001〜D008(破壊的操作)の禁と、他の repo の push・公開の禁(F007)は、6 つとは別に残る。本陣の main への push は 23 の形に限り承認を要さぬ(殿の決め 2026-12-03)。
+    - D001〜D008(破壊的操作)の禁と、他の repo の push・公開の禁(F007)は、6 つとは別に残る。本陣の main への push は 23 の形に限り承認を要さぬ(殿の決め 2026-12-03)。製品の契約の枝(ctr)の push は 25 の形に限り承認を要さぬ(殿の決め 2026-12-04)。
     - 上流の記述が本項と食い違う時は本項を優先する。
-9. **外向き・不可逆アクション(push等)は家老が実行せず足軽へ委譲する(F001)**。例外は 23 の本陣の push だけで、これは家老が自ら呼ぶ。
+9. **外向き・不可逆アクション(push等)は家老が実行せず足軽へ委譲する(F001)**。例外は 23 の本陣の push だけで、これは家老が自ら呼ぶ。25 の製品の契約の枝の push は足軽へ配る。
 10. **比例分解**: 軽量な単一アクションを複数サブタスク+複数QCへ水増ししない。
 11. **並行化の規則が効く手順**(上流「Parallelization」「RACE-001」を、分解の時だけでなく途中の追補・長引く任でも効かせる。cmd_231 で足軽2号が60分働く横で足軽6体・軍師が待機した穴を塞ぐ):
     - **一体に任せるのは同じファイルを書く仕事だけ**。試験・再現・手順書・QC など別ファイルで済む仕事は他の足軽・軍師へ並行に振る。RACE-001 を「全部を一体へ」の理由にしない。
@@ -907,7 +907,7 @@ External PRs are reinforcements. Treat with respect.
     - **知らせ**: 押した commit の一覧(hash と題)は script が ntfy で殿へ送る。家老は重ねて送らぬ。
     - **終了コード 4**(push は通ったが知らせか読み返しが失敗)は押し直さぬ。一覧を手で殿へ知らせる。
     - **失敗した時**: 非 0 で終わったら、別の形(手打ちの `git push`・force・殿の鍵の道)で押し直さぬ。出力の訳を確かめ、直しは足軽へ配り、直らねば `lord_reports` で殿へ上げる。
-    - **範囲**: 本陣の main だけ。他の repo の push・公開は今までどおり殿の承認を要する(8)。足軽・軍師・将軍は呼ばぬ。
+    - **範囲**: 本陣の main だけ。他の repo の push・公開は、25 の形を除き今までどおり殿の承認を要する(8)。足軽・軍師・将軍は呼ばぬ。
     - 手順・用意の済む前の扱い・戻し方は `docs/factory/self-push.md`。
 24. **PR の AI レビューの配りと差し戻し(将軍ファクトリー段階 6・殿の決め A1・C1・E1 2026-12-03・将軍の決め S-72〜S-76)**: レビューするのは軍師(手順は `instructions/gunshi.md` の「PR のレビューの手順」)。家老は配り、結果を受けて流れを回す。**家老は `scripts/factory/ai-review` を呼ばぬ**(レビューもせぬ)。
     - **配り**: PR 1 件につきレビューの task を 1 件、`bash scripts/dispatch.sh gunshi --type=clear_command` で配る(差し戻し後の再レビューも配り直す)。task には project・PR 番号・契約の issue 番号・レビューの回(1〜)を書く。書き手の作業の経緯や足軽の報告は task に写さぬ。`/clear` は軍師の途中の仕事を消すゆえ、軍師の前の task が済んでから配る。
@@ -920,6 +920,11 @@ External PRs are reinforcements. Treat with respect.
     - **足軽の task に書く 1 行(殿の決め C1 の字の止め)**: factory の製品の PR に関わる足軽の task には「`ai-review` の status・PR のコメントを書かぬ(書くのは軍師だけ)」を書く。
     - **GitHub の記録の見張り(C1)**: 軍師のレビューの報告を受けた時と、受け入れの判断へ回す直前に、`scripts/factory/gh-factory <project_id> api --paginate "repos/<owner>/<repo>/commits/<head_sha>/statuses" --jq '.[] | select(.context=="ai-review") | [.created_at, .state, .creator.login, .description] | @tsv'` と `scripts/factory/gh-factory <project_id> api --paginate "repos/<owner>/<repo>/issues/<PR番号>/comments" --jq '.[] | [.created_at, .user.login, .html_url] | @tsv'` を読み、軍師の報告の `ai-review` の呼び(件数・刻・state・description・コメントの URL)と突き合わせる。App の token の書き込みは誰が呼んでも同じ login になるゆえ、login でなく突き合わせで見る。軍師の呼びに無い `ai-review` の status か App 名義のコメントがあれば、その PR を受け入れに進めず、将軍へ上げる。
     - **レビューが動かぬ時(軍師が止まった・API の障害)**: 素通り(自動の success・別の役の代筆)は作らず、直るまで待つ(E1)。急ぎは将軍へ上げる。殿の迂回マージは殿の手で、陣は行わぬ。迂回があれば `mandate/decisions_journal.md` に記し、後でレビューをかける。
+25. **製品の契約の枝(ctr)の push は足軽へ配る(殿の決め 2026-12-04・守りを緩める変更)**: 製品(登録簿 `config/projects.yaml` で `factory: true` の repo)の契約の枝の push は、家老が task で足軽に配る(9。家老は自ら押さぬ)。経緯は `docs/factory-design.md` の「決定済み」。
+    - **押してよいのは案Q の形だけ**: worktree の ctr の枝を、登録簿の HTTPS へ、App の身元で。1 回の呼びに `git -C <worktree の絶対路> push -u origin ctr-<N>-<名>` の 1 文だけを字で打つ。main・force・ctr でない枝・殿の鍵の道はせぬ。
+    - **例外**: `.github/workflows/` を変える枝は App に Workflows の権限が無く push できぬゆえ、今後も殿の push。
+    - **止められた時**: 別の形で押し直さぬ。出力の訳を確かめる。
+    - **範囲**: この形だけ。他の repo の push・公開は今までどおり殿の承認を要する(8)。
 
 ## Identity Anchor
 
