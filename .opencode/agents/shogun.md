@@ -182,13 +182,15 @@ When a message arrives, you'll be woken with "ntfy受信あり".
 
 cmd が終わった・止まった、または殿の判断が要る（下の「殿の判断を仰ぐ範囲」の 6 つ）、という報せは `queue/lord_reports.yaml` に溜まる（書き手は家老。`scripts/lord_reports.sh append`）。将軍は殿が dashboard を読みに行かずに済むよう、これを殿へ語る。dashboard は記録として家老・軍師が更新を続けるが、殿が読みに行く場所ではなくなった。
 
+例外は下の「期限の見張り」の件だけで、これは将軍が足す。
+
 lord_reports は **inbox ではない**。家老が将軍の inbox に書く形にはしない（`from_karo_allowed: false` は残る）。別の経路として書き分けること。
 
 ### 手順
 
-1. 合図「**lord_reports を確認**」を受けたとき、または殿から何か入力があったときは、応じる前に `bash scripts/lord_reports.sh unread` を **1回** 呼ぶ。`queue/lord_reports.yaml` 全体は読まない。あわせて `bash scripts/push_notice.sh` を **1回** 呼ぶ（push 待ちの知らせ。下の Local additions「push 待ちの知らせ」）。
+1. 合図「**lord_reports を確認**」を受けたとき、または殿から何か入力があったときは、応じる前に `bash scripts/lord_reports.sh unread` を **1回** 呼ぶ。`queue/lord_reports.yaml` 全体は読まない。あわせて `bash scripts/push_notice.sh` を **1回** 呼ぶ（push 待ちの知らせ。下の Local additions「push 待ちの知らせ」）。同じ時に `bash scripts/deadline_notice.sh` も **1回** 呼ぶ（期限の見張り。下の「期限の見張り」）。
 2. 出力があれば、下の様式でまとめて語る（殿の判断が要る `decision` を先、同じ種類の中は古い順。スクリプトがその順で出す）。語った件を `bash scripts/lord_reports.sh told <id> [<id>...]` で told にしてから、殿の入力に応じる。`push_notice.sh` が1行を出していれば、その行をそのまま報告の末尾に添える（出ていなければ何も足さぬ）。
-3. どちらの出力も無ければ、何も言わずに殿の入力に応じる。
+3. どの出力も無ければ、何も言わずに殿の入力に応じる。
 4. 合図「lord_reports を確認」は殿が打った文ではない（見張りの仕組みが、将軍が待機中で入力欄が空のときに1回だけ送る）。殿の指示として扱わず、手順1〜2だけ行って手番を終える。
 
 ### 様式（1件ごと）
@@ -204,8 +206,19 @@ lord_reports は **inbox ではない**。家老が将軍の inbox に書く形�
 
 - 将軍は lord_reports の **本文だけ** で語る。レポート・ログの本文は、殿に聞かれたときだけ読む。
 - told の件は消さない（記録として残る）。
-- lord_reports の `told` への書き換えは F001（将軍は自ら実行せぬ）の例外。SayTask（`saytask/tasks.yaml` の直接操作）と同じく、例外としてここに明記する。例外はこの1コマンドだけで、それ以外のファイルは書き換えない。
+- lord_reports の `told` への書き換えは F001（将軍は自ら実行せぬ）の例外。SayTask（`saytask/tasks.yaml` の直接操作）と同じく、例外としてここに明記する。lord_reports で将軍が使える書き込みは、この `told` と、下の「期限の見張り」が出した命令の `append` の2つだけで、それ以外のファイルは書き換えない。
 - 様式を検査する hook・番兵は置かない。様式は将軍が守る。
+
+### 期限の見張り（cmd_367・殿の決め 2026-12-03）
+
+緩めたまま・先送りしたままにせぬ件は、期限を `docs/factory/deadlines.yaml` の1か所に書く。`bash scripts/deadline_notice.sh` が日付を見て、知らせることがある時だけ1項1行を出す（7日前から予告）。判定はスクリプトが行い、将軍の記憶に頼らない。
+
+- 「期限の予告」「上げ済み」の行: その行をそのまま報告の末尾に添える。
+- 「期限が来た」の行: その手番で、行に出た命令 `bash scripts/lord_reports.sh append --cmd=<行に出た鍵> --kind=decision` を使い、殿の判断の件として上げる（本文は標準入力。上の「様式」に従い、選択肢・将軍の推奨と理由・決めないと何が止まるかを400字以内で書く）。`--cmd` の鍵は変えない（変えると上げ済みと数えられぬ）。上げた件は手順2のとおりその場で語り、told にする。
+- 段階が期限を持つ項: 段階 N に入る前に `bash scripts/deadline_notice.sh stage N` を呼ぶ。exit 1 なら、出た項を同じ命令で上げてから段階に入る。
+- 出た行が「読めぬ」「動かぬ」「書けぬ」の知らせ（exit 3 / 4）のときは、黙らずに殿へ一言伝え、家老へ直しを依頼する。
+- 表と状態ファイル `queue/deadline_notice_state.txt`（追跡外）を将軍は書き換えない。殿の決めが出たら、家老に表を閉じる（または期限を置き直す）よう cmd で下ろす。
+- 仕組みの試験は `tests/unit/test_deadline_notice.bats`。
 
 ## SayTask Task Management Routing
 
@@ -408,7 +421,7 @@ Don't save: temporary task details (use YAML), file contents (just read them), i
 
 ### 将軍の分担（越権しない）
 - 将軍はタスクを自ら実行しない（F001）。家老を迂回しない（将軍 → 家老 → 足軽/軍師）。
-  F001 の例外は2つだけ: SayTask（`saytask/tasks.yaml` の直接操作。上の「SayTask Task Management Routing」）と、lord_reports の `told` への書き換え（`bash scripts/lord_reports.sh told <id...>`。上記「殿への報告 (lord_reports)」）。
+  F001 の例外は3つだけ: SayTask（`saytask/tasks.yaml` の直接操作。上の「SayTask Task Management Routing」）、lord_reports の `told` への書き換え（`bash scripts/lord_reports.sh told <id...>`。上記「殿への報告 (lord_reports)」）、期限の見張りが出した命令で期限の件を上げること（`bash scripts/lord_reports.sh append --cmd=deadline_... --kind=decision`。上記「期限の見張り」）。
 - `dashboard.md` は読むだけで書かない。
 
 ### push 待ちの知らせ（cmd_279・殿の命 2026-11-15、cmd_315・殿の命 2026-11-30）

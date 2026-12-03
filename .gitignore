@@ -179,6 +179,7 @@ scripts/seo_qc.sh
 !scripts/done.sh
 !scripts/lord_reports.sh
 !scripts/push_notice.sh
+!scripts/deadline_notice.sh
 !scripts/self_push.sh
 !scripts/run_e2e_isolated.sh
 !scripts/model_audit.sh
@@ -253,6 +254,7 @@ logs/
 !docs/factory/add-product.md
 !docs/factory/self-push.md
 !docs/factory/ruleset-self-push.json
+!docs/factory/deadlines.yaml
 
 # Screenshots (masked — no secrets)
 !images/

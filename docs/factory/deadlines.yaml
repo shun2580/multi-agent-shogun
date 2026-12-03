@@ -1,0 +1,29 @@
+# 期限の表。期限で殿の判断へ戻す件は、ここの 1 か所に書く(殿の決め 2026-12-03・cmd_367)。
+# 読むのは scripts/deadline_notice.sh。将軍は殿の入力ごとに push_notice.sh と同じ時に呼ぶ(instructions/shogun.md)。
+# 段階に入る前の確かめは `bash scripts/deadline_notice.sh stage <段階の番号>`(docs/factory-design.md「段階と受け入れ条件」)。
+#
+# 書き換えるのは家老(の配る task)。将軍はこの表を書き換えぬ。
+# 項の欄(これ以外の欄・必須の欄の欠けは「表が読めぬ」として知らせる):
+#   id             必須。英小文字・数字・ハイフン。表の中で重ねぬ
+#   due            必須。期限の日 YYYY-MM-DD。この日から「期限が来た」。7 日前から予告
+#   stage          任意。この番号の段階に入る時も期限(due と早い方)
+#   raiser         必須。lord_reports に上げる役
+#   lord_decision  必須。殿の判断の 6 つのどれか
+#   subject        必須。何を緩めた・何を預けたか(1 行)
+#   question       必須。殿へ何を問うか(1 行)
+#   issue          必須。関わる issue。未定は "TBD"。番号は引用符で囲む(例 "#12"。囲まぬ # は YAML の注記になる)
+#   status         必須。open | closed
+#   note           任意。閉じた時の殿の決めなど
+#
+# 殿の決めが出たら: status を closed にして note に決めを書く。期限を置き直して続けるなら due と stage を改める
+# (due が変われば別の期限として、改めて知らせ・上げ直しになる)。
+deadlines:
+- id: peak-sim-test-app-dependency-check
+  due: 2026-12-31
+  stage: 7
+  raiser: shogun
+  lord_decision: "3(守りを緩めること)"
+  subject: "peak-sim の試験用アプリの依存の検査を「警告だけ」に緩めた(殿の決め 2026-12-03)"
+  question: "上げる契約を立てるか、警告のまま続けるか"
+  issue: "TBD"
+  status: open
