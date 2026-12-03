@@ -6,7 +6,8 @@
 #   A: working -> clear_command -> held -> idle -> resent -> delivery confirmed
 #   B: still working past the overdue limit -> reported once to the supervisor inbox,
 #      and still delivered once the agent turns idle
-#   C: the resend is started but fails (a leftover "inbox1" on the input line) -> reported once
+#   C: the resend is started but fails (a leftover "inbox1" on the input line) -> reported once,
+#      not retried while the leftover stays, delivered once the line is empty
 #   D: idle but other text sits in the input box -> not resent, reported once when overdue,
 #      delivered once the box is empty
 #
@@ -235,7 +236,7 @@ assert_not_before() {
     [ "$(count_notices)" -eq 1 ]
 }
 
-@test "E2E-CLEAR-DEFER-C: a resend that fails is reported once and the command stays pending" {
+@test "E2E-CLEAR-DEFER-C: a failed resend is reported once and delivered after the line is empty" {
     start_watcher
     send_clear_command
 
@@ -248,15 +249,24 @@ assert_not_before() {
     wait_for_log "$FAIL_LINE" 30
     assert_log_order "$DEFER_LINE" "$RESEND_LINE" "$FAIL_LINE"
 
-    # several more cycles: the notices are not repeated
+    # several more cycles with the leftover still there: no further attempt (each attempt
+    # sends C-c) and no second notice
     sleep 10
+    [ "$(count_log "$FAIL_LINE")" -eq 1 ]
+    [ "$(count_log "$SEND_LINE")" -eq 1 ]
     [ "$(count_typed_clear)" -eq 0 ]
     [ "$(count_log "$OK_LINE")" -eq 0 ]
     [ "$(count_notices heldcommand_)" -eq 1 ]
-    # the input-line check that refused to type adds its own single notice
-    [ "$(count_notices deliveryverify_)" -eq 1 ]
-    [ "$(count_notices)" -eq 2 ]
+    [ "$(count_notices)" -eq 1 ]
     [ -f "$(pending_file)" ]
+
+    # once the input line is empty the command goes out without waiting for the retry spacing
+    rm -f "${CTL_DIR:?}/residue"
+    wait_for_log "$OK_LINE" 30
+    assert_log_order "$DEFER_LINE" "$RESEND_LINE" "$FAIL_LINE" "$RESEND_LINE" "$SEND_LINE" "$OK_LINE"
+    wait_for_pending_gone
+    [ "$(count_typed_clear)" -eq 1 ]
+    [ "$(count_notices)" -eq 1 ]
 }
 
 @test "E2E-CLEAR-DEFER-D: other text in the input box holds the clear_command until the box is empty" {
