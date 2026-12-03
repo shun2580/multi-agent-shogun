@@ -215,7 +215,8 @@ peak-sim の repo の Settings → 左の「Code, planning, and automation」の
     - 必要な承認の数: **0**(設計書。画面の項目の字は公式の本文に無く、「a specific number of approving reviews」とだけある〔S13〕)
     - 「Require review from Code Owners」: **入れる**。ただし 0 件との両立は未確認(D5。段階4〜5 の初の PR で確かめる)
     - 許すマージの方法: squash merge のみ(設計書。画面の字は公式の本文で未確認)
-    - 設計書が触れぬ項目(「Dismiss stale pull request approvals」「Require approval of the most recent reviewable push」ほか)は入れぬ
+    - 「Dismiss stale pull request approvals」: **入れる**(S-69・2026-12-03)。新しい commit が push されたら、古い承認は外れる
+    - 設計書が触れぬ他の項目(「Require approval of the most recent reviewable push」ほか)は入れぬ
   - 必須チェックはまだ入れぬ(次の 4-4)
 - 迂回の一覧に App が無いこと、規則に上の 3 つが入っていることを見て「Create」。Active にした時は直ちに効く〔S12〕
 

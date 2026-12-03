@@ -199,7 +199,8 @@ installation の ID は、同じ導入に repo を足すだけなので変わら
 | 必要な承認の数 | 0 | `required_approving_review_count` |
 | Require review from Code Owners | 入 | `require_code_owner_review` |
 | 許すマージの方法 | Squash のみ | `allowed_merge_methods` |
-| 古い承認の取り消し・最後の push の承認・会話の解決 | 切 | `dismiss_stale_reviews_on_push` ほか 2 つ |
+| 古い承認の取り消し | 入(S-69・2026-12-03) | `dismiss_stale_reviews_on_push` |
+| 最後の push の承認・会話の解決 | 切 | `require_last_push_approval`・`required_review_thread_resolution` |
 | Bypass list | **Repository admin**・Always allow の 1 つだけ。GitHub App は無い | `bypass_actors`(`actor_id` 5・`RepositoryRole`・`always`) |
 | 必須チェック | 無し(段階 5 の後で足す) | (鍵なし) |
 
