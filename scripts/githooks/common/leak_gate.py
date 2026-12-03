@@ -9,8 +9,15 @@ Who calls it
 
 Who it guards (option B of cmd_339)
     Only a repository registered in ``config/projects.yaml`` with ``factory: true`` (or ``leak_scan: true``).
-    Every other repository -- this base itself, advisory-runbook, the lord's other projects -- passes
-    without a look: the base is full of internal words by nature, and a name check would stop its pushes.
+    Every other repository -- advisory-runbook, the lord's other projects -- passes without a look.
+
+The base itself (the lord's decision, 2026-12-03: a loosening, kept to these two exceptions)
+    When the repository being checked is the one this very file lives in, at ``scripts/githooks/common/``:
+    (1) ``user-or-host`` findings do not stop the push (the base's own paths name the home directory);
+    (2) the hits listed in ``BASE_ALLOWED_HITS`` (fake tokens of two test files) are let through.
+    The words list and every other secret shape still stop it.  Both exceptions are written in this
+    tracked file, so changing them takes a commit; the untracked registry cannot grant them.  An installed
+    copy of this file and every other repository get no exception.
 
 What it looks at
     Only what the push would publish: the added lines, the added/changed file paths and the commit
@@ -51,6 +58,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import getpass
+import hashlib
 import os
 import re
 import socket
@@ -69,6 +77,24 @@ KIND_IDENTITY = "user-or-host"
 KIND_SECRET = "secret-shape"
 
 DEFAULT_WORDS = "~/.config/multi-agent-shogun/leak_words.txt"
+
+# Added-line hits allowed in the base only: (file path, secret rule, sha256 of the matched text).
+# The matched values themselves are not copied here.
+BASE_ALLOWED_HITS: frozenset[tuple[str, str, str]] = frozenset(
+    {
+        (
+            "tests/factory/issue_token.bats",
+            "github-token",
+            "5fd565ef9e9b59bace2a67e2745dc9f37ca5d17ce843f42b1987c9ed53ec31e3",
+        ),
+        (
+            "tests/factory/issue_token_fake_api.py",
+            "github-token",
+            "5fd565ef9e9b59bace2a67e2745dc9f37ca5d17ce843f42b1987c9ed53ec31e3",
+        ),
+    }
+)
+
 ZERO = re.compile(r"^0+$")
 
 
@@ -186,6 +212,17 @@ def hits(text: str, rules: Sequence[Rule]) -> list[Rule]:
     return [r for r in rules if any(m.group(0) for m in r.pattern.finditer(text))]
 
 
+def allowed_hit(path: str | None, rule: Rule, text: str, allowed: frozenset[tuple[str, str, str]]) -> bool:
+    """True when every match of the secret-shape ``rule`` in ``text`` is listed in ``allowed`` for ``path``."""
+    if path is None or not rule.secret:
+        return False
+    return all(
+        (path, rule.name, hashlib.sha256(m.group(0).encode("utf-8")).hexdigest()) in allowed
+        for m in rule.pattern.finditer(text)
+        if m.group(0)
+    )
+
+
 # ---------------------------------------------------------------- git
 
 
@@ -219,8 +256,13 @@ def _header_path(line: str) -> str | None:
     return None
 
 
-def commit_findings(sha: str, rules: Sequence[Rule]) -> list[Finding]:
-    """Findings in the message, the paths and the added lines of one commit."""
+def commit_findings(
+    sha: str, rules: Sequence[Rule], allowed: frozenset[tuple[str, str, str]] = frozenset()
+) -> list[Finding]:
+    """Findings in the message, the paths and the added lines of one commit.
+
+    ``allowed`` lets listed secret-shape hits through, in added lines only.
+    """
     cid = sha[:12]
     out: list[Finding] = []
     message = git("log", "-1", "--format=%B", sha)
@@ -257,6 +299,8 @@ def commit_findings(sha: str, rules: Sequence[Rule]) -> list[Finding]:
         prefix, text = raw[:parents], raw[parents:]
         if "+" in prefix:
             for r in hits(text, rules):
+                if allowed_hit(path, r, text, allowed):
+                    continue
                 shown_path = masked(path, rules) if path is not None else None
                 out.append(Finding(cid, "added line", shown_path, new_line, r.kind, r.name if r.secret else ""))
             new_line += 1
@@ -342,6 +386,17 @@ def this_git_dir() -> str:
     return os.path.realpath(common)
 
 
+def is_own_base(git_dir: str) -> bool:
+    """True when ``git_dir`` belongs to the repository this very file lives in, at its tracked place.
+
+    An installed copy (``install.sh``) does not sit at that place, so it never says True.
+    """
+    here = Path(os.path.realpath(__file__)).parent
+    if here.parts[-3:] != ("scripts", "githooks", "common"):
+        return False
+    return os.path.realpath(here.parents[2] / ".git") == git_dir
+
+
 # ---------------------------------------------------------------- check (the hook)
 
 
@@ -383,8 +438,11 @@ def cmd_check(remote_name: str) -> int:
         guarded = guarded_git_dirs()
         if not guarded:
             return EXIT_PASS
-        if this_git_dir() not in guarded:
+        git_dir = this_git_dir()
+        if git_dir not in guarded:
             return EXIT_PASS
+        base = is_own_base(git_dir)
+        allowed = BASE_ALLOWED_HITS if base else frozenset()
         rules = build_rules(_words_file())
         findings: list[Finding] = []
         seen: set[str] = set()
@@ -402,7 +460,9 @@ def cmd_check(remote_name: str) -> int:
                 if sha in seen:
                     continue
                 seen.add(sha)
-                findings.extend(commit_findings(sha, rules))
+                findings.extend(commit_findings(sha, rules, allowed))
+        if base:  # dropped after the scan, so the name rules still mask paths shown in a report
+            findings = [f for f in findings if f.kind != KIND_IDENTITY]
     except GateError as exc:
         sys.stderr.write(f"pre-push: 内部語の関門が判断できないため push を拒否します ({exc})。\n")
         sys.stderr.write(

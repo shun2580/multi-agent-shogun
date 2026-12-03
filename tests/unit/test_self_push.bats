@@ -226,6 +226,24 @@ assert_nothing_sent() {
     assert_nothing_sent
 }
 
+@test "leak gate: a home path and the listed fake tokens do not stop the push of the base" {
+    mkdir -p "$BASE/tests/factory"
+    cp "$PROJECT_ROOT/tests/factory/issue_token.bats" "$PROJECT_ROOT/tests/factory/issue_token_fake_api.py" "$BASE/tests/factory/"
+    git -C "$BASE" add tests
+    git -C "$BASE" commit -q -m "test: add token tests"
+    add_commit "docs: add a path" "cd $HOME/projects/x as fakeuserzz"
+    self_push --dry-run
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"check: ok — leak gate passed on 2 commits"* ]]
+    assert_nothing_sent
+    self_push
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ "$(remote_tip)" = "$(local_tip)" ]
+    [ "$(notices)" -eq 1 ]
+}
+
 @test "leak gate: a words file that cannot be read stops the push" {
     add_commit "feat: add first thing"
     mv "$HOME/.config/multi-agent-shogun/leak_words.txt" "$T/moved_words"
