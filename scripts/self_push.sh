@@ -25,7 +25,8 @@
 #      line, `#` lines and empty lines skipped. A pattern ending in / covers everything below it,
 #      one holding * ? [ is matched with fnmatchcase (* crosses /), any other is an exact path.
 #      Refused when the list is missing, unreadable, empty or malformed, or when no entry covers
-#      this script or the list itself
+#      this script or the list itself. Refused also when, in the working tree, this script or the list
+#      is not byte for byte the file of the commit to push (the tip of local main)
 #   5. read the remote main (no credential helper) and require local main to be a fast-forward of it
 #   6. list the commits to push (hash and title) on the terminal
 #   7. run the leak gate on exactly that range; require that it really guards this repository
@@ -297,6 +298,25 @@ else
     GUARDS=""
 fi
 
+# Both files are read from the working tree, so they must be those of the commit to push: the tip of
+# local main, whatever is checked out. The bytes are compared directly, so that index flags
+# (assume-unchanged, skip-worktree) cannot hide a change.
+LOCAL="$(G rev-parse --verify -q 'refs/heads/main^{commit}')" || die 1 "refused: there is no local branch main"
+same_as_commit() { # path
+    [ -f "$ROOT/$1" ] && [ ! -L "$ROOT/$1" ] \
+        && G --no-replace-objects cat-file -e "$LOCAL:$1" 2>/dev/null \
+        && cmp -s "$ROOT/$1" <(G --no-replace-objects cat-file blob "$LOCAL:$1")
+}
+CHANGED=()
+for path in scripts/self_push.sh "$GUARDS_NAME"; do
+    same_as_commit "$path" || CHANGED+=("$path")
+done
+if (( ${#CHANGED[@]} == 0 )); then
+    (( DRY )) && echo "check: ok — this script and the guard list are those of the commit to push"
+else
+    refuse "not the same in the working tree as in the commit to push (local main): ${CHANGED[*]}"
+fi
+
 # Every path changed by any commit of old..new, merges compared with each parent; sets GUARD_NAMES.
 GUARD_NAMES=""
 guard_check() { # old new
@@ -330,7 +350,6 @@ remote_main() {
     out="$(timeout 60 git -C "$ROOT" -c credential.helper= ls-remote "$URL" refs/heads/main)" || return 1
     awk '$2 == "refs/heads/main" { print $1 }' <<<"$out"
 }
-LOCAL="$(G rev-parse --verify -q 'refs/heads/main^{commit}')" || die 1 "refused: there is no local branch main"
 OLD="$(remote_main)" || die 1 "refused: cannot read the remote main (git ls-remote failed)"
 [[ "$OLD" =~ ^[0-9a-f]{40,64}$ ]] || die 1 "refused: the remote has no branch main"
 if [ "$OLD" = "$LOCAL" ]; then

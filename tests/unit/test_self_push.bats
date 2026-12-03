@@ -193,12 +193,12 @@ assert_guard_refusal() {
     self_push
     echo "$output"
     [ "$status" -eq 1 ]
-    [[ "$output" == *"refused"* ]]
+    [[ "$output" == *"refused: the guard list config/self_push_guards.tsv is unusable"* ]]
     assert_nothing_sent
     self_push --dry-run
     echo "$output"
     [ "$status" -eq 1 ]
-    [[ "$output" == *"check: NG"* ]]
+    [[ "$output" == *"check: NG — the guard list config/self_push_guards.tsv is unusable"* ]]
     [[ "$output" == *"commits to push"* ]]
     [[ "$output" == *"would be refused"* ]]
     assert_nothing_sent
@@ -575,6 +575,7 @@ EOF
     done
     # covering them by a directory and by a glob is enough
     printf '%s\t%s\n' 'scripts/' '道具' 'config/*' '一覧' > "$BASE/config/self_push_guards.tsv"
+    git -C "$BASE" commit -q -m "chore: use a shorter list" -- config/self_push_guards.tsv
     self_push --dry-run
     echo "$output"
     [ "$status" -eq 0 ]
@@ -590,6 +591,86 @@ EOF
     [[ "$output" == *"guard hit: config/self_push_guards.tsv -> "* ]]
     [[ "$output" == *"notice (not sent):"*"守りの変更あり"* ]]
     assert_nothing_sent
+}
+
+# the refusal for a script or list that is not that of the commit; $1 = the paths named
+assert_differs_refusal() {
+    local why="not the same in the working tree as in the commit to push (local main): $1"
+    self_push
+    echo "$output"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"refused: $why"* ]]
+    assert_nothing_sent
+    self_push --dry-run
+    echo "$output"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"check: NG — $why"* ]]
+    [[ "$output" == *"commits to push"* ]]
+    [[ "$output" == *"would be refused (1 reason(s)"* ]]
+    assert_nothing_sent
+}
+
+drop_entry() { # pattern: removes its line from the list in the working tree
+    /usr/bin/sed -i "\|^$1\t|d" "$BASE/config/self_push_guards.tsv"
+    run /usr/bin/grep -c "^$1" "$BASE/config/self_push_guards.tsv"
+    [ "$output" = "0" ]
+}
+
+@test "an entry removed from the list without a commit: refused, nothing pushed or sent" {
+    commit_files "feat: touch one guarded file" secure/exact.txt
+    drop_entry 'secure/exact.txt'
+    assert_differs_refusal config/self_push_guards.tsv
+    # the stderr line of a real run carries the path and nothing from the file
+    local rc=0
+    bash "$BASE/scripts/self_push.sh" "${REQ[@]}" > "$T/stdout" 2> "$T/stderr" || rc=$?
+    [ "$rc" -eq 1 ]
+    [ "$(cat "$T/stderr")" = "self_push: refused: not the same in the working tree as in the commit to push (local main): config/self_push_guards.tsv" ]
+}
+
+@test "the script changed without a commit: refused" {
+    add_commit "feat: add first thing"
+    echo '# changed in the working tree' >> "$BASE/scripts/self_push.sh"
+    assert_differs_refusal scripts/self_push.sh
+    # staged is still not committed
+    git -C "$BASE" add scripts/self_push.sh
+    assert_differs_refusal scripts/self_push.sh
+    # both at once are named on one line
+    drop_entry 'secure/exact.txt'
+    assert_differs_refusal "scripts/self_push.sh config/self_push_guards.tsv"
+}
+
+@test "a change hidden from git by index flags is still refused" {
+    add_commit "feat: add first thing"
+    local flag
+    for flag in assume-unchanged skip-worktree; do
+        write_guards
+        git -C "$BASE" update-index "--$flag" config/self_push_guards.tsv
+        drop_entry 'secure/exact.txt'
+        git -C "$BASE" diff --quiet HEAD -- config/self_push_guards.tsv
+        echo "flag: $flag"
+        assert_differs_refusal config/self_push_guards.tsv
+        git -C "$BASE" update-index "--no-$flag" config/self_push_guards.tsv
+    done
+}
+
+@test "a list that the commit to push does not hold: refused" {
+    git -C "$BASE" rm -q --cached config/self_push_guards.tsv
+    git -C "$BASE" commit -q -m "chore: stop tracking the list"
+    [ -f "$BASE/config/self_push_guards.tsv" ]
+    assert_differs_refusal config/self_push_guards.tsv
+}
+
+@test "the files are compared with local main, not with what is checked out" {
+    add_commit "feat: add first thing"
+    git -C "$BASE" checkout -q -b side
+    # same files as on main: accepted, and main is what would be pushed
+    self_push --dry-run
+    echo "$output"
+    [ "$status" -eq 0 ]
+    # committed on the checked out branch, but not what main holds
+    commit_files "feat: change the list on a side branch" config/self_push_guards.tsv
+    git -C "$BASE" diff --quiet HEAD -- config/self_push_guards.tsv
+    assert_differs_refusal config/self_push_guards.tsv
 }
 
 @test "registry without the marks is refused" {
