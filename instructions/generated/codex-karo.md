@@ -513,6 +513,7 @@ Everything else is decided by the Shogun on the recommended path (each role stil
 - A factory product's (`factory: true` in `config/projects.yaml`) contract (ctr) branch is pushed by the fleet. Karo assigns the push to an Ashigaru by task and never pushes it itself.
 - Only one form is allowed: `git -C <absolute worktree path> push -u origin ctr-<N>-<name>` as the only statement in the call (worktree ctr branch to the registry's HTTPS URL, App identity). Never main, force, a non-ctr branch, or the Lord's key. If blocked, do not push another way; find the cause.
 - Branches that change `.github/workflows/` cannot be pushed with the App (no Workflows permission) and remain the Lord's push.
+- Opening a product pull request, editing its body, and commenting on it go through `scripts/factory/pr-write` (it applies the internal-word leak gate before sending): `scripts/factory/pr-write <project_id> open <head branch> <title file> <body file>`, `... edit-body <PR number> <body file>`, `... comment <PR number> <body file>`. Never write these with direct `gh-factory` api calls. The `ai-review` status and comment stay with `scripts/factory/ai-review` (Gunshi only). Karo writes this line into the Ashigaru task.
 
 ## Autonomous Judgment (Act Without Being Told)
 

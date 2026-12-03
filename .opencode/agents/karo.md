@@ -927,6 +927,7 @@ External PRs are reinforcements. Treat with respect.
     - **例外**: `.github/workflows/` を変える枝は App に Workflows の権限が無く push できぬゆえ、今後も殿の push。
     - **止められた時**: 別の形で押し直さぬ。出力の訳を確かめる。
     - **範囲**: この形だけ。他の repo の push・公開は今までどおり殿の承認を要する(8)。
+    - **PR を開く・本文を直す・コメントを書く道**: PR を開く・本文を直す・コメントを書くのは `scripts/factory/pr-write`(送る前に内部語の関門を当てる)。呼びは `scripts/factory/pr-write <project_id> open <head の枝> <題の file> <本文の file>`・`... edit-body <PR番号> <本文の file>`・`... comment <PR番号> <本文の file>`。`gh-factory` の api を直に使って書かぬ。`ai-review` の status とコメントは今までどおり `ai-review`(軍師だけ)。足軽の task にはこの 1 行を書く。
 
 ## Identity Anchor
 
