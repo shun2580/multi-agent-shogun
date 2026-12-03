@@ -1,11 +1,19 @@
 #!/usr/bin/env bash
-# self_push.sh — push this base repository's main to GitHub with the App identity, then tell
-# the lord which commits were pushed.
+# self_push.sh — push this base repository's main to GitHub with the App identity, then send one
+# short notice: what was applied, and whether the pushed range touches a guarded file.
 #
 # Usage:
-#   bash scripts/self_push.sh             check, push, notify
-#   bash scripts/self_push.sh --dry-run   check and print the commits and verdicts; no push, no
-#                                         notice, nothing written (reads the remote with ls-remote)
+#   bash scripts/self_push.sh [--dry-run] --cmd=<ids> --purpose=<text> [--lord-decision=<text>]
+#
+#   --cmd=<ids>             required; cmd_<number>[suffix], several joined with commas
+#   --purpose=<text>        required; the purpose in Japanese, one line, 1 to 100 characters
+#   --lord-decision=<text>  optional; the owner's decision behind a guarded change, one line,
+#                           up to 200 characters (an empty value counts as not given)
+#   --dry-run               check and print the commits, verdicts, guard hits and the notice;
+#                           no push, no notice sent, nothing written (reads the remote with
+#                           ls-remote)
+#   Arguments come in any order, each at most once. A missing or malformed one ends with exit 2
+#   before any check.
 #
 # Steps:
 #   1. flag features.git_push_self_allow in config/settings.yaml must be `on` (default off)
@@ -13,19 +21,26 @@
 #      path, with leak_scan: true and default_branch: main; its remote is the push target
 #   3. the effective git config holds nothing that redirects or widens the push (same rules as
 #      scripts/pretooluse_git_push_block.sh) and core.hooksPath is scripts/githooks
-#   4. read the remote main (no credential helper) and require local main to be a fast-forward of it
-#   5. list the commits to push (hash and title)
-#   6. run the leak gate on exactly that range; require that it really guards this repository
-#   7. push with the one allowed form (the pre-push hook runs the secret-value check and the leak
+#   4. read the list of guarded paths, config/self_push_guards.tsv: one `<pattern><TAB><name>` per
+#      line, `#` lines and empty lines skipped. A pattern ending in / covers everything below it,
+#      one holding * ? [ is matched with fnmatchcase (* crosses /), any other is an exact path.
+#      Refused when the list is missing, unreadable, empty or malformed, or when no entry covers
+#      this script or the list itself
+#   5. read the remote main (no credential helper) and require local main to be a fast-forward of it
+#   6. list the commits to push (hash and title) on the terminal
+#   7. run the leak gate on exactly that range; require that it really guards this repository
+#   8. push with the one allowed form (the pre-push hook runs the secret-value check and the leak
 #      gate again):
 #        git -c credential.helper= -c credential.helper=<root>/scripts/factory/git-credential-shogun-factory
 #            -c credential.useHttpPath=true push <remote URL> main:main
 #      .git/config is not rewritten; the URL is passed literally (origin's push URL is not used)
-#   8. update refs/remotes/origin/main (a push to a literal URL does not do it) when origin's
+#   9. update refs/remotes/origin/main (a push to a literal URL does not do it) when origin's
 #      fetch URL is that same remote
-#   9. send the commit list with scripts/ntfy.sh. A long list is split into numbered messages of
-#      at most 3500 bytes each, at most 5; commits beyond that are counted, with the range to look up.
-#      Titles longer than 100 characters are cut.
+#  10. match every path changed by any commit of the pushed range (both sides of a rename, and
+#      files changed and then changed back) against the list, and print each hit
+#  11. send one notice with scripts/ntfy.sh: the ids and the purpose; only when something was hit,
+#      the names of the hit entries and the owner's decision (or that none is attached); and the
+#      compare page of the pushed range. Commit titles are not in it.
 #
 # Nothing is notified unless the push succeeded. Every failure prints its reason to stderr.
 # Exit codes: 0 pushed and notified (or nothing to push; or dry-run would push) /
@@ -33,24 +48,69 @@
 #             4 pushed, but the notice or reading back failed (do NOT push again)
 set -uo pipefail
 
-PART_BYTES=3500
-MAX_PARTS=5
-TITLE_CHARS=100
-
-usage() { echo "usage: bash scripts/self_push.sh [--dry-run]" >&2; }
+usage() {
+    echo "usage: bash scripts/self_push.sh [--dry-run] --cmd=<ids> --purpose=<text> [--lord-decision=<text>]" >&2
+}
+bad_use() { echo "self_push: $*" >&2; usage; exit 2; }
 
 DRY=0
-case "$#:${1:-}" in
-    0:) ;;
-    1:--dry-run) DRY=1 ;;
-    *) usage; exit 2 ;;
-esac
+CMD=""
+PURPOSE=""
+DECISION=""
+SEEN=" "
+for arg in "$@"; do
+    case "$arg" in
+        --dry-run|--cmd=*|--purpose=*|--lord-decision=*) ;;
+        *) bad_use "unknown argument" ;;
+    esac
+    name="${arg%%=*}"
+    [[ "$SEEN" != *" $name "* ]] || bad_use "$name is given more than once"
+    SEEN+="$name "
+    case "$name" in
+        --dry-run) DRY=1 ;;
+        --cmd) CMD="${arg#*=}" ;;
+        --purpose) PURPOSE="${arg#*=}" ;;
+        --lord-decision) DECISION="${arg#*=}" ;;
+    esac
+done
+[[ "$SEEN" == *" --cmd "* ]] || bad_use "--cmd is required"
+[[ "$SEEN" == *" --purpose "* ]] || bad_use "--purpose is required"
+
+read -r -d '' ARGCHECK <<'PY' || true
+import re, sys
+
+cmd, purpose, decision = sys.argv[1:4]
+
+def fail(msg):
+    print("self_push: " + msg, file=sys.stderr)
+    sys.exit(1)
+
+def one_line(name, value, limit):
+    try:
+        value.encode("utf-8")
+    except UnicodeError:
+        fail(name + " is not valid UTF-8")
+    if value and value.splitlines() != [value]:
+        fail(name + " must be one line")
+    if len(value) > limit:
+        fail("%s is longer than %d characters" % (name, limit))
+
+if not re.fullmatch(r"cmd_[0-9]+[a-z0-9_]*(,cmd_[0-9]+[a-z0-9_]*)*", cmd):
+    fail("--cmd is not in the form cmd_<number>[suffix][,...]")
+if not purpose.strip():
+    fail("--purpose is empty")
+one_line("--purpose", purpose, 100)
+one_line("--lord-decision", decision, 200)
+PY
+python3 -I -B -c "$ARGCHECK" "$CMD" "$PURPOSE" "$DECISION" || { usage; exit 2; }
+[[ "$DECISION" =~ [^[:space:]] ]] || DECISION=""
 
 ROOT="$(cd "$(dirname "$(realpath "${BASH_SOURCE[0]}")")/.." && pwd -P)" || exit 1
 SETTINGS="$ROOT/config/settings.yaml"
 REGISTRY="$ROOT/config/projects.yaml"
 HELPER="$ROOT/scripts/factory/git-credential-shogun-factory"
 GATE="$ROOT/scripts/githooks/common/leak_gate.py"
+GUARDS_NAME="config/self_push_guards.tsv"
 PYTHON="$ROOT/.venv/bin/python3"
 [ -x "$PYTHON" ] || PYTHON="python3"
 
@@ -159,7 +219,111 @@ URL="$("$PYTHON" -I -B -c "$PREFLIGHT" "$ROOT" "$REGISTRY")" || die 1 "refused: 
 [ -x "$HELPER" ] || die 1 "refused: the credential helper is missing or not executable"
 (( DRY )) && echo "check: ok — registry entry, repository and git config (remote: $URL)"
 
-# ---- 4. remote main and fast-forward ----
+# ---- 4. the list of guarded paths ----
+read -r -d '' GUARD <<'PY' || true
+import fnmatch, sys
+
+def matches(pattern, path):
+    if pattern.endswith("/"):
+        return path.startswith(pattern)
+    if any(c in pattern for c in "*?["):
+        return fnmatch.fnmatchcase(path, pattern)
+    return path == pattern
+
+def parse(text):
+    entries = []
+    for number, line in enumerate(text.split("\n"), 1):
+        if line == "" or line.startswith("#"):
+            continue
+        fields = line.split("\t")
+        if len(fields) != 2 or not fields[0] or not fields[1].strip() or fields[1].splitlines() != [fields[1]]:
+            raise ValueError("line %d is not <pattern><TAB><name>" % number)
+        entries.append((fields[0], fields[1]))
+    return entries
+
+def out(line):
+    sys.stdout.buffer.write((line + "\n").encode("utf-8", "backslashreplace"))
+
+# load <file> <required path>... : print the usable entries, or one line saying why there are none
+def load(path, *required):
+    try:
+        with open(path, "rb") as f:
+            entries = parse(f.read().decode("utf-8"))
+    except OSError as exc:
+        return "it cannot be read (%s)" % type(exc).__name__
+    except UnicodeError:
+        return "it is not valid UTF-8"
+    except ValueError as exc:
+        return str(exc)
+    if not entries:
+        return "it has no entry"
+    for need in required:
+        if not any(matches(pattern, need) for pattern, _ in entries):
+            return "no entry covers " + need
+    for entry in entries:
+        out("\t".join(entry))
+    return None
+
+# match <entries> : NUL separated paths on stdin; print the hit names (first line), then each hit
+def match(text):
+    entries = parse(text)
+    raw = sys.stdin.buffer.read().decode("utf-8", "surrogateescape")
+    paths = sorted({p.lstrip("\n") for p in raw.split("\0")} - {""})
+    names, hits = set(), []
+    for path in paths:
+        shown = path if path.isprintable() else repr(path)
+        for pattern, name in entries:
+            if matches(pattern, path):
+                names.add(name)
+                line = "guard hit: %s -> %s" % (shown, name)
+                if line not in hits:
+                    hits.append(line)
+    out("・".join(n for n in dict.fromkeys(name for _, name in entries) if n in names))
+    for line in hits:
+        out(line)
+
+if sys.argv[1] == "load":
+    why = load(*sys.argv[2:])
+    if why:
+        out(why)
+        sys.exit(1)
+else:
+    match(sys.argv[2])
+PY
+if GUARDS="$("$PYTHON" -I -B -c "$GUARD" load "$ROOT/$GUARDS_NAME" scripts/self_push.sh "$GUARDS_NAME")"; then
+    (( DRY )) && echo "check: ok — guard list $GUARDS_NAME"
+else
+    refuse "the guard list $GUARDS_NAME is unusable: $GUARDS"
+    GUARDS=""
+fi
+
+# Every path changed by any commit of old..new, merges compared with each parent; sets GUARD_NAMES.
+GUARD_NAMES=""
+guard_check() { # old new
+    local found
+    found="$(G --no-replace-objects -c log.diffMerges=separate log --format= --name-only --no-renames -m -z \
+                 --no-show-signature --no-relative --ignore-submodules=none "$1..$2" \
+             | "$PYTHON" -I -B -c "$GUARD" match "$GUARDS")" || return 1
+    GUARD_NAMES="${found%%$'\n'*}"
+    if [[ "$found" == *$'\n'* ]]; then
+        printf '%s\n' "${found#*$'\n'}"
+    fi
+}
+
+build_notice() { # new; sets NOTICE
+    NOTICE="本陣に反映: ${CMD}(${PURPOSE})"
+    if [ -n "$GUARD_NAMES" ]; then
+        NOTICE+=$'\n'"⚠ 守りの変更あり: ${GUARD_NAMES}"
+        if [ -n "$DECISION" ]; then
+            NOTICE+=$'\n'"殿の決め: ${DECISION}"
+        else
+            NOTICE+=$'\n'"殿の決めと紐づかぬ"
+        fi
+    fi
+    NOTICE+=$'\n'"${URL%.git}/compare/${OLD}...$1"
+}
+
+# ---- 5. remote main and fast-forward ----
 # Reading needs no identity: no credential helper, so no token is issued for it.
 remote_main() {
     local out
@@ -180,7 +344,7 @@ G merge-base --is-ancestor "$OLD" "$LOCAL" \
     || die 1 "refused: local main ${LOCAL:0:10} is not a fast-forward of the remote main ${OLD:0:10}"
 (( DRY )) && echo "check: ok — fast-forward ${OLD:0:10}..${LOCAL:0:10}"
 
-# ---- 5. the commits ----
+# ---- 6. the commits ----
 commit_lines() { # old new
     G -c core.quotepath=off log --reverse --abbrev=10 --format='%h %s' "$1..$2"
 }
@@ -189,7 +353,7 @@ COUNT="$(G rev-list --count "$OLD..$LOCAL")" || die 1 "refused: cannot count the
 echo "commits to push (oldest first): $COUNT"
 printf '%s\n' "$LIST"
 
-# ---- 6. leak gate ----
+# ---- 7. leak gate ----
 # `check` passes silently for a repository it does not guard, so first require that it guards this one.
 read -r -d '' GUARDED <<'PY' || true
 import importlib.util, os, sys
@@ -216,6 +380,14 @@ fi
 
 if (( DRY )); then
     echo "note: the secret-value check runs in the pre-push hook at push time (not run by --dry-run)"
+    if [ -z "$GUARDS" ]; then
+        echo "notice: not built (the guard list is unusable)"
+    elif guard_check "$OLD" "$LOCAL"; then
+        build_notice "$LOCAL"
+        printf 'notice (not sent):\n%s\n' "$NOTICE"
+    else
+        refuse "cannot match the changed paths against the guard list"
+    fi
     if (( ${#REFUSALS[@]} == 0 )); then
         echo "dry-run: a real run would push $COUNT commits (nothing was pushed or sent)"
         exit 0
@@ -224,7 +396,7 @@ if (( DRY )); then
     exit 1
 fi
 
-# ---- 7. push ----
+# ---- 8. push ----
 timeout 300 git -C "$ROOT" -c credential.helper= -c "credential.helper=$HELPER" -c credential.useHttpPath=true \
     push "$URL" main:main
 rc=$?
@@ -247,7 +419,7 @@ if [ "$NEW" != "$LOCAL" ]; then
     printf '%s\n' "$LIST"
 fi
 
-# ---- 8. tracking ref ----
+# ---- 9. tracking ref ----
 if [ "$(G remote get-url origin 2>/dev/null)" = "$URL" ]; then
     G update-ref refs/remotes/origin/main "$NEW" \
         || { echo "self_push: warning: could not update refs/remotes/origin/main" >&2; AFTER=4; }
@@ -255,51 +427,15 @@ else
     echo "self_push: note: origin's fetch URL differs from the pushed remote; refs/remotes/origin/main is left as it is"
 fi
 
-# ---- 9. notice ----
-read -r -d '' SPLIT <<'PY' || true
-import sys
-old, new, count, part_bytes, max_parts, title_chars = sys.argv[1:7]
-count, part_bytes, max_parts, title_chars = map(int, (count, part_bytes, max_parts, title_chars))
-lines = []
-for raw in sys.stdin.buffer.read().decode("utf-8", "replace").splitlines():
-    h, _, title = raw.partition(" ")
-    if len(title) > title_chars:
-        title = title[:title_chars - 3] + "..."
-    lines.append("%s %s" % (h, title))
-room = part_bytes - 300  # header and the closing line
-parts, cur, size = [], [], 0
-for line in lines:
-    n = len(line.encode("utf-8")) + 1
-    if cur and size + n > room:
-        parts.append(cur)
-        cur, size = [], 0
-    cur.append(line)
-    size += n
-if cur:
-    parts.append(cur)
-dropped = sum(len(p) for p in parts[max_parts:])
-parts = parts[:max_parts]
-if dropped:
-    parts[-1].append("... and %d more: git log --oneline %s..%s" % (dropped, old, new))
-for i, p in enumerate(parts, 1):
-    head = "multi-agent-shogun: pushed %d commits to main (%s..%s)" % (count, old, new)
-    if len(parts) > 1:
-        head += " [%d/%d]" % (i, len(parts))
-    sys.stdout.buffer.write(("\n".join([head, *p])).encode("utf-8") + b"\0")
-PY
-PARTS=()
-while IFS= read -r -d '' part; do
-    PARTS+=("$part")
-done < <(printf '%s\n' "$LIST" | "$PYTHON" -I -B -c "$SPLIT" "${OLD:0:10}" "${NEW:0:10}" "$COUNT" "$PART_BYTES" "$MAX_PARTS" "$TITLE_CHARS")
-(( ${#PARTS[@]} > 0 )) || die 4 "pushed ${OLD:0:10}..${NEW:0:10}, but the notice could not be built (do NOT push again)"
+# ---- 10 and 11. guard hits and the notice ----
+guard_check "$OLD" "$NEW" \
+    || die 4 "pushed ${OLD:0:10}..${NEW:0:10}, but the guard check failed, so no notice was sent (do NOT push again)"
+build_notice "$NEW"
+# ntfy.sh sends only when called from inside the repository
+if ! (cd "$ROOT" && bash scripts/ntfy.sh "$NOTICE"); then
+    printf 'notice that failed:\n%s\n' "$NOTICE" >&2
+    die 4 "pushed ${OLD:0:10}..${NEW:0:10}, but the notice failed (do NOT push again; send the notice above by hand)"
+fi
 
-failed=0
-for part in "${PARTS[@]}"; do
-    # ntfy.sh sends only when called from inside the repository
-    (cd "$ROOT" && bash scripts/ntfy.sh "$part") || failed=$((failed + 1))
-done
-(( failed == 0 )) \
-    || die 4 "pushed ${OLD:0:10}..${NEW:0:10}, but $failed of ${#PARTS[@]} notice(s) failed (do NOT push again; send the list above by hand)"
-
-echo "self_push: pushed $COUNT commits (${OLD:0:10}..${NEW:0:10}) and sent ${#PARTS[@]} notice(s)"
+echo "self_push: pushed $COUNT commits (${OLD:0:10}..${NEW:0:10}) and sent the notice"
 exit "$AFTER"
