@@ -65,6 +65,7 @@ sudo bash scripts/factory/setup-key-boundary.sh --add-project multi-agent-shogun
 sudo -k
 ```
 
+`y` の前に script が出す「正本 sha256」(登録簿の写し。発行の script を差し替える時はその分も)が、打つ前に照らした値と同じことを見る。違えば `y` を打たない。
 `y` の前に出る一覧で、新しく許すのが `multi-agent-shogun` の `git` の呼びだけであること、許しを外す物が無いことを読む。終わりの合否が `RESULT: PASS` でなければ、(b) に進まず将軍に知らせる。
 
 ## (b) その後の確かめ(陣)
