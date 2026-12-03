@@ -77,8 +77,8 @@ App をその repo に入れる前に打つと、ID を入れた後の合否で�
 cd /home/nishikawa/projects/multi-agent-shogun
 
 # 打つ前に、スクリプトと正本が commit 済みの物のままかを見る
-git status --short scripts/factory config/projects.yaml
-sha256sum scripts/factory/setup-key-boundary.sh config/projects.yaml
+git status --short scripts/factory      # 何も出ないこと
+sha256sum scripts/factory/setup-key-boundary.sh scripts/factory/issue-token config/projects.yaml    # 将軍が渡した 3 つと同じこと
 
 # 製品を足す(<id> は登録簿の id)
 sudo bash scripts/factory/setup-key-boundary.sh --add-project <id>
@@ -86,6 +86,7 @@ sudo -k
 ```
 
 - 替えるのは 2 つ: 登録簿の写し(`/etc/shogun-factory/projects.yaml`)と sudoers(`/etc/sudoers.d/shogun-factory`)。鍵・設定は替えない。発行の script は、据え付け済みの版が `<id>` の項を読めず、正本の版なら読める時に限って差し替える(一覧が 3 つになり、script の差分が `y` の前に出る。**読んでから** `y` を打つ)。途中で止まれば 3 つとも前の内容へ戻る。
+- `y` の前に script が出す「正本 sha256」(登録簿の写し。発行の script を差し替える時はその分も)が、打つ前に照らした値と同じことを見る。違えば `y` を打たない。
 - `y` の前に、発行を許す製品の増減と、2 つの前後の差分が出る。sudoers は登録簿の `factory: true` の製品と `push_via_app: true` の項の全部から作り直す。`y` 以外は何も変えずに止まる。
 - **新しく許すのは `<id>` だけ。** ほかにも新しく許すことになる `factory: true`・`push_via_app: true` の項があれば(許し済みの push だけの項に `gh` が増える場合も)、`y` を聞く前にその id を並べて何も変えずに止まる。直し方: 覚えの無い製品なら、誰がいつ登録簿に入れたかを確かめる。その製品の `factory: true` を外してから打ち直す。複数の製品を足す時は、1 つずつ `factory: true` を入れて打つ。
 - `<id>` が既に許されていて、新しく許す物が無い時は進む(打ち直し・製品を外す時)。許しを外すだけの変更は止めない。
