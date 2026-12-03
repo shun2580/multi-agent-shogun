@@ -1,26 +1,26 @@
 task:
-  task_id: subtask_364c
-  parent_cmd: cmd_364
-  type: analysis
+  task_id: subtask_368c
+  parent_cmd: cmd_368
+  type: evaluation
   bloom_level: L5
-  seat_reason: "L5・道具の確かめ(出典つき)と、ワークフローを main へ入れる初回の道の比べ。手の空いた軍師"
+  seat_reason: "L5・置き場の案の利害の比べ(設計の評価)ゆえ軍師"
   project: peak-sim
   status: done
-  completed_at: '2026-12-03T14:10:49+09:00'
+  completed_at: '2026-12-03T16:11:54+09:00'
   description: |
-    ■ 目的(殿の決め2・cmd_364・将軍の決め S-58)
-    peak-sim(Public・PHP/Laravel)の段階 5 の CI(試験)と security のワークフローを、契約 #1 の作業場所(/home/nishikawa/worktrees/peak-sim/ctr-1・ブランチ ctr-1-test-contract-flow)に書く前の下調べ。書くのは後で足軽がやる(汝は書かぬ・commit せぬ)。
-    将軍の決め S-58: 秘匿値=gitleaks(CLI を直に。gitleaks-action は組織での利用に許諾が要るゆえ使わぬ)/コードの脆弱性=Semgrep CE(PHP の規則)/依存=composer audit/ワークフローの定義=actionlint と zizmor/PHPStan は CI(試験)の側/CodeQL は PHP を対象にせぬゆえ採らぬ。
-    ■ 調べること(出典の URL を必ず添える。公式の頁を正とする)
-    1. CodeQL が PHP を対象にせぬことを公式の頁で確かめる。
-    2. gitleaks(CLI)・Semgrep CE(と PHP の規則の在り処)・composer audit・actionlint・zizmor・PHPStan が、Public の repo の GitHub Actions で無料・新しいアカウント不要で使えるか(Semgrep のログインや app token が要らぬ使い方・gitleaks の許諾が要るのは action だけか)。どれかに金かアカウントが要るなら、殿の判断(決め1 の 2)として印を付けよ。
-    3. 各道具をワークフローで入れる形の案(公式の配布物か・action を使うならその action の commit SHA で固定する形・checksum の確かめ)と、手元(WSL・sudo なし)で同じ道具を入れて走らせる形(pip・go・公式の版の binary と checksum。curl|bash は禁止)。
-    4. 権限は最小(permissions を明示)。PR から走る時の安全(pull_request と pull_request_target の違い・fork からの PR・secrets を渡さぬ形)。zizmor が咎める型を先に避ける形。
-    5. ワークフローを main へ入れる初回の道の比べ(設計書 docs/factory-design.md の「GitHub権限とルールセット」: App には Workflows の権限を与えておらぬ=App の身元では .github/workflows を含む push ができぬ)。候補: (a) 殿の手の push 1 回(殿の鍵で ctr ブランチを push し PR、または main へ)(b) App に Workflows の権限を足す(=守りを緩める・決め1 の 3) (c) 別の道(殿が GitHub の画面で file を作る・ルールセットとの兼ね合い等)。各々の手間・守り・後の契約への効き(以後ワークフローを変える PR は毎度どうなるか)を比べ、推しを 1 つ。殿の手が要る道なら、決め1 の 6 つのどれに当たるかを書く。
-    6. peak-sim の今の試験の走らせ方(composer・phpunit/pest・docker を要るか)を repo の中で読み、CI(試験)のワークフローで走らせる形の案。peak-sim の作業木は読むだけ。
+    ■ 目的(殿の命 2026-12-03 16:05・cmd_368 の 3)
+    peak-sim の依存を上げる PR では、上げる前後で peak-sim の出力(測りの結果の数・形)を突き合わせる確かめが要る。これを (A) AI レビューの観点表に入れるか、(B) CI(GitHub Actions)に入れるかの案を出す。置き場は将軍が決める(殿の判断の範囲外)。
+    ■ 比べる軸
+    - 決定的に判じられるか(同じ入力で同じ判じ・揺れ・閾値の要否)
+    - 所要(CI の時間と分・実装の手間・保守)
+    - 漏れの型(AI レビューが見落とす型・CI が拾えぬ型)
+    - 守りへの効き(依存の自動の PR=Dependabot が当面ライトであること、将来ダークを広げる時に効くか)
+    - peak-sim の今の CI(ctr-1 の .github/workflows/ci.yml・security.yml)と AI レビューの観点表(本陣の docs/factory-design.md と docs/factory/ の下にある観点の表)との合い方
+    - 両方に置く案(CI で数を、AI レビューで意味を)も可。推しを 1 つ。
+    ■ 読む物
+    本陣 docs/factory-design.md(AI レビュー・CI・ライト/ダーク・段階)・docs/factory/ の下・peak-sim の ctr-1 の .github/workflows/・fixtures/(EXPECTED.md・expected.json)・benchmarks/real-apps/ の記述。並行で足軽3 が「fixtures の版が測りの前提か」を調べておる(subtask_368a)。その報告が来れば突き合わせる対象の出力の案を借りてよい。
     ■ 縛り
-    - 書かぬ・commit せぬ・push せぬ・PR を出さぬ。peak-sim と ctr-1 の作業木は読むだけ。道具を手元に入れるのも今は せぬ(案だけ)。
-    - 資格情報のファイル(~/.ssh/・~/.config/gh/・CLAUDE.md『秘匿値の扱い』の置き場・~/.gitconfig 等)の中身に触れるな。leak_words.txt を読むな。sudo 0。GitHub の画面に触れぬ。
+    読むだけ。書くのは報告だけ。資格情報のファイル(~/.ssh/・~/.config/gh/・CLAUDE.md の『秘匿値の扱い』の置き場・~/.gitconfig 等)の中身に触れるな。leak_words.txt を読むな。sudo 0・push 0・GitHub に書かぬ。並行で届く足軽の QC の依頼は今までどおり受けてよい(QC を先に)。
     ■ 報告
-    queue/reports/gunshi_report.yaml(または md)に、上の 1〜6 を出典つきで。家老へ inbox で知らせよ(bash scripts/inbox_write.sh karo "..." report_received gunshi)。最後に bash scripts/done.sh task gunshi subtask_364c。
-  timestamp: "2026-12-03T12:51:20"
+    queue/reports/gunshi_report.yaml(済んだら gunshi_report_368c.yaml にも写す)に: 比べの表・推し・推しの所要と入れる場所(file)・決めるのに足りぬ事。家老へ知らせよ(bash scripts/inbox_write.sh karo "..." report_received gunshi)。
+  timestamp: "2026-12-03T16:07:42"
