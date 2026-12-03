@@ -60,7 +60,7 @@ App の権限は変えない(Workflows と Administration は付けないまま)
 ```bash
 cd <本陣の路>
 git status --short scripts/factory      # 何も出ないこと
-sha256sum scripts/factory/setup-key-boundary.sh config/projects.yaml    # 将軍が渡した 2 つと同じこと
+sha256sum scripts/factory/setup-key-boundary.sh scripts/factory/issue-token config/projects.yaml    # 将軍が渡した 3 つと同じこと
 sudo bash scripts/factory/setup-key-boundary.sh --add-project multi-agent-shogun
 sudo -k
 ```
