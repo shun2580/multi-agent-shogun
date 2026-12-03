@@ -133,6 +133,8 @@ bash scripts/self_push.sh --dry-run --cmd=<cmd の id> --purpose="<日本語の�
 | 3 | `git push` が失敗した(知らせは出ていない) | 出力の訳を直す。別の形で押し直さない |
 | 4 | push は通ったが、知らせか読み返しが失敗した | **押し直さない。** 知らせの中身(反映した cmd と目的・守りの変更の有無・押した範囲)を手で知らせ、訳を直す |
 
+- 拒みの条件: 守りの一覧(`config/self_push_guards.tsv`)か `scripts/self_push.sh` が、押す commit(本陣の main の先端)の版と違えば拒む(終了コード 1。出力は `refused: not the same in the working tree as in the commit to push (local main): <パス>`)。直し方: 未 commit の変更を commit するか戻してから呼び直す。一覧の項を外して通すのは守りを緩めることで、殿の判断の 6 つの 3 に当たる
+
 - App に Workflows の権限が無いため、`.github/workflows/` を変える commit を含む push は GitHub が拒む見込み(本陣では試していない)。2026-12-03 12:40 の時点で、未 push の commit に同じ場所を変える物は無い。拒まれたら権限を足さず、将軍が殿へ上げる
 - 本陣の remote の `origin` の push 先は殿の鍵の道のまま変えない。script は登録簿の HTTPS の URL を字で渡す
 
