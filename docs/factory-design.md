@@ -41,6 +41,7 @@ GitHub など外部のサービスの使い方は、業界標準のベストプ�
 - WSL の Windows 連携(interop)を切る。エージェントが wsl.exe -u root で root になれると鍵の境界が名ばかりになるため(cmd_332、2026-12-02)
 - push の止めの hook は cmd_334 の案Q(worktree の ctr ブランチを登録簿の HTTPS へ push する1形だけ通し、本陣・main・force は止め続ける)。内側の失敗は git push に見える呼びだけ止める(2026-12-02)(2026-12-03 改め: 本陣は、登録簿で許した main への fast-forward の1形だけを通す。下の項)
 - 必須チェックは段階5で初めて動いた後にルールセットへ足す(GitHub の仕様、cmd_332、2026-12-02)
+- peak-sim のルールセットの必須チェックに `ci` と `security` を足した(段階5の PR #3 で一度走った後、2026-12-03。根拠は「段階と受け入れ条件」の 5)
 - 戻し方は GitHub App の Suspend かアンインストール(鍵の失効だけでは戻らない、cmd_332、2026-12-02)
 - 段階3の殿の手作業は「sudo を1行打つ」と「GitHub の画面での確認・秘密鍵のダウンロード」だけにする。鍵の境界は将軍が一括スクリプト(自分で合否を出す)にし、GitHub App の作成・導入・ルールセットの設定は claude.ai の Claude が殿の Chrome で行う(押す前に殿の確認を取る)。秘密鍵の中身は Claude にも陣にも通さない(cmd_349、2026-12-02)
 - 製品の追加(段階9)は「将軍が用意→claude.ai の Claude が画面で App の導入先に repo を足す→殿が sudo 1 行」の順にし、ルールセットの読み込みも claude.ai の Claude が画面で行う。ファイル(CODEOWNERS・CI・Dependabot)はテンプレート用リポジトリ、ルールセットは JSON を本陣に置いて読み込む。Organization のルールセットは GitHub Team(有料)が要るため使わない。App を全リポジトリに入れる形は権限が広がるため採らない。トークンを出してよい製品は root しか書けない登録簿の写しで決め続ける(2026-12-02)
@@ -424,11 +425,34 @@ main(保護) ← ctr-<issue番号>-<短い名前>(契約1件に1本、マージ�
 2. 事前に潰す(将軍): rm の確認画面で2分止まる件を直す(作法は cmd_324 で入り、11-30 15:14 以降の再発は 0。足軽に作法の中身が届かない穴が残る=cmd329_f3 の案1 を殿が判断)。指示ファイルのモデルの記述を `settings.yaml` に合わせる(済: 3da5f94・ddce3b6・9274cb8)
 3. GitHub の準備(殿・将軍・claude.ai の Claude): WSL の interop を切る(`docs/factory/interop-off.md`。済 2026-12-02)。内部語の関門(leak_gate)を入れる(据え付け済 2026-12-02。peak-sim の `factory: true` は cmd_349)。鍵の境界を設定する(`docs/factory/setup-key-boundary.md`。済 2026-12-02: --check は RESULT: PASS、git・gh の両方でトークン発行に成功)。GitHub App を用意し、peak-sim(Public)にルールセットと CODEOWNERS を設定する(`docs/factory/github-setup.md`。済 2026-12-02: App `shun2580-factory-bot` を peak-sim のみに導入、ルールセット `main-protection` を Active、CODEOWNERS を main に。必須チェックは段階5で足す。試験用 repo での T1〜T3 は省き、段階4〜5 の初の PR で実の挙動を見る)。push の止めの差分(`factory/push-allow-q`)を確認して取り込む
 4. 契約から作業場所まで(将軍): 試験用の契約1件で、issue・worktree・ブランチが作られることを実ファイルで確認する。起票は `scripts/factory/file-contract <project_id> <題のファイル> <本文のファイル>` で行う(issue を作って `contract` を付け、本文の id を実の番号へ置き換える。`approved` は付けない)。作業場所は `scripts/factory/assign-contract <project_id> <issue番号> <短い名>` で起こす(`approved` を付けたのが登録簿の `approver` かを確かめてから `worktree.sh create` を呼ぶ)
+   - 済 2026-12-03(根拠: GitHub の API を App の身元で読んだ値、手元の実ファイル、軍師の点検)
+     - issue: 試験用の契約 issue #1(作成者は App `shun2580-factory-bot`、ラベル `contract`、open)
+     - worktree とブランチ: `~/worktrees/peak-sim/ctr-1` が在り、ブランチ `ctr-1-test-contract-flow` は main から 2026-12-03 12:30 に作られた(手元の reflog)
+     - `assign-contract` の止め: 実の issue #1 で、`approved` が無い時と App が付けた時の両方で exit=1(軍師の点検)。App が付けて外した記録は issue #1 の events にも残る
+     - 確かめておらぬ所: 殿が付けた `approved` で `assign-contract` が通って worktree が起きる道(通ることは手元の試験だけ。上の worktree は `worktree.sh create` を直に打って作った)。`file-contract` による実の起票(issue #1 は同スクリプトより前に立て、後から本文の id の 1 行だけを直した)
 5. CI と push(将軍): 試験 PR で CI が落ちる・通ることを確認する。わざと脆弱なコードを入れた PR で `security` が落ちることを確認する。将軍環境リポジトリへの push が引き続き止まることを確認する(2026-12-03 改め: 本陣は main への App の1形だけが通り、他の形が止まることを確認する)。試験 PR を軍師にレビューさせる場合は、先に `scripts/factory/check-reviewer-clear` を通す(「レビューの前の確かめ」)
+   - 済 2026-12-03(根拠: GitHub の API を App の身元で読んだ値、手元の記録、殿の報せ)
+     - CI が通る: peak-sim の PR #3(作成者は App、https://github.com/shun2580/peak-sim/pull/3)の先端 `9e86cd5e` で check-run 11 件がすべて success(`ci`・`security`・test 2 件・phpstan・output-diff・fixture-app-diff・actionlint と zizmor・Semgrep CE・composer audit・gitleaks)。マージ後の main の commit でも 11 件がすべて success
+     - 落ちる: 同じ PR の前の先端 `3c1fadbf` で `security` と `code (Semgrep CE)` が failure。同じ先端の `ci` は success で、`ci` が GitHub 上で落ちる所は確かめておらぬ
+     - 脆弱なコードで `security` が落ちる: そのための PR は作っておらぬ。代わりに、PR #3 で Semgrep が実の当たり(比べのスクリプトの子プロセスの起動)で `security` を落とし、例外も抑止の注記も足さずに直して(`9e86cd5e`)緑になった。わざと入れた脆弱なコードと偽の秘匿値で落ちて外せば通ることは、PR の前に手元で確かめた(GitHub 上ではない)
+     - 本陣の push: `scripts/self_push.sh` の本番の 1 回が通った(2026-12-03 19:52、終了コード 0、128 本 `8619a98..d60c2e3`、main への fast-forward)。陣が実の push で見たのはこの通る形の 1 回だけ。force・他の refspec・他の remote などの他の形が止まることは hook と `self_push.sh` の試験(軍師の走らせ直しで SKIP 0)で確かめたもので、本物の本陣へ打っては確かめておらぬ。本陣の GitHub 側のルールセットは陣では読み返しておらぬ
+     - 軍師の PR レビュー: PR #3 は軍師の AI レビューに掛けておらぬため、`check-reviewer-clear` を通す条件の場面は無かった
+     - 承認とマージ(殿の報せと API): 承認の前は「Waiting on code owner review」で止まり、殿の Approve(2026-12-03 20:52:09、対象は `9e86cd5e`)の後に Squash and merge(20:52:54、マージの commit `267d671fd4ff76845355943b8d3ee34702904c7d`=main の先端)。issue #2 は自動で閉じた(state_reason は completed)。承認 0 件とコードオーナー承認必須の組は狙いどおりに働いた。CODEOWNERS に当たらぬ PR が承認なしでマージできること、承認の後の commit で承認が外れることは、まだ確かめておらぬ
+     - 必須チェック(殿の報せと、ルールセット `main-protection` の読み返し): Active。必須は `ci` と `security` の 2 つ、「Require branches to be up to date before merging」は切、`ai-review` はまだ足しておらぬ。古い承認を外す設定は入、承認の数は 0、コードオーナー承認は必須、マージは squash だけ、削除と force push は禁止、読んだ App の身元の迂回は不可(`never`)。ルールセットの最後の更新(20:54:42)はマージの後で、必須チェックが失敗の PR を実際に止める所はまだ見ておらぬ
+     - Dependabot(殿の報せ): Dependency graph・alerts・security updates は入、Grouped security updates と Malware alerts は切。App で読めたのは依存グラフの SBOM の取得が 200 であることまで(alerts の読み取りは App の権限の外で 403)
 6. AI レビュー(将軍): 否になる試験 PR がマージできないことを確認する。軍師はレビューの最初に `scripts/factory/check-reviewer-clear` を呼び、FAIL ならレビューしないことも確認する
 7. 1製品で本番運用: 契約を数件流して計測する。ダークの自動マージはまだ入れない
 8. ダークの自動マージを入れる
 9. ほかの製品へ広げる
+
+### 残務(2026-12-03)
+
+| 残り | 誰の手 |
+| --- | --- |
+| peak-sim の Malware alerts を入れるかの判断(入れるのは守りを締める側) | 殿(GitHub の画面の操作。「殿の判断を仰ぐ 6 つ」の 6) |
+| 軍師の `/clear` と自動コンパクションの後に、`scripts/session_start_hook.sh` で役割が戻ることの確かめ | 陣(陣で済む) |
+| 旧い写し(`*-old-20261202`)の origin を外す。過って旧の履歴を push せぬための、締める側の手 | 本陣の外の路なので、陣が行うなら殿の許しの一言が要る |
+| GitHub Support への問い合わせ 2 件(#5088133・#5088733)の返事待ち | 殿(アカウントの事) |
 
 ### 戻し方
 
