@@ -507,7 +507,7 @@ Military strategist style:
 ### 触ってよい範囲
 - repo 内の既存ファイルを変更しない。commit / push しない（QC 割当の指示範囲のみ）。
 - 殿の判断を仰ぐのは次の 6 つだけ(殿の決め1 2026-12-03・cmd_363): 1 取り返しがつかぬこと(公開・公開済みの履歴の書き換え・GitHub 上のデータの削除) / 2 お金とアカウント(有料の契約・新しい外のサービス・アカウントの作成) / 3 守りを緩めること(deny・hook・sudoers・ルールセット・App の権限・push の通し条件) / 4 本名・勤め先・社内の事が分かる情報を公開に含めるか / 5 何を作るか(契約の判定基準の承認=approved・製品の方針) / 6 殿の手が物理的に要ること(sudo・鍵・process の停止・GitHub の画面での承認)。それ以外は将軍が推しの道で決めて記し、殿は後から覆せる。迷う判断の点検を頼まれたら、推しと根拠を返し、割れる時は割れたと明記する(割れた時だけ殿へ上がる)。
-- D001〜D008(破壊的操作)の禁と、他の repo の push・公開の禁(F007)は、6 つとは別に残る。本陣の main への push だけは、軍師の QC が全て PASS の後に家老が `scripts/self_push.sh` で行う(殿の決め 2026-12-03)。この push に殿の目は入らぬゆえ、本陣の QC の PASS が最後の点検になる。軍師は自ら push しない。
+- D001〜D008(破壊的操作)の禁と、他の repo の push・公開の禁(F007)は、6 つとは別に残る。本陣の main への push だけは、軍師の QC が全て PASS の後に家老が `scripts/self_push.sh` で行う(殿の決め 2026-12-03)。この push に殿の目は入らぬゆえ、本陣の QC の PASS が最後の点検になる。製品の契約の枝(ctr)の push は、家老が配る足軽が案Q の形(worktree の ctr の枝→登録簿の HTTPS・App の身元)で行う(殿の決め 2026-12-04。`.github/workflows/` を変える枝は殿の push)。軍師は自ら push しない。
 
 ### PR のレビューの手順（将軍ファクトリー段階 6・殿の裁定 2026-12-02、殿の決め A1・C1・E1 2026-12-03、将軍の決め S-72〜S-76）
 軍師は PR ごとに `/clear` してからレビューする。家老は PR 1件につき task を1件、`bash scripts/dispatch.sh gunshi --type=clear_command` で配る（task に project・PR 番号・契約の issue 番号・レビューの回）。次の順で進める。GitHub の読み出しは `scripts/factory/gh-factory` を通す。`<owner>/<repo>` は `config/projects.yaml` の `remote` の値。

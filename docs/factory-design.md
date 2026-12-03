@@ -17,7 +17,7 @@ GitHub など外部のサービスの使い方は、業界標準のベストプ�
 ### 決定済み
 
 - コードのレビューはAIに任せる。殿はコードを読まず、判定基準と証拠を見て受け入れを判断する
-- issue作成・ブランチ作成・push・PR作成はエージェントに任せる(製品リポジトリのみ)
+- issue作成・ブランチ作成・push・PR作成はエージェントに任せる(製品リポジトリのみ)(2026-12-04 改め: 契約の枝の push は、下の「製品の契約の枝の push を陣に任せる」の項の形で任せた)
 - 必要なのはマルチエージェントではなくマルチコンテキスト(並列のループと、独立したレビュー)
 - 家老・足軽・軍師はすべて残す(調査結果による判定、2026-12-01)
 - 最初に流す製品は peak-sim。第一フェーズの完了後から新しい流れに乗せる(2026-12-01)
@@ -70,8 +70,14 @@ GitHub など外部のサービスの使い方は、業界標準のベストプ�
   6. 殿の手が物理的に要ること(sudo・鍵・process の停止・GitHub の画面での承認)
   - これ以外は将軍が推しの道で決めて進め、`mandate/decisions_journal.md` に記し、完了の報告に「こう決めた」と書く。殿は後から覆せ、覆したら陣が戻す
   - 迷えば軍師に点検させ、それでも割れた時だけ殿へ上げる。`lord_reports` の `decision` は 6 つに当たる物だけ
-  - D001〜D008(破壊的操作)の禁と、他のリポジトリの push・公開の扱い(F007)は、6 つとは別に残る
+  - D001〜D008(破壊的操作)の禁と、他のリポジトリの push・公開の扱い(F007)は、6 つとは別に残る(2026-12-04 改め: F007 の例外に、製品の契約の枝を案Q の形で押すことを足した。下の項)
 - peak-sim(Public・PHP)の `security` 検査の道具(将軍の決め、cmd_363、2026-12-03。後から殿が覆せる。journal の S-58): 秘匿値=gitleaks(CLI を直に使う。gitleaks-action は組織での利用に許諾が要るゆえ使わぬ)/コードの脆弱性=Semgrep CE(PHP の規則)/依存=composer audit/ワークフローの定義=actionlint と zizmor/PHPStan は CI(試験)の側/CodeQL は PHP を対象にせぬゆえ採らぬ。軍師が出典を確かめ中(subtask_364c)=確かめの結果は後で家老が足す。出典の確かめ済み(2026-12-03・subtask_364c): CodeQL は PHP を対象にせぬ(https://codeql.github.com/docs/codeql-overview/supported-languages-and-frameworks/)、Semgrep の規則の許諾は自前の CI での使用が典型(https://semgrep.dev/legal/rules-license)
+- 製品の契約の枝の push を陣に任せる(殿の決め、2026-12-04 00:18、cmd_377)。これは**守りを緩める変更**(「殿の判断を仰ぐ 6 つ」の 3 を殿が裁いた)で、2026-12-01 の「push はエージェントに任せる(製品リポジトリのみ)」を、通し方まで決めて実行に移す。殿の言: 「ソフトウェアファクトリー化をしたいため、push を任せるのは必然」
+  - 任せるのは製品(登録簿 `config/projects.yaml` で `factory: true` のリポジトリ。今は peak-sim)の契約の枝(ctr)の push だけ。旗 `git_push_factory_allow` を on にする
+  - 訳: 殿は中身を見ずに打つだけで、殿の push は関門として働いていなかった(本陣の push を任せた項と同じ理)。peak-sim の真の守りは、pre-push の秘匿値・内部語の関門、ルールセット(PR 必須・App は迂回できぬ)、CODEOWNERS の殿の承認であり、push の打ち手によらず効く
+  - 通すのは案Q の形だけ(worktree の ctr の枝を、登録簿の HTTPS へ、App の身元で)。main・force・殿の鍵の道は止め続ける
+  - 例外: `.github/workflows/` を変える枝は、App に Workflows の権限が無く push できぬ。今後も殿の push
+  - 押すのは家老が配る足軽。他のリポジトリの push・公開の扱い(F007)は変えない
 
 ### 対象範囲
 
@@ -250,9 +256,9 @@ main(保護) ← ctr-<issue番号>-<短い名前>(契約1件に1本、マージ�
 
 ### 現行から変える必要があるもの(調査結果より)
 
-- `pretooluse_git_push_block.sh`(enforce)は、`PUSH_APPROVED=1` の無い `git push` を、Bash の呼びの字に `git push` が見える形で止めている。スクリプトの中での push や変数で分けた形は通る(字面の照合で、止めるのは「うっかり」。`scripts/pretooluse_git_push_block.sh:17-18`)。本当の境界は GitHub 側のルールセットとする。cmd_334 の案Qで、worktree の ctr ブランチを登録簿の HTTPS へ push する1形だけ通し、本陣・main・force は止め続ける(実装はブランチ `factory/push-allow-q`、cmd_338。取り込みは殿が差分を見てから)(2026-12-03 改め: 本陣の main への fast-forward の push を、App の credential helper を通す HTTPS の1形だけ通す。force・他の remote・殿の鍵の道は止め続ける)
+- `pretooluse_git_push_block.sh`(enforce)は、`PUSH_APPROVED=1` の無い `git push` を、Bash の呼びの字に `git push` が見える形で止めている。スクリプトの中での push や変数で分けた形は通る(字面の照合で、止めるのは「うっかり」。`scripts/pretooluse_git_push_block.sh:17-18`)。本当の境界は GitHub 側のルールセットとする。cmd_334 の案Qで、worktree の ctr ブランチを登録簿の HTTPS へ push する1形だけ通し、本陣・main・force は止め続ける(実装はブランチ `factory/push-allow-q`、cmd_338。取り込みは殿が差分を見てから)(2026-12-03 改め: 本陣の main への fast-forward の push を、App の credential helper を通す HTTPS の1形だけ通す。force・他の remote・殿の鍵の道は止め続ける)(2026-12-04 改め: 案Q は本陣の main に入っている。旗 `git_push_factory_allow` を on にして、製品の契約の枝の push を陣に任せる。main・force・殿の鍵の道は止め続け、`.github/workflows/` を変える枝は殿の push。「決定済み」の項)
 - 今の push の止めは、スクリプトが見つからない時だけ止まり(fail-closed)、スクリプトの内側の失敗や設定の欠落は通す(fail-open/off)作り(cmd_329 F4 X2)。案Q では、内側が壊れても git push に見える呼びだけは止める(2026-12-02 決定)
-- 製品の push 先は今は殿の鍵(`github-lord`)。GitHub App 用の push 先(HTTPS)を別に用意し、殿の鍵はエージェントの手の外に置いたままにする
+- 製品の push 先は今は殿の鍵(`github-lord`)。GitHub App 用の push 先(HTTPS)を別に用意し、殿の鍵はエージェントの手の外に置いたままにする(2026-12-04 改め: 陣が契約の枝を押すのはこの HTTPS の push 先へだけ。殿の鍵の道は使わない)
 - 全員が `--dangerously-skip-permissions` で動いているため、同じ利用者のファイルはエージェントから読める。殿の push の鍵 `~/.ssh/id_ed25519_lord` も読める位置にある(cmd_329 F4 R16)。cmd_330 で `~/.ssh` と `~/.config/gh` を deny に足したが、字面の照合なので本当の守りは今もパスフレーズ。Read の deny は Read の道具にしか効かず、Bash の cat などは止めきれない(「うっかり」を止める層)
 - GitHub App の秘密鍵は、トークン発行の helper が対話なしで使うためパスフレーズで守れない。「鍵の境界」節の方式で守り、WSL の interop を切って root への抜け道を塞ぐ。最後の防御は「ルールセットを App が迂回できない」こと
 
@@ -462,7 +468,7 @@ main(保護) ← ctr-<issue番号>-<短い名前>(契約1件に1本、マージ�
 | 旧い写し(`*-old-20261202`)の origin を外す。過って旧の履歴を push せぬための、締める側の手 | 本陣の外の路なので、陣が行うなら殿の許しの一言が要る |
 | GitHub Support への問い合わせ 2 件(#5088133・#5088733)の返事待ち | 殿(アカウントの事) |
 | 本陣のルールセットの雛形(`docs/factory/ruleset-main-protection.json`)に、画面の peak-sim のルールセットに在る `require_extra_approval_for_unattributed_changes`(true)が無い。雛形に写すか確かめる | 陣(陣で済む。写すのは締める側) |
-| 段階 6(AI レビュー): 殿の決め済み(2026-12-03 21:19。要点は「AIレビュー(軍師)」「段階と受け入れ条件」の節、経緯は `mandate/decisions_journal.md`)。残りの殿の手は 3 つ: ①試験の契約に `approved` を付ける ②観点表と試験の枝を push する ③`ai-review` を必須チェックに足す(一度走った後。画面の操作は claude.ai の Claude が行い、押す前に殿が確かめる) | 殿(「殿の判断を仰ぐ 6 つ」の 5・6) |
+| 段階 6(AI レビュー): 殿の決め済み(2026-12-03 21:19。要点は「AIレビュー(軍師)」「段階と受け入れ条件」の節、経緯は `mandate/decisions_journal.md`)。残りの殿の手は 3 つ: ①試験の契約に `approved` を付ける ②観点表と試験の枝を push する ③`ai-review` を必須チェックに足す(一度走った後。画面の操作は claude.ai の Claude が行い、押す前に殿が確かめる)(2026-12-04 改め: ②のうち、契約の枝を案Q の形で押すものは陣が打つ。`.github/workflows/` を変える枝は殿の push) | 殿(「殿の判断を仰ぐ 6 つ」の 5・6) |
 
 ### 戻し方
 

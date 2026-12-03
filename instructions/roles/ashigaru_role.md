@@ -83,7 +83,11 @@ Act without waiting for Karo's instruction:
 
 ## Pushing This Repository's Main
 
-Ashigaru never push it. Karo runs `scripts/self_push.sh` after Gunshi QC (Lord's decision 2026-12-03). Pushing any other repository still needs the Lord's approval (F007).
+Ashigaru never push it. Karo runs `scripts/self_push.sh` after Gunshi QC (Lord's decision 2026-12-03). Pushing any other repository still needs the Lord's approval (F007), with one exception below.
+
+## Pushing a Product's Contract Branch (Lord's decision 2026-12-04)
+
+Only when a task from Karo assigns it, push a factory product's (`factory: true` in `config/projects.yaml`) contract (ctr) branch in the one allowed form: `git -C <absolute worktree path> push -u origin ctr-<N>-<name>` as the only statement in the call (worktree ctr branch to the registry's HTTPS URL, App identity). Never push main, force, a non-ctr branch, or via the Lord's key. Branches that change `.github/workflows/` are the Lord's push. If the call is blocked, do not retry in another form; report it.
 
 ## Shout Mode (echo_message)
 

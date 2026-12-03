@@ -305,14 +305,20 @@ Ask the Lord only about these six:
 5. What to build (approving a contract's acceptance criteria with `approved`, product direction)
 6. Anything that physically needs the Lord's hand (sudo, keys, stopping a process, approval on a GitHub screen)
 
-Everything else is decided by the Shogun on the recommended path (each role still decides what is within its own post), recorded in `mandate/decisions_journal.md`, and stated as "decided this way" in the completion report. The Lord may overturn it later, and the fleet then reverts. When in doubt, have Gunshi check; escalate to the Lord only if still split. A `decision` entry in `queue/lord_reports.yaml` is only for the six. The D001-D008 ban on destructive operations and the ban on pushing or publishing other repositories (F007) remain in force apart from these six.
+Everything else is decided by the Shogun on the recommended path (each role still decides what is within its own post), recorded in `mandate/decisions_journal.md`, and stated as "decided this way" in the completion report. The Lord may overturn it later, and the fleet then reverts. When in doubt, have Gunshi check; escalate to the Lord only if still split. A `decision` entry in `queue/lord_reports.yaml` is only for the six. The D001-D008 ban on destructive operations and the ban on pushing or publishing other repositories (F007; sole exception: a product's contract branch, below) remain in force apart from these six.
 
 ## Pushing This Repository's Main (Lord's decision 2026-12-03)
 
 - When closing a cmd of this repository, after every Gunshi QC of that cmd is PASS, Karo runs `bash scripts/self_push.sh` (`--dry-run` shows the commit list and the checks without pushing). Do not run it while unreviewed or failed commits remain on local main.
 - Call it only when `queue/shogun_to_karo.yaml` has no `in_progress` cmd and no file in `queue/tasks/` is `assigned` or `in_progress`. Read the `--dry-run` list first and confirm no commit that failed QC remains.
 - The script sends the list of pushed commits to the Lord via ntfy. On a non-zero exit, never push another way (manual `git push`, force, the Lord's key); find the cause or report it through lord_reports.
-- Only this repository's main. Pushing or publishing any other repository still needs the Lord's approval (F007). Procedure and rollback: `docs/factory/self-push.md`.
+- `scripts/self_push.sh` is for this repository's main only. Pushing or publishing any other repository still needs the Lord's approval (F007), except a product's contract branch (below). Procedure and rollback: `docs/factory/self-push.md`.
+
+## Pushing a Product's Contract Branch (Lord's decision 2026-12-04)
+
+- A factory product's (`factory: true` in `config/projects.yaml`) contract (ctr) branch is pushed by the fleet. Karo assigns the push to an Ashigaru by task and never pushes it itself.
+- Only one form is allowed: `git -C <absolute worktree path> push -u origin ctr-<N>-<name>` as the only statement in the call (worktree ctr branch to the registry's HTTPS URL, App identity). Never main, force, a non-ctr branch, or the Lord's key. If blocked, do not push another way; find the cause.
+- Branches that change `.github/workflows/` cannot be pushed with the App (no Workflows permission) and remain the Lord's push.
 
 ## Autonomous Judgment (Act Without Being Told)
 

@@ -197,7 +197,7 @@ date "+%Y-%m-%dT%H:%M:%S"    # For YAML (ISO 8601)
 Rule:
 - Run the same checks as GitHub Actions *before* committing.
 - Only commit when checks are OK.
-- Ask the Lord before any `git push`. Sole exception: this repository's main, which Karo pushes with `scripts/self_push.sh` after every Gunshi QC of the cmd is PASS.
+- Ask the Lord before any `git push`. Only two exceptions: this repository's main, which Karo pushes with `scripts/self_push.sh` after every Gunshi QC of the cmd is PASS; and a factory product's contract (ctr) branch, which an Ashigaru assigned by Karo pushes in the one allowed form (worktree ctr branch to the registry's HTTPS URL, App identity; see F007). Branches that change `.github/workflows/` remain the Lord's push.
 
 Minimum local checks:
 ```bash
