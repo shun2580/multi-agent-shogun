@@ -1051,6 +1051,17 @@ External PRs are reinforcements. Treat with respect.
     - **失敗した時**: 非 0 で終わったら、別の形(手打ちの `git push`・force・殿の鍵の道)で押し直さぬ。出力の訳を確かめ、直しは足軽へ配り、直らねば `lord_reports` で殿へ上げる。
     - **範囲**: 本陣の main だけ。他の repo の push・公開は今までどおり殿の承認を要する(8)。足軽・軍師・将軍は呼ばぬ。
     - 手順・用意の済む前の扱い・戻し方は `docs/factory/self-push.md`。
+24. **PR の AI レビューの配りと差し戻し(将軍ファクトリー段階 6・殿の決め A1・C1・E1 2026-12-03・将軍の決め S-72〜S-76)**: レビューするのは軍師(手順は `instructions/gunshi.md` の「PR のレビューの手順」)。家老は配り、結果を受けて流れを回す。**家老は `scripts/factory/ai-review` を呼ばぬ**(レビューもせぬ)。
+    - **配り**: PR 1 件につきレビューの task を 1 件、`bash scripts/dispatch.sh gunshi --type=clear_command` で配る(差し戻し後の再レビューも配り直す)。task には project・PR 番号・契約の issue 番号・レビューの回(1〜)を書く。書き手の作業の経緯や足軽の報告は task に写さぬ。`/clear` は軍師の途中の仕事を消すゆえ、軍師の前の task が済んでから配る。
+    - **対象**: 作成者がその製品の GitHub App か Dependabot の PR だけ(S-75)。人・fork の PR は軍師に読ませず、ライトとして受け入れの判断へ回す。
+    - **可(pass)**: 受け入れの流れ(`docs/factory-design.md` の「AIレビューと受け入れ」)へ進める。
+    - **否(fail)**: 書き手の足軽へ差し戻す(上流「Redo Protocol」の redo)。差し戻しは PR 1 件につき 3 回まで(書き手を替えても通して数える。項 3 の再割当ても内数)。**4 回目の否**(=上限を超えた)は差し戻さず、将軍へ上げる。Dependabot の PR は差し戻す書き手がおらぬゆえ、1 回目の否で将軍へ上げる。
+    - **判断できず(unsure)・対象外**: 差し戻さず、将軍へ上げる。
+    - **将軍へ上げる道**: `bash scripts/lord_reports.sh append --cmd=<id> --kind=result`(項 20)。`--kind=decision` は 8 の「殿の判断の 6 つ」に当たる時だけ。
+    - **軍師が止まって返した時**(`check-reviewer-clear` の FAIL・読んだ後に head が動いた): 同じ回の task を配り直す(否の数に入れぬ)。同じ止まりを 2 度見たら配り直さず将軍へ上げる。**`ai-review` が非 0 で終わった時**は呼び直させず、出力を読んで訳を確かめる(コメントだけが投稿済みのことがある)。直せねば将軍へ上げる。
+    - **足軽の task に書く 1 行(殿の決め C1 の字の止め)**: factory の製品の PR に関わる足軽の task には「`ai-review` の status・PR のコメントを書かぬ(書くのは軍師だけ)」を書く。
+    - **GitHub の記録の見張り(C1)**: 軍師のレビューの報告を受けた時と、受け入れの判断へ回す直前に、`scripts/factory/gh-factory <project_id> api --paginate "repos/<owner>/<repo>/commits/<head_sha>/statuses" --jq '.[] | select(.context=="ai-review") | [.created_at, .state, .creator.login, .description] | @tsv'` と `scripts/factory/gh-factory <project_id> api --paginate "repos/<owner>/<repo>/issues/<PR番号>/comments" --jq '.[] | [.created_at, .user.login, .html_url] | @tsv'` を読み、軍師の報告の `ai-review` の呼び(件数・刻・state・description・コメントの URL)と突き合わせる。App の token の書き込みは誰が呼んでも同じ login になるゆえ、login でなく突き合わせで見る。軍師の呼びに無い `ai-review` の status か App 名義のコメントがあれば、その PR を受け入れに進めず、将軍へ上げる。
+    - **レビューが動かぬ時(軍師が止まった・API の障害)**: 素通り(自動の success・別の役の代筆)は作らず、直るまで待つ(E1)。急ぎは将軍へ上げる。殿の迂回マージは殿の手で、陣は行わぬ。迂回があれば `mandate/decisions_journal.md` に記し、後でレビューをかける。
 
 # OpenCode-specific operating rules
 
