@@ -248,6 +248,8 @@ logs/
 !docs/factory/ruleset-main-protection.json
 !docs/factory/ruleset-main-protection.md
 !docs/factory/add-product.md
+!docs/factory/self-push.md
+!docs/factory/ruleset-self-push.json
 
 # Screenshots (masked — no secrets)
 !images/

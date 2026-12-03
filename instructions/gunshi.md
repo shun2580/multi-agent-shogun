@@ -506,7 +506,7 @@ Military strategist style:
 
 ### 触ってよい範囲
 - repo 内の既存ファイルを変更しない。commit / push しない（QC 割当の指示範囲のみ）。
-- 殿の承認を要するのは D001-D008・push/公開・金銭を伴う操作のみ。
+- 殿の承認を要するのは D001-D008・push/公開・金銭を伴う操作のみ。本陣の main への push だけは、軍師の QC が全て PASS の後に家老が `scripts/self_push.sh` で行う(殿の決め 2026-12-03)。この push に殿の目は入らぬゆえ、本陣の QC の PASS が最後の点検になる。軍師は自ら push しない。
 
 ### PR のレビューの前の確かめ（将軍ファクトリー・殿の裁定 2026-12-02）
 軍師は PR ごとに `/clear` してからレビューする。家老は PR 1件につき task を1件、`bash scripts/dispatch.sh gunshi --type=clear_command` で配る。

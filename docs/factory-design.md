@@ -21,7 +21,7 @@ GitHub など外部のサービスの使い方は、業界標準のベストプ�
 - 必要なのはマルチエージェントではなくマルチコンテキスト(並列のループと、独立したレビュー)
 - 家老・足軽・軍師はすべて残す(調査結果による判定、2026-12-01)
 - 最初に流す製品は peak-sim。第一フェーズの完了後から新しい流れに乗せる(2026-12-01)
-- 将軍環境リポジトリはファクトリーの対象外。今の cmd と殿の push の流れのまま(2026-12-01)
+- 将軍環境リポジトリはファクトリーの対象外。今の cmd と殿の push の流れのまま(2026-12-01)(2026-12-03 改め: 対象外は変えず、push の流れだけを下の「本陣の push を陣に任せる」の項に改めた)
 - 製品リポジトリは公開まで private(2026-12-01)。ただし peak-sim は既に Public なので Public のまま進める。作業ブランチの push も公開になるため、push 前の秘匿値・内部語の検査を必須にする(2026-12-02)。private の製品でルールセットを使うには GitHub Pro 以上が要る(金銭の判断はその製品を載せるときに行う)
 - 足軽の起動方式は現行どおり、将軍のディレクトリを根にする(2026-12-01)
 - GitHub を操作する身元は GitHub App(2026-12-01)
@@ -39,7 +39,7 @@ GitHub など外部のサービスの使い方は、業界標準のベストプ�
 - Q58 の改定を発効(`~/fable_ruling_20261202_q58_factory.md`。適用は段階3の完了を殿が確認してから、2026-12-02)
 - 鍵の境界は「専用の Linux ユーザーが秘密鍵を持ち、エージェントには sudoers でトークン発行の1コマンドだけを許す」方式(2026-12-02)
 - WSL の Windows 連携(interop)を切る。エージェントが wsl.exe -u root で root になれると鍵の境界が名ばかりになるため(cmd_332、2026-12-02)
-- push の止めの hook は cmd_334 の案Q(worktree の ctr ブランチを登録簿の HTTPS へ push する1形だけ通し、本陣・main・force は止め続ける)。内側の失敗は git push に見える呼びだけ止める(2026-12-02)
+- push の止めの hook は cmd_334 の案Q(worktree の ctr ブランチを登録簿の HTTPS へ push する1形だけ通し、本陣・main・force は止め続ける)。内側の失敗は git push に見える呼びだけ止める(2026-12-02)(2026-12-03 改め: 本陣は、登録簿で許した main への fast-forward の1形だけを通す。下の項)
 - 必須チェックは段階5で初めて動いた後にルールセットへ足す(GitHub の仕様、cmd_332、2026-12-02)
 - 戻し方は GitHub App の Suspend かアンインストール(鍵の失効だけでは戻らない、cmd_332、2026-12-02)
 - 段階3の殿の手作業は「sudo を1行打つ」と「GitHub の画面での確認・秘密鍵のダウンロード」だけにする。鍵の境界は将軍が一括スクリプト(自分で合否を出す)にし、GitHub App の作成・導入・ルールセットの設定は claude.ai の Claude が殿の Chrome で行う(押す前に殿の確認を取る)。秘密鍵の中身は Claude にも陣にも通さない(cmd_349、2026-12-02)
@@ -51,12 +51,20 @@ GitHub など外部のサービスの使い方は、業界標準のベストプ�
 - 全員常駐。軍師は PR ごとに `/clear` してからレビューし、`delivery_verify` の対象に足す(殿の裁定、cmd_358、2026-12-02)
 - 契約の中身・合否・証拠は GitHub(issue・PR)を正にし、割り当てと起こしは YAML と inbox を正にする。task には issue 番号と worktree のパスを書く(殿の裁定、cmd_358、2026-12-02)
 - pane の止まりは見張り役が拾う。契約の止まりは `escalated` のラベルを付け、将軍が PR のリンクを添えて殿へ上げる。CI の失敗と `ai-review` の否は足軽へ戻す。ntfy は急ぎの時だけ(殿の裁定、cmd_358、2026-12-02)
+- 本陣の push を陣に任せる(殿の決め、cmd_362、2026-12-03)。これは**守りを緩める変更**で、2026-12-01 の「殿の push の流れのまま」を改める。訳: 殿は中身を見ずに押すだけになっていて、殿の push は関門として働いていなかった
+  - 任せるのは本陣(将軍環境リポジトリ multi-agent-shogun)の main への fast-forward の push だけ。身元は GitHub App `shun2580-factory-bot`。他のリポジトリの push・公開の扱いは変えない。force push などの禁(D003)も変えない
+  - push するのは軍師の点検が通った区切りだけ。cmd を閉じる時、軍師の QC がすべて PASS の後に、家老が `scripts/self_push.sh` を呼ぶ
+  - push のたびに、押した commit の一覧(hash と題)を ntfy で殿へ知らせる
+  - 本陣はファクトリーの製品ではない。契約・PR・AI レビューに載せない。登録簿(`config/projects.yaml`)の印は `push_via_app: true` と `leak_scan: true` で、`factory` は付けない。内部語の関門は本陣の push にも効かせる
+  - GitHub 側のルールセットは force push と削除の禁止だけにし、PR は必須にしない
+  - 本陣については、GitHub Support への依頼と履歴の書き換えはもう行わない(本名の残る過去の履歴の件も閉じる)
+  - 用意と殿の手番、戻し方は `docs/factory/self-push.md`
 
 ### 対象範囲
 
 - 対象: 製品リポジトリ(peak-sim から始める)
 - 対象外: go-harvester(殿が自分で書く学習用)
-- 対象外: 将軍環境リポジトリ。公開リポジトリでありハーネスそのものなので、製品で信頼を積んでから検討する
+- 対象外: 将軍環境リポジトリ。公開リポジトリでありハーネスそのものなので、製品で信頼を積んでから検討する(2026-12-03 改め: 製品の流れの対象外のまま、main への push だけを陣に任せる。「決定済み」の項)
 
 ## 全体像
 
@@ -165,7 +173,7 @@ stop_when で止まった契約は、将軍が原因を分ける。契約の不�
 
 ### 身元と権限(GitHub App)
 
-- GitHub App を作り、製品リポジトリだけにインストールする。殿のトークンは使わない(誰が承認したかを区別するため)
+- GitHub App を作り、製品リポジトリだけにインストールする。殿のトークンは使わない(誰が承認したかを区別するため)(2026-12-03 改め: 本陣にも push のためだけに入れる。「決定済み」の項)
 - bot アカウント+fine-grained PAT を採らない理由: 製品リポジトリは殿の個人アカウントの持ち物で、bot は協力者の立場になる。fine-grained PAT は協力者として参加するリポジトリへの書き込みに使えないため、権限を絞れない classic のトークンになってしまう
 
 | 権限 | 設定 | 理由 |
@@ -201,6 +209,8 @@ stop_when で止まった契約は、将軍が原因を分ける。契約の不�
 
 ### mainの保護(ルールセット)
 
+製品リポジトリの形。本陣(2026-12-03 から App で push する)は force push と削除の禁止だけで、PR は必須にしない(`docs/factory/ruleset-self-push.json`)。
+
 - PRを経由しないとmainに入れない。force pushと削除は禁止
 - 必須チェック: CI、`security`、`ai-review`。どれかが通らないとマージ不可(一度動いてからでないと選べないため、段階5で足す)
 - bot(GitHub App)はルールを迂回できない
@@ -227,7 +237,7 @@ main(保護) ← ctr-<issue番号>-<短い名前>(契約1件に1本、マージ�
 
 ### 現行から変える必要があるもの(調査結果より)
 
-- `pretooluse_git_push_block.sh`(enforce)は、`PUSH_APPROVED=1` の無い `git push` を、Bash の呼びの字に `git push` が見える形で止めている。スクリプトの中での push や変数で分けた形は通る(字面の照合で、止めるのは「うっかり」。`scripts/pretooluse_git_push_block.sh:17-18`)。本当の境界は GitHub 側のルールセットとする。cmd_334 の案Qで、worktree の ctr ブランチを登録簿の HTTPS へ push する1形だけ通し、本陣・main・force は止め続ける(実装はブランチ `factory/push-allow-q`、cmd_338。取り込みは殿が差分を見てから)
+- `pretooluse_git_push_block.sh`(enforce)は、`PUSH_APPROVED=1` の無い `git push` を、Bash の呼びの字に `git push` が見える形で止めている。スクリプトの中での push や変数で分けた形は通る(字面の照合で、止めるのは「うっかり」。`scripts/pretooluse_git_push_block.sh:17-18`)。本当の境界は GitHub 側のルールセットとする。cmd_334 の案Qで、worktree の ctr ブランチを登録簿の HTTPS へ push する1形だけ通し、本陣・main・force は止め続ける(実装はブランチ `factory/push-allow-q`、cmd_338。取り込みは殿が差分を見てから)(2026-12-03 改め: 本陣の main への fast-forward の push を、App の credential helper を通す HTTPS の1形だけ通す。force・他の remote・殿の鍵の道は止め続ける)
 - 今の push の止めは、スクリプトが見つからない時だけ止まり(fail-closed)、スクリプトの内側の失敗や設定の欠落は通す(fail-open/off)作り(cmd_329 F4 X2)。案Q では、内側が壊れても git push に見える呼びだけは止める(2026-12-02 決定)
 - 製品の push 先は今は殿の鍵(`github-lord`)。GitHub App 用の push 先(HTTPS)を別に用意し、殿の鍵はエージェントの手の外に置いたままにする
 - 全員が `--dangerously-skip-permissions` で動いているため、同じ利用者のファイルはエージェントから読める。殿の push の鍵 `~/.ssh/id_ed25519_lord` も読める位置にある(cmd_329 F4 R16)。cmd_330 で `~/.ssh` と `~/.config/gh` を deny に足したが、字面の照合なので本当の守りは今もパスフレーズ。Read の deny は Read の道具にしか効かず、Bash の cat などは止めきれない(「うっかり」を止める層)
@@ -384,7 +394,7 @@ main(保護) ← ctr-<issue番号>-<短い名前>(契約1件に1本、マージ�
 | GitHub App の作成と秘密鍵の発行 | 契約の書式と、契約を issue にする流れ |
 | GitHub のルールセットと CODEOWNERS の設定 | `config/projects.yaml` の項目追加 |
 | Q58(殿の承認事項)の改定を裁定書にする | worktree とブランチを作るスクリプト、トークン発行の credential helper |
-| 将軍環境リポジトリへの push | 製品の CI(テストと `security`) |
+| 将軍環境リポジトリへの push(2026-12-03 改め: main への push は陣に任せた。「決定済み」の項) | 製品の CI(テストと `security`) |
 | 守りを緩める変更の差分確認 | 軍師の AI レビューと `ai-review` ステータス |
 | 段階ごとの受け入れ判断 | push の止めの hook の条件変更の実装(差分は殿が見る) |
 
@@ -396,7 +406,7 @@ main(保護) ← ctr-<issue番号>-<短い名前>(契約1件に1本、マージ�
 2. 事前に潰す(将軍): rm の確認画面で2分止まる件を直す(作法は cmd_324 で入り、11-30 15:14 以降の再発は 0。足軽に作法の中身が届かない穴が残る=cmd329_f3 の案1 を殿が判断)。指示ファイルのモデルの記述を `settings.yaml` に合わせる(済: 3da5f94・ddce3b6・9274cb8)
 3. GitHub の準備(殿・将軍・claude.ai の Claude): WSL の interop を切る(`docs/factory/interop-off.md`。済 2026-12-02)。内部語の関門(leak_gate)を入れる(据え付け済 2026-12-02。peak-sim の `factory: true` は cmd_349)。鍵の境界を設定する(`docs/factory/setup-key-boundary.md`。済 2026-12-02: --check は RESULT: PASS、git・gh の両方でトークン発行に成功)。GitHub App を用意し、peak-sim(Public)にルールセットと CODEOWNERS を設定する(`docs/factory/github-setup.md`。済 2026-12-02: App `shun2580-factory-bot` を peak-sim のみに導入、ルールセット `main-protection` を Active、CODEOWNERS を main に。必須チェックは段階5で足す。試験用 repo での T1〜T3 は省き、段階4〜5 の初の PR で実の挙動を見る)。push の止めの差分(`factory/push-allow-q`)を確認して取り込む
 4. 契約から作業場所まで(将軍): 試験用の契約1件で、issue・worktree・ブランチが作られることを実ファイルで確認する。作業場所は `scripts/factory/assign-contract <project_id> <issue番号> <短い名>` で起こす(`approved` を付けたのが登録簿の `approver` かを確かめてから `worktree.sh create` を呼ぶ)
-5. CI と push(将軍): 試験 PR で CI が落ちる・通ることを確認する。わざと脆弱なコードを入れた PR で `security` が落ちることを確認する。将軍環境リポジトリへの push が引き続き止まることを確認する。試験 PR を軍師にレビューさせる場合は、先に `scripts/factory/check-reviewer-clear` を通す(「レビューの前の確かめ」)
+5. CI と push(将軍): 試験 PR で CI が落ちる・通ることを確認する。わざと脆弱なコードを入れた PR で `security` が落ちることを確認する。将軍環境リポジトリへの push が引き続き止まることを確認する(2026-12-03 改め: 本陣は main への App の1形だけが通り、他の形が止まることを確認する)。試験 PR を軍師にレビューさせる場合は、先に `scripts/factory/check-reviewer-clear` を通す(「レビューの前の確かめ」)
 6. AI レビュー(将軍): 否になる試験 PR がマージできないことを確認する。軍師はレビューの最初に `scripts/factory/check-reviewer-clear` を呼び、FAIL ならレビューしないことも確認する
 7. 1製品で本番運用: 契約を数件流して計測する。ダークの自動マージはまだ入れない
 8. ダークの自動マージを入れる

@@ -81,6 +81,10 @@ Act without waiting for Karo's instruction:
 - Context below 30% → write progress to report YAML, tell Gunshi "context running low"
 - Task larger than expected → include split proposal in report
 
+## Pushing This Repository's Main
+
+Ashigaru never push it. Karo runs `scripts/self_push.sh` after Gunshi QC (Lord's decision 2026-12-03). Pushing any other repository still needs the Lord's approval (F007).
+
 ## Shout Mode (echo_message)
 
 After task completion, check whether to echo a battle cry:

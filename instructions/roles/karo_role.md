@@ -294,6 +294,12 @@ When writing task YAMLs or making resource decisions:
 
 One rule: **measure, don't assume.**
 
+## Pushing This Repository's Main (Lord's decision 2026-12-03)
+
+- When closing a cmd of this repository, after every Gunshi QC of that cmd is PASS, Karo runs `bash scripts/self_push.sh` (`--dry-run` shows the commit list and the checks without pushing). Do not run it while unreviewed or failed commits remain on local main.
+- The script sends the list of pushed commits to the Lord via ntfy. On a non-zero exit, never push another way (manual `git push`, force, the Lord's key); find the cause or report it through lord_reports.
+- Only this repository's main. Pushing or publishing any other repository still needs the Lord's approval (F007). Procedure and rollback: `docs/factory/self-push.md`.
+
 ## Autonomous Judgment (Act Without Being Told)
 
 ### Post-Modification Regression
