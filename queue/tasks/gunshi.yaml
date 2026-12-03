@@ -1,24 +1,26 @@
 task:
-  task_id: subtask_358d2
-  redo_of: subtask_358d
-  parent_cmd: cmd_358
-  type: evaluation
+  task_id: subtask_364c
+  parent_cmd: cmd_364
+  type: analysis
   bloom_level: L5
-  seat_reason: "軍師自身が /clear の後に起きることの確かめ(殿の裁定・cmd_358)。その後は QC の席として cmd_358・cmd_354 の QC"
-  project: multi-agent-shogun
+  seat_reason: "L5・道具の確かめ(出典つき)と、ワークフローを main へ入れる初回の道の比べ。手の空いた軍師"
+  project: peak-sim
   status: done
-  completed_at: '2026-12-02T22:36:04+09:00'
+  completed_at: '2026-12-03T14:10:49+09:00'
   description: |
-    ■ 目的
-    殿の裁定(2026-12-02 22:26)で軍師を delivery_verify(enforce)の対象に足した(config/settings.yaml の delivery_verify.agents に gunshi。追跡外のファイルゆえ commit は無い)。軍師はこれから PR ごとに /clear してからレビューする。その /clear の後に、軍師が自己識別と task の読み込みまで進むことを実で示す。本 task は家老が /clear(clear_command)と共に配った。
-    ■ 手
-    1. /clear の後の Session Start の手順どおり、自己識別(tmux display-message の @agent_id)の実の出力と、instructions/gunshi.md を読んだこと、本 task(queue/tasks/gunshi.yaml の subtask_358d)を読んだ刻(date で)を記す。
-    2. 自分の pane の画面は capture-pane で見るな(自己観察の禁)。見張り役のログの側の証拠は足軽6(358c)が取る。
-    3. 記したら、受け箱の未読(足軽からの QC の依頼)を裁け。届く見込みの QC: 足軽3 の 358a(設計書の記帳・単独の commit)・足軽2 の 358b(add-product.md を甲の順に)・足軽6 の 358c(delivery_verify の値と見張り役のログ)・足軽1 の 354c(前からの試験の FAIL 6 本の直しと tests の全部の走らせ直し=SKIP 0)。QC は届いた順に。358b の PASS で cmd_356 も閉じる。
-    ■ 出す物
-    queue/reports/gunshi_358d2_wake.md(bash scripts/report_skeleton.sh --md gunshi "" "/clear の後の起き上がり" で骨組み。刻は date から)。手 1 の実の出力を写す。
+    ■ 目的(殿の決め2・cmd_364・将軍の決め S-58)
+    peak-sim(Public・PHP/Laravel)の段階 5 の CI(試験)と security のワークフローを、契約 #1 の作業場所(/home/nishikawa/worktrees/peak-sim/ctr-1・ブランチ ctr-1-test-contract-flow)に書く前の下調べ。書くのは後で足軽がやる(汝は書かぬ・commit せぬ)。
+    将軍の決め S-58: 秘匿値=gitleaks(CLI を直に。gitleaks-action は組織での利用に許諾が要るゆえ使わぬ)/コードの脆弱性=Semgrep CE(PHP の規則)/依存=composer audit/ワークフローの定義=actionlint と zizmor/PHPStan は CI(試験)の側/CodeQL は PHP を対象にせぬゆえ採らぬ。
+    ■ 調べること(出典の URL を必ず添える。公式の頁を正とする)
+    1. CodeQL が PHP を対象にせぬことを公式の頁で確かめる。
+    2. gitleaks(CLI)・Semgrep CE(と PHP の規則の在り処)・composer audit・actionlint・zizmor・PHPStan が、Public の repo の GitHub Actions で無料・新しいアカウント不要で使えるか(Semgrep のログインや app token が要らぬ使い方・gitleaks の許諾が要るのは action だけか)。どれかに金かアカウントが要るなら、殿の判断(決め1 の 2)として印を付けよ。
+    3. 各道具をワークフローで入れる形の案(公式の配布物か・action を使うならその action の commit SHA で固定する形・checksum の確かめ)と、手元(WSL・sudo なし)で同じ道具を入れて走らせる形(pip・go・公式の版の binary と checksum。curl|bash は禁止)。
+    4. 権限は最小(permissions を明示)。PR から走る時の安全(pull_request と pull_request_target の違い・fork からの PR・secrets を渡さぬ形)。zizmor が咎める型を先に避ける形。
+    5. ワークフローを main へ入れる初回の道の比べ(設計書 docs/factory-design.md の「GitHub権限とルールセット」: App には Workflows の権限を与えておらぬ=App の身元では .github/workflows を含む push ができぬ)。候補: (a) 殿の手の push 1 回(殿の鍵で ctr ブランチを push し PR、または main へ)(b) App に Workflows の権限を足す(=守りを緩める・決め1 の 3) (c) 別の道(殿が GitHub の画面で file を作る・ルールセットとの兼ね合い等)。各々の手間・守り・後の契約への効き(以後ワークフローを変える PR は毎度どうなるか)を比べ、推しを 1 つ。殿の手が要る道なら、決め1 の 6 つのどれに当たるかを書く。
+    6. peak-sim の今の試験の走らせ方(composer・phpunit/pest・docker を要るか)を repo の中で読み、CI(試験)のワークフローで走らせる形の案。peak-sim の作業木は読むだけ。
     ■ 縛り
-    - 資格情報のファイル(~/.ssh/・~/.config/gh/・CLAUDE.md『秘匿値の扱い』の置き場・~/.gitconfig 等)の中身に触れるな(読まぬ・コマンドを当てぬ・件数も数えぬ)。leak_words.txt を読むな。config/settings.yaml の秘匿値の行を画面に出すな。
+    - 書かぬ・commit せぬ・push せぬ・PR を出さぬ。peak-sim と ctr-1 の作業木は読むだけ。道具を手元に入れるのも今は せぬ(案だけ)。
+    - 資格情報のファイル(~/.ssh/・~/.config/gh/・CLAUDE.md『秘匿値の扱い』の置き場・~/.gitconfig 等)の中身に触れるな。leak_words.txt を読むな。sudo 0。GitHub の画面に触れぬ。
     ■ 報告
-    家老へ(bash scripts/inbox_write.sh karo "軍師、358d2 済。<md の路>" report_received gunshi)。その後、QC の知らせは QC ごとに家老へ。
-  timestamp: "2026-12-02T22:34:15"
+    queue/reports/gunshi_report.yaml(または md)に、上の 1〜6 を出典つきで。家老へ inbox で知らせよ(bash scripts/inbox_write.sh karo "..." report_received gunshi)。最後に bash scripts/done.sh task gunshi subtask_364c。
+  timestamp: "2026-12-03T12:51:20"
