@@ -204,7 +204,7 @@ stop_when で止まった契約は、将軍が原因を分ける。契約の不�
 | Workflows | 付与しない | CIの定義をエージェントが書き換えられないようにする。段階 6 でも付けぬ(殿の決め B1、2026-12-03) |
 | Administration | 付与しない | ルールセットを外せないようにする |
 
-製品の PR を開く・本文を直す・コメントを書くのは `scripts/factory/pr-write` を通し、送る前に題と本文へ内部語の関門(`scripts/githooks/common/leak_gate.py`)を当てる。`gh-factory` の api を直に使って書かない。`ai-review` の status とコメントは今までどおり `scripts/factory/ai-review` で書く(2026-12-04)。
+製品の PR を開く・本文を直すのは `scripts/factory/pr-write`(open・edit-body)を通し、送る前に題と本文へ内部語の関門(`scripts/githooks/common/leak_gate.py`)を当てる。`gh-factory` の api を直に使って書かない。陣が PR のコメントと `ai-review` の status を書くのは、軍師が `scripts/factory/ai-review` を呼ぶ時だけとする。`pr-write comment` は今の手順では使わず、要る時は将軍の決めを経る(2026-12-04)。
 
 ### トークンの扱い
 
