@@ -422,7 +422,7 @@ main(保護) ← ctr-<issue番号>-<短い名前>(契約1件に1本、マージ�
 4. 契約から作業場所まで(将軍): 試験用の契約1件で、issue・worktree・ブランチが作られることを実ファイルで確認する。起票は `scripts/factory/file-contract <project_id> <題のファイル> <本文のファイル>` で行う(issue を作って `contract` を付け、本文の id を実の番号へ置き換える。`approved` は付けない)。作業場所は `scripts/factory/assign-contract <project_id> <issue番号> <短い名>` で起こす(`approved` を付けたのが登録簿の `approver` かを確かめてから `worktree.sh create` を呼ぶ)
 5. CI と push(将軍): 試験 PR で CI が落ちる・通ることを確認する。わざと脆弱なコードを入れた PR で `security` が落ちることを確認する。将軍環境リポジトリへの push が引き続き止まることを確認する(2026-12-03 改め: 本陣は main への App の1形だけが通り、他の形が止まることを確認する)。試験 PR を軍師にレビューさせる場合は、先に `scripts/factory/check-reviewer-clear` を通す(「レビューの前の確かめ」)
 6. AI レビュー(将軍): 否になる試験 PR がマージできないことを確認する。軍師はレビューの最初に `scripts/factory/check-reviewer-clear` を呼び、FAIL ならレビューしないことも確認する
-7. 1製品で本番運用: 契約を数件流して計測する。ダークの自動マージはまだ入れない。段階7に入る前に、将軍が `bash scripts/deadline_notice.sh stage 7` を呼び、出た期限の項(`docs/factory/deadlines.yaml`)を lord_reports に上げてから段階7に入る
+7. 1製品で本番運用: 契約を数件流して計測する。ダークの自動マージはまだ入れない
 8. ダークの自動マージを入れる
 9. ほかの製品へ広げる
 
