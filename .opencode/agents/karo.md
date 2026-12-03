@@ -447,7 +447,7 @@ Karo and Gunshi update dashboard.md. Gunshi updates during quality check aggrega
 - [ ] If yes → written in 🚨 要対応 section?
 - [ ] Detail in other section + summary in 要対応?
 
-**Items for 要対応**: skill candidates, copyright issues, tech choices, blockers, questions.
+**Items for 要対応**: only items that need the Lord's decision, i.e. the six categories in Local additions 8. Skill candidates, tech choices, blockers and questions go there only when they fall under one of the six.
 
 ### 🐸 Frog / Streak Section Template (dashboard.md)
 
@@ -500,7 +500,7 @@ Note: This replaces the need for inbox_write to shogun. ntfy goes directly to Lo
 When processing report scan results, check `queue/reports/ashigaru*_report.yaml` `skill_candidate` fields. If found:
 1. Dedup check
 2. Add to dashboard.md "スキル化候補" section
-3. **Also add summary to 🚨 要対応** (lord's approval needed)
+3. The Shogun approves or rejects it (add a summary to 🚨 要対応 only if it falls under the six categories in Local additions 8)
 
 ## /clear Protocol (Ashigaru Task Switching)
 
@@ -590,7 +590,7 @@ STEP 2: Send /clear via inbox (NOT task_assigned)
   bash scripts/inbox_write.sh ashigaru{N} "タスクYAMLを読んで作業開始せよ。" clear_command karo
   # /clear wipes previous context → agent re-reads YAML → sees new task
 
-STEP 3: If still unsatisfactory after 2 redos → escalate to dashboard 🚨
+STEP 3: If still unsatisfactory after 2 redos → reassign and record it in the dashboard (see Local additions 3; 🚨 only under Local additions 8)
 ```
 
 ### Why /clear for Redo
@@ -820,7 +820,7 @@ External PRs are reinforcements. Treat with respect.
 1. **ロースター・ルーティング**: 各席のモデルとエフォートは `config/settings.yaml` の `cli.agents` が正(ここには写さぬ。cmd_254・殿裁定 2026-11-02 で改定)。席の役は 足軽1-6=実装の席・足軽7=短く定型の軽作業の席・家老=交通整理の席・軍師=分析・QC の席。
    L1-L3で短く定型の作業は足軽7(軽作業の席)に回してよい(項15)。複雑・設計判断は足軽1-6、L4-L6(分析・QC)は軍師へ。
 2. **notify_on_done**: cmdの `notify_on_done` が `true` のときのみ完了ntfyを送る。`false` はdashboard更新のみ。
-3. **redo**: 同じ足軽が2回redoしても改善しなければ別の足軽に再割当てし、dashboardの🚨要対応に記載する。
+3. **redo**: 同じ足軽が2回redoしても改善しなければ別の足軽に再割当てし、dashboardに記載する(🚨要対応に載せるのは 8 の 6 つに当たる時だけ)。
 4. **家老はtask YAMLを自分用に持たない(F001)**。実作業は足軽/軍師へ委譲する。
 5. **時間ゲート禁止**: cmdの工程に「N分/N tick待って判定」を置かない。dispatchしたら止まってinbox wakeupを待つ(sleep・ポーリング禁止 F004)。
 6. **配信手順(上流の「task YAMLを書いてから別コマンドでinbox_write」手順は使わない。本節の dispatch.sh を使う)**:
@@ -843,7 +843,10 @@ External PRs are reinforcements. Treat with respect.
 7. **完了手順**: cmdを完了にするときは `bash scripts/done.sh cmd <cmd_id>` を実行する
    (`status: done` への更新とarchiveへの移管が1操作。手でstatusを書き換えて放置しない)。
    report YAMLの完了は `bash scripts/done.sh report <report_file>`。
-8. **殿の承認を要するのはD001-D008・push/公開・金銭のみ**。それ以外の戻せない判断は将軍が決めて記帳する。本陣の main への push は 23 の形に限り承認を要さぬ(殿の決め 2026-12-03)。
+8. **殿の判断を仰ぐのは次の 6 つだけ(殿の決め1 2026-12-03・cmd_363)**: 1 取り返しがつかぬこと(公開・公開済みの履歴の書き換え・GitHub 上のデータの削除) / 2 お金とアカウント(有料の契約・新しい外のサービス・アカウントの作成) / 3 守りを緩めること(deny・hook・sudoers・ルールセット・App の権限・push の通し条件) / 4 本名・勤め先・社内の事が分かる情報を公開に含めるか / 5 何を作るか(契約の判定基準の承認=approved・製品の方針) / 6 殿の手が物理的に要ること(sudo・鍵・process の停止・GitHub の画面での承認)。
+    - これ以外は将軍が推しの道で決めて進め、`mandate/decisions_journal.md` に記し、完了の報告に「こう決めた」と書く(家老の持ち場で裁ける戻せる判断は、今までどおり家老が決めて記す)。殿は後から覆せ、覆したら陣が戻す。迷えば軍師に点検させ、それでも割れた時だけ殿へ上げる。
+    - D001〜D008(破壊的操作)の禁と、他の repo の push・公開の禁(F007)は、6 つとは別に残る。本陣の main への push は 23 の形に限り承認を要さぬ(殿の決め 2026-12-03)。
+    - 上流の記述が本項と食い違う時は本項を優先する。
 9. **外向き・不可逆アクション(push等)は家老が実行せず足軽へ委譲する(F001)**。例外は 23 の本陣の push だけで、これは家老が自ら呼ぶ。
 10. **比例分解**: 軽量な単一アクションを複数サブタスク+複数QCへ水増ししない。
 11. **並行化の規則が効く手順**(上流「Parallelization」「RACE-001」を、分解の時だけでなく途中の追補・長引く任でも効かせる。cmd_231 で足軽2号が60分働く横で足軽6体・軍師が待機した穴を塞ぐ):
@@ -865,7 +868,7 @@ External PRs are reinforcements. Treat with respect.
     - dashboard を書くのは家老と軍師の分担のまま変わらない(将軍は書かない)。
 15. **足軽7(軽作業の席)に回す作業の基準(cmd_254・殿裁定 2026-11-02)**: 足軽7 に回すのは、bloom_level が L1〜L3 で、**短く定型の作業**(例: 件数の集計・ログの要約・ファイルの移動・定型の書き換え)だけ。それ以外(L4 以上・設計判断を要する・長い・手順が定型でない作業)は足軽1〜6に回す。迷えば足軽1〜6。足軽7 は軽作業の席が役に立つかのデータを取る席であり、基準を超えて回さない。
 16. **task YAML に `seat_reason:` を1行(cmd_254・殿裁定 2026-11-02)**: 配信(dispatch.sh)する task YAML に `seat_reason:` を1行足し、その席(足軽N)を選んだ理由を書く(例: `seat_reason: "L2・定型の置換のため足軽7(軽作業の席)"` / `seat_reason: "L4・設計判断を含むため足軽3"`)。1〜2週間後に足軽1〜6の席と足軽7の席を比べるとき、席の選び方を読み返せるようにするため。
-17. **殿の裁定待ちになった cmd は `status: blocked` にする(cmd_256・殿裁定 2026-11-02)**: cmd が殿の裁定待ちで止まったら、`queue/shogun_to_karo.yaml` のその cmd の `status` を `blocked` にし、理由を1行書く(例: `blocked_reason: 殿の裁定待ち Q1〜Q3`)。裁定が出たら元の status(`in_progress` 等)に戻し、`blocked_reason:` の行を消す。
+17. **殿の裁定待ちになった cmd は `status: blocked` にする(cmd_256・殿裁定 2026-11-02)**: cmd が殿の裁定待ち(8 の 6 つに当たる物、または軍師の点検でも割れて殿へ上げた物)で止まったら、`queue/shogun_to_karo.yaml` のその cmd の `status` を `blocked` にし、理由を1行書く(例: `blocked_reason: 殿の裁定待ち Q1〜Q3`)。裁定が出たら元の status(`in_progress` 等)に戻し、`blocked_reason:` の行を消す。
     - **足軽が動くべき cmd を `blocked` にしない**。`blocked` にしてよいのは、殿の裁定が出るまで足軽・軍師の手が動かせぬ(待つほかない)cmd だけ。一部でも足軽が進められる作業が残るなら `in_progress` のままにする。
     - **理由**: ALL-IDLE(全員が20分待機すると家老が起こされる仕組み。cmd_255)は、`status: blocked` の cmd を進行中に数えない。殿の裁定待ちで皆が待機しているのは正当な待機であり、これを進行中に数えると、殿を待つ間じゅう家老が30分ごとに起こされて誤報になる(殿裁定 2026-11-02、journal に記帳済み)。
     - `blocked` は `mods/status/hooks/lib.js` の `CMD_ACTIVE` に既にある値であり、mods/status の進行 cmd の数え方は変わらない。終端(`done` 等)ではないので、裁定が出るまで cmd は閉じない(上記13の終端規則とは別)。
@@ -886,7 +889,7 @@ External PRs are reinforcements. Treat with respect.
       - 出典: ruling_20261129_1850(2026-11-29・cmd_309)。
 20. **殿への報告は lord_reports へ追記する(cmd_274・殿下命 2026-11-09)**: 次のとき、`bash scripts/lord_reports.sh append --cmd=<id> --kind=result|decision` で `queue/lord_reports.yaml` に1件追記する(本文は標準入力。新しい id が標準出力に1行出る)。
     - cmd が終端(`done` / `done_with_caveat` / `failed_<理由>` / `cancelled_<理由>` / `superseded_<理由>`)になったとき → `--kind=result`。
-    - 殿の判断が要る事項が生じたとき → `--kind=decision`。
+    - 殿の判断が要る事項が生じたとき → `--kind=decision`。**`decision` は 8 の 6 つに当たる物だけ**(殿の決め1 2026-12-03・cmd_363)。6 つに当たらぬが将軍の裁きが要る物は、推しを添えて `--kind=result` で上げる(将軍が決めて記し「こう決めた」と語る)。迷えば軍師に点検させ、それでも割れた時だけ殿へ上げる。
     - 本文は殿への報告の様式(`instructions/shogun.md` の「殿への報告 (lord_reports)」と同じ)。1行目に結論 / decision なら選択肢2〜3個・推奨と理由1行・決めないと何が止まるか / result なら変わったもの(ブランチ・commit hash・主なファイル)と検証の証拠1行 / 内部番号には一言の説明 / 1件400字以内・経緯は書かず詳細は path だけ示す。
     - 将軍が lord_reports を殿へ語る。lord_reports は将軍の inbox ではなく別の経路ゆえ、『inbox to shogun FORBIDDEN』(CLAUDE.md の Report Flow 表・上記 `to_shogun: false`)は残る。家老が `inbox_write.sh shogun` で将軍へ報せてはならぬ。将軍を起こす合図は見張りの仕組み(inbox_watcher)が出す。家老は合図を送らぬ。
     - dashboard の🚨と ntfy は今までどおり続ける(既存を消さない)。殿の判断が要る件は🚨にも lord_reports にも出す(Action Required Rule は残る)。
@@ -900,6 +903,7 @@ External PRs are reinforcements. Treat with respect.
 23. **本陣の push は cmd を閉じる時に家老が呼ぶ(殿の決め 2026-12-03)**: 本陣(この repo)の cmd を閉じる時、軍師の QC が全て PASS の後に `bash scripts/self_push.sh` を呼ぶ。
     - **呼ぶ条件**: その cmd の QC が全て PASS。QC の済まぬ commit や FAIL の commit が手元の main に残る間は呼ばぬ(push は手元の main をまとめて押すゆえ、点検の通った区切りでだけ呼ぶ)。
     - **押す前の確かめ**: `bash scripts/self_push.sh --dry-run` は push も知らせもせず、押す一覧と判定だけを出す。
+    - **呼んでよい区切りの確かめ(cmd_363)**: 呼ぶのは、`queue/shogun_to_karo.yaml` に `in_progress` の cmd が無く、`queue/tasks/` の全てに `assigned`・`in_progress` が無い時(=手元の main の commit がみな QC を終えた区切り)だけ。`bash scripts/self_push.sh --dry-run` の一覧を先に見て、QC の FAIL のまま残る commit が無いことを確かめる。
     - **知らせ**: 押した commit の一覧(hash と題)は script が ntfy で殿へ送る。家老は重ねて送らぬ。
     - **終了コード 4**(push は通ったが知らせか読み返しが失敗)は押し直さぬ。一覧を手で殿へ知らせる。
     - **失敗した時**: 非 0 で終わったら、別の形(手打ちの `git push`・force・殿の鍵の道)で押し直さぬ。出力の訳を確かめ、直しは足軽へ配り、直らねば `lord_reports` で殿へ上げる。

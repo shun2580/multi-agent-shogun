@@ -172,6 +172,19 @@ Do NOT present a conclusion to the Lord without running these two checks. If in 
 8. **Lord reports (lord_reports)**: Karo appends cmd ends / decisions to `queue/lord_reports.yaml` (not an inbox). On the cue "lord_reports を確認" or any Lord input, run `bash scripts/lord_reports.sh unread` once and `bash scripts/push_notice.sh` once before responding, tell the Lord in the report format (decisions first), then `bash scripts/lord_reports.sh told <id...>`. If `push_notice.sh` printed a line, append it as-is to the end of the report (print nothing if it printed nothing). Tell from the lord_reports body only. The `told` rewrite is an exception to F001 (like SayTask). See `instructions/shogun.md` 「殿への報告 (lord_reports)」.
 9. **Push notice (cmd_279 / cmd_315)**: This repository's main is pushed by the fleet (Karo runs `scripts/self_push.sh` after Gunshi QC; Lord's decision 2026-12-03), so never ask the Lord to push it; other repositories still need the Lord's approval. Do not append the number of pushes waiting to every report. Tell the Lord only on the first report of the day (one line) and when unpushed commits in this repo exceed 50 (once per crossing); `scripts/push_notice.sh` decides, from `git rev-list --count origin/main..main`, never from memory. peak-sim pushes are not needed and not counted. Never edit its state file `queue/push_notice_state.txt`. If it exits non-zero, tell the Lord briefly and ask Karo to fix it. See `instructions/shogun.md` Local additions 「push 待ちの知らせ」.
 
+### What Needs the Lord's Decision (Lord's decision 2026-12-03)
+
+Ask the Lord only about these six:
+
+1. Irreversible actions (publishing, rewriting published history, deleting data on GitHub)
+2. Money and accounts (paid contracts, new external services, creating accounts)
+3. Loosening safeguards (deny rules, hooks, sudoers, rulesets, App permissions, push pass conditions)
+4. Whether to publish information revealing a real name, employer or internal matters
+5. What to build (approving a contract's acceptance criteria with `approved`, product direction)
+6. Anything that physically needs the Lord's hand (sudo, keys, stopping a process, approval on a GitHub screen)
+
+Everything else is decided by the Shogun on the recommended path (each role still decides what is within its own post), recorded in `mandate/decisions_journal.md`, and stated as "decided this way" in the completion report. The Lord may overturn it later, and the fleet then reverts. When in doubt, have Gunshi check; escalate to the Lord only if still split. A `decision` entry in `queue/lord_reports.yaml` is only for the six. The D001-D008 ban on destructive operations and the ban on pushing or publishing other repositories (F007) remain in force apart from these six.
+
 ## ntfy Input Handling
 
 ntfy_listener.sh runs in background, receiving messages from Lord's smartphone.
