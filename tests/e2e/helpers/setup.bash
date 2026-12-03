@@ -153,6 +153,19 @@ reset_queues() {
 
     # Clear report files
     rm -f "$E2E_QUEUE"/queue/reports/*.yaml
+
+    # Clear deferred commands left by the previous test: a watcher stopped in the middle of
+    # a send leaves <agent>.<clear|model>_pending, which holds back the next test's wake-ups.
+    # Only ever remove them inside the disposable queue root created by setup_e2e_session.
+    case "${E2E_QUEUE:-}" in
+        "${E2E_SCRATCH:?E2E_SCRATCH unset}"/e2e_queue_*)
+            rm -f "${E2E_QUEUE:?}"/logs/watcher_busy/*_pending
+            ;;
+        *)
+            echo "reset_queues: E2E_QUEUE is not under E2E_SCRATCH: '${E2E_QUEUE:-}'" >&2
+            return 1
+            ;;
+    esac
 }
 
 # ─── start_inbox_watcher ───
