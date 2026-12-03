@@ -17,8 +17,11 @@
 #   bash scripts/push_notice.sh seed --daily=<YYYY-MM-DD> [--over=<repo名>[,<repo名>...]]
 #       状態を明示的に書く(導入時の初期状態を置く用。通常は使わぬ)。
 #
-# 出す1行の形: 「push 待ち: 本陣 N 本」。(b) に当たった repo があれば末尾に
-#              「(50 本超: <repo名>)」を足す。(a)(b) が同時でも1行。
+# Line format (one line even when (a) and (b) fire together):
+#   repos the fleet pushes itself:  「陣が押す未 push: 本陣 N 本(self_push.sh で押す・殿の push は不要)」
+#   repos the Lord pushes:          「push 待ち: <repo名> N 本」
+#   both: the Lord's part first, joined with 「。」. A repo over the limit adds 「(50 本超: <repo名>)」 at the end.
+# This repository's main is pushed by the fleet (scripts/self_push.sh), so its count never asks the Lord to push.
 #
 # 状態ファイル(queue/push_notice_state.txt・.gitignore の * で追跡外・commit しない):
 #   daily <YYYY-MM-DD>        その日に (a) を知らせた日付
@@ -35,6 +38,7 @@
 #   PUSH_NOTICE_STATE   状態ファイルの場所(既定: <このスクリプトの親>/queue/push_notice_state.txt)
 #   PUSH_NOTICE_REPOS   数える repo。「名前=パス」を空白区切り(既定: 本陣=<このスクリプトの親> のみ。
 #                       peak-sim は既定に含めぬ。試験や臨時に他の repo を数えたい時だけ、ここで渡す)
+#   PUSH_NOTICE_SELF_REPOS  space-separated repo names the fleet pushes itself (default: 本陣; empty = none)
 #   PUSH_NOTICE_TODAY   「今日」の日付 YYYY-MM-DD(既定: date +%F)
 #   PUSH_NOTICE_LIMIT   (b) の閾値(既定 50。この数『を超えた』とき)
 #
@@ -46,6 +50,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT_DIR="$(dirname "$SCRIPT_DIR")"
 STATE="${PUSH_NOTICE_STATE:-$ROOT_DIR/queue/push_notice_state.txt}"
 REPOS="${PUSH_NOTICE_REPOS:-本陣=$ROOT_DIR}"
+SELF_REPOS="${PUSH_NOTICE_SELF_REPOS-本陣}"
 TODAY="${PUSH_NOTICE_TODAY:-$(date +%F)}"
 LIMIT="${PUSH_NOTICE_LIMIT:-50}"
 
@@ -98,12 +103,14 @@ count_unpushed() {
   git -C "$1" rev-list --count origin/main..main 2>/dev/null
 }
 
+is_self_pushed() { [[ " $SELF_REPOS " == *" $1 "* ]]; }
+
 over_has() { [[ "$STATE_OVER" == *" $1 "* ]]; }
 over_add() { over_has "$1" || STATE_OVER+="$1 "; }
 over_del() { STATE_OVER="${STATE_OVER// $1 / }"; }
 
 run_notice() {
-  local entry name path n parts="" over_now="" ok=0
+  local entry name path n lord_parts="" self_parts="" line="" ok=0
   local fire_daily=0 fire_over=""
   load_state
   [[ "$STATE_DAILY" != "$TODAY" ]] && fire_daily=1
@@ -115,7 +122,8 @@ run_notice() {
       continue
     fi
     ok=1
-    parts+="${parts:+・}$name $n 本"
+    if is_self_pushed "$name"; then self_parts+="${self_parts:+・}$name $n 本"
+    else lord_parts+="${lord_parts:+・}$name $n 本"; fi
     if (( n > LIMIT )); then
       if ! over_has "$name"; then fire_over+="${fire_over:+,}$name"; over_add "$name"; fi
     else
@@ -132,7 +140,9 @@ run_notice() {
   save_state || { echo "push_notice.sh: 状態を書けぬ: $STATE" >&2; exit 3; }
 
   if (( fire_daily == 1 )) || [[ -n "$fire_over" ]]; then
-    printf 'push 待ち: %s' "$parts"
+    [[ -n "$lord_parts" ]] && line="push 待ち: $lord_parts"
+    [[ -n "$self_parts" ]] && line+="${line:+。}陣が押す未 push: $self_parts(self_push.sh で押す・殿の push は不要)"
+    printf '%s' "$line"
     [[ -n "$fire_over" ]] && printf '(%s 本超: %s)' "$LIMIT" "$fire_over"
     printf '\n'
   fi

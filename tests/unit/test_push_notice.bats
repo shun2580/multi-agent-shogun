@@ -11,6 +11,8 @@ setup() {
   export PUSH_NOTICE_STATE="$BATS_TEST_TMPDIR/state/push_notice_state.txt"
   export PUSH_NOTICE_TODAY="2026-11-15"
   unset PUSH_NOTICE_LIMIT
+  # the counting tests below treat every repo as one the Lord pushes; fleet-pushed wording is tested at the end
+  export PUSH_NOTICE_SELF_REPOS=""
   A="$BATS_TEST_TMPDIR/repo_a"
   B="$BATS_TEST_TMPDIR/repo_b"
   mkrepo "$A"
@@ -215,9 +217,9 @@ seed_today() {
   mkdir -p "$T/scripts"
   cp "$SCRIPT" "$T/scripts/push_notice.sh"
   commits "$T" 4
-  run env -u PUSH_NOTICE_REPOS bash "$T/scripts/push_notice.sh"
+  run env -u PUSH_NOTICE_REPOS -u PUSH_NOTICE_SELF_REPOS bash "$T/scripts/push_notice.sh"
   [ "$status" -eq 0 ]
-  [ "$output" = "push 待ち: 本陣 4 本" ]
+  [ "$output" = "陣が押す未 push: 本陣 4 本(self_push.sh で押す・殿の push は不要)" ]
   [[ "$output" != *peak-sim* ]]
   # status の表示にも peak-sim は出ない
   run env -u PUSH_NOTICE_REPOS bash "$T/scripts/push_notice.sh" status
@@ -230,4 +232,36 @@ seed_today() {
   run bash -c 'grep -E "^REPOS=" "$1"' _ "$SCRIPT"
   [ "$status" -eq 0 ]
   [[ "$output" != *peak-sim* ]]
+}
+
+@test "fleet-pushed repo only: the line never asks the Lord to push" {
+  unset PUSH_NOTICE_SELF_REPOS
+  export PUSH_NOTICE_REPOS="本陣=$A"
+  commits "$A" 3
+  run bash "$SCRIPT"
+  [ "$status" -eq 0 ]
+  [ "$output" = "陣が押す未 push: 本陣 3 本(self_push.sh で押す・殿の push は不要)" ]
+  [[ "$output" != *"push 待ち"* ]]
+}
+
+@test "mixed repos: the Lord's part and the fleet's part stay apart on one line" {
+  unset PUSH_NOTICE_SELF_REPOS
+  commits "$A" 3
+  commits "$B" 7
+  run bash "$SCRIPT"
+  [ "$status" -eq 0 ]
+  [ "${#lines[@]}" -eq 1 ]
+  [ "$output" = "push 待ち: 別repo 7 本。陣が押す未 push: 本陣 3 本(self_push.sh で押す・殿の push は不要)" ]
+}
+
+@test "fleet-pushed repo over the limit: reported once, still without asking the Lord" {
+  unset PUSH_NOTICE_SELF_REPOS
+  export PUSH_NOTICE_REPOS="本陣=$A"
+  seed_today
+  commits "$A" 51
+  run bash "$SCRIPT"
+  [ "$status" -eq 0 ]
+  [ "$output" = "陣が押す未 push: 本陣 51 本(self_push.sh で押す・殿の push は不要)(50 本超: 本陣)" ]
+  run bash "$SCRIPT"
+  [ -z "$output" ]
 }
