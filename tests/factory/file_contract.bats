@@ -1,0 +1,257 @@
+#!/usr/bin/env bats
+# file_contract.bats — tests for scripts/factory/file-contract
+#
+# GitHub is never contacted: a fake 'gh' at the head of PATH keeps the requests
+# and answers them, and a fake token issuer stands in for the real one behind
+# gh-factory. The registry and the words list are throwaway ones under the
+# git-ignored .work/ directory. All names and words are made up.
+#
+# Run: bats tests/factory/file_contract.bats
+
+bats_require_minimum_version 1.5.0
+
+setup() {
+    REPO="$(cd "$BATS_TEST_DIRNAME/../.." && pwd)"
+    TOOL="$REPO/scripts/factory/file-contract"
+
+    mkdir -p "$REPO/.work"
+    BASE="$(mktemp -d "$REPO/.work/factory_file_test.XXXXXX")"
+    git -C "$REPO" check-ignore -q "$BASE/probe" || { echo "test base is not git-ignored: $BASE" >&2; return 1; }
+
+    mkdir -p "$BASE/zz-fixture-dir" "$BASE/bin" "$BASE/api"
+    export HOME="$BASE/zz-fixture-dir"
+    export XDG_CONFIG_HOME="$HOME/.config"
+
+    cat > "$BASE/projects.yaml" <<EOF
+projects:
+  - id: demo
+    path: "$BASE/demo-app"
+    factory: true
+    remote: "https://github.com/example-owner/demo-app.git"
+  - id: plain
+    path: "$BASE/demo-app"
+    factory: false
+    remote: "https://github.com/example-owner/demo-app.git"
+  - id: pushonly
+    path: "$BASE/demo-app"
+    push_via_app: true
+    leak_scan: true
+    remote: "https://github.com/example-owner/demo-app.git"
+EOF
+    export SHOGUN_FACTORY_REGISTRY="$BASE/projects.yaml"
+
+    printf 'zebrafruit\n' > "$BASE/words.txt"
+    export SHOGUN_LEAK_WORDS_FILE="$BASE/words.txt"
+
+    cat > "$BASE/bin/fake-issue-token" <<'EOF'
+#!/usr/bin/env bash
+echo "fake_token_for_tests"
+EOF
+    # fake gh: keeps each request as <method>.json and answers like the API.
+    # $FAKE_API/fail.<method> makes that call fail; $FAKE_API/nolabel drops the labels.
+    cat > "$BASE/bin/gh" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$FAKE_API/calls.log"
+[ "$1 $2 $5 $6 $#" = "api --method --input - 6" ] || { echo "fake gh: unexpected call: $*" >&2; exit 64; }
+method="$3"
+path="$4"
+case "$method $path" in
+    "POST repos/example-owner/demo-app/issues") ;;
+    "PATCH repos/example-owner/demo-app/issues/7") ;;
+    *) echo "fake gh: unknown call: $method $path" >&2; exit 64 ;;
+esac
+cat > "$FAKE_API/$method.json"
+if [ -f "$FAKE_API/fail.$method" ]; then
+    echo "gh: Bad Gateway (HTTP 502)" >&2
+    exit 1
+fi
+python3 - "$FAKE_API" "$method" <<'PY'
+import json, os, sys
+api, method = sys.argv[1], sys.argv[2]
+sent = json.load(open(os.path.join(api, method + ".json"), encoding="utf-8"))
+labels = [] if os.path.exists(os.path.join(api, "nolabel")) else [{"name": "contract"}]
+print(json.dumps({"number": 7, "html_url": "https://github.com/example-owner/demo-app/issues/7",
+                  "body": sent.get("body"), "labels": labels}))
+PY
+EOF
+    chmod +x "$BASE/bin/fake-issue-token" "$BASE/bin/gh"
+    export FAKE_API="$BASE/api"
+    export PATH="$BASE/bin:$PATH"
+    export SHOGUN_FACTORY_ISSUE_TOKEN_BIN="$BASE/bin/fake-issue-token"
+    export SHOGUN_FACTORY_GH_CONFIG_DIR="$BASE/ghcfg"
+    [ "$(command -v gh)" = "$BASE/bin/gh" ] || { echo "the fake gh is not first on PATH" >&2; return 1; }
+
+    printf 'Add a thing\n' > "$BASE/title.txt"
+    body 'id: "ctr_<issue number>"   # the number of this issue'
+}
+
+teardown() {
+    cd "$REPO" || return 0
+    if [ -n "${BASE:-}" ] && [ -d "$BASE" ]; then
+        rm -rf -- "${BASE:?}"
+    fi
+}
+
+# body <id line> [extra line] — write the body file
+body() {
+    printf 'A contract.\n\n```yaml\n%s\nproduct: demo\nintent: add a thing\n%s\n```\n' \
+        "$1" "${2:-class_hint: light}" > "$BASE/body.md"
+}
+
+file_it() {
+    run --separate-stderr "$TOOL" "${1:-demo}" "$BASE/title.txt" "$BASE/body.md"
+    echo "status=$status stdout=[$output] stderr=[$stderr]"
+}
+
+# nothing_sent <text expected in the message> — exit 1, GitHub never called
+nothing_sent() {
+    [ "$status" -eq 1 ]
+    [ -z "$output" ]
+    [[ "$stderr" == *"ERROR: "* ]]
+    [[ "$stderr" == *"$1"* ]]
+    [ ! -e "$FAKE_API/calls.log" ]
+}
+
+# sent <method> <field> — print a field of the request, as JSON
+sent() {
+    python3 -c 'import json,sys; print(json.dumps(json.load(open(sys.argv[1]))[sys.argv[2]]))' \
+        "$FAKE_API/$1.json" "$2"
+}
+
+# incomplete <text> — the issue exists but the id was not replaced
+incomplete() {
+    [ "$status" -eq 1 ]
+    [ -z "$output" ]
+    [[ "$stderr" == *"issue #7 was created"* ]]
+    [[ "$stderr" == *"the id in its body was not replaced"* ]]
+    [[ "$stderr" == *"$1"* ]]
+}
+
+@test "creates the issue, replaces the id and updates the body" {
+    file_it
+    [ "$status" -eq 0 ]
+    [ "$output" = "7 https://github.com/example-owner/demo-app/issues/7" ]
+    [ "$(wc -l < "$FAKE_API/calls.log")" -eq 2 ]
+    [ "$(sed -n 1p "$FAKE_API/calls.log")" = "api --method POST repos/example-owner/demo-app/issues --input -" ]
+    [ "$(sed -n 2p "$FAKE_API/calls.log")" = "api --method PATCH repos/example-owner/demo-app/issues/7 --input -" ]
+    [ "$(sent POST title)" = '"Add a thing"' ]
+    python3 - "$BASE" <<'PY'
+import json, sys
+base = sys.argv[1]
+before = open(base + "/body.md", encoding="utf-8").read()
+posted = json.load(open(base + "/api/POST.json"))["body"]
+patch = json.load(open(base + "/api/PATCH.json"))
+assert posted == before
+assert list(patch) == ["body"]
+assert patch["body"] == before.replace('id: "ctr_<issue number>"', 'id: "ctr_7"')
+assert patch["body"] != before
+PY
+}
+
+@test "replaces an id line without quotes and leaves other mentions alone" {
+    body 'id: ctr_<issue number>' 'intent_note: the id is ctr_<issue number>'
+    file_it
+    [ "$status" -eq 0 ]
+    [[ "$(sent PATCH body)" == *'\nid: ctr_7\n'* ]]
+    [[ "$(sent PATCH body)" == *'the id is ctr_<issue number>'* ]]
+}
+
+@test "sends the contract label and never approved" {
+    file_it
+    [ "$status" -eq 0 ]
+    [ "$(sent POST labels)" = '["contract"]' ]
+    run grep -c approved "$FAKE_API/POST.json" "$FAKE_API/PATCH.json" "$FAKE_API/calls.log"
+    [ "$status" -eq 1 ]
+}
+
+@test "creates nothing when the gate matches in the body" {
+    body 'id: ctr_<issue number>' 'note: ZebraFruit'
+    file_it
+    nothing_sent "leak gate found 1 match"
+    [[ "$stderr" == *"body line 7: internal-word"* ]]
+    [[ "${stderr,,}" != *"zebrafruit"* ]]
+}
+
+@test "creates nothing when the gate matches in the title" {
+    printf 'Add zebrafruit\n' > "$BASE/title.txt"
+    file_it
+    nothing_sent "title line 1: internal-word"
+}
+
+@test "creates nothing when the gate cannot judge" {
+    export SHOGUN_LEAK_WORDS_FILE="$BASE/no-such-file"
+    file_it
+    nothing_sent "the leak gate cannot judge"
+}
+
+@test "stops for a project that is not a factory product" {
+    file_it plain
+    nothing_sent "not a factory project"
+}
+
+@test "stops for a push-only registry entry" {
+    file_it pushonly
+    nothing_sent "not a factory project"
+}
+
+@test "stops for a project that is not in the registry" {
+    file_it unknown
+    nothing_sent "is not in the registry"
+}
+
+@test "creates nothing when the body has no id placeholder line" {
+    body 'id: ctr_3'
+    file_it
+    nothing_sent "exactly one line"
+}
+
+@test "creates nothing when the body has two id placeholder lines" {
+    body 'id: ctr_<issue number>' 'id: ctr_<issue number>'
+    file_it
+    nothing_sent "(found 2)"
+}
+
+@test "creates nothing when the title has two lines" {
+    printf 'one\ntwo\n' > "$BASE/title.txt"
+    file_it
+    nothing_sent "exactly one non-empty line"
+}
+
+@test "says an issue may exist when the creation fails" {
+    : > "$FAKE_API/fail.POST"
+    file_it
+    [ "$status" -eq 1 ]
+    [ -z "$output" ]
+    [[ "$stderr" == *"HTTP 502"* ]]
+    [[ "$stderr" == *"check the issue list"* ]]
+    [ "$(wc -l < "$FAKE_API/calls.log")" -eq 1 ]
+}
+
+@test "fails with the number and the reason when the second write fails" {
+    : > "$FAKE_API/fail.PATCH"
+    file_it
+    incomplete "HTTP 502"
+}
+
+@test "does not send the second write when the gate matches the replaced body" {
+    printf 'ctr_7\n' > "$BASE/words.txt"
+    file_it
+    incomplete "leak gate found 1 match"
+    [ "$(wc -l < "$FAKE_API/calls.log")" -eq 1 ]
+    [ ! -e "$FAKE_API/PATCH.json" ]
+}
+
+@test "fails when the new issue did not get the contract label" {
+    : > "$FAKE_API/nolabel"
+    file_it
+    [ "$status" -eq 1 ]
+    [ -z "$output" ]
+    [[ "$stderr" == *"its id was replaced, but it does not have the 'contract' label"* ]]
+    [ -e "$FAKE_API/PATCH.json" ]
+}
+
+@test "prints the usage on a wrong number of arguments" {
+    run --separate-stderr "$TOOL" demo
+    [ "$status" -eq 2 ]
+    [[ "$stderr" == *"usage: file-contract"* ]]
+}

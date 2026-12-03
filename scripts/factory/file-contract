@@ -1,0 +1,238 @@
+#!/usr/bin/python3 -I
+"""file-contract: open a contract issue and write its real number into the body.
+
+Usage: file-contract <project_id> <title file> <body file>
+
+The title file holds one line. The body file holds the contract in the format
+of docs/factory-design.md and must have exactly one line
+
+    id: ctr_<issue number>
+
+(quotes and a trailing comment are allowed). The number is not known before the
+issue exists, so this takes two writes:
+
+  1. create the issue with the 'contract' label (never 'approved')
+  2. replace the placeholder on the id line with ctr_<number> and update the
+     body of the same issue
+
+Nothing is created unless the project is in the registry (config/projects.yaml)
+with factory: true and a https://github.com/<owner>/<repo> remote, the body has
+the placeholder line, and the title and body pass the rules of
+scripts/githooks/common/leak_gate.py. The replaced body goes through the same
+rules before the second write. A matched text is never printed.
+
+GitHub is written through scripts/factory/gh-factory (a short-lived GitHub App
+token).
+
+On success the only line on standard output is '<number> <url>'. If anything
+fails after the issue was created, standard error says the number and whether
+the id in the body was replaced.
+
+Overrides for tests: SHOGUN_FACTORY_REGISTRY (same variable as worktree.sh) and
+SHOGUN_LEAK_WORDS_FILE (same variable as leak_gate.py).
+
+Exit status: 0 = filed / 1 = stopped or incomplete ('ERROR: ...' on standard
+error) / 2 = wrong usage.
+"""
+import importlib.util
+import json
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+import yaml
+
+NAME = "file-contract"
+CONTRACT_LABEL = "contract"
+PLACEHOLDER = "ctr_<issue number>"
+API_TIMEOUT_SECONDS = 60
+
+SCRIPT_DIR = os.path.dirname(os.path.realpath(__file__))
+BASE_ROOT = os.path.dirname(os.path.dirname(SCRIPT_DIR))
+GH_FACTORY = os.path.join(SCRIPT_DIR, "gh-factory")
+LEAK_GATE = os.path.join(BASE_ROOT, "scripts", "githooks", "common", "leak_gate.py")
+
+PROJECT_ID_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._-]*")
+REMOTE_RE = re.compile(
+    r"https://github\.com/([A-Za-z0-9][A-Za-z0-9-]*)/([A-Za-z0-9._-]+?)(?:\.git)?/?"
+)
+ID_LINE_RE = re.compile(
+    r"""^(id:[ \t]*(["']?))""" + re.escape(PLACEHOLDER) + r"""(\2(?:[ \t]+#[^\n]*|[ \t]*)\r?)$""",
+    re.MULTILINE,
+)
+
+
+class Stop(Exception):
+    """A reason to stop."""
+
+
+def one_line(text, limit=300):
+    return " / ".join(line.strip() for line in text.splitlines() if line.strip())[:limit]
+
+
+def load_project(registry, project_id):
+    """Return (owner, repo) of a factory project."""
+    try:
+        with open(registry, encoding="utf-8") as handle:
+            document = yaml.safe_load(handle)
+    except (OSError, UnicodeError, yaml.YAMLError) as error:
+        raise Stop("cannot read the registry %s: %s" % (registry, one_line(str(error))))
+    projects = document.get("projects") if isinstance(document, dict) else None
+    if not isinstance(projects, list):
+        raise Stop("the registry has no 'projects' list")
+    hits = [p for p in projects if isinstance(p, dict) and str(p.get("id")) == project_id]
+    if not hits:
+        raise Stop("project '%s' is not in the registry" % project_id)
+    if len(hits) > 1:
+        raise Stop("project '%s' is listed more than once in the registry" % project_id)
+    project = hits[0]
+    if project.get("factory") is not True:
+        raise Stop("project '%s' is not a factory project (factory: true is required)" % project_id)
+    remote = project.get("remote")
+    match = REMOTE_RE.fullmatch(remote.strip()) if isinstance(remote, str) else None
+    if match is None or match.group(2) in (".", ".."):
+        raise Stop("project '%s' needs a 'remote' of the form https://github.com/<owner>/<repo>.git" % project_id)
+    return match.group(1), match.group(2)
+
+
+def read_text(path, what):
+    try:
+        # newline="" keeps the line endings of the file as they are
+        with open(path, encoding="utf-8", newline="") as handle:
+            return handle.read()
+    except (OSError, UnicodeError) as error:
+        raise Stop("cannot read the %s file %s: %s" % (what, path, type(error).__name__))
+
+
+def check_leaks(texts):
+    """Stop if a rule of leak_gate.py matches in any of the (name, text) pairs.
+
+    Only the judgement of the gate is used. The matched text is never shown.
+    Anything that keeps the gate from judging stops here (fail-closed).
+    """
+    try:
+        sys.dont_write_bytecode = True
+        spec = importlib.util.spec_from_file_location("leak_gate", LEAK_GATE)
+        gate = importlib.util.module_from_spec(spec)
+        sys.modules["leak_gate"] = gate
+        spec.loader.exec_module(gate)
+        words = os.environ.get("SHOGUN_LEAK_WORDS_FILE") or gate.DEFAULT_WORDS
+        rules = gate.build_rules(Path(os.path.expanduser(words)))
+        found = []
+        for name, text in texts:
+            for number, line in enumerate(text.split("\n"), start=1):
+                for rule in gate.hits(line, rules):
+                    shown = " (%s)" % rule.name if rule.secret else ""
+                    found.append("%s line %d: %s%s" % (name, number, rule.kind, shown))
+    except Exception as error:
+        raise Stop("the leak gate cannot judge: %s: %s" % (type(error).__name__, one_line(str(error))))
+    if found:
+        raise Stop("the leak gate found %d match(es) (the matched text is not shown): %s"
+                   % (len(found), "; ".join(found[:20])))
+
+
+def fill_id(body, number):
+    """Return the body with the placeholder on the id line replaced."""
+    new_body, count = ID_LINE_RE.subn(lambda m: "%sctr_%d%s" % (m.group(1), number, m.group(3)), body)
+    if count != 1:
+        raise Stop("the body needs exactly one line 'id: %s' (found %d)" % (PLACEHOLDER, count))
+    return new_body
+
+
+def api_write(project_id, method, path, payload):
+    """Send one JSON write through gh-factory. Return the parsed response."""
+    env = dict(os.environ)
+    # debug output of gh would mix request details into the messages
+    env.pop("GH_DEBUG", None)
+    env.pop("DEBUG", None)
+    command = [GH_FACTORY, project_id, "api", "--method", method, path, "--input", "-"]
+    try:
+        result = subprocess.run(command, env=env, input=json.dumps(payload).encode("utf-8"),
+                                capture_output=True, timeout=API_TIMEOUT_SECONDS)
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise Stop("%s %s failed: %s" % (method, path, type(error).__name__))
+    if result.returncode != 0:
+        detail = one_line(result.stderr.decode("utf-8", "replace"))
+        raise Stop("%s %s failed (exit %d): %s" % (method, path, result.returncode, detail))
+    try:
+        body = json.loads(result.stdout.decode("utf-8"))
+    except (UnicodeError, ValueError):
+        raise Stop("%s %s: the response is not JSON" % (method, path))
+    if not isinstance(body, dict):
+        raise Stop("%s %s: the response is not an object" % (method, path))
+    return body
+
+
+def create_issue(project_id, owner, repo, title, body):
+    """Create the issue. Return (number, url, label names)."""
+    path = "repos/%s/%s/issues" % (owner, repo)
+    try:
+        issue = api_write(project_id, "POST", path,
+                          {"title": title, "body": body, "labels": [CONTRACT_LABEL]})
+        number, url = issue.get("number"), issue.get("html_url")
+        if type(number) is not int or number < 1 or not isinstance(url, str) or not url.startswith("https://"):
+            raise Stop("POST %s: the response has no issue number and URL" % path)
+    except Stop as reason:
+        raise Stop("%s (check the issue list before running this again: an issue may have been created)" % reason)
+    labels = issue.get("labels")
+    names = [l.get("name") for l in labels if isinstance(l, dict)] if isinstance(labels, list) else []
+    return number, url, names
+
+
+def update_body(project_id, owner, repo, number, body):
+    path = "repos/%s/%s/issues/%d" % (owner, repo, number)
+    issue = api_write(project_id, "PATCH", path, {"body": body})
+    written = issue.get("body")
+    if issue.get("number") != number or not isinstance(written, str) \
+            or written.replace("\r\n", "\n").rstrip("\n") != body.replace("\r\n", "\n").rstrip("\n"):
+        raise Stop("PATCH %s: the response does not show the new body" % path)
+
+
+def file_contract(project_id, title_file, body_file):
+    if not PROJECT_ID_RE.fullmatch(project_id) or ".." in project_id:
+        raise Stop("invalid project_id: %r" % project_id)
+    registry = os.environ.get("SHOGUN_FACTORY_REGISTRY") \
+        or os.path.join(BASE_ROOT, "config", "projects.yaml")
+    owner, repo = load_project(registry, project_id)
+    title = read_text(title_file, "title").strip()
+    if not title or len(title.splitlines()) != 1:
+        raise Stop("the title file must hold exactly one non-empty line")
+    body = read_text(body_file, "body")
+    fill_id(body, 1)  # only to stop before creating if the id line is not as expected
+    check_leaks([("title", title), ("body", body)])
+
+    number, url, labels = create_issue(project_id, owner, repo, title, body)
+
+    try:
+        new_body = fill_id(body, number)
+        check_leaks([("title", title), ("body", new_body)])
+        update_body(project_id, owner, repo, number, new_body)
+    except Exception as error:
+        raise Stop("issue #%d was created (%s) but the id in its body was not replaced: %s" % (number, url, error))
+    if CONTRACT_LABEL not in labels:
+        raise Stop("issue #%d was created (%s) and its id was replaced, but it does not have the '%s' label"
+                   % (number, url, CONTRACT_LABEL))
+    return "%d %s" % (number, url)
+
+
+def main(argv):
+    if len(argv) != 3:
+        print("usage: %s <project_id> <title file> <body file>" % NAME, file=sys.stderr)
+        return 2
+    try:
+        line = file_contract(*argv)
+    except Stop as reason:
+        print("ERROR: %s: %s" % (NAME, reason), file=sys.stderr)
+        return 1
+    except Exception as error:  # whatever went wrong, do not pass
+        print("ERROR: %s: unexpected failure: %s: %s" % (NAME, type(error).__name__, one_line(str(error))),
+              file=sys.stderr)
+        return 1
+    print(line)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
