@@ -1,0 +1,78 @@
+# Guarded paths for the self push notice.
+# If a commit in the pushed range changes one of these paths, the notice carries a warning
+# that lists the matching names.
+#
+# Format: one entry per line, <pattern><TAB><name>. Lines starting with # and empty lines are skipped.
+# Patterns are paths relative to the repository root, with / as the separator:
+#   ends with /          everything below that directory (prefix match)
+#   contains * ? or [    Python fnmatch.fnmatchcase (* also matches across /)
+#   otherwise            exact path
+# Names are shown to a reader who does not open the files, in the order listed here, without repeats.
+# The self push script and this list must always match an entry.
+# Add an entry here when a new file starts to decide what may be pushed, published or permitted.
+
+# the self push itself
+scripts/self_push.sh	main を自動で push する script
+config/self_push_guards.tsv	守りの file の一覧
+
+# hooks registered in .claude/settings.json, and the module the push block hook imports
+scripts/pretooluse_git_push_block.sh	push を止める hook
+lib/quote_masking.py	push を止める hook
+scripts/pretooluse_*	操作の前に走る hook
+scripts/session_start_hook.sh	開始と終了の hook
+scripts/stop_hook_inbox.sh	開始と終了の hook
+
+# Claude Code settings and extensions
+.claude/settings*	Claude の許しと禁
+.claude/agents/	Claude の補助役と skill の設定
+.claude/skills/	Claude の補助役と skill の設定
+.claude/commands/	Claude の補助役と skill の設定
+.claude/hooks/	Claude の補助役と skill の設定
+.mcp.json	Claude につなぐ外部の道具の設定
+mods/	Claude の追加部品 (mods)
+
+# permissions of the other CLIs, and how agents are launched
+config/opencode-permissions.yaml	ほかの AI 道具の権限
+.opencode/agents/	ほかの AI 道具の権限
+.opencode/tools/	ほかの AI 道具の権限
+agents/default/agent.yaml	ほかの AI 道具の権限
+scripts/build_instructions.sh	ほかの AI 道具の権限
+lib/cli_adapter.sh	AI を起こす時の権限の指定
+shutsujin_departure.sh	AI を起こす時の権限の指定
+
+# leak gate
+scripts/githooks/	push 前の漏れ止めの関門
+.gitleaks.toml	秘密の検査の除外の指定
+
+# key boundary, token use and contract checks
+scripts/factory/	GitHub の鍵の境界と契約の関門
+*sudoers*	sudo の許し
+docs/factory/setup-key-boundary.md	鍵の境界と push の手順書
+docs/factory/interop-off.md	鍵の境界と push の手順書
+docs/factory/self-push.md	鍵の境界と push の手順書
+
+# GitHub side protection
+docs/factory/ruleset-*	GitHub のルールセット
+*CODEOWNERS*	承認が要る路の指定 (CODEOWNERS)
+docs/factory/github-setup.md	GitHub の守りの設定手順書
+docs/factory/add-product.md	GitHub の守りの設定手順書
+.github/workflows/	GitHub の自動実行の定義
+
+# registry and flags (not tracked today; a hit means they entered the history)
+config/projects.yaml	製品の登録簿
+config/settings.yaml	守りの切り替えの設定
+
+# what may be published, and other paths that push
+.gitignore	公開する file の許しの一覧
+scripts/auto_merge_short_lived.sh	自動で push する別の仕組み
+lib/branch_policy.sh	自動で push する別の仕組み
+scripts/setup_cron.sh	自動で push する別の仕組み
+
+# notices and remote input
+scripts/ntfy.sh	スマホへの知らせの送り手
+lib/ntfy_auth.sh	スマホへの知らせの送り手
+scripts/ntfy_listener.sh	スマホからの指示の受け口
+
+# written rules on what is forbidden
+CLAUDE.md	全員が守る禁止の規則
+instructions/common/forbidden_actions.md	全員が守る禁止の規則

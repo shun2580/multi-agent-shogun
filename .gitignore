@@ -111,6 +111,7 @@
 !config/opencode-permissions.yaml
 !config/settings.yaml.example
 !config/model_autoupdate.yaml
+!config/self_push_guards.tsv
 
 # config/settings.yaml contains secrets (ntfy_topic). Explicit deny (defense in
 # depth on top of the default whitelist exclusion) — cmd_149.
