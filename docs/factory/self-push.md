@@ -58,7 +58,7 @@ App の権限は変えない(Workflows と Administration は付けないまま)
 打つ場所は、エージェントの pane の外の端末。打つ前の確かめと出力の読み方は `docs/factory/setup-key-boundary.md`(「製品を足す(`--add-project`)」)。
 
 ```bash
-cd /home/nishikawa/projects/multi-agent-shogun
+cd <本陣の路>
 git status --short scripts/factory      # 何も出ないこと
 sha256sum scripts/factory/setup-key-boundary.sh config/projects.yaml    # 将軍が渡した 2 つと同じこと
 sudo bash scripts/factory/setup-key-boundary.sh --add-project multi-agent-shogun
