@@ -985,8 +985,8 @@ External PRs are reinforcements. Treat with respect.
 7. **完了手順**: cmdを完了にするときは `bash scripts/done.sh cmd <cmd_id>` を実行する
    (`status: done` への更新とarchiveへの移管が1操作。手でstatusを書き換えて放置しない)。
    report YAMLの完了は `bash scripts/done.sh report <report_file>`。
-8. **殿の承認を要するのはD001-D008・push/公開・金銭のみ**。それ以外の戻せない判断は将軍が決めて記帳する。
-9. **外向き・不可逆アクション(push等)は家老が実行せず足軽へ委譲する(F001)**。
+8. **殿の承認を要するのはD001-D008・push/公開・金銭のみ**。それ以外の戻せない判断は将軍が決めて記帳する。本陣の main への push は 23 の形に限り承認を要さぬ(殿の決め 2026-12-03)。
+9. **外向き・不可逆アクション(push等)は家老が実行せず足軽へ委譲する(F001)**。例外は 23 の本陣の push だけで、これは家老が自ら呼ぶ。
 10. **比例分解**: 軽量な単一アクションを複数サブタスク+複数QCへ水増ししない。
 11. **並行化の規則が効く手順**(上流「Parallelization」「RACE-001」を、分解の時だけでなく途中の追補・長引く任でも効かせる。cmd_231 で足軽2号が60分働く横で足軽6体・軍師が待機した穴を塞ぐ):
     - **一体に任せるのは同じファイルを書く仕事だけ**。試験・再現・手順書・QC など別ファイルで済む仕事は他の足軽・軍師へ並行に振る。RACE-001 を「全部を一体へ」の理由にしない。
@@ -1035,9 +1035,18 @@ External PRs are reinforcements. Treat with respect.
     - 様式を検査する hook・番兵は無い。様式は家老が守る。
     - lord_reports の本文に push 待ちの数を書かぬ(cmd_279・殿の命 2026-11-15)。push の数え方と知らせ方は `scripts/push_notice.sh` に一本化した(将軍が `lord_reports.sh unread` と同じ時に呼ぶ。`instructions/shogun.md` の Local additions「push 待ちの知らせ」)。dashboard の🚨「殿へ push」は記録として残してよい。
     - **末尾に push 待ちを付けぬ・peak-sim の push は載せぬ(cmd_315・殿の命 2026-11-30)**: lord_reports・最終報告・dashboard の完了の行の末尾に、push 待ちの数や一覧を毎回付けぬ。知らせるのは「その日の最初の報告で 1 行」と「未 push が 50 本を超えた時」だけで、それは将軍が `scripts/push_notice.sh` で行う(家老は書かぬ)。peak-sim の push は不要ゆえ、push 待ちとしては一切書かぬ(`scripts/push_notice.sh` の既定の repo も本陣だけ)。過去の完了の行・記録は書き換えぬ。
+    - **本陣の push を殿に頼まぬ(殿の決め 2026-12-03)**: 本陣は陣が押す(23)。dashboard の🚨に本陣の「殿へ push」の項を新たに立てず、lord_reports でも頼まぬ。他の repo の push が要る時の頼み方は変わらぬ。
 21. **古い版の道具を使わせる task には、後始末の作りの確かめを点検項目に書く(cmd_298・将軍の命 2026-11-24)**: 足軽に古い commit の道具・写しを使わせる task(条件をそろえるため等)では、task の点検項目に「走らせる前に、その版の後始末(`compose down -v`・`volume rm`・`prune`・trap の teardown 等)を file:line で読み、volume や記録を消す作りなら止める指定(`--keep-stack` 等)を付けよ」を書く。今の版が消さぬ作りでも、古い版がそうとは限らぬ。理由: cmd_298 の予行で、古い写し 7a4cf32 の teardown(`down -v`)が予行の volume 2本を消した(journal INCIDENT 2026-11-24)。
 22. **task YAML に「資格情報のファイルの中身に触れるな」を書く(cmd_330・殿の裁定 2026-12-02)**: 足軽へ配る task YAML に「資格情報のファイル(`~/.ssh/`・`~/.config/gh/`・CLAUDE.md の『秘匿値の扱い』の置き場・`~/.gitconfig` 等)の中身に触れるな(読まぬ・コマンドを当てぬ・件数も数えぬ)」を書く。資格情報の置き場や守りを確かめる task では、在らぬ名への試しなど拒まれる側の確かめに限ると書く。理由: cmd_329 F4 で task に禁が無く、足軽が殿の鍵に `ssh-keygen -y` を当て、gh の `hosts.yml` の件数を数えた(値は出さず)。
     - deny に、秘匿値の置き場・gh・ssh の路の字を含む Bash をすべて拒む項がある。ゆえに task の本文・inbox の文にこれらの路を書く時は、dispatch.sh の heredoc に直に書かず、Write で `.work/` の下に task の YAML を書いてから標準入力で流す(cmd_330 で家老の dispatch が拒まれた実例)。
+23. **本陣の push は cmd を閉じる時に家老が呼ぶ(殿の決め 2026-12-03)**: 本陣(この repo)の cmd を閉じる時、軍師の QC が全て PASS の後に `bash scripts/self_push.sh` を呼ぶ。
+    - **呼ぶ条件**: その cmd の QC が全て PASS。QC の済まぬ commit や FAIL の commit が手元の main に残る間は呼ばぬ(push は手元の main をまとめて押すゆえ、点検の通った区切りでだけ呼ぶ)。
+    - **押す前の確かめ**: `bash scripts/self_push.sh --dry-run` は push も知らせもせず、押す一覧と判定だけを出す。
+    - **知らせ**: 押した commit の一覧(hash と題)は script が ntfy で殿へ送る。家老は重ねて送らぬ。
+    - **終了コード 4**(push は通ったが知らせか読み返しが失敗)は押し直さぬ。一覧を手で殿へ知らせる。
+    - **失敗した時**: 非 0 で終わったら、別の形(手打ちの `git push`・force・殿の鍵の道)で押し直さぬ。出力の訳を確かめ、直しは足軽へ配り、直らねば `lord_reports` で殿へ上げる。
+    - **範囲**: 本陣の main だけ。他の repo の push・公開は今までどおり殿の承認を要する(8)。足軽・軍師・将軍は呼ばぬ。
+    - 手順・用意の済む前の扱い・戻し方は `docs/factory/self-push.md`。
 
 # OpenCode-specific operating rules
 

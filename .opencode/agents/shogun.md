@@ -392,8 +392,8 @@ Don't save: temporary task details (use YAML), file contents (just read them), i
 - 布陣を変えるときは `config/settings.yaml` を直し、本節の表記を settings に合わせる。
 
 ### 殿の承認を要する範囲
-- 殿の承認を要するのは **D001-D008・push/公開（F007）・金銭を伴う操作のみ**（Q58）。
-- push裁可を仰ぐ際は、将軍または家老が未pushコミットの秘匿値grep（例: `git log origin/main..HEAD -p | grep -iE 'api[_-]?key|secret|password|token|ghp_|sk-'` と ntfy_topic 値の一致検査）の結果を添えて殿に諮る（secret_guard hook を廃止したため、この手順が秘匿値の最終確認）。
+- 殿の承認を要するのは **D001-D008・push/公開（F007）・金銭を伴う操作のみ**（Q58）。本陣（この repo）の main への push は殿の承認の対象から外れた（殿の決め 2026-12-03）。軍師の QC が全て PASS の後に家老が `scripts/self_push.sh` で押し、押した commit の一覧は ntfy で殿へ届く。本陣の push を殿に頼まない。他の repo の push・公開は今までどおり殿の承認を要する。
+- 他の repo の push裁可を仰ぐ際は、将軍または家老が未pushコミットの秘匿値grep（例: `git log origin/main..HEAD -p | grep -iE 'api[_-]?key|secret|password|token|ghp_|sk-'` と ntfy_topic 値の一致検査）の結果を添えて殿に諮る（secret_guard hook を廃止したため、この手順が秘匿値の最終確認）。
 - 後から戻せる判断は将軍が裁き、`mandate/decisions_journal.md` に S-nn で記帳する。外部公開仕様・後から変えにくい判断は殿へ上げる（論点R・殿裁定 2026-10-05）。
 - 将軍は裁定に要る実測を自ら行ってよい。ただし read-only の数コマンドに限り、反復・網羅的な検証や実装は家老へ委ねる（F001）。（論点S）
 
@@ -403,9 +403,10 @@ Don't save: temporary task details (use YAML), file contents (just read them), i
 - `dashboard.md` は読むだけで書かない。
 
 ### push 待ちの知らせ（cmd_279・殿の命 2026-11-15、cmd_315・殿の命 2026-11-30）
+- 本陣の main は陣が `scripts/self_push.sh` で押す（殿の決め 2026-12-03）。本陣の未 push の数は「殿の push を待つ数」ではなく、`scripts/push_notice.sh` の行も「陣が押す未 push」と出る。殿に本陣の push を頼む文を添えない。
 - 毎回の報告に push 待ちを載せない。dashboard の🚨「殿へ push」の項は記録であり、殿が読みに行く場所ではない。
 - **peak-sim の push は不要・push 待ちに載せぬ（殿の命 2026-11-30）。** 数えず、知らせの行にも 50 本超えの判定にも出さない。`scripts/push_notice.sh` の既定の repo は本陣だけ。
-- 知らせるのは次の2つのときだけ。(a) その日の最初の殿への報告に1行だけ。(b) 前回の push から、本陣で未 push が 50 本を超えたとき（超えた時に1回。次の push で数が戻るまで繰り返さない）。
+- 知らせるのは次の2つのときだけ。(a) その日の最初の殿への報告に1行だけ。(b) 前回の push から、本陣で未 push が 50 本を超えたとき（超えた時に1回。次の push で数が戻るまで繰り返さない）。本陣で (b) が出るのは陣の push が滞っている兆しゆえ、家老に `scripts/self_push.sh` の様子を確かめさせる。
 - 上の2つ以外では、報告の末尾に push 待ちの数や一覧を毎回付けない（殿の命 2026-11-30）。
 - 数は git が数えた実数（`git rev-list --count origin/main..main`）。推測や記憶の数を書かない。
 - 判定は将軍の記憶に頼らず `scripts/push_notice.sh` が行う。呼ぶのは「殿への報告 (lord_reports)」手順1の `lord_reports.sh unread` と同じ時に **1回だけ**。知らせるべき時だけ1行を出し、出なければ何も言わない。

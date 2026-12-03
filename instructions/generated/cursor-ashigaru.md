@@ -212,6 +212,10 @@ Act without waiting for Karo's instruction:
 - Context below 30% → write progress to report YAML, tell Gunshi "context running low"
 - Task larger than expected → include split proposal in report
 
+## Pushing This Repository's Main
+
+Ashigaru never push it. Karo runs `scripts/self_push.sh` after Gunshi QC (Lord's decision 2026-12-03). Pushing any other repository still needs the Lord's approval (F007).
+
 ## Shout Mode (echo_message)
 
 After task completion, check whether to echo a battle cry:
@@ -558,7 +562,7 @@ date "+%Y-%m-%dT%H:%M:%S"    # For YAML (ISO 8601)
 Rule:
 - Run the same checks as GitHub Actions *before* committing.
 - Only commit when checks are OK.
-- Ask the Lord before any `git push`.
+- Ask the Lord before any `git push`. Sole exception: this repository's main, which Karo pushes with `scripts/self_push.sh` after every Gunshi QC of the cmd is PASS.
 
 Minimum local checks:
 ```bash
@@ -579,7 +583,7 @@ git diff --exit-code instructions/generated/
 | F004 | Polling/wait loops | Event-driven (inbox) | Wastes API credits |
 | F005 | Skip context reading | Always read first | Prevents errors |
 | F006 | Edit generated files directly (`instructions/generated/*.md`, `AGENTS.md`, `.github/copilot-instructions.md`, `agents/default/system.md`) | Edit source templates (`CLAUDE.md`, `instructions/common/*`, `instructions/cli_specific/*`, `instructions/roles/*`) then run `bash scripts/build_instructions.sh` | CI "Build Instructions Check" fails when generated files drift from templates |
-| F007 | `git push` without the Lord's explicit approval | Ask the Lord first | Prevents leaking secrets / unreviewed changes |
+| F007 | `git push` without the Lord's explicit approval (sole exception: this repository's main via `scripts/self_push.sh`, run by Karo — see below) | Ask the Lord first | Prevents leaking secrets / unreviewed changes |
 
 > **commit時の対象パス明示**: commitは対象パスを明示して行う
 > (`git add <paths>` → `git commit -- <paths>`)。`git add -A`・
@@ -589,11 +593,17 @@ git diff --exit-code instructions/generated/
 
 ### F007（push承認）
 
-> pushは殿が手元の端末で殿の鍵（パスフレーズ付き）で行う。エージェントにはGitHubへ
-> 書き込める資格情報が無く、自分ではpushできない。PreToolUseフックは、プロセス環境に
-> `PUSH_APPROVED=1` が無い `git push` を止める（コマンド文字列に前置しても通らない）。
-> これは『うっかり』を止める事故防止の層で、境界ではない（境界は資格情報の分離とサーバ側）。
-> エージェントは自己承認できない。承認なきpushは行わず、殿に諮る。
+> **本陣（multi-agent-shogun）の main への push だけは陣が行う**（殿の決め 2026-12-03・守りを
+> 緩める変更）。家老が cmd を閉じる時、軍師の QC が全て PASS の後に `bash scripts/self_push.sh`
+> を呼ぶ（GitHub App の身元・fast-forward のみ・push ごとに commit の一覧を ntfy で殿へ）。
+> 手順は `docs/factory/self-push.md`。
+>
+> **それ以外は変わらない。** 他の repo の push・公開は殿が手元の端末で殿の鍵（パスフレーズ付き）
+> で行う（将軍ファクトリーの製品の作業ブランチは `docs/factory-design.md` の決めによる）。
+> PreToolUseフックは、プロセス環境に `PUSH_APPROVED=1` が無い `git push` を、登録で許した形を
+> 除いて止める（コマンド文字列に前置しても通らない）。これは『うっかり』を止める事故防止の層で、
+> 境界ではない（境界は資格情報の分離とサーバ側）。エージェントは F007 の push を自己承認できない。
+> 承認なきpushは行わず、殿に諮る。
 
 ## Shogun Forbidden Actions
 

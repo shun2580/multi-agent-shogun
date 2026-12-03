@@ -326,12 +326,15 @@ When processing large datasets (30+ items requiring individual web search, API c
 - **compaction・/clear で保持するもの**: 自己識別(`@agent_id`)・役割・禁止事項・進行中の cmd/task ID。
   再開は上記 Session Start / Recovery の手順に従い、一次資料は YAML(queue/)。dashboard.md は二次資料。
 - **commit作法**: 対象パスを明示する(`git add <paths>` → `git commit -- <paths>`)。`git add -A`・`git add .`・`git commit -a` は禁止。
-  push・公開は殿の承認を要する(F007)。
-  **commitの委任(殿の命 2026-11-15・cmd_279)**: 本陣・peak-sim とも、作業の区切りで出た変更は、殿の確認を待たず将軍・家老の判断で commit してよい。対象パス明示・Conventional Commits・署名・内部語を repo に入れぬ、は今までどおり。push は殿の手(F007)。
+  push・公開は殿の承認を要する(F007)。例外は本陣(この repo)の main への下記の形の push だけ(「push承認の運用」・殿の決め 2026-12-03)。
+  **commitの委任(殿の命 2026-11-15・cmd_279)**: 本陣・peak-sim とも、作業の区切りで出た変更は、殿の確認を待たず将軍・家老の判断で commit してよい。対象パス明示・Conventional Commits・署名・内部語を repo に入れぬ、は今までどおり。push は、本陣の main は陣(「push承認の運用」)、他の repo は殿の手(F007)。
   **commitメッセージの形式(殿命 2026-10-25・cmd_239、同日 cmd_240 で訂正)**: 本陣が commit するすべてのリポジトリで、コミットメッセージは Conventional Commits の形式とする。形式は `<種類>: <説明>`。種類も説明も英語(説明を日本語で書かない)。種類は feat / fix / test / docs / refactor(必要なら chore / build / ci)。説明は動詞の原形で始め、小文字始まり、末尾にピリオドを付けない。例:「feat: add reservation usecase」。範囲(scope)の括弧書き(例 `docs(cmd_239): …`)は Conventional Commits が許す任意の要素ゆえ使ってよい(必須ではない)。既存の規則(対象パスを明示する等)はそのまま残す。過去のコミットは書き換えない。末尾の `Co-Authored-By` 等の trailer の扱いは変えない。ただし upstream(yohey-w/multi-agent-shogun)へ出す変更は、upstream の流儀に従う。
 - **commit署名(Co-Authored-By)(cmd_254・殿裁定 2026-11-02)**: 署名は実際に動いているモデルに合わせる。家老・軍師=`Claude Opus 5.5`、足軽1〜6=`Claude Sonnet 5.5`、足軽7=`Claude Haiku 5.5`(将軍=`Claude Opus 5.5`)。形式は `Co-Authored-By: <モデル名> <noreply@anthropic.com>`。`<noreply@anthropic.com>` は不変。席替え(`config/settings.yaml` の `cli.agents`)をしたら本項と instructions/generated/kimi-ashigaru.md も合わせる。
-- **push承認の運用**: pushは殿が手元の端末で殿の鍵(パスフレーズ付き)で行う。エージェントにはGitHubへ書き込める資格情報が無く、自分ではpushできない。PreToolUseフックは、プロセス環境に `PUSH_APPROVED=1` が無い `git push` を止める(コマンド文字列に前置しても通らない。旧 `PUSH_APPROVED_ID=P-nn` 方式は廃止)。これは『うっかり』を止める事故防止の層で、境界ではない(境界は資格情報の分離とサーバ側)。エージェントはpushを自己承認できない。pushは殿の承認事項(F007)のまま。
+- **push承認の運用**:
+  - **本陣(multi-agent-shogun)の main への push は陣が行う**(殿の決め 2026-12-03・守りを緩める変更。経緯は `docs/factory-design.md` の「決定済み」)。家老が cmd を閉じる時、軍師の QC が全て PASS の後に `bash scripts/self_push.sh` を呼ぶ。身元は GitHub App、main への fast-forward のみ、内部語の関門を通し、push のたびに押した commit の一覧(hash と題)を ntfy で殿へ知らせる。他の役は呼ばぬ。手順と戻し方は `docs/factory/self-push.md`。
+  - **それ以外は変わらぬ。** 他の repo の push・公開は殿の承認事項(F007)のままで、殿が手元の端末で殿の鍵(パスフレーズ付き)で行う(将軍ファクトリーの製品の作業ブランチは `docs/factory-design.md` の決めによる)。本陣でも上の形でない push(force・他のブランチ・他の remote・殿の鍵の道・手打ちの `git push`)はせぬ。D003 などの禁は変えぬ。
+  - エージェントは殿の鍵を使わず、F007 の push を自己承認できない。PreToolUseフックは、プロセス環境に `PUSH_APPROVED=1` が無い `git push` を、登録で許した形を除いて止める(コマンド文字列に前置しても通らない。旧 `PUSH_APPROVED_ID=P-nn` 方式は廃止)。これは『うっかり』を止める事故防止の層で、境界ではない(境界は資格情報の分離とサーバ側)。
 - **判断の置き場所(論点R・殿裁定 2026-10-05)**: 後から戻せる判断は将軍が裁いて記帳する。外部公開仕様・後から変えにくい判断は殿に上げる。
 - **将軍の自己検証の範囲(論点S)**: 将軍は裁定に要る実測を自ら行ってよい。ただし read-only の数コマンドに限り、反復・網羅的な検証や実装は家老へ委ねる(F001)。
-- **殿の承認を要するもの**: D001-D008・push/公開(F007)・金銭を伴う操作のみ(Q58)。それ以外は各層で裁く。
+- **殿の承認を要するもの**: D001-D008・push/公開(F007。本陣の main への「push承認の運用」の形の push は除く)・金銭を伴う操作のみ(Q58)。それ以外は各層で裁く。
 - **秘匿値の扱い**: ntfy_topic・認証トークンなどの秘匿値は、報告・journal・ログ・commit message・task YAML・コードのどこにも値を書かない。言及は鍵名(例: `NTFY_TOPIC`)のみ。値の置場は `~/.config/multi-agent-shogun/secrets.env`(殿が手で作る。エージェントは作らず読まない)。混入確認は置場の値を `grep -F -f` で照合し、値は表示せず件数だけを見る。最後の関門は pre-push hook(`scripts/githooks/pre-push`)。
