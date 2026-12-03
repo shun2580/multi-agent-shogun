@@ -204,6 +204,8 @@ stop_when で止まった契約は、将軍が原因を分ける。契約の不�
 | Workflows | 付与しない | CIの定義をエージェントが書き換えられないようにする。段階 6 でも付けぬ(殿の決め B1、2026-12-03) |
 | Administration | 付与しない | ルールセットを外せないようにする |
 
+製品の PR を開く・本文を直す・コメントを書くのは `scripts/factory/pr-write` を通し、送る前に題と本文へ内部語の関門(`scripts/githooks/common/leak_gate.py`)を当てる。`gh-factory` の api を直に使って書かない。`ai-review` の status とコメントは今までどおり `scripts/factory/ai-review` で書く(2026-12-04)。
+
 ### トークンの扱い
 
 トークン(有効期限1時間)は作業の間ずっと持たず、GitHub を操作するその瞬間に発行する。作業が何時間かかっても期限切れは起きない。
