@@ -177,7 +177,7 @@ summary = ''
 try:
     with open(inbox, 'r') as f:
         data = yaml.safe_load(f)
-    msgs = data.get('messages', []) if data else []
+    msgs = (data.get('messages') or []) if data else []
     unread = [m for m in msgs if not m.get('read', True)]
     parts = []
     for m in unread[:5]:

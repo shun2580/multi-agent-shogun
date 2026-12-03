@@ -207,7 +207,7 @@ import yaml, sys
 try:
     with open('${inbox_file}') as f:
         data = yaml.safe_load(f) or {}
-    msgs = data.get('messages', [])
+    msgs = data.get('messages') or []
     unread = sum(1 for m in msgs if not m.get('read', False))
     print(unread)
 except Exception:

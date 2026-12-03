@@ -133,7 +133,8 @@ if [ -L "$_inbox_parent" ] && [ ! -d "$_inbox_parent" ]; then
 fi
 if [ ! -f "$INBOX" ]; then
     mkdir -p "$_inbox_parent"
-    echo "messages: []" > "$INBOX"
+    # bare key (null value): an entry appended later as plain text stays valid YAML
+    echo "messages:" > "$INBOX"
 fi
 
 # Generate unique message ID (timestamp + 4 random bytes).

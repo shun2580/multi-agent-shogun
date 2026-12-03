@@ -22,7 +22,8 @@ get_multiagent_pane_base() {
 ensure_inbox_file() {
     local agent="$1"
     if [ ! -f "queue/inbox/${agent}.yaml" ]; then
-        printf 'messages: []\n' > "queue/inbox/${agent}.yaml"
+        # bare key (null value): an entry appended later as plain text stays valid YAML
+        printf 'messages:\n' > "queue/inbox/${agent}.yaml"
     fi
 }
 

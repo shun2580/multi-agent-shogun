@@ -77,6 +77,28 @@ def save_yaml(filepath, data):
         return False
 
 
+def save_inbox(filepath, data):
+    """Save an inbox file; an empty message list is written as a bare key.
+
+    `messages: []` closes the list, so an entry appended to the file as plain
+    text afterwards (`- id: ...`) makes the whole file unparseable. After a
+    bare `messages:` line (null value) the appended entry is the first item,
+    so that line is written last.
+    """
+    if data.get('messages'):
+        return save_yaml(filepath, data)
+    others = {key: value for key, value in data.items() if key != 'messages'}
+    try:
+        with open(filepath, 'w', encoding='utf-8') as f:
+            if others:
+                yaml.dump(others, f, allow_unicode=True, sort_keys=False, default_flow_style=False)
+            f.write('messages:\n')
+        return True
+    except Exception as e:
+        print(f"Error writing {filepath}: {e}", file=sys.stderr)
+        return False
+
+
 def get_timestamp():
     """Generate archive filename timestamp."""
     return datetime.now().strftime('%Y%m%d%H%M%S')
@@ -490,7 +512,7 @@ def slim_inbox(agent_id, dry_run=False):
     if not data or 'messages' not in data:
         return True
 
-    messages = data.get('messages', [])
+    messages = data.get('messages') or []
     if not isinstance(messages, list):
         print("Error: messages is not a list", file=sys.stderr)
         return False
@@ -525,7 +547,7 @@ def slim_inbox(agent_id, dry_run=False):
 
     # Update main file with unread messages only
     data['messages'] = unread
-    if not save_yaml(inbox_file, data):
+    if not save_inbox(inbox_file, data):
         print(f"Error: Failed to update {inbox_file}, but archive was created", file=sys.stderr)
         return False
 
