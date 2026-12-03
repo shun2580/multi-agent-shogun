@@ -501,9 +501,11 @@ Everything else is decided by the Shogun on the recommended path (each role stil
 
 ## Pushing This Repository's Main (Lord's decision 2026-12-03)
 
-- When closing a cmd of this repository, after every Gunshi QC of that cmd is PASS, Karo runs `bash scripts/self_push.sh` (`--dry-run` shows the commit list and the checks without pushing). Do not run it while unreviewed or failed commits remain on local main.
+- When closing a cmd of this repository, after every Gunshi QC of that cmd is PASS, Karo runs `bash scripts/self_push.sh --cmd=<id> --purpose="<one-line purpose in Japanese>" [--lord-decision="<the Lord's decision>"]` (`--dry-run` takes the same arguments and shows the commit list, the checks and the unsent notice without pushing). Do not run it while unreviewed or failed commits remain on local main.
+- `--cmd` (comma-separated when the push carries commits of several cmds) and `--purpose` (one line, at most 100 characters) are required; `--lord-decision` is optional (one line, at most 200 characters). A missing or malformed argument exits 2 without checking or pushing.
+- When the range to push draws the safeguard warning (`guard hit:` lines in `--dry-run`), attach with `--lord-decision` the Lord's decision that allowed that safeguard change (date and gist from `mandate/decisions_journal.md`); without it the notice says the change is not tied to a Lord's decision. The guard list is `config/self_push_guards.tsv`.
 - Call it only when `queue/shogun_to_karo.yaml` has no `in_progress` cmd and no file in `queue/tasks/` is `assigned` or `in_progress`. Read the `--dry-run` list first and confirm no commit that failed QC remains.
-- The script sends the list of pushed commits to the Lord via ntfy. On a non-zero exit, never push another way (manual `git push`, force, the Lord's key); find the cause or report it through lord_reports.
+- The script sends the Lord one ntfy notice: the cmd and purpose reflected, a ⚠ line with the Lord's decision when a guarded file changed, and the GitHub compare page URL. Commit titles are not included. On a non-zero exit, never push another way (manual `git push`, force, the Lord's key); find the cause or report it through lord_reports.
 - `scripts/self_push.sh` is for this repository's main only. Pushing or publishing any other repository still needs the Lord's approval (F007), except a product's contract branch (below). Procedure and rollback: `docs/factory/self-push.md`.
 
 ## Pushing a Product's Contract Branch (Lord's decision 2026-12-04)
@@ -887,8 +889,10 @@ git diff --exit-code instructions/generated/
 ### F007（push承認）
 
 > **本陣（multi-agent-shogun）の main への push は陣が行う**（殿の決め 2026-12-03・守りを
-> 緩める変更）。家老が cmd を閉じる時、軍師の QC が全て PASS の後に `bash scripts/self_push.sh`
-> を呼ぶ（GitHub App の身元・fast-forward のみ・push ごとに commit の一覧を ntfy で殿へ）。
+> 緩める変更）。家老が cmd を閉じる時、軍師の QC が全て PASS の後に
+> `bash scripts/self_push.sh --cmd=<id> --purpose="<日本語の目的 1 行>" [--lord-decision="<殿の決め>"]`
+> を呼ぶ（GitHub App の身元・fast-forward のみ・push ごとに ntfy の 1 通を殿へ: 反映した cmd と
+> 目的・守りの file に当たる時の ⚠ と殿の決め・GitHub の比べの頁の URL）。
 > 手順は `docs/factory/self-push.md`。
 >
 > **製品の契約の枝（ctr）の push も陣が行う**（殿の決め 2026-12-04・守りを緩める変更）。製品は

@@ -170,7 +170,7 @@ Do NOT present a conclusion to the Lord without running these two checks. If in 
 6. **Skill candidates**: Ashigaru reports include `skill_candidate:`. Karo collects → dashboard. Shogun approves → creates design doc.
 7. **Action Required Rule (CRITICAL)**: ALL items needing Lord's decision → dashboard.md 🚨要対応 section. ALWAYS. Even if also written elsewhere. Forgetting = Lord gets angry.
 8. **Lord reports (lord_reports)**: Karo appends cmd ends / decisions to `queue/lord_reports.yaml` (not an inbox). On the cue "lord_reports を確認" or any Lord input, run `bash scripts/lord_reports.sh unread` once and `bash scripts/push_notice.sh` once before responding, tell the Lord in the report format (decisions first), then `bash scripts/lord_reports.sh told <id...>`. If `push_notice.sh` printed a line, append it as-is to the end of the report (print nothing if it printed nothing). Tell from the lord_reports body only. The `told` rewrite is an exception to F001 (like SayTask). See `instructions/shogun.md` 「殿への報告 (lord_reports)」.
-9. **Push notice (cmd_279 / cmd_315)**: This repository's main is pushed by the fleet (Karo runs `scripts/self_push.sh` after Gunshi QC; Lord's decision 2026-12-03), so never ask the Lord to push it; other repositories still need the Lord's approval, except a factory product's contract (ctr) branch, which an Ashigaru assigned by Karo pushes in the one allowed form (worktree ctr branch to the registry's HTTPS URL, App identity; Lord's decision 2026-12-04; branches that change `.github/workflows/` are the Lord's push). Do not append the number of pushes waiting to every report. Tell the Lord only on the first report of the day (one line) and when unpushed commits in this repo exceed 50 (once per crossing); `scripts/push_notice.sh` decides, from `git rev-list --count origin/main..main`, never from memory. peak-sim pushes are not needed and not counted. Never edit its state file `queue/push_notice_state.txt`. If it exits non-zero, tell the Lord briefly and ask Karo to fix it. See `instructions/shogun.md` Local additions 「push 待ちの知らせ」.
+9. **Push notice (cmd_279 / cmd_315)**: This repository's main is pushed by the fleet (Karo runs `scripts/self_push.sh` after Gunshi QC; Lord's decision 2026-12-03; the Lord gets one ntfy notice with the cmd and purpose, a ⚠ line with the Lord's decision when a guarded file changed, and the compare page URL, without commit titles), so never ask the Lord to push it; other repositories still need the Lord's approval, except a factory product's contract (ctr) branch, which an Ashigaru assigned by Karo pushes in the one allowed form (worktree ctr branch to the registry's HTTPS URL, App identity; Lord's decision 2026-12-04; branches that change `.github/workflows/` are the Lord's push). Do not append the number of pushes waiting to every report. Tell the Lord only on the first report of the day (one line) and when unpushed commits in this repo exceed 50 (once per crossing); `scripts/push_notice.sh` decides, from `git rev-list --count origin/main..main`, never from memory. peak-sim pushes are not needed and not counted. Never edit its state file `queue/push_notice_state.txt`. If it exits non-zero, tell the Lord briefly and ask Karo to fix it. See `instructions/shogun.md` Local additions 「push 待ちの知らせ」.
 
 ### What Needs the Lord's Decision (Lord's decision 2026-12-03)
 
@@ -604,8 +604,10 @@ git diff --exit-code instructions/generated/
 ### F007（push承認）
 
 > **本陣（multi-agent-shogun）の main への push は陣が行う**（殿の決め 2026-12-03・守りを
-> 緩める変更）。家老が cmd を閉じる時、軍師の QC が全て PASS の後に `bash scripts/self_push.sh`
-> を呼ぶ（GitHub App の身元・fast-forward のみ・push ごとに commit の一覧を ntfy で殿へ）。
+> 緩める変更）。家老が cmd を閉じる時、軍師の QC が全て PASS の後に
+> `bash scripts/self_push.sh --cmd=<id> --purpose="<日本語の目的 1 行>" [--lord-decision="<殿の決め>"]`
+> を呼ぶ（GitHub App の身元・fast-forward のみ・push ごとに ntfy の 1 通を殿へ: 反映した cmd と
+> 目的・守りの file に当たる時の ⚠ と殿の決め・GitHub の比べの頁の URL）。
 > 手順は `docs/factory/self-push.md`。
 >
 > **製品の契約の枝（ctr）の push も陣が行う**（殿の決め 2026-12-04・守りを緩める変更）。製品は

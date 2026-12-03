@@ -598,8 +598,10 @@ git diff --exit-code instructions/generated/
 ### F007（push承認）
 
 > **本陣（multi-agent-shogun）の main への push は陣が行う**（殿の決め 2026-12-03・守りを
-> 緩める変更）。家老が cmd を閉じる時、軍師の QC が全て PASS の後に `bash scripts/self_push.sh`
-> を呼ぶ（GitHub App の身元・fast-forward のみ・push ごとに commit の一覧を ntfy で殿へ）。
+> 緩める変更）。家老が cmd を閉じる時、軍師の QC が全て PASS の後に
+> `bash scripts/self_push.sh --cmd=<id> --purpose="<日本語の目的 1 行>" [--lord-decision="<殿の決め>"]`
+> を呼ぶ（GitHub App の身元・fast-forward のみ・push ごとに ntfy の 1 通を殿へ: 反映した cmd と
+> 目的・守りの file に当たる時の ⚠ と殿の決め・GitHub の比べの頁の URL）。
 > 手順は `docs/factory/self-push.md`。
 >
 > **製品の契約の枝（ctr）の push も陣が行う**（殿の決め 2026-12-04・守りを緩める変更）。製品は
