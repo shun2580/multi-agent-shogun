@@ -5,6 +5,7 @@
 #   token  : the real credential helper with the fake token issuer
 #   ntfy   : a stub in the fake base that writes each message to a file
 #   words  : a fake word list and a fake secrets file under a fake HOME
+#   guards : a small guard list written into the fake base (one test reads the repository's own)
 # Nothing talks to GitHub or ntfy, and the user's own git config and word list are not used.
 
 setup_file() {
@@ -59,11 +60,32 @@ setup() {
     export NTFY_OUT="$T/ntfy"
     mkdir -p "$NTFY_OUT" "$FAKE_ISSUE_DIR"
 
+    # the required arguments of a normal call, and the notice's first line that follows from them
+    REQ=(--cmd=cmd_900 --purpose="テストの目的")
+    HEAD_LINE="本陣に反映: cmd_900(テストの目的)"
+
     mk_fake_base
 }
 
+# tab-separated: pattern, name. Two entries share a name on purpose.
+write_guards() {
+    {
+        printf '# guard list for these tests\n\n'
+        printf '%s\t%s\n' \
+            'scripts/self_push.sh' '道具' \
+            'config/self_push_guards.tsv' '一覧' \
+            'guarded/' '配下の物' \
+            '*.hook' '拡張子の物' \
+            'secure/exact.txt' '一点の物' \
+            'numbered/item-?.txt' '一字の物' \
+            'choice/[ab].ini' '括弧の物' \
+            'more-guarded/' '配下の物'
+    } > "$BASE/config/self_push_guards.tsv"
+}
+
 mk_fake_base() {
-    mkdir -p "$BASE/scripts/factory" "$BASE/scripts/githooks/common" "$BASE/config"
+    mkdir -p "$BASE/scripts/factory" "$BASE/scripts/githooks/common" "$BASE/config" \
+        "$BASE/secure" "$BASE/guarded" "$BASE/free"
     local f
     for f in scripts/self_push.sh scripts/factory/git-credential-shogun-factory scripts/githooks/pre-push \
              scripts/githooks/common/pre-push scripts/githooks/common/leak_gate.py; do
@@ -77,11 +99,15 @@ pwd > "$NTFY_OUT/cwd"
 [ ! -e "$NTFY_OUT/fail" ]
 EOF
     ln -s "$PROJECT_ROOT/.venv" "$BASE/.venv"
-    printf '/config/\n/.venv\n' > "$BASE/.gitignore"
+    printf '/config/*\n!/config/self_push_guards.tsv\n/.venv\n' > "$BASE/.gitignore"
+    write_guards
+    printf 'exact seed content\n' > "$BASE/secure/exact.txt"
+    printf 'old guarded content\n' > "$BASE/guarded/old.txt"
+    printf 'plain free content\n' > "$BASE/free/plain.txt"
     set_flag on
     write_registry
     git -C "$BASE" init -q -b main
-    git -C "$BASE" add .gitignore scripts
+    git -C "$BASE" add .gitignore scripts config/self_push_guards.tsv secure guarded free
     git -C "$BASE" commit -q -m "seed"
     git init -q --bare -b main "$BARE"
     git -C "$BARE" config http.receivepack true
@@ -109,7 +135,19 @@ add_commit() { # title [file-content]
     git -C "$BASE" commit -q -m "$1"
 }
 
-self_push() { run bash "$BASE/scripts/self_push.sh" "$@"; }
+commit_files() { # title path... (appends a comment line, harmless in a script or the guard list)
+    local title="$1" p
+    shift
+    for p in "$@"; do
+        mkdir -p "$BASE/$(dirname "$p")"
+        echo "# $title" >> "$BASE/$p"
+        git -C "$BASE" add "$p"
+    done
+    git -C "$BASE" commit -q -m "$title"
+}
+
+self_push() { run bash "$BASE/scripts/self_push.sh" "${REQ[@]}" "$@"; }
+self_push_raw() { run bash "$BASE/scripts/self_push.sh" "$@"; } # only the given arguments
 
 remote_tip() { git -C "$BARE" rev-parse main; }
 local_tip() { git -C "$BASE" rev-parse main; }
@@ -117,6 +155,54 @@ tracking_tip() { git -C "$BASE" rev-parse refs/remotes/origin/main; }
 notices() { find "$NTFY_OUT" -name '*.msg' | wc -l; }
 issued() { if [ -f "$FAKE_ISSUE_DIR/calls.log" ]; then wc -l < "$FAKE_ISSUE_DIR/calls.log"; else echo 0; fi; }
 short() { git -C "$BASE" rev-parse --short=10 "$1"; }
+compare_url() { printf '%s/compare/%s...%s' "${URL%.git}" "$1" "$2"; }
+hit_lines() { printf '%s\n' "$output" | /usr/bin/grep '^guard hit: ' | LC_ALL=C sort; }
+expected_hits() { printf 'guard hit: %s\n' "$@" | LC_ALL=C sort; }
+
+# exactly one notice: the first line, the given middle lines, the compare URL of seed..main
+assert_notice() { # [middle-line...]
+    local want
+    want="$(printf '%s\n' "$HEAD_LINE" "$@" "$(compare_url "$SEED" "$(local_tip)")")"
+    [ "$(notices)" -eq 1 ]
+    printf 'want:\n%s\ngot:\n%s\n' "$want" "$(cat "$NTFY_OUT/001.msg")"
+    [ "$(cat "$NTFY_OUT/001.msg")" = "$want" ]
+}
+
+# the dry run shows the same text after its marker
+assert_dry_notice() { # first-line [middle-line...]
+    local want
+    want="$(printf '%s\n' "$@" "$(compare_url "$SEED" "$(local_tip)")")"
+    [[ "$output" == *"notice (not sent):"*"$want"* ]]
+}
+
+assert_usage_error() { # args... (checked for a real run and with --dry-run)
+    local dry
+    for dry in "" --dry-run; do
+        self_push_raw ${dry:+"$dry"} "$@"
+        printf 'args: %s %s -> %s\n%s\n' "$dry" "$*" "$status" "$output"
+        [ "$status" -eq 2 ]
+        [[ "$output" == *"usage:"* ]]
+        [[ "$output" != *"check:"* ]]
+        [[ "$output" != *"commits to push"* ]]
+        [[ "$output" != *"notice (not sent):"* ]]
+        assert_nothing_sent
+    done
+}
+
+assert_guard_refusal() {
+    self_push
+    echo "$output"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"refused"* ]]
+    assert_nothing_sent
+    self_push --dry-run
+    echo "$output"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"check: NG"* ]]
+    [[ "$output" == *"commits to push"* ]]
+    [[ "$output" == *"would be refused"* ]]
+    assert_nothing_sent
+}
 
 assert_nothing_sent() {
     [ "$(remote_tip)" = "$SEED" ]
@@ -124,7 +210,7 @@ assert_nothing_sent() {
     [ "$(issued)" -eq 0 ]
 }
 
-@test "fast-forward: pushes with an issued token and notifies the commit list" {
+@test "fast-forward: pushes with an issued token and sends one two-line notice" {
     add_commit "feat: add first thing"
     add_commit "fix: correct second thing"
     self_push
@@ -133,10 +219,11 @@ assert_nothing_sent() {
     [ "$(remote_tip)" = "$(local_tip)" ]
     [ "$(tracking_tip)" = "$(local_tip)" ]
     [ "$(cat "$FAKE_ISSUE_DIR/calls.log")" = "project=base profile=git" ]
-    [ "$(notices)" -eq 1 ]
-    local msg; msg="$(cat "$NTFY_OUT/001.msg")"
-    [[ "$msg" == "multi-agent-shogun: pushed 2 commits to main ($(short "$SEED")..$(short main))"* ]]
-    [[ "$msg" == *"$(short main~1) feat: add first thing"*"$(short main) fix: correct second thing"* ]]
+    # the terminal keeps the commit list; the notice has no titles and no guard lines
+    [[ "$output" == *"$(short main~1) feat: add first thing"*"$(short main) fix: correct second thing"* ]]
+    [[ "$output" != *"guard hit:"* ]]
+    assert_notice
+    [[ "$(tail -n 1 "$NTFY_OUT/001.msg")" =~ /compare/[0-9a-f]{40}\.\.\.[0-9a-f]{40}$ ]]
     [ "$(cat "$NTFY_OUT/cwd")" = "$BASE" ]
     # the token is in neither the output nor the notice
     [ -s "$FAKE_ISSUE_DIR/secret/issued.txt" ]
@@ -159,6 +246,9 @@ assert_nothing_sent() {
     [[ "$output" == *"commits to push (oldest first): 1"*"feat: add first thing"* ]]
     [[ "$output" == *"check: ok — leak gate passed on 1 commits"* ]]
     [[ "$output" == *"dry-run: a real run would push 1 commits"* ]]
+    assert_dry_notice "$HEAD_LINE"
+    [[ "$output" != *"guard hit:"* ]]
+    [[ "$output" != *"守りの変更あり"* ]]
     assert_nothing_sent
     [ "$(tracking_tip)" = "$SEED" ]
     [ -z "$(find "$BASE" "$BARE" -newer "$T/marker" -print)" ]
@@ -299,11 +389,13 @@ assert_nothing_sent() {
     assert_nothing_sent
 }
 
-@test "main moves during the push: the notice lists what was really pushed" {
+@test "main moves during the push: the notice and the guard check follow what was really pushed" {
     add_commit "feat: add first thing"
     cat > "$T/late-issuer" <<EOF
 #!/usr/bin/env bash
-git -C "$BASE" commit -q --allow-empty -m "docs: slip in during the push"
+echo late > "$BASE/guarded/late.txt"
+git -C "$BASE" add guarded/late.txt
+git -C "$BASE" commit -q -m "docs: slip in during the push"
 exec "$FIX/fake-issue-token" "\$@"
 EOF
     chmod +x "$T/late-issuer"
@@ -311,36 +403,193 @@ EOF
     echo "$output"
     [ "$status" -eq 0 ]
     [ "$(remote_tip)" = "$(local_tip)" ]
-    [[ "$(cat "$NTFY_OUT/001.msg")" == *"pushed 2 commits"*"docs: slip in during the push"* ]]
+    [[ "$output" == *"docs: slip in during the push"* ]]
+    [ "$(hit_lines)" = "$(expected_hits 'guarded/late.txt -> 配下の物')" ]
+    assert_notice "⚠ 守りの変更あり: 配下の物" "殿の決めと紐づかぬ"
 }
 
-@test "long list: split into numbered messages under the size limit, the rest counted" {
+@test "long range: still one notice without commit titles; the terminal lists them all" {
     local i long
     long="$(printf 'x%.0s' $(seq 1 150))"
     for i in $(seq 1 170); do git -C "$BASE" commit -q --allow-empty -m "chore: item $i $long"; done
     self_push
     [ "$status" -eq 0 ]
-    [ "$(notices)" -eq 5 ]
-    local f
-    for f in "$NTFY_OUT"/*.msg; do [ "$(wc -c < "$f")" -le 3500 ]; done
-    [[ "$(head -1 "$NTFY_OUT/001.msg")" == *"pushed 170 commits"*"[1/5]" ]]
-    [[ "$(cat "$NTFY_OUT/001.msg")" == *"chore: item 1 x"* ]]
-    # titles are cut at 100 characters
-    [ "$(sed -n 2p "$NTFY_OUT/001.msg" | awk '{ sub(/^[^ ]+ /, ""); print length($0) }')" -eq 100 ]
-    local listed more
-    listed="$(cat "$NTFY_OUT"/*.msg | sed 's/multi-agent-shogun:/\nmulti-agent-shogun:/g' | grep -c '^[0-9a-f]\{10\} chore: item')"
-    more="$(grep -ho 'and [0-9]* more' "$NTFY_OUT/005.msg" | awk '{print $2}')"
-    [ "$((listed + more))" -eq 170 ]
+    assert_notice
+    [[ "$output" == *"commits to push (oldest first): 170"* ]]
+    [[ "$output" == *"chore: item 1 x"*"chore: item 170 x"* ]]
 }
 
-@test "a list that fits in two messages arrives complete" {
-    local i
-    for i in $(seq 1 80); do git -C "$BASE" commit -q --allow-empty -m "chore: item number $i of the pending work"; done
-    self_push
+@test "notice: a decision given for a range without guarded files adds no line" {
+    add_commit "feat: add first thing"
+    self_push --lord-decision="テストの決め"
+    echo "$output"
     [ "$status" -eq 0 ]
-    [ "$(notices)" -ge 2 ]
-    for i in 1 40 80; do grep -hq "chore: item number $i of" "$NTFY_OUT"/*.msg; done
-    ! grep -q "more: git log" "$NTFY_OUT"/*.msg
+    assert_notice
+}
+
+@test "guarded file without a decision: the notice names the entry and says nothing is linked" {
+    commit_files "feat: touch one guarded file" secure/exact.txt
+    self_push
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ "$(hit_lines)" = "$(expected_hits 'secure/exact.txt -> 一点の物')" ]
+    assert_notice "⚠ 守りの変更あり: 一点の物" "殿の決めと紐づかぬ"
+}
+
+@test "guarded files of every pattern kind: names in list order, once each, with the decision" {
+    # committed against the order of the list
+    commit_files "feat: touch the bracket entry" choice/a.ini
+    commit_files "feat: touch the one-character entry" numbered/item-7.txt
+    commit_files "feat: touch the exact entry" secure/exact.txt
+    commit_files "feat: touch a glob entry across directories" deep/er/pre.hook
+    commit_files "feat: touch both trees" more-guarded/b.txt guarded/sub/dir/a.txt
+    commit_files "feat: touch the list and the tool" config/self_push_guards.tsv scripts/self_push.sh
+    self_push --lord-decision="テストの決め"
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ "$(hit_lines)" = "$(expected_hits \
+        'scripts/self_push.sh -> 道具' 'config/self_push_guards.tsv -> 一覧' \
+        'guarded/sub/dir/a.txt -> 配下の物' 'more-guarded/b.txt -> 配下の物' \
+        'deep/er/pre.hook -> 拡張子の物' 'secure/exact.txt -> 一点の物' \
+        'numbered/item-7.txt -> 一字の物' 'choice/a.ini -> 括弧の物')" ]
+    assert_notice "⚠ 守りの変更あり: 道具・一覧・配下の物・拡張子の物・一点の物・一字の物・括弧の物" \
+        "殿の決め: テストの決め"
+}
+
+@test "paths that only look like guarded ones do not hit" {
+    commit_files "feat: add near misses" secure/exact.txt.bak secure/other.txt sub/secure/exact.txt \
+        guarded.txt sub/guarded/x.txt deep/PRE.HOOK pre.hook.sample numbered/item-10.txt choice/c.ini \
+        scripts/self_push.sh.orig
+    self_push
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [[ "$output" != *"guard hit:"* ]]
+    assert_notice
+}
+
+@test "a guarded file with a non-ASCII name is not missed" {
+    commit_files "feat: add files with non-ascii names" "guarded/試験.txt" "free/試験.hook"
+    self_push
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ "$(hit_lines)" = "$(expected_hits 'guarded/試験.txt -> 配下の物' 'free/試験.hook -> 拡張子の物')" ]
+    assert_notice "⚠ 守りの変更あり: 配下の物・拡張子の物" "殿の決めと紐づかぬ"
+}
+
+@test "guarded files that end up unchanged over the range still hit" {
+    commit_files "feat: add a guarded file" guarded/brief.txt
+    git -C "$BASE" rm -q guarded/brief.txt
+    git -C "$BASE" commit -q -m "revert: drop the guarded file"
+    commit_files "feat: change the exact file" secure/exact.txt
+    printf 'exact seed content\n' > "$BASE/secure/exact.txt"
+    git -C "$BASE" commit -q -m "revert: restore the exact file" -- secure/exact.txt
+    git -C "$BASE" diff --quiet "$SEED" main
+    self_push
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ "$(hit_lines)" = "$(expected_hits 'guarded/brief.txt -> 配下の物' 'secure/exact.txt -> 一点の物')" ]
+    assert_notice "⚠ 守りの変更あり: 配下の物・一点の物" "殿の決めと紐づかぬ"
+}
+
+@test "rename: the old path and the new path are both checked" {
+    git -C "$BASE" mv secure/exact.txt free/was-exact.txt
+    mkdir -p "$BASE/choice"
+    git -C "$BASE" mv free/plain.txt choice/b.ini
+    git -C "$BASE" commit -q -m "refactor: move two files"
+    self_push
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ "$(hit_lines)" = "$(expected_hits 'secure/exact.txt -> 一点の物' 'choice/b.ini -> 括弧の物')" ]
+    assert_notice "⚠ 守りの変更あり: 一点の物・括弧の物" "殿の決めと紐づかぬ"
+}
+
+@test "a change made in a merge commit itself is checked" {
+    git -C "$BASE" checkout -q -b side
+    commit_files "feat: work on a side branch" free/side.txt
+    git -C "$BASE" checkout -q main
+    git -C "$BASE" merge -q --no-ff --no-commit side
+    echo extra > "$BASE/guarded/in-merge.txt"
+    git -C "$BASE" add guarded/in-merge.txt
+    git -C "$BASE" commit -q -m "chore: merge the side branch"
+    self_push
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ "$(hit_lines)" = "$(expected_hits 'guarded/in-merge.txt -> 配下の物')" ]
+    assert_notice "⚠ 守りの変更あり: 配下の物" "殿の決めと紐づかぬ"
+}
+
+@test "dry run with a guarded file: shows the hit and the unsent notice" {
+    commit_files "feat: touch one guarded file" guarded/new.txt
+    self_push --dry-run
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ "$(hit_lines)" = "$(expected_hits 'guarded/new.txt -> 配下の物')" ]
+    assert_dry_notice "$HEAD_LINE" "⚠ 守りの変更あり: 配下の物" "殿の決めと紐づかぬ"
+    self_push --dry-run --lord-decision="テストの決め"
+    echo "$output"
+    [ "$status" -eq 0 ]
+    assert_dry_notice "$HEAD_LINE" "⚠ 守りの変更あり: 配下の物" "殿の決め: テストの決め"
+    assert_nothing_sent
+}
+
+@test "guard list missing or unreadable: refused" {
+    add_commit "feat: add first thing"
+    mv "$BASE/config/self_push_guards.tsv" "$T/moved_guards"
+    assert_guard_refusal
+    mkdir "$BASE/config/self_push_guards.tsv" # present, but cannot be read as a file
+    assert_guard_refusal
+}
+
+@test "guard list without a single entry: refused" {
+    add_commit "feat: add first thing"
+    : > "$BASE/config/self_push_guards.tsv"
+    assert_guard_refusal
+    printf '# only a comment\n\n# and another\n' > "$BASE/config/self_push_guards.tsv"
+    assert_guard_refusal
+}
+
+@test "guard list with a line outside the format: refused" {
+    add_commit "feat: add first thing"
+    local bad
+    for bad in 'no-tab-here' 'a/ name after a space' $'a/\tname\textra' $'a/\t\tname' $'a/\t' $'\tname'; do
+        write_guards
+        printf '%s\n' "$bad" >> "$BASE/config/self_push_guards.tsv"
+        printf 'bad line: %q\n' "$bad"
+        assert_guard_refusal
+    done
+    # the same list without the bad line is accepted
+    write_guards
+    self_push --dry-run
+    echo "$output"
+    [ "$status" -eq 0 ]
+}
+
+@test "guard list that does not cover the push script or itself: refused" {
+    add_commit "feat: add first thing"
+    local path
+    for path in scripts/self_push.sh config/self_push_guards.tsv; do
+        write_guards
+        /usr/bin/sed -i "\|^$path|d" "$BASE/config/self_push_guards.tsv"
+        echo "without: $path"
+        assert_guard_refusal
+    done
+    # covering them by a directory and by a glob is enough
+    printf '%s\t%s\n' 'scripts/' '道具' 'config/*' '一覧' > "$BASE/config/self_push_guards.tsv"
+    self_push --dry-run
+    echo "$output"
+    [ "$status" -eq 0 ]
+}
+
+@test "the guard list of this repository is accepted and covers itself" {
+    [ -f "$PROJECT_ROOT/config/self_push_guards.tsv" ]
+    cp "$PROJECT_ROOT/config/self_push_guards.tsv" "$BASE/config/self_push_guards.tsv"
+    git -C "$BASE" commit -q -m "chore: take the list of the repository" -- config/self_push_guards.tsv
+    self_push --dry-run
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"guard hit: config/self_push_guards.tsv -> "* ]]
+    [[ "$output" == *"notice (not sent):"*"守りの変更あり"* ]]
+    assert_nothing_sent
 }
 
 @test "registry without the marks is refused" {
@@ -380,18 +629,98 @@ EOF
     mkdir -p "$T/wt/config"
     cp "$BASE/config/settings.yaml" "$T/wt/config/"
     sed "s|path: \"$BASE\"|path: \"$T/wt\"|" "$BASE/config/projects.yaml" > "$T/wt/config/projects.yaml"
-    run bash "$T/wt/scripts/self_push.sh"
+    run bash "$T/wt/scripts/self_push.sh" "${REQ[@]}"
     [ "$status" -eq 1 ]
     [[ "$output" == *"linked worktree"* ]]
     assert_nothing_sent
 }
 
-@test "wrong arguments: exit 2" {
-    self_push --force
-    [ "$status" -eq 2 ]
-    self_push --dry-run extra
+@test "usage: no arguments is exit 2, before any check" {
+    add_commit "feat: add first thing"
+    assert_usage_error
+    set_flag off
+    assert_usage_error
+}
+
+@test "usage: --cmd is required" {
+    add_commit "feat: add first thing"
+    assert_usage_error --purpose="テストの目的"
+}
+
+@test "usage: --purpose is required and not empty" {
+    add_commit "feat: add first thing"
+    assert_usage_error --cmd=cmd_900
+    assert_usage_error --cmd=cmd_900 --purpose=
+}
+
+@test "usage: --cmd of the wrong shape" {
+    add_commit "feat: add first thing"
+    local bad
+    for bad in '' 900 cmd_ cmd_abc CMD_900 cmd-900 cmd_900-a cmd_900A 'cmd_900,' ',cmd_900' \
+        'cmd_900,,cmd_901' 'cmd_900, cmd_901' 'cmd_900 cmd_901' 'cmd_900,901' $'cmd_900\n' $'cmd_900\ncmd_901'; do
+        assert_usage_error --cmd="$bad" --purpose="テストの目的"
+    done
+}
+
+@test "usage: --purpose with a newline or over 100 characters" {
+    add_commit "feat: add first thing"
+    assert_usage_error --cmd=cmd_900 --purpose=$'一行目\n二行目'
+    assert_usage_error --cmd=cmd_900 --purpose=$'一行目\n'
+    assert_usage_error --cmd=cmd_900 --purpose="$(printf 'あ%.0s' $(seq 1 101))"
+}
+
+@test "usage: --lord-decision with a newline or over 200 characters" {
+    add_commit "feat: add first thing"
+    assert_usage_error "${REQ[@]}" --lord-decision=$'一行目\n二行目'
+    assert_usage_error "${REQ[@]}" --lord-decision="$(printf 'あ%.0s' $(seq 1 201))"
+}
+
+@test "usage: unknown arguments" {
+    add_commit "feat: add first thing"
+    assert_usage_error "${REQ[@]}" --force
+    assert_usage_error "${REQ[@]}" extra
+    assert_usage_error "${REQ[@]}" --lord-decision
+    assert_usage_error --cmd cmd_900 --purpose="テストの目的"
+}
+
+@test "usage: an argument given twice" {
+    add_commit "feat: add first thing"
+    assert_usage_error "${REQ[@]}" --cmd=cmd_901
+    assert_usage_error "${REQ[@]}" --purpose="別の目的"
+    assert_usage_error "${REQ[@]}" --lord-decision="一つ目" --lord-decision="二つ目"
+    self_push --dry-run --dry-run
     [ "$status" -eq 2 ]
     assert_nothing_sent
+}
+
+@test "usage: the message goes to stderr" {
+    local rc=0
+    bash "$BASE/scripts/self_push.sh" > "$T/stdout" 2> "$T/stderr" || rc=$?
+    [ "$rc" -eq 2 ]
+    [ ! -s "$T/stdout" ]
+    /usr/bin/grep -q 'usage:' "$T/stderr"
+}
+
+@test "arguments: any order, several cmd ids, and the length limits are accepted" {
+    commit_files "feat: touch one guarded file" guarded/new.txt
+    local purpose decision
+    purpose="$(printf 'あ%.0s' $(seq 1 100))"
+    decision="$(printf 'い%.0s' $(seq 1 200))"
+    self_push_raw --lord-decision="$decision" --purpose="$purpose" --dry-run --cmd=cmd_901,cmd_902a_b,cmd_903
+    echo "$output"
+    [ "$status" -eq 0 ]
+    assert_dry_notice "本陣に反映: cmd_901,cmd_902a_b,cmd_903($purpose)" "⚠ 守りの変更あり: 配下の物" "殿の決め: $decision"
+    assert_nothing_sent
+}
+
+@test "arguments: the purpose and the decision reach the notice as written" {
+    commit_files "feat: touch one guarded file" guarded/new.txt
+    local purpose='100% の "確認" $HOME \n (a=b) *' decision="it's --dry-run = \$(true)"
+    self_push_raw --cmd=cmd_901,cmd_902 --purpose="$purpose" --lord-decision="$decision"
+    echo "$output"
+    [ "$status" -eq 0 ]
+    HEAD_LINE="本陣に反映: cmd_901,cmd_902($purpose)"
+    assert_notice "⚠ 守りの変更あり: 配下の物" "殿の決め: $decision"
 }
 
 @test "the push command in the script is the form the hook allows" {
