@@ -1,0 +1,392 @@
+#!/usr/bin/python3 -I
+"""pr-write: open a pull request of a factory product, edit its body or comment on it.
+
+Usage: pr-write <project_id> open <head branch> <title file> <body file>
+       pr-write <project_id> edit-body <PR number> <body file>
+       pr-write <project_id> comment <PR number> <body file>
+
+  open       open a pull request from the head branch into the 'default_branch'
+             of the registry. Only a contract branch is accepted as the head:
+             ctr-<number>-<name> (lower case letters, digits and '-').
+  edit-body  replace the body of a pull request that the GitHub App opened.
+  comment    post a comment on a pull request that the GitHub App or
+             dependabot[bot] opened.
+
+The title file holds one line of at most 200 characters. The body file must not
+be empty and may hold at most 60000 bytes.
+
+Nothing is written unless all of the following hold; anything that cannot be
+read or judged stops here (fail-closed):
+
+  - the project is in the registry (config/projects.yaml) with factory: true,
+    a https://github.com/<owner>/<repo> remote, a 'default_branch' and an
+    'app_login' (the login of the GitHub App installed on that product,
+    '<name>[bot]')
+  - the title and the body pass the rules of
+    scripts/githooks/common/leak_gate.py (a matched text is never printed)
+  - edit-body and comment: the pull request belongs to that repository and was
+    opened by a Bot account named above
+
+After the write, what was written is read back with GET: its author must be the
+GitHub App, and the title and body (open) or the body (edit-body, comment) must
+be what was sent. If not, this fails and says that the write was made; nothing
+is sent a second time.
+
+GitHub is read and written only through scripts/factory/gh-factory (a
+short-lived GitHub App token).
+
+On success the only line on standard output is '<number> <url>' (open,
+edit-body) or the URL of the comment (comment).
+
+Overrides for tests: SHOGUN_FACTORY_REGISTRY (same variable as worktree.sh) and
+SHOGUN_LEAK_WORDS_FILE (same variable as leak_gate.py).
+
+Exit status: 0 = written / 1 = stopped or incomplete ('ERROR: ...' on standard
+error) / 2 = wrong usage.
+"""
+import importlib.util
+import json
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+import yaml
+
+NAME = "pr-write"
+USAGE = (
+    "usage: %(name)s <project_id> open <head branch> <title file> <body file>\n"
+    "       %(name)s <project_id> edit-body <PR number> <body file>\n"
+    "       %(name)s <project_id> comment <PR number> <body file>"
+) % {"name": NAME}
+# subcommand -> number of arguments after it
+COMMANDS = {"open": 3, "edit-body": 2, "comment": 2}
+DEPENDABOT_LOGIN = "dependabot[bot]"
+MAX_TITLE = 200  # characters
+MAX_BODY = 60000  # bytes
+API_TIMEOUT_SECONDS = 60
+
+SCRIPT_DIR = os.path.dirname(os.path.realpath(__file__))
+BASE_ROOT = os.path.dirname(os.path.dirname(SCRIPT_DIR))
+GH_FACTORY = os.path.join(SCRIPT_DIR, "gh-factory")
+LEAK_GATE = os.path.join(BASE_ROOT, "scripts", "githooks", "common", "leak_gate.py")
+
+PROJECT_ID_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._-]*")
+PR_NUMBER_RE = re.compile(r"[1-9][0-9]{0,8}")
+HEAD_RE = re.compile(r"ctr-[0-9]+-[a-z0-9][a-z0-9-]*")
+REMOTE_RE = re.compile(
+    r"https://github\.com/([A-Za-z0-9][A-Za-z0-9-]*)/([A-Za-z0-9._-]+?)(?:\.git)?/?"
+)
+APP_LOGIN_RE = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})\[bot\]")
+BRANCH_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._/-]*")
+
+
+class Stop(Exception):
+    """A reason to stop."""
+
+
+class Usage(Exception):
+    """A wrong command line. The message never repeats what was typed."""
+
+
+def one_line(text, limit=300):
+    return " / ".join(line.strip() for line in text.splitlines() if line.strip())[:limit]
+
+
+def parse_args(argv):
+    """Return (project_id, command, the arguments of the command)."""
+    if len(argv) < 2:
+        raise Usage("a project_id and a command are required")
+    project_id, command, rest = argv[0], argv[1], list(argv[2:])
+    if not PROJECT_ID_RE.fullmatch(project_id) or ".." in project_id:
+        raise Usage("invalid project_id")
+    if command not in COMMANDS:
+        raise Usage("the command must be one of: %s" % ", ".join(COMMANDS))
+    if len(rest) != COMMANDS[command]:
+        raise Usage("%s takes %d arguments (found %d)" % (command, COMMANDS[command], len(rest)))
+    if command == "open":
+        if not HEAD_RE.fullmatch(rest[0]):
+            raise Usage("the head branch must be a contract branch: ctr-<number>-<name>")
+    else:
+        if not PR_NUMBER_RE.fullmatch(rest[0]):
+            raise Usage("the PR number must be a positive integer")
+        rest[0] = int(rest[0])
+    return project_id, command, rest
+
+
+def load_project(registry, project_id):
+    """Return (owner, repo, default_branch, app_login) of a factory project."""
+    try:
+        with open(registry, encoding="utf-8") as handle:
+            document = yaml.safe_load(handle)
+    except (OSError, UnicodeError, yaml.YAMLError) as error:
+        raise Stop("cannot read the registry %s: %s" % (registry, one_line(str(error))))
+    projects = document.get("projects") if isinstance(document, dict) else None
+    if not isinstance(projects, list):
+        raise Stop("the registry has no 'projects' list")
+    hits = [p for p in projects if isinstance(p, dict) and str(p.get("id")) == project_id]
+    if not hits:
+        raise Stop("project '%s' is not in the registry" % project_id)
+    if len(hits) > 1:
+        raise Stop("project '%s' is listed more than once in the registry" % project_id)
+    project = hits[0]
+    if project.get("factory") is not True:
+        raise Stop("project '%s' is not a factory project (factory: true is required)" % project_id)
+    remote = project.get("remote")
+    match = REMOTE_RE.fullmatch(remote.strip()) if isinstance(remote, str) else None
+    if match is None or match.group(2) in (".", ".."):
+        raise Stop("project '%s' needs a 'remote' of the form https://github.com/<owner>/<repo>.git" % project_id)
+    branch = project.get("default_branch")
+    if not isinstance(branch, str) or not BRANCH_RE.fullmatch(branch):
+        raise Stop("project '%s' has no usable 'default_branch' in the registry" % project_id)
+    app_login = project.get("app_login")
+    if not isinstance(app_login, str) or not APP_LOGIN_RE.fullmatch(app_login):
+        raise Stop("project '%s' has no usable 'app_login' (the GitHub App login, '<name>[bot]') in the registry"
+                   % project_id)
+    return match.group(1), match.group(2), branch, app_login
+
+
+def read_text(path, what):
+    try:
+        # newline="" keeps the line endings of the file as they are
+        with open(path, encoding="utf-8", newline="") as handle:
+            # one character is at least one byte: this is enough to see 'too long'
+            return handle.read(MAX_BODY + 1)
+    except (OSError, UnicodeError) as error:
+        raise Stop("cannot read the %s file %s: %s" % (what, path, type(error).__name__))
+
+
+def read_title(path):
+    title = read_text(path, "title").strip()
+    if not title or len(title.splitlines()) != 1:
+        raise Stop("the title file must hold exactly one non-empty line")
+    if len(title) > MAX_TITLE:
+        raise Stop("the title is longer than %d characters" % MAX_TITLE)
+    return title
+
+
+def read_body(path):
+    body = read_text(path, "body")
+    if not body.strip():
+        raise Stop("the body file is empty")
+    if len(body.encode("utf-8")) > MAX_BODY:
+        raise Stop("the body is longer than %d bytes" % MAX_BODY)
+    return body
+
+
+def check_leaks(texts):
+    """Stop if a rule of leak_gate.py matches in any of the (name, text) pairs.
+
+    Only the judgement of the gate is used. The matched text is never shown.
+    Anything that keeps the gate from judging stops here (fail-closed).
+    """
+    try:
+        sys.dont_write_bytecode = True
+        spec = importlib.util.spec_from_file_location("leak_gate", LEAK_GATE)
+        gate = importlib.util.module_from_spec(spec)
+        sys.modules["leak_gate"] = gate
+        spec.loader.exec_module(gate)
+        words = os.environ.get("SHOGUN_LEAK_WORDS_FILE") or gate.DEFAULT_WORDS
+        rules = gate.build_rules(Path(os.path.expanduser(words)))
+        found = []
+        for name, text in texts:
+            for number, line in enumerate(text.split("\n"), start=1):
+                for rule in gate.hits(line, rules):
+                    shown = " (%s)" % rule.name if rule.secret else ""
+                    found.append("%s line %d: %s%s" % (name, number, rule.kind, shown))
+    except Exception as error:
+        raise Stop("the leak gate cannot judge: %s: %s" % (type(error).__name__, one_line(str(error))))
+    if found:
+        raise Stop("the leak gate found %d match(es) (the matched text is not shown): %s"
+                   % (len(found), "; ".join(found[:20])))
+
+
+def run_gh(project_id, args, payload, what):
+    """Run 'gh api' through gh-factory. Return its standard output as bytes."""
+    env = dict(os.environ)
+    # debug output of gh would mix request details into the messages
+    env.pop("GH_DEBUG", None)
+    env.pop("DEBUG", None)
+    feed = {"stdin": subprocess.DEVNULL} if payload is None \
+        else {"input": json.dumps(payload).encode("utf-8")}
+    try:
+        result = subprocess.run([GH_FACTORY, project_id, "api"] + args, env=env,
+                                capture_output=True, timeout=API_TIMEOUT_SECONDS, **feed)
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise Stop("%s failed: %s" % (what, type(error).__name__))
+    if result.returncode != 0:
+        detail = one_line(result.stderr.decode("utf-8", "replace"))
+        raise Stop("%s failed (exit %d): %s" % (what, result.returncode, detail))
+    return result.stdout
+
+
+def parse_object(output, what):
+    try:
+        body = json.loads(output.decode("utf-8"))
+    except (UnicodeError, ValueError):
+        raise Stop("%s: the response is not JSON" % what)
+    if not isinstance(body, dict):
+        raise Stop("%s: the response is not an object" % what)
+    return body
+
+
+def api_get(project_id, path):
+    what = "GET %s" % path
+    return parse_object(run_gh(project_id, ["--method", "GET", path], None, what), what)
+
+
+def api_write(project_id, method, path, payload):
+    """Send one JSON write. Return the parsed response."""
+    what = "%s %s" % (method, path)
+    return parse_object(run_gh(project_id, ["--method", method, path, "--input", "-"], payload, what), what)
+
+
+def login_of(item):
+    """Return the login of the author if it is a Bot account, else None."""
+    user = item.get("user")
+    if not isinstance(user, dict) or user.get("type") != "Bot":
+        return None
+    login = user.get("login")
+    return login if isinstance(login, str) else None
+
+
+def is_pull_url(url):
+    return isinstance(url, str) and url.startswith("https://") and not any(c.isspace() for c in url)
+
+
+def check_target(project_id, owner, repo, number, allowed_authors):
+    """Read the pull request that is about to be written to and judge it. Return its URL."""
+    path = "repos/%s/%s/pulls/%d" % (owner, repo, number)
+    pull = api_get(project_id, path)
+    if pull.get("number") != number:
+        raise Stop("the response for %s is not pull request #%d" % (path, number))
+    base = pull.get("base")
+    base_repo = base.get("repo") if isinstance(base, dict) else None
+    full_name = base_repo.get("full_name") if isinstance(base_repo, dict) else None
+    if not isinstance(full_name, str) or full_name.lower() != ("%s/%s" % (owner, repo)).lower():
+        raise Stop("pull request #%d does not belong to %s/%s" % (number, owner, repo))
+    if login_of(pull) not in allowed_authors:
+        raise Stop("pull request #%d was not opened by %s" % (number, " or ".join(allowed_authors)))
+    url = pull.get("html_url")
+    if not is_pull_url(url):
+        raise Stop("the response for %s has no URL" % path)
+    return url
+
+
+def same_text(read, sent):
+    """Compare a text read back with the text sent (GitHub may change line ends)."""
+    def plain(text):
+        return text.replace("\r\n", "\n").rstrip("\n")
+    return isinstance(read, str) and plain(read) == plain(sent)
+
+
+def read_back(project_id, path, app_login, expected):
+    """GET what was written and compare its author and the fields in 'expected'."""
+    item = api_get(project_id, path)
+    wrong = []
+    if login_of(item) != app_login:
+        wrong.append("author")
+    wrong += [field for field, sent in expected.items() if not same_text(item.get(field), sent)]
+    if wrong:
+        raise Stop("GET %s: not as expected: %s" % (path, ", ".join(wrong)))
+
+
+def after_write(done, check):
+    """Run the read back. Whatever fails here, say that the write was already made."""
+    try:
+        check()
+    except Exception as error:
+        reason = str(error) if isinstance(error, Stop) else "unexpected failure: %s" % type(error).__name__
+        raise Stop("%s, but reading it back failed: %s (the write was made; do not run this again before "
+                   "checking it on the pull request)" % (done, reason))
+
+
+def unsure_write(reason, where):
+    return Stop("%s (the write may have been made: check %s before running this again)" % (reason, where))
+
+
+def open_pull(project_id, owner, repo, base, app_login, head, title_file, body_file):
+    title = read_title(title_file)
+    body = read_body(body_file)
+    check_leaks([("title", title), ("body", body)])
+    path = "repos/%s/%s/pulls" % (owner, repo)
+    try:
+        pull = api_write(project_id, "POST", path, {"title": title, "head": head, "base": base, "body": body})
+        number, url = pull.get("number"), pull.get("html_url")
+        if type(number) is not int or number < 1 or not is_pull_url(url):
+            raise Stop("POST %s: the response has no pull request number and URL" % path)
+    except Stop as reason:
+        raise unsure_write(reason, "the list of pull requests")
+    after_write("pull request #%d was opened (%s)" % (number, url),
+                lambda: read_back(project_id, "%s/%d" % (path, number), app_login,
+                                  {"title": title, "body": body}))
+    return "%d %s" % (number, url)
+
+
+def edit_body(project_id, owner, repo, app_login, number, body_file):
+    body = read_body(body_file)
+    check_leaks([("body", body)])
+    url = check_target(project_id, owner, repo, number, (app_login,))
+    path = "repos/%s/%s/pulls/%d" % (owner, repo, number)
+    try:
+        pull = api_write(project_id, "PATCH", path, {"body": body})
+        if pull.get("number") != number:
+            raise Stop("PATCH %s: the response is not pull request #%d" % (path, number))
+    except Stop as reason:
+        raise unsure_write(reason, "pull request #%d" % number)
+    after_write("the body of pull request #%d was replaced (%s)" % (number, url),
+                lambda: read_back(project_id, path, app_login, {"body": body}))
+    return "%d %s" % (number, url)
+
+
+def comment(project_id, owner, repo, app_login, number, body_file):
+    body = read_body(body_file)
+    check_leaks([("body", body)])
+    check_target(project_id, owner, repo, number, (app_login, DEPENDABOT_LOGIN))
+    path = "repos/%s/%s/issues/%d/comments" % (owner, repo, number)
+    try:
+        posted = api_write(project_id, "POST", path, {"body": body})
+        comment_id, url = posted.get("id"), posted.get("html_url")
+        if type(comment_id) is not int or comment_id < 1 or not is_pull_url(url):
+            raise Stop("POST %s: the response has no comment id and URL" % path)
+    except Stop as reason:
+        raise unsure_write(reason, "pull request #%d" % number)
+    after_write("a comment was posted on pull request #%d (%s)" % (number, url),
+                lambda: read_back(project_id, "repos/%s/%s/issues/comments/%d" % (owner, repo, comment_id),
+                                  app_login, {"body": body}))
+    return url
+
+
+def pr_write(project_id, command, arguments):
+    registry = os.environ.get("SHOGUN_FACTORY_REGISTRY") \
+        or os.path.join(BASE_ROOT, "config", "projects.yaml")
+    owner, repo, base, app_login = load_project(registry, project_id)
+    if command == "open":
+        return open_pull(project_id, owner, repo, base, app_login, *arguments)
+    write = edit_body if command == "edit-body" else comment
+    return write(project_id, owner, repo, app_login, *arguments)
+
+
+def main(argv):
+    try:
+        arguments = parse_args(argv)
+    except Usage as problem:
+        print("ERROR: %s: %s" % (NAME, problem), file=sys.stderr)
+        print(USAGE, file=sys.stderr)
+        return 2
+    try:
+        line = pr_write(*arguments)
+    except Stop as reason:
+        print("ERROR: %s: %s" % (NAME, reason), file=sys.stderr)
+        return 1
+    except Exception as error:  # whatever went wrong, do not pass
+        # the text of an unforeseen error may quote the input: only its type is shown
+        print("ERROR: %s: unexpected failure: %s" % (NAME, type(error).__name__), file=sys.stderr)
+        return 1
+    print(line)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

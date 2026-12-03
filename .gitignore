@@ -218,6 +218,8 @@ scripts/seo_qc.sh
 !tests/factory/file_contract.bats
 !scripts/factory/ai-review
 !tests/factory/ai_review.bats
+!scripts/factory/pr-write
+!tests/factory/pr_write.bats
 
 
 # SayTask (sample template only, not actual data)
