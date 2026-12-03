@@ -1,0 +1,396 @@
+#!/usr/bin/python3 -I
+"""ai-review: write the result of a review to a pull request of a factory product.
+
+呼ぶ所: instructions/gunshi.md の PR レビューの手順
+(the reviewer calls it once, at the end of a review; nobody else does)
+
+Usage: ai-review <project_id> <PR number> <pass|fail|unsure> <comment file>
+                 [--reason "<one line>"] [--dry-run]
+
+It writes two things, in this order:
+
+  1. a comment on the pull request, with the content of the comment file
+  2. the commit status 'ai-review' on the head commit of the pull request
+
+  verdict  status    description
+  pass     success   AI review: pass
+  fail     failure   AI review: changes requested: <reason>
+  unsure   failure   AI review: cannot decide: <reason>
+
+--reason is required for fail and unsure and not accepted for pass. The whole
+description may hold at most 140 characters (the limit of GitHub).
+
+Nothing is written unless all of the following hold; anything that cannot be
+read or judged stops here (fail-closed):
+
+  - the project is in the registry (config/projects.yaml) with factory: true,
+    a https://github.com/<owner>/<repo> remote and an 'app_login' (the login of
+    the GitHub App installed on that product, '<name>[bot]')
+  - the description and the comment pass the rules of
+    scripts/githooks/common/leak_gate.py (a matched text is never printed)
+  - the pull request is open, not merged, and its head branch is in the same
+    repository (no forks)
+  - it was opened by a Bot account that is that GitHub App or dependabot[bot]
+  - when the pull request is read again just before the first write, all of the
+    above still holds and the head commit has not moved
+
+GitHub is read and written only through scripts/factory/gh-factory (a
+short-lived GitHub App token). With --dry-run the pull request is read as
+usual, no write request is sent, and what would be written goes to standard
+output.
+
+Overrides for tests: SHOGUN_FACTORY_REGISTRY (same variable as worktree.sh) and
+SHOGUN_LEAK_WORDS_FILE (same variable as leak_gate.py).
+
+Exit status: 0 = written (with --dry-run: the plan was printed) / 1 = stopped
+or incomplete ('ERROR: ...' on standard error) / 2 = wrong usage.
+"""
+import importlib.util
+import json
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+import yaml
+
+NAME = "ai-review"
+STATUS_CONTEXT = "ai-review"
+# verdict -> (status state, description without the reason)
+VERDICTS = {
+    "pass": ("success", "AI review: pass"),
+    "fail": ("failure", "AI review: changes requested: "),
+    "unsure": ("failure", "AI review: cannot decide: "),
+}
+DEPENDABOT_LOGIN = "dependabot[bot]"
+MAX_DESCRIPTION = 140
+MAX_COMMENT = 65536
+PREVIEW_LINES = 5
+PREVIEW_CHARS = 300
+API_ROOT = "https://api.github.com/"
+API_TIMEOUT_SECONDS = 60
+
+SCRIPT_DIR = os.path.dirname(os.path.realpath(__file__))
+BASE_ROOT = os.path.dirname(os.path.dirname(SCRIPT_DIR))
+GH_FACTORY = os.path.join(SCRIPT_DIR, "gh-factory")
+LEAK_GATE = os.path.join(BASE_ROOT, "scripts", "githooks", "common", "leak_gate.py")
+
+PROJECT_ID_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._-]*")
+PR_NUMBER_RE = re.compile(r"[1-9][0-9]{0,8}")
+REMOTE_RE = re.compile(
+    r"https://github\.com/([A-Za-z0-9][A-Za-z0-9-]*)/([A-Za-z0-9._-]+?)(?:\.git)?/?"
+)
+APP_LOGIN_RE = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})\[bot\]")
+SHA_RE = re.compile(r"[0-9a-f]{40}")
+
+
+class Stop(Exception):
+    """A reason to stop."""
+
+
+class Usage(Exception):
+    """A wrong command line. The message never repeats what was typed."""
+
+
+def one_line(text, limit=300):
+    return " / ".join(line.strip() for line in text.splitlines() if line.strip())[:limit]
+
+
+def parse_args(argv):
+    """Return (project_id, number, verdict, comment file, reason or None, dry_run)."""
+    positional, reason, dry_run = [], None, False
+    rest = list(argv)
+    while rest:
+        word = rest.pop(0)
+        if word == "--dry-run":
+            if dry_run:
+                raise Usage("--dry-run is given twice")
+            dry_run = True
+        elif word == "--reason":
+            if reason is not None:
+                raise Usage("--reason is given twice")
+            # '--reason --dry-run' must not turn a dry run into a real write
+            if not rest or rest[0].startswith("--"):
+                raise Usage("--reason needs a value")
+            reason = rest.pop(0)
+        elif word.startswith("-"):
+            raise Usage("unknown option")
+        else:
+            positional.append(word)
+    if len(positional) != 4:
+        raise Usage("four arguments are required (found %d)" % len(positional))
+    project_id, number, verdict, comment_file = positional
+    if not PROJECT_ID_RE.fullmatch(project_id) or ".." in project_id:
+        raise Usage("invalid project_id")
+    if not PR_NUMBER_RE.fullmatch(number):
+        raise Usage("the PR number must be a positive integer")
+    if verdict not in VERDICTS:
+        raise Usage("the verdict must be one of: %s" % ", ".join(VERDICTS))
+    if verdict == "pass":
+        if reason is not None:
+            raise Usage("--reason is not accepted for pass")
+    else:
+        if reason is None or not reason.strip():
+            raise Usage("--reason is required for %s" % verdict)
+        reason = reason.strip()
+        if reason.splitlines() != [reason] or any(ord(c) < 32 or ord(c) == 127 for c in reason):
+            raise Usage("--reason must be one line without control characters")
+    return project_id, int(number), verdict, comment_file, reason, dry_run
+
+
+def load_project(registry, project_id):
+    """Return (owner, repo, app_login) of a factory project."""
+    try:
+        with open(registry, encoding="utf-8") as handle:
+            document = yaml.safe_load(handle)
+    except (OSError, UnicodeError, yaml.YAMLError) as error:
+        raise Stop("cannot read the registry %s: %s" % (registry, one_line(str(error))))
+    projects = document.get("projects") if isinstance(document, dict) else None
+    if not isinstance(projects, list):
+        raise Stop("the registry has no 'projects' list")
+    hits = [p for p in projects if isinstance(p, dict) and str(p.get("id")) == project_id]
+    if not hits:
+        raise Stop("project '%s' is not in the registry" % project_id)
+    if len(hits) > 1:
+        raise Stop("project '%s' is listed more than once in the registry" % project_id)
+    project = hits[0]
+    if project.get("factory") is not True:
+        raise Stop("project '%s' is not a factory project (factory: true is required)" % project_id)
+    remote = project.get("remote")
+    match = REMOTE_RE.fullmatch(remote.strip()) if isinstance(remote, str) else None
+    if match is None or match.group(2) in (".", ".."):
+        raise Stop("project '%s' needs a 'remote' of the form https://github.com/<owner>/<repo>.git" % project_id)
+    app_login = project.get("app_login")
+    if not isinstance(app_login, str) or not APP_LOGIN_RE.fullmatch(app_login):
+        raise Stop("project '%s' has no usable 'app_login' (the GitHub App login, '<name>[bot]') in the registry"
+                   % project_id)
+    return match.group(1), match.group(2), app_login
+
+
+def read_comment(path):
+    try:
+        # newline="" keeps the line endings of the file as they are
+        with open(path, encoding="utf-8", newline="") as handle:
+            text = handle.read(MAX_COMMENT + 1)
+    except (OSError, UnicodeError) as error:
+        raise Stop("cannot read the comment file %s: %s" % (path, type(error).__name__))
+    if not text.strip():
+        raise Stop("the comment file is empty")
+    if len(text) > MAX_COMMENT:
+        raise Stop("the comment is longer than %d characters" % MAX_COMMENT)
+    return text
+
+
+def build_description(verdict, reason):
+    description = VERDICTS[verdict][1] + (reason or "")
+    if len(description) > MAX_DESCRIPTION:
+        raise Stop("the description would be %d characters; the limit is %d (shorten --reason by %d)"
+                   % (len(description), MAX_DESCRIPTION, len(description) - MAX_DESCRIPTION))
+    return description
+
+
+def check_leaks(texts):
+    """Stop if a rule of leak_gate.py matches in any of the (name, text) pairs.
+
+    Only the judgement of the gate is used. The matched text is never shown.
+    Anything that keeps the gate from judging stops here (fail-closed).
+    """
+    try:
+        sys.dont_write_bytecode = True
+        spec = importlib.util.spec_from_file_location("leak_gate", LEAK_GATE)
+        gate = importlib.util.module_from_spec(spec)
+        sys.modules["leak_gate"] = gate
+        spec.loader.exec_module(gate)
+        words = os.environ.get("SHOGUN_LEAK_WORDS_FILE") or gate.DEFAULT_WORDS
+        rules = gate.build_rules(Path(os.path.expanduser(words)))
+        found = []
+        for name, text in texts:
+            for number, line in enumerate(text.split("\n"), start=1):
+                for rule in gate.hits(line, rules):
+                    shown = " (%s)" % rule.name if rule.secret else ""
+                    found.append("%s line %d: %s%s" % (name, number, rule.kind, shown))
+    except Exception as error:
+        raise Stop("the leak gate cannot judge: %s: %s" % (type(error).__name__, one_line(str(error))))
+    if found:
+        raise Stop("the leak gate found %d match(es) (the matched text is not shown): %s"
+                   % (len(found), "; ".join(found[:20])))
+
+
+def run_gh(project_id, args, payload, what):
+    """Run 'gh api' through gh-factory. Return its standard output as bytes."""
+    env = dict(os.environ)
+    # debug output of gh would mix request details into the messages
+    env.pop("GH_DEBUG", None)
+    env.pop("DEBUG", None)
+    feed = {"stdin": subprocess.DEVNULL} if payload is None \
+        else {"input": json.dumps(payload).encode("utf-8")}
+    try:
+        result = subprocess.run([GH_FACTORY, project_id, "api"] + args, env=env,
+                                capture_output=True, timeout=API_TIMEOUT_SECONDS, **feed)
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise Stop("%s failed: %s" % (what, type(error).__name__))
+    if result.returncode != 0:
+        detail = one_line(result.stderr.decode("utf-8", "replace"))
+        raise Stop("%s failed (exit %d): %s" % (what, result.returncode, detail))
+    return result.stdout
+
+
+def api_get(project_id, path):
+    """GET one API path. Return the parsed body of a '200' response."""
+    what = "GET %s" % path
+    output = run_gh(project_id, ["--include", "--method", "GET", path], None, what)
+    parts = re.split(rb"\r?\n\r?\n", output, maxsplit=1)
+    if len(parts) != 2:
+        raise Stop("%s: the response has no header block" % what)
+    headers = parts[0].decode("iso-8859-1").splitlines()
+    if not headers or not re.match(r"HTTP/\S+ 200\b", headers[0]):
+        raise Stop("%s: the response is not '200'" % what)
+    try:
+        return json.loads(parts[1].decode("utf-8"))
+    except (UnicodeError, ValueError):
+        raise Stop("%s: the body is not JSON" % what)
+
+
+def api_post(project_id, path, payload):
+    """Send one JSON write. Return the parsed response."""
+    what = "POST %s" % path
+    output = run_gh(project_id, ["--method", "POST", path, "--input", "-"], payload, what)
+    try:
+        body = json.loads(output.decode("utf-8"))
+    except (UnicodeError, ValueError):
+        raise Stop("%s: the response is not JSON" % what)
+    if not isinstance(body, dict):
+        raise Stop("%s: the response is not an object" % what)
+    return body
+
+
+def full_name_of(side):
+    repo = side.get("repo") if isinstance(side, dict) else None
+    name = repo.get("full_name") if isinstance(repo, dict) else None
+    return name.lower() if isinstance(name, str) else None
+
+
+def read_pull(project_id, owner, repo, app_login, number):
+    """Read the pull request and judge it. Return (head sha, author login)."""
+    path = "repos/%s/%s/pulls/%d" % (owner, repo, number)
+    pull = api_get(project_id, path)
+    if not isinstance(pull, dict) or pull.get("number") != number:
+        raise Stop("the response for %s is not pull request #%d" % (path, number))
+    wanted = ("%s/%s" % (owner, repo)).lower()
+    if full_name_of(pull.get("base")) != wanted:
+        raise Stop("pull request #%d does not belong to %s/%s" % (number, owner, repo))
+    if pull.get("state") != "open" or pull.get("merged") is not False:
+        raise Stop("pull request #%d is not open (state %r, merged %r)"
+                   % (number, pull.get("state"), pull.get("merged")))
+    head = pull.get("head")
+    if full_name_of(head) != wanted:
+        raise Stop("the head branch of pull request #%d is not in %s/%s (a fork, or unreadable)"
+                   % (number, owner, repo))
+    user = pull.get("user")
+    login = user.get("login") if isinstance(user, dict) else None
+    if not isinstance(login, str):
+        raise Stop("the author of pull request #%d is unknown" % number)
+    if user.get("type") != "Bot" or login not in (app_login, DEPENDABOT_LOGIN):
+        raise Stop("pull request #%d was opened by %r (type %r), which is neither %s nor %s"
+                   % (number, login, user.get("type"), app_login, DEPENDABOT_LOGIN))
+    sha = head.get("sha")
+    if not isinstance(sha, str) or not SHA_RE.fullmatch(sha):
+        raise Stop("pull request #%d has no readable head commit" % number)
+    return sha, login
+
+
+def preview(comment):
+    lines = comment.splitlines()
+    shown = "\n".join(lines[:PREVIEW_LINES])[:PREVIEW_CHARS]
+    out = ["    | " + line for line in shown.splitlines()]
+    if len(lines) > PREVIEW_LINES or len(shown) >= PREVIEW_CHARS:
+        out.append("    | ...")
+    return out
+
+
+def plan(number, author, sha, comment_path, comment, status_path, status):
+    return "\n".join([
+        "DRY-RUN: nothing was written",
+        "pull request: #%d by %s, head %s" % (number, author, sha),
+        "would POST %s%s" % (API_ROOT, comment_path),
+        "  comment (%d characters), beginning:" % len(comment),
+    ] + preview(comment) + [
+        "would POST %s%s" % (API_ROOT, status_path),
+        "  state: %s" % status["state"],
+        "  context: %s" % status["context"],
+        "  description: %s" % status["description"],
+    ])
+
+
+def publish(project_id, number, sha, comment_path, comment, status_path, status):
+    """The only place that writes to GitHub.
+
+    The comment goes first: if the second write fails, no status is left behind
+    that has no comment to explain it.
+    """
+    try:
+        posted = api_post(project_id, comment_path, {"body": comment})
+        url = posted.get("html_url")
+        if type(posted.get("id")) is not int or not isinstance(url, str) or not url.startswith("https://"):
+            raise Stop("POST %s: the response has no comment id and URL" % comment_path)
+    except Stop as reason:
+        raise Stop("%s (no status was written; check the pull request before running this again: "
+                   "a comment may have been posted)" % reason)
+    try:
+        written = api_post(project_id, status_path, status)
+        if written.get("state") != status["state"] or written.get("context") != status["context"]:
+            raise Stop("POST %s: the response does not show the new status" % status_path)
+    except Stop as reason:
+        raise Stop("%s (the comment was posted: %s ; the status may be missing; running this again "
+                   "posts the comment a second time)" % (reason, url))
+    return "%s %s on %s (pull request #%d), comment %s" % (STATUS_CONTEXT, status["state"], sha, number, url)
+
+
+def review(project_id, number, verdict, comment_file, reason, dry_run):
+    registry = os.environ.get("SHOGUN_FACTORY_REGISTRY") \
+        or os.path.join(BASE_ROOT, "config", "projects.yaml")
+    owner, repo, app_login = load_project(registry, project_id)
+    comment = read_comment(comment_file)
+    description = build_description(verdict, reason)
+    check_leaks([("description", description), ("comment", comment)])
+
+    sha, author = read_pull(project_id, owner, repo, app_login, number)
+    status = {"state": VERDICTS[verdict][0], "context": STATUS_CONTEXT, "description": description}
+    comment_path = "repos/%s/%s/issues/%d/comments" % (owner, repo, number)
+
+    # read again just before writing: never put a result on a head that moved
+    latest, _ = read_pull(project_id, owner, repo, app_login, number)
+    if latest != sha:
+        raise Stop("the head of pull request #%d moved from %s to %s while this was running"
+                   % (number, sha, latest))
+    status_path = "repos/%s/%s/statuses/%s" % (owner, repo, latest)
+
+    if dry_run:
+        return plan(number, author, latest, comment_path, comment, status_path, status)
+    return publish(project_id, number, latest, comment_path, comment, status_path, status)
+
+
+def main(argv):
+    try:
+        arguments = parse_args(argv)
+    except Usage as problem:
+        print("ERROR: %s: %s" % (NAME, problem), file=sys.stderr)
+        print('usage: %s <project_id> <PR number> <pass|fail|unsure> <comment file> '
+              '[--reason "<one line>"] [--dry-run]' % NAME, file=sys.stderr)
+        return 2
+    try:
+        result = review(*arguments)
+    except Stop as reason:
+        print("ERROR: %s: %s" % (NAME, reason), file=sys.stderr)
+        return 1
+    except Exception as error:  # whatever went wrong, do not pass
+        # the text of an unforeseen error may quote the input: only its type is shown
+        print("ERROR: %s: unexpected failure: %s" % (NAME, type(error).__name__), file=sys.stderr)
+        return 1
+    print(result)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

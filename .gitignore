@@ -215,6 +215,8 @@ scripts/seo_qc.sh
 !tests/factory/assign_contract.bats
 !scripts/factory/file-contract
 !tests/factory/file_contract.bats
+!scripts/factory/ai-review
+!tests/factory/ai_review.bats
 
 
 # SayTask (sample template only, not actual data)
