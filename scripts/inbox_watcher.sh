@@ -24,6 +24,10 @@
 #   (busy_guard。目安は config/settings.yaml の busy_guard: ブロック)。
 # ═══════════════════════════════════════════════════════════════
 
+# An empty inbox is the single key with a null value: an entry appended below it as plain text still
+# parses, which it does not below an empty flow list. Every reader here treats null as an empty list.
+write_empty_inbox() { echo "messages:" > "$1"; }
+
 # ─── Testing guard ───
 # When __INBOX_WATCHER_TESTING__=1, only function definitions are loaded.
 # Argument parsing, inotifywait check, and main loop are skipped.
@@ -50,7 +54,7 @@ if [ "${__INBOX_WATCHER_TESTING__:-}" != "1" ]; then
     # Initialize inbox if not exists
     if [ ! -f "$INBOX" ]; then
         mkdir -p "$(dirname "$INBOX")"
-        echo "messages: []" > "$INBOX"
+        write_empty_inbox "$INBOX"
     fi
 
     echo "[$(date)] inbox_watcher started — agent: $AGENT_ID, pane: $PANE_TARGET, cli: $CLI_TYPE" >&2
@@ -4073,6 +4077,127 @@ _held_log_duplicate() {
     esac
 }
 
+# ─── Unreadable inbox: tell somebody instead of skipping every cycle in silence ───
+# An inbox that does not parse hides every message in it. One notice per broken episode: for the
+# shogun and the coordinator it goes to the phone, for any other agent to the coordinator's inbox (the
+# phone when that write fails). A successful read closes the episode. A missing or unopenable file is
+# not judged here. No wake-up is sent meanwhile: the unread count is unknown.
+# State: ${BUSYGUARD_STATE_DIR}/<agent>.inbox_unreadable (survives a watcher restart).
+INBOX_UNREADABLE_SETTLE_SEC=${INBOX_UNREADABLE_SETTLE_SEC:-2}
+IB_NOTIFIED=0   # in-memory copy, so a state file that cannot be written does not repeat the notice
+
+_ib_state_file() { echo "${BUSYGUARD_STATE_DIR}/${AGENT_ID}.inbox_unreadable"; }
+
+# _ib_probe — read only. Prints "ok", "unknown" (could not be opened) or "broken <reason> <line|0>"
+_ib_probe() {
+    INBOX_PATH="$INBOX" "$SCRIPT_DIR/.venv/bin/python3" - 2>/dev/null << 'PY' || echo unknown
+import os
+import yaml
+
+try:
+    with open(os.environ.get("INBOX_PATH", ""), "r", encoding="utf-8") as f:
+        data = yaml.safe_load(f) or {}
+    if not isinstance(data, dict):
+        print("broken NotAMapping 0")
+    else:
+        messages = data.get("messages") or []
+        if not isinstance(messages, list):
+            print("broken MessagesNotAList 0")
+        elif not all(isinstance(m, dict) for m in messages):
+            print("broken EntryNotAMapping 0")
+        else:
+            print("ok")
+except OSError:
+    print("unknown")
+except Exception as e:
+    mark = getattr(e, "problem_mark", None)
+    print("broken %s %d" % (type(e).__name__, mark.line + 1 if mark else 0))
+PY
+}
+
+# _ib_recovered — the inbox was read: close the episode, so the next breakage is reported again
+_ib_recovered() {
+    local f
+    f=$(_ib_state_file)
+    if [ "$IB_NOTIFIED" -eq 0 ] && [ ! -f "$f" ]; then return 0; fi
+    IB_NOTIFIED=0
+    if ! rm -f "$f" 2>/dev/null; then
+        echo "[$(date)] [INBOX-STATE-FAIL] agent=$AGENT_ID — could not remove the unreadable-inbox state" >&2
+    fi
+    echo "[$(date)] [INBOX-READABLE] agent=$AGENT_ID — the inbox parses again" >&2
+    return 0
+}
+
+_ib_save() {
+    local f
+    f=$(_ib_state_file)
+    if mkdir -p "$BUSYGUARD_STATE_DIR" 2>/dev/null \
+        && printf 'notified=%s\nattempt=%s\n' "$1" "$2" 2>/dev/null > "$f"; then
+        return 0
+    fi
+    echo "[$(date)] [INBOX-STATE-FAIL] agent=$AGENT_ID — could not write the unreadable-inbox state" >&2
+    return 0
+}
+
+# _ib_unreadable — called when a read failed. Reports once per episode; a notice that could not be
+# delivered is tried again after BUSYGUARD_RETRY_SEC.
+_ib_unreadable() {
+    local f k v notified="$IB_NOTIFIED" attempt=0 now verdict reason line where text rc=0 via=""
+    f=$(_ib_state_file)
+    if [ -f "$f" ]; then
+        while IFS='=' read -r k v; do
+            case "$v" in ''|*[!0-9]*) continue ;; esac
+            case "$k" in
+                notified) if [ "$v" -eq 1 ]; then notified=1; fi ;;
+                attempt) attempt=$v ;;
+            esac
+        done < "$f"
+    fi
+    if [ "$notified" -eq 1 ]; then return 0; fi
+    now=$(_now_epoch)
+    if [ "$attempt" -gt 0 ] && [ $((now - attempt)) -lt "$BUSYGUARD_RETRY_SEC" ]; then return 0; fi
+    verdict=$(_ib_probe)
+    [[ "$verdict" == broken* ]] || return 0
+    # a writer may be in the middle of the file: look once more before telling anybody
+    sleep "$INBOX_UNREADABLE_SETTLE_SEC"
+    verdict=$(_ib_probe)
+    [[ "$verdict" == broken* ]] || return 0
+    read -r _ reason line <<< "$verdict"
+    where="$reason"
+    if [ "${line:-0}" -gt 0 ] 2>/dev/null; then where="${reason}・${line}行目"; fi
+    text="queue/inbox/${AGENT_ID}.yaml が YAML として読めぬ(${where})。直るまで中の文は数えられず、起こしの合図も出ぬ。文を消さずに形を直せ(空の一覧は messages: の 1 行だけ)"
+
+    if [ "$AGENT_ID" != "shogun" ] && [ "$AGENT_ID" != "karo" ]; then
+        timeout 20 bash "${SCRIPT_DIR}/scripts/inbox_write.sh" karo "見張り役より: ${text}。この通知は既読にしてよい。" info inbox_watcher \
+            --task_id="inboxunreadable_${AGENT_ID}" >/dev/null 2>&1 || rc=$?
+        if [ "$rc" -eq 0 ]; then via=karo; fi
+    fi
+    if [ -z "$via" ]; then
+        rc=0
+        _bg_notify inbox_unreadable "🚨 ${text}" || rc=$?
+        if [ "$rc" -eq 0 ]; then via=ntfy; fi
+    fi
+
+    if [ -n "$via" ]; then
+        IB_NOTIFIED=1
+        _ib_save 1 "$now"
+        echo "[$(date)] [INBOX-UNREADABLE] agent=$AGENT_ID — reason=$reason line=${line:-0} told=$via" >&2
+    else
+        _ib_save 0 "$now"
+        echo "[$(date)] [INBOX-UNREADABLE] agent=$AGENT_ID — reason=$reason line=${line:-0} told=nobody rc=$rc; retry in ${BUSYGUARD_RETRY_SEC}s" >&2
+    fi
+    return 0
+}
+
+# inbox_health_tick — for a watcher whose timeout cycle does not run process_unread (the shogun's)
+inbox_health_tick() {
+    case "$(_ib_probe)" in
+        ok) _ib_recovered ;;
+        broken*) _ib_unreadable ;;
+    esac
+    return 0
+}
+
 # ─── Process cycle ───
 process_unread() {
     local trigger="${1:-event}"
@@ -4105,6 +4230,7 @@ print(c if c is not None else '')
 
     if [ "$fast_err" = "0" ] && no_idle_full_read "$trigger" && ! _held_any && [ "$fast_count" -eq 0 ] 2>/dev/null; then
         # no_idle_full_read guard: unread=0 and timeout path → no full inbox read
+        _ib_recovered || true
         if [ "$FIRST_UNREAD_SEEN" -ne 0 ]; then
             echo "[$(date)] All messages read for $AGENT_ID — escalation reset (fast-path)" >&2
         fi
@@ -4137,8 +4263,10 @@ print(c if c is not None else '')
         # idle-flag work on a failed read. Safe default: skip this cycle
         # (no destructive action either way) and retry on the next poll.
         echo "[$(date)] [ERROR] $AGENT_ID: get_unread_info failed to read/parse inbox — skipping this cycle (no escalation reset, unread NOT assumed 0)" >&2
+        _ib_unreadable || true
         return 0
     fi
+    _ib_recovered || true
 
     local read_bytes=0
     if [ -f "$INBOX" ]; then
@@ -4713,6 +4841,9 @@ while true; do
         shogun_inbox_guard_tick tick || true
         if [ "${ASW_PROCESS_TIMEOUT:-1}" = "1" ]; then
             process_unread "timeout"
+        else
+            # no unread processing on this cycle, but an unreadable inbox must still be reported
+            inbox_health_tick || true
         fi
     else
         # cmd_321: 受信箱の変更の事象ごとの記録だけ(数え直し・知らせは timeout の周期でだけ)
