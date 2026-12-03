@@ -11,14 +11,39 @@
 | 身元 | GitHub App `shun2580-factory-bot` |
 | 押す物 | 本陣の main への fast-forward だけ。force・他のブランチ・他の remote・殿の鍵の道は通さない |
 | 呼ぶ人と時 | 家老。cmd を閉じる時、軍師の QC がすべて PASS の後(`instructions/karo.md`) |
-| 呼ぶ物 | `bash scripts/self_push.sh`(`--dry-run` は push も知らせもせず、押す一覧と判定を出す) |
+| 呼ぶ物 | `bash scripts/self_push.sh --cmd=<cmd の id> --purpose="<日本語の目的 1 行>" [--lord-decision="<殿の決め 1 行>"]`(`--dry-run` は同じ引数を付ける。push も知らせもせず、押す一覧・判定・送らない知らせの字を出す) |
 | 検査 | 内部語の関門(leak_gate)を押す範囲に当てる。push の時の pre-push が秘匿値の照合と内部語の関門をもう一度走らせる。本陣に限り、家の路・利用者名・host の名の当たりでは止めず、試験の偽の token 2 件の追加行だけを路と指紋(sha256)の組で通す。語の一覧と、ほかの本物の形の token の検査は効く。他のリポジトリの扱いは変わらない(殿の決め S-60) |
-| 知らせ | push が通るたびに、押した commit の一覧(hash と題)を ntfy で殿へ |
+| 知らせ | push が通るたびに、ntfy で殿へ 1 通。反映した cmd と目的・守りの変更の ⚠・比べの頁の URL(下の「引数と知らせの形」) |
 | 旗 | `config/settings.yaml` の `features.git_push_self_allow`(既定 off) |
 | 登録簿 | `config/projects.yaml` の本陣の項。`push_via_app: true`・`leak_scan: true`。`factory` は付けない(契約・worktree・割り振りに載らない) |
 | GitHub 側 | main のルールセットは force push と削除の禁止だけ。PR は必須にしない |
 
 本陣はファクトリーの製品ではない。他のリポジトリの push・公開の扱いは変わらない。
+
+## 引数と知らせの形
+
+| 引数 | 要否 | 形 |
+| --- | --- | --- |
+| `--cmd` | 必須 | `cmd_<番号>`(番号の後ろの英小文字・数字・`_` の添え字は可)。1 回の push に複数の cmd の commit が載る時はカンマで並べる(例 `cmd_378,cmd_379`) |
+| `--purpose` | 必須 | 日本語の目的 1 行。改行なし・100 字以内 |
+| `--lord-decision` | 任意 | 殿の決め 1 行。改行なし・200 字以内。知らせに ⚠ が出る範囲を押す時は、その守りの変更を許した殿の決め(`mandate/decisions_journal.md` の日付と要旨)を添える |
+
+引数の順は問わない。各引数は 1 度まで。必須の欠け・形の違い・未知の引数は、確かめも push もせず、使い方を出して終了コード 2(`--dry-run` でも同じ)。
+
+知らせは 1 通だけで、commit の題の一覧は載せない(端末の出力には残る)。行は次の順。
+
+1. `本陣に反映: <--cmd の値>(<--purpose の値>)`
+2. 守りの file の当たりがある時だけ: `⚠ 守りの変更あり: <当たった項の名を・で繋いだ物>`
+3. 当たりがある時だけ: `殿の決め: <--lord-decision の値>`(`--lord-decision` が無ければ `殿の決めと紐づかぬ`)
+4. `<登録簿の remote の URL から末尾の .git を除いた物>/compare/<押す前の hash>...<押した後の hash>`(hash は 40 桁)
+
+### 照合の一覧(守りの file の一覧)
+
+- 置き場は `config/self_push_guards.tsv`(本陣で追う)。1 行 1 項で `<型><タブ><日本語の名>`。`#` で始まる行と空行は読まない
+- 型は、末尾が `/` ならその下の全て、`*`・`?`・`[` を含めば fnmatch の型(`*` は `/` もまたぐ)、それ以外はパスの完全一致。パスは repo の根からの相対
+- 照らすのは、押す範囲の各 commit で変わったパスの全て(変えて戻した file も、rename の旧と新も拾う)。`--dry-run` と本番の端末には、当たりが `guard hit: <パス> -> <名>` の行で出る
+- 一覧が無い・読めない・有効な項が 0・書式の外れた行がある・`scripts/self_push.sh` と `config/self_push_guards.tsv` のどちらかがどの項にも当たらない時は、確かめで止める(push しない)
+- 一覧に項を足す・外すのは守りの判断。外すのは守りを緩めることで、殿の判断を仰ぐ 6 つの 3 に当たる
 
 ## (a) 殿の帰宅後に要る手(画面 2 つと sudo 1 行)
 
@@ -74,14 +99,16 @@ sudo -k
 2. 押さずに確かめる
 
 ```bash
-bash scripts/self_push.sh --dry-run
+bash scripts/self_push.sh --dry-run --cmd=<cmd の id> --purpose="<日本語の目的 1 行>"
 ```
 
 期待:
 
-- `check: ok —` の行が、旗・登録簿と git の設定・fast-forward・内部語の関門について出る
+- `check: ok —` の行が、旗・登録簿と git の設定・照合の一覧・fast-forward・内部語の関門について出る
 - `commits to push (oldest first): N` と、押す commit の一覧
-- 終わりが `dry-run: a real run would push N commits (nothing was pushed or sent)`
+- 守りの file の当たりがあれば `guard hit: <パス> -> <名>` の行(その時は `--lord-decision` を添える)
+- `notice (not sent):` に続けて、送るはずの知らせの字
+- `dry-run: a real run would push N commits (nothing was pushed or sent)` の行が出て、終了コードが 0
 - `check: NG —` の行が 1 つでもあれば、訳を直してから打ち直す
 
 `--dry-run` はトークンを発行せず、pre-push の秘匿値の照合も走らせない。App の導入と sudoers が効いているかは、a-3 の合否(発行を実際に打つ)で見る。
@@ -92,19 +119,19 @@ bash scripts/self_push.sh --dry-run
 
 1. 家老: 手元の main の未 push の commit が、軍師の点検を通った区切りであることを確かめる。点検の済んでいない commit があれば、点検を済ませてから進む
 2. 家老: (b) の `--dry-run` で一覧の数と判定を見る。数は `git rev-list --count origin/main..main` と合うこと
-3. 家老: `bash scripts/self_push.sh`
-4. 見る物: 終了コード 0、終わりの `self_push: pushed N commits`、殿の端末に届く ntfy の一覧、`git rev-list --count origin/main..main` が 0(押した後に増えた commit があればその数)
+3. 家老: `bash scripts/self_push.sh --cmd=<cmd の id> --purpose="<日本語の目的 1 行>"`(守りの file の当たりがあれば `--lord-decision="<殿の決め>"` も)
+4. 見る物: 終了コード 0、終わりの `self_push: pushed N commits`、殿の端末に届く ntfy の知らせ 1 通(反映の行と比べの頁の URL。当たりがあれば ⚠ と殿の決めの行も)、`git rev-list --count origin/main..main` が 0(押した後に増えた commit があればその数)
 
-一覧が長い時は、ntfy を番号付きの複数の知らせに分ける(上限を超えた分は件数と、手元で一覧を出す範囲だけを載せる。切り方は `scripts/self_push.sh` の頭の記述)。
+知らせは commit の数によらず 1 通で、分けない。押した commit の一覧は端末の出力と比べの頁で見る。
 
 ### 止まった時
 
 | 終了コード | 意味 | すること |
 | --- | --- | --- |
-| 1 | 検査で止めた(旗・登録簿・fast-forward・内部語の関門など) | 出力の訳を直す。内部語の関門の当たり(本陣の例外の外の物。語の一覧、ほかの token の形、許した 2 件と違う路の同じ値など)は、関門を外して押さず、将軍が殿へ上げる |
-| 2 | 使い方の誤り | 打ち直す |
+| 1 | 検査で止めた(旗・登録簿・fast-forward・内部語の関門・照合の一覧など) | 出力の訳を直す。内部語の関門の当たり(本陣の例外の外の物。語の一覧、ほかの token の形、許した 2 件と違う路の同じ値など)は、関門を外して押さず、将軍が殿へ上げる |
+| 2 | 使い方の誤り(必須の引数の欠け・形の違い・未知や重ねた引数) | 引数を直して打ち直す |
 | 3 | `git push` が失敗した(知らせは出ていない) | 出力の訳を直す。別の形で押し直さない |
-| 4 | push は通ったが、知らせか読み返しが失敗した | **押し直さない。** 一覧を手で知らせ、訳を直す |
+| 4 | push は通ったが、知らせか読み返しが失敗した | **押し直さない。** 知らせの中身(反映した cmd と目的・守りの変更の有無・押した範囲)を手で知らせ、訳を直す |
 
 - App に Workflows の権限が無いため、`.github/workflows/` を変える commit を含む push は GitHub が拒む見込み(本陣では試していない)。2026-12-03 12:40 の時点で、未 push の commit に同じ場所を変える物は無い。拒まれたら権限を足さず、将軍が殿へ上げる
 - 本陣の remote の `origin` の push 先は殿の鍵の道のまま変えない。script は登録簿の HTTPS の URL を字で渡す
@@ -125,4 +152,5 @@ bash scripts/self_push.sh --dry-run
 - App の導入先に本陣(fork 元のある公開 repo)を足す画面の操作と、ルールセットの読み込み
 - 本陣についての `--add-project` の sudo の行(陣は打たない)
 - 本物の GitHub への `scripts/self_push.sh` の push と、ntfy の届き
+- 1 通の形の知らせの本物の ntfy の届きと、比べの頁の URL が開くこと(2026-12-04 の改めの後)
 - `.github/workflows/` を含む push が拒まれること

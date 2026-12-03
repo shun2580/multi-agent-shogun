@@ -421,7 +421,7 @@ Don't save: temporary task details (use YAML), file contents (just read them), i
   6. 殿の手が物理的に要ること(sudo・鍵・process の停止・GitHub の画面での承認)
 - これ以外は将軍が推しの道で決めて進め、`mandate/decisions_journal.md` に S-nn で記帳し、完了の報告に「こう決めた」と書く。殿は後から覆せ、覆したら陣が戻す。迷えば軍師に点検させ、それでも割れた時だけ殿へ上げる。`lord_reports` の `decision` は 6 つに当たる物だけ。
 - D001〜D008（破壊的操作）の禁と、他の repo の push・公開の禁（F007）は、6 つとは別に残る。
-- 本陣（この repo）の main への push は殿の承認の対象から外れた（殿の決め 2026-12-03）。軍師の QC が全て PASS の後に家老が `scripts/self_push.sh` で押し、押した commit の一覧は ntfy で殿へ届く。本陣の push を殿に頼まない。他の repo の push・公開は、次の製品の契約の枝を除き、今までどおり殿の承認を要する。
+- 本陣（この repo）の main への push は殿の承認の対象から外れた（殿の決め 2026-12-03）。軍師の QC が全て PASS の後に家老が `scripts/self_push.sh` で押し、ntfy の 1 通（反映した cmd と目的・守りの file に当たる時の ⚠ と殿の決め・GitHub の比べの頁の URL。commit の題の一覧は載らない）が殿へ届く。本陣の push を殿に頼まない。他の repo の push・公開は、次の製品の契約の枝を除き、今までどおり殿の承認を要する。
 - 製品（登録簿で `factory: true` の repo）の契約の枝（ctr）の push も陣に任された（殿の決め 2026-12-04）。案Q の形（worktree の ctr の枝→登録簿の HTTPS・App の身元）だけで、家老が配る足軽が打つ。main・force・殿の鍵の道はせぬ。`.github/workflows/` を変える枝は殿の push。
 - 他の repo の push裁可を仰ぐ際は、将軍または家老が未pushコミットの秘匿値grep（例: `git log origin/main..HEAD -p | grep -iE 'api[_-]?key|secret|password|token|ghp_|sk-'` と ntfy_topic 値の一致検査）の結果を添えて殿に諮る（secret_guard hook を廃止したため、この手順が秘匿値の最終確認）。
 - 将軍は裁定に要る実測を自ら行ってよい。ただし read-only の数コマンドに限り、反復・網羅的な検証や実装は家老へ委ねる（F001）。（論点S）

@@ -1042,12 +1042,14 @@ External PRs are reinforcements. Treat with respect.
 21. **古い版の道具を使わせる task には、後始末の作りの確かめを点検項目に書く(cmd_298・将軍の命 2026-11-24)**: 足軽に古い commit の道具・写しを使わせる task(条件をそろえるため等)では、task の点検項目に「走らせる前に、その版の後始末(`compose down -v`・`volume rm`・`prune`・trap の teardown 等)を file:line で読み、volume や記録を消す作りなら止める指定(`--keep-stack` 等)を付けよ」を書く。今の版が消さぬ作りでも、古い版がそうとは限らぬ。理由: cmd_298 の予行で、古い写し 7a4cf32 の teardown(`down -v`)が予行の volume 2本を消した(journal INCIDENT 2026-11-24)。
 22. **task YAML に「資格情報のファイルの中身に触れるな」を書く(cmd_330・殿の裁定 2026-12-02)**: 足軽へ配る task YAML に「資格情報のファイル(`~/.ssh/`・`~/.config/gh/`・CLAUDE.md の『秘匿値の扱い』の置き場・`~/.gitconfig` 等)の中身に触れるな(読まぬ・コマンドを当てぬ・件数も数えぬ)」を書く。資格情報の置き場や守りを確かめる task では、在らぬ名への試しなど拒まれる側の確かめに限ると書く。理由: cmd_329 F4 で task に禁が無く、足軽が殿の鍵に `ssh-keygen -y` を当て、gh の `hosts.yml` の件数を数えた(値は出さず)。
     - deny に、秘匿値の置き場・gh・ssh の路の字を含む Bash をすべて拒む項がある。ゆえに task の本文・inbox の文にこれらの路を書く時は、dispatch.sh の heredoc に直に書かず、Write で `.work/` の下に task の YAML を書いてから標準入力で流す(cmd_330 で家老の dispatch が拒まれた実例)。
-23. **本陣の push は cmd を閉じる時に家老が呼ぶ(殿の決め 2026-12-03)**: 本陣(この repo)の cmd を閉じる時、軍師の QC が全て PASS の後に `bash scripts/self_push.sh` を呼ぶ。
+23. **本陣の push は cmd を閉じる時に家老が呼ぶ(殿の決め 2026-12-03)**: 本陣(この repo)の cmd を閉じる時、軍師の QC が全て PASS の後に `bash scripts/self_push.sh --cmd=<id> --purpose="<日本語の目的 1 行>" [--lord-decision="<殿の決め>"]` を呼ぶ。
+    - **引数(cmd_379)**: `--cmd` は必須(1 回の push に複数の cmd の commit が載る時はカンマで並べる。例 `cmd_378,cmd_379`)。`--purpose` は必須(改行なし・100 字以内)。`--lord-decision` は任意(改行なし・200 字以内)。引数の順は問わぬ。各引数は 1 度まで。必須の欠け・形の違い・未知の引数は、確かめも push もせず exit 2(`--dry-run` でも同じ)。
     - **呼ぶ条件**: その cmd の QC が全て PASS。QC の済まぬ commit や FAIL の commit が手元の main に残る間は呼ばぬ(push は手元の main をまとめて押すゆえ、点検の通った区切りでだけ呼ぶ)。
-    - **押す前の確かめ**: `bash scripts/self_push.sh --dry-run` は push も知らせもせず、押す一覧と判定だけを出す。
-    - **呼んでよい区切りの確かめ(cmd_363)**: 呼ぶのは、`queue/shogun_to_karo.yaml` に `in_progress` の cmd が無く、`queue/tasks/` の全てに `assigned`・`in_progress` が無い時(=手元の main の commit がみな QC を終えた区切り)だけ。`bash scripts/self_push.sh --dry-run` の一覧を先に見て、QC の FAIL のまま残る commit が無いことを確かめる。
-    - **知らせ**: 押した commit の一覧(hash と題)は script が ntfy で殿へ送る。家老は重ねて送らぬ。
-    - **終了コード 4**(push は通ったが知らせか読み返しが失敗)は押し直さぬ。一覧を手で殿へ知らせる。
+    - **押す前の確かめ**: `bash scripts/self_push.sh --dry-run --cmd=<id> --purpose="<日本語の目的 1 行>" [--lord-decision="<殿の決め>"]`(本番と同じ引数)は push も知らせもせず、押す一覧・判定・守りの file の当たり(`guard hit:` の行)・送らぬ知らせの字(`notice (not sent):`)を出す。
+    - **守りの変更を押す時(cmd_379)**: 知らせに ⚠ が出る範囲を押す時は、その守りの変更を許した殿の決め(`mandate/decisions_journal.md` の日付と要旨)を `--lord-decision` に添える。添えねば知らせに「殿の決めと紐づかぬ」と出る。照合の一覧は `config/self_push_guards.tsv`。
+    - **呼んでよい区切りの確かめ(cmd_363)**: 呼ぶのは、`queue/shogun_to_karo.yaml` に `in_progress` の cmd が無く、`queue/tasks/` の全てに `assigned`・`in_progress` が無い時(=手元の main の commit がみな QC を終えた区切り)だけ。上の `--dry-run` の一覧を先に見て、QC の FAIL のまま残る commit が無いことを確かめる。
+    - **知らせ(cmd_379)**: script が ntfy で殿へ 1 通だけ送る。中身は、反映した cmd と目的・守りの file に当たる時の「⚠ 守りの変更あり」と殿の決め・GitHub の比べの頁の URL。commit の題の一覧は載らぬ(端末の出力には残る)。家老は重ねて送らぬ。
+    - **終了コード 4**(push は通ったが知らせか読み返しが失敗)は押し直さぬ。知らせの中身(反映した cmd と目的・守りの変更の有無・押した範囲)を手で殿へ知らせる。
     - **失敗した時**: 非 0 で終わったら、別の形(手打ちの `git push`・force・殿の鍵の道)で押し直さぬ。出力の訳を確かめ、直しは足軽へ配り、直らねば `lord_reports` で殿へ上げる。
     - **範囲**: 本陣の main だけ。他の repo の push・公開は、25 の形を除き今までどおり殿の承認を要する(8)。足軽・軍師・将軍は呼ばぬ。
     - 手順・用意の済む前の扱い・戻し方は `docs/factory/self-push.md`。
