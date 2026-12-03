@@ -44,6 +44,11 @@ projects:
     path: "$DEMO"
     factory: false
     default_branch: main
+  - id: pushonly
+    path: "$DEMO"
+    push_via_app: true
+    leak_scan: true
+    default_branch: main
   - id: strfactory
     path: "$DEMO"
     factory: "true"
@@ -292,6 +297,19 @@ teardown() {
     [ "$status" -eq 1 ]
     [[ "$stderr" == *"not ctr-7-*"* ]]
     [ -d "$BASE/root/demo-app/ctr-7" ]
+}
+
+@test "create and remove stop for a push_via_app project and create nothing" {
+    run --separate-stderr bash "$WT" create pushonly 1 x
+    echo "create: status=$status stderr=[$stderr]"
+    [ "$status" -eq 1 ]
+    [[ "$stderr" == *"not a factory project"* ]]
+    run --separate-stderr bash "$WT" remove pushonly 1
+    echo "remove: status=$status stderr=[$stderr]"
+    [ "$status" -eq 1 ]
+    [[ "$stderr" == *"not a factory project"* ]]
+    [ -z "$(ls -A "$BASE/root")" ]
+    [ -z "$(git -C "$DEMO" for-each-ref --format='%(refname)' 'refs/heads/ctr-*')" ]
 }
 
 @test "remove: 登録簿に無い・factory でない project は止まる" {

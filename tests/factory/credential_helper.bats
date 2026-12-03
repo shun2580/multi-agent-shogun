@@ -56,6 +56,23 @@ projects:
   - id: no-remote-field
     path: /nonexistent/no-remote
     factory: true
+  - id: push-only
+    path: /nonexistent/push-only
+    push_via_app: true
+    leak_scan: true
+    remote: https://github.com/shogun-test/push-only.git
+  - id: push-off
+    path: /nonexistent/push-off
+    push_via_app: false
+    remote: https://github.com/shogun-test/push-off.git
+  - id: push-quoted
+    path: /nonexistent/push-quoted
+    push_via_app: "true"
+    remote: https://github.com/shogun-test/push-quoted.git
+  - id: scan-only
+    path: /nonexistent/scan-only
+    leak_scan: true
+    remote: https://github.com/shogun-test/scan-only.git
 EOF
 
     # 偽の gh を PATH の先頭へ
@@ -163,6 +180,24 @@ make_client() { # reset(1|0)
     [ "$status" -ne 0 ]
     [[ "$stderr" == *"登録簿"* ]]
     [[ "$output" != *"password="* ]]
+    [ ! -e "$FAKE_ISSUE_DIR/calls.log" ]
+}
+
+@test "get: a push_via_app project gets a token, issued with profile=git" {
+    run helper_get https github.com shogun-test/push-only.git
+    [ "$status" -eq 0 ]
+    [ "${lines[0]}" = "username=x-access-token" ]
+    [ "${lines[1]}" = "password=$(cat "$FAKE_ISSUE_DIR/secret/last_token")" ]
+    [ "$(cat "$FAKE_ISSUE_DIR/calls.log")" = "project=push-only profile=git" ]
+}
+
+@test "get: push_via_app false or quoted, and leak_scan alone, are not served" {
+    for repo in push-off push-quoted scan-only; do
+        run --separate-stderr helper_get https github.com "shogun-test/$repo.git"
+        [ "$status" -ne 0 ] || { echo "$repo passed"; return 1; }
+        [[ "$stderr" == *"shogun-test/$repo"* ]]
+        [[ "$output" != *"password="* ]]
+    done
     [ ! -e "$FAKE_ISSUE_DIR/calls.log" ]
 }
 

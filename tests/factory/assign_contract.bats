@@ -52,6 +52,13 @@ projects:
     default_branch: main
     remote: "https://github.com/example-owner/demo-app.git"
     approver: "example-approver"
+  - id: pushonly
+    path: "$DEMO"
+    push_via_app: true
+    leak_scan: true
+    default_branch: main
+    remote: "https://github.com/example-owner/demo-app.git"
+    approver: "example-approver"
   - id: elsewhere
     path: "$DEMO"
     factory: true
@@ -345,6 +352,13 @@ passed() {
     assign plain
     stopped "not a factory project"
     [ ! -e "$BASE/api/calls.log" ]
+}
+
+@test "stops for a push_via_app project: it takes no contracts" {
+    assign pushonly
+    stopped "not a factory project"
+    [ ! -e "$BASE/api/calls.log" ]
+    [ -z "$(ls -A "$BASE/root")" ]
 }
 
 @test "stops when the remote is not a GitHub https URL" {

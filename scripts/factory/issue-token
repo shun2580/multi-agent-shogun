@@ -4,8 +4,10 @@
 Usage:  issue-token <project_id> <profile>
 
   project_id  an id in the project registry whose entry has `factory: true`
+              or `push_via_app: true`
   profile     git  - permissions needed to push (contents: write)
               gh   - git + issues / pull requests / commit statuses
+                     (`factory: true` entries only)
 
 Contract (shared with the credential helper and the gh wrapper):
   success: exactly one line (the token) on stdout, exit 0
@@ -188,16 +190,33 @@ def load_registry(path):
     return projects
 
 
-def find_project(projects, project_id):
+def allowed_profiles(entry):
+    """Profiles that may be issued for a registry entry; () if none.
+
+    Only the unquoted literal `true` counts. `push_via_app` opens the push
+    permission alone: such a repository has no issue / pull request flow.
+    """
+    if entry.get("factory") == ("true", False):
+        return ("git", "gh")
+    if entry.get("push_via_app") == ("true", False):
+        return ("git",)
+    return ()
+
+
+def find_project(projects, project_id, profile=None):
     hits = [p for p in projects if p.get("id", ("", False))[0] == project_id]
     if not hits:
         fail("project %r is not in the registry" % project_id)
     if len(hits) > 1:
         fail("project %r appears more than once in the registry" % project_id)
     p = hits[0]
-    factory = p.get("factory")
-    if factory is None or factory != ("true", False):
-        fail("project %r is not a factory project (factory: true is required)" % project_id)
+    profiles = allowed_profiles(p)
+    if not profiles:
+        fail("project %r is not a factory project (factory: true or push_via_app: true is required)"
+             % project_id)
+    if profile is not None and profile not in profiles:
+        fail("project %r is not a factory project; push_via_app: true allows only the %s profile"
+             % (project_id, ", ".join(profiles)))
     remote = p.get("remote", ("", False))[0]
     m = REMOTE_RE.match(remote)
     if not m:
@@ -332,7 +351,7 @@ def main(argv):
         fail("unknown profile (known: %s)" % ", ".join(sorted(PROFILES)))
     conf = load_conf()
     projects = load_registry(conf["REGISTRY_PATH"])
-    _owner, repo = find_project(projects, project_id)
+    _owner, repo = find_project(projects, project_id, profile)
     jwt = make_jwt(conf["APP_ID"], conf["KEY_PATH"])
     token = request_token(conf, jwt, repo, dict(PROFILES[profile]))
     sys.stdout.write(token + "\n")

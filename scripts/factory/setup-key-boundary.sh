@@ -15,8 +15,13 @@
 # App ID・installation ID が入った後は、呼びごと(製品ごとに git・gh)に短命のトークンが
 # 発行される(表示せず捨てる)。
 #
-# --add-project <id>: 据え付け済みの境界に製品を足す。登録簿の写しと sudoers だけを替える。
+# --add-project <id>: 据え付け済みの境界に製品を足す。登録簿の写しと sudoers を替える。
+# 据え付け済みの発行の script が <id> の項を読めぬ版の時に限り、発行の script も正本の版へ
+# 差し替える(差分が y の前に出る)。鍵と設定は替えぬ。
 # 新しく許すことになる製品が <id> のほかにもあれば、何も変えずに止まる。
+#
+# 発行を許すのは、登録簿の factory: true の製品(git と gh の 2 呼び)と、factory でなく
+# push_via_app: true の project(PR の流れに載せぬ repo。git の 1 呼びだけ)。
 #
 # 試験用の差し替え: 環境変数 SKB_TEST_ROOT(<repo> 配下でなく任意の .work/ の下の絶対路)を
 # 置くと、据え付け先の路の頭がそこになり、PATH の偽の命令が使われる。
@@ -34,12 +39,15 @@ TMP=""          # 事前確認の写しの置き場(秘密を置かぬ)
 APPLYING=0
 FINISHED=0
 ROLLBACK_REG=0   # 1 の間に止まれば、登録簿の写しを前の物へ戻す(--add-project)
+ROLLBACK_TOKEN=0 # 1 の間に止まれば、発行の script を前の版へ戻す(--add-project)
+REPLACE_TOKEN=0  # 1 なら、--add-project で発行の script も差し替える
 KEEP_PREV=0      # 1 なら、終わる時に前の sudoers の写しを残す(戻せなかった時)
 ADD_ID=""        # --add-project の id
 STEP=""
 KEY_SOURCE=""   # 引数の .pem(絶対路)
 KEY_MODE=""     # install=写して元を消す / keep=据え付け済みの鍵を使う
-FACTORY_IDS=()  # 発行を許す製品(登録簿の factory の project。sudoers に並べる順)
+TOKEN_IDS=()    # 発行を許す project(factory か push_via_app。sudoers に並べる順)
+declare -A ID_PROFILES=()  # TOKEN_IDS の id → 許す profile(空白区切り)
 OTHER_IDS=()    # 登録簿のその他の project
 LOAD_ERR=""     # load_ids が失敗した理由(1 行)
 
@@ -69,6 +77,13 @@ on_exit() {
             printf '%s: 注意: 登録簿の写しを前の内容へ戻せなかった: %s\n' "$NAME" "$REG" >&2
         fi
     fi
+    if [ "$ROLLBACK_TOKEN" -eq 1 ] && [ "$FINISHED" -eq 0 ]; then
+        if install -m 0755 -o root -g root "$TMP/token.prev" "$TOKEN_BIN"; then
+            printf '%s: 発行の script は前の版へ戻した: %s\n' "$NAME" "$TOKEN_BIN" >&2
+        else
+            printf '%s: 注意: 発行の script を前の版へ戻せなかった: %s\n' "$NAME" "$TOKEN_BIN" >&2
+        fi
+    fi
     if [ "$APPLYING" -eq 1 ] && [ "$FINISHED" -eq 0 ]; then
         printf '\n%s: FAIL: 途中で止まった(段: %s・exit=%s)。理由は上の行。直して同じ命令を打ち直せ。\n' \
             "$NAME" "$STEP" "$rc" >&2
@@ -79,7 +94,7 @@ on_exit() {
     fi
     if [ -n "$TMP" ] && [ -d "$TMP" ]; then
         rm -f -- "$TMP/issue-token" "$TMP/projects.yaml" "$TMP/issue-token.conf" \
-            "$TMP/shogun-factory.sudoers" "$TMP/projects.prev"
+            "$TMP/shogun-factory.sudoers" "$TMP/projects.prev" "$TMP/token.prev"
         if [ "$KEEP_PREV" -eq 0 ]; then
             rm -f -- "$TMP/sudoers.prev"
             rmdir -- "$TMP" || true
@@ -150,11 +165,14 @@ as_ghapp() { runuser -u "$GHAPP" -- "$@"; }
 
 # ---------------------------------------------------------------- 中身の定義
 
-# 発行の呼びの全部(FACTORY_IDS の順に、製品ごとに git と gh)。1 行に 1 呼び
+# 発行の呼びの全部(TOKEN_IDS の順に、project ごとの許す profile)。1 行に 1 呼び
 token_commands() {
-    local id
-    for id in "${FACTORY_IDS[@]}"; do
-        printf '%s %s git\n%s %s gh\n' "$REAL_TOKEN_BIN" "$id" "$REAL_TOKEN_BIN" "$id"
+    local id profile profiles
+    for id in "${TOKEN_IDS[@]}"; do
+        read -ra profiles <<<"${ID_PROFILES[$id]}"
+        for profile in "${profiles[@]}"; do
+            printf '%s %s %s\n' "$REAL_TOKEN_BIN" "$id" "$profile"
+        done
     done
 }
 
@@ -199,7 +217,7 @@ set_ids_command() {
     printf '%s\n' "sudo sed -i -e 's/^APP_ID=.*/APP_ID=<App ID>/' -e 's/^INSTALLATION_ID=.*/INSTALLATION_ID=<installation ID>/' /etc/shogun-factory/issue-token.conf"
 }
 
-# 登録簿に project が factory の製品として使える形で載っているか(issue-token 自身の読み方で)
+# 登録簿に project が発行の対象として使える形で載っているか(issue-token 自身の読み方で)
 REGISTRY_PY='
 import sys
 import importlib.util
@@ -216,8 +234,8 @@ except m.Fail as e:
     sys.exit(1)
 '
 
-# 登録簿の project を並べる(issue-token 自身の読み方で)。「factory <id>」「other <id>」の行。
-# factory の製品は、sudoers にそのまま書ける字の id で、発行に使える形でなければ失敗する。
+# 登録簿の project を並べる(issue-token 自身の読み方で)。「token <id> <profile>…」「other <id>」の行。
+# 発行を許す project は、sudoers にそのまま書ける字の id で、発行に使える形でなければ失敗する。
 # sudoers の順は登録簿の逆順で、最初からの製品(argv[3])は末尾に置く
 # (登録簿に製品を足しても、既にある行の字が変わらぬ)
 LIST_PY='
@@ -229,47 +247,56 @@ loader = SourceFileLoader("issue_token", sys.argv[1])
 spec = importlib.util.spec_from_loader("issue_token", loader)
 m = importlib.util.module_from_spec(spec)
 loader.exec_module(m)
-factory, other = [], []
+# an installed issue-token from before push_via_app has no allowed_profiles
+profiles_of = getattr(m, "allowed_profiles", None) or (
+    lambda p: ("git", "gh") if p.get("factory") == ("true", False) else ())
+allowed, other = [], []
 try:
     projects = m.load_registry(sys.argv[2])
     for p in projects:
         pid = p.get("id", ("", False))[0]
-        if p.get("factory") != ("true", False):
+        profiles = profiles_of(p)
+        if not profiles:
             if pid:
                 other.append(pid)
             continue
         if not m.PROJECT_ID_RE.match(pid):
             m.fail("factory project id %r is malformed" % pid)
         m.find_project(projects, pid)
-        factory.append(pid)
+        allowed.append((pid, profiles))
 except m.Fail as e:
     print(e, file=sys.stderr)
     sys.exit(1)
-if not factory:
+if not allowed:
     sys.exit("the registry has no factory project")
-factory.reverse()
-factory.sort(key=lambda i: i == sys.argv[3])
-for i in factory:
-    print("factory", i)
-for i in other:
-    if i not in factory:
-        print("other", i)
+allowed.reverse()
+allowed.sort(key=lambda a: a[0] == sys.argv[3])
+for pid, profiles in allowed:
+    print("token", pid, *profiles)
+ids = [a[0] for a in allowed]
+for pid in other:
+    if pid not in ids:
+        print("other", pid)
 '
 
-# FACTORY_IDS と OTHER_IDS を埋める。$@ は LIST_PY を走らせる身元の命令
+# TOKEN_IDS・ID_PROFILES・OTHER_IDS を埋める。$@ は LIST_PY を走らせる身元の命令
 load_ids() {
-    local bin="$1" reg="$2" out kind id
+    local bin="$1" reg="$2" out kind id profiles
     shift 2
     LOAD_ERR=""
     out="$("$@" python3 -I -c "$LIST_PY" "$bin" "$reg" "$PROJECT" </dev/null 2>&1)" || {
         LOAD_ERR="${out##*$'\n'}"
         return 1
     }
-    FACTORY_IDS=()
+    TOKEN_IDS=()
+    ID_PROFILES=()
     OTHER_IDS=()
-    while read -r kind id; do
+    while read -r kind id profiles; do
         case "$kind" in
-            factory) FACTORY_IDS+=("$id") ;;
+            token)
+                TOKEN_IDS+=("$id")
+                ID_PROFILES["$id"]="$profiles"
+                ;;
             other) OTHER_IDS+=("$id") ;;
         esac
     done <<<"$out"
@@ -409,7 +436,7 @@ preflight() {
     as_user python3 -I -c "$REGISTRY_PY" "$TMP/issue-token" "$TMP/projects.yaml" "$PROJECT" </dev/null \
         || die "登録簿 config/projects.yaml の $PROJECT が発行に使える形でない(上の理由)。factory: true と remote を直してから打て"
     load_ids "$TMP/issue-token" "$TMP/projects.yaml" as_user \
-        || die "登録簿 config/projects.yaml の factory の製品に、発行に使える形でない物がある。直してから打て: $LOAD_ERR"
+        || die "登録簿 config/projects.yaml の発行を許す project に、使える形でない物がある。直してから打て: $LOAD_ERR"
 
     conf_template >"$TMP/issue-token.conf"
     if [ -e "$CONF" ]; then
@@ -494,8 +521,17 @@ confirm() {
 
 # ---------------------------------------------------------------- 製品を足す(--add-project)
 
+# 登録簿の写しの下書きの $ADD_ID を、発行の script $1 が発行の対象と読めるか。理由は標準出力へ
+add_id_reason() {
+    as_user python3 -I -c "$REGISTRY_PY" "$1" "$TMP/projects.yaml" "$ADD_ID" </dev/null 2>&1
+}
+
+refuse_add_id() {
+    die "登録簿 config/projects.yaml の $ADD_ID が発行に使える形でない。factory: true(か push_via_app: true)と remote(https)を直してから打て: ${1##*$'\n'}"
+}
+
 preflight_add() {
-    local f
+    local f why reader
     getent passwd "$GHAPP" >/dev/null || die "利用者 $GHAPP が無い。先に鍵の境界を据えよ(.pem の路を渡す形)"
     for f in "$TOKEN_BIN" "$CONF" "$REG" "$SUDOERS"; do
         [ -f "$f" ] && [ ! -L "$f" ] || die "鍵の境界が据わっておらぬ: $f。先に .pem の路を渡す形で据えよ"
@@ -506,12 +542,20 @@ preflight_add() {
     chmod 0755 "$TMP"
     snapshot_source "$SRC_REG" "$TMP/projects.yaml"
 
-    # 読み方は、鍵を持つ側で実際に決める物(据え付け済みの root 持ちの issue-token)に揃える
-    local why
-    why="$(as_user python3 -I -c "$REGISTRY_PY" "$TOKEN_BIN" "$TMP/projects.yaml" "$ADD_ID" </dev/null 2>&1)" \
-        || die "登録簿 config/projects.yaml の $ADD_ID が発行に使える形でない。factory: true と remote(https)を直してから打て: ${why##*$'\n'}"
-    load_ids "$TOKEN_BIN" "$TMP/projects.yaml" as_user \
-        || die "登録簿 config/projects.yaml の factory の製品に、発行に使える形でない物がある。直してから打て: $LOAD_ERR"
+    # 読み方は、鍵を持つ側で実際に決める物(据え付け済みの root 持ちの issue-token)に揃える。
+    # 据え付け済みの版が $ADD_ID の項を読めず、正本の版なら読める時だけ、差し替えを一覧に入れる
+    reader="$TOKEN_BIN"
+    if ! why="$(add_id_reason "$TOKEN_BIN")"; then
+        snapshot_source "$SRC_TOKEN" "$TMP/issue-token"
+        if cmp -s -- "$TMP/issue-token" "$TOKEN_BIN"; then
+            refuse_add_id "$why"
+        fi
+        why="$(add_id_reason "$TMP/issue-token")" || refuse_add_id "$why"
+        reader="$TMP/issue-token"
+        REPLACE_TOKEN=1
+    fi
+    load_ids "$reader" "$TMP/projects.yaml" as_user \
+        || die "登録簿 config/projects.yaml の発行を許す project に、使える形でない物がある。直してから打て: $LOAD_ERR"
     refuse_other_new_products
 
     sudoers_content >"$TMP/shogun-factory.sudoers"
@@ -520,35 +564,51 @@ preflight_add() {
         || die "sudoers の下書きが visudo -cf の検査に通らぬ。置かぬ"
 }
 
-# 今の sudoers の行と、これから許す製品(FACTORY_IDS)の比べ。1 行に 1 つの id。
+# 今の sudoers の呼びと、これから許す呼び(token_commands)の比べ。1 行に「id profile」。
 # $1 が -13 なら新しく許す物、-23 なら許しを外す物
-product_changes() {
+call_changes() {
     local old new
-    old="$(sed -n "s|^ *$REAL_TOKEN_BIN \([^ ]*\) git.*|\1|p" "$SUDOERS" | sort -u)"
-    new="$(printf '%s\n' "${FACTORY_IDS[@]}" | sort -u)"
+    old="$(sed -n "s|^ *$REAL_TOKEN_BIN \([^ ]*\) \([a-z]*\).*|\1 \2|p" "$SUDOERS" | sort -u)"
+    new="$(token_commands | sed "s|^$REAL_TOKEN_BIN ||" | sort -u)"
     comm "$1" <(printf '%s\n' "$old") <(printf '%s\n' "$new")
 }
 
-# 新しく許すのは、打った id だけ。正本 config/projects.yaml は元の利用者の側で書き換えられる
-# ゆえ、紛れた製品が一緒に許しに入らぬように止める(許しを外す側は止めぬ。打った id が
-# 既に許されていて、新しく許す物が無い時も進む)
+# 同じ比べを project の id で。1 行に 1 つの id
+product_changes() {
+    local old new
+    old="$(sed -n "s|^ *$REAL_TOKEN_BIN \([^ ]*\) git.*|\1|p" "$SUDOERS" | sort -u)"
+    new="$(printf '%s\n' "${TOKEN_IDS[@]}" | sort -u)"
+    comm "$1" <(printf '%s\n' "$old") <(printf '%s\n' "$new")
+}
+
+# 新しく許すのは、打った id の呼びだけ。正本 config/projects.yaml は元の利用者の側で書き換え
+# られるゆえ、紛れた製品や、許し済みの project に増える呼び(push だけの項への gh)が一緒に
+# 許しに入らぬように止める(許しを外す側は止めぬ。打った id が既に許されていて、新しく許す物が
+# 無い時も進む)
 refuse_other_new_products() {
-    local id others=()
+    local id profile others=() wider=()
     while read -r id; do
         if [ -n "$id" ] && [ "$id" != "$ADD_ID" ]; then
             others+=("$id")
         fi
     done < <(product_changes -13)
     [ "${#others[@]}" -eq 0 ] \
-        || die "--add-project $ADD_ID で打った id のほかにも、新しく許す製品がある: ${others[*]}。何も変えておらぬ。config/projects.yaml でこれらの factory: true を外してから打ち直せ(足す製品が複数なら、1 つずつ factory: true を入れて打つ)"
+        || die "--add-project $ADD_ID で打った id のほかにも、新しく許す製品がある: ${others[*]}。何も変えておらぬ。config/projects.yaml でこれらの factory: true(か push_via_app: true)を外してから打ち直せ(足す製品が複数なら、1 つずつ入れて打つ)"
+    while read -r id profile; do
+        if [ -n "$id" ] && [ "$id" != "$ADD_ID" ]; then
+            wider+=("$id:$profile")
+        fi
+    done < <(call_changes -13)
+    [ "${#wider[@]}" -eq 0 ] \
+        || die "--add-project $ADD_ID で打った id のほかに、許す呼びが増える project がある: ${wider[*]}。何も変えておらぬ。config/projects.yaml の印(factory / push_via_app)を戻してから打ち直せ(広げるなら、その id を打つ)"
 }
 
 # 発行を許す製品の増減
 show_product_changes() {
     local id
-    say "   発行を許す製品(これから): ${FACTORY_IDS[*]}"
+    say "   発行を許す製品(これから): ${TOKEN_IDS[*]}"
     while read -r id; do
-        [ -n "$id" ] && say "     + 新しく許す: $id"
+        [ -n "$id" ] && say "     + 新しく許す: $id(profile: ${ID_PROFILES[$id]})"
     done < <(product_changes -13)
     while read -r id; do
         [ -n "$id" ] && say "     - 許しを外す: $id"
@@ -557,30 +617,52 @@ show_product_changes() {
 }
 
 show_plan_add() {
+    local n=1
     say ""
     say "== これから行うこと: 製品 $ADD_ID を足す(元の利用者: $AGENT_USER)=="
-    say "   鍵・設定・発行の script は変えぬ。替えるのは次の 2 つだけ。"
+    if [ "$REPLACE_TOKEN" -eq 1 ]; then
+        say "   鍵・設定は変えぬ。替えるのは次の 3 つだけ。"
+    else
+        say "   鍵・設定・発行の script は変えぬ。替えるのは次の 2 つだけ。"
+    fi
     show_product_changes
     say ""
-    say "1. 登録簿の写しを root 持ち 0644 で置く: $REG"
+    if [ "$REPLACE_TOKEN" -eq 1 ]; then
+        say "$n. 発行の script を正本の版へ差し替える(据え付け済みの版は $ADD_ID の項を読めぬ): $TOKEN_BIN (0755 root)"
+        say "     正本 sha256: $(sha256sum <"$TMP/issue-token" | cut -d' ' -f1)"
+        show_diff "$TOKEN_BIN" "$TMP/issue-token"
+        say ""
+        n=$((n + 1))
+    fi
+    say "$n. 登録簿の写しを root 持ち 0644 で置く: $REG"
     say "     正本 sha256: $(sha256sum <"$TMP/projects.yaml" | cut -d' ' -f1)"
     show_diff "$REG" "$TMP/projects.yaml"
     say ""
-    say "2. sudoers を作り直して置く(下書きは visudo -cf の検査に通った): $SUDOERS (0440 root)"
+    n=$((n + 1))
+    say "$n. sudoers を作り直して置く(下書きは visudo -cf の検査に通った): $SUDOERS (0440 root)"
     show_diff "$SUDOERS" "$TMP/shogun-factory.sudoers"
     say "   置いた後の全文:"
     sed 's/^/     | /' "$TMP/shogun-factory.sudoers"
     say ""
-    say "3. 合否を自分で確かめる(製品ごとに発行の呼びを実際に打つ。ID が入っていればトークンが出る。表示せず捨てる)"
+    n=$((n + 1))
+    say "$n. 合否を自分で確かめる(製品ごとに発行の呼びを実際に打つ。ID が入っていればトークンが出る。表示せず捨てる)"
     say ""
 }
 
+apply_token_add() {
+    STEP="$1 発行の script"
+    cat -- "$TOKEN_BIN" >"$TMP/token.prev"
+    ROLLBACK_TOKEN=1
+    install -m 0755 -o root -g root "$TMP/issue-token" "$TOKEN_BIN"
+    say "OK $1 $TOKEN_BIN"
+}
+
 apply_registry_add() {
-    STEP="1 登録簿の写し"
+    STEP="$1 登録簿の写し"
     cat -- "$REG" >"$TMP/projects.prev"
     ROLLBACK_REG=1
     install -m 0644 -o root -g root "$TMP/projects.yaml" "$REG"
-    say "OK 1 $REG"
+    say "OK $1 $REG"
 }
 
 # ---------------------------------------------------------------- 据え付け
@@ -796,7 +878,7 @@ expect_sudo_refused() {
 }
 
 run_check() {
-    local list rc msg p size d id profile expected=()
+    local list rc msg p size d id profile profiles expected=()
     NG=0
     say ""
     say "== 合否の確かめ(元の利用者: $AGENT_USER・何も変えぬ)=="
@@ -850,11 +932,12 @@ run_check() {
 
     # 対象の製品は、root しか書けぬ登録簿の写しから引く
     if load_ids "$TOKEN_BIN" "$REG" as_ghapp; then
-        pass "登録簿の写しの factory の製品: ${FACTORY_IDS[*]}"
+        pass "登録簿の写しの発行を許す project: ${TOKEN_IDS[*]}"
     else
-        FACTORY_IDS=("$PROJECT")
+        TOKEN_IDS=("$PROJECT")
+        ID_PROFILES=(["$PROJECT"]="git gh")
         OTHER_IDS=()
-        ng "登録簿の写しから factory の製品を引けぬ(以下は $PROJECT だけを見る): $LOAD_ERR"
+        ng "登録簿の写しから発行を許す project を引けぬ(以下は $PROJECT だけを見る): $LOAD_ERR"
     fi
     mapfile -t expected < <(token_commands)
 
@@ -865,7 +948,7 @@ run_check() {
     fi
     if visudo -c </dev/null >/dev/null 2>&1; then pass "visudo -c(全体)"; else ng "visudo -c(全体)が通らぬ"; fi
 
-    for id in "${FACTORY_IDS[@]}"; do
+    for id in "${TOKEN_IDS[@]}"; do
         if msg="$(as_ghapp python3 -I -c "$REGISTRY_PY" "$TOKEN_BIN" "$REG" "$id" </dev/null 2>&1)"; then
             pass "登録簿の写しの $id は発行の対象に使える形"
         else
@@ -885,10 +968,14 @@ run_check() {
         ng "$msg"
     fi
 
-    for id in "${FACTORY_IDS[@]}"; do
-        for profile in git gh; do
+    for id in "${TOKEN_IDS[@]}"; do
+        read -ra profiles <<<"${ID_PROFILES[$id]}"
+        for profile in "${profiles[@]}"; do
             expect_token_command_runs "$id" "$profile"
         done
+        if [[ " ${ID_PROFILES[$id]} " != *" gh "* ]]; then
+            expect_sudo_refused "push だけの project: $id gh" -u "$GHAPP" "$REAL_TOKEN_BIN" "$id" gh
+        fi
     done
     for id in "${OTHER_IDS[@]}"; do
         for profile in git gh; do
@@ -937,9 +1024,15 @@ run_add_project() {
     confirm
 
     APPLYING=1
-    apply_registry_add
-    apply_sudoers 2
+    local n=1
+    if [ "$REPLACE_TOKEN" -eq 1 ]; then
+        apply_token_add "$n"
+        n=$((n + 1))
+    fi
+    apply_registry_add "$n"
+    apply_sudoers "$((n + 1))"
     ROLLBACK_REG=0
+    ROLLBACK_TOKEN=0
     FINISHED=1
 
     local rc=0

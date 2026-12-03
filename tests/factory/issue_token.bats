@@ -104,6 +104,24 @@ projects:
   - id: fx-dup
     factory: true
     remote: https://github.com/fake-owner/dup2.git
+  - id: fx-push
+    path: "/nonexistent/fx-push"
+    push_via_app: true     # trailing comment
+    leak_scan: true
+    remote: "https://github.com/fake-owner/push-repo.git"
+  - id: fx-push-off
+    factory: false
+    push_via_app: false
+    remote: https://github.com/fake-owner/push-off-repo.git
+  - id: fx-push-quoted
+    push_via_app: "true"
+    remote: https://github.com/fake-owner/push-q-repo.git
+  - id: fx-scan-only
+    leak_scan: true
+    remote: https://github.com/fake-owner/scan-repo.git
+  - id: fx-push-ssh
+    push_via_app: true
+    remote: git@github.com:fake-owner/push-ssh-repo.git
 
 current_project: fx-ok
 YAML
@@ -235,6 +253,40 @@ import json, sys
 r = json.loads(open(sys.argv[1]).readline())
 assert r["body"]["repositories"] == ["plain-repo"], r["body"]
 PY
+}
+
+@test "a push_via_app project gets a git token: one repository, only contents:write" {
+  run --separate-stderr "$TOK" fx-push git
+  [ "$status" -eq 0 ]
+  [ "$output" = "$FAKE_TOKEN" ]
+  python3 - "$A/requests.jsonl" <<'PY'
+import json, sys
+r = json.loads(open(sys.argv[1]).readline())
+assert r["body"]["repositories"] == ["push-repo"], r["body"]
+assert r["body"]["permissions"] == {"contents": "write"}, r["body"]
+PY
+}
+
+@test "a push_via_app project never gets the gh profile, and nothing is called" {
+  run --separate-stderr "$TOK" fx-push gh
+  assert_clean_failure
+  [[ "$stderr" == *"push_via_app: true allows only the git profile"* ]]
+  [ "$(nreq "$A")" -eq 0 ]
+}
+
+@test "a project that is neither factory nor push_via_app gets no token for either profile" {
+  local p profile
+  for p in fx-off fx-unset fx-push-off fx-push-quoted fx-scan-only; do
+    for profile in git gh; do
+      run --separate-stderr "$TOK" "$p" "$profile"
+      assert_clean_failure
+      [[ "$stderr" == *"not a factory project"* ]]
+    done
+  done
+  run --separate-stderr "$TOK" fx-push-ssh git
+  assert_clean_failure
+  [[ "$stderr" == *"no usable remote"* ]]
+  [ "$(nreq "$A")" -eq 0 ]
 }
 
 @test "nested list items in the registry are not mistaken for projects" {

@@ -67,6 +67,8 @@ sudo -k
 
 境界を据えた後で、トークンを出してよい製品を 1 つ足す手。先に、登録簿 `config/projects.yaml` のその製品に `factory: true` と `remote: "https://github.com/<owner>/<repo>.git"` が入っていること。GitHub 側で App をその repo にも入れる手は、画面で行う(`docs/factory/github-setup.md`)。
 
+ファクトリーの製品でない repo(契約・PR の流れに載せぬ)に push の権だけを出す時は、`factory` を付けず、引用符なしの `push_via_app: true` と同じ形の `remote` を入れる。この項に許すのは `git` の 1 呼びだけで、`gh` は出さない(issue・PR・commit status の権が要らないため)。
+
 App をその repo に入れる前に打つと、ID を入れた後の合否で、その製品の発行の行が `FAIL` になる(写しと sudoers は置かれたまま)。App を入れてから `--check` を打てばよい。
 
 打つ場所は上と同じく、エージェントの pane の外の端末。
@@ -83,17 +85,33 @@ sudo bash scripts/factory/setup-key-boundary.sh --add-project <id>
 sudo -k
 ```
 
-- 替えるのは 2 つだけ: 登録簿の写し(`/etc/shogun-factory/projects.yaml`)と sudoers(`/etc/sudoers.d/shogun-factory`)。鍵・設定・発行の script は替えない。
-- `y` の前に、発行を許す製品の増減と、2 つの前後の差分が出る。sudoers は登録簿の `factory: true` の製品の全部から作り直す。`y` 以外は何も変えずに止まる。
-- **新しく許すのは `<id>` だけ。** ほかにも新しく許すことになる `factory: true` の製品があれば、`y` を聞く前にその id を並べて何も変えずに止まる。直し方: 覚えの無い製品なら、誰がいつ登録簿に入れたかを確かめる。その製品の `factory: true` を外してから打ち直す。複数の製品を足す時は、1 つずつ `factory: true` を入れて打つ。
+- 替えるのは 2 つ: 登録簿の写し(`/etc/shogun-factory/projects.yaml`)と sudoers(`/etc/sudoers.d/shogun-factory`)。鍵・設定は替えない。発行の script は、据え付け済みの版が `<id>` の項を読めず、正本の版なら読める時に限って差し替える(一覧が 3 つになり、script の差分が `y` の前に出る。**読んでから** `y` を打つ)。途中で止まれば 3 つとも前の内容へ戻る。
+- `y` の前に、発行を許す製品の増減と、2 つの前後の差分が出る。sudoers は登録簿の `factory: true` の製品と `push_via_app: true` の項の全部から作り直す。`y` 以外は何も変えずに止まる。
+- **新しく許すのは `<id>` だけ。** ほかにも新しく許すことになる `factory: true`・`push_via_app: true` の項があれば(許し済みの push だけの項に `gh` が増える場合も)、`y` を聞く前にその id を並べて何も変えずに止まる。直し方: 覚えの無い製品なら、誰がいつ登録簿に入れたかを確かめる。その製品の `factory: true` を外してから打ち直す。複数の製品を足す時は、1 つずつ `factory: true` を入れて打つ。
 - `<id>` が既に許されていて、新しく許す物が無い時は進む(打ち直し・製品を外す時)。許しを外すだけの変更は止めない。
-- sudoers は、製品ごとに `git` と `gh` の 2 行を、引数まで字で並べる(wildcard は使わない)。登録簿の末尾に足した製品の行は上に増え、既にある行の字は変わらない。
-- 止まる場合: `<id>` が登録簿に無い・`factory: true` でない・`remote` が無いか `https://github.com/…` でない・`factory: true` の他の製品に使えない物がある・境界がまだ据わっていない。
+- sudoers は、製品ごとに `git` と `gh` の 2 行(`push_via_app` だけの項は `git` の 1 行)を、引数まで字で並べる(wildcard は使わない)。登録簿の末尾に足した製品の行は上に増え、既にある行の字は変わらない。
+- 止まる場合: `<id>` が登録簿に無い・`factory: true` でも `push_via_app: true` でもない・`remote` が無いか `https://github.com/…` でない・`factory: true` の他の製品に使えない物がある・境界がまだ据わっていない。
 - sudoers の下書きは `visudo -cf` を通ってから置く。置いた後の全体の `visudo -c` が通らなければ、sudoers も登録簿の写しも前の内容へ戻る。
 - sudoers を前の内容へ戻せなかった時は、`FAIL` の行にその旨が出て、前の写しの路(`/run` の下)と手で戻す 1 行が表示される。再起動で写しが消える前に戻す。
 - 最後に `--check` と同じ合否が出る。見るのは、製品ごとの発行・登録簿の `factory` でない project が拒まれること・パスワードなしの許可が発行の呼びだけであること。
 - 同じ `<id>` で二度打っても同じ形になる(一覧は「据え付け済みと同じ」になる)。
-- 製品を外す時は、登録簿の `factory: true` を外してから、残る製品の `<id>` でこの行を打つ(一覧に「許しを外す」が出る)。
+- 製品を外す時は、登録簿の `factory: true`(または `push_via_app: true`)を外してから、残る製品の `<id>` でこの行を打つ(一覧に「許しを外す」が出る)。
+
+### 本陣(multi-agent-shogun)を足す
+
+先に GitHub の画面で App を本陣の repo に入れてから打つ。
+
+```bash
+sudo bash scripts/factory/setup-key-boundary.sh --add-project multi-agent-shogun
+```
+
+期待する出力(要る行だけ):
+
+- `y` の前: `+ 新しく許す: multi-agent-shogun(profile: git)`。初回は `1. 発行の script を正本の版へ差し替える` を含む 3 つの手と、その差分。登録簿の写しの差分には、本陣の項のほか、写しをまだ置き直していない行があれば一緒に出る(覚えの無い行があれば `y` を打たない)
+- `y` の後: `PASS  sudo -n -u ghapp issue-token multi-agent-shogun git: …発行に成功`・`PASS  拒まれる: push だけの project: multi-agent-shogun gh`・`PASS  パスワードなしの許可は発行の 3 呼びだけ`(許す製品が peak-sim と本陣の時)・最後の行が `RESULT: PASS`
+- App を本陣に入れる前に打つと、本陣の `git` の発行の行だけが `FAIL` になる。入れてから `sudo bash scripts/factory/setup-key-boundary.sh --check` を打つ
+
+App の token は `workflows` の権を持たない。`.github/workflows/` を変える commit を含む push は GitHub に拒まれる。
 
 ## 0. 始める前の確認
 

@@ -1130,6 +1130,201 @@ restore_failure_reported() { # file holding the previous sudoers
   [ -e "$R/etc/sudoers.d/shogun-factory" ]
 }
 
+# --- push_via_app (push only, not a factory product) ----------------------
+
+register_push() { # id value remote
+  {
+    echo "  - id: $1"
+    echo "    push_via_app: $2"
+    echo "    leak_scan: true"
+    echo "    remote: \"$3\""
+  } >> "$FR/config/projects.yaml"
+}
+
+INSTALLED_TOKEN=/usr/local/lib/shogun-factory/issue-token
+
+# a boundary installed with an issue-token that predates push_via_app; the
+# repository then moves on to the current one
+installed_with_old_issuer() {
+  sed -i -e 's/def allowed_profiles(/def _before_push(/' -e 's/= allowed_profiles(p)$/= _before_push(p)/' \
+    -e 's/entry.get("push_via_app") == ("true", False)/False/' "$FR/scripts/factory/issue-token"
+  run grep -c 'allowed_profiles' "$FR/scripts/factory/issue-token"
+  [ "$output" = 0 ]
+  installed
+  cp "$REPO/scripts/factory/issue-token" "$FR/scripts/factory/issue-token"
+}
+
+# everything but the files --add-project may replace
+untouched() {
+  snapshot | grep -v -e '^/etc/sudoers.d/shogun-factory ' -e '^/etc/shogun-factory/projects.yaml ' \
+    -e "^$INSTALLED_TOKEN " -e '^/run '
+}
+
+@test "--add-project accepts a push_via_app project and allows only its git call" {
+  installed
+  sudoers > "$T/before"
+  register_push self-env true "https://github.com/fake-owner/self-repo.git"
+  local rest token
+  rest="$(untouched)"
+  token="$(sha256sum < "$R$INSTALLED_TOKEN")"
+  add self-env
+  echo "$output"
+  [ "$status" -eq 0 ]
+  local plan="${output%%y で進む*}" result="${output#*y で進む}"
+  [[ "$plan" == *"+ 新しく許す: self-env(profile: git)"* ]]
+  [[ "$plan" == *"鍵・設定・発行の script は変えぬ"* ]]
+  sudoers > "$T/after"
+  diff <(sed -n '/^Cmnd_Alias/,/^Defaults/p' "$T/after") - <<EOF
+Cmnd_Alias SHOGUN_FACTORY_TOKEN = \\
+    $TOKEN self-env git, \\
+    $TOKEN peak-sim git, \\
+    $TOKEN peak-sim gh
+Defaults!SHOGUN_FACTORY_TOKEN !setenv
+EOF
+  cmp <(grep ' peak-sim ' "$T/before") <(grep ' peak-sim ' "$T/after")
+  /usr/sbin/visudo -c -f "$R/etc/sudoers.d/shogun-factory"
+  [[ "$result" == *"PASS  sudo -n -u ghapp issue-token self-env git: "* ]]
+  [[ "$result" == *"PASS  拒まれる: push だけの project: self-env gh"* ]]
+  [[ "$result" == *"PASS  パスワードなしの許可は発行の 3 呼びだけ"* ]]
+  [[ "$result" != *"  FAIL  "* ]]
+  # key, config and issuer are untouched
+  [ "$(untouched)" = "$rest" ]
+  [ "$(sha256sum < "$R$INSTALLED_TOKEN")" = "$token" ]
+  # the same line again, and the full install, keep the same calls
+  add self-env
+  [ "$status" -eq 0 ]
+  cmp "$T/after" <(sudoers)
+  apply "$PEM"
+  [ "$status" -eq 0 ]
+  cmp "$T/after" <(sudoers)
+  no_leftover_tmp
+  no_key_material
+}
+
+@test "after --add-project a push_via_app project really gets a git token and no gh token" {
+  installed
+  register_push self-env true "https://github.com/fake-owner/self-repo.git"
+  add self-env
+  [ "$status" -eq 0 ]
+  sed -i -e 's/^APP_ID=.*/APP_ID=12345/' -e 's/^INSTALLATION_ID=.*/INSTALLATION_ID=67890/' \
+    "$R/etc/shogun-factory/issue-token.conf"
+  : > "$BASE/api/requests.jsonl"
+  run bash "$S" --check
+  echo "$output"
+  [ "$status" -eq 0 ]
+  [ "${lines[-1]}" = "RESULT: PASS" ]
+  [[ "$output" != *"ghs_"* ]]
+  [ "$(wc -l < "$BASE/api/requests.jsonl")" -eq 3 ]
+  [ "$(grep -c '"repositories": \["self-repo"\]' "$BASE/api/requests.jsonl")" -eq 1 ]
+  run --separate-stderr "$BASE/bin/runuser" -u tester -- sudo -k -n -u ghapp "$INSTALLED_TOKEN" self-env gh
+  [ "$status" -ne 0 ]
+  [ -z "$output" ]
+  [ "$(wc -l < "$BASE/api/requests.jsonl")" -eq 3 ]
+  no_key_material
+}
+
+@test "--add-project refuses push_via_app that is false, quoted or without an https remote" {
+  installed
+  cp "$FR/config/projects.yaml" "$T/base.yaml"
+  register_push off false "https://github.com/fake-owner/off.git"
+  register_push quoted '"true"' "https://github.com/fake-owner/quoted.git"
+  add_refused off "is not a factory project"
+  add_refused quoted "is not a factory project"
+  cp "$T/base.yaml" "$FR/config/projects.yaml"
+  register_push ssh true "git@github.com:fake-owner/x.git"
+  add_refused ssh "has no usable remote"
+}
+
+@test "--add-project replaces an issuer too old to read push_via_app, showing the difference first" {
+  installed_with_old_issuer
+  register_push self-env true "https://github.com/fake-owner/self-repo.git"
+  # before anything is added, the check of the old machine still passes
+  run bash "$S" --check
+  echo "$output"
+  [ "$status" -eq 0 ]
+  local rest before
+  rest="$(untouched)"
+  before="$(snapshot | grep -v '^/run ')"
+  add self-env n
+  [ "$status" -eq 1 ]
+  [ "$(snapshot | grep -v '^/run ')" = "$before" ]
+  add self-env
+  echo "$output"
+  [ "$status" -eq 0 ]
+  local plan="${output%%y で進む*}" result="${output#*y で進む}"
+  [[ "$plan" == *"替えるのは次の 3 つだけ"* ]]
+  [[ "$plan" == *"1. 発行の script を正本の版へ差し替える"* ]]
+  [[ "$plan" == *"+def allowed_profiles(entry):"* ]]
+  [[ "$result" == *"OK 1 $R$INSTALLED_TOKEN"* ]]
+  [[ "$result" == *"OK 3 $R/etc/sudoers.d/shogun-factory"* ]]
+  [[ "$result" == *"RESULT: PASS"* ]]
+  [[ "$result" != *"  FAIL  "* ]]
+  cmp "$R$INSTALLED_TOKEN" "$FR/scripts/factory/issue-token"
+  [ "$(stat -c '%a %U:%G' "$R$INSTALLED_TOKEN")" = "755 root:root" ]
+  [ "$(untouched)" = "$rest" ]
+  no_leftover_tmp
+  no_key_material
+}
+
+@test "--add-project: if the sudoers check fails, a replaced issuer goes back too" {
+  installed_with_old_issuer
+  register_push self-env true "https://github.com/fake-owner/self-repo.git"
+  local before
+  before="$(snapshot | grep -v '^/run ')"
+  touch "$FAKE_STATE/visudo_full_fail"
+  add self-env
+  echo "$output"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"発行の script は前の版へ戻した"* ]]
+  [[ "$output" == *"登録簿の写しは前の内容へ戻した"* ]]
+  [[ "$output" != *"RESULT:"* ]]
+  [ "$(snapshot | grep -v '^/run ')" = "$before" ]
+  no_leftover_tmp
+}
+
+@test "--add-project keeps an old issuer when it can already read the project" {
+  installed_with_old_issuer
+  local token
+  token="$(sha256sum < "$R$INSTALLED_TOKEN")"
+  register new-tool true "https://github.com/fake-owner/new-repo.git"
+  register_push self-env true "https://github.com/fake-owner/self-repo.git"
+  add new-tool
+  echo "$output"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"鍵・設定・発行の script は変えぬ"* ]]
+  [ "$(sha256sum < "$R$INSTALLED_TOKEN")" = "$token" ]
+  run grep -c self-env "$R/etc/sudoers.d/shogun-factory"
+  [ "$output" = 0 ]
+}
+
+@test "--add-project stops when a push_via_app project would slip in with another id" {
+  two_products
+  register_push stray true "https://github.com/fake-owner/stray.git"
+  add_refused new-tool "新しく許す製品がある: stray"
+}
+
+@test "--add-project stops when an allowed push-only project would gain the gh call under another id" {
+  installed
+  register_push self-env true "https://github.com/fake-owner/self-repo.git"
+  add self-env
+  [ "$status" -eq 0 ]
+  sed -i 's/push_via_app: true/factory: true/' "$FR/config/projects.yaml"
+  register new-tool true "https://github.com/fake-owner/new-repo.git"
+  add_refused new-tool "許す呼びが増える project がある: self-env:gh"
+}
+
+@test "--check fails when sudoers lets a push-only project issue the gh profile" {
+  installed
+  register_push self-env true "https://github.com/fake-owner/self-repo.git"
+  add self-env
+  [ "$status" -eq 0 ]
+  echo "    (ghapp) NOPASSWD: $TOKEN self-env gh" > "$FAKE_STATE/sudo_extra"
+  run bash "$S" --check
+  echo "$output"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"FAIL  発行の 3 呼びの外にパスワードなしの許可がある"* ]]
+}
+
 @test "--check fails when the registry copy lists a product that sudoers does not" {
   two_products
   cp "$FR/config/projects.yaml" "$R/etc/shogun-factory/projects.yaml"
