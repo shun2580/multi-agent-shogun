@@ -13,7 +13,6 @@ bats_require_minimum_version 1.5.0
 REPO_NAME="example-owner/demo-app"
 APP="demo-factory-bot[bot]"
 PR_URL="https://github.com/example-owner/demo-app/pull/7"
-COMMENT_URL="https://github.com/example-owner/demo-app/pull/7#issuecomment-11"
 
 setup() {
     REPO="$(cd "$BATS_TEST_DIRNAME/../.." && pwd)"
@@ -63,7 +62,7 @@ EOF
 echo "fake_token_for_tests"
 EOF
     # fake gh. Writes are kept as sent.json and change the stored pull request
-    # ($FAKE_API/pull.json) or comment, so that reads show what was written.
+    # ($FAKE_API/pull.json), so that reads show what was written.
     # $FAKE_API/fail.<get|write|readback> makes that call fail ('readback': a
     # read after a write). $FAKE_API/change.after holds a python statement that
     # changes the object p of a read after a write.
@@ -106,12 +105,9 @@ if args[:3] == ["api", "--method", "GET"] and len(args) == 4:
     fail_if("get")
     if wrote:
         fail_if("readback")
-    if args[3] == repo + "/pulls/7":
-        p = load("pull.json")
-    elif args[3] == repo + "/issues/comments/11":
-        p = load("posted.json")
-    else:
+    if args[3] != repo + "/pulls/7":
         unexpected()
+    p = load("pull.json")
     if wrote and os.path.exists(path_of("change.after")):
         exec(open(path_of("change.after")).read())
     answer(p)
@@ -130,10 +126,6 @@ if args[:2] == ["api", "--method"] and args[4:] == ["--input", "-"]:
         p = load("pull.json")
         p["body"] = sent.get("body")
         save("pull.json", p)
-        answer(p)
-    if (method, path) == ("POST", repo + "/issues/7/comments"):
-        p = {"id": 11, "html_url": url + "#issuecomment-11", "user": app, "body": sent.get("body")}
-        save("posted.json", p)
         answer(p)
 unexpected()
 EOF
@@ -177,7 +169,6 @@ pr_write() {
 
 open_it() { pr_write demo open "${1:-ctr-1-thing}" "$BASE/title.txt" "$BASE/body.md"; }
 edit_it() { pr_write demo edit-body 7 "$BASE/body.md"; }
-comment_it() { pr_write demo comment 7 "$BASE/body.md"; }
 
 # writes — number of write requests the fake gh received
 writes() {
@@ -229,7 +220,7 @@ repeat() {
     python3 -c 'import sys; sys.stdout.write(sys.argv[1] * int(sys.argv[2]))' "$1" "$2"
 }
 
-# ── the three commands ───────────────────────────────────────────────────────
+# ── the two commands ─────────────────────────────────────────────────────────
 
 @test "open sends title, head, base of the registry and body, then reads the pull request back" {
     open_it
@@ -251,25 +242,6 @@ repeat() {
     [ "$(sed -n 1p "$FAKE_API/calls.log")" = "api --method GET repos/$REPO_NAME/pulls/7" ]
     [ "$(sed -n 2p "$FAKE_API/calls.log")" = "api --method PATCH repos/$REPO_NAME/pulls/7 --input -" ]
     [ "$(sed -n 3p "$FAKE_API/calls.log")" = "api --method GET repos/$REPO_NAME/pulls/7" ]
-}
-
-@test "comment posts the body, reads the comment back and prints its URL" {
-    comment_it
-    [ "$status" -eq 0 ]
-    [ "$output" = "$COMMENT_URL" ]
-    sent_is '{"body": body}'
-    [ "$(wc -l < "$FAKE_API/calls.log")" -eq 3 ]
-    [ "$(sed -n 1p "$FAKE_API/calls.log")" = "api --method GET repos/$REPO_NAME/pulls/7" ]
-    [ "$(sed -n 2p "$FAKE_API/calls.log")" = "api --method POST repos/$REPO_NAME/issues/7/comments --input -" ]
-    [ "$(sed -n 3p "$FAKE_API/calls.log")" = "api --method GET repos/$REPO_NAME/issues/comments/11" ]
-}
-
-@test "comment is allowed on a Dependabot pull request" {
-    pull 'p["user"]["login"] = "dependabot[bot]"'
-    comment_it
-    [ "$status" -eq 0 ]
-    [ "$output" = "$COMMENT_URL" ]
-    [ "$(writes)" -eq 1 ]
 }
 
 @test "line ends changed by the server do not count as a difference" {
@@ -307,18 +279,10 @@ repeat() {
     [ ! -e "$FAKE_API/calls.log" ]
 }
 
-@test "comment sends nothing when the gate matches the body" {
-    printf 'about zebrafruit\n' > "$BASE/body.md"
-    comment_it
-    stopped "body line 1: internal-word"
-    [[ "${stderr,,}" != *"zebrafruit"* ]]
-    [ ! -e "$FAKE_API/calls.log" ]
-}
-
 @test "sends nothing when the body holds the shape of a user name" {
     # the name of the throwaway home directory counts as a user name
     printf 'the log is in /home/zz-fixture-dir/log\n' > "$BASE/body.md"
-    comment_it
+    edit_it
     stopped "body line 1: user-or-host"
     [[ "$stderr" != *"zz-fixture-dir/log"* ]]
 }
@@ -340,8 +304,6 @@ repeat() {
     stopped "the leak gate cannot judge"
     edit_it
     stopped "the leak gate cannot judge"
-    comment_it
-    stopped "the leak gate cannot judge"
     [ ! -e "$FAKE_API/calls.log" ]
 }
 
@@ -358,7 +320,13 @@ repeat() {
 
 @test "an unknown command stops" {
     pr_write demo merge 7 "$BASE/body.md"
-    wrong_usage "the command must be one of: open, edit-body, comment"
+    wrong_usage "the command must be one of: open, edit-body"
+}
+
+@test "comment is not a command: exit 2 and nothing is sent" {
+    pr_write demo comment 7 "$BASE/body.md"
+    wrong_usage "the command must be one of: open, edit-body"
+    [ ! -e "$FAKE_API/sent.json" ]
 }
 
 @test "a wrong number of arguments stops" {
@@ -366,8 +334,8 @@ repeat() {
     wrong_usage "a project_id and a command are required"
     pr_write demo open ctr-1-thing "$BASE/body.md"
     wrong_usage "open takes 3 arguments (found 2)"
-    pr_write demo comment 7 "$BASE/body.md" extra
-    wrong_usage "comment takes 2 arguments (found 3)"
+    pr_write demo edit-body 7 "$BASE/body.md" extra
+    wrong_usage "edit-body takes 2 arguments (found 3)"
 }
 
 @test "a PR number that is not a positive integer stops" {
@@ -407,46 +375,44 @@ repeat() {
     stopped "the body file is empty"
     edit_it
     stopped "the body file is empty"
-    comment_it
-    stopped "the body file is empty"
     [ ! -e "$FAKE_API/calls.log" ]
 }
 
 @test "a body of 60000 bytes is sent, one of 60001 is not" {
     repeat x 60001 > "$BASE/body.md"
-    comment_it
+    edit_it
     stopped "longer than 60000 bytes"
     repeat x 60000 > "$BASE/body.md"
-    comment_it
+    edit_it
     [ "$status" -eq 0 ]
 }
 
 @test "the limit of the body counts bytes, not characters" {
     repeat é 30001 > "$BASE/body.md"
-    comment_it
+    edit_it
     stopped "longer than 60000 bytes"
 }
 
 @test "sends nothing when the body file is missing" {
-    pr_write demo comment 7 "$BASE/none.md"
+    pr_write demo edit-body 7 "$BASE/none.md"
     stopped "cannot read the body file"
 }
 
 # ── registry ─────────────────────────────────────────────────────────────────
 
 @test "sends nothing for a project that is not usable in the registry" {
-    pr_write unknown comment 7 "$BASE/body.md"
+    pr_write unknown edit-body 7 "$BASE/body.md"
     stopped "is not in the registry"
-    pr_write plain comment 7 "$BASE/body.md"
+    pr_write plain edit-body 7 "$BASE/body.md"
     stopped "not a factory project"
-    pr_write noapp comment 7 "$BASE/body.md"
+    pr_write noapp edit-body 7 "$BASE/body.md"
     stopped "no usable 'app_login'"
     pr_write nobranch open ctr-1-thing "$BASE/title.txt" "$BASE/body.md"
     stopped "no usable 'default_branch'"
     [ ! -e "$FAKE_API/calls.log" ]
 }
 
-# ── the target of edit-body and comment ──────────────────────────────────────
+# ── the target of edit-body ──────────────────────────────────────────────────
 
 @test "edit-body stops on a pull request of a person" {
     pull 'p["user"] = {"login": "example-owner", "type": "User"}'
@@ -460,20 +426,15 @@ repeat() {
     stopped "was not opened by $APP"
 }
 
-@test "comment stops on a pull request of a person or of another bot" {
-    pull 'p["user"] = {"login": "example-owner", "type": "User"}'
-    comment_it
-    stopped "was not opened by $APP or dependabot[bot]"
+@test "edit-body stops on a pull request of another bot" {
     pull 'p["user"]["login"] = "other-bot[bot]"'
-    comment_it
-    stopped "was not opened by"
+    edit_it
+    stopped "was not opened by $APP"
 }
 
 @test "a user account that carries the name of the App stops" {
     pull 'p["user"]["type"] = "User"'
     edit_it
-    stopped "was not opened by"
-    comment_it
     stopped "was not opened by"
 }
 
@@ -482,7 +443,7 @@ repeat() {
     edit_it
     stopped "does not belong to"
     pull 'p["number"] = 8'
-    comment_it
+    edit_it
     stopped "is not pull request #7"
 }
 
@@ -507,16 +468,16 @@ repeat() {
     incomplete "not as expected: body"
 }
 
-@test "comment fails when the comment read back differs" {
-    printf 'p["body"] = "other"; p["user"]["login"] = "other-bot[bot]"\n' > "$FAKE_API/change.after"
-    comment_it
-    incomplete "not as expected: author, body"
-    [[ "$stderr" == *"$COMMENT_URL"* ]]
+@test "edit-body fails when the author read back is not the App" {
+    printf 'p["user"]["login"] = "other-bot[bot]"\n' > "$FAKE_API/change.after"
+    edit_it
+    incomplete "not as expected: author"
+    [[ "$stderr" == *"$PR_URL"* ]]
 }
 
 @test "fails and says the write was made when it cannot be read back" {
     : > "$FAKE_API/fail.readback"
-    comment_it
+    edit_it
     incomplete "HTTP 502"
 }
 
@@ -533,8 +494,6 @@ repeat() {
     : > "$FAKE_API/fail.get"
     edit_it
     stopped "HTTP 502"
-    comment_it
-    stopped "HTTP 502"
 }
 
 @test "says a write may have been made when the write fails, and does not repeat it" {
@@ -549,7 +508,7 @@ repeat() {
 }
 
 @test "does not print the token" {
-    comment_it
+    edit_it
     [ "$status" -eq 0 ]
     [[ "$output$stderr" != *"fake_token_for_tests"* ]]
 }

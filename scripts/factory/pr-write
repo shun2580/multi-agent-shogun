@@ -1,16 +1,15 @@
 #!/usr/bin/python3 -I
-"""pr-write: open a pull request of a factory product, edit its body or comment on it.
+"""pr-write: open a pull request of a factory product or replace its body.
 
 Usage: pr-write <project_id> open <head branch> <title file> <body file>
        pr-write <project_id> edit-body <PR number> <body file>
-       pr-write <project_id> comment <PR number> <body file>
 
   open       open a pull request from the head branch into the 'default_branch'
              of the registry. Only a contract branch is accepted as the head:
              ctr-<number>-<name> (lower case letters, digits and '-').
   edit-body  replace the body of a pull request that the GitHub App opened.
-  comment    post a comment on a pull request that the GitHub App or
-             dependabot[bot] opened.
+
+Comments on a pull request are not written here (see scripts/factory/ai-review).
 
 The title file holds one line of at most 200 characters. The body file must not
 be empty and may hold at most 60000 bytes.
@@ -24,19 +23,18 @@ read or judged stops here (fail-closed):
     '<name>[bot]')
   - the title and the body pass the rules of
     scripts/githooks/common/leak_gate.py (a matched text is never printed)
-  - edit-body and comment: the pull request belongs to that repository and was
-    opened by a Bot account named above
+  - edit-body: the pull request belongs to that repository and was opened by
+    the Bot account of that GitHub App
 
 After the write, what was written is read back with GET: its author must be the
-GitHub App, and the title and body (open) or the body (edit-body, comment) must
-be what was sent. If not, this fails and says that the write was made; nothing
+GitHub App, and the title and body (open) or the body (edit-body) must be what
+was sent. If not, this fails and says that the write was made; nothing
 is sent a second time.
 
 GitHub is read and written only through scripts/factory/gh-factory (a
 short-lived GitHub App token).
 
-On success the only line on standard output is '<number> <url>' (open,
-edit-body) or the URL of the comment (comment).
+On success the only line on standard output is '<number> <url>'.
 
 Overrides for tests: SHOGUN_FACTORY_REGISTRY (same variable as worktree.sh) and
 SHOGUN_LEAK_WORDS_FILE (same variable as leak_gate.py).
@@ -57,12 +55,10 @@ import yaml
 NAME = "pr-write"
 USAGE = (
     "usage: %(name)s <project_id> open <head branch> <title file> <body file>\n"
-    "       %(name)s <project_id> edit-body <PR number> <body file>\n"
-    "       %(name)s <project_id> comment <PR number> <body file>"
+    "       %(name)s <project_id> edit-body <PR number> <body file>"
 ) % {"name": NAME}
 # subcommand -> number of arguments after it
-COMMANDS = {"open": 3, "edit-body": 2, "comment": 2}
-DEPENDABOT_LOGIN = "dependabot[bot]"
+COMMANDS = {"open": 3, "edit-body": 2}
 MAX_TITLE = 200  # characters
 MAX_BODY = 60000  # bytes
 API_TIMEOUT_SECONDS = 60
@@ -255,7 +251,7 @@ def is_pull_url(url):
     return isinstance(url, str) and url.startswith("https://") and not any(c.isspace() for c in url)
 
 
-def check_target(project_id, owner, repo, number, allowed_authors):
+def check_target(project_id, owner, repo, number, app_login):
     """Read the pull request that is about to be written to and judge it. Return its URL."""
     path = "repos/%s/%s/pulls/%d" % (owner, repo, number)
     pull = api_get(project_id, path)
@@ -266,8 +262,8 @@ def check_target(project_id, owner, repo, number, allowed_authors):
     full_name = base_repo.get("full_name") if isinstance(base_repo, dict) else None
     if not isinstance(full_name, str) or full_name.lower() != ("%s/%s" % (owner, repo)).lower():
         raise Stop("pull request #%d does not belong to %s/%s" % (number, owner, repo))
-    if login_of(pull) not in allowed_authors:
-        raise Stop("pull request #%d was not opened by %s" % (number, " or ".join(allowed_authors)))
+    if login_of(pull) != app_login:
+        raise Stop("pull request #%d was not opened by %s" % (number, app_login))
     url = pull.get("html_url")
     if not is_pull_url(url):
         raise Stop("the response for %s has no URL" % path)
@@ -327,7 +323,7 @@ def open_pull(project_id, owner, repo, base, app_login, head, title_file, body_f
 def edit_body(project_id, owner, repo, app_login, number, body_file):
     body = read_body(body_file)
     check_leaks([("body", body)])
-    url = check_target(project_id, owner, repo, number, (app_login,))
+    url = check_target(project_id, owner, repo, number, app_login)
     path = "repos/%s/%s/pulls/%d" % (owner, repo, number)
     try:
         pull = api_write(project_id, "PATCH", path, {"body": body})
@@ -340,32 +336,13 @@ def edit_body(project_id, owner, repo, app_login, number, body_file):
     return "%d %s" % (number, url)
 
 
-def comment(project_id, owner, repo, app_login, number, body_file):
-    body = read_body(body_file)
-    check_leaks([("body", body)])
-    check_target(project_id, owner, repo, number, (app_login, DEPENDABOT_LOGIN))
-    path = "repos/%s/%s/issues/%d/comments" % (owner, repo, number)
-    try:
-        posted = api_write(project_id, "POST", path, {"body": body})
-        comment_id, url = posted.get("id"), posted.get("html_url")
-        if type(comment_id) is not int or comment_id < 1 or not is_pull_url(url):
-            raise Stop("POST %s: the response has no comment id and URL" % path)
-    except Stop as reason:
-        raise unsure_write(reason, "pull request #%d" % number)
-    after_write("a comment was posted on pull request #%d (%s)" % (number, url),
-                lambda: read_back(project_id, "repos/%s/%s/issues/comments/%d" % (owner, repo, comment_id),
-                                  app_login, {"body": body}))
-    return url
-
-
 def pr_write(project_id, command, arguments):
     registry = os.environ.get("SHOGUN_FACTORY_REGISTRY") \
         or os.path.join(BASE_ROOT, "config", "projects.yaml")
     owner, repo, base, app_login = load_project(registry, project_id)
     if command == "open":
         return open_pull(project_id, owner, repo, base, app_login, *arguments)
-    write = edit_body if command == "edit-body" else comment
-    return write(project_id, owner, repo, app_login, *arguments)
+    return edit_body(project_id, owner, repo, app_login, *arguments)
 
 
 def main(argv):
