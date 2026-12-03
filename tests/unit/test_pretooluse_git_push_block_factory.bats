@@ -79,7 +79,7 @@ setup_file() {
     ln -sfn "$FX/self" "$FX/worktrees/prodrepo/ctr-99"
     # push の行き先の上書きを試す作業場所(上書きは各試験が入れる。1 試験 1 repo)
     local n
-    for n in 20 21 22 23 24 25 26; do
+    for n in 20 21 22 23 24 25 26 27 28; do
         mk_main "ov$n" "https://github.com/lord/ov$n.git" yes
         mk_wt "ov$n" "ctr-$n" "ctr-$n-x"
     done
@@ -97,7 +97,7 @@ projects:
   - {id: resethelper,  factory: true,  remote: "https://github.com/lord/resethelper.git"}
   - {id: self,         factory: true,  remote: "https://github.com/lord/self.git"}   # 登録簿が誤って true でも hook は通さぬ、の試験
 EOF
-    for n in 20 21 22 23 24 25 26; do
+    for n in 20 21 22 23 24 25 26 27 28; do
         echo "  - {id: ov$n, factory: true, remote: \"https://github.com/lord/ov$n.git\"}" >> "$FX/projects.yaml"
     done
     printf 'projects: [ {id: x, factory: true\n' > "$FX/projects_broken.yaml"
@@ -543,6 +543,20 @@ before_after() {
     git -C "$FX/main/resethelper" config branch.ctr-6-x.merge refs/heads/ctr-6-x
     run_hook "git push origin ctr-6-x" "$WT/resethelper/ctr-6" on_open
     assert_allow
+}
+
+@test "O9: pushurl が2つ(1つ目は登録簿の HTTPS・2つ目は SSH)だと止まる" {
+    local wt="$WT/ov27/ctr-27"
+    git -C "$wt" config --add remote.origin.pushurl https://github.com/lord/ov27.git
+    run_hook "git push origin ctr-27-x" "$wt" on_open
+    assert_allow
+    git -C "$wt" config --add remote.origin.pushurl git@github-lord:lord/ov27.git
+    run_hook "git push origin ctr-27-x" "$wt" on_open
+    assert_deny
+}
+
+@test "O10: pushurl が無く url が2つ(2つ目は SSH)でも止まる" {
+    before_after 28 --add remote.origin.url git@github-lord:lord/ov28.git
 }
 
 # ───────────── T: 時間切れ(python 全体の timeout) ─────────────

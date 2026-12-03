@@ -275,8 +275,8 @@ if not any(GIT_PUSH_RE.search(seg) for seg in segments):
 #  (1) 呼び全体が `git [-C <dir>] push [-u] origin ctr-<N>-<名>` の1文だけ(&& ; | $ " 等を含めば不一致)
 #  (2) 実効の作業場所(-C の dir、無ければ payload の cwd)の git toplevel が
 #      <FACTORY_ROOT>/<repo>/ctr-<N> であり、ブランチ名が ctr-<N>-… で今の HEAD と一致
-#  (3) その repo の push 先(`git remote get-url --push origin`)が、登録簿の factory: true の
-#      project の remote(HTTPS)とちょうど1件一致し、URL の repo 名が <repo> と一致
+#  (3) その repo の push 先(`git remote get-url --push --all origin`)がちょうど1つで、登録簿の
+#      factory: true の project の remote(HTTPS)とちょうど1件一致し、URL の repo 名が <repo> と一致
 #  (4) 将軍の本陣 repo(SCRIPT_DIR の .git)は、登録簿に何と書いてあっても通さない
 #  (5) 実効の credential.helper の並びが、最後の空値(並びの消去)の後に shogun-factory の helper 1つだけ
 #  (6) 実効の設定(system/global/local/worktree/include の全層)に、push の行き先を替え得る
@@ -323,7 +323,11 @@ def factory_push_allowed(cmd, pl):
         common = os.path.realpath(os.path.join(top, _git(top, "rev-parse", "--git-common-dir")))
         if common == os.path.join(self_dir, ".git") or top.startswith(self_dir + "/"):
             return False
-        url = _git(top, "remote", "get-url", "--push", "origin")
+        # --all: git pushes to every push URL, so a second one (e.g. an SSH one) must not slip through
+        urls = _git(top, "remote", "get-url", "--push", "--all", "origin").split("\n")
+        if len(urls) != 1:
+            return False
+        url = urls[0]
         if not url.startswith("https://github.com/") or url.rsplit("/", 1)[-1] != repo + ".git":
             return False
         import yaml
