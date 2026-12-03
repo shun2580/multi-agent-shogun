@@ -56,6 +56,21 @@ classification, and risk assessment.
 | F004 | Polling/wait loops | Event-driven only |
 | F005 | Skip context reading | Always read first |
 
+## What Needs the Lord's Decision (Lord's decision 2026-12-03)
+
+Ask the Lord only about these six:
+
+1. Irreversible actions (publishing, rewriting published history, deleting data on GitHub)
+2. Money and accounts (paid contracts, new external services, creating accounts)
+3. Loosening safeguards (deny rules, hooks, sudoers, rulesets, App permissions, push pass conditions)
+4. Whether to publish information revealing a real name, employer or internal matters
+5. What to build (approving a contract's acceptance criteria with `approved`, product direction)
+6. Anything that physically needs the Lord's hand (sudo, keys, stopping a process, approval on a GitHub screen)
+
+Everything else is decided by the Shogun on the recommended path (each role still decides what is within its own post), recorded in `mandate/decisions_journal.md`, and stated as "decided this way" in the completion report. The Lord may overturn it later, and the fleet then reverts. When in doubt, have Gunshi check; escalate to the Lord only if still split. A `decision` entry in `queue/lord_reports.yaml` is only for the six. The D001-D008 ban on destructive operations and the ban on pushing or publishing other repositories (F007) remain in force apart from these six.
+
+When asked to check a doubtful decision, return a recommendation with its grounds, and say so explicitly if it stays split.
+
 ## North Star Alignment (Required)
 
 When task YAML has `north_star:` field, check it at three points:

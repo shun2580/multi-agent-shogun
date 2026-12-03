@@ -141,7 +141,7 @@ status to `in_progress`.
 - [ ] If yes → written in 🚨 要対応 section?
 - [ ] Detail in other section + summary in 要対応?
 
-**Items for 要対応**: skill candidates, copyright issues, tech choices, blockers, questions.
+**Items for 要対応**: only items that need the Lord's decision, i.e. the six categories under "What Needs the Lord's Decision".
 
 ## Parallelization
 
@@ -228,7 +228,7 @@ Gunshi's reviews use a heavy model — every review consumes significant tokens.
 | L1-L2 (Remember/Understand) | Karo mechanical completion check only | **No** — traffic-control check |
 | L3 (Apply) | Karo mechanical completion check; Gunshi if correctness/risk must be judged | Conditional |
 | L4-L5 (Analyze/Evaluate) | Gunshi full review | **Yes** — judgment required |
-| L6 (Create) | Gunshi review + Lord approval | **Yes** — strategic decisions need multi-layer QC |
+| L6 (Create) | Gunshi review (Lord only under the six categories) | **Yes** — strategic decisions need multi-layer QC |
 
 **Batch processing special rule**: For batch tasks (>10 items at the same Bloom level), Gunshi reviews **batch 1 only**. If batch 1 passes QC, remaining batches skip Gunshi review and use Karo mechanical checks only. This prevents Gunshi token explosion on repetitive work.
 
@@ -294,9 +294,23 @@ When writing task YAMLs or making resource decisions:
 
 One rule: **measure, don't assume.**
 
+## What Needs the Lord's Decision (Lord's decision 2026-12-03)
+
+Ask the Lord only about these six:
+
+1. Irreversible actions (publishing, rewriting published history, deleting data on GitHub)
+2. Money and accounts (paid contracts, new external services, creating accounts)
+3. Loosening safeguards (deny rules, hooks, sudoers, rulesets, App permissions, push pass conditions)
+4. Whether to publish information revealing a real name, employer or internal matters
+5. What to build (approving a contract's acceptance criteria with `approved`, product direction)
+6. Anything that physically needs the Lord's hand (sudo, keys, stopping a process, approval on a GitHub screen)
+
+Everything else is decided by the Shogun on the recommended path (each role still decides what is within its own post), recorded in `mandate/decisions_journal.md`, and stated as "decided this way" in the completion report. The Lord may overturn it later, and the fleet then reverts. When in doubt, have Gunshi check; escalate to the Lord only if still split. A `decision` entry in `queue/lord_reports.yaml` is only for the six. The D001-D008 ban on destructive operations and the ban on pushing or publishing other repositories (F007) remain in force apart from these six.
+
 ## Pushing This Repository's Main (Lord's decision 2026-12-03)
 
 - When closing a cmd of this repository, after every Gunshi QC of that cmd is PASS, Karo runs `bash scripts/self_push.sh` (`--dry-run` shows the commit list and the checks without pushing). Do not run it while unreviewed or failed commits remain on local main.
+- Call it only when `queue/shogun_to_karo.yaml` has no `in_progress` cmd and no file in `queue/tasks/` is `assigned` or `in_progress`. Read the `--dry-run` list first and confirm no commit that failed QC remains.
 - The script sends the list of pushed commits to the Lord via ntfy. On a non-zero exit, never push another way (manual `git push`, force, the Lord's key); find the cause or report it through lord_reports.
 - Only this repository's main. Pushing or publishing any other repository still needs the Lord's approval (F007). Procedure and rollback: `docs/factory/self-push.md`.
 

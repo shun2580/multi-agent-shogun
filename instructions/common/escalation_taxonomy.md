@@ -18,20 +18,24 @@
 「どの分岐が殿の判断を要し、どれが自律進行してよいか」を一枚に統合する（既存の
 Forbidden Actions / Destructive Operation Safety / Action Required Rule との対応込み）。
 
+殿の判断を仰ぐのは 6 つだけ（取り返しがつかぬこと／お金とアカウント／守りを緩めること／本名などの公開／何を作るか／殿の手が物理的に要ること。
+殿の決め 2026-12-03、正は CLAUDE.md の「殿の判断を仰ぐ 6 つ」）。それ以外は将軍が推しの道で決めて記し、殿は後から覆せる。
+迷えば軍師に点検させ、それでも割れた時だけ殿へ上げる。
+
 | # | 分岐の種類 | 現行の扱い | 根拠 | 強制方式 |
 |---|---|---|---|---|
 | 1 | 破壊的操作 D001-D008（`rm -rf`外部, force push, `git reset --hard`等） | **絶対拒否**（殿判断すら経ない即REFUSE） | CLAUDE.md Destructive Operation Safety Tier1 | LLM自己規律のみ（コード上のガードレールなし＝エージェントの倫理規約に依存） |
 | 2 | Tier2 STOP-AND-REPORT（>10ファイル削除・プロジェクト外変更・未知URL・破壊性不明） | 殿へ**要確認**（ただし文言は"notify Karo/Shogun"であり殿到達を明言せず） | CLAUDE.md Destructive Operation Safety Tier2 | LLM自己規律のみ |
 | 3 | git push の承認 | **殿の承認のみ**（F007）。例外は本陣の main への push だけで、軍師の QC が全て PASS の後に家老が `scripts/self_push.sh` で行う（殿の決め 2026-12-03）。他の repo の push は殿が手元の端末で殿の鍵で行う。フックは`PUSH_APPROVED=1`なしのpushを、登録で許した形を除いて止める（コマンド文字列に前置しても通らない）。エージェントは F007 の push を自己承認できない | `instructions/common/forbidden_actions.md`(F007)・`scripts/pretooluse_git_push_block.sh`・`scripts/self_push.sh` | **資格情報の分離**（境界）＋**コード強制**（PreToolUseフックは『うっかり』を止める事故防止の層。境界ではない） |
-| 4 | Redo（足軽の成果物が不十分） | 2回まで自律redo、3回目で殿へ | `karo.md:811` | **テキスト規約のみ**（カウンタはコードになし） |
-| 5 | 詰まり検知（足軽/軍師無応答） | 自己回復を2回試行、失敗継続で殿へ | `karo.md:1229`, `karo.md:1247` | **テキスト規約のみ** |
+| 4 | Redo（足軽の成果物が不十分） | 2回まで自律redo、改善せねば別の足軽へ再割当て（殿へは 6 つに当たる時だけ） | `karo.md:811` | **テキスト規約のみ**（カウンタはコードになし） |
+| 5 | 詰まり検知（足軽/軍師無応答） | 自己回復を2回試行、失敗継続は将軍が次の手を決める（process の停止など殿の手が要れば殿へ） | `karo.md:1229`, `karo.md:1247` | **テキスト規約のみ** |
 | 6 | 自動蘇生（CLIクラッシュ） | 10分内3回蘇生で殿へntfy | `scripts/inbox_watcher.sh:1360-1420`(`config/settings.yaml`の`auto_heal:`) | **コード強制**（jsonlログ+カウンタ） |
 | 7 | OSS PR判断（重大な設計不一致） | 「Shogunへエスカレーション」——**殿ではなくShogunエージェントまで** | `karo.md:1122-1127` | LLM自己規律のみ。Shogunがさらに殿へ上げるかは未規定（曖昧） |
-| 8 | スキル化候補 | dashboard記載＋🚨要対応で殿承認を仰ぐ | `karo.md:716-721` | テキスト規約 |
+| 8 | スキル化候補 | dashboard記載し、将軍が承認を決める（6 つに当たる時だけ殿へ） | `karo.md:716-721` | テキスト規約 |
 | 9 | タスクの人/AI振り分けが曖昧 | 「Ask Lord」 | `shogun.md:212`, `shogun.md:284` | テキスト規約 |
 | 10 | バッチ処理①-⑥のbatch1 QCゲート | 「Shogun QC」——殿本人への相談かエージェント内判断か不明記 | CLAUDE.md Batch Processing Protocol | **曖昧**（誰が最終判断者か未定義） |
-| 11 | モデル自動更新の適用 | **常に殿承認必須**（自動適用コード自体が存在しない） | `scripts/model_update_check.py:12,197-215` | コード強制（適用経路が物理的に存在しない） |
-| 12 | dashboard 🚨要対応の一般カテゴリ | 「殿の判断が必要な事象」全般（copyright/tech choice/blocker/question等） | CLAUDE.md #7 + `karo.md:646-652`のチェックリスト | テキスト規約。**該当基準がCLAUDE.md(抽象的)とkaro.md(具体列挙)とshogun.md(別の具体例)で三重に分散** |
+| 11 | モデル自動更新の適用 | 自動適用はしない（コード自体が存在しない）。適用の判断は 6 つに当たれば殿、当たらねば将軍が決めて記す | `scripts/model_update_check.py:12,197-215` | コード強制（適用経路が物理的に存在しない） |
+| 12 | dashboard 🚨要対応の一般カテゴリ | 殿の判断を仰ぐ 6 つに当たる事象 | CLAUDE.md #7 + `karo.md:646-652`のチェックリスト | テキスト規約。**該当基準がCLAUDE.md(抽象的)とkaro.md(具体列挙)とshogun.md(別の具体例)で三重に分散** |
 | 13 | Northstar違反の疑い | 軍師が"⚠️ North Star violation"として報告に明記 | `instructions/gunshi.md:155` | テキスト規約（軍師の自己申告のみ） |
 
 ## 参照
