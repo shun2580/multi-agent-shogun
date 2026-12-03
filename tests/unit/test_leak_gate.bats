@@ -342,6 +342,19 @@ EOF
     assert_no_leak_in_output
 }
 
+@test "26) pre-push の通しの 1 行は、関門が通した push でだけ出る(止めた push では出ぬ)" {
+    commit_in "$PRODUCT" w.txt "clean" "add w"
+    sha="$(git -C "$PRODUCT" rev-parse HEAD)"
+    run git -C "$PRODUCT" push origin main
+    [ "$status" -eq 0 ]
+    [ "$(grep '^pre-push: passed ' <<< "$output")" = "pre-push: passed origin $PRODUCT.remote.git refs/heads/main ${sha:0:12}" ]
+    commit_in "$PRODUCT" x.txt "internal $DUMMY_WORD" "add x"
+    run git -C "$PRODUCT" push origin main
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"internal-word"* ]]
+    ! grep -q '^pre-push: passed ' <<< "$output"
+}
+
 @test "25) leak_gate.py は python の構文が通り、語の一覧・利用者名・値をファイルに持たぬ" {
     python3 -I -c "import ast,sys; ast.parse(open(sys.argv[1]).read())" "$COMMON_DIR/leak_gate.py"
     ! grep -q -i -F -- "$USER_NAME" "$COMMON_DIR/leak_gate.py"

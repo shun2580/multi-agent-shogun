@@ -368,6 +368,177 @@ exit 3'
     [[ "$output" == *"NTFY_TOPIC"* ]]
 }
 
+# ---------------- 通しの 1 行 ----------------
+
+ZERO_SHA="0000000000000000000000000000000000000000"
+
+passed_lines() { grep '^pre-push: passed ' <<< "$output" || true; }
+
+# git を介さず写しの pre-push を直に呼ぶ(URL の形を自由に試すため。繋ぎには行かぬ)。$1=remote の名 $2=URL $3=stdin の1行
+run_hook() {
+    run bash -c 'cd "$1" && printf "%s\n" "$5" | "$2" "$3" "$4"' _ "$WORK" "$GHOOKS/pre-push" "$1" "$2" "$3"
+}
+
+@test "23) 通る push は 1 行だけ出す(remote の名・URL・ref・先端の hash 12 桁)・標準出力ではなく標準エラー" {
+    commit_file a.txt "hello" "add a"
+    sha="$(git -C "$WORK" rev-parse HEAD)"
+    run git -C "$WORK" push origin main
+    [ "$status" -eq 0 ]
+    [ "$(passed_lines)" = "pre-push: passed origin $REMOTE refs/heads/main ${sha:0:12}" ]
+    # 直に呼んで標準出力と標準エラーを分けて見る
+    printf 'refs/heads/main %s refs/heads/main %s\n' "$sha" "$ZERO_SHA" \
+        | (cd "$WORK" && "$GHOOKS/pre-push" origin "$REMOTE" > "$T/out" 2> "$T/err")
+    [ ! -s "$T/out" ]
+    [ "$(cat "$T/err")" = "pre-push: passed origin $REMOTE refs/heads/main ${sha:0:12}" ]
+}
+
+@test "23b) repo 側の入口(scripts/githooks/pre-push)経由でも 1 行だけ出る" {
+    git -C "$WORK" config core.hooksPath "$PROJECT_ROOT/scripts/githooks"
+    commit_file a.txt "hello" "add a"
+    sha="$(git -C "$WORK" rev-parse HEAD)"
+    run git -C "$WORK" push origin main
+    [ "$status" -eq 0 ]
+    [ "$(passed_lines)" = "pre-push: passed origin $REMOTE refs/heads/main ${sha:0:12}" ]
+}
+
+@test "23c) ref ごとに 1 行ずつ出る" {
+    commit_file a.txt "hello" "add a"
+    sha="$(git -C "$WORK" rev-parse HEAD)"
+    git -C "$WORK" branch other
+    run git -C "$WORK" push origin main other
+    [ "$status" -eq 0 ]
+    [ "$(passed_lines | wc -l)" -eq 2 ]
+    passed_lines | grep -qx -F "pre-push: passed origin $REMOTE refs/heads/main ${sha:0:12}"
+    passed_lines | grep -qx -F "pre-push: passed origin $REMOTE refs/heads/other ${sha:0:12}"
+}
+
+@test "24) URL の user:pass@ は出ない(remote の名が URL の時も)" {
+    commit_file a.txt "hello" "add a"
+    sha="$(git -C "$WORK" rev-parse HEAD)"
+    line="refs/heads/main $sha refs/heads/main $ZERO_SHA"
+    url="https://zzuser:zzpass-0001@example.invalid/owner/repo.git"
+    want="https://example.invalid/owner/repo.git"
+    run_hook origin "$url" "$line"
+    [ "$status" -eq 0 ]
+    [ "$(passed_lines)" = "pre-push: passed origin $want refs/heads/main ${sha:0:12}" ]
+    [[ "$output" != *zzuser* && "$output" != *zzpass* ]]
+    run_hook "$url" "$url" "$line"
+    [ "$status" -eq 0 ]
+    [ "$(passed_lines)" = "pre-push: passed $want $want refs/heads/main ${sha:0:12}" ]
+    [[ "$output" != *zzuser* && "$output" != *zzpass* ]]
+}
+
+@test "24b) userinfo の他の形(token だけ・@ を含む password・ssh・scp 形・transport::)も除き、path の @ は残す" {
+    commit_file a.txt "hello" "add a"
+    sha="$(git -C "$WORK" rev-parse HEAD)"
+    line="refs/heads/main $sha refs/heads/main $ZERO_SHA"
+    while read -r url want; do
+        run_hook origin "$url" "$line"
+        [ "$status" -eq 0 ]
+        [ "$(passed_lines)" = "pre-push: passed origin $want refs/heads/main ${sha:0:12}" ] || { echo "form: $want / got: $output"; false; }
+    done <<'EOF'
+https://zzonlytoken@example.invalid/o/r.git https://example.invalid/o/r.git
+https://zzuser:zz@pw@example.invalid:8443/o/r.git https://example.invalid:8443/o/r.git
+ssh://zzuser@example.invalid/o/r.git ssh://example.invalid/o/r.git
+zzuser@example.invalid:o/r.git example.invalid:o/r.git
+zzuser:zzpw@example.invalid:o/r.git example.invalid:o/r.git
+helper::https://zzuser:zzpw@example.invalid/o/r.git helper::https://example.invalid/o/r.git
+https://example.invalid/o/r@v1.git https://example.invalid/o/r@v1.git
+/srv/zz@host:dir/r.git /srv/zz@host:dir/r.git
+EOF
+}
+
+@test "24c) URL そのものに置場の値がある時は URL を伏せる" {
+    commit_file a.txt "hello" "add a"
+    sha="$(git -C "$WORK" rev-parse HEAD)"
+    run_hook origin "https://example.invalid/$DUMMY_TOKEN/r.git" "refs/heads/main $sha refs/heads/main $ZERO_SHA"
+    [ "$status" -eq 0 ]
+    [ "$(passed_lines)" = "pre-push: passed origin <withheld: contains a secret value> refs/heads/main ${sha:0:12}" ]
+    [[ "$output" != *"$DUMMY_TOKEN"* ]]
+}
+
+@test "25) 消す ref は hash の代わりに deleted・名に置場の値がある削除は ref 名を伏せる" {
+    git -C "$WORK" checkout -q -b feature
+    commit_file c.txt "clean" "add c"
+    git -C "$WORK" push -q origin feature
+    run git -C "$WORK" push origin --delete feature
+    [ "$status" -eq 0 ]
+    [ "$(passed_lines)" = "pre-push: passed origin $REMOTE refs/heads/feature deleted" ]
+    run_hook origin "$REMOTE" "(delete) $ZERO_SHA refs/heads/br-$DUMMY_TOKEN $(git -C "$WORK" rev-parse HEAD)"
+    [ "$status" -eq 0 ]
+    [ "$(passed_lines)" = "pre-push: passed origin $REMOTE <ref withheld: contains a secret value> deleted" ]
+    [[ "$output" != *"$DUMMY_TOKEN"* ]]
+}
+
+@test "26) 何も送らぬ push は nothing to push の 1 行" {
+    run git -C "$WORK" push origin main
+    [ "$status" -eq 0 ]
+    [ "$(passed_lines)" = "pre-push: passed origin nothing to push" ]
+}
+
+@test "27a) 拒む push(秘匿値・置場なし・関門なし)では通しの行が出ない" {
+    commit_file a.txt "$DUMMY_TOPIC" "leak"
+    run git -C "$WORK" push origin main
+    [ "$status" -ne 0 ]
+    [ -z "$(passed_lines)" ]
+    git -C "$WORK" reset -q --soft HEAD~1
+    git -C "$WORK" rm -q -f --cached a.txt
+    commit_file b.txt "clean" "add b"
+    SHOGUN_SECRETS_FILE="$T/no-such-secrets.env" run git -C "$WORK" push origin main
+    [ "$status" -ne 0 ]
+    [ -z "$(passed_lines)" ]
+    rm -f "$GHOOKS/leak_gate.py"
+    run git -C "$WORK" push origin main
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"leak_gate.py"* ]]
+    [ -z "$(passed_lines)" ]
+}
+
+@test "27b) repo 自身の pre-push が拒めば通しの行は出ず、終了コードはそのまま" {
+    put_repo_hook pre-push '#!/bin/sh
+cat >/dev/null
+exit 7'
+    commit_file a.txt "hello" "add a"
+    sha="$(git -C "$WORK" rev-parse HEAD)"
+    run_hook origin "$REMOTE" "refs/heads/main $sha refs/heads/main $ZERO_SHA"
+    [ "$status" -eq 7 ]
+    [ -z "$(passed_lines)" ]
+}
+
+@test "27c) repo 自身の pre-push が通せば、その後に 1 行だけ出る" {
+    put_repo_hook pre-push '#!/bin/sh
+cat >/dev/null
+echo "repo-hook-ran" >&2
+exit 0'
+    commit_file a.txt "hello" "add a"
+    sha="$(git -C "$WORK" rev-parse HEAD)"
+    run_hook origin "$REMOTE" "refs/heads/main $sha refs/heads/main $ZERO_SHA"
+    [ "$status" -eq 0 ]
+    [ "${lines[0]}" = "repo-hook-ran" ]
+    [ "${lines[1]}" = "pre-push: passed origin $REMOTE refs/heads/main ${sha:0:12}" ]
+    [ "${#lines[@]}" -eq 2 ]
+}
+
+@test "27d) repo 自身の pre-push の最中に信号で打ち切られた時は通しの行を出さぬ" {
+    put_repo_hook pre-push '#!/bin/sh
+cat >/dev/null
+sleep 3
+exit 0'
+    commit_file a.txt "hello" "add a"
+    sha="$(git -C "$WORK" rev-parse HEAD)"
+    printf 'refs/heads/main %s refs/heads/main %s\n' "$sha" "$ZERO_SHA" > "$T/in"
+    # 端末の Ctrl-C などと同じく、信号は hook と連鎖先の組の全部へ届く(timeout は既定で組へ送る)。終了コードは信号のまま
+    while read -r sig want; do
+        run bash -c 'cd "$1" && timeout --preserve-status -s "$2" 1 "$3" origin "$4" < "$5"' _ "$WORK" "$sig" "$GHOOKS/pre-push" "$REMOTE" "$T/in"
+        [ "$status" -eq "$want" ] || { echo "$sig status=$status"; false; }
+        [ -z "$(passed_lines)" ]
+    done <<'SIGS'
+TERM 143
+INT 130
+HUP 129
+SIGS
+}
+
 # ---------------- 試験自身の隔離 ----------------
 
 @test "22) 各試験は本陣の外で走る(setup 後の作業ディレクトリが本陣の中なら落ちる)" {
