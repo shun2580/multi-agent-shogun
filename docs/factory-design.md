@@ -471,6 +471,7 @@ main(保護) ← ctr-<issue番号>-<短い名前>(契約1件に1本、マージ�
 | GitHub Support への問い合わせ 2 件(#5088133・#5088733)の返事待ち | 殿(アカウントの事) |
 | 本陣のルールセットの雛形(`docs/factory/ruleset-main-protection.json`)に、画面の peak-sim のルールセットに在る `require_extra_approval_for_unattributed_changes`(true)が無い。雛形に写すか確かめる | 陣(陣で済む。写すのは締める側) |
 | 段階 6(AI レビュー): 殿の決め済み(2026-12-03 21:19。要点は「AIレビュー(軍師)」「段階と受け入れ条件」の節、経緯は `mandate/decisions_journal.md`)。残りの殿の手は 3 つ: ①試験の契約に `approved` を付ける ②観点表と試験の枝を push する ③`ai-review` を必須チェックに足す(一度走った後。画面の操作は claude.ai の Claude が行い、押す前に殿が確かめる)(2026-12-04 改め: ②のうち、契約の枝を案Q の形で押すものは陣が打つ。`.github/workflows/` を変える枝は殿の push) | 殿(「殿の判断を仰ぐ 6 つ」の 5・6) |
+| 観点表(`docs/review-checklist.md`)の共通の部分(Verdict・Contract・Security・Dependencies)と製品ごとの節(peak-sim なら What peak-sim promises)を分け、製品を足す時の雛形に共通の部分を置くかを、段階 9 の前に決める(殿の差し戻し 2026-12-04 で観点表を OWASP Top 10 の 2025 年版に組み直した時に挙がった)。 | 陣(陣で決める。製品の観点表を変える PR は CODEOWNERS ゆえ殿の承認) |
 
 ### 戻し方
 
