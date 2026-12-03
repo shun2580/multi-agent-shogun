@@ -177,7 +177,7 @@ notices()  {
     [ "$(notices)" -eq 1 ]
 }
 
-@test "T-HC-05: a resend that fails is reported once, stays pending, and is retried until it goes out" {
+@test "T-HC-05: a resend that fails is reported once and stays pending; it goes out once the leftover is gone" {
     put_inbox clear_command redo
     screen_working
     cycle 0
@@ -187,16 +187,38 @@ notices()  {
     [[ "$output" == *"[CLEAR-RESEND-FAIL] agent=ashigaru9 rc=1"* ]]
     [[ "$output" == *"[CMD-HELD] agent=ashigaru9"* ]]
     [ "$(sent /clear)" -eq 0 ]
+    [ "$(sent C-c)" -eq 1 ]
     pending clear
-    local first
-    first=$(grep -c 'heldcommand_ashigaru9' "$ROOT/queue/inbox/karo.yaml")
-    [ "$first" -eq 1 ]
-    screen_idle
-    cycle 60 HC_ON_KEY=C-c HC_THEN_SCREEN='done.\n❯ inbox1\n'
+    # one notice for this failure, not a second one from the input-line check
+    [ "$(notices)" -eq 1 ]
+    # the leftover stays: no more keys until the retry wait is over
+    cycle 35
+    cycle 60
+    cycle 329
+    [ "$(sent C-c)" -eq 1 ]
+    cycle 330 HC_ON_KEY=C-c HC_THEN_SCREEN='done.\n❯ inbox1\n'
     [[ "$output" == *"[CLEAR-RESEND-FAIL] agent=ashigaru9 rc=1"* ]]
-    [ "$(grep -c 'heldcommand_ashigaru9' "$ROOT/queue/inbox/karo.yaml")" -eq 1 ]
+    [ "$(sent C-c)" -eq 2 ]
+    [ "$(notices)" -eq 1 ]
+    # somebody clears the input line: sent at once
     screen_idle
-    cycle 90
+    cycle 360
+    [ "$(sent /clear)" -eq 1 ]
+    ! pending clear
+}
+
+@test "T-HC-16: a fresh request that meets a leftover does not press C-c again on the next cycle" {
+    put_inbox clear_command redo
+    printf 'done.\n❯ inbox1\n' > "$SCREEN_FILE"
+    cycle 0
+    [[ "$output" == *"[CLEAR-DEFER] agent=ashigaru9"* ]]
+    [ "$(sent C-c)" -eq 1 ]
+    cycle 5
+    cycle 30
+    [ "$(sent C-c)" -eq 1 ]
+    pending clear
+    screen_idle
+    cycle 35
     [ "$(sent /clear)" -eq 1 ]
     ! pending clear
 }
@@ -317,4 +339,15 @@ notices()  {
     [[ "$output" == *"[CLI-RESTART-FAIL] agent=ashigaru9 rc=7"* ]]
     [ "$(grep -c 'heldcommand_ashigaru9' "$ROOT/queue/inbox/karo.yaml")" -eq 2 ]
     ! pending model
+}
+
+@test "T-HC-17: further clear requests of one batch leave a log line; only one is sent" {
+    put_inbox clear_command redo clear_command redo clear_command redo
+    cycle 0
+    [ "$(sent /clear)" -eq 1 ]
+    [ "$(printf '%s\n' "$output" | grep -c 'duplicate clear_command merged into the one just sent')" -eq 2 ]
+    put_inbox clear_command redo clear_command redo
+    screen_working
+    cycle 600
+    [[ "$output" == *"duplicate clear_command merged into the pending one"* ]]
 }

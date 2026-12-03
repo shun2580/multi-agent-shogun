@@ -256,13 +256,15 @@ BUSYGUARD_NOTIFY_CMD=${BUSYGUARD_NOTIFY_CMD:-}
 #   clear_pending_notify_minutes  minutes a command may stay unsent before the coordinator is told (default 15)
 #                                 settings: busy_guard.clear_pending_notify_minutes / env: HELD_NOTIFY_MIN
 #                                 env CLEAR_DEFER_OVERDUE_SEC gives the same limit in seconds (for tests)
-#   HELD_RETRY_SEC                wait before typing again after a send that typed the command and failed
-#                                 (default 300, the same spacing as ESCALATE_COOLDOWN for /clear)
+#   HELD_RETRY_SEC                wait before trying again after a send that pressed keys and failed
+#                                 (default 300, the same spacing as ESCALATE_COOLDOWN for /clear). When the
+#                                 failure was a leftover on the input line, an empty input line ends the wait
 HELD_NOTIFY_MIN=$(_bg_posint "${HELD_NOTIFY_MIN:-$(_read_busy_guard_setting clear_pending_notify_minutes 15)}" 15)
 HELD_NOTIFY_SEC=$(_bg_posint "${CLEAR_DEFER_OVERDUE_SEC:-}" "$((HELD_NOTIFY_MIN * 60))")
 HELD_RETRY_SEC=${HELD_RETRY_SEC:-300}
 WK_KEYS_TYPED=0     # 1 = the latest send_cli_command typed the command text into the pane
 SEND_BUSY_SKIPPED=0 # 1 = the latest send_cli_command returned 0 but sent nothing because the agent is busy
+HELD_RESENDING=0    # 1 = a pending command is being resent (its failure is reported once, by _held_send)
 
 # ─── Key gate config (cmd_231 工程B / 殿命 S-19 追補 00:20) ───
 # 見張り役がキー(起こしの文字・Enter・Escape・C-u・/clear・起動の口上 ほか全て)を送ってよいのは、
@@ -1135,6 +1137,7 @@ wk_cmd_pre_check() {
     echo "[$(date)] [CMD-RESIDUE] agent=$AGENT_ID port=$port head=\"${head}\" len=${#text} — 入力の行に残りがあるゆえ ${cmd} を打たず見送った(残りに継ぎ足すと一文に化ける)" >&2
     WK_REFUSED=1
     WK_CMD_HELD=1   # J-c: 同じ周期に合図の口へ進ませぬ(process_unread が見る)
+    if [ "${HELD_RESENDING:-0}" = "1" ]; then return 1; fi   # a resend reports its own failure, once
     now=$(_now_epoch)
     key="${port}|${head}"
     if [ "$WK_CMD_RESIDUE_KEY" != "$key" ] || [ "$((now - WK_CMD_RESIDUE_TS))" -ge "$WK_CMD_RESIDUE_REPEAT" ]; then
@@ -3900,14 +3903,14 @@ busy_guard_tick() {
 }
 
 # ─── Held special commands ───
-# State of one pending command: since / cmd / fail_at / fail_notified / overdue_notified / notify_attempt
+# State of one pending command: since / cmd / fail_at / residue / fail_notified / overdue_notified / notify_attempt
 _held_file() { echo "${BUSYGUARD_STATE_DIR}/${AGENT_ID}.$1_pending"; }
 _held_exists() { [ -f "$(_held_file "$1")" ]; }
 _held_any() { _held_exists clear || _held_exists model; }
 
 # _held_load <kind> — 1 when nothing is pending (the HP_* values are then empty defaults)
 _held_load() {
-    HP_SINCE=0; HP_CMD=""; HP_FAIL_AT=0; HP_FAIL_NOTIFIED=0; HP_OVERDUE_NOTIFIED=0; HP_NOTIFY_ATTEMPT=0
+    HP_SINCE=0; HP_CMD=""; HP_FAIL_AT=0; HP_RESIDUE=0; HP_FAIL_NOTIFIED=0; HP_OVERDUE_NOTIFIED=0; HP_NOTIFY_ATTEMPT=0
     local f k v
     f=$(_held_file "$1")
     [ -f "$f" ] || return 1
@@ -3917,6 +3920,7 @@ _held_load() {
         case "$k" in
             since) HP_SINCE=$v ;;
             fail_at) HP_FAIL_AT=$v ;;
+            residue) HP_RESIDUE=$v ;;
             fail_notified) HP_FAIL_NOTIFIED=$v ;;
             overdue_notified) HP_OVERDUE_NOTIFIED=$v ;;
             notify_attempt) HP_NOTIFY_ATTEMPT=$v ;;
@@ -3933,8 +3937,8 @@ _held_save() {
     f=$(_held_file "$1")
     tmp="${f}.tmp.$$"
     if mkdir -p "$BUSYGUARD_STATE_DIR" 2>/dev/null \
-        && printf 'since=%s\ncmd=%s\nfail_at=%s\nfail_notified=%s\noverdue_notified=%s\nnotify_attempt=%s\n' \
-            "$HP_SINCE" "$HP_CMD" "$HP_FAIL_AT" "$HP_FAIL_NOTIFIED" "$HP_OVERDUE_NOTIFIED" "$HP_NOTIFY_ATTEMPT" > "$tmp" 2>/dev/null \
+        && printf 'since=%s\ncmd=%s\nfail_at=%s\nresidue=%s\nfail_notified=%s\noverdue_notified=%s\nnotify_attempt=%s\n' \
+            "$HP_SINCE" "$HP_CMD" "$HP_FAIL_AT" "$HP_RESIDUE" "$HP_FAIL_NOTIFIED" "$HP_OVERDUE_NOTIFIED" "$HP_NOTIFY_ATTEMPT" > "$tmp" 2>/dev/null \
         && mv -f "$tmp" "$f" 2>/dev/null; then
         return 0
     fi
@@ -3979,6 +3983,14 @@ _held_overdue() {
     _held_save "$kind"
 }
 
+# _held_may_retry <now> — called right after wk_pane_ready read the pane. 0 = no wait is running, or the
+# last failure was a leftover on the input line and that line is empty now
+_held_may_retry() {
+    [ "$HP_FAIL_AT" -gt 0 ] && [ "$(($1 - HP_FAIL_AT))" -lt "$HELD_RETRY_SEC" ] || return 0
+    [ "$HP_RESIDUE" -eq 1 ] || return 1
+    [ -z "$WK_PROMPT_TEXT" ] || { [ -n "$WK_PROMPT_RAW" ] && wk_prompt_is_dim_placeholder "$WK_PROMPT_RAW"; }
+}
+
 # _held_send <kind> <fresh|held> [command] — try to send a pending command.
 #   fresh = the request was read in this cycle / held = left over from an earlier cycle
 #   0 = sent (pending state removed) / 1 = still pending
@@ -4001,8 +4013,7 @@ _held_send() {
         fi
     else
         # Wait quietly until the pane is really idle (the overdue notice covers a long wait)
-        if { [ "$HP_FAIL_AT" -gt 0 ] && [ "$((now - HP_FAIL_AT))" -lt "$HELD_RETRY_SEC" ]; } \
-            || agent_is_busy_for_clear || _dv_hold_keys || ! wk_pane_ready empty; then
+        if agent_is_busy_for_clear || _dv_hold_keys || ! wk_pane_ready empty || ! _held_may_retry "$now"; then
             _held_overdue "$kind"
             return 1
         fi
@@ -4011,7 +4022,9 @@ _held_send() {
         if [ "$kind" = "clear" ]; then NEW_CONTEXT_SENT=0; fi
     fi
 
+    if [ "$origin" = "held" ]; then HELD_RESENDING=1; fi
     send_cli_command "$HP_CMD" || rc=$?
+    HELD_RESENDING=0
     # Only the CLIs that mark their own new context leave it set; otherwise the batch mark is unchanged
     if [ "${NEW_CONTEXT_SENT:-0}" -eq 0 ]; then NEW_CONTEXT_SENT=$prev_context_sent; fi
     if [ "$rc" -eq 0 ] && [ "$SEND_BUSY_SKIPPED" = "1" ]; then rc=3; fi   # 3 = busy, nothing sent
@@ -4021,13 +4034,20 @@ _held_send() {
     fi
 
     _held_load "$kind" || return 1
-    if [ "$WK_KEYS_TYPED" = "1" ]; then HP_FAIL_AT=$now; fi
+    # Keys went out (a resend presses at least C-c): do not repeat them on every cycle
+    if [ "$rc" -ne 3 ] && { [ "$origin" = "held" ] || [ "$WK_KEYS_TYPED" = "1" ] || [ "${WK_CMD_HELD:-0}" = "1" ]; }; then
+        HP_FAIL_AT=$now
+        HP_RESIDUE=0
+        if [ "${WK_CMD_HELD:-0}" = "1" ]; then HP_RESIDUE=1; fi
+    fi
     if [ "$origin" = "fresh" ] || [ "$rc" -eq 3 ]; then
         echo "[$(date)] [${kind^^}-DEFER] agent=$AGENT_ID — not sent (rc=$rc); ${HP_CMD} is kept as pending" >&2
     else
         local told="notice already sent"
         if [ "$HP_FAIL_NOTIFIED" -eq 0 ]; then
-            if _held_notify "見張り役より: ${AGENT_ID} への保留の ${HP_CMD} の送り直しが失敗した(rc=${rc})。保留は残し、後で送り直す。画面を読んで(読むだけ)確かめよ。"; then
+            local why=""
+            if [ "$HP_RESIDUE" -eq 1 ]; then why="入力の行に残りがあり、打たなかった(残りが消えれば送り直す)。"; fi
+            if _held_notify "見張り役より: ${AGENT_ID} への保留の ${HP_CMD} の送り直しが失敗した(rc=${rc})。${why}保留は残し、後で送り直す。画面を読んで(読むだけ)確かめよ。"; then
                 HP_FAIL_NOTIFIED=$now; told="notice sent"
             else
                 told="notice failed"
@@ -4038,6 +4058,19 @@ _held_send() {
     _held_save "$kind"
     _held_overdue "$kind"
     return 1
+}
+
+# _held_log_duplicate <1 = the first one went out> — a further clear_command of the same batch
+_held_log_duplicate() {
+    if [ "$1" -ne 1 ]; then
+        echo "[$(date)] [SKIP] $AGENT_ID: duplicate clear_command merged into the pending one" >&2
+        return 0
+    fi
+    case "$(get_effective_cli_type)" in
+        codex)    echo "[$(date)] [SKIP] Codex /new already sent for $AGENT_ID — skipping duplicate clear_command" >&2 ;;
+        opencode) echo "[$(date)] [SKIP] OpenCode /new already sent for $AGENT_ID — skipping duplicate clear_command" >&2 ;;
+        *)        echo "[$(date)] [SKIP] $AGENT_ID: duplicate clear_command merged into the one just sent" >&2 ;;
+    esac
 }
 
 # ─── Process cycle ───
@@ -4134,7 +4167,7 @@ for s in data.get('specials', []):
             kind=""
             if [ "$msg_type" = "clear_command" ]; then
                 # Several clear requests are one pending command
-                if [ "$clear_seen" -eq 1 ] && [ "$AGENT_ID" != "shogun" ]; then continue; fi
+                if [ "$clear_seen" -eq 1 ] && [ "$AGENT_ID" != "shogun" ]; then _held_log_duplicate "$clear_sent"; continue; fi
                 clear_seen=1
                 kind=clear
             fi
@@ -4146,7 +4179,10 @@ for s in data.get('specials', []):
                 continue
             fi
             if [ "$msg_type" = "model_switch" ]; then
-                if [ "$model_seen" -eq 1 ] && [ "$AGENT_ID" != "shogun" ]; then continue; fi
+                if [ "$model_seen" -eq 1 ] && [ "$AGENT_ID" != "shogun" ]; then
+                    echo "[$(date)] [SKIP] $AGENT_ID: duplicate model_switch merged; only the latest one is sent" >&2
+                    continue
+                fi
                 model_seen=1
                 kind=model
             fi
