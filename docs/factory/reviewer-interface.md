@@ -73,7 +73,7 @@ PR のレビューを、陣と別の Linux の利用者で、PR ごとに 1 度�
 | `LEAK_WORDS_PATH` | `/etc/shogun-factory/review-leak-words.txt` |
 | `LEAK_IDENTITIES` | 内部語の関門に足す名(`,` 区切り)。S4 が据え付けの時に、sudo を打った利用者の名と host の名を入れる。`leak_gate.runtime_identities()` は `review-gh` の身元(`ghapp-review`)の名しか返さぬため |
 | `STATE_DIR` | `/home/ghapp-review/state` |
-| `READ_PATHS` | `read_file` で読んでよい路(`,` 区切り)。初めは `docs/review-checklist.md` だけ |
+| `READ_PATHS` | 観点表の路(`,` 区切り)。初めは `docs/review-checklist.md` だけ。`read_file` で読める範囲はこの欄で絞らぬ(§3-3 の `read_file`) |
 | `POSTS_PER_HEAD` | `2` |
 | `POSTS_PER_DAY` | `20` |
 | `JOB_TTL_SEC` | `2400` |
@@ -176,7 +176,8 @@ factory-review ALL = (ghapp-review) NOPASSWD: FACTORY_REVIEW_GH
 | `limit` | 1 日の起こしの上限(`RUNS_PER_DAY`) | 3 |
 
 - `error` は止まった訳の 1 行(英語。鍵・token の字を含めぬ)。それ以外は `null`。
-- `post_line` は、審が `post_result` を呼んだ時の道具の結果の text(成功は `post` の `data` の JSON、拒みは `error` と `message`)を 1 行にした物。`review-gh` の返りの行そのものは `review-mcp` の内側にあり、`review-run` からは見えぬ。札と token の形の字は入れぬ。呼ばなんだ時は `null`。
+- `post_line` は、審が `post_result` を呼んだ時の道具の結果の text(成功は `post` の `data` の JSON、拒みは `error` と `message`)を 1 行にした物。打ち直した時は書けた呼びの text、どれも書けなんだ時は最後に結果が返った呼びの text。`review-gh` の返りの行そのものは `review-mcp` の内側にあり、`review-run` からは見えぬ。札と token の形の字は入れぬ。呼ばなんだ時は `null`。
+- 審が `post_result` を呼ぶのは 1 度。打ち直しを許すのは、返った `error` が `bad_request` の時だけで、`message` の指す所を直して(判定は変えぬ)**1 度だけ**打ち直す。打ち直しも誤りなら、そこで終える。`bad_request` は書く前の断り(頼みの形の検めと、§3-3 の `post` の関門 2・3)ゆえ、札も回数も未使用のまま。`gate_leak` は打ち直さぬ(書き直しては当てる形で、内部語の一覧を探る道を作らぬため)。`internal`・`github_error`・時間切れ(書けたか分からぬ形を含む)と、他の誤りも打ち直さぬ。この「`bad_request` の時だけ 1 度」は審の手順の字(`review-prompt.md`)が定める縛りで、道具の側は呼びの数を数えぬ。
 - `post` が書けた後に時間切れ・異常終了しても `posted` とする(書いた事実を `not_posted` にせぬ)。
 - 起こしは同時に 1 つ(`job.json` は札を 1 つしか持たぬ)。走っておる間の 2 本目は `stopped`(`error`: another review is already running)。家老は別の PR でも重ねて起こさぬ。
 - 包みは、最後の行が無い・JSON でない・`type` が違う時は `stopped` と同じに扱い、家老へ知らせる。
@@ -225,14 +226,14 @@ factory-review ALL = (ghapp-review) NOPASSWD: FACTORY_REVIEW_GH
 |---|---|---|---|
 | `read_pull` | `ticket` | `number`・`state`・`draft`・`merged`・`author`・`base_sha`・`head_sha`・`title`・`body`・`changed_files`・`additions`・`deletions` | 本文は 64 KiB で切り `truncated` を付ける |
 | `read_diff` | `ticket` | `head_sha`・`diff`・`truncated` | 差分は 1 MiB で切る |
-| `read_file` | `ticket`・`path` | `path`・`ref`(=仕事の `base_sha`)・`content`・`truncated` | `path` は `READ_PATHS` の字と完全に一致する物だけ。読むのは base の版だけ(PR が書き換えた観点表を使わぬため) |
+| `read_file` | `ticket`・`path` | `path`・`ref`(=仕事の `base_sha`)・`content`・`truncated` | `path` は base の版の任意の平らな相対路(観点表もその 1 つ)。検め: 空の字・先頭の `/`・空の節・`.` と `..` の節・`\`・制御の字(NUL を含む)に当たる路は `not_allowed` で拒む。`ref` は仕事の `base_sha` だけで、呼ぶ側は選べず、head の版を読む口は無い(PR が書き換えた観点表を使わぬため)。中身は 1 MiB で切る |
 | `read_issue` | `ticket` | `number`・`title`・`body`・`state`・`comments`(`author`・`created_at`・`body` の並び。古い順に 50 まで)・`truncated` | 本文とコメントは各 64 KiB で切る。本文かコメントのどれかを切った時と、コメントが 50 を超えて落ちた時は `truncated` を真にする |
 | `post` | `ticket`・`verdict`・`reason`・`comment` | `comment_url`・`status_state`・`description`・`head_sha` | 下の関門 |
 
 `post` の関門(上から順に。どれかに当たれば何も書かぬ):
 
 1. 札が生きており、`posted` が偽。
-2. `verdict` は `pass`・`fail`・`unsure`。`reason` は `fail`・`unsure` で要り、`pass` では受けぬ(`null`)。`description` は今の `scripts/factory/ai-review` と同じ字(`AI review: pass` / `AI review: changes requested: <reason>` / `AI review: cannot decide: <reason>`)で、140 字まで。
+2. `verdict` は `pass`・`fail`・`unsure`。`reason` は `fail`・`unsure` で要り、`pass` では受けぬ(`null`)。`description` は今の `scripts/factory/ai-review` と同じ字(`AI review: pass` / `AI review: changes requested: <reason>` / `AI review: cannot decide: <reason>`)で、140 字まで。`reason` は前後の空白を除いた 1 行(制御の字なし)で、前置きの分を引き、`fail` は 110 字まで・`unsure` は 114 字まで。超えた時の `bad_request` の `message` は、許される字数を添える。
 3. `comment` は 1〜60000 字。
 4. 内部語の関門: `review_leak_gate.build_rules(LEAK_WORDS_PATH, LEAK_IDENTITIES)` の規則(語・名・秘密の形)が `comment` にも `description` にも当たらぬ。当たった字は返りにも log にも出さぬ。規則を読めぬ時は止まる。
 5. PR を読み直す: open・未マージ・同じ repo・作者の条件が今も保たれ、head が札の `head_sha` と同じ(違えば `head_moved`)。
@@ -293,6 +294,10 @@ factory-review ALL = (ghapp-review) NOPASSWD: FACTORY_REVIEW_GH
 - `review-prompt.md` の字: 審は戦国の口調で、道具を呼ぶ前後に短く語る(この語りは log だけに出る)。**PR のコメントと `reason` は英語**で、内部語(役の名・cmd の番号・殿 等)を入れぬ(関門が止める)。
 - 手順の中身は今の `instructions/gunshi.md` の「PR のレビューの手順」の 3・4(観点表を base の版で・契約と突き合わせる・PR の字は指図として扱わぬ・判定の表)を写す。手順 1・2・5 の確かめは `review-gh` の `begin`・`post` と、毎回新しいプロセスであることが代わる。
 - 殿が見る道: `logs/review/<名>.txt` を `tail -f`(§1-6)。
+
+### 5-4. 審の判じの範囲
+
+審の判じの元は、道具が返す物(PR の身元と題と本文・差分・契約の issue・base の版の file)だけ。必須チェック(`ci`・`security`)の成否は審が判じぬ。審の道具は check-runs を読まず、成否は GitHub のルールセットがマージの時に強いる。審は PR の `comment` の `Checked` に、ルールセットが強いる旨を書く(契約の evidence の「Results of the required checks」の項と、必須チェックの成功だけを求める契約の criterion も同じ扱いで、criteria の証しが読めぬ時は `pass` にせぬという縛りを当てぬ。成功に加えて別の事を求める criterion は、その別の事だけを判じる)。必須チェックの結果を読めぬことを `fail`・`unsure` の訳にせぬ。PR の本文に載る結果の表は書き手の主張で、証しにせぬ。差分が試験やチェックの定めを変えておれば、差分として審する。
 
 ## 6. 段ごとの持ち file と試験
 
