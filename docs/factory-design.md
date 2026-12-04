@@ -401,8 +401,9 @@ main(保護) ← ctr-<issue番号>-<短い名前>(契約1件に1本、マージ�
 | ほかに殿の側が動いた物(push・差し戻し・問いへの決め) | すべて数える。代理の差し戻しも数える |
 | GitHub の上の操作だけの数 | 合否には使わず、参考に併記する |
 
-- 次の 2 つは上の決めの字に名指しが無く、下書きの推しのまま: 問いへの答えを兼ねる起点の命は起点の指示として数えぬ(合格に有利な側の読み。答えの分も数える読みもある)/どの契約にも属さぬ基盤の手(sudo・App の導入先・ルールセット)は契約 1 件の数に入れぬ(別の読みは、当たった時の契約に数える)
-- 試しの値(手拾い。上の 2 つは推しで置いた): 合否の数えでは、マージまで行った契約 #1・#5・#9 のうち目安に合う物は 0。参考の GitHub の上の操作だけの数(Approve とマージは 1 回)では #5・#9 が合う
+- 起点の命の読み(将軍の決め 2026-12-04 12:02、S-83。S-81 の読みを改める。後から殿が覆せる): **問いへの答えを兼ねる起点の命も殿の手に数える**(合格に甘くせぬ側。数えぬと「問いを先に投げ、命で答えさせる」形で目安を素通りしうる)。起点の指示として数えぬのは、問いへの答えを兼ねぬ、その契約を起票させた命だけ。1 文が 2 つの契約に答える物は、各契約に 1 回ずつ数える
+- 次の 1 つは上の決めの字に名指しが無く、下書きの推しのまま: どの契約にも属さぬ基盤の手(sudo・App の導入先・ルールセット)は契約 1 件の数に入れぬ(別の読みは、当たった時の契約に数える)
+- 試しの値(手拾い。S-83 の読みで数え直した値。基盤の手は上の推しで置いた): 合否の数えでは、マージまで行った契約 #1・#5・#9 のうち目安に合う物は 0(0/3)。手の数は #1 が 5・#5 が 4・#9 が 4。マージが無く判じぬ #4 は 2、#10 は 4(途中)。#1 には数えるか字で言い切れぬ命が別に 2 つあり、入れていない(入れても合否は変わらぬ)。参考の GitHub の上の操作だけの数(Approve とマージは 1 回)では #5・#9 が合う
 - 上の表の「殿の介入件数」は殿に上がった件数で、指標 1(殿がした手の数)とは別。合否の線は指標 1 で見て、介入件数は合わなかった訳を見る副の数にする案(定義を「6 つに当たって lord_reports の `decision` に上げた件」に改める案を含め、未決)
 - 殿の名の文の打ち手の欄(設計のみ・**未実装**。入れるのは後の仕事。下書き `queue/reports/cmd387_lord_hands_field.md`)
   - 欄: `via:`(自由な文)は残し、`written_by:`(文を書いた者・1 値)と `hands:`(その文が初めて報せる殿の側の手の並び。無ければ `[]`)を足す。`hands` の 1 件は `by`・`action`・`contract`(必須)、`ref`(approved・approve・merge・close・sendback・push は必須)、`done_at`・`basis`(任意)
@@ -454,9 +455,13 @@ main(保護) ← ctr-<issue番号>-<短い名前>(契約1件に1本、マージ�
 
 ## 製品の雛形の守りの既定
 
+将軍の決め S-82(後から殿が覆せる。殿の決め factory36 に依る所は節の中に印)。印の読み: (殿の決め)=殿の決め factory36 に依る所で、ほかは陣の推しを将軍が採った物。[6 つの N]=「殿の判断を仰ぐ 6 つ」の N に当たる物。節の全体では、(殿の決め) 雛形の前提は公開リポジトリ・費用は出さぬ [6 つの 2](非公開の製品を載せる時・有料の plan)。
+
 製品ごとに後から穴を塞がず、雛形(テンプレート用リポジトリと `docs/factory/add-product.md`)の既定で最初から塞ぐ(cmd_387、2026-12-04)。雛形の前提は公開リポジトリ(「決定済み」の項)。この節は既定の定めで、雛形の file と手順への反映はこれから(今の雛形には観点表・workflow・検査の script・例外の file が無い)。引く公式の字は要の物だけで、全部の原文・出典の一覧・雛形と手順の直しの一覧・未確認の一覧は下書き `queue/reports/cmd387_template_guards.md`(追われぬ置き場)にある。公式の字は 2026-12-04 に取った。
 
 ### 依存と image の既知の脆弱性の検査を最初から入れる
+
+印(S-82): (殿の決め) 脆弱性の検査を最初から入れること。下の値は陣の推し。[6 つの 3] 例外の追加・落とし方を緩める変更。[6 つの 6] 画面の設定・必須チェックの追加・既にある製品に後から入れる workflow の push。
 
 | 事 | 既定 |
 | --- | --- |
@@ -474,6 +479,8 @@ main(保護) ← ctr-<issue番号>-<短い名前>(契約1件に1本、マージ�
 
 ### GitHub Actions の既定の権限は読み取りのみ
 
+印(S-82): (殿の決め) Actions の既定の権限は読み取りのみ。ほかの値は陣の推し。[6 つの 6] 画面で直すこと。[6 つの 3] 権限を広げること。
+
 | 事 | 既定 |
 | --- | --- |
 | リポジトリの設定 | Workflow permissions は `contents` と `packages` の読み取りだけの側。「Allow GitHub Actions to create and approve pull requests」は切。fork の PR の走りは「Require approval for all external contributors」 |
@@ -486,6 +493,8 @@ main(保護) ← ctr-<issue番号>-<短い名前>(契約1件に1本、マージ�
 
 ### secret はリポジトリの直下に置かず、Environment(承認者つき)に
 
+印(S-82): (殿の決め) secret は承認者つき Environment に置くこと・公開リポジトリが前提(private の承認者の可否は確かめて記すだけ)。ほかの値は陣の推し。[6 つの 6] Environment の作成と値の投入。[6 つの 2] 有料の plan。[6 つの 1・4・5] 非公開のリポジトリを公開に変えること。
+
 - repository secrets は 0 件。CI と `security` は秘匿値なしで動く形にする
 - 秘匿値が要る時: Environment を作り、承認者(required reviewers)を殿、使える枝を main だけにする(`refs/pull/*/merge` を足さぬ)。値は殿が手で入れ、陣は名だけを書く。秘匿値を使う job は PR の code を走らせぬ。workflow が指す Environment の名の綴りは PR で見る(存在せぬ名を指すと守りの無い Environment ができる)
 - 公開リポジトリでは無料の plan で使え、費用は出ぬ。確かめた事: private リポジトリでは、承認者は GitHub Free・Pro・Team のどれでも使えず、Free では Environment そのものも作れぬ。非公開の製品は雛形の前提にせず、要る時に別に決める(その時の材料は下書き)
@@ -493,6 +502,8 @@ main(保護) ← ctr-<issue番号>-<短い名前>(契約1件に1本、マージ�
 - 公式の字([Environment の管理](https://docs.github.com/en/actions/how-tos/deploy/configure-and-manage-deployments/manage-environments)): "Environments, environment secrets, and deployment protection rules are available in public repositories for all current GitHub plans." / "If you are on a GitHub Free, GitHub Pro, or GitHub Team plan, other deployment protection rules, such as a wait timer or required reviewers, are only available for public repositories."
 
 ### CODEOWNERS の雛形
+
+印(S-82): 中身は陣の推し(項を立てるのは殿の命 factory35)。[6 つの 3] 行を減らす・持ち主を外すこと。[6 つの 6] 製品の PR の Approve。
 
 今の雛形(`.github/**`・秘匿値まわり・検査の設定・依存の定義を殿の持ちにする)に、次の行を足す。
 
@@ -513,6 +524,8 @@ Containerfile*                 @shun2580
 
 ### 観点表は共通の部分と製品ごとの節に分ける
 
+印(S-82): 中身は陣の推し(項を立てるのは殿の命 factory35)。[6 つの 3] 製品の観点表の項目を外す・緩めること。[6 つの 6] 観点表を変える PR の Approve。
+
 file は 1 つ(`docs/review-checklist.md`。軍師は base の枝の写しを読む)のまま節で分け、共通の節は雛形の file を正にする。「残務」の観点表の行には、雛形に共通の部分を置くこの形を案とする。peak-sim の観点表の組み替えは今はせぬ(基盤が先)。
 
 | 節 | 置き方 |
@@ -526,6 +539,8 @@ file は 1 つ(`docs/review-checklist.md`。軍師は base の枝の写しを読
 - 殿の判断の 6 つ: 分け方と雛形の字は当たらぬ。製品の観点表から項目を外す・緩めるのは 3。観点表を変える PR の Approve は 6
 
 ### App に Workflows の権限を付ける前の確かめ
+
+印(S-82): (殿の決め) 守りの既定が入り実の動きで効くと確かめた後に付けること・画面の操作は claude.ai の Claude。確かめの項目・手順・戻し方は陣の推し。[6 つの 3] 権限を付けること(殿が済)・確かめの中身を減らすこと。[6 つの 6] 権限を付ける画面の操作・画面の承認・V2 と V4 の push と承認・手順の 4 の sudo。
 
 雛形の守りの既定(上の依存と image の検査・Actions の読み取りのみ・承認者つき Environment)が入り、実の動きで効くと確かめた後に付ける(殿の決め(四)。「殿の判断を仰ぐ 6 つ」の 3 は済)。下の確かめの**全部が通るまで付けず**、`.github/workflows/` を変える枝は今のまま殿の push。画面の操作は claude.ai の Claude が行い、陣は手順と確かめの値を `lord_reports` に上げる。付けた後も workflow は薄くし、検査の中身は `scripts/ci/` の script に置く。
 
