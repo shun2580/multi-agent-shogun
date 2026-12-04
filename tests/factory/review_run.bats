@@ -413,13 +413,13 @@ assert seen["leads_group"] is True
 PY
 }
 
-@test "job.json holds the ticket with mode 0600 while claude runs; the ticket is on no command line" {
+@test "job.json is one object with the ticket only, mode 0600, while claude runs; the ticket is on no command line" {
   go "$REQ"
   [ "$status" -eq 0 ]
   python3 -I - "$T/bin/claude_seen.json" "$TICKET" <<'PY'
 import json, sys
 seen = json.load(open(sys.argv[1]))
-assert seen["job"]["ticket"] == sys.argv[2] and seen["job"]["head_sha"] == "c" * 40, seen["job"]
+assert seen["job"] == {"ticket": sys.argv[2]}, seen["job"]
 assert seen["job_mode"] == "0o600", seen["job_mode"]
 assert sys.argv[2] not in json.dumps([seen["argv"], seen["env"]])
 PY

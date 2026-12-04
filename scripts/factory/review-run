@@ -666,9 +666,9 @@ def review(result, out):
             if not isinstance(head, str) or not SHA_RE.fullmatch(head):
                 raise Stop("begin: the answer has no usable head commit")
             result["head_sha"] = head
-            job = dict(ticket=ticket, head_sha=head, expires_at=data.get("expires_at"), **request)
             try:
-                write_private(job_path, json.dumps(job) + "\n")
+                # the ticket and nothing else: this is what review-mcp reads
+                write_private(job_path, json.dumps({"ticket": ticket}) + "\n")
             except OSError as error:
                 raise Stop("cannot write job.json (%s)" % type(error).__name__)
             count_run(conf["STATE_DIR"], count)
