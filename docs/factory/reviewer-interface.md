@@ -320,7 +320,7 @@ factory-review ALL = (ghapp-review) NOPASSWD: FACTORY_REVIEW_GH
 
 1. L1 画面(画面の Claude): 審の App の新しい秘密鍵を作り、落とす。陣は落ちた鍵を置き場へ置かぬ(置くのは L2 の script)。
 2. L2 端末 1 行(殿・エージェントの pane の外・読んでから): `sudo bash scripts/factory/setup-reviewer.sh '<落ちた .pem の路>'`。打つ前に `git status --short scripts/factory` が空で、sha256 が手順書の値と同じこと。合格の印は最後の行の `RESULT: PASS`(§7-2)。
-3. L3 端末 1 行(殿): 審の Claude Code に `/login`(`cd / && sudo -u factory-review -H /home/factory-review/.local/bin/claude`)。済んだら `sudo -k`。`cd /` は落とさぬ(陣が書ける dir で起こすと、そこの設定や hook を審の身元の `claude` が読むため。`/` は root しか書けぬ)。
+3. L3 端末 1 行(殿): 審の Claude Code に `/login`(`cd / && sudo -u factory-review -H env DISABLE_AUTOUPDATER=1 /home/factory-review/.local/bin/claude`)。済んだら `sudo -k`。`cd /` は落とさぬ(陣が書ける dir で起こすと、そこの設定や hook を審の身元の `claude` が読むため。`/` は root しか書けぬ)。`env DISABLE_AUTOUPDATER=1` も落とさぬ(起こしている間に審の `claude` が自ら版を上げると、旗の効きを確かめた版でない物が動く。`sudo` は端末の環境を既定で消すゆえ `sudo` の後ろの `env` で渡す。`review-run` の起こしは `review-settings.json` の `env` が同じ字を持つ)。
 4. S6(陣): 否の試し(§7-2 の「拒まれること」を陣の利用者で打ち直す)と、**試しの 1 本**: 本物の PR で審がレビューし、`post` が書いた審の App の `ai-review` の status を読む。出し手はまだ今の App ゆえ、この status は必須に効かぬ。
 5. **L4 画面: 試しの鍵を消す。必ず L5 の前。** 試しの鍵の写しが残っておれば、出し手を替えた後に審の App として `ai-review` を書けるため。
 6. L5 画面: ルールセットの `ai-review` の出し手を 6052903 へ。
