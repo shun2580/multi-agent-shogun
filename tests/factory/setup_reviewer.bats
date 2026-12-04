@@ -550,7 +550,7 @@ refused_before_anything() { # <text of the reason>
   [ "$status" -eq 0 ]
   [ "$(last_line)" = "RESULT: PASS" ]
   [[ "$output" != *"  FAIL  "* ]]
-  [[ "$output" == *"cd / && sudo -u factory-review -H /home/factory-review/.local/bin/claude"* ]]
+  [[ "$output" == *"cd / && sudo -u factory-review -H env DISABLE_AUTOUPDATER=1 /home/factory-review/.local/bin/claude"* ]]
   [ ! -e "$PEM" ]
   cmp "$KEY" "$BASE/key.pem"
   local spec path want
@@ -1079,6 +1079,36 @@ boundary_calls() { cat "$FAKE_STATE/calls" 2>/dev/null | grep -c '^boundary: ' |
   installed
   rm -f -- "$CLAUDE"
   check_fails_with "審の claude が無い"
+}
+
+fake_claude() { # <shell body of the reviewer's claude>
+  printf '#!/bin/sh\n%s\n' "$1" > "$CLAUDE"
+}
+
+@test "--check passes when the reviewer's claude is the pinned version" {
+  installed
+  check
+  [ "$status" -eq 0 ]
+  [ "$(last_line)" = "RESULT: PASS" ]
+  [[ "$output" == *"  PASS  審の claude の版が固定の版 2.1.336 と一致: 2.1.336 (Claude Code)"* ]]
+}
+
+@test "--check fails when the reviewer's claude is of another version, and shows both versions" {
+  installed
+  local v
+  # a newer one, and one that only starts with the same digits
+  for v in 2.1.340 2.1.3360; do
+    fake_claude "echo '$v (Claude Code)'"
+    check_fails_with "審の claude の版が固定の版と違う: 今 $v (Claude Code)・固定 2.1.336"
+  done
+}
+
+@test "--check fails when the reviewer's claude does not tell its version" {
+  installed
+  fake_claude "exit 1"
+  check_fails_with "審の claude の --version が返らぬ"
+  fake_claude "exit 0"
+  check_fails_with "審の claude の --version が返らぬ"
 }
 
 # --- uninstall ------------------------------------------------------------

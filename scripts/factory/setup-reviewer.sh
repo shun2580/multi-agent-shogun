@@ -596,11 +596,14 @@ show_diff() {
 
 sha_of() { sha256sum <"$1" | cut -d' ' -f1; }
 
+# $1(--version の返り)が固定の版か
+version_is_pinned() { [[ "$1" == "$CLAUDE_VERSION "* || "$1" == "$CLAUDE_VERSION" ]]; }
+
 claude_is_pinned() {
     local v
     [ -x "$CLAUDE_BIN" ] || return 1
     v="$(in_review_env "$CLAUDE_BIN" --version </dev/null 2>/dev/null)" || return 1
-    [[ "$v" == "$CLAUDE_VERSION "* || "$v" == "$CLAUDE_VERSION" ]]
+    version_is_pinned "$v"
 }
 
 show_plan() {
@@ -1110,10 +1113,12 @@ check_claude() {
     local v
     if [ ! -x "$CLAUDE_BIN" ]; then
         ng "審の claude が無い: $CLAUDE_BIN"
-    elif v="$(in_review_env "$CLAUDE_BIN" --version </dev/null 2>/dev/null)" && [ -n "$v" ]; then
-        pass "審の claude の --version が返る: ${v%%$'\n'*}"
-    else
+    elif ! v="$(in_review_env "$CLAUDE_BIN" --version </dev/null 2>/dev/null)" || [ -z "$v" ]; then
         ng "審の claude の --version が返らぬ: $CLAUDE_BIN"
+    elif version_is_pinned "$v"; then
+        pass "審の claude の版が固定の版 $CLAUDE_VERSION と一致: ${v%%$'\n'*}"
+    else
+        ng "審の claude の版が固定の版と違う: 今 ${v%%$'\n'*}・固定 $CLAUDE_VERSION(据え付けの行を打ち直せば固定の版へ戻る)"
     fi
 }
 
@@ -1156,7 +1161,7 @@ next_steps() {
     say ""
     if [ "$NG" -eq 0 ]; then
         say "次の手(L3): 審の Claude Code にログインする(cd / を落とすな):"
-        say "  cd / && sudo -u $RUSER -H $REAL_CLAUDE"
+        say "  cd / && sudo -u $RUSER -H env DISABLE_AUTOUPDATER=1 $REAL_CLAUDE"
         say "  中で /login → 済んだら /exit。その後 sudo -k を打つ(認証の記録を捨てる)。"
     else
         say "FAIL がある。直して同じ行を打ち直せ。終わったら sudo -k を打つ。"

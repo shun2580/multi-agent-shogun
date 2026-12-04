@@ -101,11 +101,12 @@ script がすること(順のとおり):
 ## 3. L3: 審の Claude Code にログイン(殿)
 
 ```bash
-cd / && sudo -u factory-review -H /home/factory-review/.local/bin/claude
+cd / && sudo -u factory-review -H env DISABLE_AUTOUPDATER=1 /home/factory-review/.local/bin/claude
 # 中で /login → 済んだら /exit
 sudo -k
 ```
 
+- **`env DISABLE_AUTOUPDATER=1` を落とさない。** 起こしている間に審の `claude` が自分で版を上げると、旗の効きを確かめた版(2.1.336)でない物が動く。`sudo` は端末の環境を既定で消すので、`sudo` の後ろの `env` で渡す。
 - **`cd /` を落とさない。** 陣が書ける dir(本陣の作業木や `/tmp`)で起こすと、そこの設定や hook を審の身元の `claude` が読む。`/` は root しか書けない。
 - WSL の Windows 連携を切っているので、ブラウザは表示された URL を写して開く形になる見込み。使うのは今の購読のアカウント(新しい契約はしない)。別の Linux の利用者の購読のログインで `claude -p` が動くかは**未確認**で、4 で確かめる。
 - 合格の印: ログインの成功の表示。`/exit` で抜け、`sudo -k` を打った。
@@ -210,7 +211,7 @@ sudo -k
 - 内部語の一覧の写し(`640 root:ghapp-review`・元と同じ・鍵持ちが規則として読める)
 - sudoers(`440 root:root`・定めの字・`visudo -c`)、拒まれるべき呼びが拒まれること、開いておるべき 2 つの道が通ること(形の誤りの頼みに `bad_request`。GitHub にも `claude` にも届かない)
 - 読みだけの token(`pull_requests: read`)の発行。表示せず捨てて失効させる。GitHub の repo には何も書かない
-- 審の `claude` の `--version`。ログインは見ない
+- 審の `claude` の `--version` が固定の版 2.1.336 と一致する(違えば今の版と固定の版を出して `FAIL`)。ログインは見ない
 
 ## 正本を直した後の打ち直し
 
@@ -221,7 +222,7 @@ sudo bash scripts/factory/setup-reviewer.sh '/nonexistent/review.pem'
 sudo -k
 ```
 
-審の Claude Code が自分で版を上げていた時は、打ち直すと 2.1.336 に戻る。
+審の Claude Code が自分で版を上げていた時も `--check` が `FAIL` になる。打ち直すと 2.1.336 に戻る。
 
 ## 戻し方(早く切る順)
 
