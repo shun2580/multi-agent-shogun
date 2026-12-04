@@ -873,3 +873,42 @@ PY
   # nothing the reviewer is told to run: it has no shell
   ! grep -qE 'gh-factory|scripts/|inbox|queue/' "$p"
 }
+
+@test "review-prompt.md: the limits of reason are the numbers the review tool enforces" {
+  python3 -I - "$REPO/scripts/factory/review-prompt.md" "$REPO/scripts/factory/review-gh" <<'PY'
+import runpy, sys
+prompt = open(sys.argv[1], encoding="utf-8").read()
+tool = runpy.run_path(sys.argv[2], run_name="review_gh_read_only")
+top = tool["MAX_DESCRIPTION"]
+assert "%d 字が上限" % top in prompt
+room = {}
+for verdict in ("fail", "unsure"):
+    prefix = tool["VERDICTS"][verdict][1]
+    room[verdict] = top - len(prefix)
+    assert "`%s` は %d 字" % (prefix, len(prefix)) in prompt, verdict
+assert "`fail` は %d 字・`unsure` は %d 字を超えると断られる" % (room["fail"], room["unsure"]) in prompt
+assert "英語 1 文・90 字以内" in prompt
+assert 90 < min(room.values())
+assert "識別子や関数の名を並べぬ" in prompt
+PY
+}
+
+@test "review-prompt.md: one retry for bad_request only, never for gate_leak" {
+  local p="$REPO/scripts/factory/review-prompt.md"
+  grep -qF '返った `error` が `bad_request`(書く前の断り)の時だけ' "$p"
+  grep -qF '**1 度だけ**打ち直してよい' "$p"
+  grep -qF '打ち直しも誤りなら、そこで終える' "$p"
+  grep -qF 'ほかの誤り(`internal`・時間切れ・`gate_leak` 等)では打ち直さぬ' "$p"
+  grep -qF '**`gate_leak` は打ち直さぬ**' "$p"
+}
+
+@test "review-prompt.md: the required checks are left to the ruleset, base files may be read" {
+  local p="$REPO/scripts/factory/review-prompt.md"
+  grep -qF '必須チェック(`ci`・`security`)の成否は、GitHub のルールセットがマージの時に強いる' "$p"
+  grep -qF 'enforced by the ruleset' "$p"
+  grep -qF 'Results of the required checks' "$p"
+  grep -qF '書き手の主張で、証しではない' "$p"
+  grep -qF '主張であって、証しではない' "$p"
+  grep -qF 'base の版の file を読む。`path` は repo の root からの相対路' "$p"
+  grep -qF 'ほかの file も読める。head の版は読めぬ' "$p"
+}
