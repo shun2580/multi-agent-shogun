@@ -381,6 +381,31 @@ main(保護) ← ctr-<issue番号>-<短い名前>(契約1件に1本、マージ�
 
 現行の陣で PR を経由していない作業は、導入前の値を cmd の記録から取れる範囲で取る。取れない指標は「導入前の値なし」と明記する。
 
+#### 段階 7 で測る物(2026-12-04、cmd_387)
+
+| 指標 | 定義 | 取る元 | 取れぬ所・偏り |
+| --- | --- | --- | --- |
+| 1 殿の手の数と時間 | 数: 登録簿の `approver` のアカウントの操作(`approved` ラベル・PR の review・マージ・push。PR のマージによる push は二重に数えぬ)。時間: 求めから殿が動くまで(起点の推し: `approved` は直前に殿へ語った lord_reports、Approve は `ai-review` の success、無ければ枝の最後の push) | GitHub(App の GET: issue の events・PR・review・activity)、`queue/lord_reports.yaml`、本陣の reflog、受信箱の `from: lord` | 殿本人と代理(殿の Chrome の Claude)の操作は GitHub の上で見分けられぬ。sudo・鍵・画面の設定など GitHub の外の手は記録から取れず手で拾う。decision への返事の欄は無い |
+| 2 AI レビューの当たり外れ | `ai-review` の status が結ばれた PR を母数に、可のうちマージ・未マージで閉じ・open・可の後の CHANGES_REQUESTED、否のうち後で可に変わった数・可なしでマージされた数 | commit の statuses(全件)、PR の状態と閉じた身元、`mandate/decisions_journal.md` | status は commit に付くため PR への結びが要る(試しは App のコメントの刻で結んだ)。差し戻しと試しの閉じは機械で分けられぬ。可の後の不具合の記録の欄は無い |
+| 3 契約 1 件の所要時間 | `contract` の issue ごとに、issue 作成→マージを主の数とし、内訳に殿の番の区間の和を出す | GitHub のみ | issue と PR の結びは今は枝の名(`ctr-N-`)。PR の本文の `Closes #N` を正にする案。夜間の待ちを含む壁時計の時間 |
+| 4 陣の使用量 | Claude Code の応答 1 件ごとの `usage` の 4 欄(input・cache 書き・cache 読み・output)を、足し合わせず役ごと・cmd ごとに出す。本文は取り出さぬ | 手元の会話の記録、監査の記録(役の突き合わせ)、受信箱の刻(cmd の窓) | 役と cmd の帰属は推定。契約ごとは取れず。会話の記録は既定 30 日で消えるため、cmd を閉じる時に和を残す仕組みが要る(未作成) |
+
+- 呼びの試しは 2026-12-04 の記録で 1 回(台本は追われぬ `.work/cmd387/metrics/`)。値・実の出力・取れぬ物を取る仕組みの案は下書き `queue/reports/cmd387_stage7_metrics.md`
+- 段階 7 の合格の目安(殿の決め(三)): **契約 1 件あたり殿の手は「approved」と「マージ」の 2 回**(起点の指示は数えぬ)
+- 数え方は**未決(将軍の決め待ち、lord_reports `lr_20261204_115318_2555`)**。合否は数え方で変わる
+
+| 数える事 | 推しの数え方 | 別の読み |
+| --- | --- | --- |
+| Approve とマージ | 5 分以内に続けば 1 回 | 操作を 1 つずつ数える(守りの file に触れる PR は最低 3 になる) |
+| 代理の approved | 「approved」の 1 回に数え、殿本人・代理・打ち手不明を併記する | 代理は数えぬ(数が 1 減り、足された手のある契約が 2 回に収まって見える) |
+| ほかに殿が動いた物(push・差し戻し・問いへの決め。代理の差し戻しを含めるかも併せて決める) | すべて数える(合格に甘くせぬ側) | GitHub の上の操作だけを数える |
+| 問いへの答えを兼ねる起点の命 | 起点の指示として数えぬ(合格に有利な側の読みで、併せて決める) | 答えの分は足された手に数える |
+| どの契約にも属さぬ基盤の手(sudo・App の導入先・ルールセット) | 契約 1 件の数に入れぬ | 当たった時の契約に数える |
+
+- 試しの値: 推しの数え方では、マージまで行った契約 #1・#5・#9 のうち目安に合う物は 0。GitHub の上の操作だけを数え、Approve とマージを 1 回にすると #5・#9 が合う
+- 上の表の「殿の介入件数」は殿に上がった件数で、指標 1(殿がした手の数)とは別。合否の線は指標 1 で見て、介入件数は合わなかった訳を見る副の数にする案(定義を「6 つに当たって lord_reports の `decision` に上げた件」に改める案を含め、未決)
+- 代理と殿本人の区別を残す案: claude.ai の Claude が受信箱に書く文に、対象・操作・打ち手の機械で読める欄を足す(未作成。書き手の申告で、裏は取れぬ)
+
 ## セキュリティ検査
 
 セキュリティ検査は作る。ただし主な置き場は hook ではなく CI の必須チェックにし、hook は「実行される前に止めないと取り返しがつかないもの」だけに絞る。
@@ -421,6 +446,117 @@ main(保護) ← ctr-<issue番号>-<短い名前>(契約1件に1本、マージ�
 - 新しい検査は、わざと脆弱なコードを入れた試験用の PR で本当に落ちることを確かめてから必須にする
 - 誤検知は検査の側で例外にし、例外には理由と期限を書く。例外の追加はライト扱い
 - 検査の結果は PR に残す。足軽の報告に「検査を通した」と書かせるだけにはしない
+
+## 製品の雛形の守りの既定
+
+製品ごとに後から穴を塞がず、雛形(テンプレート用リポジトリと `docs/factory/add-product.md`)の既定で最初から塞ぐ(cmd_387、2026-12-04)。雛形の前提は公開リポジトリ(「決定済み」の項)。この節は既定の定めで、雛形の file と手順への反映はこれから(今の雛形には観点表・workflow・検査の script・例外の file が無い)。引く公式の字は要の物だけで、全部の原文・出典の一覧・雛形と手順の直しの一覧・未確認の一覧は下書き `queue/reports/cmd387_template_guards.md`(追われぬ置き場)にある。公式の字は 2026-12-04 に取った。
+
+### 依存と image の既知の脆弱性の検査を最初から入れる
+
+| 事 | 既定 |
+| --- | --- |
+| 依存の監査 | 必須チェック `security` に言語ごとの監査を入れる(Composer=`composer audit --locked`、npm=`npm audit --package-lock-only --audit-level=high`、Go=govulncheck、Python=pip-audit。Go と Python の雛形の script は未作成)。lock file は追跡する |
+| image の固定と走査 | registry から取る image はすべて `name:tag@sha256:<digest>`(固定の無い参照は script が落とす)。Grype(版と archive の sha256 を固定)で走査し、修正版のある Critical で落とす。High・Critical は一覧に出す。image の一覧は追跡した file から読む |
+| 例外 | `.github/image-scan-exceptions.yaml`。1 件に ID・image・訳・期限。欠け・期限切れ・読めぬ時は落とす。期限は足した日から 90 日以内で script が見る。道具の設定 file(Grype)が tree に在れば落とす。依存の監査の例外は当面置かぬ。例外の file・検査の script・固定の対象の file は CODEOWNERS |
+| 集約の job | `security` は各 job を `needs` に持ち `if: always()` で結果を見る。action は full-length の commit SHA で固定 |
+| 毎日の走り | 必須チェックの落とし方は変えず、`security.yml` に毎日の `schedule` の走りを足して PR より先に気づく。例外の期限の 14 日前から警告を出す |
+| Dependabot | alerts と security updates を入。使う ecosystem の version updates(compose の file を持つ製品は `docker-compose` の塊も)。Docker と Docker Compose には security updates が無いため、image の脆弱性は走査で見つけ、契約で直す |
+
+- 訳: peak-sim は検証用アプリの npm の監査と image の検査が無く、後から契約 #9・#10 の 2 本に分けた。#10 は workflow を変えるため殿の push が要る。最初から job が在れば要らなかった
+- 新しい修正版つき Critical が公開された日は、どの PR の `security` も落ちる。直しは版を上げる契約を優先し、消えぬ分だけ期限つきの例外の契約にする(契約の `approved` と CODEOWNERS の PR の Approve)。落とし方を緩める案(base との差分だけで落とす・公開から数日は警告だけ)は採らぬ
+- 殿の判断の 6 つ: 検査を入れるのは締める側で当たらぬ。例外の追加と落とし方を緩める変更は 3。画面の設定・必須チェックの追加・既にある製品に後から入れる workflow の push は 6
+- 公式の字: 対応表の Docker・Docker Compose の「Security updates」は Not supported([supported ecosystems](https://docs.github.com/en/code-security/reference/supply-chain-security/supported-ecosystems-and-repositories))
+
+### GitHub Actions の既定の権限は読み取りのみ
+
+| 事 | 既定 |
+| --- | --- |
+| リポジトリの設定 | Workflow permissions は `contents` と `packages` の読み取りだけの側。「Allow GitHub Actions to create and approve pull requests」は切。fork の PR の走りは「Require approval for all external contributors」 |
+| workflow | 頭は `permissions: {}`、job ごとに要る物だけを書く。checkout は `persist-credentials: false`。`pull_request_target`・`workflow_run` で PR の code を走らせぬ |
+| 検査 | actionlint と zizmor を `security` に入れる |
+
+- 限り: workflow を書ける者は `permissions` の鍵で権限を足せる。この既定は書き忘れと action の乗っ取りの被害を狭める物で、workflow を書ける者への境界ではない。陣の App は画面の設定を読めぬ(Administration の権限が要る)ため、製品を足す時に画面で見る
+- 殿の判断の 6 つ: 読み取りのみは当たらぬ(画面で直す時は 6)。広げるのは 3
+- 公式の字: "Anyone with write access to a repository can modify the permissions granted to the `GITHUB_TOKEN`, adding or removing access as required, by editing the `permissions` key in the workflow file."([Actions の設定](https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/enabling-features-for-your-repository/managing-github-actions-settings-for-a-repository))
+
+### secret はリポジトリの直下に置かず、Environment(承認者つき)に
+
+- repository secrets は 0 件。CI と `security` は秘匿値なしで動く形にする
+- 秘匿値が要る時: Environment を作り、承認者(required reviewers)を殿、使える枝を main だけにする(`refs/pull/*/merge` を足さぬ)。値は殿が手で入れ、陣は名だけを書く。秘匿値を使う job は PR の code を走らせぬ。workflow が指す Environment の名の綴りは PR で見る(存在せぬ名を指すと守りの無い Environment ができる)
+- 公開リポジトリでは無料の plan で使え、費用は出ぬ。確かめた事: private リポジトリでは、承認者は GitHub Free・Pro・Team のどれでも使えず、Free では Environment そのものも作れぬ。非公開の製品は雛形の前提にせず、要る時に別に決める(その時の材料は下書き)
+- 殿の判断の 6 つ: 置かぬのは当たらぬ。Environment の作成と値の投入は 6。有料の plan は 2。非公開のリポジトリを公開に変えるのは 1・4・5
+- 公式の字([Environment の管理](https://docs.github.com/en/actions/how-tos/deploy/configure-and-manage-deployments/manage-environments)): "Environments, environment secrets, and deployment protection rules are available in public repositories for all current GitHub plans." / "If you are on a GitHub Free, GitHub Pro, or GitHub Team plan, other deployment protection rules, such as a wait timer or required reviewers, are only available for public repositories."
+
+### CODEOWNERS の雛形
+
+今の雛形(`.github/**`・秘匿値まわり・検査の設定・依存の定義を殿の持ちにする)に、次の行を足す。
+
+```text
+/scripts/ci/                   @shun2580
+/docs/review-checklist.md      @shun2580
+.grype.yaml                    @shun2580
+.grype/                        @shun2580
+*.Dockerfile                   @shun2580
+Containerfile*                 @shun2580
+```
+
+- 例外の file は `/.github/` の行で当たる。後ろの行で持ち主を外したり替えたりせぬ(最後に当たる行が勝つ)。compose の file は、固定の検査が読む file の一覧と突き合わせて、当たる行があることを見る
+- 訳: 検査を弱める道は、workflow だけでなく、workflow が呼ぶ script・例外の file・道具の設定・観点表にもある
+- 本陣のルールセットの雛形が本陣の push の知らせの守りの一覧(`config/self_push_guards.tsv`)に入っているかは未確認
+- 殿の判断の 6 つ: 行を足すのは当たらぬ。減らす・持ち主を外すのは 3。製品の PR の Approve は 6
+- 公式の字: "To trigger review requests, pull requests use the version of `CODEOWNERS` from the base branch of the pull request."([code owners](https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/customizing-your-repository/about-code-owners))
+
+### 観点表は共通の部分と製品ごとの節に分ける
+
+file は 1 つ(`docs/review-checklist.md`。軍師は base の枝の写しを読む)のまま節で分け、共通の節は雛形の file を正にする。「残務」の観点表の行には、雛形に共通の部分を置くこの形を案とする。peak-sim の観点表の組み替えは今はせぬ(基盤が先)。
+
+| 節 | 置き方 |
+| --- | --- |
+| 前書き・`Verdict`・`Contract` | 共通(`Verdict` と `Contract` は字を変えぬ) |
+| `Security`(OWASP Top 10、2025 年版) | 枠は共通で、欄は製品。A01〜A10 の全行を持ち、当たらぬ分類は消さず、訳と「当たる変更が来て規則が無ければ cannot decide」を書く |
+| `Dependencies` | 固定・出所・lock と、上げは別の PR、は共通。前後の出力の比べは CI に比べの job がある製品だけ。無い製品は上げた版の変更履歴を読み、読めねば cannot decide |
+| 記録と公開リポジトリ | 共通(主張が証拠より広くないか・絶対路や利用者名や秘匿値や非公開の事が入っていないか) |
+| 製品が約束する事 | 製品。雛形は空の見出しと書き方の注記だけ。埋まらぬまま初の PR を出さぬ |
+
+- 殿の判断の 6 つ: 分け方と雛形の字は当たらぬ。製品の観点表から項目を外す・緩めるのは 3。観点表を変える PR の Approve は 6
+
+### App に Workflows の権限を付ける前の確かめ
+
+雛形の守りの既定(上の依存と image の検査・Actions の読み取りのみ・承認者つき Environment)が入り、実の動きで効くと確かめた後に付ける(殿の決め(四)。「殿の判断を仰ぐ 6 つ」の 3 は済)。下の確かめの**全部が通るまで付けず**、`.github/workflows/` を変える枝は今のまま殿の push。画面の操作は claude.ai の Claude が行い、陣は手順と確かめの値を `lord_reports` に上げる。付けた後も workflow は薄くし、検査の中身は `scripts/ci/` の script に置く。
+
+付けると、App は枝に積んだ workflow を承認の前に走らせられる。CODEOWNERS とコードオーナーの承認必須が止めるのは、書き換えた workflow が main に入ることで、枝の上での実行は止まらぬ。`ci` と `security` は出し手が GitHub Actions のため、書き換えた workflow が同じ名の job を成功させうる。また付けても付けなくても、書き手が自ら `ai-review` を書ける穴は別に残る(「未決事項」の C の行。推しは C3 で、段階 8 の前に決める)。
+
+抑える既定の組み: repository secrets 0 + 承認者つき・main だけの Environment + `/.github/` と `scripts/ci/` の CODEOWNERS・コードオーナーの承認必須・古い承認の取り消し・App の迂回なし + 既定の権限は読み取り + tag のルールセット + 製品の `git` のトークン発行にだけ `workflows` を足す(本陣には足さぬ)。
+
+| # | 確かめる事 | 効いている時の値 |
+| --- | --- | --- |
+| V1 | Actions の既定の権限(画面か殿の `gh api`。App では 403) | `GET …/actions/permissions/workflow` が `default_workflow_permissions: read`・`can_approve_pull_request_reviews: false` |
+| V2 | V1 が実の走りで効く(試しの枝は殿の push) | `permissions` を書かぬ job の commit status の書き込みが権限の不足で失敗し、status が無い |
+| V3 | repository secrets が無い(画面か殿の `gh api`) | 件数 0。workflow の `secrets.` の参照は `GITHUB_TOKEN` だけ |
+| V4 | 承認者つき Environment の設定(試しの Environment に秘匿でない仮の値) | `protection_rules` に `required_reviewers`(殿の account)。使える枝は `main` だけ |
+| V4' | 同、実の走りで効く | 承認の前は走りが `waiting`。Reject で失敗、Approve で進む。main でない枝の走りは値に届かぬ |
+| V5 | 脆弱性の検査が最初からあり、実に落ちる(試しの PR。digest の無い image・修正版つき Critical を持つ image・既知の advisory を持つ lock) | 素の head は `security` が成功、仕込んだ各 head は失敗で PR は blocked。`schedule` の走りが 1 回以上。試しの PR はマージせず閉じる |
+| V6 | CODEOWNERS とルールセット | `.github/` を触る PR は code owner の承認まで blocked。CODEOWNERS の errors が空。コードオーナーの承認必須・古い承認の取り消し・必須チェック `ci`/`security`/`ai-review`・App の迂回は `never` |
+| V7 | fork の PR の走りの承認(画面) | 「Require approval for all external contributors」 |
+| V8 | tag を守るルールセット(画面) | `v*` の作成・更新・削除を縛り、迂回は殿だけ。App の GET で Active |
+| V9 | `ci`・`security` の偽りの否の試し(軍師の申し送り。手順は未設計) | 書き換えた workflow の同じ名の結果で、落ちた check run を覆してマージできぬ |
+
+V1〜V5 が殿の決めの 3 つの既定の確かめで、V6〜V9 は陣の足し。V の API の路のうち実に打ったのは V1 の路(403)と Environment の一覧だけで、他は未走。V2・V4・V4' は初の 1 回だけの確かめとする案。
+
+付ける手順(V の全部が通った後):
+
+| 順 | 誰 | 手 |
+| --- | --- | --- |
+| 1 | 家老 | V の値を `lord_reports` に上げる |
+| 2 | 陣 | トークン発行の script(`scripts/factory/issue-token`)の差分を用意する(案・未設計。`factory: true` の製品の `git` の発行で求めた時だけ `workflows` を許し、`gh` の発行と本陣には許さぬ。`administration` の拒みは残す)。偽の API の試験と軍師の点検まで。据え付けはせぬ |
+| 3 | claude.ai の Claude(押す前に殿の確認) | App の権限の Workflows を Read and write にし、導入先で新しい権限を承認する |
+| 4 | 殿 | sudo で発行の script を 2 の版に据え付ける(打つ 1 行は 2 で用意する)。3 より先にせぬ |
+| 5 | 陣 | `CLAUDE.md` の「push承認の運用」の「`.github/workflows/` を変える枝は殿の push」の字を直す(下の A3 より先)。あわせて権限の表の Workflows の行・「決定済み」の例外の行・テンプレートの `.github/workflows/README.md` も直す |
+| 6 | 陣・殿 | 付けた後の確かめ。A1=鍵の境界の `--check` が `RESULT: PASS`(殿)/A2=App の権限に Workflows が足され Administration は無い/A3=製品の契約の枝の workflow の注記 1 行の変えが案Q の形で push できる/A4=その PR は code owner の承認まで blocked で、追加の push で承認が外れる/A5=本陣の発行に `workflows` が無い(発行の script の試験で確かめ、本陣へ workflow を押して確かめぬ) |
+
+- 戻し方: 画面で Workflows を No access にすれば直ちに効く。続けて発行の script を前の版に戻す
+- 殿の判断の 6 つ: 付けること(3)は済。画面の承認・V2 と V4 の push と承認・順 4 の sudo は 6。確かめの中身を減らすのは 3
+- 公式の字: "When you add new **repository** or **organization** permissions for an app, each account where the app is installed will need to approve the new permissions." / "If you remove permissions or webhooks from your GitHub App, the changes will take effect immediately."([GitHub App の変更](https://docs.github.com/en/apps/maintaining-github-apps/modifying-a-github-app-registration))、"If your app specifically needs to access or edit Actions files in the `.github/workflows` directory, request the \"Workflows\" repository permission."([権限の選び方](https://docs.github.com/en/apps/creating-github-apps/registering-a-github-app/choosing-permissions-for-a-github-app))
 
 ## 移行と実装の分担
 
