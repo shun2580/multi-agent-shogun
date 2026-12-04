@@ -230,7 +230,7 @@ assert r["body"]["permissions"] == {"contents": "write"}, r["body"]
 PY
 }
 
-@test "gh profile asks for exactly contents, issues, pull_requests and statuses; never workflows or administration" {
+@test "gh profile asks for exactly contents, issues and pull_requests; never statuses, workflows or administration" {
   run --separate-stderr "$TOK" fx-ok gh
   [ "$status" -eq 0 ]
   [ "$output" = "$FAKE_TOKEN" ]
@@ -240,7 +240,8 @@ r = json.loads(open(sys.argv[1]).readline())
 assert r["body"]["repositories"] == ["fake-repo"]
 perms = r["body"]["permissions"]
 assert perms == {"contents": "write", "issues": "write",
-                 "pull_requests": "write", "statuses": "write"}, perms
+                 "pull_requests": "write"}, perms
+assert "statuses" not in perms
 assert "workflows" not in perms and "administration" not in perms
 PY
 }

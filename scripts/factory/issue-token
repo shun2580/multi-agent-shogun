@@ -6,7 +6,7 @@ Usage:  issue-token <project_id> <profile>
   project_id  an id in the project registry whose entry has `factory: true`
               or `push_via_app: true`
   profile     git  - permissions needed to push (contents: write)
-              gh   - git + issues / pull requests / commit statuses
+              gh   - git + issues / pull requests (no commit statuses)
                      (`factory: true` entries only)
 
 Contract (shared with the credential helper and the gh wrapper):
@@ -54,7 +54,6 @@ PROFILES = {
         "contents": "write",
         "issues": "write",
         "pull_requests": "write",
-        "statuses": "write",
     },
 }
 NEVER_GRANT = ("workflows", "administration")

@@ -189,12 +189,20 @@ S7 が通った後(先に外すと、戻しの時に今の App で `ai-review` �
    sudo -k
    ```
 
-   `y` の前の発行の script の差分が `statuses` の 1 行だけであることを読む。
+   `y` の前の発行の script の差分が `statuses` の 2 箇所(頭の説明の 1 行の直しと、`gh` の権の `"statuses": "write",` の 1 行の削り)だけであることを読む。
 3. 画面の Claude: App `shun2580-factory-bot` の権限の「Commit statuses」を No access にして保存する(承認を求められれば殿)。
 4. 殿(端末): `sudo bash scripts/factory/setup-key-boundary.sh --check` → `sudo -k`。
 
 - 合格の印: 4 の最後の行が `RESULT: PASS`。画面の表示が No access。
 - 後の陣の読み: `scripts/factory/gh-factory peak-sim api repos/shun2580/peak-sim/pulls --jq length` が通る(書き手の `gh` の発行が生きている)。
+- 後の陣の読み(status の読みが残ること): 次が通り、S7 の `ai-review` の行が出る。
+
+  ```bash
+  scripts/factory/gh-factory peak-sim api --paginate "repos/shun2580/peak-sim/commits/<S7 の head の sha>/statuses" \
+    --jq '.[] | select(.context=="ai-review") | [.created_at, .state, .creator.login, .description] | @tsv'
+  ```
+
+  公式の頁は、この読みは公開の repo だけを求める時は権限が無くても使えると書く([List commit statuses for a reference](https://docs.github.com/en/rest/commits/statuses?apiVersion=2022-11-28#list-commit-statuses-for-a-reference))。App の token での実の通りは、この読みで確かめる。通らなければ陣に知らせる(repo を非公開にする時も、この読みを見直す)。
 
 ## `--check` の見る物
 

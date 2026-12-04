@@ -85,7 +85,7 @@
 | App ID | 6022594 |
 | installation ID | 188189253 |
 | 導入先 | peak-sim のみ |
-| 権限 | Contents・Issues・Pull requests・Commit statuses が Read & write、Metadata が read のみ |
+| 権限 | Contents・Issues・Pull requests が Read & write、Metadata が read のみ、Commit statuses は No access(作成の時は Read & write。L6 で外す=`docs/factory/setup-reviewer.md` の「8. L6」) |
 | Webhook | 無し |
 | 入れられる先 | Only on this account |
 | 秘密鍵 | 1 本。指紋(公開の指紋)`SHA256:iQLC6S6/LcC78tgrFVzImPX/AnjqbQIvg/yLzJq9/uw=` |
@@ -103,7 +103,7 @@
    | Contents | Read & write | ブランチ作成・push |
    | Issues | Read & write | 契約の起票・更新 |
    | Pull requests | Read & write | PR 作成・レビューコメント |
-   | Commit statuses | Read & write | ai-review の結果をステータスで返す |
+   | Commit statuses | 付けぬ(No access) | ai-review の結果の status は審の App が返す。この App からは L6 で外す(`docs/factory/setup-reviewer.md` の「8. L6」) |
    | Workflows | 付けぬ(No access) | CI の定義を書き換えさせぬ |
    | Administration | 付けぬ(No access) | ルールセットを外させぬ |
    | 上に無い物(Account・Organization の各権限を含む) | 付けぬ | 設計書の表に無い物は付けぬ |

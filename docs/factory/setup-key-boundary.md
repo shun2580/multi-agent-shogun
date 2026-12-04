@@ -67,7 +67,7 @@ sudo -k
 
 境界を据えた後で、トークンを出してよい製品を 1 つ足す手。先に、登録簿 `config/projects.yaml` のその製品に `factory: true` と `remote: "https://github.com/<owner>/<repo>.git"` が入っていること。GitHub 側で App をその repo にも入れる手は、画面で行う(`docs/factory/github-setup.md`)。
 
-ファクトリーの製品でない repo(契約・PR の流れに載せぬ)に push の権だけを出す時は、`factory` を付けず、引用符なしの `push_via_app: true` と同じ形の `remote` を入れる。この項に許すのは `git` の 1 呼びだけで、`gh` は出さない(issue・PR・commit status の権が要らないため)。
+ファクトリーの製品でない repo(契約・PR の流れに載せぬ)に push の権だけを出す時は、`factory` を付けず、引用符なしの `push_via_app: true` と同じ形の `remote` を入れる。この項に許すのは `git` の 1 呼びだけで、`gh` は出さない(issue・PR の権が要らないため)。
 
 App をその repo に入れる前に打つと、ID を入れた後の合否で、その製品の発行の行が `FAIL` になる(写しと sudoers は置かれたまま)。App を入れてから `--check` を打てばよい。
 
@@ -604,7 +604,7 @@ GitHub 側の手は、足軽 5 の `docs/factory/github-setup.md` に従う。**
 1. **root を持つ者**。殿(パスワード付きで sudo できる)と、`wsl.exe` で root に入れる者(0-2)。root は鍵を読める。
 2. **殿のユーザーの sudo 全般の権**。パスワードを知る者・認証の記録が残っている端末は、sudoers の 1 行を迂回して何でもできる。エージェントの pane の中で sudo を打たない・0-1 を守る。
 3. **WSL の Windows 連携(0-2)**。切らなければ、エージェントが意図して `wsl.exe` を打てば境界は破れる。deny と hook は「うっかり」を止める層で、境界ではない。
-4. **トークンの発行そのものは、エージェントに許している**。エージェントは、発行された**1 時間の短命の installation token** を手にできる(設計どおり)。その権限は、GitHub App の権限(Contents・Issues・Pull requests・Commit statuses の読み書き。Workflows と Administration は無し)とインストール先の製品リポジトリだけに限られる。最後の防御は、GitHub 側のルールセット(App は迂回できない)。
+4. **トークンの発行そのものは、エージェントに許している**。エージェントは、発行された**1 時間の短命の installation token** を手にできる(設計どおり)。その権限は、発行の script が頼む権限(Contents・Issues・Pull requests の読み書きまで。Commit statuses・Workflows・Administration は無し)とインストール先の製品リポジトリだけに限られる。最後の防御は、GitHub 側のルールセット(App は迂回できない)。
 5. **陣の中の正本は、エージェントが書ける**。root 持ちの写しに替える時に殿が差分を読む(3-4)ことが、関門。差分を読まずに写すと、境界が内側から破れる。
 6. **登録簿を、陣の中の物のまま読ませる形**は採らぬ(3-3 で退けた元の取り合わせ)。採ってしまうと、エージェントが登録簿に project を足せ、sudoers で project を固定してあること(4-1)だけが壁になる。
 7. **`ghapp` で動く常駐プロセスは置かない**設計なので、`ghapp` のプロセスを乗っ取る経路は小さい。ただし `issue-token` 自体に欠陥があれば、鍵を使う側で動く。3-4 で差分を読む時に見る。

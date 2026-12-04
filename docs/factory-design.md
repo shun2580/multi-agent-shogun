@@ -219,7 +219,7 @@ stop_when で止まった契約は、将軍が原因を分ける。契約の不�
 | Contents | 読み書き | ブランチ作成・push |
 | Issues | 読み書き | 契約の起票・更新 |
 | Pull requests | 読み書き | PR作成・レビューコメント |
-| Commit statuses | 読み書き | AIレビューの結果をステータスで返す |
+| Commit statuses | 付与しない | AIレビューの結果のステータスは審の App が返す(C3 の案丙)。この App からは L6 で外す(`docs/factory/setup-reviewer.md` の「8. L6」) |
 | Workflows | 付与しない | CIの定義をエージェントが書き換えられないようにする。段階 6 でも付けぬ(殿の決め B1、2026-12-03) |
 | Administration | 付与しない | ルールセットを外せないようにする |
 
