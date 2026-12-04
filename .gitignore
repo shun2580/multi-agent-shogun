@@ -220,6 +220,20 @@ scripts/seo_qc.sh
 !tests/factory/ai_review.bats
 !scripts/factory/pr-write
 !tests/factory/pr_write.bats
+!scripts/factory/review-gh
+!tests/factory/review_gh.bats
+!tests/factory/review_gh_fake_api.py
+!scripts/factory/review-mcp
+!tests/factory/review_mcp.bats
+!scripts/factory/review-run
+!scripts/factory/review-prompt.md
+!scripts/factory/review-settings.json
+!scripts/factory/review-mcp.json
+!tests/factory/review_run.bats
+!scripts/factory/setup-reviewer.sh
+!tests/factory/setup_reviewer.bats
+!scripts/factory/request-review
+!tests/factory/request_review.bats
 
 
 # SayTask (sample template only, not actual data)
@@ -258,6 +272,8 @@ logs/
 !docs/factory/add-product.md
 !docs/factory/self-push.md
 !docs/factory/ruleset-self-push.json
+!docs/factory/reviewer-interface.md
+!docs/factory/setup-reviewer.md
 
 # Screenshots (masked — no secrets)
 !images/
