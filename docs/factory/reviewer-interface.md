@@ -212,6 +212,7 @@ factory-review ALL = (ghapp-review) NOPASSWD: FACTORY_REVIEW_GH
 
 - `begin` が `secrets.token_hex(32)`(64 字の 16 進)で作り、`STATE_DIR/jobs/<札>.json`(0600)に `project`・`pr`・`issue`・`round`・`head_sha`・`base_sha`・`expires_at`・`posted`(偽)を記す。
 - 札を知るのは `review-gh`(鍵持ちの home)と、`review-run` が書く `/home/factory-review/state/job.json`(0600)だけ。陣の利用者はどちらの home にも入れぬゆえ、作れも読めもせぬ。審の LLM は file の道具を持たぬゆえ読めぬ。
+- `job.json` の形: JSON の 1 object `{"ticket": "<begin の返りの ticket=64 字の 16 進>"}`(factory-review 持ち・0600)。書き手(`review-run`)は他の欄を書かぬ。読み手(`review-mcp`)は他の欄を無視し、`ticket` が無い・`^[0-9a-f]{64}$` に合わぬ時は道具を誤りで返す。
 - 札つきの op は、札の仕事の `project`・`pr`・`issue` にだけ働く。MCP の道具は製品や PR の番号を引数に取らぬ。
 - `expires_at` を過ぎた札・`end` の後の札・`posted` が真の札の `post` は `bad_ticket`。
 
