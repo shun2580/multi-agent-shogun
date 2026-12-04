@@ -556,7 +556,7 @@ V1〜V5 が殿の決めの 3 つの既定の確かめで、V6〜V9 は陣の足�
 
 - 戻し方: 画面で Workflows を No access にすれば直ちに効く。続けて発行の script を前の版に戻す
 - 殿の判断の 6 つ: 付けること(3)は済。画面の承認・V2 と V4 の push と承認・順 4 の sudo は 6。確かめの中身を減らすのは 3
-- 公式の字: "When you add new **repository** or **organization** permissions for an app, each account where the app is installed will need to approve the new permissions." / "If you remove permissions or webhooks from your GitHub App, the changes will take effect immediately."([GitHub App の変更](https://docs.github.com/en/apps/maintaining-github-apps/modifying-a-github-app-registration))、"If your app specifically needs to access or edit Actions files in the `.github/workflows` directory, request the \"Workflows\" repository permission."([権限の選び方](https://docs.github.com/en/apps/creating-github-apps/registering-a-github-app/choosing-permissions-for-a-github-app))
+- 公式の字: "When you add new **repository** or **organization** permissions for an app, each account where the app is installed will need to approve the new permissions." / "If you remove permissions or webhooks from your GitHub App, the changes will take effect immediately."([GitHub App の変更](https://docs.github.com/en/apps/maintaining-github-apps/modifying-a-github-app-registration))、"If your app specifically needs to access or edit Actions files in the `.github/workflows` directory, request the "Workflows" repository permission."([権限の選び方](https://docs.github.com/en/apps/creating-github-apps/registering-a-github-app/choosing-permissions-for-a-github-app))
 
 ## 移行と実装の分担
 
