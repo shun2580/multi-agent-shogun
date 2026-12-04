@@ -124,7 +124,7 @@ if args[:2] == ["api", "--method"] and args[4:] == ["--input", "-"]:
         answer(p)
     if (method, path) == ("PATCH", repo + "/pulls/7"):
         p = load("pull.json")
-        p["body"] = sent.get("body")
+        p.update(sent)
         save("pull.json", p)
         answer(p)
 unexpected()
@@ -138,6 +138,7 @@ EOF
 
     printf 'Add a thing\n' > "$BASE/title.txt"
     printf '## Change\n\nAdds a thing.\n' > "$BASE/body.md"
+    printf 'Closed: replaced by another change.\n' > "$BASE/note.md"
     pull
 }
 
@@ -153,7 +154,7 @@ pull() {
     python3 - "$FAKE_API/pull.json" "${1:-}" "$APP" "$REPO_NAME" "$PR_URL" <<'PY'
 import json, sys
 path, change, APP, name, url = sys.argv[1:6]
-p = {"number": 7, "html_url": url, "state": "open", "title": "Add a thing", "body": "old body",
+p = {"number": 7, "html_url": url, "state": "open", "merged": False, "title": "Add a thing", "body": "old body",
      "user": {"login": APP, "type": "Bot"},
      "base": {"ref": "trunk", "repo": {"full_name": name}}}
 exec(change)
@@ -169,6 +170,7 @@ pr_write() {
 
 open_it() { pr_write demo open "${1:-ctr-1-thing}" "$BASE/title.txt" "$BASE/body.md"; }
 edit_it() { pr_write demo edit-body 7 "$BASE/body.md"; }
+close_it() { pr_write demo close 7 "$BASE/note.md"; }
 
 # writes — number of write requests the fake gh received
 writes() {
@@ -210,6 +212,7 @@ sent_is() {
 import json, sys
 base, expected = sys.argv[1:3]
 body = open(base + "/body.md", encoding="utf-8", newline="").read()
+note = open(base + "/note.md", encoding="utf-8", newline="").read()
 sent = json.load(open(base + "/api/sent.json"))
 assert sent == eval(expected), sent
 PY
@@ -220,7 +223,7 @@ repeat() {
     python3 -c 'import sys; sys.stdout.write(sys.argv[1] * int(sys.argv[2]))' "$1" "$2"
 }
 
-# ── the two commands ─────────────────────────────────────────────────────────
+# ── open and edit-body ───────────────────────────────────────────────────────────
 
 @test "open sends title, head, base of the registry and body, then reads the pull request back" {
     open_it
@@ -320,12 +323,12 @@ repeat() {
 
 @test "an unknown command stops" {
     pr_write demo merge 7 "$BASE/body.md"
-    wrong_usage "the command must be one of: open, edit-body"
+    wrong_usage "the command must be one of: open, edit-body, close"
 }
 
 @test "comment is not a command: exit 2 and nothing is sent" {
     pr_write demo comment 7 "$BASE/body.md"
-    wrong_usage "the command must be one of: open, edit-body"
+    wrong_usage "the command must be one of: open, edit-body, close"
     [ ! -e "$FAKE_API/sent.json" ]
 }
 
@@ -336,12 +339,16 @@ repeat() {
     wrong_usage "open takes 3 arguments (found 2)"
     pr_write demo edit-body 7 "$BASE/body.md" extra
     wrong_usage "edit-body takes 2 arguments (found 3)"
+    pr_write demo close 7
+    wrong_usage "close takes 2 arguments (found 1)"
 }
 
 @test "a PR number that is not a positive integer stops" {
     local number
     for number in 0 -1 7a 7/../8; do
         pr_write demo edit-body "$number" "$BASE/body.md"
+        wrong_usage "positive integer"
+        pr_write demo close "$number" "$BASE/note.md"
         wrong_usage "positive integer"
     done
 }
@@ -445,6 +452,139 @@ repeat() {
     pull 'p["number"] = 8'
     edit_it
     stopped "is not pull request #7"
+}
+
+@test "edit-body writes nothing to a pull request that is not open" {
+    pull 'p["state"] = "closed"'
+    edit_it
+    stopped "pull request #7 is not open"
+    pull 'del p["state"]'
+    edit_it
+    stopped "pull request #7 is not open"
+}
+
+# ── close ────────────────────────────────────────────────────────────────────
+
+@test "close sends the body with the note and the state in one request, then reads it back" {
+    close_it
+    [ "$status" -eq 0 ]
+    [ "$output" = "7 $PR_URL closed" ]
+    [ -z "$stderr" ]
+    sent_is '{"body": "old body\n\n---\n\n" + note, "state": "closed"}'
+    [ "$(writes)" -eq 1 ]
+    [ "$(wc -l < "$FAKE_API/calls.log")" -eq 3 ]
+    [ "$(sed -n 1p "$FAKE_API/calls.log")" = "api --method GET repos/$REPO_NAME/pulls/7" ]
+    [ "$(sed -n 2p "$FAKE_API/calls.log")" = "api --method PATCH repos/$REPO_NAME/pulls/7 --input -" ]
+    [ "$(sed -n 3p "$FAKE_API/calls.log")" = "api --method GET repos/$REPO_NAME/pulls/7" ]
+}
+
+@test "close of a pull request without a body sends the separator and the note" {
+    pull 'p["body"] = None'
+    close_it
+    [ "$status" -eq 0 ]
+    sent_is '{"body": "\n\n---\n\n" + note, "state": "closed"}'
+}
+
+@test "close sends nothing when the present body cannot be read from the answer" {
+    pull 'del p["body"]'
+    close_it
+    stopped "has no usable body"
+}
+
+@test "close sends nothing when the gate matches the note, and does not show it" {
+    printf 'about ZebraFruit\n' > "$BASE/note.md"
+    close_it
+    stopped "body line 5: internal-word"
+    [[ "${stderr,,}" != *"zebrafruit"* ]]
+}
+
+@test "close sends nothing when the gate matches the present body" {
+    pull 'p["body"] = "about zebrafruit"'
+    close_it
+    stopped "body line 1: internal-word"
+    [[ "${stderr,,}" != *"zebrafruit"* ]]
+}
+
+@test "close sends nothing when the gate cannot judge" {
+    export SHOGUN_LEAK_WORDS_FILE="$BASE/no-such-file"
+    close_it
+    stopped "the leak gate cannot judge"
+}
+
+@test "close writes nothing to a pull request that the App did not open" {
+    pull 'p["user"] = {"login": "example-owner", "type": "User"}'
+    close_it
+    stopped "was not opened by $APP"
+}
+
+@test "close writes nothing to a pull request that is not open" {
+    pull 'p["state"] = "closed"'
+    close_it
+    stopped "pull request #7 is not open"
+}
+
+@test "close writes nothing to a merged pull request" {
+    pull 'p["state"] = "closed"; p["merged"] = True'
+    close_it
+    stopped "pull request #7 is not open"
+    pull 'p["merged"] = True'
+    close_it
+    stopped "pull request #7 is merged"
+    pull 'del p["merged"]'
+    close_it
+    stopped "pull request #7 is merged, or the response does not say"
+}
+
+@test "close sends nothing when the note is empty or missing" {
+    printf ' \n\n' > "$BASE/note.md"
+    close_it
+    stopped "the note file is empty"
+    pr_write demo close 7 "$BASE/none.md"
+    stopped "cannot read the note file"
+    [ ! -e "$FAKE_API/calls.log" ]
+}
+
+@test "a note of 2000 bytes is sent, one of 2001 is not" {
+    repeat x 2001 > "$BASE/note.md"
+    close_it
+    stopped "the note is longer than 2000 bytes"
+    repeat é 1001 > "$BASE/note.md"
+    close_it
+    stopped "the note is longer than 2000 bytes"
+    [ ! -e "$FAKE_API/calls.log" ]
+    repeat x 2000 > "$BASE/note.md"
+    close_it
+    [ "$status" -eq 0 ]
+}
+
+@test "close fails when the state read back is not closed" {
+    printf 'p["state"] = "open"\n' > "$FAKE_API/change.after"
+    close_it
+    incomplete "not as expected: state"
+    [[ "$stderr" == *"pull request #7 was closed ($PR_URL)"* ]]
+}
+
+@test "close fails when the pull request read back is merged" {
+    printf 'p["merged"] = True\n' > "$FAKE_API/change.after"
+    close_it
+    incomplete "not as expected: merged"
+}
+
+@test "close fails when the body read back differs" {
+    printf 'p["body"] = "old body"\n' > "$FAKE_API/change.after"
+    close_it
+    incomplete "not as expected: body"
+}
+
+@test "close says a write may have been made when the write fails, and does not repeat it" {
+    : > "$FAKE_API/fail.write"
+    close_it
+    [ "$status" -eq 1 ]
+    [ -z "$output" ]
+    [[ "$stderr" == *"HTTP 502"* ]]
+    [[ "$stderr" == *"the write may have been made"* ]]
+    [ "$(writes)" -eq 1 ]
+    [ "$(wc -l < "$FAKE_API/calls.log")" -eq 2 ]
 }
 
 # ── read back ────────────────────────────────────────────────────────────────

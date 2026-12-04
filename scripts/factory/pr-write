@@ -1,18 +1,24 @@
 #!/usr/bin/python3 -I
-"""pr-write: open a pull request of a factory product or replace its body.
+"""pr-write: open a pull request of a factory product, replace its body or close it.
 
 Usage: pr-write <project_id> open <head branch> <title file> <body file>
        pr-write <project_id> edit-body <PR number> <body file>
+       pr-write <project_id> close <PR number> <note file>
 
   open       open a pull request from the head branch into the 'default_branch'
              of the registry. Only a contract branch is accepted as the head:
              ctr-<number>-<name> (lower case letters, digits and '-').
-  edit-body  replace the body of a pull request that the GitHub App opened.
+  edit-body  replace the body of an open pull request that the GitHub App opened.
+  close      close an open pull request that the GitHub App opened. A merged one
+             is not closed. Why it is closed is not written as a comment: the
+             new body is the present body, '\\n\\n---\\n\\n' and the note, and one
+             request sends that body together with the state 'closed'.
 
 Comments on a pull request are not written here (see scripts/factory/ai-review).
 
 The title file holds one line of at most 200 characters. The body file must not
-be empty and may hold at most 60000 bytes.
+be empty and may hold at most 60000 bytes. The note file must not be empty and
+may hold at most 2000 bytes.
 
 Nothing is written unless all of the following hold; anything that cannot be
 read or judged stops here (fail-closed):
@@ -21,20 +27,22 @@ read or judged stops here (fail-closed):
     a https://github.com/<owner>/<repo> remote, a 'default_branch' and an
     'app_login' (the login of the GitHub App installed on that product,
     '<name>[bot]')
-  - the title and the body pass the rules of
+  - the title and the body (close: the whole new body) pass the rules of
     scripts/githooks/common/leak_gate.py (a matched text is never printed)
-  - edit-body: the pull request belongs to that repository and was opened by
-    the Bot account of that GitHub App
+  - edit-body, close: the pull request belongs to that repository, was opened by
+    the Bot account of that GitHub App and its state is 'open'
+  - close: the pull request is not merged
 
 After the write, what was written is read back with GET: its author must be the
-GitHub App, and the title and body (open) or the body (edit-body) must be what
-was sent. If not, this fails and says that the write was made; nothing
-is sent a second time.
+GitHub App, and the title and body (open) or the body (edit-body, close) must be
+what was sent; close also expects the state 'closed' and merged false. If not,
+this fails and says that the write was made; nothing is sent a second time.
 
 GitHub is read and written only through scripts/factory/gh-factory (a
 short-lived GitHub App token).
 
-On success the only line on standard output is '<number> <url>'.
+On success the only line on standard output is '<number> <url>' (close:
+'<number> <url> closed').
 
 Overrides for tests: SHOGUN_FACTORY_REGISTRY (same variable as worktree.sh) and
 SHOGUN_LEAK_WORDS_FILE (same variable as leak_gate.py).
@@ -55,12 +63,15 @@ import yaml
 NAME = "pr-write"
 USAGE = (
     "usage: %(name)s <project_id> open <head branch> <title file> <body file>\n"
-    "       %(name)s <project_id> edit-body <PR number> <body file>"
+    "       %(name)s <project_id> edit-body <PR number> <body file>\n"
+    "       %(name)s <project_id> close <PR number> <note file>"
 ) % {"name": NAME}
 # subcommand -> number of arguments after it
-COMMANDS = {"open": 3, "edit-body": 2}
+COMMANDS = {"open": 3, "edit-body": 2, "close": 2}
 MAX_TITLE = 200  # characters
 MAX_BODY = 60000  # bytes
+MAX_NOTE = 2000  # bytes
+NOTE_SEPARATOR = "\n\n---\n\n"  # between the present body and the note of close
 API_TIMEOUT_SECONDS = 60
 
 SCRIPT_DIR = os.path.dirname(os.path.realpath(__file__))
@@ -171,6 +182,15 @@ def read_body(path):
     return body
 
 
+def read_note(path):
+    note = read_text(path, "note")
+    if not note.strip():
+        raise Stop("the note file is empty")
+    if len(note.encode("utf-8")) > MAX_NOTE:
+        raise Stop("the note is longer than %d bytes" % MAX_NOTE)
+    return note
+
+
 def check_leaks(texts):
     """Stop if a rule of leak_gate.py matches in any of the (name, text) pairs.
 
@@ -252,7 +272,10 @@ def is_pull_url(url):
 
 
 def check_target(project_id, owner, repo, number, app_login):
-    """Read the pull request that is about to be written to and judge it. Return its URL."""
+    """Read the pull request that is about to be written to and judge it.
+
+    Return the pull request as read and its URL.
+    """
     path = "repos/%s/%s/pulls/%d" % (owner, repo, number)
     pull = api_get(project_id, path)
     if pull.get("number") != number:
@@ -264,10 +287,12 @@ def check_target(project_id, owner, repo, number, app_login):
         raise Stop("pull request #%d does not belong to %s/%s" % (number, owner, repo))
     if login_of(pull) != app_login:
         raise Stop("pull request #%d was not opened by %s" % (number, app_login))
+    if pull.get("state") != "open":
+        raise Stop("pull request #%d is not open" % number)
     url = pull.get("html_url")
     if not is_pull_url(url):
         raise Stop("the response for %s has no URL" % path)
-    return url
+    return pull, url
 
 
 def same_text(read, sent):
@@ -278,12 +303,18 @@ def same_text(read, sent):
 
 
 def read_back(project_id, path, app_login, expected):
-    """GET what was written and compare its author and the fields in 'expected'."""
+    """GET what was written and compare its author and the fields in 'expected'.
+
+    A text is compared with same_text, True or False must be exactly that.
+    """
     item = api_get(project_id, path)
     wrong = []
     if login_of(item) != app_login:
         wrong.append("author")
-    wrong += [field for field, sent in expected.items() if not same_text(item.get(field), sent)]
+    for field, sent in expected.items():
+        read = item.get(field)
+        if not (read is sent if isinstance(sent, bool) else same_text(read, sent)):
+            wrong.append(field)
     if wrong:
         raise Stop("GET %s: not as expected: %s" % (path, ", ".join(wrong)))
 
@@ -323,17 +354,40 @@ def open_pull(project_id, owner, repo, base, app_login, head, title_file, body_f
 def edit_body(project_id, owner, repo, app_login, number, body_file):
     body = read_body(body_file)
     check_leaks([("body", body)])
-    url = check_target(project_id, owner, repo, number, app_login)
+    url = check_target(project_id, owner, repo, number, app_login)[1]
     path = "repos/%s/%s/pulls/%d" % (owner, repo, number)
+    patch_pull(project_id, path, number, {"body": body})
+    after_write("the body of pull request #%d was replaced (%s)" % (number, url),
+                lambda: read_back(project_id, path, app_login, {"body": body}))
+    return "%d %s" % (number, url)
+
+
+def patch_pull(project_id, path, number, payload):
+    """Send one PATCH to a pull request. It is not repeated."""
     try:
-        pull = api_write(project_id, "PATCH", path, {"body": body})
+        pull = api_write(project_id, "PATCH", path, payload)
         if pull.get("number") != number:
             raise Stop("PATCH %s: the response is not pull request #%d" % (path, number))
     except Stop as reason:
         raise unsure_write(reason, "pull request #%d" % number)
-    after_write("the body of pull request #%d was replaced (%s)" % (number, url),
-                lambda: read_back(project_id, path, app_login, {"body": body}))
-    return "%d %s" % (number, url)
+
+
+def close_pull(project_id, owner, repo, app_login, number, note_file):
+    note = read_note(note_file)
+    pull, url = check_target(project_id, owner, repo, number, app_login)
+    if pull.get("merged") is not False:
+        raise Stop("pull request #%d is merged, or the response does not say that it is not" % number)
+    # the note is added to the present body: without it the body would be lost
+    if "body" not in pull or not isinstance(pull["body"], (str, type(None))):
+        raise Stop("the response for pull request #%d has no usable body" % number)
+    body = (pull["body"] or "") + NOTE_SEPARATOR + note
+    check_leaks([("body", body)])
+    path = "repos/%s/%s/pulls/%d" % (owner, repo, number)
+    patch_pull(project_id, path, number, {"body": body, "state": "closed"})
+    after_write("pull request #%d was closed (%s)" % (number, url),
+                lambda: read_back(project_id, path, app_login,
+                                  {"body": body, "state": "closed", "merged": False}))
+    return "%d %s closed" % (number, url)
 
 
 def pr_write(project_id, command, arguments):
@@ -342,6 +396,8 @@ def pr_write(project_id, command, arguments):
     owner, repo, base, app_login = load_project(registry, project_id)
     if command == "open":
         return open_pull(project_id, owner, repo, base, app_login, *arguments)
+    if command == "close":
+        return close_pull(project_id, owner, repo, app_login, *arguments)
     return edit_body(project_id, owner, repo, app_login, *arguments)
 
 
