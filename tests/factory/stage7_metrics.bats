@@ -1,0 +1,301 @@
+#!/usr/bin/env bats
+# stage7_metrics.bats — tests for scripts/factory/stage7-metrics
+#
+# GitHub is never contacted: a fake 'gh' at the head of PATH answers from
+# stage7_metrics_fixtures/github.json and a fake token issuer stands in for the
+# real one behind gh-factory. The registry, the inbox, the reports, the logs and
+# the ledger are throwaway ones under the git-ignored .work/ directory. All
+# names and records are made up.
+#
+# Run: bats tests/factory/stage7_metrics.bats
+
+bats_require_minimum_version 1.5.0
+
+setup() {
+    REPO="$(cd "$BATS_TEST_DIRNAME/../.." && pwd)"
+    TOOL="$REPO/scripts/factory/stage7-metrics"
+    FIXTURES="$BATS_TEST_DIRNAME/stage7_metrics_fixtures"
+
+    mkdir -p "$REPO/.work"
+    BASE="$(mktemp -d "$REPO/.work/factory_stage7_test.XXXXXX")"
+    git -C "$REPO" check-ignore -q "$BASE/probe" || { echo "test base is not git-ignored: $BASE" >&2; return 1; }
+
+    mkdir -p "$BASE/home" "$BASE/bin" "$BASE/root/queue/inbox" "$BASE/root/queue/archive" \
+        "$BASE/root/queue/reports" "$BASE/root/logs/review"
+    export HOME="$BASE/home"
+    export XDG_CONFIG_HOME="$HOME/.config"
+
+    cp "$FIXTURES/fake-gh" "$BASE/bin/gh"
+    chmod +x "$BASE/bin/gh"
+    printf '#!/usr/bin/env bash\necho fake_token\n' > "$BASE/bin/fake-issue-token"
+    chmod +x "$BASE/bin/fake-issue-token"
+    export PATH="$BASE/bin:$PATH"
+    export SHOGUN_FACTORY_ISSUE_TOKEN_BIN="$BASE/bin/fake-issue-token"
+    export SHOGUN_FACTORY_GH_CONFIG_DIR="$BASE/ghcfg"
+    export FAKE_GH_DATA="$FIXTURES/github.json"
+    export FAKE_GH_LOG="$BASE/gh.log"
+    export SHOGUN_STAGE7_ROOT="$BASE/root"
+    export SHOGUN_FACTORY_REGISTRY="$BASE/projects.yaml"
+
+    cat > "$BASE/projects.yaml" <<'EOF'
+projects:
+  - id: demo
+    factory: true
+    remote: "https://github.com/example-owner/demo-app.git"
+    approver: "demo-owner"
+EOF
+    cat > "$BASE/root/queue/inbox/shogun.yaml" <<'EOF'
+messages:
+- {id: msg_file_both, from: lord, timestamp: '2026-01-05T09:55:00', content: 'answer: B. file both', read: true}
+- {id: msg_start, from: lord, timestamp: '2026-01-05T09:56:00', content: 'start the stage', read: true}
+- {id: msg_sendback, from: lord, timestamp: '2026-01-05T10:20:00', content: 'not like this', read: true}
+- {id: msg_agent, from: karo, timestamp: '2026-01-06T10:00:00', content: 'about #5', read: true}
+EOF
+    cat > "$BASE/root/queue/lord_reports.yaml" <<'EOF'
+reports:
+- {id: lr_question, body: 'A or B?'}
+EOF
+    cat > "$BASE/ledger.yaml" <<'EOF'
+project: demo
+classified_through: '2026-01-05T10:30:00'
+contracts: [5, 7]
+messages:
+- {id: msg_file_both, contracts: [5, 7], action: origin, answers: lr_question}
+- {id: msg_start, contracts: [5], action: origin}
+- {id: msg_sendback, contracts: [5], action: sendback}
+EOF
+    NOW="2026-01-05T12:00:00+09:00"
+}
+
+teardown() {
+    case "$BASE" in
+        "$REPO"/.work/factory_stage7_test.*) rm -rf -- "$BASE" ;;
+    esac
+}
+
+# count <json of {contract, github_events, message_entries}>
+count() {
+    printf '%s' "$1" > "$BASE/count.json"
+    run "$TOOL" --count-hands "$BASE/count.json"
+}
+
+# field <python expression on d>  (d = the JSON in $output)
+field() {
+    printf '%s' "$output" | python3 -c "import json,sys; d=json.load(sys.stdin); print($1)"
+}
+
+measure() {
+    run --separate-stderr "$TOOL" --project demo --now "$NOW" "$@"
+}
+
+# ---------------------------------------------------------------- the rule
+
+@test "rule: a filing message that answers no question is not counted" {
+    count '{"contract":5,"github_events":[],"message_entries":[{"id":"m1","contracts":[5],"action":"origin"}]}'
+    [ "$status" -eq 0 ]
+    [ "$(field 'd["total"]')" = "0" ]
+    [ "$(field 'd["not_counted"][0]["ref"]')" = "m1" ]
+}
+
+@test "rule: a filing message that also answers a question is counted" {
+    count '{"contract":5,"github_events":[],"message_entries":[{"id":"m1","contracts":[5],"action":"origin","answers":"lr_q"}]}'
+    [ "$status" -eq 0 ]
+    [ "$(field 'd["total"]')" = "1" ]
+    [ "$(field 'd["not_counted"]')" = "[]" ]
+}
+
+@test "rule: one message that answers two contracts counts once in each" {
+    local entries='[{"id":"m1","contracts":[9,10],"action":"origin","answers":"lr_q"}]'
+    count "{\"contract\":9,\"github_events\":[],\"message_entries\":$entries}"
+    [ "$(field 'd["total"]')" = "1" ]
+    count "{\"contract\":10,\"github_events\":[],\"message_entries\":$entries}"
+    [ "$(field 'd["total"]')" = "1" ]
+    count "{\"contract\":11,\"github_events\":[],\"message_entries\":$entries}"
+    [ "$(field 'd["total"]')" = "0" ]
+}
+
+@test "rule: one message with two actions for one contract is one hand" {
+    count '{"contract":5,"github_events":[],"message_entries":[{"id":"m1","contracts":[5],"action":"origin","answers":"lr_q"},{"id":"m1","contracts":[5],"action":"decision"}]}'
+    [ "$(field 'd["total"]')" = "1" ]
+}
+
+@test "rule: an approval and a merge within 5 minutes are one hand, later ones two" {
+    count '{"contract":5,"message_entries":[],"github_events":[{"kind":"approve","at":"2026-01-05T01:00:00Z"},{"kind":"merge","at":"2026-01-05T01:05:00Z"}]}'
+    [ "$(field 'd["total"]')" = "1" ]
+    count '{"contract":5,"message_entries":[],"github_events":[{"kind":"approve","at":"2026-01-05T01:00:00Z"},{"kind":"merge","at":"2026-01-05T01:05:01Z"}]}'
+    [ "$(field 'd["total"]')" = "2" ]
+}
+
+@test "rule: every push and every approved label is a hand" {
+    count '{"contract":5,"message_entries":[],"github_events":[{"kind":"approved","at":"2026-01-05T01:00:00Z"},{"kind":"push","at":"2026-01-05T01:00:10Z"},{"kind":"push","at":"2026-01-05T01:00:20Z"}]}'
+    [ "$(field 'd["total"]')" = "3" ]
+}
+
+@test "rule: boundary messages are listed and not counted, base messages are ignored" {
+    count '{"contract":5,"github_events":[],"message_entries":[{"id":"m1","contracts":[5],"action":"boundary","note":"n"},{"id":"m2","contracts":[5],"action":"base"}]}'
+    [ "$(field 'd["total"]')" = "0" ]
+    [ "$(field 'len(d["boundary"])')" = "1" ]
+    [ "$(field 'd["not_counted"]')" = "[]" ]
+}
+
+@test "rule: what GitHub records cannot be written as a message entry" {
+    count '{"contract":5,"github_events":[],"message_entries":[{"id":"m1","contracts":[5],"action":"approved"}]}'
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"unknown action"* ]]
+}
+
+# --------------------------------------------------------------- the values
+
+@test "values: a merged contract with a ledger" {
+    measure --ledger "$BASE/ledger.yaml" --json 5
+    [ "$status" -eq 0 ]
+    # approved + approve and merge + the answering filing message + the send-back
+    [ "$(field 'd["contracts"][0]["hands"]["value"]')" = "4" ]
+    [ "$(field 'd["contracts"][0]["duration"]["state"]')" = "merged" ]
+    [ "$(field 'd["contracts"][0]["duration"]["minutes"]')" = "60.0" ]
+    [ "$(field 'd["contracts"][0]["reviews"]["value"][0]["verdict"]')" = "pass" ]
+    [ "$(field 'd["contracts"][0]["reviews"]["value"][0]["afterwards"]')" = "pass, merged without a request for changes" ]
+    [ "$(field 'len(d["contracts"][0]["reviews"]["value"])')" = "1" ]
+}
+
+@test "values: the message that answers two contracts counts in the other one too" {
+    measure --ledger "$BASE/ledger.yaml" --json 7
+    [ "$status" -eq 0 ]
+    [ "$(field 'd["contracts"][0]["hands"]["value"]')" = "1" ]
+}
+
+@test "unknown: without a ledger the hands are '?' with the reason, the GitHub part is shown" {
+    measure --json 5
+    [ "$status" -eq 0 ]
+    [ "$(field 'd["contracts"][0]["hands"]["value"]')" = "?" ]
+    [ "$(field 'd["contracts"][0]["hands"]["github_only"]')" = "2" ]
+    [[ "$(field 'd["contracts"][0]["hands"]["missing"][0]')" == "no ledger classifies"* ]]
+}
+
+@test "unknown: a later message that the ledger has not read makes the hands '?'" {
+    cat >> "$BASE/root/queue/inbox/shogun.yaml" <<'EOF'
+- {id: msg_late, from: lord, timestamp: '2026-01-07T10:00:00', content: 'one more thing on #5', read: false}
+EOF
+    measure --ledger "$BASE/ledger.yaml" --json 5
+    [ "$status" -eq 0 ]
+    [ "$(field 'd["contracts"][0]["hands"]["value"]')" = "?" ]
+    [ "$(field 'd["contracts"][0]["hands"]["counted_so_far"]')" = "4" ]
+    [[ "$(field 'd["contracts"][0]["hands"]["missing"][0]')" == *"msg_late"* ]]
+}
+
+@test "unknown: an unreadable inbox record makes the hands '?'" {
+    printf 'messages: [\n' > "$BASE/root/queue/inbox/other.yaml"
+    measure --ledger "$BASE/ledger.yaml" --json 5
+    [ "$status" -eq 0 ]
+    [ "$(field 'd["contracts"][0]["hands"]["value"]')" = "?" ]
+    [[ "$(field 'd["contracts"][0]["hands"]["missing"][0]')" == *"queue/inbox/other.yaml"* ]]
+}
+
+@test "unknown: no pull request and no launch log give '?', never 0" {
+    measure --ledger "$BASE/ledger.yaml" --json 7
+    [ "$(field 'd["contracts"][0]["reviews"]["value"]')" = "?" ]
+    [ "$(field 'd["contracts"][0]["launches"]["value"]')" = "?" ]
+    [[ "$(field 'd["contracts"][0]["launches"]["missing"][0]')" == "no pull request"* ]]
+    measure --json 5
+    [ "$(field 'd["contracts"][0]["launches"]["value"]')" = "?" ]
+    [[ "$(field 'd["contracts"][0]["launches"]["missing"][0]')" == "PR #6: no launch log"* ]]
+}
+
+@test "values: launch logs are counted and a result file without a status is a round" {
+    : > "$BASE/root/logs/review/demo-pr6-r1-20260105T100000.jsonl"
+    : > "$BASE/root/logs/review/demo-pr6-r1-20260105T100000.txt"
+    : > "$BASE/root/logs/review/demo-pr6-r2-20260105T102900.jsonl"
+    : > "$BASE/root/logs/review/demo-pr66-r1-20260105T100000.jsonl"
+    cat > "$BASE/root/queue/reports/review_demo_pr6_r1.yaml" <<'EOF'
+{round: 1, outcome: not_posted, verdict: null, head_sha: aaaa000000000000000000000000000000000001,
+ started_at: '2026-01-05T10:00:00+09:00', finished_at: '2026-01-05T10:01:00+09:00'}
+EOF
+    cat > "$BASE/root/queue/reports/review_demo_pr6.yaml" <<'EOF'
+{round: 2, outcome: posted, verdict: pass, head_sha: aaaa000000000000000000000000000000000001,
+ started_at: '2026-01-05T10:29:00+09:00', finished_at: '2026-01-05T10:30:30+09:00'}
+EOF
+    measure --json 5
+    [ "$(field 'd["contracts"][0]["launches"]["value"]')" = "2" ]
+    [ "$(field '[(r["round"], r["verdict"], r["outcome"]) for r in d["contracts"][0]["reviews"]["value"]]')" \
+        = "[(1, '?', 'not_posted'), (2, 'pass', 'posted')]" ]
+    [ "$(field 'd["contracts"][0]["reviews"]["value"][1]["source"]')" = "result file + status" ]
+}
+
+@test "values: a contract that is not merged is shown as in progress with the time of the measurement" {
+    measure 7
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"in progress: 120.0 min as of 2026-01-05T12:00:00+09:00"* ]]
+    [[ "$output" == *"| #7 | - | ? (0 seen on GitHub) |"* ]]
+}
+
+@test "table: values and the boundary of one run" {
+    measure --ledger "$BASE/ledger.yaml" 5 7
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"| #5 | #6 | 4 | 60.0 min | PR #6 round ?: pass/posted | ? |"* ]]
+    [[ "$output" == *"not counted: msg_start"* ]]
+}
+
+# ------------------------------------------------------------ read-only use
+
+@test "GitHub: every call is a GET without a field or a body" {
+    measure --ledger "$BASE/ledger.yaml" 5 7
+    [ "$status" -eq 0 ]
+    [ -s "$FAKE_GH_LOG" ]
+    run python3 - "$FAKE_GH_LOG" <<'PY'
+import json, sys
+for line in open(sys.argv[1]):
+    args = json.loads(line)
+    assert args[:3] == ["api", "--method", "GET"], args
+    assert args[3].startswith("repos/example-owner/demo-app/"), args
+    assert not {"-f", "-F", "-X", "--field", "--raw-field", "--input"} & set(args), args
+PY
+    [ "$status" -eq 0 ]
+}
+
+@test "GitHub: the tool refuses another method and a path outside the repository" {
+    run python3 - "$TOOL" <<'PY'
+import importlib.machinery, importlib.util, sys
+sys.dont_write_bytecode = True
+loader = importlib.machinery.SourceFileLoader("stage7", sys.argv[1])
+module = importlib.util.module_from_spec(importlib.util.spec_from_loader("stage7", loader))
+loader.exec_module(module)
+refused = 0
+for method in ("POST", "PATCH", "PUT", "DELETE", "get"):
+    try:
+        module.GitHub("demo", "example-owner/demo-app").get("issues/5", method=method)
+    except module.Stop:
+        refused += 1
+for path in ("graphql", "repos/other/repo/issues", "repos/example-owner/demo-app/../../x", "-XPOST"):
+    try:
+        module.check_request("GET", path, "example-owner/demo-app")
+    except module.Stop:
+        refused += 1
+print(refused)
+PY
+    [ "$status" -eq 0 ]
+    [ "$output" = "9" ]
+    [ ! -e "$FAKE_GH_LOG" ]
+}
+
+@test "stop: a failed GET stops the run without a value" {
+    measure --json 99
+    [ "$status" -eq 1 ]
+    [ -z "$output" ]
+    [[ "$stderr" == "ERROR: stage7-metrics: GET issues/99 failed"* ]]
+}
+
+@test "stop: a ledger that names a message or a question that is in no record" {
+    sed -i 's/id: msg_sendback/id: msg_nowhere/' "$BASE/ledger.yaml"
+    measure --ledger "$BASE/ledger.yaml" 5
+    [ "$status" -eq 1 ]
+    [[ "$stderr" == *"in no inbox record"* ]]
+    sed -i 's/id: msg_nowhere/id: msg_sendback/; s/answers: lr_question/answers: lr_nowhere/' "$BASE/ledger.yaml"
+    measure --ledger "$BASE/ledger.yaml" 5
+    [ "$status" -eq 1 ]
+    [[ "$stderr" == *"in no report record"* ]]
+}
+
+@test "usage: no issue number" {
+    run "$TOOL" --project demo
+    [ "$status" -eq 2 ]
+}

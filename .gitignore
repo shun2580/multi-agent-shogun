@@ -234,6 +234,11 @@ scripts/seo_qc.sh
 !tests/factory/setup_reviewer.bats
 !scripts/factory/request-review
 !tests/factory/request_review.bats
+!scripts/factory/stage7-metrics
+!tests/factory/stage7_metrics.bats
+!tests/factory/stage7_metrics_fixtures/
+!tests/factory/stage7_metrics_fixtures/fake-gh
+!tests/factory/stage7_metrics_fixtures/github.json
 !tests/factory/product_template.bats
 
 

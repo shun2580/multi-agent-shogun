@@ -1,0 +1,678 @@
+#!/usr/bin/env python3
+"""stage7-metrics: measure factory contracts from GitHub records and the local logs.
+
+Usage: stage7-metrics [--project ID] [--ledger FILE] [--json] [--now ISO] <issue number>...
+       stage7-metrics --count-hands <input.json>
+
+For each contract (an issue of the product) four values are printed:
+
+  1. hands     how many times the owner's side had to act on the contract
+  2. duration  from the creation of the issue to the merge of its pull request
+               (not merged yet: 'in progress' and the time of the measurement)
+  3. reviews   each AI review round: verdict, outcome of the request and what
+               happened to the pull request afterwards
+  4. launches  how many times the reviewer was started for its pull requests
+
+A value that cannot be obtained is printed as '?' with the record that is
+missing. It is never replaced by 0.
+
+Counting rules for the hands (count_hands() below is the whole rule):
+
+  - on GitHub, by the 'approver' of the registry: each 'approved' label, each
+    push to a contract branch ctr-<issue>-*, each review that is not an
+    approval, each close of a pull request without a merge, and each close of
+    the issue that did not come with a merge. An approval and a merge within
+    5 minutes of each other are one hand.
+  - outside GitHub (messages of the owner's side in the inbox): which message
+    did what for which contract is not recorded by any machine field, so it is
+    read from a ledger written by a person (--ledger). A message that only
+    makes the contract be filed ('origin' without 'answers') is not counted; a
+    message that does so and also answers a question ('origin' with 'answers')
+    is counted. 'decision', 'sendback', 'screen', 'sudo' and 'other' are
+    counted. One message is one hand for each contract it touches, so a message
+    that answers two contracts counts once in each. 'boundary' is listed and
+    not counted. 'base' (work that belongs to no contract) is ignored.
+  - without a ledger that covers the contract, or when a later message of the
+    owner's side is not classified in it, the hands are '?' and only the part
+    seen on GitHub is shown (the lower bound).
+
+Ledger (YAML):
+
+  project: peak-sim
+  classified_through: '2026-01-02T03:04:00'   # messages up to here were read
+  contracts: [1, 5]                           # contracts it covers
+  messages:
+    - {id: msg_..., contracts: [5], action: origin, answers: lr_...}
+    - {id: msg_..., contracts: [5], action: sendback, note: '...'}
+
+Reads only. GitHub is read through scripts/factory/gh-factory with GET requests;
+any other method is refused here before anything is run. Local files read:
+config/projects.yaml, queue/inbox/*.yaml, queue/archive/inbox_*.yaml,
+queue/lord_reports.yaml (and queue/archive/lord_reports*.yaml),
+queue/reports/review_<project>_pr<N>*.yaml and logs/review/.
+
+Overrides for tests: SHOGUN_STAGE7_ROOT (root of queue/ and logs/),
+SHOGUN_FACTORY_REGISTRY (same variable as worktree.sh).
+
+Exit status: 0 = measured (values may be '?') / 1 = stopped ('ERROR: ...') /
+2 = wrong usage.
+"""
+import argparse
+import datetime
+import glob
+import json
+import os
+import re
+import subprocess
+import sys
+
+import yaml
+
+NAME = "stage7-metrics"
+SCRIPT_DIR = os.path.dirname(os.path.realpath(__file__))
+BASE_ROOT = os.path.dirname(os.path.dirname(SCRIPT_DIR))
+GH_FACTORY = os.path.join(SCRIPT_DIR, "gh-factory")
+JST = datetime.timezone(datetime.timedelta(hours=9))
+API_TIMEOUT_SECONDS = 120
+
+UNKNOWN = "?"
+PAIR_WINDOW_SECONDS = 300  # an approval and a merge this close are one hand
+CLOSE_WITH_MERGE_SECONDS = 120  # an issue closed this soon after a merge was closed by it
+COMMENT_WINDOW_SECONDS = 60  # a review status and its comment
+RECORD_WINDOW_SECONDS = 300  # a review status and the result record of its request
+
+GITHUB_KINDS = ("approved", "approve", "merge", "push", "review", "close")
+COUNTED_ACTIONS = ("decision", "sendback", "screen", "sudo", "other")
+LEDGER_ACTIONS = ("origin",) + COUNTED_ACTIONS + ("boundary", "base")
+
+
+class Stop(Exception):
+    """The measurement cannot go on."""
+
+
+# ---------------------------------------------------------------- small helpers
+def parse_time(value):
+    """An aware datetime in JST. A time without a zone is read as JST."""
+    if isinstance(value, datetime.datetime):
+        moment = value
+    else:
+        try:
+            moment = datetime.datetime.fromisoformat(str(value).strip().replace("Z", "+00:00"))
+        except ValueError:
+            raise Stop("not a time: %r" % (value,))
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=JST)
+    return moment.astimezone(JST)
+
+
+def stamp(moment):
+    return moment.strftime("%Y-%m-%dT%H:%M:%S+09:00") if moment else None
+
+
+def minutes(start, end):
+    return round((end - start).total_seconds() / 60, 1)
+
+
+def load_yaml(path):
+    with open(path, encoding="utf-8") as handle:
+        return yaml.safe_load(handle)
+
+
+# ---------------------------------------------------------- the counting rule
+def count_hands(contract, github_events, message_entries):
+    """Count the hands of one contract. Pure: reads nothing, changes nothing.
+
+    contract         issue number (int)
+    github_events    [{'kind': one of GITHUB_KINDS, 'at': ISO time, 'ref': str}]
+                     already limited to this contract and to the approver
+    message_entries  [{'id': str, 'contracts': [int], 'action': one of
+                       LEDGER_ACTIONS, 'answers': str or list or None}]
+                     may name other contracts as well; they are passed over
+
+    Returns {'total': int, 'hands': [...], 'not_counted': [...], 'boundary': [...]}
+    """
+    hands, not_counted, boundary = [], [], []
+
+    pairs = []
+    singles = []
+    for event in github_events:
+        kind = event.get("kind")
+        if kind not in GITHUB_KINDS:
+            raise Stop("unknown GitHub event kind: %r" % (kind,))
+        item = (parse_time(event.get("at")), kind, str(event.get("ref", "")))
+        (pairs if kind in ("approve", "merge") else singles).append(item)
+
+    groups = []
+    for item in sorted(pairs):
+        if groups and (item[0] - groups[-1][-1][0]).total_seconds() <= PAIR_WINDOW_SECONDS:
+            groups[-1].append(item)
+        else:
+            groups.append([item])
+    for group in groups:
+        hands.append({"at": stamp(group[0][0]), "kind": "+".join(g[1] for g in group),
+                      "source": "github", "ref": " ".join(sorted({g[2] for g in group}))})
+    for at, kind, ref in singles:
+        hands.append({"at": stamp(at), "kind": kind, "source": "github", "ref": ref})
+
+    by_message = {}
+    for entry in message_entries:
+        action = entry.get("action")
+        if action not in LEDGER_ACTIONS:
+            raise Stop("unknown action in a message entry: %r (what GitHub records is not "
+                       "written in the ledger)" % (action,))
+        if not entry.get("id"):
+            raise Stop("a message entry has no id")
+        if action == "base" or contract not in (entry.get("contracts") or []):
+            continue
+        by_message.setdefault(entry["id"], []).append(entry)
+
+    for message_id, entries in by_message.items():
+        counted, idle, edge = [], [], []
+        for entry in entries:
+            action = entry["action"]
+            if action == "boundary":
+                edge.append(entry)
+            elif action == "origin" and not entry.get("answers"):
+                idle.append(entry)
+            else:
+                counted.append(entry)
+        if counted:
+            kinds = [e["action"] + ("(answers a question)" if e["action"] == "origin" else "")
+                     for e in counted]
+            hands.append({"at": None, "kind": "+".join(kinds), "source": "message", "ref": message_id})
+        elif edge:
+            boundary.append({"ref": message_id, "note": edge[0].get("note", "")})
+        else:
+            not_counted.append({"ref": message_id,
+                                "why": "only made the contract be filed (answers no question)"})
+
+    hands.sort(key=lambda h: (h["at"] or "", h["ref"]))
+    return {"total": len(hands), "hands": hands, "not_counted": not_counted, "boundary": boundary}
+
+
+# ------------------------------------------------------------------- GitHub
+def check_request(method, path, repo):
+    """Refuse anything but a GET of a path inside the repository of the product."""
+    if method != "GET":
+        raise Stop("refused: only GET requests are made (asked for %r)" % (method,))
+    prefix = "repos/%s/" % repo
+    if not path.startswith(prefix) or ".." in path or not re.fullmatch(r"[A-Za-z0-9_./?&=%-]+", path):
+        raise Stop("refused: not a path of the repository: %r" % (path,))
+
+
+class GitHub:
+    def __init__(self, project, repo):
+        self.project = project
+        self.repo = repo
+
+    def get(self, tail, many=True, method="GET"):
+        path = "repos/%s/%s" % (self.repo, tail)
+        check_request(method, path, self.repo)
+        command = [GH_FACTORY, self.project, "api", "--method", "GET", path]
+        if many:
+            command += ["--paginate", "--jq", ".[]"]
+        try:
+            done = subprocess.run(command, capture_output=True, text=True, timeout=API_TIMEOUT_SECONDS)
+        except (OSError, subprocess.TimeoutExpired) as error:
+            raise Stop("GET %s did not run: %s" % (tail, error))
+        if done.returncode != 0:
+            raise Stop("GET %s failed (exit %d): %s" % (tail, done.returncode, done.stderr.strip()[:300]))
+        found, at, decoder, text = [], 0, json.JSONDecoder(), done.stdout
+        while at < len(text):
+            if text[at].isspace():
+                at += 1
+                continue
+            try:
+                item, at = decoder.raw_decode(text, at)
+            except ValueError:
+                raise Stop("GET %s: the answer is not JSON" % tail)
+            found.append(item)
+        if many:
+            return found
+        if len(found) != 1:
+            raise Stop("GET %s: one object was expected, got %d" % (tail, len(found)))
+        return found[0]
+
+
+def login(record, key="actor"):
+    return ((record or {}).get(key) or {}).get("login")
+
+
+def fetch_contract(github, number, pulls, activity):
+    """Everything GitHub holds about one contract."""
+    issue = github.get("issues/%d" % number, many=False)
+    if "pull_request" in issue:
+        raise Stop("#%d is a pull request, not a contract issue" % number)
+    labels = [label["name"] for label in issue.get("labels") or []]
+    if "contract" not in labels:
+        raise Stop("#%d has no 'contract' label" % number)
+    prefix = "ctr-%d-" % number
+    mine = [p for p in pulls
+            if p["head"]["ref"].startswith(prefix)
+            and ((p["head"].get("repo") or {}).get("full_name") in (None, github.repo))]
+    found = {"issue": issue, "events": github.get("issues/%d/events?per_page=100" % number), "pulls": []}
+    found["activity"] = [a for a in activity if a["ref"].startswith("refs/heads/" + prefix)]
+    for pull in sorted(mine, key=lambda p: p["number"]):
+        n = pull["number"]
+        full = github.get("pulls/%d" % n, many=False)
+        full["_reviews"] = github.get("pulls/%d/reviews?per_page=100" % n)
+        full["_events"] = github.get("issues/%d/events?per_page=100" % n)
+        full["_comments"] = github.get("issues/%d/comments?per_page=100" % n)
+        shas = {c["sha"] for c in github.get("pulls/%d/commits?per_page=100" % n)}
+        shas.add(full["head"]["sha"])
+        # heads that a force push dropped from the commit list of the pull request
+        for a in found["activity"]:
+            if a["ref"] == "refs/heads/" + full["head"]["ref"]:
+                shas.update(s for s in (a.get("before"), a.get("after")) if s and s.strip("0"))
+        full["_shas"] = sorted(shas)
+        found["pulls"].append(full)
+    found["statuses"] = {}
+    for sha in sorted({s for p in found["pulls"] for s in p["_shas"]}):
+        found["statuses"][sha] = [s for s in github.get("commits/%s/statuses?per_page=100" % sha)
+                                  if s.get("context") == "ai-review"]
+    return found
+
+
+def github_events_of(found, approver):
+    """The hands of the approver that GitHub records for this contract."""
+    number = found["issue"]["number"]
+    events = []
+
+    def add(kind, at, ref):
+        events.append({"kind": kind, "at": at, "ref": ref})
+
+    merged = [parse_time(p["merged_at"]) for p in found["pulls"] if p.get("merged_at")]
+    for e in found["events"]:
+        if e["event"] == "labeled" and e["label"]["name"] == "approved" and login(e) == approver:
+            add("approved", e["created_at"], "issue #%d label" % number)
+        if e["event"] == "closed" and login(e) == approver:
+            at = parse_time(e["created_at"])
+            if not any(0 <= (at - m).total_seconds() <= CLOSE_WITH_MERGE_SECONDS for m in merged):
+                add("close", e["created_at"], "issue #%d closed" % number)
+    for p in found["pulls"]:
+        ref = "PR #%d" % p["number"]
+        for r in p["_reviews"]:
+            if login(r, "user") == approver:
+                add("approve" if r["state"] == "APPROVED" else "review", r["submitted_at"], ref)
+        if p.get("merged_at") and login(p, "merged_by") == approver:
+            add("merge", p["merged_at"], ref)
+        if not p.get("merged_at"):
+            for e in p["_events"]:
+                if e["event"] == "closed" and login(e) == approver:
+                    add("close", e["created_at"], ref + " closed without merge")
+    for a in found["activity"]:
+        if login(a) == approver and a["activity_type"] in ("push", "force_push", "branch_creation"):
+            add("push", a["timestamp"], "%s %s" % (a["activity_type"], a["ref"][len("refs/heads/"):]))
+    return events
+
+
+# ------------------------------------------------------------- local records
+def read_messages(root):
+    """Messages written in the owner's name, by id. Returns (messages, unreadable files)."""
+    found, broken = {}, []
+    paths = sorted(glob.glob(os.path.join(root, "queue", "archive", "inbox_*.yaml")))
+    paths += sorted(glob.glob(os.path.join(root, "queue", "inbox", "*.yaml")))
+    for path in paths:
+        try:
+            for message in (load_yaml(path) or {}).get("messages") or []:
+                if message.get("from") == "lord":
+                    found[message["id"]] = {"at": parse_time(message["timestamp"]),
+                                            "content": str(message.get("content", ""))}
+        except Exception:  # an unreadable record is reported, not skipped silently
+            broken.append(os.path.relpath(path, root))
+    return found, broken
+
+
+def read_report_ids(root):
+    paths = [os.path.join(root, "queue", "lord_reports.yaml")]
+    paths += sorted(glob.glob(os.path.join(root, "queue", "archive", "lord_reports*.yaml")))
+    ids = set()
+    for path in paths:
+        if os.path.isfile(path):
+            try:
+                ids.update(r["id"] for r in (load_yaml(path) or {}).get("reports") or [])
+            except Exception as error:
+                raise Stop("cannot read %s: %s" % (os.path.relpath(path, root), type(error).__name__))
+    return ids
+
+
+def read_ledger(path, project, messages, report_ids):
+    if path is None:
+        return None
+    try:
+        data = load_yaml(path)
+        ledger = {"through": parse_time(data["classified_through"]),
+                  "contracts": [int(n) for n in data["contracts"]],
+                  "messages": list(data["messages"] or [])}
+        named = data["project"]
+    except Stop:
+        raise
+    except Exception as error:
+        raise Stop("cannot read the ledger %s: %s" % (path, type(error).__name__))
+    if named != project:
+        raise Stop("the ledger is for project %r, not %r" % (named, project))
+    for entry in ledger["messages"]:
+        if not isinstance(entry, dict) or entry.get("id") not in messages:
+            raise Stop("the ledger names a message that is in no inbox record: %r"
+                       % (entry.get("id") if isinstance(entry, dict) else entry,))
+        answers = entry.get("answers") or []
+        for answer in [answers] if isinstance(answers, str) else answers:
+            if answer not in report_ids:
+                raise Stop("the ledger names a question that is in no report record: %r" % (answer,))
+    return ledger
+
+
+def mentions(content, repo_name, numbers):
+    return any(re.search(r"(?:#|%s/(?:issues|pull)/)%d(?!\d)" % (re.escape(repo_name), n), content)
+               for n in numbers)
+
+
+# ------------------------------------------------------------- the 4 values
+def hands_value(found, config, ledger, messages, broken):
+    number = found["issue"]["number"]
+    events = github_events_of(found, config["approver"])
+    entries = ledger["messages"] if ledger and number in ledger["contracts"] else []
+    result = count_hands(number, events, entries)
+    result["github_only"] = sum(1 for h in result["hands"] if h["source"] == "github")
+    missing = []
+    numbers = [number] + [p["number"] for p in found["pulls"]]
+    repo_name = config["repo"].split("/")[1]
+    if broken:
+        missing.append("inbox records that cannot be read: %s" % ", ".join(broken))
+    if ledger is None or number not in ledger["contracts"]:
+        named = sorted(i for i, m in messages.items() if mentions(m["content"], repo_name, numbers))
+        missing.append("no ledger classifies the messages of the owner's side for this contract "
+                       "(messages that name it: %s)" % (", ".join(named) or "none found"))
+    else:
+        merged = [parse_time(p["merged_at"]) for p in found["pulls"] if p.get("merged_at")]
+        end = max(merged) if merged else None
+        later = sorted(
+            i for i, m in messages.items()
+            if m["at"] > ledger["through"]
+            and (end is None or m["at"] <= end or mentions(m["content"], repo_name, numbers)))
+        if later:
+            missing.append("messages newer than the ledger are not classified: %s" % ", ".join(later))
+    result["counted_so_far"] = result["total"]
+    result["value"] = UNKNOWN if missing else result["total"]
+    result["missing"] = missing
+    return result
+
+
+def duration_value(found, now):
+    issue = found["issue"]
+    created = parse_time(issue["created_at"])
+    merged = [(parse_time(p["merged_at"]), p["number"]) for p in found["pulls"] if p.get("merged_at")]
+    if merged:
+        at, n = max(merged)
+        return {"state": "merged", "issue_created": stamp(created), "end": stamp(at), "pr": n,
+                "minutes": minutes(created, at)}
+    if issue.get("state") == "closed":
+        at = parse_time(issue["closed_at"])
+        return {"state": "closed without a merge", "issue_created": stamp(created), "end": stamp(at),
+                "pr": None, "minutes": minutes(created, at)}
+    return {"state": "in progress", "issue_created": stamp(created), "end": stamp(now), "pr": None,
+            "minutes": minutes(created, now)}
+
+
+def link_status(status, sha, pull, pulls):
+    """True when this review status of the commit belongs to this pull request."""
+    at = parse_time(status["created_at"])
+    author = login(status, "creator")
+    near = []
+    for p in pulls:
+        if sha in p["_shas"]:
+            near += [(abs((at - parse_time(c["created_at"])).total_seconds()), p["number"])
+                     for c in p["_comments"] if login(c, "user") == author]
+    near = [x for x in near if x[0] <= COMMENT_WINDOW_SECONDS]
+    if near:
+        return min(near)[1] == pull["number"]
+    return [p["number"] for p in pulls if p["head"]["sha"] == sha] == [pull["number"]]
+
+
+def afterwards(verdict, at, pull, rounds, approver):
+    """What the records show about a verdict. They never show that it was right."""
+    if verdict == "pass":
+        if any(r["state"] == "CHANGES_REQUESTED" and login(r, "user") == approver
+               and parse_time(r["submitted_at"]) > at for r in pull["_reviews"]):
+            return "pass, then changes were requested"
+        if pull.get("merged_at"):
+            return "pass, merged without a request for changes"
+        if pull.get("state") == "closed":
+            return "? (closed without a merge; no record says why)"
+        return "? (pull request still open)"
+    later = [r for r in rounds if r["verdict"] == "pass" and r["_at"] > at]
+    if later:
+        return "not passed, a later round passed"
+    if pull.get("merged_at"):
+        return "not passed, merged all the same"
+    return "? (no later pass and no merge)"
+
+
+def read_records(root, project, number):
+    base = os.path.join(root, "queue", "reports", "review_%s_pr%d" % (project, number))
+    records, broken, seen = [], [], set()
+    for path in sorted(glob.glob(base + ".yaml") + glob.glob(base + "_r*.yaml")):
+        try:
+            record = load_yaml(path)
+            key = (record["round"], str(record["started_at"]))
+            at = parse_time(record["finished_at"])
+        except Exception:
+            broken.append(os.path.relpath(path, root))
+            continue
+        if key not in seen:
+            seen.add(key)
+            records.append((record, at))
+    return records, broken
+
+
+def reviews_value(found, root, project, approver):
+    pulls = found["pulls"]
+    rows, missing = [], []
+    for pull in pulls:
+        n = pull["number"]
+        records, broken = read_records(root, project, n)
+        if broken:
+            missing.append("review result files that cannot be read: %s" % ", ".join(broken))
+        statuses = [(parse_time(s["created_at"]), sha, s) for sha in pull["_shas"]
+                    for s in found["statuses"].get(sha, []) if link_status(s, sha, pull, pulls)]
+        statuses.sort(key=lambda x: x[0])
+        rounds, used = [], set()
+        for record, at in sorted(records, key=lambda x: x[1]):
+            match = None
+            if record.get("outcome") == "posted":
+                for i, (when, sha, _) in enumerate(statuses):
+                    if (i not in used and sha == record.get("head_sha")
+                            and abs((when - at).total_seconds()) <= RECORD_WINDOW_SECONDS):
+                        match = i
+                        used.add(i)
+                        break
+            rounds.append({"pr": n, "round": record["round"], "_at": at,
+                           "verdict": record.get("verdict") or UNKNOWN,
+                           "outcome": record.get("outcome") or UNKNOWN,
+                           "source": "result file + status" if match is not None else "result file",
+                           "by": login(statuses[match][2], "creator") if match is not None else None})
+        for i, (at, _, status) in enumerate(statuses):
+            if i in used:
+                continue
+            # a failure status stands for both 'fail' and 'cannot decide'
+            verdict = "pass" if status["state"] == "success" else "not passed(%s)" % status["state"]
+            rounds.append({"pr": n, "round": UNKNOWN, "_at": at, "verdict": verdict, "outcome": "posted",
+                           "source": "status only (no result file)", "by": login(status, "creator")})
+        rounds.sort(key=lambda r: r["_at"])
+        for r in rounds:
+            r["afterwards"] = (afterwards(r["verdict"], r["_at"], pull, rounds, approver)
+                               if r["outcome"] == "posted" else "no verdict reached GitHub")
+        if not rounds:
+            missing.append("PR #%d: no ai-review status on GitHub and no review result file" % n)
+        rows += rounds
+    if not pulls:
+        missing.append("no pull request on a ctr-%d-* branch" % found["issue"]["number"])
+    for r in rows:
+        r["at"] = stamp(r.pop("_at"))
+    return {"value": rows if rows else UNKNOWN, "missing": missing}
+
+
+def launches_value(found, root, project):
+    total, logs, missing = 0, [], []
+    for pull in found["pulls"]:
+        n = pull["number"]
+        pattern = re.compile(r"%s-pr%d-r\d+-\d{8}T\d{6}\.jsonl" % (re.escape(project), n))
+        folder = os.path.join(root, "logs", "review")
+        names = sorted(f for f in os.listdir(folder) if pattern.fullmatch(f)) if os.path.isdir(folder) else []
+        if not names:
+            missing.append("PR #%d: no launch log in logs/review (a review made without "
+                           "request-review leaves none)" % n)
+        total += len(names)
+        logs += names
+    if not found["pulls"]:
+        missing.append("no pull request on a ctr-%d-* branch" % found["issue"]["number"])
+    return {"value": UNKNOWN if missing else total, "counted_so_far": total, "logs": logs, "missing": missing}
+
+
+# ---------------------------------------------------------------- the output
+def registry_entry(project):
+    path = os.environ.get("SHOGUN_FACTORY_REGISTRY") or os.path.join(BASE_ROOT, "config", "projects.yaml")
+    try:
+        entry = next(p for p in load_yaml(path)["projects"] if p.get("id") == project)
+    except StopIteration:
+        raise Stop("project %r is not in the registry" % project)
+    except Exception as error:
+        raise Stop("cannot read the registry: %s" % type(error).__name__)
+    if entry.get("factory") is not True:
+        raise Stop("project %r is not a factory product" % project)
+    remote = re.fullmatch(r"https://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+?)(?:\.git)?",
+                          str(entry.get("remote", "")))
+    if not remote or not entry.get("approver"):
+        raise Stop("the registry needs a https://github.com remote and an 'approver' for %r" % project)
+    return {"repo": remote.group(1), "approver": str(entry["approver"])}
+
+
+def measure(args):
+    root = os.environ.get("SHOGUN_STAGE7_ROOT") or BASE_ROOT
+    config = registry_entry(args.project)
+    now = parse_time(args.now) if args.now else datetime.datetime.now(JST)
+    messages, broken = read_messages(root)
+    ledger = read_ledger(args.ledger, args.project, messages, read_report_ids(root))
+    github = GitHub(args.project, config["repo"])
+    pulls = github.get("pulls?state=all&per_page=100")
+    activity = github.get("activity?per_page=100")
+    contracts = []
+    for number in args.issues:
+        found = fetch_contract(github, number, pulls, activity)
+        notes = []
+        for p in found["pulls"]:
+            closes = [int(n) for n in re.findall(r"(?i)\bcloses #(\d+)", p.get("body") or "")]
+            if number not in closes:
+                notes.append("PR #%d is tied to the issue by its branch name; its body does not "
+                             "say 'Closes #%d'" % (p["number"], number))
+        contracts.append({
+            "issue": number,
+            "title": found["issue"].get("title", ""),
+            "pulls": [p["number"] for p in found["pulls"]],
+            "hands": hands_value(found, config, ledger, messages, broken),
+            "duration": duration_value(found, now),
+            "reviews": reviews_value(found, root, args.project, config["approver"]),
+            "launches": launches_value(found, root, args.project),
+            "notes": notes,
+        })
+    return {"project": args.project, "repository": config["repo"], "measured_at": stamp(now),
+            "ledger": args.ledger, "contracts": contracts}
+
+
+def table(head, rows):
+    lines = ["| " + " | ".join(head) + " |", "|" + "---|" * len(head)]
+    lines += ["| " + " | ".join(str(x).replace("|", "/") for x in row) + " |" for row in rows]
+    return "\n".join(lines) + "\n"
+
+
+def render(result):
+    out = ["project: %s (%s) / measured at: %s / ledger: %s\n"
+           % (result["project"], result["repository"], result["measured_at"], result["ledger"] or "none")]
+    rows = []
+    for c in result["contracts"]:
+        h, d, r, l = c["hands"], c["duration"], c["reviews"], c["launches"]
+        hands = str(h["value"])
+        if h["value"] == UNKNOWN:
+            hands += " (%d seen on GitHub%s)" % (
+                h["github_only"],
+                ", %d counted so far" % h["counted_so_far"] if h["counted_so_far"] != h["github_only"] else "")
+        elif h["boundary"]:
+            hands += " (+%d on the boundary, not counted)" % len(h["boundary"])
+        took = "%s min" % d["minutes"]
+        if d["state"] != "merged":
+            took = "%s: %s min as of %s" % (d["state"], d["minutes"], d["end"])
+        if r["value"] == UNKNOWN:
+            verdicts = UNKNOWN
+        else:
+            verdicts = "; ".join("PR #%d round %s: %s/%s" % (x["pr"], x["round"], x["verdict"], x["outcome"])
+                                 for x in r["value"])
+            if r["missing"]:
+                verdicts += "; ? (see below)"
+        launches = str(l["value"])
+        if l["value"] == UNKNOWN and l["counted_so_far"]:
+            launches += " (at least %d)" % l["counted_so_far"]
+        rows.append(("#%d" % c["issue"], ",".join("#%d" % n for n in c["pulls"]) or "-", hands, took,
+                     verdicts, launches))
+    out.append(table(["contract", "PR", "1 hands", "2 duration", "3 AI review (verdict/outcome)",
+                      "4 launches"], rows))
+    for c in result["contracts"]:
+        h, d = c["hands"], c["duration"]
+        out.append("## contract #%d %s\n" % (c["issue"], c["title"]))
+        if h["hands"]:
+            out.append(table(["hand", "kind", "seen in", "reference"],
+                             [(i, x["kind"], x["source"] + (" " + x["at"] if x["at"] else ""), x["ref"])
+                              for i, x in enumerate(h["hands"], 1)]))
+        for x in h["not_counted"]:
+            out.append("- not counted: %s (%s)" % (x["ref"], x["why"]))
+        for x in h["boundary"]:
+            out.append("- boundary, not counted: %s (%s)" % (x["ref"], x["note"]))
+        out.append("- duration: %s, issue created %s, end %s" % (d["state"], d["issue_created"], d["end"]))
+        if c["reviews"]["value"] != UNKNOWN:
+            out.append("")
+            out.append(table(["PR", "round", "at", "verdict", "outcome", "afterwards", "seen in", "status by"],
+                             [("#%d" % x["pr"], x["round"], x["at"], x["verdict"], x["outcome"],
+                               x["afterwards"], x["source"], x["by"] or "-") for x in c["reviews"]["value"]]))
+        for name in c["launches"]["logs"]:
+            out.append("- launch log: logs/review/%s" % name)
+        for key in ("hands", "reviews", "launches"):
+            for why in c[key]["missing"]:
+                out.append("- ? %s: %s" % (key, why))
+        for note in c["notes"]:
+            out.append("- note: %s" % note)
+        out.append("")
+    return "\n".join(out)
+
+
+def main(argv):
+    parser = argparse.ArgumentParser(prog=NAME, description="measure factory contracts")
+    parser.add_argument("--project", default="peak-sim")
+    parser.add_argument("--ledger", help="classification of the messages of the owner's side (YAML)")
+    parser.add_argument("--json", action="store_true", help="print JSON instead of tables")
+    parser.add_argument("--now", help="time of the measurement (default: the clock)")
+    parser.add_argument("--count-hands", metavar="FILE",
+                        help="only apply the counting rule to {contract, github_events, message_entries}")
+    parser.add_argument("issues", nargs="*", type=int)
+    args = parser.parse_args(argv)
+    try:
+        if args.count_hands:
+            if args.issues:
+                parser.error("--count-hands takes no issue numbers")
+            with open(args.count_hands, encoding="utf-8") as handle:
+                given = json.load(handle)
+            result = count_hands(given["contract"], given["github_events"], given["message_entries"])
+            print(json.dumps(result, ensure_ascii=False, indent=2))
+            return 0
+        if not args.issues or any(n < 1 for n in args.issues):
+            parser.error("give one or more issue numbers")
+        if not re.fullmatch(r"[a-z0-9][a-z0-9._-]{0,63}", args.project):
+            parser.error("invalid project id")
+        result = measure(args)
+    except Stop as error:
+        print("ERROR: %s: %s" % (NAME, error), file=sys.stderr)
+        return 1
+    print(json.dumps(result, ensure_ascii=False, indent=2) if args.json else render(result))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

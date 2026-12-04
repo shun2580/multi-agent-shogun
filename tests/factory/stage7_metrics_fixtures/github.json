@@ -1,0 +1,33 @@
+{
+  "repos/example-owner/demo-app/pulls": [
+    {"number": 6, "head": {"ref": "ctr-5-add-list", "repo": {"full_name": "example-owner/demo-app"}}}
+  ],
+  "repos/example-owner/demo-app/activity": [
+    {"activity_type": "branch_creation", "ref": "refs/heads/ctr-5-add-list", "actor": {"login": "demo-factory-bot[bot]"}, "timestamp": "2026-01-05T01:10:00Z", "before": "0000000000000000000000000000000000000000", "after": "aaaa000000000000000000000000000000000001"},
+    {"activity_type": "pr_merge", "ref": "refs/heads/main", "actor": {"login": "demo-owner"}, "timestamp": "2026-01-05T02:00:00Z", "before": "b", "after": "c"}
+  ],
+  "repos/example-owner/demo-app/issues/5": {"number": 5, "title": "Contract: add a list", "state": "closed", "created_at": "2026-01-05T01:00:00Z", "closed_at": "2026-01-05T02:00:02Z", "labels": [{"name": "contract"}, {"name": "approved"}]},
+  "repos/example-owner/demo-app/issues/5/events": [
+    {"event": "labeled", "label": {"name": "approved"}, "actor": {"login": "demo-owner"}, "created_at": "2026-01-05T01:05:00Z"},
+    {"event": "closed", "actor": {"login": "demo-owner"}, "created_at": "2026-01-05T02:00:02Z"}
+  ],
+  "repos/example-owner/demo-app/pulls/6": {"number": 6, "state": "closed", "body": "Closes #5", "created_at": "2026-01-05T01:12:00Z", "merged_at": "2026-01-05T02:00:00Z", "merged_by": {"login": "demo-owner"}, "head": {"ref": "ctr-5-add-list", "sha": "aaaa000000000000000000000000000000000001"}},
+  "repos/example-owner/demo-app/pulls/6/reviews": [
+    {"state": "APPROVED", "user": {"login": "demo-owner"}, "submitted_at": "2026-01-05T01:59:40Z"}
+  ],
+  "repos/example-owner/demo-app/pulls/6/commits": [
+    {"sha": "aaaa000000000000000000000000000000000001"}
+  ],
+  "repos/example-owner/demo-app/issues/6/events": [
+    {"event": "closed", "actor": {"login": "demo-owner"}, "created_at": "2026-01-05T02:00:00Z"}
+  ],
+  "repos/example-owner/demo-app/issues/6/comments": [
+    {"user": {"login": "demo-reviewer[bot]"}, "created_at": "2026-01-05T01:30:01Z"}
+  ],
+  "repos/example-owner/demo-app/commits/aaaa000000000000000000000000000000000001/statuses": [
+    {"context": "ai-review", "state": "success", "creator": {"login": "demo-reviewer[bot]"}, "created_at": "2026-01-05T01:30:00Z"},
+    {"context": "ci", "state": "failure", "creator": {"login": "demo-reviewer[bot]"}, "created_at": "2026-01-05T01:31:00Z"}
+  ],
+  "repos/example-owner/demo-app/issues/7": {"number": 7, "title": "Contract: nothing made yet", "state": "open", "created_at": "2026-01-05T01:00:00Z", "closed_at": null, "labels": [{"name": "contract"}]},
+  "repos/example-owner/demo-app/issues/7/events": []
+}
