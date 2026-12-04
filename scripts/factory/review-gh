@@ -223,6 +223,13 @@ def comma_list(value, key):
     return items
 
 
+def is_plain_path(path):
+    """A relative path that cannot lead anywhere else: no empty, "." or ".." part
+    (so no leading "/"), no backslash, no control character."""
+    return (path.isprintable() and "\\" not in path
+            and not any(part in ("", ".", "..") for part in path.split("/")))
+
+
 def load_conf():
     conf = {}
     for raw in read_text(CONF_PATH, "the config file").splitlines():
@@ -258,9 +265,10 @@ def load_conf():
     if u.query or u.fragment or u.username or u.password:
         broken("API_BASE in the config file is malformed")
     conf["LEAK_IDENTITIES"] = comma_list(conf["LEAK_IDENTITIES"], "LEAK_IDENTITIES")
+    # the paths of the review checklist; they do not limit what read_file may read
     conf["READ_PATHS"] = comma_list(conf["READ_PATHS"], "READ_PATHS")
     for path in conf["READ_PATHS"]:
-        if not path.isprintable() or any(part in ("", ".", "..") for part in path.split("/")):
+        if not is_plain_path(path):
             broken("READ_PATHS in the config file has a path that is not a plain relative path")
     for key, low, high in (("POSTS_PER_HEAD", 0, 10000), ("POSTS_PER_DAY", 0, 10000),
                            ("JOB_TTL_SEC", 1, 86400)):
@@ -745,8 +753,9 @@ def op_read_diff(conf, req):
 
 def op_read_file(conf, req):
     job = live_job(conf, req["ticket"])
-    if req["path"] not in conf["READ_PATHS"]:
-        refuse("not_allowed", "this path is not one of the files that may be read")
+    # the path goes into the URL of the API: ".." must not reach another endpoint
+    if not is_plain_path(req["path"]):
+        refuse("not_allowed", "path must be a plain relative path of a file in the repository")
     owner, repo, _ = find_product(conf, job["project"])
     token = issue_token(conf, repo, dict(PERMS_READ))
     # always the version of the base: a pull request cannot swap what it is judged by
@@ -809,10 +818,11 @@ def build_description(verdict, reason):
     reason = reason.strip()
     if not reason.isprintable():
         refuse("bad_request", "reason must be one line without control characters")
-    description = VERDICTS[verdict][1] + reason
+    prefix = VERDICTS[verdict][1]
+    description = prefix + reason
     if len(description) > MAX_DESCRIPTION:
         refuse("bad_request", "the description would be longer than %d characters; shorten reason"
-               % MAX_DESCRIPTION)
+               " to at most %d characters" % (MAX_DESCRIPTION, MAX_DESCRIPTION - len(prefix)))
     return description
 
 

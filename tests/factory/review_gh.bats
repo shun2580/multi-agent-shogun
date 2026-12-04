@@ -550,17 +550,85 @@ all_ticket_ops_refused() {
   seen "[x['query'] for x in r if '/contents/' in x['path']] == ['ref=$BASE_SHA']"
 }
 
-@test "read_file refuses every path that is not literally in READ_PATHS, and calls nothing" {
+@test "read_file reads any plain relative path at the base of the job, not only READ_PATHS" {
+  begin
+  world 'for p in ("README.md", "src/Model/Gap.php", "docs/output-schema.md", ".github/workflows/ci.yml", "a..b/...x", "notes/観点 表.md"): w["files"][p] = {"'"$BASE_SHA"'": "base of " + p, "'"$HEAD_A"'": "head of " + p}'
+  local p
+  for p in README.md src/Model/Gap.php docs/output-schema.md .github/workflows/ci.yml a..b/...x "notes/観点 表.md"; do
+    : > "$SRV/requests.jsonl"
+    gh "$(req op read_file ticket "$TICKET" path "$p")"
+    succeeded
+    check "a['data'] == {'path': '$p', 'ref': '$BASE_SHA', 'content': 'base of $p', 'truncated': False}"
+    seen "[(x['path'], x['query']) for x in r if '/contents/' in x['path']] == [('/repos/fake-owner/fake-repo/contents/$p', 'ref=$BASE_SHA')]"
+    seen "[t['body']['permissions'] for t in tokens] == [{'pull_requests': 'read'}]"
+    no_writes
+  done
+}
+
+@test "read_file: ?, # and % in a path stay part of the file name and cannot change the ref" {
+  begin
+  local p
+  for p in "docs/review-checklist.md?ref=main" "docs/review-checklist.md#x" "%2e%2e/%2e%2e/pulls"; do
+    : > "$SRV/requests.jsonl"
+    gh "$(req op read_file ticket "$TICKET" path "$p")"
+    refused github_error
+    seen "[(x['path'], x['query']) for x in r if '/contents/' in x['path']][0] == ('/repos/fake-owner/fake-repo/contents/$p', 'ref=$BASE_SHA')"
+    seen "{x['query'] for x in r if '/contents/' in x['path']} == {'ref=$BASE_SHA'}"
+  done
+}
+
+# read_file with each argument (a path as raw JSON) is not_allowed, and nothing is called
+refused_paths() {
   begin
   : > "$SRV/requests.jsonl"
   local p
-  for p in README.md "docs/review-checklist.md " ./docs/review-checklist.md /docs/review-checklist.md \
-           docs/../docs/review-checklist.md DOCS/review-checklist.md docs "docs/review-checklist.md?ref=main" ""; do
-    gh "$(req op read_file ticket "$TICKET" path "$p")"
-    refused not_allowed
+  for p in "$@"; do
+    gh "$(req op read_file ticket "$TICKET" path "=$p")"
+    refused not_allowed || { echo "path: $p"; return 1; }
   done
+  [ "$(nreq)" -eq 0 ]
+}
+
+@test "read_file refuses an empty path, and calls nothing" {
+  refused_paths '""'
+}
+
+@test "read_file refuses a '..' part, and calls nothing" {
+  refused_paths '".."' '"../x"' '"docs/.."' '"docs/../docs/review-checklist.md"' '"a/../../../pulls/12"'
+}
+
+@test "read_file refuses a '.' part, and calls nothing" {
+  refused_paths '"."' '"./docs/review-checklist.md"' '"a/./b"' '"docs/."'
+}
+
+@test "read_file refuses a leading '/', and calls nothing" {
+  refused_paths '"/"' '"/docs/review-checklist.md"' '"//etc/passwd"'
+}
+
+@test "read_file refuses an empty part inside or at the end, and calls nothing" {
+  refused_paths '"a//b"' '"docs/"'
+}
+
+@test "read_file refuses a backslash, and calls nothing" {
+  refused_paths '"a\\b"' '"..\\x"' '"\\docs"'
+}
+
+@test "read_file refuses control characters, and calls nothing" {
+  refused_paths '"a\nb"' '"a\rb"' '"a\tb"' '"a\u001bb"' '"a\u007fb"' '"a\u0085b"' '"a b"' \
+                '"docs/review-checklist.md\n"' '"a\ud800b"'
+}
+
+@test "read_file refuses NUL, and calls nothing" {
+  refused_paths '"a\u0000b"' '"docs/review-checklist.md\u0000"' '"\u0000"'
+}
+
+@test "read_file: a path that is not a string is bad_request; a dead ticket reads no path" {
+  begin
+  : > "$SRV/requests.jsonl"
   gh "$(req op read_file ticket "$TICKET" path =3)"
   refused bad_request 2
+  gh "$(req op read_file ticket "$(printf '%064d' 0)" path README.md)"
+  refused bad_ticket
   [ "$(nreq)" -eq 0 ]
 }
 
@@ -740,6 +808,31 @@ all_ticket_ops_refused() {
   post fail ok "$fits"
   succeeded
   check "len(a['data']['description']) == 140"
+}
+
+# $1 = verdict, $2 = the longest reason it takes
+too_long_then_fits() {
+  begin
+  : > "$SRV/requests.jsonl"
+  local fits
+  fits="$(printf '%*s' "$2" '' | tr ' ' r)"
+  post "$1" ok "${fits}r"
+  refused bad_request 2
+  check "a['message'] == 'the description would be longer than 140 characters; shorten reason to at most $2 characters'"
+  no_writes
+  # refused before anything was counted: the same ticket still posts, at exactly the number it was told
+  post "$1" ok "$fits"
+  succeeded
+  check "len(a['data']['description']) == 140"
+  [ "$(counts "c['day_posts']")" -eq 1 ]
+}
+
+@test "gate 2: a fail reason that is too long is told it may hold 110 characters" {
+  too_long_then_fits fail 110
+}
+
+@test "gate 2: an unsure reason that is too long is told it may hold 114 characters" {
+  too_long_then_fits unsure 114
 }
 
 @test "gate 3: the comment holds 1 to 60000 characters" {

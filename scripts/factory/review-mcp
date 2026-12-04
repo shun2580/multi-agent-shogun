@@ -84,8 +84,10 @@ TOOLS = {
     ),
     "read_file": (
         "read_file",
-        "Read one allowed file as it is on the base commit of the pull request.",
-        _schema({"path": {"type": "string", "description": "Repository path of the file."}}, ("path",)),
+        "Read one file of the repository as it is on the base commit of the pull request.",
+        _schema({"path": {"type": "string",
+                          "description": "Relative path of the file from the root of the repository."}},
+                ("path",)),
     ),
     "read_issue": (
         "read_issue",
