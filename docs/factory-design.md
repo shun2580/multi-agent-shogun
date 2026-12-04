@@ -204,7 +204,7 @@ stop_when で止まった契約は、将軍が原因を分ける。契約の不�
 | Workflows | 付与しない | CIの定義をエージェントが書き換えられないようにする。段階 6 でも付けぬ(殿の決め B1、2026-12-03) |
 | Administration | 付与しない | ルールセットを外せないようにする |
 
-製品の PR を開く・本文を直すのは `scripts/factory/pr-write`(open・edit-body)を通し、送る前に題と本文へ内部語の関門(`scripts/githooks/common/leak_gate.py`)を当てる。`gh-factory` の api を直に使って書かない。陣が PR のコメントと `ai-review` の status を書くのは、軍師が `scripts/factory/ai-review` を呼ぶ時だけとする。`pr-write comment` は今の手順では使わず、要る時は将軍の決めを経る(2026-12-04)。
+製品の PR を開く・本文を直すのは `scripts/factory/pr-write`(open・edit-body)を通し、送る前に題と本文へ内部語の関門(`scripts/githooks/common/leak_gate.py`)を当てる。`gh-factory` の api を直に使って書かない。閉じるのは `pr-write <id> close <PR番号> <訳の file>`(訳は本文の末尾に足して関門を通す。コメントにせぬ)。陣が PR のコメントと `ai-review` の status を書くのは、軍師が `scripts/factory/ai-review` を呼ぶ時だけとする。`pr-write comment` は今の手順では使わず、要る時は将軍の決めを経る(2026-12-04)。
 
 ### トークンの扱い
 
@@ -457,6 +457,13 @@ main(保護) ← ctr-<issue番号>-<短い名前>(契約1件に1本、マージ�
      - Dependabot(殿の報せ): Dependency graph・alerts・security updates は入、Grouped security updates と Malware alerts は切。App で読めたのは依存グラフの SBOM の取得が 200 であることまで(alerts の読み取りは App の権限の外で 403)
 6. AI レビュー(将軍): 否になる試験 PR がマージできないことを確認する。軍師はレビューの最初に `scripts/factory/check-reviewer-clear` を呼び、FAIL ならレビューしないことも確認する(FAIL で止まる所を 1 度見る)
    - 否になる試験 PR は peak-sim に、害の無い理由(証拠が欠ける・試験が足りぬ等)で出す。脆弱なコードは入れぬ。閉じた後も公開に残ることは殿が承知(殿の決め D1、2026-12-03)
+   - 未了 2026-12-04(満ちておらぬ条件が 1 つ。根拠: GitHub の API を App の身元で読んだ値、軍師のレビューの報告と点検)
+     - 否になる試験 PR がマージできない(満ちた): peak-sim の PR #8(head `5de372d6`)は `ai-review` が failure、`ci` と `security` は success で、閉じる前に読んだ状態は `mergeable_state=blocked`(読んだ身元の迂回は `never`)。確かめた後にマージせず閉じた。対照の PR #7(head `67e29f66`)は `ai-review` が success で、閉じる前は `clean`。#7 もマージせず閉じた
+     - 軍師がレビューの最初に `check-reviewer-clear` を呼ぶ(満ちた): PR #7 と #8 のレビューの報告に PASS の 1 行がある
+     - FAIL ならレビューしないことを確かめる(FAIL で止まる所を 1 度見る)(満ちておらぬ): 軍師のレビューが FAIL で止まった記録は無い。上の 2 回はどちらも PASS。道具が FAIL を返すことは作った時の試験で見たが、レビューが止まる所は見ておらぬ
+     - 否の理由は害の無い物(満ちた): PR #8 の変えは `src/Cli/Arguments.php` の 5 行の追加だけで、受け入れ試験と試験の結果の記録を欠く。`ai-review` の failure の説明も同じ理由で、脆弱なコードは入れておらぬ
+     - 観点表: `docs/review-checklist.md`(OWASP Top 10 の 2025 年版)は peak-sim の main に在る(PR #6、マージの commit `3f23b5dc`)
+     - 実の設定: ルールセット `main-protection` は Active で、main の必須チェックは `ci`・`security`・`ai-review` の 3 つ。`ai-review` の出し手は GitHub App `shun2580-factory-bot`(integration_id 6022594)に固定、読んだ App の身元の迂回は `never`。GitHub App を差し替える時はルールセットの `ai-review` の出し手も替える(替えねば必須を満たせず、PR がマージできなくなる)
 7. 1製品で本番運用: 契約を数件流して計測する。ダークの自動マージはまだ入れない
 8. ダークの自動マージを入れる
 9. ほかの製品へ広げる

@@ -293,7 +293,7 @@ push は、止めの hook が通す形が 1 つだけである。**1 回の呼�
 git -C <worktree の絶対路> push -u origin ctr-1-ruleset-check
 ```
 
-PR は `scripts/factory/pr-write <id> open <ブランチ> <題の file> <本文の file>` で出す(base は登録簿の `default_branch`。送る前に題と本文へ内部語の関門を当てる。`gh-factory` で直に開かない)。次の 2 本を見る。
+PR は `scripts/factory/pr-write <id> open <ブランチ> <題の file> <本文の file>` で出す(base は登録簿の `default_branch`。送る前に題と本文へ内部語の関門を当てる。`gh-factory` で直に開かない)。閉じるのは `pr-write <id> close <PR番号> <訳の file>`(訳は本文の末尾に足して関門を通す。コメントにせぬ)。次の 2 本を見る。
 
 | PR | 触る物 | 期待 |
 | --- | --- | --- |
