@@ -57,6 +57,7 @@ docs/factory/ruleset-*	GitHub のルールセット
 docs/factory/github-setup.md	GitHub の守りの設定手順書
 docs/factory/add-product.md	GitHub の守りの設定手順書
 .github/workflows/	GitHub の自動実行の定義
+templates/factory-product/	product guard template
 
 # registry and flags (not tracked today; a hit means they entered the history)
 config/projects.yaml	製品の登録簿
