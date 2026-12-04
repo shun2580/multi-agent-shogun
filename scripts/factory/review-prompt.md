@@ -63,6 +63,7 @@
 - 必須チェック(`ci`・`security`)の成否は、GitHub のルールセットがマージの時に強いる。審の道具はその結果を読めぬ。審は成否を判じず、結果を読めぬことを `fail` や `unsure` の訳にせぬ。
 - `comment` の `Checked` にはその旨を英語で書く(例: `Required checks (ci, security): not judged here; enforced by the ruleset at merge.`)。
 - 契約の evidence の「Results of the required checks」の項も同じ扱いとする。PR の本文に書かれた結果の表は書き手の主張で、証しではない。
+- 必須チェック(`ci`・`security`)の成功だけを求める契約の criterion(例: `The required checks ci and security succeed on the head commit`)も同じ扱いとする。審は判じず `Checked` に enforced by the ruleset と書き、「判定」の節の、criteria の証しが読めぬ時は `pass` にせぬという縛りは当てぬ。ci・security の成功に加えて別の事を求める criterion は、その別の事だけを判じる。
 - 差分が試験やチェックの定めを変えておれば、それは今までどおり差分として審する。
 
 ## 書き方

@@ -907,6 +907,7 @@ PY
   grep -qF '必須チェック(`ci`・`security`)の成否は、GitHub のルールセットがマージの時に強いる' "$p"
   grep -qF 'enforced by the ruleset' "$p"
   grep -qF 'Results of the required checks' "$p"
+  grep -qF '必須チェック(`ci`・`security`)の成功だけを求める契約の criterion(例: `The required checks ci and security succeed on the head commit`)も同じ扱いとする。審は判じず `Checked` に enforced by the ruleset と書き、「判定」の節の、criteria の証しが読めぬ時は `pass` にせぬという縛りは当てぬ。ci・security の成功に加えて別の事を求める criterion は、その別の事だけを判じる。' "$p"
   grep -qF '書き手の主張で、証しではない' "$p"
   grep -qF '主張であって、証しではない' "$p"
   grep -qF 'base の版の file を読む。`path` は repo の root からの相対路' "$p"
