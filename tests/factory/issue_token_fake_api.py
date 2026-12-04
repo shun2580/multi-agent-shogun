@@ -10,7 +10,7 @@ POST /app/installations/<installation_id>/access_tokens it
     verdict, requested repositories/permissions - never the JWT itself),
   - keeps the last raw JWT in <state_dir>/last_jwt.txt (fake key, test only),
   - answers according to the word in <state_dir>/mode.
-Stops by itself when <state_dir>/stop exists (or after 300 s), so the test
+Stops by itself when <state_dir>/stop exists (or after 900 s), so the test
 never has to kill anything.
 """
 
@@ -159,7 +159,7 @@ srv.timeout = 0.2
 with open(os.path.join(state_dir, "port.tmp"), "w") as f:
     f.write(str(srv.server_port))
 os.replace(os.path.join(state_dir, "port.tmp"), os.path.join(state_dir, "port"))
-deadline = time.time() + 300
+deadline = time.time() + 900
 while time.time() < deadline and not os.path.exists(os.path.join(state_dir, "stop")):
     srv.handle_request()
 srv.server_close()
