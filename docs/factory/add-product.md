@@ -267,7 +267,7 @@ sudo bash scripts/factory/setup-key-boundary.sh --check
 sudo -k
 ```
 
-- 合格の印: `RESULT: PASS`。足した id の `git`・`gh` が「発行に成功」、登録簿の factory でない project が「拒まれる」、「パスワードなしの許可は発行の N 呼びだけ」(N は factory の製品の数の 2 倍)
+- 合格の印: `RESULT: PASS`。足した id の `git`・`gh` が「発行に成功」、登録簿の factory でない project が「拒まれる」、「パスワードなしの許可は発行の N 呼びと審の起こし 1 呼びだけ」(審の起こしを据える前は「パスワードなしの許可は発行の N 呼びだけ」。N は factory の製品の数の 2 倍)
 - `--check` はトークンを製品ごとに発行して捨てる
 
 ### 4-2. 内部語の関門(将軍)
