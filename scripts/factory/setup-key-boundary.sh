@@ -30,6 +30,7 @@ set -euo pipefail
 
 NAME="setup-key-boundary"
 GHAPP="ghapp"
+REVIEW_USER="factory-review"
 PROJECT="peak-sim"
 export LC_ALL=C.UTF-8
 umask 022
@@ -126,6 +127,7 @@ init_env() {
 
     # 実の路(sudoers・設定に書く字)
     REAL_TOKEN_BIN=/usr/local/lib/shogun-factory/issue-token
+    REAL_REVIEW_RUN=/usr/local/lib/shogun-factory/review-run
     REAL_KEY=/home/ghapp/keys/app.pem
     REAL_REG=/etc/shogun-factory/projects.yaml
     API_BASE=https://api.github.com
@@ -303,10 +305,15 @@ load_ids() {
 }
 
 # sudo -l の出力で、パスワードなしの許可が発行の呼びだけであることを見る。
+# ほかに許すのは審の起こし 1 つだけ(在っても無くてもよい。据え付けは別の script):
+# (factory-review) の review-run に、引数なしの印 "" が付いた形。印の無い字は
+# 「どの引数でも通る」許しゆえ不合格。許した時は標準出力に review と出す。
 # 読めない形の出力は不合格にする(甘くしない)。
 SUDOLIST_PY='
 import re, sys
-ghapp, expected = sys.argv[1], set(sys.argv[2:])
+ghapp, review_user, review_run = sys.argv[1:4]
+expected = set(sys.argv[4:])
+review = (review_user, review_run + " \"\"")
 text = sys.stdin.read()
 lines = text.splitlines()
 start = None
@@ -349,13 +356,15 @@ for e in entries:
                 sys.exit("SETENV の付いた許可がある: " + e)
         if nopass:
             found.append((runas, item))
-extra = [f for f in found if f[0] != ghapp or f[1] not in expected]
+extra = [f for f in found if f != review and (f[0] != ghapp or f[1] not in expected)]
 if extra:
-    sys.exit("発行の %d 呼びの外にパスワードなしの許可がある: " % len(expected)
+    sys.exit("発行の %d 呼びと審の起こしの外にパスワードなしの許可がある: " % len(expected)
              + "; ".join("(%s) %s" % f for f in extra))
-missing = expected - {f[1] for f in found}
+missing = expected - {f[1] for f in found if f[0] == ghapp}
 if missing:
     sys.exit("発行の呼びのパスワードなしの許可が無い: " + "; ".join(sorted(missing)))
+if review in found:
+    print("review")
 '
 
 # ---------------------------------------------------------------- 事前確認(何も変えぬ)
@@ -962,8 +971,13 @@ run_check() {
     printf '%s\n' "$list" | sed 's/^/     | /'
     if [ "$rc" -ne 0 ]; then
         ng "sudo -l -U が失敗(exit=$rc)"
-    elif msg="$(printf '%s\n' "$list" | python3 -I -c "$SUDOLIST_PY" "$GHAPP" "${expected[@]}" 2>&1)"; then
-        pass "パスワードなしの許可は発行の ${#expected[@]} 呼びだけ"
+    elif msg="$(printf '%s\n' "$list" | python3 -I -c "$SUDOLIST_PY" \
+            "$GHAPP" "$REVIEW_USER" "$REAL_REVIEW_RUN" "${expected[@]}" 2>&1)"; then
+        if [ "$msg" = review ]; then
+            pass "パスワードなしの許可は発行の ${#expected[@]} 呼びと審の起こし 1 呼びだけ"
+        else
+            pass "パスワードなしの許可は発行の ${#expected[@]} 呼びだけ"
+        fi
     else
         ng "$msg"
     fi

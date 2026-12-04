@@ -94,7 +94,7 @@ sudo -k
 - 止まる場合: `<id>` が登録簿に無い・`factory: true` でも `push_via_app: true` でもない・`remote` が無いか `https://github.com/…` でない・`factory: true` の他の製品に使えない物がある・境界がまだ据わっていない。
 - sudoers の下書きは `visudo -cf` を通ってから置く。置いた後の全体の `visudo -c` が通らなければ、sudoers も登録簿の写しも前の内容へ戻る。
 - sudoers を前の内容へ戻せなかった時は、`FAIL` の行にその旨が出て、前の写しの路(`/run` の下)と手で戻す 1 行が表示される。再起動で写しが消える前に戻す。
-- 最後に `--check` と同じ合否が出る。見るのは、製品ごとの発行・登録簿の `factory` でない project が拒まれること・パスワードなしの許可が発行の呼びだけであること。
+- 最後に `--check` と同じ合否が出る。見るのは、製品ごとの発行・登録簿の `factory` でない project が拒まれること・パスワードなしの許可が発行の呼びだけであること。審のレビューの境([reviewer-interface.md](reviewer-interface.md) の 1-5)を据え付けた後は、陣の利用者の `(factory-review)` の `/usr/local/lib/shogun-factory/review-run ""`(引数なし)の 1 呼びも許し、合格の行は `パスワードなしの許可は発行の N 呼びと審の起こし 1 呼びだけ` になる。引数なしの印 `""` が無い形・引数つき・別の身元・別の路は `FAIL`。
 - 同じ `<id>` で二度打っても同じ形になる(一覧は「据え付け済みと同じ」になる)。
 - 製品を外す時は、登録簿の `factory: true`(または `push_via_app: true`)を外してから、残る製品の `<id>` でこの行を打つ(一覧に「許しを外す」が出る)。
 
@@ -109,7 +109,7 @@ sudo bash scripts/factory/setup-key-boundary.sh --add-project multi-agent-shogun
 期待する出力(要る行だけ):
 
 - `y` の前: `+ 新しく許す: multi-agent-shogun(profile: git)`。初回は `1. 発行の script を正本の版へ差し替える` を含む 3 つの手と、その差分。登録簿の写しの差分には、本陣の項のほか、写しをまだ置き直していない行があれば一緒に出る(覚えの無い行があれば `y` を打たない)
-- `y` の後: `PASS  sudo -n -u ghapp issue-token multi-agent-shogun git: …発行に成功`・`PASS  拒まれる: push だけの project: multi-agent-shogun gh`・`PASS  パスワードなしの許可は発行の 3 呼びだけ`(許す製品が peak-sim と本陣の時)・最後の行が `RESULT: PASS`
+- `y` の後: `PASS  sudo -n -u ghapp issue-token multi-agent-shogun git: …発行に成功`・`PASS  拒まれる: push だけの project: multi-agent-shogun gh`・`PASS  パスワードなしの許可は発行の 3 呼びだけ`(許す製品が peak-sim と本陣の時。審の起こしが据わった後は `…発行の 3 呼びと審の起こし 1 呼びだけ`)・最後の行が `RESULT: PASS`
 - App を本陣に入れる前に打つと、本陣の `git` の発行の行だけが `FAIL` になる。入れてから `sudo bash scripts/factory/setup-key-boundary.sh --check` を打つ
 
 App の token は `workflows` の権を持たない。`.github/workflows/` を変える commit を含む push は GitHub に拒まれる。
@@ -468,7 +468,7 @@ sudo -k
 sudo -l
 ```
 
-- **合格の印**: 出力に、`(ghapp) NOPASSWD:` に続いて、`/usr/local/lib/shogun-factory/issue-token peak-sim git` と `… peak-sim gh` の 2 つが出る。ほかに `NOPASSWD` が付いた行が増えていない。
+- **合格の印**: 出力に、`(ghapp) NOPASSWD:` に続いて、`/usr/local/lib/shogun-factory/issue-token peak-sim git` と `… peak-sim gh` の 2 つが出る。ほかに `NOPASSWD` が付いた行が増えていない(審のレビューの境を据え付けた後は、`(factory-review) NOPASSWD: /usr/local/lib/shogun-factory/review-run ""` の 1 つだけが増える)。
 - 出力の頭に `Matching Defaults entries …` 系の行が出る版では、そこに `env_reset` と `secure_path=…` が見えるのが正しい(元の sudo。Ubuntu の既定)。sudo-rs では `env_reset` は常に効く(切れない)ので、この行が無くても効いている。
 - 出典: `sudo(8)` の `-l`(許可の一覧)。`-l` は `NOPASSWD` の行がある人にはパスワード無しで通る(`sudoers(5)`「PASSWD and NOPASSWD」)。
 

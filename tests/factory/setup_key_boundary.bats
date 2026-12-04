@@ -186,6 +186,7 @@ elif name == "sudo":
             print("User %s may run the following commands on testhost:\n    (ALL : ALL) ALL" % user)
             a = allowed_lines()
             print("    (ghapp) NOPASSWD: " + ",\n        ".join(a))
+            if flag("sudo_extra"): print(open(p("sudo_extra")).read().rstrip("\n"))
             sys.exit(0)
         print("User %s may run the following commands on testhost:" % user)
         print("    (ALL : ALL) ALL")
@@ -577,7 +578,7 @@ PY
     run bash "$S" --check
     echo "$output"
     [ "$status" -eq 1 ]
-    [[ "$output" == *"FAIL  発行の 2 呼びの外にパスワードなしの許可がある"* ]]
+    [[ "$output" == *"FAIL  発行の 2 呼びと審の起こしの外にパスワードなしの許可がある"* ]]
   done
 }
 
@@ -1322,7 +1323,7 @@ EOF
   run bash "$S" --check
   echo "$output"
   [ "$status" -eq 1 ]
-  [[ "$output" == *"FAIL  発行の 3 呼びの外にパスワードなしの許可がある"* ]]
+  [[ "$output" == *"FAIL  発行の 3 呼びと審の起こしの外にパスワードなしの許可がある"* ]]
 }
 
 @test "--check fails when the registry copy lists a product that sudoers does not" {
@@ -1348,7 +1349,7 @@ EOF
   echo "    (ghapp) NOPASSWD: $TOKEN docs-only git" > "$FAKE_STATE/sudo_extra"
   run bash "$S" --check
   [ "$status" -eq 1 ]
-  [[ "$output" == *"FAIL  発行の 4 呼びの外にパスワードなしの許可がある"* ]]
+  [[ "$output" == *"FAIL  発行の 4 呼びと審の起こしの外にパスワードなしの許可がある"* ]]
 }
 
 # --- guards -------------------------------------------------------------
@@ -1394,4 +1395,79 @@ EOF
   [ "$status" -eq 1 ]
   run grep -nE '\b(cat|head|tail|less|more|xxd|od|base64)\b[^|#]*\$\{?(KEY|KEY_SOURCE)\b|-text\b|set -x' "$SCRIPT"
   [ "$status" -eq 1 ]
+}
+
+# --- the review start entry in the passwordless list ----------------------
+# kept at the end of the file: the fake API server stops by itself after 300 s,
+# so slow tests placed above the ones that issue tokens would starve them.
+
+# the one other passwordless entry: starting the review, with no arguments
+REVIEW_RUN=/usr/local/lib/shogun-factory/review-run
+
+@test "--check without the review start entry passes and counts the issue calls only" {
+  installed
+  run bash "$S" --check
+  echo "$output"
+  [ "$status" -eq 0 ]
+  grep -qx 'PASS  パスワードなしの許可は発行の 2 呼びだけ' <(sed 's/^ *//' <<< "$output")
+  [[ "$output" == *"RESULT: PASS"* ]]
+}
+
+@test "--check also passes with the review start entry, in both list layouts" {
+  installed
+  echo "    (factory-review) NOPASSWD: $REVIEW_RUN \"\"" > "$FAKE_STATE/sudo_extra"
+  local layout
+  for layout in plain gnu; do
+    [ "$layout" = plain ] || touch "$FAKE_STATE/sudo_gnu"
+    run bash "$S" --check
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"| "*"(factory-review) NOPASSWD: $REVIEW_RUN \"\""* ]]
+    [[ "$output" == *"PASS  パスワードなしの許可は発行の 2 呼びと審の起こし 1 呼びだけ"* ]]
+    [[ "$output" == *"RESULT: PASS"* ]]
+  done
+}
+
+@test "--check fails on any other shape of the review start entry" {
+  installed
+  local extra
+  for extra in "    (factory-review) NOPASSWD: $REVIEW_RUN" \
+               "    (factory-review) NOPASSWD: $REVIEW_RUN *" \
+               "    (factory-review) NOPASSWD: $REVIEW_RUN x" \
+               "    (factory-review) NOPASSWD: $REVIEW_RUN \"\" x" \
+               "    (root) NOPASSWD: $REVIEW_RUN \"\"" \
+               "    (ghapp) NOPASSWD: $REVIEW_RUN \"\"" \
+               "    (ghapp-review) NOPASSWD: $REVIEW_RUN \"\"" \
+               "    (factory-review : factory-review) NOPASSWD: $REVIEW_RUN \"\"" \
+               "    (factory-review, root) NOPASSWD: $REVIEW_RUN \"\"" \
+               "    (factory-review) NOPASSWD: /usr/local/bin/review-run \"\"" \
+               "    (factory-review) NOPASSWD: ${REVIEW_RUN%-run}-gh \"\"" \
+               "    (factory-review) NOPASSWD: !$REVIEW_RUN \"\"" \
+               "    (factory-review) NOPASSWD: ALL" \
+               "    (factory-review) NOPASSWD: $REVIEW_RUN \"\", /usr/bin/id" \
+               "    (factory-review) SETENV: NOPASSWD: $REVIEW_RUN \"\""; do
+    echo "$extra" > "$FAKE_STATE/sudo_extra"
+    run bash "$S" --check
+    echo "$output"
+    [ "$status" -eq 1 ]
+    [[ "$output" != *"PASS  パスワードなしの許可は"* ]]
+    [[ "$output" == *"FAIL  "*"パスワードなしの許可がある"* || "$output" == *"FAIL  SETENV の付いた許可がある"* ]]
+    [[ "$output" == *"RESULT: FAIL(1 件"* ]]
+  done
+  printf '    (factory-review) NOPASSWD: %s ""\nDefaults !authenticate\n' "$REVIEW_RUN" > "$FAKE_STATE/sudo_extra"
+  run bash "$S" --check
+  echo "$output"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"FAIL  !authenticate がある"* ]]
+}
+
+@test "--check does not take the review start entry in place of a missing issue call" {
+  installed
+  chmod 640 "$R/etc/sudoers.d/shogun-factory"
+  rm -f -- "$R/etc/sudoers.d/shogun-factory"
+  echo "    (factory-review) NOPASSWD: $REVIEW_RUN \"\"" > "$FAKE_STATE/sudo_extra"
+  run bash "$S" --check
+  echo "$output"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"FAIL  発行の呼びのパスワードなしの許可が無い"* ]]
 }
