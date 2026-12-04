@@ -1,0 +1,548 @@
+# 製品を足す手順(正本)
+
+- 作成: 2026-12-05(`docs/factory/add-product.md` の 2026-12-02 の版を取り込み、雛形の dir から写す形と守りの既定を足した)
+- 対象: ファクトリーに 2 つ目以降の製品リポジトリを足す。設計は `docs/factory-design.md` の「決定済み」の「製品の追加(段階9)」と「製品の雛形の守りの既定」
+- 方針: 流れは「殿が空の repo を作る → 将軍が雛形を写して製品に合わせる → 殿が main を push → claude.ai の Claude が画面で App の導入先・設定・ルールセット → 殿が sudo 1 行」。Organization のルールセット(有料)は使わない。App を全リポジトリに入れる形は採らない
+- 雛形の前提は**公開リポジトリ**(扱う製品は当面公開のみ。2026-12-04 の決め)。作業の枝も公開になるため、push 前の秘匿値・内部語の関門は必須。非公開の製品は要る時に別に決める(殿の判断の 2)
+- 確かめの度合い: この手順を、新しい製品で通しで打ったことはない。手元で試した命令と、試していない命令は、末尾の「未確認」に分けて書いた
+- この本は製品へ写さない。写すのは `repo/` の下だけ([README.md](README.md))
+- 「6 つ」の欄の数字は「殿の判断を仰ぐ 6 つ」の番号
+
+## 流れ(誰が何を打つか)
+
+| 順 | 誰 | 打つ物 | 6 つ | 節 |
+| --- | --- | --- | --- | --- |
+| 0 | 殿 | 決める(何を作るか・製品の id・repo の名・公開) | 5・1 | 0 |
+| 1-1・1-2 | 殿 | 画面で空の repo を作る。手元に clone する | 2・6 | 1 |
+| 1-3〜1-5 | 将軍(陣) | 登録簿に足す。雛形を写して製品に合わせ、commit する。関門が見ることを確かめる | ― | 1 |
+| 1-6 | 殿 | main を push する(workflow を含むため殿の鍵) | 6 | 1 |
+| 2 | claude.ai の Claude(押す前に殿の承認) | 書き手の App と審の App の導入先に repo を足す。画面の設定を入れて見る。ルールセットを JSON から読み込む | 6 | 2 |
+| 3 | 殿 | `sudo bash scripts/factory/setup-key-boundary.sh --add-project <id>` の 1 行 | 6 | 3 |
+| 4 | 殿と将軍(陣) | 最後の確かめ(境界・関門・初の PR・検査が実に落ちること・main への直の push) | 6 | 4 |
+| 5 | (App に 1 度だけ。製品ごとではない) | App に Workflows の権限を付ける前の確かめと手順 | 3(済)・6 | 5 |
+
+エージェントは `sudo` を打たず、画面を操作せず、`main` への push をしない。
+
+## 置き換えの印の一覧
+
+写した後、**初の main の push(1-6)の前に**、次の印をすべて埋める。
+
+| 印 | 在る file | 埋める値 | 残した時 |
+| --- | --- | --- | --- |
+| `@OWNER` | `.github/CODEOWNERS` | 持ち主(殿)の GitHub のログイン名に `@` を付けた物 | 持ち主の行が効かず、守りの file が承認なしで通る。`GET …/codeowners/errors` に出る見込み(推測) |
+| `PRODUCT_NAME` | `docs/review-checklist.md` | 製品の名 | 審が製品の節を読み違える |
+| `TODO(product)` | `docs/review-checklist.md` | 製品の約束(P1〜)・OWASP の 10 行の「この製品で見る所」・依存の節 | 当たる変更の判定は「判断できず」(観点表の字)。埋まらぬまま初の PR を出さぬ |
+| `# product:` の注記が指す値 | `.github/workflows/ci.yml`・`security.yml`・`dependabot.yml`・`scripts/ci/*.sh` | 試験の命令(`test.sh`)・走査の規則の dir(`scan-code.sh` の `RULE_DIRS`)・build する image の表(`scan-images.sh` の `BUILDS`)・手元で build する image の名の頭(`check-image-pins.sh`)・npm の workspace の dir(`audit-dependencies.sh`)・使う ecosystem(`dependabot.yml`) | `test.sh` と `scan-code.sh` は埋めるまで落ちる(空の `ci`・`security` を通さぬ)。`BUILDS` に無い Dockerfile は走査が落とす。`dependabot.yml` の埋め忘れは落ちぬ(版の更新の PR が来ぬだけ) |
+
+`# product:` は注記の目印ゆえ、埋めた後に残ってよい。値そのものを読んで確かめる。
+
+## 0. 始める前に決める
+
+| 決める物 | 縛り |
+| --- | --- |
+| 何を作るか | 殿が決める(6 つの 5) |
+| 製品の id | 英数字で始め、英数字と `.` `_` `-` だけ。64 字まで(`scripts/factory/issue-token` の `PROJECT_ID_RE`)。審の頼みは小文字だけを受けるため(`docs/factory/reviewer-interface.md` の 2-1)、小文字にする |
+| repo の名 | **手元の置き場の末尾の名と同じにする。** push の止めの hook は、worktree の置き場の名と remote の URL の末尾 `<名>.git` が一致する時だけ通す |
+| 公開 | 公開で作る。公開は戻せぬ(6 つの 1)。名・説明・履歴に本名や勤め先が分かる物を入れぬ(6 つの 4) |
+| ライセンス | 将軍が推しを決めて記す(割れれば殿へ) |
+
+始める前の前提(どれかが欠ければ始めぬ):
+
+- 審の据え付けと切り替えが `docs/factory/setup-reviewer.md` の L5 まで済んでいること(`mandate/decisions_journal.md` の記録で見る)。このルールセットの `ai-review` の出し手は審の App(6052903)で、他の身は満たせぬ
+- 本陣の雛形が commit 済みであること。`git status --short templates/factory-product` が空
+
+以下の命令の `ID`・`REPO`・`OWNER` は、実の値に替えてから打つ。
+
+## 1. 用意
+
+### 1-1. 空の repo を作る(殿の手番・画面)
+
+1. GitHub の「New repository」で、持ち主に殿のアカウント、repo の名、「Public」を選ぶ
+2. 「Add a README file」・`.gitignore`・license は選ばず、空で作る(中身は 1-4 で将軍が揃える)
+
+画面の Template repository は使わない。雛形の正本は本陣の `templates/factory-product/repo/` の 1 か所。
+
+### 1-2. 手元に置く(殿の手番・端末)
+
+殿の鍵の remote は `lord`、エージェントが使う `origin` は登録簿と同じ HTTPS の URL にする。
+
+```bash
+OWNER=shun2580
+REPO=my-product                                   # 実の repo の名に替える
+git clone "git@github-lord:$OWNER/$REPO.git" "$HOME/projects/$REPO"
+git -C "$HOME/projects/$REPO" symbolic-ref HEAD refs/heads/main              # 空の repo の既定の枝を main に
+git -C "$HOME/projects/$REPO" remote rename origin lord
+git -C "$HOME/projects/$REPO" remote add origin "https://github.com/$OWNER/$REPO.git"
+git -C "$HOME/projects/$REPO" remote get-url --push origin    # 上の HTTPS の URL がそのまま出ること
+git -C "$HOME/projects/$REPO" config --get core.hooksPath     # 全リポジトリ共通の hook の置き場が出ること
+```
+
+- 最後の行の期待は `~/.config/git/hooks`(を展開した路)。repo の側で別の置き場に上書きされていると、内部語の関門が呼ばれない
+- `origin` の URL が別の字(ssh の形など)で出たら、push の止めの hook が通さない。直してから進む
+
+### 1-3. 登録簿に足す(将軍)
+
+`config/projects.yaml` の `projects:` の下に、次の形で足す。**main を push する(1-6)より前に足す。** 内部語の関門は、登録簿に `factory: true` で載った repo の push だけを検めるため。
+
+```yaml
+  - id: my-product
+    name: "製品の名"
+    path: "<手元の置き場の絶対路>"
+    priority: medium
+    status: active
+    factory: true
+    remote: "https://github.com/shun2580/my-product.git"
+    default_branch: main
+    approver: "shun2580"                       # 契約の approved が有効になるログイン名(殿)
+    app_login: "shun2580-factory-bot[bot]"     # 書き手の App のログイン名。審と ai-review が PR の作成者と照らす
+```
+
+- `factory: true` は引用符なしで書く。字下げは例のとおり(発行の script と審の道具は決まった形だけを読む)
+- `remote` は `https://github.com/<owner>/<repo>.git` の形。`.git` まで書き、1-2 の `origin` と一字一句そろえる
+- `path` の末尾の名は repo の名と同じ
+- `approver` が無いと `assign-contract` が、`app_login` が無いと審の起こしが止まる
+
+足した後、鍵を持つ側と同じ読み方で確かめる(何も変えない。鍵もトークンも使わない)。
+
+```bash
+cd "$HOME/projects/multi-agent-shogun"
+ID=my-product                                     # 実の id に替える
+python3 -I - scripts/factory/issue-token config/projects.yaml "$ID" <<'PY'
+import importlib.util, sys
+from importlib.machinery import SourceFileLoader
+sys.dont_write_bytecode = True
+loader = SourceFileLoader("issue_token", sys.argv[1])
+m = importlib.util.module_from_spec(importlib.util.spec_from_loader("issue_token", loader))
+loader.exec_module(m)
+try:
+    print("OK %s/%s" % m.find_project(m.load_registry(sys.argv[2]), sys.argv[3]))
+except m.Fail as e:
+    sys.exit("NG %s" % e)
+PY
+python3 -I -c 'import sys, yaml; p = [x for x in yaml.safe_load(open("config/projects.yaml"))["projects"] if x.get("id") == sys.argv[1]]; print(len(p), p[0].get("approver"), p[0].get("app_login"))' "$ID"
+```
+
+- 合格の印: `OK <owner>/<repo>` の 1 行と、`1 <approver> <app_login>` の 1 行(`None` が出ないこと)
+
+### 1-4. 雛形を写し、製品に合わせて commit する(将軍)
+
+#### 写す
+
+commit 済みの雛形だけを写す(作業木の追われぬ file は入らない)。空の repo に写す。**既に中身のある repo にはこの命令を当てない**(上書きする。既に在る製品へ後から入れる時は差分を見て足し、workflow の push は殿の手 = 6)。
+
+```bash
+BASE="$HOME/projects/multi-agent-shogun"
+D="$HOME/projects/my-product"                     # 実の置き場に替える
+git -C "$D" ls-files | wc -l                      # 0 であること
+git -C "$BASE" archive HEAD:templates/factory-product/repo | tar -x -C "$D"
+git -C "$BASE" log -1 --format=%H -- templates/factory-product/repo    # どの版を写したかを控える
+```
+
+雛形に無い物(README・`.gitignore`・LICENSE・製品の code)は将軍が揃える。README には下の「README の開示の節」を入れる。
+
+#### CODEOWNERS
+
+```bash
+cd "$HOME/projects/my-product"                    # 実の置き場に替える
+sed -i -E -e '/^# Replace every "@OWNER"/d' -e 's/@OWNER$/@shun2580/' .github/CODEOWNERS
+grep -c '@OWNER' .github/CODEOWNERS               # 0 であること
+```
+
+- 依存と image の定義の行は、雛形の時点で効いている。使わぬ言語の行は残す(当たる file が無ければ何もしない)。**行を消す・持ち主を外すのは 6 つの 3**
+- 後ろの行で持ち主を外したり替えたりせぬ(最後に当たる行が勝つ)
+- 秘匿値や資格情報を扱う製品のコードの路は、「Product code that handles secrets」の下に足す
+
+依存と image の定義に、持ち主の行が漏れておらぬことを確かめる(file を `git add` した後に打つ)。
+
+```bash
+cd "$HOME/projects/my-product"                    # 実の置き場に替える
+DEF='(^|/)(composer\.(json|lock)|package(-lock)?\.json|npm-shrinkwrap\.json|pnpm-(lock|workspace)\.yaml|yarn\.lock|go\.(mod|sum|work|work\.sum)|pyproject\.toml|requirements[^/]*\.txt|(uv|poetry)\.lock|[^/]*(Dockerfile|Containerfile)[^/]*|[^/]*(compose|override)[^/]*\.ya?ml)$'
+awk '!/^[[:space:]]*(#|$)/{print $1}' .github/CODEOWNERS > .git/owned.patterns
+comm -23 <( { git ls-files | grep -E "$DEF"; git grep -l '^services:' -- '*.yml' '*.yaml'; bash scripts/ci/check-image-pins.sh --dockerfiles; } | sort -u) \
+         <(git ls-files --cached --ignored --exclude-from=.git/owned.patterns | sort)
+```
+
+- 合格の印: 何も出ないこと。出た路には CODEOWNERS の行を足す
+- `git grep` の分は、名が自由な compose の file(中に `services:` を持つ YAML)を拾う。compose でない file が出たら、中を見て判じる
+- 照らしは gitignore の読み方を借りる。GitHub の CODEOWNERS の読み方と同じであることは確かめていない。1-6 の後に `GET …/codeowners/errors` が空であることも見る(4-3)
+
+#### workflow・検査の script・dependabot・例外の file
+
+- `# product:` の注記を一覧にして順に埋める: `git grep -n '# product:' -- .github scripts/ci`
+- 各 job と script の役と、埋め方は `.github/workflows/README.md`
+- `.github/dependabot.yml` は、使う ecosystem の version updates を入れる(compose の file を持つ製品は `docker` と別に `docker-compose` の塊)。定義の file がルート以外にある時は `directory` を直す
+- `.github/image-scan-exceptions.yaml` は**空のまま**写す。足すのは後の契約で、例外の追加は 6 つの 3
+- lock file は追跡する。image は `name:tag@sha256:<digest>` で固定する
+- 雛形に監査の無い言語の定義を置くと、依存の監査は落ちる作り。監査を `scripts/ci/` に足してから入れる
+- workflow の `secrets.` の参照を足さぬ(repository secrets は 0)
+
+#### 観点表
+
+`docs/review-checklist.md` の「Rules of this product」を将軍が埋める。**「Common rules」は字を変えぬ**(正本は雛形。項目を外す・緩めるのは 6 つの 3)。当たらぬ OWASP の分類は消さず、訳と「当たる変更が来て規則が無ければ cannot decide」を書く。
+
+```bash
+cd "$HOME/projects/my-product"                    # 実の置き場に替える
+BASE="$HOME/projects/multi-agent-shogun"
+grep -nE 'TODO\(product\)|PRODUCT_NAME' docs/review-checklist.md      # 何も出ないこと
+sec() { sed -n '/^## Common rules$/,/^## Rules of this product$/p'; }
+diff <(git -C "$BASE" show HEAD:templates/factory-product/repo/docs/review-checklist.md | sec) <(sec < docs/review-checklist.md)   # 何も出ないこと
+```
+
+最後の 1 行は、共通の節のずれを見る手でもある(ずれを自動で見る道具は未作成)。
+
+#### README の開示の節
+
+次を元に、**この製品で本当のことだけを残して**書く。
+
+```markdown
+## AI-assisted development
+
+This project is developed with AI agents (<tools and models>).
+
+- Code, tests and documentation are written by AI agents.
+- Code review is done by an AI reviewer working in a context separate from the author's.
+- A human maintainer approves the acceptance criteria of each piece of work before it starts.
+- The maintainer does not read the code as a rule: acceptance is judged from the result of each criterion and its evidence, listed in the pull request.
+- Changes that touch the paths in `.github/CODEOWNERS` wait for the maintainer's approval.
+- <who accepts the other changes that need more than CI and the AI review, and which changes, if any, are merged without anyone's acceptance>
+```
+
+#### commit
+
+路を名指しして commit する。**push はしない。**
+
+```bash
+cd "$HOME/projects/my-product"                    # 実の置き場に替える
+git add .github docs/review-checklist.md scripts/ci README.md .gitignore LICENSE   # 製品の code の路も名指しで足す
+git status --short                                # 覚えの無い file が無いこと
+git commit -m "chore: set up the repository from the product template" -- .github docs/review-checklist.md scripts/ci README.md .gitignore LICENSE
+```
+
+### 1-5. 関門がこの repo を見ることを確かめる(将軍)
+
+```bash
+REPO_DIR="$HOME/projects/my-product"              # 実の置き場に替える
+python3 -I - "$HOME/.config/git/hooks/leak_gate.py" "$REPO_DIR" <<'PY'
+import importlib.util, os, sys
+sys.dont_write_bytecode = True
+spec = importlib.util.spec_from_file_location("leak_gate", sys.argv[1])
+m = importlib.util.module_from_spec(spec)
+sys.modules["leak_gate"] = m
+spec.loader.exec_module(m)
+git_dir = os.path.realpath(os.path.join(sys.argv[2], ".git"))
+print("GUARDED" if git_dir in m.guarded_git_dirs() else "NOT GUARDED", sys.argv[2])
+PY
+```
+
+- 合格の印: `GUARDED`。`NOT GUARDED` なら 1-3 の `factory: true` と `path` を直す
+- この呼びは、関門の「対象か否か」の判定だけを使う。語の一覧は開かない
+
+### 1-6. 殿に渡し、main を push する
+
+将軍が殿に渡す物: 写した雛形の版、1-4 の差分、1-4 の 2 つの確かめと 1-5 の結果、登録簿に足した塊、3 の前の sha256 の 2 つ。
+
+殿の手番(端末)。**ルールセットを読み込む(2-4)より前に push する。** コードオーナーの規則は、取り込み先のブランチの CODEOWNERS を使う〔S4〕。
+
+```bash
+git -C "$HOME/projects/my-product" log --stat main      # 中身を見る
+git -C "$HOME/projects/my-product" push lord main
+```
+
+push の後、main の `ci` と `security` の走りが success であることを Actions の画面で見る(落ちれば直してから 2-4 へ)。
+
+## 2. 画面の操作(claude.ai の Claude・押す前に殿の承認)
+
+4 つとも、殿の sudo 1 行(3)より前に済ませる。画面を直す操作は 6 つの 6。
+
+### 2-1. 書き手の App の導入先に新しい repo を足す
+
+1. 右上のプロフィール画像 → Settings → 「Integrations」の下の Applications → Installed GitHub Apps → App(`shun2580-factory-bot`)の「Configure」〔S3〕
+2. 「Repository access」は **「Only select repositories」のまま**。「Select repositories」で新しい repo を足し、「Save」〔S3〕
+3. 見る物: 一覧が、今までの対象と新しい repo だけであること。「All repositories」を選ばない
+
+installation の ID は、同じ導入に repo を足すだけなので変わらない見込み(推定)。変われば 3 の合否の発行が FAIL になる。
+
+### 2-2. 審の App の導入先に同じ repo を足す
+
+App `shun2580-factory-reviewer` で 2-1 と同じ手。installation の ID が変わらない見込み(推定)。変われば `scripts/factory/setup-reviewer.sh` の `INSTALLATION_ID` を直して打ち直す要がある(殿の sudo)。
+
+審の側に、製品ごとの登録の欄はほかに無い。
+
+| 物 | 製品を足す時 |
+| --- | --- |
+| 登録簿の写し(`/etc/shogun-factory/projects.yaml`) | 3 の 1 行が置き直す。審の道具も同じ写しを読む |
+| `review-gh.conf` の `READ_PATHS`(観点表の路) | 全製品で共通。雛形は `docs/review-checklist.md` に置くため直さない。別の路にしない |
+| 審の sudoers | 引数なしの呼びだけで、製品の名を持たないため直さない |
+
+### 2-3. repo の画面の設定を入れて見る
+
+| 画面 | 期待の値 | 確かめの番号(5) |
+| --- | --- | --- |
+| Settings → Actions → General → Workflow permissions | `contents` と `packages` の読み取りだけの側 | V1 |
+| 同「Allow GitHub Actions to create and approve pull requests」 | 切 | V1 |
+| 同 fork の PR の走りの承認 | 「Require approval for all external contributors」 | V7 |
+| Settings → Secrets and variables → Actions | repository secrets が 0 件 | V3 |
+| Settings → Advanced Security(名は版で変わる) | Dependency graph・Dependabot alerts・security updates が入 | ― |
+| Settings → General → Pull Requests | 「Allow squash merging」が入・「Automatically delete head branches」が入 | ― |
+| Settings → Rules → Rulesets の新規(target は tag) | `v*` の作成・更新・削除を縛り、迂回は殿だけ〔S2〕 | V8 |
+
+- 陣の App はこれらの設定の多くを読めない(Administration の権限が要る)ため、画面で見る
+- 秘匿値が要る製品だけ: Environment を作り、承認者(required reviewers)を殿、使える枝を main だけにする(`refs/pull/*/merge` を足さぬ)。値は殿が手で入れ、陣は名だけを書く。秘匿値を使う job は PR の code を走らせぬ。workflow が指す Environment の名の綴りは PR で見る(存在せぬ名を指すと守りの無い Environment ができる)〔S5〕。作成と値の投入は 6 つの 6
+
+### 2-4. main のルールセットを読み込む
+
+読み込む物は本陣の `templates/factory-product/ruleset-main.json`。
+
+1. 新しい repo の Settings → 「Code, planning, and automation」の下の Rulesets → Rulesets〔S2〕
+2. 「New ruleset」の開き → 「Import a ruleset」→ JSON を開く → 中身を確かめて「Create」〔S2〕
+
+画面の値を JSON と突き合わせる。公式は、読み込んだ物が Active になるか否かを書いていない〔S2〕。
+
+| 画面の項目 | 期待 | JSON の鍵 |
+| --- | --- | --- |
+| Ruleset name | `main-protection` | `name` |
+| Enforcement status | Active | `enforcement` |
+| Target branches | 既定のブランチ | `conditions.ref_name.include` = `~DEFAULT_BRANCH` |
+| Restrict deletions | 入 | `deletion` |
+| Block force pushes | 入 | `non_fast_forward` |
+| Require a pull request before merging | 入 | `pull_request` |
+| 必要な承認の数 | 0 | `required_approving_review_count` |
+| Require review from Code Owners | 入 | `require_code_owner_review` |
+| 許すマージの方法 | Squash のみ | `allowed_merge_methods` |
+| 古い承認の取り消し | 入 | `dismiss_stale_reviews_on_push` |
+| 最後の push の承認・会話の解決 | 切 | `require_last_push_approval`・`required_review_thread_resolution` |
+| Require status checks to pass | 入 | `required_status_checks` |
+| 必須の status `ci`・`security` の出し手 | GitHub Actions | `integration_id` 15368 |
+| 必須の status `ai-review` の出し手 | `shun2580-factory-reviewer` | `integration_id` 6052903 |
+| Require branches to be up to date before merging | 切 | `strict_required_status_checks_policy` |
+| Bypass list | **Repository admin**・Always allow の 1 つだけ。GitHub App は無い | `bypass_actors`(`actor_id` 5・`RepositoryRole`・`always`) |
+
+- `actor_id` 5 が Repository admin に当たることは、公式の REST の頁では確かめられていない(`docs/factory/ruleset-main-protection.md`)。**画面の字が Repository admin でなければ、直してから保存し、将軍に知らせる**
+- 一度も走っていない status を含む JSON が読み込めるかは確かめていない。**必須の 3 つのどれかが欠けて読み込まれたら、欠けたまま先へ進まず**、足してから保存する(画面の選びは直近に走った物に限られる見込み。その時は 4-3 の初の PR を出して一度走らせ、マージの前に足す)
+- 必須チェックや規則を減らす・迂回を足すのは 6 つの 3
+
+## 3. 殿の sudo 1 行
+
+打つ場所は、エージェントの pane の外の端末(`docs/factory/setup-key-boundary.md`)。2 の画面の操作を済ませてから打つ。
+
+### 打つ前に見る(sudo なし)
+
+```bash
+cd "$HOME/projects/multi-agent-shogun"
+git status --short scripts/factory                                      # 何も出ないこと
+git log -1 --format='%h %s' -- scripts/factory/setup-key-boundary.sh
+git show HEAD:scripts/factory/setup-key-boundary.sh | sha256sum         # 次の行の 1 つ目と同じこと
+sha256sum scripts/factory/setup-key-boundary.sh config/projects.yaml    # 将軍が渡した 2 つと同じこと
+```
+
+- `config/projects.yaml` は git で追っていない。`git status` では変わりが見えないため、**sha256 と、次の一覧に出る差分で見る**
+- 1 つでも違えば打たない
+
+### 打つ
+
+```bash
+cd "$HOME/projects/multi-agent-shogun"
+ID=my-product                                     # 実の id に替える
+sudo bash scripts/factory/setup-key-boundary.sh --add-project "$ID"
+sudo -k
+```
+
+`y` を打つ前に、出た一覧を読む。
+
+- 「新しく許す」が、足す id **だけ**であること
+- 「許しを外す」が出ていないこと
+- 登録簿の写しの差分が、足した塊だけであること。「正本 sha256」が上の値と同じこと
+- sudoers の差分が、足す製品の 2 行(`git`・`gh`)の追加と、呼びの数を書いた注記の差し替えだけで、既にある発行の行の字が変わっていないこと。`*` が無いこと
+- 足す id のほかにも新しく許すことになる項があると、`y` を聞く前にその id を並べて何も変えずに止まる。直し方は `docs/factory/setup-key-boundary.md` の「製品を足す(`--add-project`)」
+
+替わるのは、登録簿の写し(`/etc/shogun-factory/projects.yaml`)と sudoers(`/etc/sudoers.d/shogun-factory`)。発行の script は、据え付け済みの版が新しい項を読めない時に限り差し替わり、その差分が `y` の前に出る。
+
+### この時点の合否の読み方
+
+`--add-project` は最後に合否を出し、製品ごとにトークンの発行を実際に打つ。足した製品の `git`・`gh` の発行 2 行が PASS、末尾が `RESULT: PASS` であること。
+
+```text
+  PASS  sudo -n -u ghapp issue-token <id> git: パスワードなしで走り、発行に成功(トークンは表示せず捨てた)
+  PASS  sudo -n -u ghapp issue-token <id> gh: パスワードなしで走り、発行に成功(トークンは表示せず捨てた)
+RESULT: PASS
+```
+
+- FAIL が 1 行でもあれば、4 へ進まない。写しと sudoers は置かれたまま残る
+- 発行の 2 行が FAIL の時は、App の導入先(2-1)、行に出た理由、登録簿の `remote` の repo の名を見る
+
+## 4. 最後の確かめ
+
+### 4-1. 鍵の境界(殿)
+
+```bash
+cd "$HOME/projects/multi-agent-shogun"
+sudo bash scripts/factory/setup-key-boundary.sh --check
+sudo bash scripts/factory/setup-reviewer.sh --check
+sudo -k
+```
+
+- 合格の印: 2 つとも末尾が `RESULT: PASS`
+- `setup-reviewer.sh --check` の製品ごとの見は peak-sim に固定。新しい製品で審が読めて書けることは、4-3 の初の PR で見る
+
+### 4-2. 内部語の関門(将軍)
+
+1-5 をもう一度打ち、`GUARDED` を見る。
+
+### 4-3. 初の PR でルールセットと検査を見る(将軍が出し、殿が承認する)
+
+試しの小さな契約を起票し(`scripts/factory/file-contract`)、殿が `approved` を付け(6 つの 5)、`scripts/factory/assign-contract <id> <issue番号> <短い名>` で worktree を起こす。worktree の中で直し、路を名指しして commit する。
+
+push は、止めの hook が通す形が 1 つだけである。**1 回の呼びに、次の 1 文だけを、変数を使わず字で打つ**(`&&`・`;`・`$` が入ると止まる)。旗 `git_push_factory_allow` が on であることも要る。
+
+```text
+git -C <worktree の絶対路> push -u origin ctr-1-ruleset-check
+```
+
+PR は `scripts/factory/pr-write <id> open <ブランチ> <題の file> <本文の file>` で出す。閉じるのは `pr-write <id> close <PR番号> <訳の file>`。審は `scripts/factory/request-review <id> <PR> <issue> 1`。
+
+ルールセットと CODEOWNERS(V6):
+
+| PR | 触る物 | 期待 |
+| --- | --- | --- |
+| A | CODEOWNERS に当たらぬ文書(例 `README.md`) | `ci`・`security`・`ai-review` が success なら、承認が無くても `mergeable_state` が `clean` |
+| B | CODEOWNERS の路(例 `.gitignore`) | 3 つが success でも、殿のコードオーナー承認まで `blocked`。承認の後はマージできる(Squash だけ)。承認の後に commit を足すと承認が外れる |
+
+- **A も B も同じ状態なら不合格**(承認 0 とコードオーナーの両立ができていない)。マージせず、殿に知らせる
+- `gh-factory <id> api repos/<owner>/<repo>/codeowners/errors` が空であること
+- `gh-factory <id> api repos/<owner>/<repo>/rulesets/<番号>` で、`require_code_owner_review` と `dismiss_stale_reviews_on_push` が true・必須の 3 つと出し手が JSON のとおり・`current_user_can_bypass` が `never`
+- 殿の画面には迂回の手が出ることがある。合否は迂回を使わずに見る。マージは殿が行う(ダークの自動マージは段階 8)
+
+検査が実に落ちること(V5。workflow は変えぬので陣が出せる):
+
+| 試しの PR に足す物(走らせぬ試しの file) | 期待 |
+| --- | --- |
+| 素の head | `security` が success |
+| digest の無い image の参照 | `images` の job と `security` が failure、PR は `blocked` |
+| 修正版のある Critical を持つ古い image の固定の参照 | 同上。job の出力に落とした ID と image が出る |
+| 既知の advisory を持つ package の lock(監査を持つ言語を使う製品) | `dependencies` の job と `security` が failure |
+
+- 試しの PR はマージせず閉じる。枝と走りの記録は公開に残る
+- 後日、main の `schedule` の走りが 1 回以上あること(`GET …/actions/runs?event=schedule`)。公開の repo の `schedule` は、60 日動きが無いと止まる〔S6〕
+
+### 4-4. App の main への直の push が拒まれ、殿の迂回は通る(殿の手番・端末)
+
+エージェントは打たない(止めの hook が `main` への push を通さない。回り道もしない)。同じ空の commit を、先に App の身で、次に殿の鍵で push する。違いが身元だけになる。
+
+```bash
+OWNER=shun2580
+REPO=my-product                                   # 実の repo の名に替える
+D="$HOME/projects/$REPO"
+H="$HOME/projects/multi-agent-shogun/scripts/factory/git-credential-shogun-factory"
+URL="https://github.com/$OWNER/$REPO.git"
+git -C "$D" ls-remote --get-url "$URL"            # URL がそのまま出ること(別の字なら、次を打たない)
+git -C "$D" fetch lord
+C="$(git -C "$D" commit-tree 'lord/main^{tree}' -p lord/main -m 'chore: check the main branch ruleset')"
+
+# 1) App の身で。拒まれるのが合格
+GIT_TERMINAL_PROMPT=0 git -C "$D" -c credential.helper= -c credential.helper="$H" -c credential.useHttpPath=true push "$URL" "$C:refs/heads/main"
+echo "exit=$?"
+```
+
+- 合格の印: `exit` が 0 でなく、理由がルール(PR が必須)の違反であること。認証の失敗や「non-fast-forward」で落ちた時は、**確かめになっていない**
+- **通ってしまったら不合格。** 2) を打たず、App を Suspend し(`docs/factory/github-setup.md` §7)、将軍に知らせる。`main` に入るのは空の commit 1 つ
+
+1) が合格の時だけ、2) を打つ。
+
+```bash
+# 2) 殿の鍵で。通るのが合格(迂回が効く)。上と同じ端末で続けて打つ
+git -C "$D" push lord "$C:refs/heads/main"
+echo "exit=$?"
+```
+
+## 5. App に Workflows の権限を付ける前の確かめ
+
+権限は App に 1 度付ける物で、製品ごとではない。**下の V1〜V9 の全部が通るまで付けず**、`.github/workflows/` を変える枝は今のまま殿の push。確かめの中身を減らすのは 6 つの 3。画面の操作は claude.ai の Claude が行い、陣は手順と確かめの値を `lord_reports` に上げる。
+
+付けた後に足す製品は、導入先に足した時(2-1)から同じ権限を App が持つ。新しい製品でも V1・V3・V5〜V8 を通す(2-3・4-3)。V2・V4・V4' は初の 1 回だけ確かめる。
+
+付けると、App は枝に積んだ workflow を承認の前に走らせられる。CODEOWNERS とコードオーナーの承認必須が止めるのは、書き換えた workflow が main に入ることで、枝の上での実行は止まらぬ。`ci` と `security` は出し手が GitHub Actions のため、書き換えた workflow が同じ名の job を成功させうる。
+
+抑える既定の組み: repository secrets 0 + 承認者つき・main だけの Environment + `/.github/` と `scripts/ci/` の CODEOWNERS・コードオーナーの承認必須・古い承認の取り消し・App の迂回なし + 既定の権限は読み取り + tag のルールセット + 製品の `git` のトークン発行にだけ `workflows` を足す(本陣には足さぬ)。
+
+表の `{r}` は `repos/<owner>/<repo>`。
+
+| # | 確かめる事 | 誰 | 効いている時の値 |
+| --- | --- | --- | --- |
+| V1 | Actions の既定の権限 | 画面か殿の `gh api`(App では 403) | `GET {r}/actions/permissions/workflow` が `default_workflow_permissions: read`・`can_approve_pull_request_reviews: false` |
+| V2 | V1 が実の走りで効く | 試しの枝は殿の push(6) | `permissions` を書かぬ job の commit status の書き込みが権限の不足で失敗し、status が無い |
+| V3 | repository secrets が無い | 画面か殿の `gh api` | 件数 0。workflow の `secrets.` の参照は `GITHUB_TOKEN` だけ |
+| V4 | 承認者つき Environment の設定(試しの Environment に秘匿でない仮の値) | claude.ai の Claude・殿(6) | `GET {r}/environments/<名>` の `protection_rules` に `required_reviewers`(殿の account)。使える枝は `main` だけ |
+| V4' | 同、実の走りで効く | 殿の push と承認(6) | 承認の前は走りが `waiting`。Reject で失敗、Approve で進む。main でない枝の走りは値に届かぬ |
+| V5 | 脆弱性の検査が最初からあり、実に落ちる | 陣(4-3) | 素の head は `security` が成功、仕込んだ各 head は失敗で PR は blocked。`schedule` の走りが 1 回以上 |
+| V6 | CODEOWNERS とルールセット | 陣(4-3) | `.github/` を触る PR は code owner の承認まで blocked。CODEOWNERS の errors が空。コードオーナーの承認必須・古い承認の取り消し・必須 `ci`/`security`/`ai-review`・App の迂回は `never` |
+| V7 | fork の PR の走りの承認 | 画面 | 「Require approval for all external contributors」 |
+| V8 | tag を守るルールセット | 画面 | `v*` の作成・更新・削除を縛り、迂回は殿だけ。App の `GET {r}/rulesets` で Active |
+| V9 | `ci`・`security` の偽りの否の試し(手順は未設計) | 陣(手順を先に作る) | 書き換えた workflow の同じ名の結果で、落ちた check run を覆してマージできぬ |
+
+付ける手順(V の全部が通った後):
+
+| 順 | 誰 | 手 | 6 つ |
+| --- | --- | --- | --- |
+| 1 | 家老 | V の値を `lord_reports` に上げる | ― |
+| 2 | 陣 | トークン発行の script(`scripts/factory/issue-token`)の差分を用意する(案・未設計。`factory: true` の製品の `git` の発行で求めた時だけ `workflows` を許し、`gh` の発行と本陣には許さぬ。`administration` の拒みは残す)。偽の API の試験と軍師の点検まで。据え付けはせぬ | ― |
+| 3 | claude.ai の Claude(押す前に殿の確認) | App の権限の Workflows を Read and write にし、導入先で新しい権限を承認する〔S7〕 | 3(済)・6 |
+| 4 | 殿 | sudo で発行の script を 2 の版に据え付ける(打つ 1 行は 2 で用意する)。3 より先にせぬ | 6 |
+| 5 | 陣 | `CLAUDE.md` の「push承認の運用」の「`.github/workflows/` を変える枝は殿の push」の字を直す(下の A3 より先)。設計書の権限の表の Workflows の行・「決定済み」の例外の行・雛形の `repo/.github/workflows/README.md` も直す | ― |
+| 6 | 陣・殿 | 下の A1〜A5 | 6 |
+
+| # | 付けた後の合格の値 |
+| --- | --- |
+| A1 | `setup-key-boundary.sh --check` が `RESULT: PASS`(殿) |
+| A2 | App の権限に Workflows が足され、Administration は無い |
+| A3 | 製品の契約の枝の workflow の注記 1 行の変えが、案Q の形で push できる |
+| A4 | その PR は code owner の承認まで blocked。追加の push で承認が外れる |
+| A5 | 本陣の発行に `workflows` が無い(発行の script の試験で確かめる。本陣へ workflow を押して確かめぬ) |
+
+戻し方: 画面で Workflows を「No access」にすれば直ちに効く〔S7〕。続けて発行の script を前の版に戻す。
+
+## 配線(どこから呼ばれ、何を読むか)
+
+| 物 | 呼ぶ者 | 読む物 |
+| --- | --- | --- |
+| 雛形 `templates/factory-product/repo/` | code からは呼ばれない。1-4 の写しの手 | 写した先で GitHub が `.github/` を読み、workflow が `scripts/ci/` を呼ぶ。審は base の `docs/review-checklist.md` を読む |
+| 雛形の形の試験 `tests/factory/product_template.bats` | 手で `bats` | 雛形の dir の file |
+| `ruleset-main.json` | code からは呼ばれない。画面の「Import a ruleset」(2-4) | ― |
+| `--add-project` | 殿の手の 1 行だけ | 登録簿の正本。読み方は据え付け済みの `issue-token` |
+| 内部語の関門 `leak_gate.py` | git の push → 全リポジトリ共通の pre-push | 登録簿の正本の `factory: true` と `path`。登録簿に足すだけで効き、入れ直しは要らない |
+| 登録簿の正本 `config/projects.yaml` | 手で書く(1-3) | credential helper・`worktree.sh`・`assign-contract`・push の止めの hook・関門・`--add-project` |
+| 登録簿の写し(root 持ち) | `--add-project` が置く | `issue-token`・`review-gh`・`review-run` |
+
+## 元に戻す
+
+- 止める手は、2 つの App の導入先からその repo を外すか、App の Suspend(`docs/factory/github-setup.md` §7)
+- 発行の許しを外すには、登録簿のその製品の `factory: true` を外してから、残る製品の id で 3 の 1 行を打つ(一覧に「許しを外す」が出る)。`factory: true` を外すと内部語の関門もその repo を見なくなる。公開の repo で関門を残すなら `leak_scan: true` を付ける
+- ルールセットは残してかまわない(殿は迂回できる)
+- 公開した repo と履歴は戻せない前提で扱う(削除は 6 つの 1)
+
+## 未確認
+
+| 事柄 | 状態 |
+| --- | --- |
+| 手元で試した命令 | 1-3 の 1 つ目の確かめ(2026-12-02。今の製品で `OK`、factory でない project で `NG`)・1-5(2026-12-02。今の製品で `GUARDED`、本陣で `NOT GUARDED`)・1-4 の `sed` と持ち主の漏れの照らしの芯(2026-12-05。追われぬ試しの repo で、漏れなしは出力なし、行の無い路を足すと出る) |
+| 試していない命令 | 1-1・1-2・1-4 の写しと残りの行・1-6・2・3・4・5 |
+| 雛形の workflow と script が、新しい repo の上で走って通る・落ちること | 未走 |
+| 一度も走っていない status を含むルールセットの読み込み | 未確認(2-4) |
+| 2-1・2-2 で installation の ID が変わらないこと | 推定 |
+| 2-4 の `actor_id` 5・読み込んだ直後の Enforcement status | 画面で確かめる |
+| 2-3 の画面の項目の今の名 | 画面で確かめる |
+| 画面の peak-sim のルールセットに在る `require_extra_approval_for_unattributed_changes` | JSON に入れていない。公式の字で意味と読み込みの可否を確かめていない |
+| 審の App の導入を 2 つの repo にした時の審の起こし | 未走 |
+| テンプレートの repo 側の設定が写らぬこと | 本手順は空の repo から作るため、設定はすべて 2 で入れる |
+
+## 出典
+
+| 記号 | URL |
+| --- | --- |
+| S2 | https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/managing-rulesets-for-a-repository |
+| S3 | https://docs.github.com/en/apps/using-github-apps/reviewing-and-modifying-installed-github-apps |
+| S4 | https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/customizing-your-repository/about-code-owners |
+| S5 | https://docs.github.com/en/actions/how-tos/deploy/configure-and-manage-deployments/manage-environments |
+| S6 | https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#schedule |
+| S7 | https://docs.github.com/en/apps/maintaining-github-apps/modifying-a-github-app-registration |
+
+S2・S3 は 2026-12-02、S4〜S7 は 2026-12-04 に読んだ版の字に依る。

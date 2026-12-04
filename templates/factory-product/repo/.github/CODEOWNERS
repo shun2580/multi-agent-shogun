@@ -1,0 +1,85 @@
+# Changes to the paths below need the code owner's review.
+# Replace every "@OWNER" with the maintainer's GitHub user name before the first push.
+# The last matching line wins.
+# A pattern without a leading slash matches at any depth.
+# Do not remove a line or its owner without the code owner's approval.
+# A line that matches no file does nothing: keep the lines for languages not used yet.
+
+# Workflows, repository settings, check exceptions and this file
+/.github/                                      @OWNER
+
+# Scripts that CI runs as checks
+/scripts/ci/                                   @OWNER
+
+# The checklist the review of a pull request follows
+/docs/review-checklist.md                      @OWNER
+
+# Secrets: ignore rules, environment templates and credential handling
+.gitignore                                     @OWNER
+.env*                                          @OWNER
+.npmrc                                         @OWNER
+
+# Secret and security scanning: settings and exceptions
+.gitleaks.toml                                 @OWNER
+.gitleaksignore                                @OWNER
+.semgrepignore                                 @OWNER
+.grype.yaml                                    @OWNER
+.grype.yml                                     @OWNER
+.grype/                                        @OWNER
+.syft.yaml                                     @OWNER
+.syft.yml                                      @OWNER
+.syft/                                         @OWNER
+zizmor.yml                                    @OWNER
+.zizmor.yml                                    @OWNER
+
+# Product code that handles secrets or credentials: add this product's own paths
+# /src/path/to/Credentials.ext                 @OWNER
+
+# Dependency definitions: add any definition file that is not listed here
+# PHP (Composer)
+composer.json                                  @OWNER
+composer.lock                                  @OWNER
+# JavaScript / TypeScript (npm, pnpm, Yarn)
+package.json                                   @OWNER
+package-lock.json                              @OWNER
+npm-shrinkwrap.json                            @OWNER
+pnpm-lock.yaml                                 @OWNER
+pnpm-workspace.yaml                            @OWNER
+yarn.lock                                      @OWNER
+# Go
+go.mod                                         @OWNER
+go.sum                                         @OWNER
+go.work                                        @OWNER
+go.work.sum                                    @OWNER
+# Python
+pyproject.toml                                 @OWNER
+requirements*.txt                              @OWNER
+uv.lock                                        @OWNER
+poetry.lock                                    @OWNER
+Pipfile                                        @OWNER
+Pipfile.lock                                   @OWNER
+setup.py                                       @OWNER
+setup.cfg                                      @OWNER
+# Other ecosystems
+Cargo.toml                                     @OWNER
+Cargo.lock                                     @OWNER
+Gemfile                                        @OWNER
+Gemfile.lock                                   @OWNER
+pom.xml                                        @OWNER
+build.gradle                                   @OWNER
+build.gradle.kts                               @OWNER
+*.csproj                                       @OWNER
+mix.exs                                        @OWNER
+mix.lock                                       @OWNER
+pubspec.yaml                                   @OWNER
+pubspec.lock                                   @OWNER
+
+# Container images: add any image definition whose name these patterns miss
+Dockerfile*                                    @OWNER
+*.Dockerfile                                   @OWNER
+Containerfile*                                 @OWNER
+*.Containerfile                                @OWNER
+*compose*.yaml                                 @OWNER
+*compose*.yml                                  @OWNER
+*override*.yaml                                @OWNER
+*override*.yml                                 @OWNER
