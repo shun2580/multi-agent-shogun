@@ -1,0 +1,923 @@
+#!/usr/bin/python3 -I
+"""review-gh: the one command of the reviewer's key holder.
+
+呼ぶ所: scripts/factory/review-run (begin, end) と scripts/factory/review-mcp (read_*, post) が
+sudo -n -u ghapp-review で引数なしに起こす。陣の利用者は呼ばない。約束は docs/factory/reviewer-interface.md の §1-3・§2-3・§3。
+
+Usage:  review-gh            (no arguments; one line of JSON on standard input, up to 1 MiB)
+
+  output   one line of JSON on standard output
+             {"ok": true, "data": {...}}
+             {"ok": false, "error": "<code>", "message": "<one line>"}
+  exit     0 ok / 1 refused, or GitHub answered with an error / 2 the request has a wrong shape
+
+  op         fields besides "op"
+  begin      project, pr, issue, round
+  end        ticket
+  read_pull  ticket
+  read_diff  ticket
+  read_file  ticket, path
+  read_issue ticket
+  post       ticket, verdict, reason (only for fail and unsure), comment
+
+Trust boundary:
+  This program is meant to be installed root-owned and run as the dedicated
+  `ghapp-review` user through a sudoers rule. The caller must not be able to
+  steer it, so it reads NOTHING from the environment, NOTHING from the current
+  directory and takes NO arguments. Where the key lives, which API to talk to,
+  which registry and word list to read and every limit come from one fixed,
+  root-owned config file. A request that works with a ticket names no project
+  and no pull request: both come from the job the ticket opened.
+  The only module besides the standard library is review_leak_gate.py, the
+  root-owned copy of the leak gate that sits next to this file.
+  (`-I` on the shebang line additionally makes Python ignore PYTHON* variables
+  and the current directory.)
+
+Secrets: the private key is read only by `openssl`, never by this process.
+The installation token is issued inside one op and lives only in memory: it is
+never printed, logged, stored or passed to a child process. Response bodies of
+errors, matched texts of the leak gate and tickets are not copied into messages.
+"""
+
+import base64
+import contextlib
+import datetime
+import fcntl
+import importlib.util
+import json
+import os
+import re
+import secrets
+import ssl
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from pathlib import Path
+
+# The only place configuration comes from. Deliberately a constant: there is
+# no flag, no environment variable and no argument that changes it.
+CONF_PATH = "/etc/shogun-factory/review-gh.conf"
+
+LEAK_GATE_NAME = "review_leak_gate.py"
+OPENSSL = "/usr/bin/openssl"
+CA_FILE = "/etc/ssl/certs/ca-certificates.crt"
+USER_AGENT = "factory-review-gh"
+HTTP_TIMEOUT = 15
+
+MAX_REQUEST = 1 << 20  # one request on standard input
+MAX_FILE = 1 << 20  # a config file, the registry, a state file
+MAX_TOKEN_BODY = 1 << 20
+MAX_API_BODY = 32 << 20  # 50 issue comments of 65536 characters fit
+
+MAX_TEXT = 64 << 10  # bytes of a body returned to the reviewer
+MAX_DIFF = 1 << 20
+MAX_CONTENT = 1 << 20
+MAX_COMMENTS = 50
+MAX_COMMENT_CHARS = 60000
+MAX_DESCRIPTION = 140
+
+CONF_KEYS = (
+    "APP_ID", "INSTALLATION_ID", "KEY_PATH", "API_BASE", "REGISTRY_PATH",
+    "LEAK_WORDS_PATH", "LEAK_IDENTITIES", "STATE_DIR", "READ_PATHS",
+    "POSTS_PER_HEAD", "POSTS_PER_DAY", "JOB_TTL_SEC",
+)
+
+# Permissions of the token, by what the op does. Never anything wider.
+PERMS_READ = {"pull_requests": "read"}
+PERMS_POST = {"pull_requests": "write", "statuses": "write"}
+
+STATUS_CONTEXT = "ai-review"
+# verdict -> (status state, description without the reason)
+VERDICTS = {
+    "pass": ("success", "AI review: pass"),
+    "fail": ("failure", "AI review: changes requested: "),
+    "unsure": ("failure", "AI review: cannot decide: "),
+}
+DEPENDABOT_LOGIN = "dependabot[bot]"
+JST = datetime.timezone(datetime.timedelta(hours=9))
+
+# op -> (required fields, optional fields), "op" itself aside
+OPS = {
+    "begin": (("project", "pr", "issue", "round"), ()),
+    "end": (("ticket",), ()),
+    "read_pull": (("ticket",), ()),
+    "read_diff": (("ticket",), ()),
+    "read_file": (("ticket", "path"), ()),
+    "read_issue": (("ticket",), ()),
+    "post": (("ticket", "verdict", "comment"), ("reason",)),
+}
+
+PROJECT_ID_RE = re.compile(r"\A[a-z0-9][a-z0-9._-]{0,63}\Z")
+TICKET_RE = re.compile(r"\A[0-9a-f]{64}\Z")
+SHA_RE = re.compile(r"\A[0-9a-f]{40}\Z")
+REMOTE_RE = re.compile(
+    r"\Ahttps://github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+?)(?:\.git)?/?\Z"
+)
+APP_LOGIN_RE = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9-]{0,38}\[bot\]\Z")
+# Do not check the token against a shape (GitHub documents it as opaque). Only
+# refuse what could not be one line of a credential.
+TOKEN_RE = re.compile(r"\A[\x21-\x7e]{8,4096}\Z")
+
+
+class Refuse(Exception):
+    """A refusal: an error code of the interface and one English line."""
+
+    def __init__(self, code, message):
+        super().__init__(message)
+        self.code = code
+        self.message = message
+
+
+class ApiError(Refuse):
+    """GitHub answered with an error status, or could not be used."""
+
+    def __init__(self, message, status=None):
+        super().__init__("github_error", message)
+        self.status = status
+
+
+def refuse(code, message):
+    raise Refuse(code, message)
+
+
+def broken(message):
+    """Our own set-up is wrong: stop."""
+    raise Refuse("internal", message)
+
+
+# ---------------------------------------------------------------- the request
+
+
+def _no_duplicates(pairs):
+    doc = dict(pairs)
+    if len(doc) != len(pairs):
+        refuse("bad_request", "the request names a field twice")
+    return doc
+
+
+def is_int(value, low, high):
+    return type(value) is int and low <= value <= high
+
+
+def parse_request(raw):
+    """Return the request as a dict whose fields have the right names and types."""
+    if len(raw) > MAX_REQUEST:
+        refuse("bad_request", "the request is larger than 1 MiB")
+    if raw.endswith(b"\n"):
+        raw = raw[:-1]
+    if b"\n" in raw:
+        refuse("bad_request", "the request must be one line")
+    try:
+        doc = json.loads(raw.decode("utf-8"), object_pairs_hook=_no_duplicates)
+    except (UnicodeError, ValueError, RecursionError):
+        refuse("bad_request", "the request is not one line of JSON")
+    if not isinstance(doc, dict):
+        refuse("bad_request", "the request is not a JSON object")
+    op = doc.get("op")
+    if not isinstance(op, str) or op not in OPS:
+        refuse("bad_request", "unknown op")
+    required, optional = OPS[op]
+    names = set(doc) - {"op"}
+    if not set(required) <= names:
+        refuse("bad_request", "a field of this op is missing")
+    if not names <= set(required) | set(optional):
+        refuse("bad_request", "the request has a field this op does not take")
+    if "ticket" in required and not isinstance(doc["ticket"], str):
+        refuse("bad_request", "ticket must be a string")
+    if op == "begin":
+        if not isinstance(doc["project"], str) or not PROJECT_ID_RE.match(doc["project"]):
+            refuse("bad_request", "project is malformed")
+        if not is_int(doc["pr"], 1, 999999999) or not is_int(doc["issue"], 1, 999999999):
+            refuse("bad_request", "pr and issue must be integers from 1 to 999999999")
+        if not is_int(doc["round"], 1, 99):
+            refuse("bad_request", "round must be an integer from 1 to 99")
+    if op == "read_file" and not isinstance(doc["path"], str):
+        refuse("bad_request", "path must be a string")
+    return doc
+
+
+# -------------------------------------------------------- config and registry
+
+
+def read_text(path, what):
+    try:
+        with open(path, "rb") as f:
+            data = f.read(MAX_FILE + 1)
+    except OSError as e:
+        broken("cannot read %s (%s)" % (what, type(e).__name__))
+    if len(data) > MAX_FILE:
+        broken("%s is too large" % what)
+    try:
+        return data.decode("utf-8")
+    except UnicodeDecodeError:
+        broken("%s is not valid UTF-8" % what)
+
+
+def comma_list(value, key):
+    items = [item.strip() for item in value.split(",")]
+    if not all(items):
+        broken("%s in the config file has an empty item" % key)
+    return items
+
+
+def load_conf():
+    conf = {}
+    for raw in read_text(CONF_PATH, "the config file").splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        m = re.match(r"^([A-Z][A-Z0-9_]*)\s*=\s*(.*)$", line)
+        if not m:
+            broken("the config file has a line that is not KEY=VALUE")
+        key, val = m.group(1), m.group(2).strip()
+        if len(val) >= 2 and val[0] == val[-1] and val[0] in "\"'":
+            val = val[1:-1]
+        if key not in CONF_KEYS:
+            broken("the config file has an unknown key")
+        if key in conf:
+            broken("the config file sets %s twice" % key)
+        conf[key] = val
+    for key in CONF_KEYS:
+        if not conf.get(key):
+            broken("the config file has no %s" % key)
+    if not re.match(r"\A[A-Za-z0-9_-]+\Z", conf["APP_ID"]):
+        broken("APP_ID in the config file is malformed")
+    if not re.match(r"\A[0-9]+\Z", conf["INSTALLATION_ID"]):
+        broken("INSTALLATION_ID in the config file is malformed")
+    for key in ("KEY_PATH", "REGISTRY_PATH", "LEAK_WORDS_PATH", "STATE_DIR"):
+        if not conf[key].startswith("/"):
+            broken("%s in the config file must be an absolute path" % key)
+    conf["API_BASE"] = conf["API_BASE"].rstrip("/")
+    u = urllib.parse.urlsplit(conf["API_BASE"])
+    local = u.hostname in ("127.0.0.1", "localhost")
+    if not (u.scheme == "https" or (u.scheme == "http" and local)) or not u.hostname:
+        broken("API_BASE must be https (plain http only for localhost)")
+    if u.query or u.fragment or u.username or u.password:
+        broken("API_BASE in the config file is malformed")
+    conf["LEAK_IDENTITIES"] = comma_list(conf["LEAK_IDENTITIES"], "LEAK_IDENTITIES")
+    conf["READ_PATHS"] = comma_list(conf["READ_PATHS"], "READ_PATHS")
+    for path in conf["READ_PATHS"]:
+        if not path.isprintable() or any(part in ("", ".", "..") for part in path.split("/")):
+            broken("READ_PATHS in the config file has a path that is not a plain relative path")
+    for key, low, high in (("POSTS_PER_HEAD", 0, 10000), ("POSTS_PER_DAY", 0, 10000),
+                           ("JOB_TTL_SEC", 1, 86400)):
+        if not re.match(r"\A[0-9]{1,6}\Z", conf[key]) or not low <= int(conf[key]) <= high:
+            broken("%s in the config file must be a number from %d to %d" % (key, low, high))
+        conf[key] = int(conf[key])
+    return conf
+
+
+# A deliberately small reader for the shape of config/projects.yaml (the same
+# one issue-token carries), because only the standard library is available.
+
+
+def parse_scalar(raw):
+    """Return (value, quoted). Strips a trailing comment."""
+    s = raw.strip()
+    if s[:1] in ("'", '"'):
+        end = s.find(s[0], 1)
+        if end == -1:
+            broken("the registry has an unterminated quoted value")
+        return s[1:end], True
+    m = re.search(r"\s#", s)
+    if m:
+        s = s[: m.start()]
+    return s.strip(), False
+
+
+def load_registry(path):
+    text = read_text(path, "the project registry")
+    projects = []
+    in_projects = False
+    dash_indent = None
+    cur = None
+    for line in text.splitlines():
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        if not line[0].isspace() and not line.startswith("-"):
+            in_projects = line.split("#")[0].strip() == "projects:"
+            cur, dash_indent = None, None
+            continue
+        if not in_projects:
+            continue
+        m = re.match(r"^(\s*)-\s+([A-Za-z_][\w-]*):(?:\s+(.*))?$", line)
+        if m and (dash_indent is None or len(m.group(1)) == dash_indent):
+            dash_indent = len(m.group(1))
+            cur = {}
+            projects.append(cur)
+            cur[m.group(2)] = parse_scalar(m.group(3) or "")
+            continue
+        m = re.match(r"^(\s+)([A-Za-z_][\w-]*):(?:\s+(.*))?$", line)
+        if (
+            m
+            and cur is not None
+            and dash_indent is not None
+            and len(m.group(1)) == dash_indent + 2
+        ):
+            cur[m.group(2)] = parse_scalar(m.group(3) or "")
+    return projects
+
+
+def find_product(conf, project_id):
+    """Return (owner, repo, app_login) of a factory product."""
+    projects = load_registry(conf["REGISTRY_PATH"])
+    hits = [p for p in projects if p.get("id", ("", False))[0] == project_id]
+    if len(hits) != 1:
+        refuse("not_allowed", "the project is not listed exactly once in the registry")
+    entry = hits[0]
+    if entry.get("factory") != ("true", False):  # only the unquoted literal counts
+        refuse("not_allowed", "the project is not a factory product (factory: true is required)")
+    m = REMOTE_RE.match(entry.get("remote", ("", False))[0])
+    if not m or m.group(1) in (".", "..") or m.group(2) in (".", ".."):
+        refuse("not_allowed", "the project has no usable remote (https://github.com/<owner>/<repo>)")
+    app_login = entry.get("app_login", ("", False))[0]
+    if not APP_LOGIN_RE.match(app_login):
+        refuse("not_allowed", "the project has no usable app_login")
+    return m.group(1), m.group(2), app_login
+
+
+# ---------------------------------------------------------------- state
+
+
+def now_jst():
+    return datetime.datetime.now(JST)
+
+
+def jobs_dir(conf):
+    path = Path(conf["STATE_DIR"]) / "jobs"
+    try:
+        path.mkdir(mode=0o700, exist_ok=True)
+    except OSError as e:
+        broken("cannot use the state directory (%s)" % type(e).__name__)
+    return path
+
+
+@contextlib.contextmanager
+def state_lock(conf):
+    """Hold counts.lock: every change of a job or of the counts happens inside."""
+    try:
+        handle = open(Path(conf["STATE_DIR"]) / "counts.lock", "ab", opener=_private_opener)
+    except OSError as e:
+        broken("cannot use the state directory (%s)" % type(e).__name__)
+    with handle:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        yield
+
+
+def _private_opener(path, flags):
+    return os.open(path, flags, 0o600)
+
+
+def write_state(path, doc):
+    """Replace a state file in one step. The file is readable by its owner only."""
+    temp = path.with_name(".%s.%s.tmp" % (path.name[:16], secrets.token_hex(8)))
+    try:
+        with open(temp, "x", encoding="utf-8", opener=_private_opener) as f:
+            json.dump(doc, f)
+        temp.replace(path)
+    except OSError as e:
+        broken("cannot write the state (%s)" % type(e).__name__)
+
+
+def read_job_file(path):
+    """The job in one file, or None if there is no such file."""
+    if not path.exists():
+        return None
+    try:
+        job = json.loads(read_text(path, "a job file"))
+        job["expires"] = datetime.datetime.fromisoformat(job["expires_at"])
+        if job["expires"].tzinfo is None or type(job["posted"]) is not bool:
+            raise ValueError
+        if not (isinstance(job["project"], str) and type(job["pr"]) is int
+                and type(job["issue"]) is int and SHA_RE.match(job["head_sha"])
+                and SHA_RE.match(job["base_sha"])):
+            raise ValueError
+    except (ValueError, KeyError, TypeError):
+        broken("a job file is damaged")
+    return job
+
+
+def job_path(conf, ticket):
+    if not TICKET_RE.match(ticket):
+        refuse("bad_ticket", "no such ticket")
+    return jobs_dir(conf) / (ticket + ".json")
+
+
+def live_job(conf, ticket):
+    job = read_job_file(job_path(conf, ticket))
+    if job is None:
+        refuse("bad_ticket", "no such ticket")
+    if now_jst() >= job["expires"]:
+        refuse("bad_ticket", "the ticket has expired")
+    return job
+
+
+def check_no_open_job(conf, project, pr):
+    """Refuse a second job for a pull request; drop the jobs that have expired."""
+    for path in sorted(jobs_dir(conf).glob("*.json")):
+        job = read_job_file(path)
+        if job is None:
+            continue
+        if now_jst() >= job["expires"]:
+            path.unlink(missing_ok=True)
+        elif job["project"] == project and job["pr"] == pr:
+            refuse("not_allowed", "a review of this pull request is already open")
+
+
+def take_post(conf, ticket, job):
+    """Count one post and use up the ticket. Call before the first write."""
+    with state_lock(conf):
+        current = live_job(conf, ticket)
+        if current["posted"]:
+            refuse("bad_ticket", "the ticket has already been used to post")
+        path = Path(conf["STATE_DIR"]) / "counts.json"
+        today = now_jst().date().isoformat()
+        counts = {"day": today, "day_posts": 0, "heads": {}}
+        if path.exists():
+            try:
+                counts = json.loads(read_text(path, "the counts file"))
+                if not (isinstance(counts["day"], str) and type(counts["day_posts"]) is int
+                        and isinstance(counts["heads"], dict)
+                        and all(type(n) is int for n in counts["heads"].values())):
+                    raise ValueError
+            except (ValueError, KeyError, TypeError):
+                broken("the counts file is damaged")
+        if counts["day"] != today:
+            counts["day"], counts["day_posts"] = today, 0
+        head = "%s#%d#%s" % (job["project"], job["pr"], job["head_sha"])
+        if counts["heads"].get(head, 0) >= conf["POSTS_PER_HEAD"]:
+            refuse("limit_head", "this head commit has reached its number of posts")
+        if counts["day_posts"] >= conf["POSTS_PER_DAY"]:
+            refuse("limit_day", "the number of posts of this day is used up")
+        counts["heads"][head] = counts["heads"].get(head, 0) + 1
+        counts["day_posts"] += 1
+        write_state(path, counts)
+        current["posted"] = True
+        del current["expires"]
+        write_state(job_path(conf, ticket), current)
+
+
+# ------------------------------------------------------------------- JWT
+
+
+def b64url(raw):
+    return base64.urlsafe_b64encode(raw).rstrip(b"=").decode("ascii")
+
+
+def make_jwt(app_id, key_path):
+    now = int(time.time())
+    header = {"alg": "RS256", "typ": "JWT"}
+    # iat 60 s in the past (clock skew); exp 9 min ahead (GitHub allows 10).
+    payload = {"iat": now - 60, "exp": now + 540, "iss": app_id}
+    signing_input = (
+        b64url(json.dumps(header, separators=(",", ":")).encode())
+        + "."
+        + b64url(json.dumps(payload, separators=(",", ":")).encode())
+    )
+    try:
+        r = subprocess.run(
+            [OPENSSL, "dgst", "-sha256", "-sign", key_path],
+            input=signing_input.encode("ascii"),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            env={"LC_ALL": "C"},
+            timeout=15,
+        )
+    except (OSError, subprocess.SubprocessError):
+        broken("cannot run openssl to sign the JWT")
+    if r.returncode != 0 or not r.stdout:
+        broken("cannot sign the JWT with the private key (missing, unreadable or not an RSA key)")
+    return signing_input + "." + b64url(r.stdout)
+
+
+# ------------------------------------------------------------------- HTTP
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+
+def http(conf, method, path, bearer=None, payload=None, accept="application/vnd.github+json",
+         expect=200, limit=MAX_API_BODY, cut=False):
+    """One call of the API. Return (body bytes, truncated).
+
+    `bearer` goes into one request header and nowhere else. With `cut` a body
+    over `limit` is cut there; without it such a body is an error.
+    """
+    url = conf["API_BASE"] + path
+    headers = {"Accept": accept, "X-GitHub-Api-Version": "2022-11-28", "User-Agent": USER_AGENT}
+    if bearer is not None:
+        headers["Authorization"] = "Bearer " + bearer
+    data = None
+    if payload is not None:
+        data = json.dumps(payload).encode("utf-8")
+        headers["Content-Type"] = "application/json"
+    handlers = [urllib.request.ProxyHandler({}), _NoRedirect()]  # no proxy from the environment
+    if url.startswith("https://"):
+        handlers.append(
+            urllib.request.HTTPSHandler(context=ssl.create_default_context(cafile=CA_FILE))
+        )
+    opener = urllib.request.build_opener(*handlers)
+    try:
+        request = urllib.request.Request(url, data=data, method=method, headers=headers)
+        with opener.open(request, timeout=HTTP_TIMEOUT) as resp:
+            status = resp.status
+            body = resp.read(limit + 1)
+    except urllib.error.HTTPError as e:
+        e.close()
+        raise ApiError("the GitHub API answered HTTP %d" % e.code, e.code) from None
+    except Exception as e:  # the text of the error may quote a header: type only
+        raise ApiError("cannot use the GitHub API (%s)"
+                       % type(getattr(e, "reason", e)).__name__) from None
+    if status != expect:
+        raise ApiError("the GitHub API answered HTTP %d, expected %d" % (status, expect), status)
+    if len(body) > limit:
+        if not cut:
+            raise ApiError("the GitHub API response is too large")
+        return body[:limit], True
+    return body, False
+
+
+def parse_json(body, kind):
+    try:
+        doc = json.loads(body.decode("utf-8"))
+    except (UnicodeError, ValueError, RecursionError):
+        raise ApiError("the GitHub API response is not valid JSON") from None
+    if not isinstance(doc, kind):
+        raise ApiError("the GitHub API response has an unexpected shape")
+    return doc
+
+
+def issue_token(conf, repo, permissions):
+    """An installation token for one repository with exactly these permissions."""
+    jwt = make_jwt(conf["APP_ID"], conf["KEY_PATH"])
+    body, _ = http(conf, "POST", "/app/installations/%s/access_tokens" % conf["INSTALLATION_ID"],
+                   bearer=jwt, payload={"repositories": [repo], "permissions": permissions},
+                   expect=201, limit=MAX_TOKEN_BODY)
+    doc = parse_json(body, dict)
+    token = doc.get("token")
+    if not isinstance(token, str) or not TOKEN_RE.match(token):
+        raise ApiError("the GitHub API response has no usable token")
+    granted = doc.get("permissions")
+    if not isinstance(granted, dict):
+        raise ApiError("the issued token does not say which permissions it has")
+    granted = dict(granted)
+    if granted.get("metadata") == "read":  # every installation token carries it
+        del granted["metadata"]
+    if granted != permissions:
+        raise ApiError("the permissions of the issued token differ from the requested ones")
+    repos = doc.get("repositories")
+    if isinstance(repos, list):
+        if [r.get("name") if isinstance(r, dict) else None for r in repos] != [repo]:
+            raise ApiError("the issued token covers repositories other than the requested one")
+    return token
+
+
+def get_json(conf, token, path, kind=dict):
+    body, _ = http(conf, "GET", path, bearer=token)
+    return parse_json(body, kind)
+
+
+def get_public_or_token(conf, token, path, kind=dict):
+    """Read with the token; if the App may not read it, read it as anyone can.
+
+    The reviewer's App holds neither Contents nor Issues. The products are
+    public repositories, so the read without a token shows the same.
+    """
+    try:
+        return get_json(conf, token, path, kind)
+    except ApiError as e:
+        if e.status not in (403, 404):
+            raise
+    return get_json(conf, None, path, kind)
+
+
+# ------------------------------------------------------------ pull requests
+
+
+def text_of(value):
+    return value if isinstance(value, str) else ""
+
+
+def cut_text(text):
+    """Return (text cut to MAX_TEXT bytes on a character boundary, truncated)."""
+    raw = text.encode("utf-8", "replace")
+    if len(raw) <= MAX_TEXT:
+        return text, False
+    return raw[:MAX_TEXT].decode("utf-8", "ignore"), True
+
+
+def login_of(item):
+    user = item.get("user") if isinstance(item, dict) else None
+    return text_of(user.get("login")) if isinstance(user, dict) else ""
+
+
+def full_name_of(side):
+    repo = side.get("repo") if isinstance(side, dict) else None
+    name = repo.get("full_name") if isinstance(repo, dict) else None
+    return name.lower() if isinstance(name, str) else None
+
+
+def sha_of(side):
+    sha = side.get("sha") if isinstance(side, dict) else None
+    if not isinstance(sha, str) or not SHA_RE.match(sha):
+        raise ApiError("the pull request has no readable commit id")
+    return sha
+
+
+def get_pull(conf, token, owner, repo, number):
+    pull = get_json(conf, token, "/repos/%s/%s/pulls/%d" % (owner, repo, number))
+    if pull.get("number") != number:
+        raise ApiError("the response is not the requested pull request")
+    return pull
+
+
+def judge_pull(pull, owner, repo, app_login):
+    """Return (head sha, base sha) of a pull request that may be reviewed."""
+    wanted = ("%s/%s" % (owner, repo)).lower()
+    if full_name_of(pull.get("base")) != wanted:
+        refuse("pr_state", "the pull request does not belong to this repository")
+    if pull.get("state") != "open" or pull.get("merged") is not False:
+        refuse("pr_state", "the pull request is not open")
+    if full_name_of(pull.get("head")) != wanted:
+        refuse("pr_state", "the head branch is not in this repository (a fork, or unreadable)")
+    user = pull.get("user")
+    if (not isinstance(user, dict) or user.get("type") != "Bot"
+            or user.get("login") not in (app_login, DEPENDABOT_LOGIN)):
+        refuse("pr_state", "the pull request was not opened by an account that may be reviewed")
+    return sha_of(pull.get("head")), sha_of(pull.get("base"))
+
+
+def check_head(pull, job):
+    if sha_of(pull.get("head")) != job["head_sha"]:
+        refuse("head_moved", "the head commit of the pull request has moved")
+
+
+# ---------------------------------------------------------------- the ops
+
+
+def op_begin(conf, req):
+    owner, repo, app_login = find_product(conf, req["project"])
+    with state_lock(conf):
+        check_no_open_job(conf, req["project"], req["pr"])
+    token = issue_token(conf, repo, dict(PERMS_READ))
+    pull = get_pull(conf, token, owner, repo, req["pr"])
+    head_sha, base_sha = judge_pull(pull, owner, repo, app_login)
+    try:
+        issue = get_public_or_token(conf, token, "/repos/%s/%s/issues/%d" % (owner, repo, req["issue"]))
+    except ApiError as e:
+        if e.status in (404, 410):
+            refuse("not_allowed", "the contract issue does not exist")
+        raise
+    if issue.get("number") != req["issue"] or "pull_request" in issue:
+        refuse("not_allowed", "the contract issue number is not an issue")
+    ticket = secrets.token_hex(32)
+    expires = now_jst().replace(microsecond=0) + datetime.timedelta(seconds=conf["JOB_TTL_SEC"])
+    job = {
+        "project": req["project"], "pr": req["pr"], "issue": req["issue"], "round": req["round"],
+        "head_sha": head_sha, "base_sha": base_sha, "expires_at": expires.isoformat(),
+        "posted": False,
+    }
+    with state_lock(conf):
+        check_no_open_job(conf, req["project"], req["pr"])  # another begin may have run meanwhile
+        write_state(job_path(conf, ticket), job)
+    return {"ticket": ticket, "head_sha": head_sha, "expires_at": job["expires_at"]}
+
+
+def op_end(conf, req):
+    """Close a job. An expired one may still be closed."""
+    with state_lock(conf):
+        path = job_path(conf, req["ticket"])
+        try:
+            path.unlink()
+        except FileNotFoundError:
+            refuse("bad_ticket", "no such ticket")
+        except OSError as e:
+            broken("cannot close the job (%s)" % type(e).__name__)
+    return {"closed": True}
+
+
+def open_for_read(conf, req):
+    """The job of a living ticket, its product and a read-only token."""
+    job = live_job(conf, req["ticket"])
+    owner, repo, _ = find_product(conf, job["project"])
+    return job, owner, repo, issue_token(conf, repo, dict(PERMS_READ))
+
+
+def op_read_pull(conf, req):
+    job, owner, repo, token = open_for_read(conf, req)
+    pull = get_pull(conf, token, owner, repo, job["pr"])
+    body, truncated = cut_text(text_of(pull.get("body")))
+    return {
+        "number": pull.get("number"),
+        "state": pull.get("state"),
+        "draft": pull.get("draft"),
+        "merged": pull.get("merged"),
+        "author": login_of(pull),
+        "base_sha": sha_of(pull.get("base")),
+        "head_sha": sha_of(pull.get("head")),
+        "title": text_of(pull.get("title")),
+        "body": body,
+        "changed_files": pull.get("changed_files"),
+        "additions": pull.get("additions"),
+        "deletions": pull.get("deletions"),
+        "truncated": truncated,
+    }
+
+
+def op_read_diff(conf, req):
+    job, owner, repo, token = open_for_read(conf, req)
+    # the diff endpoint follows the branch: only a diff of the job's head is returned
+    check_head(get_pull(conf, token, owner, repo, job["pr"]), job)
+    raw, truncated = http(conf, "GET", "/repos/%s/%s/pulls/%d" % (owner, repo, job["pr"]),
+                          bearer=token, accept="application/vnd.github.diff",
+                          limit=MAX_DIFF, cut=True)
+    check_head(get_pull(conf, token, owner, repo, job["pr"]), job)
+    diff = raw.decode("utf-8", "replace")
+    if truncated:
+        diff = diff.rstrip("�")  # a character cut in half
+    return {"head_sha": job["head_sha"], "diff": diff, "truncated": truncated}
+
+
+def op_read_file(conf, req):
+    job = live_job(conf, req["ticket"])
+    if req["path"] not in conf["READ_PATHS"]:
+        refuse("not_allowed", "this path is not one of the files that may be read")
+    owner, repo, _ = find_product(conf, job["project"])
+    token = issue_token(conf, repo, dict(PERMS_READ))
+    # always the version of the base: a pull request cannot swap what it is judged by
+    doc = get_public_or_token(conf, token, "/repos/%s/%s/contents/%s?ref=%s" % (
+        owner, repo, urllib.parse.quote(req["path"]), job["base_sha"]))
+    if doc.get("type") != "file" or doc.get("encoding") != "base64":
+        raise ApiError("the path is not a regular file that can be read")
+    try:
+        raw = base64.b64decode(text_of(doc.get("content")))
+    except ValueError:
+        raise ApiError("the content of the file cannot be decoded") from None
+    truncated = len(raw) > MAX_CONTENT
+    content = raw[:MAX_CONTENT].decode("utf-8", "replace")
+    if truncated:
+        content = content.rstrip("�")
+    return {"path": req["path"], "ref": job["base_sha"], "content": content, "truncated": truncated}
+
+
+def op_read_issue(conf, req):
+    job, owner, repo, token = open_for_read(conf, req)
+    path = "/repos/%s/%s/issues/%d" % (owner, repo, job["issue"])
+    issue = get_public_or_token(conf, token, path)
+    if issue.get("number") != job["issue"] or "pull_request" in issue:
+        refuse("not_allowed", "the contract issue number is not an issue")
+    # GitHub lists the comments of an issue oldest first
+    listed = get_public_or_token(conf, token, "%s/comments?per_page=%d" % (path, MAX_COMMENTS), list)
+    comments = [
+        {"author": login_of(c), "created_at": text_of(c.get("created_at")),
+         "body": cut_text(text_of(c.get("body")))[0]}
+        for c in listed[:MAX_COMMENTS] if isinstance(c, dict)
+    ]
+    return {"number": job["issue"], "title": text_of(issue.get("title")),
+            "body": cut_text(text_of(issue.get("body")))[0],
+            "state": issue.get("state"), "comments": comments}
+
+
+def is_unicode(text):
+    try:
+        text.encode("utf-8")
+    except UnicodeError:
+        return False
+    return True
+
+
+def build_description(verdict, reason):
+    if not isinstance(verdict, str) or verdict not in VERDICTS:
+        refuse("bad_request", "verdict must be pass, fail or unsure")
+    if verdict == "pass":
+        if reason is not None:
+            refuse("bad_request", "reason is not accepted for pass")
+        return VERDICTS[verdict][1]
+    if not isinstance(reason, str) or not reason.strip():
+        refuse("bad_request", "reason is required for fail and unsure")
+    reason = reason.strip()
+    if not reason.isprintable():
+        refuse("bad_request", "reason must be one line without control characters")
+    description = VERDICTS[verdict][1] + reason
+    if len(description) > MAX_DESCRIPTION:
+        refuse("bad_request", "the description would be longer than %d characters; shorten reason"
+               % MAX_DESCRIPTION)
+    return description
+
+
+def check_comment(comment):
+    if (not isinstance(comment, str) or not comment.strip()
+            or len(comment) > MAX_COMMENT_CHARS or not is_unicode(comment)):
+        refuse("bad_request", "comment must be a text of 1 to %d characters" % MAX_COMMENT_CHARS)
+
+
+def check_leaks(conf, texts):
+    """Stop if a rule of the leak gate matches. Neither the match nor the rule is shown."""
+    try:
+        sys.dont_write_bytecode = True
+        location = Path(__file__).resolve().parent / LEAK_GATE_NAME
+        spec = importlib.util.spec_from_file_location("review_leak_gate", location)
+        gate = importlib.util.module_from_spec(spec)
+        sys.modules["review_leak_gate"] = gate
+        spec.loader.exec_module(gate)
+        rules = gate.build_rules(Path(conf["LEAK_WORDS_PATH"]), conf["LEAK_IDENTITIES"])
+        found = False
+        for text in texts:
+            # the whole text catches a match across lines, each line an anchored expression
+            if any(gate.hits(piece, rules) for piece in [text, *text.splitlines()]):
+                found = True
+    except Exception as e:  # anything that keeps the gate from judging stops here
+        broken("the leak gate cannot judge (%s)" % type(e).__name__)
+    if found:
+        refuse("gate_leak", "the comment or the reason holds a word, a name or the shape of a secret"
+                            " that must not be published")
+
+
+def op_post(conf, req):
+    # The gates, in this order. Nothing is written unless all of them pass.
+    # 1. the ticket
+    job = live_job(conf, req["ticket"])
+    if job["posted"]:
+        refuse("bad_ticket", "the ticket has already been used to post")
+    owner, repo, app_login = find_product(conf, job["project"])
+    # 2. verdict, reason, description
+    description = build_description(req["verdict"], req.get("reason"))
+    # 3. the comment
+    check_comment(req["comment"])
+    # 4. the leak gate
+    check_leaks(conf, [req["comment"], description])
+    # 5. the pull request, read again
+    token = issue_token(conf, repo, dict(PERMS_POST))
+    pull = get_pull(conf, token, owner, repo, job["pr"])
+    head_sha, _ = judge_pull(pull, owner, repo, app_login)
+    check_head(pull, job)
+    # 6. the counts, taken before writing: a write that fails half way still counts
+    take_post(conf, req["ticket"], job)
+    # 7. the writes: the comment first, so that no status is left without its explanation
+    state = VERDICTS[req["verdict"]][0]
+    try:
+        body, _ = http(conf, "POST", "/repos/%s/%s/issues/%d/comments" % (owner, repo, job["pr"]),
+                       bearer=token, payload={"body": req["comment"]}, expect=201)
+        posted = parse_json(body, dict)
+        url = posted.get("html_url")
+        if type(posted.get("id")) is not int or not isinstance(url, str) or not url.startswith("https://"):
+            raise ApiError("the response has no comment id and URL")
+    except ApiError as e:
+        raise ApiError("writing the comment failed, no status was written (a comment may have been"
+                       " posted): %s" % e.message, e.status) from None
+    try:
+        body, _ = http(conf, "POST", "/repos/%s/%s/statuses/%s" % (owner, repo, head_sha),
+                       bearer=token, expect=201,
+                       payload={"state": state, "context": STATUS_CONTEXT, "description": description})
+        written = parse_json(body, dict)
+        if written.get("state") != state or written.get("context") != STATUS_CONTEXT:
+            raise ApiError("the response does not show the new status")
+    except ApiError as e:
+        raise ApiError("the comment was posted but writing the status failed: %s" % e.message,
+                       e.status) from None
+    return {"comment_url": url, "status_state": state, "description": description,
+            "head_sha": head_sha}
+
+
+HANDLERS = {
+    "begin": op_begin,
+    "end": op_end,
+    "read_pull": op_read_pull,
+    "read_diff": op_read_diff,
+    "read_file": op_read_file,
+    "read_issue": op_read_issue,
+    "post": op_post,
+}
+
+
+# ------------------------------------------------------------------ main
+
+
+def run(argv):
+    """Return (exit status, answer)."""
+    try:
+        if len(argv) != 1:
+            refuse("bad_request", "review-gh takes no arguments")
+        request = parse_request(sys.stdin.buffer.read(MAX_REQUEST + 1))
+        conf = load_conf()
+        data = HANDLERS[request["op"]](conf, request)
+    except Refuse as e:
+        status = 2 if e.code == "bad_request" else 1
+        return status, {"ok": False, "error": e.code, "message": e.message}
+    except Exception as e:  # never let a traceback (and whatever it shows) out
+        return 1, {"ok": False, "error": "internal",
+                   "message": "unexpected error (%s)" % type(e).__name__}
+    return 0, {"ok": True, "data": data}
+
+
+if __name__ == "__main__":
+    sys.tracebacklimit = 0
+    code, answer = run(sys.argv)
+    sys.stdout.write(json.dumps(answer, separators=(",", ":")) + "\n")
+    sys.stdout.flush()
+    sys.exit(code)
