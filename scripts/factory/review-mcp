@@ -1,0 +1,370 @@
+#!/usr/bin/python3 -I
+"""review-mcp: the reviewer's stdio MCP server (server name `review`).
+
+Usage:  review-mcp            (no arguments; JSON-RPC on stdin and stdout)
+
+It offers exactly five tools - read_pull, read_diff, read_file, read_issue and
+post_result - and does nothing but pass each call to the review tool of the
+key-holding user (JSON on stdin, JSON on stdout) and wrap the answer as a tool
+result. The interface is docs/factory/reviewer-interface.md.
+
+Trust boundary:
+  Installed root-owned and started by the reviewer's `claude`. The job ticket
+  is read once, at start-up, from one fixed file written by the caller of
+  `claude`. No argument, environment variable or tool argument selects the
+  ticket, the project, the pull request or the command that is run. The ticket
+  is never written to stdout, to stderr or to the log.
+  (`-I` on the shebang line makes Python ignore PYTHON* variables and the
+  current directory.)
+
+Protocol: https://modelcontextprotocol.io/specification/2025-11-25
+  stdio transport: one JSON-RPC 2.0 message per line; nothing else is written
+  to stdout.
+"""
+
+import json
+import os
+import re
+import stat
+import subprocess
+import sys
+import time
+
+# The only command that is ever run, and the only directory that is ever read
+# or written. Deliberately constants: there is no flag, no environment variable
+# and no argument that changes them.
+REVIEW_GH_CMD = ("/usr/bin/sudo", "-n", "-u", "ghapp-review", "/usr/local/lib/shogun-factory/review-gh")
+STATE_DIR = "/home/factory-review/state"
+GH_TIMEOUT_SEC = 120
+
+JOB_NAME = "job.json"
+LOG_NAME = "mcp.log"
+GH_ENV = {"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8"}
+
+PROTOCOL_VERSIONS = ("2025-11-25", "2025-06-18")  # newest first
+SERVER_INFO = {"name": "review", "version": "1.0.0"}
+
+MAX_LINE = 4 << 20  # one incoming message
+MAX_REQUEST = 1 << 20  # one request to the review tool (its own limit)
+MAX_ANSWER = 16 << 20  # one answer; a 1 MiB diff grows when JSON-escaped
+MAX_JOB = 4096
+
+TICKET_RE = re.compile(r"\A[0-9a-f]{64}\Z")
+ERROR_CODE_RE = re.compile(r"\A[a-z_]{1,32}\Z")
+
+PARSE_ERROR = -32700
+INVALID_REQUEST = -32600
+METHOD_NOT_FOUND = -32601
+INVALID_PARAMS = -32602
+INTERNAL_ERROR = -32603
+
+
+def _schema(properties=None, required=()):
+    schema = {
+        "type": "object",
+        "properties": properties or {},
+        "additionalProperties": False,
+    }
+    if required:
+        schema["required"] = list(required)
+    return schema
+
+
+# tool name -> (op of the review tool, description, input schema)
+TOOLS = {
+    "read_pull": (
+        "read_pull",
+        "Read the pull request under review: state, author, commits, title, body and size.",
+        _schema(),
+    ),
+    "read_diff": (
+        "read_diff",
+        "Read the diff of the pull request under review.",
+        _schema(),
+    ),
+    "read_file": (
+        "read_file",
+        "Read one allowed file as it is on the base commit of the pull request.",
+        _schema({"path": {"type": "string", "description": "Repository path of the file."}}, ("path",)),
+    ),
+    "read_issue": (
+        "read_issue",
+        "Read the contract issue of this review and its comments.",
+        _schema(),
+    ),
+    "post_result": (
+        "post",
+        "Post the result of this review: one pull request comment and the review status.",
+        _schema(
+            {
+                "verdict": {"type": "string", "enum": ["pass", "fail", "unsure"]},
+                "reason": {
+                    "type": "string",
+                    "description": "Short reason; required for fail and unsure, left out for pass.",
+                },
+                "comment": {"type": "string", "description": "The pull request comment."},
+            },
+            ("verdict", "comment"),
+        ),
+    ),
+}
+
+
+class RpcError(Exception):
+    """A JSON-RPC protocol error."""
+
+    def __init__(self, code, message):
+        super().__init__(message)
+        self.code = code
+        self.message = message
+
+
+class ToolError(Exception):
+    """A tool execution error: reported to the model with isError."""
+
+    def __init__(self, error, message):
+        super().__init__(message)
+        self.error = error
+        self.message = message
+
+
+def log(event):
+    """Append one line to the private log. Never given the ticket or any text
+    that came from a tool argument or from the review tool, except an error
+    code of a fixed shape. A failing log never stops a review."""
+    try:
+        fd = os.open(
+            os.path.join(STATE_DIR, LOG_NAME),
+            os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW,
+            0o600,
+        )
+        try:
+            os.fchmod(fd, 0o600)
+            os.write(fd, ("%s %s\n" % (time.strftime("%Y-%m-%dT%H:%M:%S%z"), event)).encode("utf-8"))
+        finally:
+            os.close(fd)
+    except OSError:
+        pass
+
+
+def read_ticket():
+    """The ticket of the current job, or None when there is no usable one."""
+    try:
+        fd = os.open(os.path.join(STATE_DIR, JOB_NAME), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        try:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                return None
+            raw = os.read(fd, MAX_JOB + 1)
+        finally:
+            os.close(fd)
+        if len(raw) > MAX_JOB:
+            return None
+        job = json.loads(raw.decode("utf-8"))
+    except (OSError, ValueError, RecursionError):
+        return None
+    ticket = job.get("ticket") if isinstance(job, dict) else None
+    if isinstance(ticket, str) and TICKET_RE.match(ticket):
+        return ticket
+    return None
+
+
+def check_arguments(schema, arguments):
+    """Only the declared arguments, each a string. What the values mean is
+    judged by the review tool."""
+    properties = schema["properties"]
+    if set(arguments) - set(properties):
+        allowed = ", ".join(properties) or "none"
+        raise ToolError("bad_request", "unknown argument; allowed arguments: %s" % allowed)
+    for name in schema.get("required", ()):
+        if name not in arguments:
+            raise ToolError("bad_request", "missing argument: %s" % name)
+    for name, value in arguments.items():
+        if isinstance(value, str):
+            continue
+        if value is None and name not in schema.get("required", ()):
+            continue
+        raise ToolError("bad_request", "argument must be a string: %s" % name)
+
+
+def call_review_tool(op, ticket, fields):
+    """Run the review tool once and return the `data` of a successful answer."""
+    request = {"op": op, "ticket": ticket}
+    request.update(fields)
+    try:
+        line = (json.dumps(request, ensure_ascii=False) + "\n").encode("utf-8")
+    except UnicodeError:
+        raise ToolError("bad_request", "an argument is not valid text")
+    if len(line) > MAX_REQUEST:
+        raise ToolError("bad_request", "the request is larger than 1 MiB")
+
+    unknown = "; whether anything was posted is unknown" if op == "post" else ""
+    try:
+        done = subprocess.run(
+            list(REVIEW_GH_CMD),
+            input=line,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            cwd="/",
+            env=dict(GH_ENV),
+            timeout=GH_TIMEOUT_SEC,
+            check=False,
+        )
+    except subprocess.TimeoutExpired:
+        raise ToolError("internal", "the review tool did not answer in time" + unknown)
+    except OSError:
+        raise ToolError("internal", "the review tool could not be started")
+
+    answer = None
+    if len(done.stdout) <= MAX_ANSWER:
+        try:
+            answer = json.loads(done.stdout.decode("utf-8"))
+        except (ValueError, RecursionError):
+            pass
+    if isinstance(answer, dict):
+        if answer.get("ok") is True and done.returncode == 0 and isinstance(answer.get("data"), dict):
+            return answer["data"]
+        if answer.get("ok") is False:
+            error, message = answer.get("error"), answer.get("message")
+            if isinstance(error, str) and isinstance(message, str):
+                raise ToolError(error, message)
+    log("op=%s unusable answer rc=%d bytes=%d" % (op, done.returncode, len(done.stdout)))
+    raise ToolError("internal", "the review tool gave no usable answer (exit %d)%s" % (done.returncode, unknown))
+
+
+def tool_result(value, ticket, is_error):
+    text = json.dumps(value, ensure_ascii=False)
+    if ticket:
+        # The review tool never returns the ticket; this keeps it from the
+        # model even if that ever changed.
+        text = text.replace(ticket, "<ticket>")
+    return {"content": [{"type": "text", "text": text}], "isError": is_error}
+
+
+def call_tool(params, ticket):
+    name = params.get("name")
+    if not isinstance(name, str):
+        raise RpcError(INVALID_PARAMS, "Invalid params: name must be a string")
+    if name not in TOOLS:
+        raise RpcError(INVALID_PARAMS, "Unknown tool: %s" % name[:100])
+    arguments = params.get("arguments", {})
+    if not isinstance(arguments, dict):
+        raise RpcError(INVALID_PARAMS, "Invalid params: arguments must be an object")
+    op, _, schema = TOOLS[name]
+    try:
+        check_arguments(schema, arguments)
+        if ticket is None:
+            raise ToolError("bad_ticket", "there is no usable job ticket")
+        fields = dict(arguments)
+        if op == "post":
+            fields.setdefault("reason", None)
+        data = call_review_tool(op, ticket, fields)
+    except ToolError as e:
+        code = e.error if ERROR_CODE_RE.match(e.error) else "unrecognised"
+        log("tool=%s error=%s" % (name, code))
+        return tool_result({"error": e.error, "message": e.message}, ticket, True)
+    log("tool=%s ok" % name)
+    return tool_result(data, ticket, False)
+
+
+def dispatch(method, params, ticket):
+    if method == "initialize":
+        asked = params.get("protocolVersion")
+        if not isinstance(asked, str):
+            raise RpcError(INVALID_PARAMS, "Invalid params: protocolVersion must be a string")
+        return {
+            "protocolVersion": asked if asked in PROTOCOL_VERSIONS else PROTOCOL_VERSIONS[0],
+            "capabilities": {"tools": {}},
+            "serverInfo": dict(SERVER_INFO),
+        }
+    if method == "ping":
+        return {}
+    if method == "tools/list":
+        if params.get("cursor") is not None:
+            raise RpcError(INVALID_PARAMS, "Invalid params: unknown cursor")
+        return {
+            "tools": [
+                {"name": name, "description": description, "inputSchema": schema}
+                for name, (_, description, schema) in TOOLS.items()
+            ]
+        }
+    if method == "tools/call":
+        return call_tool(params, ticket)
+    raise RpcError(METHOD_NOT_FOUND, "Method not found")
+
+
+def error_response(request_id, code, message):
+    return {"jsonrpc": "2.0", "id": request_id, "error": {"code": code, "message": message}}
+
+
+def handle(line, ticket):
+    """The response to one incoming line, or None when none is due."""
+    try:
+        message = json.loads(line.decode("utf-8"))
+    except (ValueError, RecursionError):
+        return error_response(None, PARSE_ERROR, "Parse error")
+    if not isinstance(message, dict) or message.get("jsonrpc") != "2.0":
+        return error_response(None, INVALID_REQUEST, "Invalid Request")
+    if "method" not in message and ("result" in message or "error" in message):
+        return None  # a response; this server sends no requests
+    method = message.get("method")
+    request_id = message.get("id")
+    id_ok = isinstance(request_id, (str, int)) and not isinstance(request_id, bool)
+    if not isinstance(method, str) or ("id" in message and not id_ok):
+        return error_response(request_id if id_ok else None, INVALID_REQUEST, "Invalid Request")
+    if "id" not in message:
+        return None  # a notification: never answered, never acted on
+    try:
+        params = message.get("params", {})
+        if not isinstance(params, dict):
+            raise RpcError(INVALID_PARAMS, "Invalid params: params must be an object")
+        return {"jsonrpc": "2.0", "id": request_id, "result": dispatch(method, params, ticket)}
+    except RpcError as e:
+        return error_response(request_id, e.code, e.message)
+    except Exception as e:  # keep serving; never print a trace
+        log("internal error: %s" % type(e).__name__)
+        return error_response(request_id, INTERNAL_ERROR, "Internal error")
+
+
+def read_line(stream):
+    """(line, too_long). An empty line without a newline means end of input."""
+    line = stream.readline(MAX_LINE + 1)
+    if len(line) <= MAX_LINE:
+        return line, False
+    while line and not line.endswith(b"\n"):
+        line = stream.readline(MAX_LINE)
+    return b"\n", True
+
+
+def serve():
+    ticket = read_ticket()
+    log("start ticket=%s" % ("loaded" if ticket else "unusable"))
+    while True:
+        line, too_long = read_line(sys.stdin.buffer)
+        if too_long:
+            response = error_response(None, INVALID_REQUEST, "Invalid Request: message too long")
+        elif not line:
+            return
+        elif not line.strip():
+            continue
+        else:
+            response = handle(line, ticket)
+        if response is None:
+            continue
+        # ASCII output: valid UTF-8 and never an embedded newline.
+        sys.stdout.buffer.write((json.dumps(response, separators=(",", ":")) + "\n").encode("ascii"))
+        sys.stdout.buffer.flush()
+
+
+def main(argv):
+    if argv:
+        sys.stderr.write("review-mcp: takes no arguments\n")
+        return 2
+    try:
+        serve()
+    except (BrokenPipeError, KeyboardInterrupt):
+        os._exit(0)  # the client is gone; nothing left to flush
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
