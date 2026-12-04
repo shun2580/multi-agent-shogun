@@ -183,14 +183,15 @@ S7 が通った後(先に外すと、戻しの時に今の App で `ai-review` �
 - S7 が合格(7 の合格の印)。
 - `scripts/factory/ai-review` の `WRITE_PATH_RETIRED` を真にする commit が済んでいる。偽のまま L6 の後に `ai-review` が呼ばれると、コメントを書いた後に status の書きが 403 で落ち、**コメントだけが残る**。
 - `mandate/decisions_journal.md` に L4 と L5 が済んだと記されている。
-- `git status --short scripts/factory config/projects.yaml` が何も出さない(sha256 で照らす 3 つの file が commit 済み)。
+- `git status --short scripts/factory config/projects.yaml` が何も出さない(script が commit 済み)。`config/projects.yaml` は git が追わない file なので、直してあってもここには出ない。中身は 1 の sha256 と、2 の一覧の「5.」で照らす。
 
 ### 手番
 
 1. 陣: `scripts/factory/issue-token` の `gh` の profile から `statuses` を外す commit を作る。将軍が差分と、次の 3 つの sha256 を渡す(値はこの本には書かない。渡した後に 3 つのどれかが変われば取り直す)。
 
    ```bash
-   for f in scripts/factory/setup-key-boundary.sh scripts/factory/issue-token config/projects.yaml; do git show HEAD:$f | sha256sum; done
+   for f in scripts/factory/setup-key-boundary.sh scripts/factory/issue-token; do git show HEAD:$f | sha256sum; done
+   sha256sum config/projects.yaml      # git が追わない file なので、作業木の物を取る
    ```
 
 2. 殿(端末): 次の 2 つを同じ座りで続けて打つ。**1 行ずつ打つ**(まとめて貼ると、次の行が `y` の問いの答えに読まれて中止になる)。
