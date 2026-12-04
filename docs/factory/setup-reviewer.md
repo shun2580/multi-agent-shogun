@@ -18,7 +18,7 @@ PR のレビューを、陣と別の Linux の利用者「審」で走らせる�
 | 5 | L4 試しの鍵を消す。**必ず L5 の前** | 画面の Claude(殿の承認) | 6 | 画面の鍵が L1 の 1 本だけ。`--check` が `RESULT: PASS` |
 | 6 | L5 ルールセットの `ai-review` の出し手を審の App(6052903)へ | 画面の Claude(殿の承認) | 3・6 | 陣の読みで `ai-review` が 6052903 |
 | 7 | S7 契約の PR で 1 度通す | 陣 | ―(陣の手。契約の承認は今までどおり 5) | 審の可で `mergeable_state` が `clean` |
-| 8 | L6 今の App の statuses を外す | 殿と画面の Claude | 6(締める向きゆえ 3 に当たらぬ・推し) | `--check`(鍵の境界)が `RESULT: PASS`・画面が No access |
+| 8 | L6 今の App の statuses を外す | 殿と画面の Claude | 6(締める向きゆえ 3 に当たらぬ・推し) | 打ち直しの合否が `RESULT: PASS`・画面が No access・陣の読み(8 の 3 と 5)が期待のとおり |
 
 前の手の合格の印が出るまで、次へ進まない。出ない時は止めて陣に知らせる。
 
@@ -176,33 +176,83 @@ sudo -k
 
 ## 8. L6: 今の App の statuses を外す(殿と画面の Claude)
 
-S7 が通った後(先に外すと、戻しの時に今の App で `ai-review` を書けない)。**端末が先、画面が後。** 画面を先に外すと、書き手の `gh` の発行が、持たぬ権を頼んで止まる。
+S7 が通った後(先に外すと、戻しの時に今の App で `ai-review` を書けない)。**端末が先、画面が後。** 画面を先に外すと、書き手の `gh` の発行が、持たぬ権を頼んで止まる。**殿が端末に座るのは 1 度**で、画面の手は端末の後ならいつでもよい(間で殿を待たせない)。
 
-1. 陣: `scripts/factory/issue-token` の `gh` の profile から `statuses` を外す commit を作り、将軍が差分と新しい sha256 を渡す。
-2. 殿(端末): 発行の script の写しを打ち直す。在らぬ路を渡すと、据え付け済みの鍵をそのまま使う。
+### 前の条件(全て揃うまで入らない)
+
+- S7 が合格(7 の合格の印)。
+- `scripts/factory/ai-review` の `WRITE_PATH_RETIRED` を真にする commit が済んでいる。偽のまま L6 の後に `ai-review` が呼ばれると、コメントを書いた後に status の書きが 403 で落ち、**コメントだけが残る**。
+- `mandate/decisions_journal.md` に L4 と L5 が済んだと記されている。
+- `git status --short scripts/factory config/projects.yaml` が何も出さない(sha256 で照らす 3 つの file が commit 済み)。
+
+### 手番
+
+1. 陣: `scripts/factory/issue-token` の `gh` の profile から `statuses` を外す commit を作る。将軍が差分と、次の 3 つの sha256 を渡す(値はこの本には書かない。渡した後に 3 つのどれかが変われば取り直す)。
 
    ```bash
-   cd ~/projects/multi-agent-shogun
-   git status --short scripts/factory      # 何も出ないこと
-   sha256sum scripts/factory/setup-key-boundary.sh scripts/factory/issue-token config/projects.yaml   # 将軍が渡す値と同じこと
-   sudo bash scripts/factory/setup-key-boundary.sh '/nonexistent/app.pem'
-   sudo -k
+   for f in scripts/factory/setup-key-boundary.sh scripts/factory/issue-token config/projects.yaml; do git show HEAD:$f | sha256sum; done
    ```
 
-   `y` の前の発行の script の差分が `statuses` の 2 箇所(頭の説明の 1 行の直しと、`gh` の権の `"statuses": "write",` の 1 行の削り)だけであることを読む。
-3. 画面の Claude: App `shun2580-factory-bot` の権限の「Commit statuses」を No access にして保存する(承認を求められれば殿)。
-4. 殿(端末): `sudo bash scripts/factory/setup-key-boundary.sh --check` → `sudo -k`。
+2. 殿(端末): 次の 2 つを同じ座りで続けて打つ。**1 行ずつ打つ**(まとめて貼ると、次の行が `y` の問いの答えに読まれて中止になる)。
+   1. L4 の後の確かめ(5)がまだの時だけ:
 
-- 合格の印: 4 の最後の行が `RESULT: PASS`。画面の表示が No access。
-- 後の陣の読み: `scripts/factory/gh-factory peak-sim api repos/shun2580/peak-sim/pulls --jq length` が通る(書き手の `gh` の発行が生きている)。
-- 後の陣の読み(status の読みが残ること): 次が通り、S7 の `ai-review` の行が出る。
+      ```bash
+      cd ~/projects/multi-agent-shogun
+      sudo bash scripts/factory/setup-reviewer.sh --check
+      ```
 
-  ```bash
-  scripts/factory/gh-factory peak-sim api --paginate "repos/shun2580/peak-sim/commits/<S7 の head の sha>/statuses" \
-    --jq '.[] | select(.context=="ai-review") | [.created_at, .state, .creator.login, .description] | @tsv'
-  ```
+      最後の行が `RESULT: PASS` でなければ、打ち直しへ進まず、`sudo -k` を打って陣に知らせる。
+   2. 発行の script の写しの打ち直し。在らぬ路を渡すと、据え付け済みの鍵をそのまま使う。
 
-  公式の頁は、この読みは公開の repo だけを求める時は権限が無くても使えると書く([List commit statuses for a reference](https://docs.github.com/en/rest/commits/statuses?apiVersion=2022-11-28#list-commit-statuses-for-a-reference))。App の token での実の通りは、この読みで確かめる。通らなければ陣に知らせる(repo を非公開にする時も、この読みを見直す)。
+      ```bash
+      cd ~/projects/multi-agent-shogun
+      git status --short scripts/factory config/projects.yaml      # 何も出ないこと
+      sha256sum scripts/factory/setup-key-boundary.sh scripts/factory/issue-token config/projects.yaml   # 将軍が渡す値と同じこと
+      sudo bash scripts/factory/setup-key-boundary.sh '/nonexistent/app.pem'
+      sudo -k
+      ```
+
+      `y` の前に一覧を読む。違えば `y` を打たない。
+      - 「3.」の発行の script の差分が `statuses` の 2 箇所(頭の説明の 1 行の直しと、`gh` の権の `"statuses": "write",` の 1 行の削り)だけ。
+      - 「5.」の登録簿の写しが `(据え付け済みと同じ)`。
+
+      **印: `y` の後の「合否の確かめ」の終わりの行が `RESULT: PASS`。** この行の後に「次の手: App ID と installation ID を入れる…」の案内が数行続くが、**その行は打たない**(ID は入っている。案内は打ち直しでも毎回出る。`<…>` のまま打つと ID が壊れる)。この時点では画面の権はまだ残っているので、権を頼まぬ形の発行もそのまま通る。
+3. 陣の読み(2 の後。画面の前でよい)。`--check` は据え付けの写しと正本の中身を照らさないので、この読みで示す。
+
+   ```bash
+   cmp scripts/factory/issue-token /usr/local/lib/shogun-factory/issue-token && echo SAME
+   grep -c '"statuses"' /usr/local/lib/shogun-factory/issue-token
+   ```
+
+   印: `SAME` と `0`。
+4. 画面の Claude(殿の承認): App `shun2580-factory-bot` の権限の「Commit statuses」を No access にして保存する。続けて、インストールの頁(Settings → Applications → Installed GitHub Apps → `shun2580-factory-bot`)の権の一覧を読む。
+   印: App の設定の表示が No access で、インストールの頁の一覧に Commit statuses が無い(陣はインストールの側の権を読めないので、この読みが印になる)。
+5. 陣の後の読み(読みだけ)。画面の後の root の `setup-key-boundary.sh --check` はこの読みで代え、次に殿が端末に座る時に打つ(最後の行が `RESULT: PASS`)。
+
+   | # | 示す事 | 打つ物 | 期待 |
+   |---|---|---|---|
+   | a | 書き手の App が statuses を持たない(App の設定の側) | `scripts/factory/gh-factory peak-sim api apps/shun2580-factory-bot --jq '{id,slug,permissions}'` | `permissions` に `statuses` が無い |
+   | b | 書き手の発行の写しが statuses を頼まない | 3 の 2 行を打ち直す | `SAME` と `0` |
+   | c | 書き手の `gh` の発行が生きている(写しは App に無い権を頼んでいない) | `scripts/factory/gh-factory peak-sim api repos/shun2580/peak-sim/pulls --jq length` | 数が返る |
+   | d | status の読みが残る | 下の d の行 | S7 の `ai-review` の行が出て、書き手が審の App |
+   | e | `ai-review` の書きの道が閉じている | 下の e の 2 行 | 1 行目が 1 行出る。2 行目は `rc=1` で `the write path is retired` の字 |
+   | f | 必須の `ai-review` を満たせるのは審だけ | 「始める前」のルールセットの読み | `ai-review` が 6052903(L5 の後の値)、`ci` と `security` が 15368 |
+
+   ```bash
+   # d
+   scripts/factory/gh-factory peak-sim api --paginate "repos/shun2580/peak-sim/commits/<S7 の head の sha>/statuses" \
+     --jq '.[] | select(.context=="ai-review") | [.created_at, .state, .creator.login, .description] | @tsv'
+   # e(在らぬ製品の名を渡すので、どちらに転んでも GitHub へは何も行かない)
+   git show HEAD:scripts/factory/ai-review | grep -x 'WRITE_PATH_RETIRED = True'
+   scripts/factory/ai-review no-such-project 1 pass /nonexistent; echo rc=$?
+   ```
+
+   d について: 公式の頁は、この読みは公開の repo だけを求める時は権限が無くても使えると書く([List commit statuses for a reference](https://docs.github.com/en/rest/commits/statuses?apiVersion=2022-11-28#list-commit-statuses-for-a-reference))。App の token での実の通りは、この読みで確かめる。403 なら token なしの読みに替える(陣の決め。repo を非公開にする時も、この読みを見直す)。
+
+   書きを試して拒まれるのを見る形(書き手の token で status を POST する)は使わない。上の読みで、App の権・写しの頼み・必須の出し手の 3 段が示せる。
+
+- 合格の印: 2 の `RESULT: PASS`、3 の `SAME` と `0`、4 の画面の 2 つの読み、5 の a〜f が全て期待のとおり。
+- 後の陣の手: `mandate/decisions_journal.md` に L6 が済んだと記す。
 
 ## `--check` の見る物
 
@@ -235,7 +285,7 @@ sudo -k
 ## 戻し方(早く切る順)
 
 1. **ルールセットの `ai-review` の出し手を 6022594 へ戻す**(画面・殿の承認)。陣は journal に記し、家老の手順を軍師と `ai-review` の形へ戻し、`WRITE_PATH_RETIRED` を戻す。
-   - これがそのまま効くのは **L6 の前だけ**。L6 の後は、先に L6 の逆を打つ: 画面で「Commit statuses」を Read and write に戻す(画面が先)→ `issue-token` の差分を戻す commit → L6 の 2 の行を打ち直す。
+   - これがそのまま効くのは **L6 の前だけ**。L6 の後は、先に L6 の逆を打つ(守りを緩める向きゆえ、殿の判断を仰ぐ): 画面で「Commit statuses」を Read and write に戻す(画面が先)→ インストールの頁で新しい権を受け入れる(「Review request」の承認。App の権を増やす時はインストールの持ち主の受け入れが要る見込み。GitHub の文書の読みで、実の画面では**未確認**)→ `issue-token` の差分を戻す commit → 8 の 2 の打ち直し。
 2. **審を外す**(殿):
 
    ```bash
