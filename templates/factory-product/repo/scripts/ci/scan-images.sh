@@ -1,0 +1,290 @@
+#!/usr/bin/env bash
+# Scans container images for known vulnerabilities with Grype.
+#
+#   scripts/ci/scan-images.sh [--image=<reference>]
+#
+# Without --image: every image the tracked Dockerfiles and compose files take from a registry (the list that
+# scripts/ci/check-image-pins.sh --list reads from them, so a new one is scanned without editing a list), and every
+# image of BUILDS below. A tracked Dockerfile that BUILDS does not name fails the scan. With --image only that
+# reference is pulled and scanned.
+#
+# The exceptions of .github/image-scan-exceptions.yaml are checked first (scripts/ci/check-image-exceptions.sh). An
+# exception takes one vulnerability of one image out of the failure; the finding is still listed. The "image" of an
+# exception is the reference as written, or "built:<tag>" for an image of BUILDS.
+#
+# Grype is the release archive of the version below, checked against its sha256; it needs no account. Its
+# vulnerability database is downloaded anew by every run (it has to be current, so it has no fixed digest). The images
+# are catalogued and matched on this machine: no image and no package list is sent to a service. No configuration
+# file and no GRYPE_* or SYFT_* variable of the caller takes part, and nothing is excluded from the result: a match
+# Grype sets aside by one of its own default rules is listed and judged like any other.
+#
+# The findings of severity High and Critical, fixed or not, are printed with the build date of the database, and are
+# appended to the file named by GITHUB_STEP_SUMMARY when that variable is set. The pulled and built images are left
+# on the machine (the built ones as ci-scan:<tag>).
+#
+# Needs bash, git, curl, tar, sha256sum, python3 and Docker on a linux x86_64 host, and several GB of free disk space
+# in TMPDIR for the database.
+# Exit status: 0 the scan completed and found no vulnerability of severity Critical for which a fixed version is
+# published, exceptions aside; 1 it found one, or the exceptions file did not pass; 2 usage, or the scan could not be
+# completed (the Grype archive or the database cannot be downloaded, the archive does not match its sha256, an image
+# cannot be pulled, built or scanned).
+set -euo pipefail
+
+NAME="scan-images"
+SCANNER_VERSION="0.122.1"
+SCANNER_SHA256="f1ba7e2917ee1395618de20a98da0aa7c0fb1788927797651047c50502a37538"
+SCANNER_URL="https://github.com/anchore/grype/releases/download/v${SCANNER_VERSION}/grype_${SCANNER_VERSION}_linux_amd64.tar.gz"
+# product: one entry for every image this repository builds: "<tag> <build context> <Dockerfile> [NAME=value ...]",
+# the last part being build arguments. For example BUILDS=("app . Dockerfile" "tool docker docker/tool.Dockerfile").
+BUILDS=()
+
+usage() {
+    echo "usage: scripts/ci/$NAME.sh [--image=<reference>]" >&2
+}
+
+fail() {
+    echo "::error::$NAME: $1"
+    echo "$NAME: $1" >&2
+    exit "${2:-2}"
+}
+
+only=""
+for arg in "$@"; do
+    case $arg in
+        --image=?*) only=${arg#--image=} ;;
+        -h | --help) usage; exit 0 ;;
+        *) usage; fail "unknown argument: $arg" ;;
+    esac
+done
+case $only in
+    -*) usage; fail "not an image reference: $only" ;;
+esac
+
+here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+ROOT=$(cd "$here/../.." && pwd)
+
+work=$(mktemp -d "${TMPDIR:-/tmp}/$NAME.XXXXXX") || fail "no temporary directory"
+trap 'rm -rf -- "${work:?}"' EXIT
+trap 'exit 2' INT TERM
+
+bash "$here/check-image-exceptions.sh" --out="$work/exceptions.tsv" ||
+    fail "the exceptions of the image scan did not pass (see above)" 1
+
+refs=()
+builds=()
+if [ -n "$only" ]; then
+    refs=("$only")
+else
+    listed=$(bash "$here/check-image-pins.sh" --list) || fail "the images cannot be read from the tracked files (see above)"
+    [ -z "$listed" ] || mapfile -t refs <<<"$listed"
+    builds=("${BUILDS[@]}")
+    dockerfiles=$(bash "$here/check-image-pins.sh" --dockerfiles) || fail "the Dockerfiles cannot be listed"
+    unlisted=0
+    while IFS= read -r path; do
+        [ -n "$path" ] || continue
+        named=0
+        for entry in "${builds[@]}"; do
+            read -r _ _ dockerfile _ <<<"$entry"
+            [ "$dockerfile" != "$path" ] || named=1
+        done
+        if [ "$named" = 0 ]; then
+            echo "::error file=$path::$NAME: this Dockerfile is not in BUILDS of scripts/ci/$NAME.sh"
+            unlisted=$((unlisted + 1))
+        fi
+    done <<<"$dockerfiles"
+    [ "$unlisted" = 0 ] || fail "$unlisted Dockerfile(s) would not be scanned"
+fi
+if [ ${#refs[@]} -eq 0 ] && [ ${#builds[@]} -eq 0 ]; then
+    echo "$NAME: the repository takes and builds no image; nothing to scan"
+    exit 0
+fi
+
+[ "$(uname -s) $(uname -m)" = "Linux x86_64" ] || fail "only a linux x86_64 host is supported"
+for tool in git curl tar sha256sum python3 docker; do
+    command -v "$tool" >/dev/null 2>&1 || fail "$tool is needed"
+done
+
+for variable in $(compgen -e | grep -E '^(GRYPE|SYFT)_' || true); do
+    unset "$variable"
+done
+
+curl -sSfL --proto '=https' --retry 3 -o "$work/grype.tar.gz" "$SCANNER_URL" ||
+    fail "the Grype archive could not be downloaded"
+printf '%s  %s\n' "$SCANNER_SHA256" "$work/grype.tar.gz" | sha256sum -c --status - ||
+    fail "the Grype archive does not match its sha256"
+tar -xzf "$work/grype.tar.gz" -C "$work" grype || fail "the Grype archive could not be unpacked"
+
+# An explicit, empty configuration file keeps any configuration of the home directory out.
+: >"$work/grype.yaml"
+export GRYPE_DB_CACHE_DIR="$work/db"
+export GRYPE_CHECK_FOR_APP_UPDATE=false
+export GRYPE_EXTERNAL_SOURCES_ENABLE=false
+export GRYPE_DB_REQUIRE_UPDATE_CHECK=true
+grype() { (cd "$work" && ./grype -c "$work/grype.yaml" "$@" </dev/null); }
+
+grype db update >&2 || fail "the vulnerability database could not be downloaded"
+built=$(grype db status -o json | python3 -I -c 'import json, sys; s = json.load(sys.stdin); assert s["valid"]; print(s["built"])') ||
+    fail "the vulnerability database could not be downloaded or is not valid"
+export GRYPE_DB_AUTO_UPDATE=false
+echo "$NAME: Grype $SCANNER_VERSION, vulnerability database built $built"
+
+: >"$work/findings.tsv"
+: >"$work/scanned.tsv"
+: >"$work/used.tsv"
+incomplete=()
+
+not_done() {
+    incomplete+=("$1")
+    echo "::error::$NAME: $1"
+}
+
+# scan <reference in the local Docker> <name in the output and in the exceptions>
+scan() {
+    local reference=$1 label=$2
+    if ! grype "docker:$reference" -o json --file "$work/result.json" >"$work/scan.log" 2>&1; then
+        tail -n 30 "$work/scan.log" >&2
+        not_done "the image could not be scanned: $label"
+        return 0
+    fi
+    if python3 -I - "$work/result.json" "$label" "$work" <<'PYTHON'
+import json
+import sys
+
+result, label, work = sys.argv[1:4]
+with open(result, encoding="utf-8") as handle:
+    document = json.load(handle)
+excepted = {}
+with open(work + "/exceptions.tsv", encoding="utf-8") as handle:
+    for line in handle:
+        identifier, image, expires = line.rstrip("\n").split("\t")
+        if image == label:
+            excepted[identifier] = expires
+matches = [(match, "") for match in document["matches"]]
+matches += [(match, " (set aside by a default rule of Grype)") for match in document.get("ignoredMatches") or []]
+rows = set()
+for match, note in matches:
+    vulnerability, artifact = match["vulnerability"], match["artifact"]
+    severity = vulnerability.get("severity")
+    if severity not in ("High", "Critical"):
+        continue
+    fix = vulnerability.get("fix") or {}
+    versions = ",".join(fix.get("versions") or [])
+    fixed = fix.get("state") == "fixed" or bool(versions)
+    state = "fixed in " + versions if fixed else (fix.get("state") or "unknown")
+    expires = excepted.get(vulnerability["id"])
+    if expires:
+        note += " (excepted until %s)" % expires
+    blocks = severity == "Critical" and fixed and not expires
+    rows.add((severity, vulnerability["id"], artifact["name"], artifact["version"], state + note, blocks))
+rows = sorted(rows, key=lambda row: (row[0] != "Critical", row[1:]))
+critical = sum(1 for row in rows if row[0] == "Critical")
+blocking = sum(1 for row in rows if row[5])
+with open(work + "/findings.tsv", "a", encoding="utf-8") as handle:
+    for row in rows:
+        handle.write("\t".join((label,) + row[:5]) + "\n")
+with open(work + "/scanned.tsv", "a", encoding="utf-8") as handle:
+    handle.write("%s\t%d\t%d\t%d\n" % (label, len(rows) - critical, critical, blocking))
+with open(work + "/used.tsv", "a", encoding="utf-8") as handle:
+    for identifier in sorted({row[1] for row in rows} & set(excepted)):
+        handle.write("%s\t%s\n" % (identifier, label))
+print("scan-images: scanned %s: High %d, Critical %d (blocking: %d)" % (label, len(rows) - critical, critical, blocking))
+PYTHON
+    then :; else not_done "the result of the scan could not be read: $label"; fi
+}
+
+for reference in "${refs[@]}"; do
+    echo "$NAME: pulling $reference"
+    if docker pull --quiet "$reference" >"$work/pull.log" 2>&1; then
+        scan "$reference" "$reference"
+    else
+        tail -n 10 "$work/pull.log" >&2
+        not_done "the image could not be pulled: $reference"
+    fi
+done
+
+for entry in "${builds[@]}"; do
+    read -r -a fields <<<"$entry"
+    [ ${#fields[@]} -ge 3 ] || fail "an entry of BUILDS needs a tag, a context and a Dockerfile: $entry"
+    tag=${fields[0]}
+    args=()
+    for value in "${fields[@]:3}"; do
+        args+=(--build-arg "$value")
+    done
+    echo "$NAME: building the image built:$tag from ${fields[2]}"
+    if docker build "${args[@]}" --file "$ROOT/${fields[2]}" --tag "ci-scan:$tag" "$ROOT/${fields[1]}" \
+        </dev/null >"$work/build.log" 2>&1; then
+        scan "ci-scan:$tag" "built:$tag"
+    else
+        tail -n 30 "$work/build.log" >&2
+        not_done "the image could not be built: built:$tag"
+    fi
+done
+
+python3 -I - "$work" "$built" "$SCANNER_VERSION" <<'PYTHON'
+import sys
+
+work, built, version = sys.argv[1:4]
+with open(work + "/findings.tsv", encoding="utf-8") as handle:
+    rows = [line.rstrip("\n").split("\t") for line in handle]
+with open(work + "/scanned.tsv", encoding="utf-8") as handle:
+    images = [line.rstrip("\n").split("\t") for line in handle]
+
+print()
+print("Findings of severity High and Critical (Grype %s, vulnerability database built %s)" % (version, built))
+print("image | severity | vulnerability | package | version | fix")
+for row in rows:
+    print(" | ".join(row))
+print()
+print("Scanned images: %d" % len(images))
+for label, high, critical, blocking in images:
+    print("  %s: High %s, Critical %s (blocking: %s)" % (label, high, critical, blocking))
+
+# The summary of a workflow step has a size limit, so it holds one line per vulnerability with the packages and
+# images it was found in; every finding is named in it.
+grouped = {}
+for label, severity, identifier, package, installed, fix in rows:
+    entry = grouped.setdefault((severity != "Critical", severity, identifier), (set(), set()))
+    entry[0].add("%s %s (%s)" % (package, installed, fix))
+    entry[1].add(label)
+numbers = {image[0]: str(number) for number, image in enumerate(images, 1)}
+with open(work + "/summary.md", "w", encoding="utf-8") as handle:
+    handle.write("### Image scan: findings of severity High and Critical\n\n")
+    handle.write("Grype %s, vulnerability database built %s.\n\n" % (version, built))
+    for label, high, critical, blocking in images:
+        handle.write("- image %s: `%s`: High %s, Critical %s (blocking: %s)\n"
+                     % (numbers[label], label, high, critical, blocking))
+    handle.write("\n```\n")
+    for (_, severity, identifier), (packages, labels) in sorted(grouped.items()):
+        handle.write("%s %s: %s [images %s]\n" % (severity, identifier, "; ".join(sorted(packages)),
+                     ",".join(sorted((numbers[label] for label in labels), key=int))))
+    handle.write("```\n")
+PYTHON
+
+# An exception that matches nothing can be removed.
+if [ -z "$only" ] && [ ${#incomplete[@]} -eq 0 ]; then
+    while IFS=$'\t' read -r identifier image _; do
+        grep -qxF -- "$identifier"$'\t'"$image" "$work/used.tsv" ||
+            echo "::warning::$NAME: the exception for $identifier in $image matches no finding"
+    done <"$work/exceptions.tsv"
+fi
+
+if [ ${#incomplete[@]} -gt 0 ]; then
+    {
+        echo
+        echo "The scan is incomplete:"
+        printf -- '- %s\n' "${incomplete[@]}"
+    } | tee -a "$work/summary.md"
+fi
+if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+    cat "$work/summary.md" >>"$GITHUB_STEP_SUMMARY" || fail "the findings could not be appended to GITHUB_STEP_SUMMARY"
+fi
+
+blocking=$(awk -F '\t' '{ n += $4 } END { print n + 0 }' "$work/scanned.tsv")
+if [ ${#incomplete[@]} -gt 0 ]; then
+    fail "the scan could not be completed (${#incomplete[@]} image(s))"
+fi
+if [ "$blocking" -gt 0 ]; then
+    echo "::error::$NAME: vulnerabilities of severity Critical with a published fix: $blocking (see the list above)"
+    exit 1
+fi
+echo "$NAME: no vulnerability of severity Critical with a published fix, exceptions aside"

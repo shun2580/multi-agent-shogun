@@ -1,0 +1,51 @@
+name: ci
+
+# pull_request and push only: never run a pull request's code with pull_request_target or workflow_run.
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  # product: add one job for each kind of check (tests, type check, format, build) and name every one of them
+  # in the "needs" of the "ci" job. Keep the commands in scripts/ci/, so that a change to them needs the code
+  # owner's review. A job reads the repository only, and no job uses a secret.
+  test:
+    name: test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read # check out the repository
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # product: scripts/ci/test.sh fails until it holds this product's checks.
+      - name: Run the product's checks
+        run: bash scripts/ci/test.sh
+
+  # One stable name for a required status check.
+  ci:
+    name: ci
+    needs: [test]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Require every job to have succeeded
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "results: $RESULTS"
+          for result in $RESULTS; do
+            [ "$result" = success ] || exit 1
+          done

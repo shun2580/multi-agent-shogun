@@ -1,0 +1,89 @@
+# Version updates run weekly. The updates of each package ecosystem arrive as one pull request.
+# https://docs.github.com/en/code-security/reference/supply-chain-security/dependabot-options-reference#groups--
+#
+# Every Dependabot pull request waits for the maintainer's acceptance.
+# The groups and the cooldown below apply to version updates only, not to security updates.
+# Docker and Docker Compose have no security updates: a vulnerable image is found by the image scan
+# (scripts/ci/scan-images.sh) and fixed by a change.
+version: 2
+
+updates:
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    cooldown:
+      default-days: 7
+    groups:
+      github-actions:
+        patterns: ["*"]
+
+  # product: add one entry per language and kind of definition of this product, each with its own "schedule",
+  # "cooldown" and "groups", and list the matching definition files in .github/CODEOWNERS.
+  # With several entries there is one weekly pull request per ecosystem.
+  #
+  # PHP (Composer)
+  # - package-ecosystem: "composer"
+  #   directory: "/"
+  #   schedule:
+  #     interval: "weekly"
+  #   cooldown:
+  #     default-days: 7
+  #   groups:
+  #     composer:
+  #       patterns: ["*"]
+  #
+  # JavaScript / TypeScript (npm, pnpm, Yarn)
+  # - package-ecosystem: "npm"
+  #   directory: "/"
+  #   schedule:
+  #     interval: "weekly"
+  #   cooldown:
+  #     default-days: 7
+  #   groups:
+  #     npm:
+  #       patterns: ["*"]
+  #
+  # Go
+  # - package-ecosystem: "gomod"
+  #   directory: "/"
+  #   schedule:
+  #     interval: "weekly"
+  #   cooldown:
+  #     default-days: 7
+  #   groups:
+  #     gomod:
+  #       patterns: ["*"]
+  #
+  # Python
+  # - package-ecosystem: "pip"
+  #   directory: "/"
+  #   schedule:
+  #     interval: "weekly"
+  #   cooldown:
+  #     default-days: 7
+  #   groups:
+  #     pip:
+  #       patterns: ["*"]
+  #
+  # Container images in Dockerfiles
+  # - package-ecosystem: "docker"
+  #   directory: "/"
+  #   schedule:
+  #     interval: "weekly"
+  #   cooldown:
+  #     default-days: 7
+  #   groups:
+  #     docker:
+  #       patterns: ["*"]
+  #
+  # Container images in compose files (a separate ecosystem from "docker")
+  # - package-ecosystem: "docker-compose"
+  #   directory: "/"
+  #   schedule:
+  #     interval: "weekly"
+  #   cooldown:
+  #     default-days: 7
+  #   groups:
+  #     docker-compose:
+  #       patterns: ["*"]
