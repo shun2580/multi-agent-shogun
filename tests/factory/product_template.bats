@@ -247,6 +247,44 @@ PY
     [ "$status" -eq 0 ]
 }
 
+@test "4b) ruleset-main.json: PR の規則・禁じる規則・迂回の欄が緩くない" {
+    run python3 - "$TPL/ruleset-main.json" <<'PY'
+import json
+import sys
+
+with open(sys.argv[1], encoding="utf-8") as fh:
+    doc = json.load(fh)
+bad = []
+types = sorted(r["type"] for r in doc["rules"])
+if types != ["deletion", "non_fast_forward", "pull_request", "required_status_checks"]:
+    bad.append(f"rule types differ: {types}")
+params = {r["type"]: r.get("parameters", {}) for r in doc["rules"]}
+want = {
+    "required_approving_review_count": 0,
+    "dismiss_stale_reviews_on_push": True,
+    "require_code_owner_review": True,
+    "require_last_push_approval": False,
+    "required_review_thread_resolution": False,
+    "require_extra_approval_for_unattributed_changes": True,
+    "required_reviewers": [],
+    "allowed_merge_methods": ["squash"],
+}
+got = params.get("pull_request", {})
+for key in sorted(set(want) | set(got)):
+    if key not in got or key not in want or got[key] != want[key]:
+        bad.append(f"pull_request.{key}: got {got.get(key)!r}, want {want.get(key)!r}")
+if doc["conditions"]["ref_name"] != {"include": ["~DEFAULT_BRANCH"], "exclude": []}:
+    bad.append("target branches differ")
+admin_only = [{"actor_id": 5, "actor_type": "RepositoryRole", "bypass_mode": "always"}]
+if doc["bypass_actors"] != admin_only:
+    bad.append(f"bypass actors differ: {doc['bypass_actors']}")
+print("\n".join(bad))
+sys.exit(1 if bad else 0)
+PY
+    echo "$output"
+    [ "$status" -eq 0 ]
+}
+
 @test "5) review-checklist.md: 共通の節と製品ごとの節の見出し" {
     run python3 - "$PRODUCT/docs/review-checklist.md" <<'PY'
 import sys

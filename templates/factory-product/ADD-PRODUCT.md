@@ -409,7 +409,7 @@ PR は `scripts/factory/pr-write <id> open <ブランチ> <題の file> <本文�
 
 - **A も B も同じ状態なら不合格**(承認 0 とコードオーナーの両立ができていない)。マージせず、殿に知らせる
 - `gh-factory <id> api repos/<owner>/<repo>/codeowners/errors` が空であること
-- `gh-factory <id> api repos/<owner>/<repo>/rulesets/<番号>` で、`require_code_owner_review` と `dismiss_stale_reviews_on_push` が true・必須の 3 つと出し手が JSON のとおり・`current_user_can_bypass` が `never`
+- `gh-factory <id> api repos/<owner>/<repo>/rulesets/<番号>` で、`require_code_owner_review`・`dismiss_stale_reviews_on_push`・`require_extra_approval_for_unattributed_changes` が true・必須の 3 つと出し手が JSON のとおり・`current_user_can_bypass` が `never`
 - 殿の画面には迂回の手が出ることがある。合否は迂回を使わずに見る。マージは殿が行う(ダークの自動マージは段階 8)
 
 検査が実に落ちること(V5。workflow は変えぬので陣が出せる):
@@ -530,7 +530,7 @@ echo "exit=$?"
 | 2-1・2-2 で installation の ID が変わらないこと | 推定 |
 | 2-4 の `actor_id` 5・読み込んだ直後の Enforcement status | 画面で確かめる |
 | 2-3 の画面の項目の今の名 | 画面で確かめる |
-| 画面の peak-sim のルールセットに在る `require_extra_approval_for_unattributed_changes` | JSON に入れていない。公式の字で意味と読み込みの可否を確かめていない |
+| `require_extra_approval_for_unattributed_changes`(true)と `required_reviewers`(空) | JSON に入れた(2026-12-05 に読んだ peak-sim のルールセットの値に倣う)。公式の字で意味と読み込みの可否を確かめていない。読み込んだ後の値は 4-3 の読みで見る |
 | 審の App の導入を 2 つの repo にした時の審の起こし | 未走 |
 | テンプレートの repo 側の設定が写らぬこと | 本手順は空の repo から作るため、設定はすべて 2 で入れる |
 
