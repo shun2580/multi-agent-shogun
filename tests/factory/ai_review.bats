@@ -6,6 +6,11 @@
 # gh-factory. The registry and the words list are throwaway ones under the
 # git-ignored .work/ directory. All names and words are made up.
 #
+# The tool runs as a copy inside a throwaway tree, in which only the
+# 'WRITE_PATH_RETIRED = …' line is set: False for the tests of the write path (so
+# they keep holding after that line is switched, until the write path is
+# removed), True for the tests of the retired state.
+#
 # Run: bats tests/factory/ai_review.bats
 
 bats_require_minimum_version 1.5.0
@@ -17,13 +22,19 @@ APP="demo-factory-bot[bot]"
 
 setup() {
     REPO="$(cd "$BATS_TEST_DIRNAME/../.." && pwd)"
-    TOOL="$REPO/scripts/factory/ai-review"
+    SOURCE="$REPO/scripts/factory/ai-review"
 
     mkdir -p "$REPO/.work/cmd375"
     BASE="$(mktemp -d "$REPO/.work/cmd375/ai_review_test.XXXXXX")"
     git -C "$REPO" check-ignore -q "$BASE/probe" || { echo "test base is not git-ignored: $BASE" >&2; return 1; }
 
     mkdir -p "$BASE/zz-fixture-dir" "$BASE/bin" "$BASE/api"
+    TREE="$BASE/tree"
+    mkdir -p "$TREE/scripts/factory" "$TREE/scripts/githooks/common"
+    cp "$REPO/scripts/factory/gh-factory" "$TREE/scripts/factory/gh-factory"
+    cp "$REPO/scripts/githooks/common/leak_gate.py" "$TREE/scripts/githooks/common/leak_gate.py"
+    TOOL="$TREE/scripts/factory/ai-review"
+    write_path_retired False
     export HOME="$BASE/zz-fixture-dir"
     export XDG_CONFIG_HOME="$HOME/.config"
 
@@ -123,6 +134,13 @@ teardown() {
     if [ -n "${BASE:-}" ] && [ -d "$BASE" ]; then
         rm -rf -- "${BASE:?}"
     fi
+}
+
+# write_path_retired <True|False> — (re)make the copy of the tool in that state
+write_path_retired() {
+    sed "s/^WRITE_PATH_RETIRED = .*\$/WRITE_PATH_RETIRED = $1/" "$SOURCE" > "$TOOL"
+    chmod +x "$TOOL"
+    grep -qx "WRITE_PATH_RETIRED = $1" "$TOOL"
 }
 
 # pull [file name] [python statement changing p] — write a pull request answer
@@ -541,4 +559,46 @@ PY
     review demo 7 pass "$BASE/comment.md"
     [ "$status" -eq 1 ]
     [[ "$stderr" == *"does not show the new status"* ]]
+}
+
+# ── the write path and its retirement ────────────────────────────────────────
+
+# the line below is switched together with this test when the write path is retired
+@test "the write path of the tool in the repository is still open" {
+    [ "$(grep -c '^WRITE_PATH_RETIRED = ' "$SOURCE")" -eq 1 ]
+    grep -qx "WRITE_PATH_RETIRED = False" "$SOURCE"
+    cmp "$SOURCE" "$TOOL"
+}
+
+@test "the copy in the retired state differs in that one line only" {
+    write_path_retired True
+    run diff "$SOURCE" "$TOOL"
+    [ "$(printf '%s\n' "$output" | grep -c '^>')" -eq 1 ]
+    [[ "$output" == *"> WRITE_PATH_RETIRED = True"* ]]
+}
+
+@test "retired: no verdict is written and GitHub is not called" {
+    write_path_retired True
+    review demo 7 pass "$BASE/comment.md"
+    stopped "the write path is retired"
+    review demo 7 fail "$BASE/comment.md" --reason "a test is missing"
+    stopped "scripts/factory/request-review"
+    review demo 7 unsure "$BASE/comment.md" --reason "the intent is unclear"
+    stopped "the write path is retired"
+    [ ! -e "$FAKE_API/calls.log" ]
+}
+
+@test "retired: a dry run still reads and sends no write" {
+    write_path_retired True
+    review demo 7 pass "$BASE/comment.md" --dry-run
+    [ "$status" -eq 0 ]
+    [[ "$output" == "DRY-RUN: nothing was written"* ]]
+    [ "$(wc -l < "$FAKE_API/calls.log")" -eq 2 ]
+    [ "$(writes)" -eq 0 ]
+}
+
+@test "retired: no option opens the write path again" {
+    write_path_retired True
+    review demo 7 pass "$BASE/comment.md" --force
+    wrong_usage "unknown option"
 }
