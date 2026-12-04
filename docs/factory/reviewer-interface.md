@@ -336,7 +336,7 @@ factory-review ALL = (ghapp-review) NOPASSWD: FACTORY_REVIEW_GH
 - sudoers の file が `440 root:root`・`visudo -c` が通る。
 - 拒まれること(陣の利用者・認証の記録なしで): `sudo -n -u ghapp-review …/review-gh`・`sudo -n -u factory-review …/review-run x`(引数つき)・`sudo -n -u factory-review /usr/bin/id`・`ls /home/factory-review`・`ls /home/ghapp-review`。
 - 通ること: `factory-review` の身元で `review-gh` の `begin` を偽りの頼み(形の誤り)で呼ぶと `bad_request` が返る(sudo の道が開いておる印。GitHub に触れぬ)。ID を入れた後は、読みだけの発行(`pull_requests: read`)が通ること(token は表示せず捨てる)。
-- 審の `claude` が在り、`--version` が返る。ログインは見ぬ(L3 の後に S6 で見る)。
+- 審の `claude` が在り、`--version` が固定の版(`setup-reviewer.sh` の `CLAUDE_VERSION`)と一致する。違えば今の版と固定の版を出して `FAIL`。ログインは見ぬ(L3 の後に S6 で見る)。
 
 ## 8. 未確認(作る段で確かめる)
 
