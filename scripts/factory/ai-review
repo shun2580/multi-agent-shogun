@@ -39,11 +39,12 @@ short-lived GitHub App token). With --dry-run the pull request is read as
 usual, no write request is sent, and what would be written goes to standard
 output.
 
-The write path is to be retired when scripts/factory/request-review takes the
-review over (docs/factory/reviewer-interface.md, step L5 of section 7-1). Until
-then WRITE_PATH_RETIRED below stays False and everything above holds. Once it
-is True, a run without --dry-run stops before anything is read or written.
-There is no option and no environment variable to switch it.
+The write path is retired: scripts/factory/request-review has taken the review
+over (docs/factory/reviewer-interface.md, step L5 of section 7-1).
+WRITE_PATH_RETIRED below is True, so a run without --dry-run stops before
+anything is read or written. Going back (docs/factory/setup-reviewer.md) means
+setting it to False in a commit, and then everything above holds again. There is
+no option and no environment variable to switch it.
 
 Overrides for tests: SHOGUN_FACTORY_REGISTRY (same variable as worktree.sh) and
 SHOGUN_LEAK_WORDS_FILE (same variable as leak_gate.py).
@@ -62,8 +63,8 @@ from pathlib import Path
 import yaml
 
 NAME = "ai-review"
-# set to True only after step L5; the write path itself is removed after step L6
-WRITE_PATH_RETIRED = False
+# True since step L5; the write path itself is removed after step L6
+WRITE_PATH_RETIRED = True
 STATUS_CONTEXT = "ai-review"
 # verdict -> (status state, description without the reason)
 VERDICTS = {

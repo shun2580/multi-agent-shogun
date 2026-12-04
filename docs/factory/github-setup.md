@@ -232,9 +232,9 @@ peak-sim の repo の Settings → 左の「Code, planning, and automation」の
 殿の決め(2026-12-02): 必須チェックは**段階5で初めて動いた後**に足す。CI・`security` は段階5で一度動いてから、`ai-review` は段階6で一度動いてから足す(D3)。
 
 - 公式の制約: 必須にできるのは「過去 7 日以内に成功した」チェック〔S17〕。足す画面では、名を打ち込んで追加のボタンを押す〔S12〕。在らぬ名を足せるかは**未確認**(D3)
-- 名の付き方: ワークフローのジョブは `<job name>`、その他のチェックは `<check name>`〔S16〕。`ai-review` は軍師が App の身元でコミットステータスとして書く。**同じ名のチェックとコミットステータスがあると、両方が通る必要がある**〔S17〕。名を `ai-review` と別の物と重ねぬこと
+- 名の付き方: ワークフローのジョブは `<job name>`、その他のチェックは `<check name>`〔S16〕。`ai-review` は審が審の App(`shun2580-factory-reviewer`)の身元でコミットステータスとして書く(L5 から。`docs/factory/reviewer-interface.md`)。**同じ名のチェックとコミットステータスがあると、両方が通る必要がある**〔S17〕。名を `ai-review` と別の物と重ねぬこと
 - 必須にできるのはチェックでもコミットステータスでもよい〔S17〕
-- 「Source」(どの App の出したチェックか)を指定すると、その App が**最近 check run を出した**ことが条件になる〔S13〕。`ai-review` はコミットステータスで出すので、Source は指定せぬ(Any の形)。この形での挙動は未確認で、T4 で見る
+- 「Source」(どの App の出したチェックか)を指定すると、その App が**最近 check run を出した**ことが条件になる〔S13〕。`ai-review` の Source は審の App `shun2580-factory-reviewer`(integration_id 6052903)に指定する(L5。手は `docs/factory/setup-reviewer.md` の「6. L5」、順は `docs/factory/reviewer-interface.md` の §7-1、戻し方は `setup-reviewer.md` の「戻し方」)。コミットステータスを出す App でも Source の候補に出て、出し手を替えた後は替える前の App の status で必須が満たされず、新しい出し手の success で満たされることは、C3 の試しで見た(`docs/factory-design.md` の「決定済み」)
 - ワークフローの起動の契機: `workflow_dispatch` で走ったチェックは、ブランチのルールセットの必須チェックを満たさぬ〔S17〕。CI は `pull_request` で走る形にする(将軍が CI を書く時の注意)
 - 「Require branches to be up to date before merging」を入れると、必須チェックが 1 つ以上定義されていることが効く条件になる〔S12〕。これも設計書が触れぬので入れぬ
 - 公式に「成功と見なされる状態は success・skipped・neutral」〔S17〕

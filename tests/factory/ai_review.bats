@@ -563,18 +563,18 @@ PY
 
 # ── the write path and its retirement ────────────────────────────────────────
 
-# the line below is switched together with this test when the write path is retired
-@test "the write path of the tool in the repository is still open" {
+# the line below is switched together with this test when the write path is opened again
+@test "the write path of the tool in the repository is retired" {
     [ "$(grep -c '^WRITE_PATH_RETIRED = ' "$SOURCE")" -eq 1 ]
-    grep -qx "WRITE_PATH_RETIRED = False" "$SOURCE"
+    grep -qx "WRITE_PATH_RETIRED = True" "$SOURCE"
+    write_path_retired True
     cmp "$SOURCE" "$TOOL"
 }
 
-@test "the copy in the retired state differs in that one line only" {
-    write_path_retired True
+@test "the copy in the open state differs in that one line only" {
     run diff "$SOURCE" "$TOOL"
     [ "$(printf '%s\n' "$output" | grep -c '^>')" -eq 1 ]
-    [[ "$output" == *"> WRITE_PATH_RETIRED = True"* ]]
+    [[ "$output" == *"> WRITE_PATH_RETIRED = False"* ]]
 }
 
 @test "retired: no verdict is written and GitHub is not called" {
