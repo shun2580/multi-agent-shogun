@@ -584,11 +584,51 @@ all_ticket_ops_refused() {
   : > "$SRV/requests.jsonl"
   gh "$(req op read_issue ticket "$TICKET")"
   succeeded
-  check "sorted(a['data']) == ['body','comments','number','state','title']"
+  check "sorted(a['data']) == ['body','comments','number','state','title','truncated']"
+  check "a['data']['truncated'] is True"
   check "a['data']['number'] == 10 and len(a['data']['body']) == 65536 and len(a['data']['comments']) == 50"
   check "[c['author'] for c in a['data']['comments']] == ['u%d' % i for i in range(50)]"
   check "len(a['data']['comments'][0]['body']) == 65536 and sorted(a['data']['comments'][1]) == ['author','body','created_at']"
-  seen "[x['query'] for x in r if x['path'].endswith('/comments')] == ['per_page=50']"
+  seen "[x['query'] for x in r if x['path'].endswith('/comments')] == ['per_page=51']"
+}
+
+@test "read_issue says truncated is false when nothing was cut or left out, up to the limits" {
+  begin
+  gh "$(req op read_issue ticket "$TICKET")"
+  succeeded
+  check "a['data']['truncated'] is False"
+  world 'w["issues"]["10"]["body"] = "b" * 65536; w["comments"]["10"] = [{"user": {"login": "u"}, "created_at": "2026-01-01T00:00:00Z", "body": "c" * (65536 if i == 49 else 3)} for i in range(50)]'
+  gh "$(req op read_issue ticket "$TICKET")"
+  succeeded
+  check "a['data']['truncated'] is False and len(a['data']['body']) == 65536"
+  check "len(a['data']['comments']) == 50 and len(a['data']['comments'][49]['body']) == 65536"
+}
+
+@test "read_issue says truncated when only the body of the issue is cut" {
+  begin
+  world 'w["issues"]["10"]["body"] = "b" * 65537'
+  gh "$(req op read_issue ticket "$TICKET")"
+  succeeded
+  check "a['data']['truncated'] is True and len(a['data']['body']) == 65536"
+  check "[c['body'] for c in a['data']['comments']] == ['first', 'second']"
+}
+
+@test "read_issue says truncated when only one comment is cut" {
+  begin
+  world 'w["comments"]["10"][1]["body"] = "c" * 65537'
+  gh "$(req op read_issue ticket "$TICKET")"
+  succeeded
+  check "a['data']['truncated'] is True and len(a['data']['comments'][1]['body']) == 65536"
+  check "a['data']['comments'][0]['body'] == 'first'"
+}
+
+@test "read_issue says truncated when there are more than 50 comments, even short ones" {
+  begin
+  world 'w["comments"]["10"] = [{"user": {"login": "u%d" % i}, "created_at": "2026-01-01T00:00:00Z", "body": "c"} for i in range(51)]'
+  gh "$(req op read_issue ticket "$TICKET")"
+  succeeded
+  check "a['data']['truncated'] is True and len(a['data']['comments']) == 50"
+  check "a['data']['comments'][-1]['author'] == 'u49'"
 }
 
 @test "read_issue reads without a token if the App may not read issues" {

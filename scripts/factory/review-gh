@@ -70,7 +70,7 @@ HTTP_TIMEOUT = 15
 MAX_REQUEST = 1 << 20  # one request on standard input
 MAX_FILE = 1 << 20  # a config file, the registry, a state file
 MAX_TOKEN_BODY = 1 << 20
-MAX_API_BODY = 32 << 20  # 50 issue comments of 65536 characters fit
+MAX_API_BODY = 32 << 20  # 51 issue comments of 65536 characters fit
 
 MAX_TEXT = 64 << 10  # bytes of a body returned to the reviewer
 MAX_DIFF = 1 << 20
@@ -771,16 +771,22 @@ def op_read_issue(conf, req):
     issue = get_public_or_token(conf, token, path)
     if issue.get("number") != job["issue"] or "pull_request" in issue:
         refuse("not_allowed", "the contract issue number is not an issue")
-    # GitHub lists the comments of an issue oldest first
-    listed = get_public_or_token(conf, token, "%s/comments?per_page=%d" % (path, MAX_COMMENTS), list)
-    comments = [
-        {"author": login_of(c), "created_at": text_of(c.get("created_at")),
-         "body": cut_text(text_of(c.get("body")))[0]}
-        for c in listed[:MAX_COMMENTS] if isinstance(c, dict)
-    ]
-    return {"number": job["issue"], "title": text_of(issue.get("title")),
-            "body": cut_text(text_of(issue.get("body")))[0],
-            "state": issue.get("state"), "comments": comments}
+    # GitHub lists the comments of an issue oldest first; one more than is returned
+    # is asked for, so that comments left out are noticed
+    listed = get_public_or_token(
+        conf, token, "%s/comments?per_page=%d" % (path, MAX_COMMENTS + 1), list)
+    body, truncated = cut_text(text_of(issue.get("body")))
+    truncated = truncated or len(listed) > MAX_COMMENTS
+    comments = []
+    for c in listed[:MAX_COMMENTS]:
+        if not isinstance(c, dict):
+            continue
+        comment, cut = cut_text(text_of(c.get("body")))
+        truncated = truncated or cut
+        comments.append({"author": login_of(c), "created_at": text_of(c.get("created_at")),
+                         "body": comment})
+    return {"number": job["issue"], "title": text_of(issue.get("title")), "body": body,
+            "state": issue.get("state"), "comments": comments, "truncated": truncated}
 
 
 def is_unicode(text):

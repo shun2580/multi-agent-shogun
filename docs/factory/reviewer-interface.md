@@ -226,7 +226,7 @@ factory-review ALL = (ghapp-review) NOPASSWD: FACTORY_REVIEW_GH
 | `read_pull` | `ticket` | `number`・`state`・`draft`・`merged`・`author`・`base_sha`・`head_sha`・`title`・`body`・`changed_files`・`additions`・`deletions` | 本文は 64 KiB で切り `truncated` を付ける |
 | `read_diff` | `ticket` | `head_sha`・`diff`・`truncated` | 差分は 1 MiB で切る |
 | `read_file` | `ticket`・`path` | `path`・`ref`(=仕事の `base_sha`)・`content`・`truncated` | `path` は `READ_PATHS` の字と完全に一致する物だけ。読むのは base の版だけ(PR が書き換えた観点表を使わぬため) |
-| `read_issue` | `ticket` | `number`・`title`・`body`・`state`・`comments`(`author`・`created_at`・`body` の並び。古い順に 50 まで) | 本文とコメントは各 64 KiB で切る |
+| `read_issue` | `ticket` | `number`・`title`・`body`・`state`・`comments`(`author`・`created_at`・`body` の並び。古い順に 50 まで)・`truncated` | 本文とコメントは各 64 KiB で切る。本文かコメントのどれかを切った時と、コメントが 50 を超えて落ちた時は `truncated` を真にする |
 | `post` | `ticket`・`verdict`・`reason`・`comment` | `comment_url`・`status_state`・`description`・`head_sha` | 下の関門 |
 
 `post` の関門(上から順に。どれかに当たれば何も書かぬ):
