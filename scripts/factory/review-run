@@ -1,0 +1,741 @@
+#!/usr/bin/python3 -I
+"""review-run: start the reviewer once for one pull request.
+
+Contract: docs/factory/reviewer-interface.md (sections 2-1, 2-2, 3-2 and 5).
+
+呼ぶ所: scripts/factory/request-review だけ
+  (sudo -n -u factory-review /usr/local/lib/shogun-factory/review-run)
+
+Usage:  review-run          (no argument; one line of JSON on standard input)
+
+  {"project":"<id>","pr":<n>,"issue":<n>,"round":<n>}
+
+Standard output: the stream-json lines of claude as they come, then exactly one
+line of type "review_result".
+
+  outcome      exit  meaning
+  posted       0     the review was posted once
+  not_posted   1     the reviewer did not post, the post was refused, or timeout
+  stopped      1     stopped before the reviewer was running
+  bad_request  2     the request is not acceptable
+  limit        3     the number of runs for today is used up
+
+Order: count of runs -> begin -> job.json -> claude -> end -> remove job.json
+-> result line. Once begin has given a ticket, 'end' and the removal of
+job.json are always done (SIGTERM, SIGINT and SIGHUP are only noted and the
+run is wound down). Only one run at a time: job.json holds a single ticket.
+
+Trust boundary:
+  Installed root-owned and run as the dedicated reviewer user through a sudoers
+  rule. It reads NOTHING from the environment and takes NO argument. The only
+  input of the caller is the four checked fields on standard input; everything
+  else comes from one fixed, root-owned config file. claude is started with an
+  environment that is built here from scratch.
+
+Secrets: the ticket goes only to job.json (0600) and to the review tool. It is
+never printed, never put on a command line and never given to claude.
+"""
+
+import datetime
+import fcntl
+import json
+import os
+import re
+import select
+import shutil
+import signal
+import stat
+import subprocess
+import sys
+import time
+
+# The only place configuration comes from, and the only command that reaches
+# the review tool. Deliberately constants: there is no flag, no environment
+# variable and no argument that changes them.
+CONF_PATH = "/etc/shogun-factory/review-run.conf"
+REVIEW_GH = ("/usr/bin/sudo", "-n", "-u", "ghapp-review", "/usr/local/lib/shogun-factory/review-gh")
+
+LIB_DIR = "/usr/local/lib/shogun-factory"
+SETTINGS_PATH = LIB_DIR + "/review-settings.json"
+MCP_CONFIG_PATH = LIB_DIR + "/review-mcp.json"
+PROMPT_PATH = LIB_DIR + "/review-prompt.md"
+ALLOWED_TOOLS = ",".join(
+    "mcp__review__" + name
+    for name in ("read_pull", "read_diff", "read_file", "read_issue", "post_result")
+)
+POST_TOOL = "mcp__review__post_result"
+
+REVIEWER_HOME = "/home/factory-review"
+CLAUDE_ENV = {
+    "HOME": REVIEWER_HOME,
+    "USER": "factory-review",
+    "LOGNAME": "factory-review",
+    "PATH": REVIEWER_HOME + "/.local/bin:/usr/bin:/bin",
+    "LANG": "C.UTF-8",
+    "TMPDIR": REVIEWER_HOME + "/tmp",
+}
+GH_ENV = {"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8"}
+
+MAX_REQUEST = 1024  # bytes of the request on standard input
+MAX_FILE = 1 << 20
+MAX_ANSWER = 1 << 20
+GH_TIMEOUT_SEC = 120
+KILL_GRACE_SEC = 5  # between SIGTERM and SIGKILL to the process group of claude
+DRAIN_SEC = 2  # how long output is still read after claude has gone
+JST = datetime.timezone(datetime.timedelta(hours=9))
+
+CONF_KEYS = (
+    "CLAUDE_BIN", "MODEL", "EFFORT", "TIMEOUT_SEC", "RUNS_PER_DAY",
+    "STATE_DIR", "WORK_DIR", "REGISTRY_PATH",
+)
+EFFORTS = ("low", "medium", "high", "xhigh", "max")
+VERDICTS = ("pass", "fail", "unsure")
+NUMBER_LIMITS = {"pr": 999999999, "issue": 999999999, "round": 99}
+
+PROJECT_ID_RE = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}")
+MODEL_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._\[\]-]{0,127}")
+COUNT_RE = re.compile(r"[0-9]{1,6}")
+REMOTE_RE = re.compile(
+    r"https://github\.com/[A-Za-z0-9][A-Za-z0-9-]*/([A-Za-z0-9._-]+?)(?:\.git)?/?"
+)
+APP_LOGIN_RE = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})\[bot\]")
+TICKET_RE = re.compile(r"[0-9a-f]{64}")
+SHA_RE = re.compile(r"[0-9a-f]{40}")
+ERROR_CODE_RE = re.compile(r"[a-z_]{1,32}")
+SECRET_RE = re.compile(
+    r"(gh[pousr]_|github_pat_|sk-ant-)[A-Za-z0-9_.-]+|-----BEGIN[^\"]*|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_.-]+"
+)
+
+
+class Stop(Exception):
+    """A reason to stop. The message is the one line of 'error'."""
+
+    outcome = "stopped"
+
+
+class BadRequest(Stop):
+    outcome = "bad_request"
+
+
+class Limit(Stop):
+    outcome = "limit"
+
+
+EXIT_CODES = {"posted": 0, "not_posted": 1, "stopped": 1, "bad_request": 2, "limit": 3}
+
+
+def now_text():
+    return datetime.datetime.now(JST).isoformat(timespec="seconds")
+
+
+def today():
+    return datetime.datetime.now(JST).date().isoformat()
+
+
+class Output:
+    """Standard output, written without buffering. A reader that has gone away
+    must not keep the run from being wound down."""
+
+    def __init__(self):
+        self.broken = False
+
+    def write(self, data):
+        view = memoryview(data)
+        while view and not self.broken:
+            try:
+                view = view[os.write(1, view):]
+            except OSError:
+                self.broken = True
+
+
+def warn(message):
+    try:
+        os.write(2, ("review-run: %s\n" % message).encode("utf-8", "replace"))
+    except OSError:
+        pass
+
+
+def clean_line(text, ticket=None, limit=None):
+    """One printable line without the ticket or anything shaped like a secret."""
+    text = " ".join(str(text).split())
+    text = "".join(c for c in text if c.isprintable())
+    if ticket:
+        text = text.replace(ticket, "<ticket>")
+    text = SECRET_RE.sub("<redacted>", text)
+    return text if limit is None else text[:limit]
+
+
+# ------------------------------------------------------------- the request
+
+
+def _no_duplicates(pairs):
+    keys = [key for key, _ in pairs]
+    if len(keys) != len(set(keys)):
+        raise BadRequest("the request names a field twice")
+    return dict(pairs)
+
+
+def read_request():
+    """Read standard input to its end (never more than the limit), close it,
+    and check the four fields."""
+    data = b""
+    try:
+        while len(data) <= MAX_REQUEST:
+            chunk = os.read(0, MAX_REQUEST + 1 - len(data))
+            if not chunk:
+                break
+            data += chunk
+        null = os.open(os.devnull, os.O_RDONLY)
+        if null != 0:
+            os.dup2(null, 0)
+            os.close(null)
+    except OSError:
+        raise BadRequest("standard input cannot be read")
+    if len(data) > MAX_REQUEST:
+        raise BadRequest("the request is larger than 1 KiB")
+    if data.endswith(b"\n"):
+        data = data[:-1]
+    if b"\n" in data or b"\r" in data:
+        raise BadRequest("the request is more than one line")
+    try:
+        document = json.loads(data.decode("utf-8"), object_pairs_hook=_no_duplicates)
+    except (UnicodeError, ValueError, RecursionError):
+        raise BadRequest("the request is not one JSON object")
+    if not isinstance(document, dict):
+        raise BadRequest("the request is not one JSON object")
+    if set(document) != {"project"} | set(NUMBER_LIMITS):
+        raise BadRequest("the request must have exactly the fields project, pr, issue and round")
+    project = document["project"]
+    if not isinstance(project, str) or not PROJECT_ID_RE.fullmatch(project):
+        raise BadRequest("'project' is malformed")
+    for name, highest in NUMBER_LIMITS.items():
+        value = document[name]
+        if type(value) is not int or not 1 <= value <= highest:
+            raise BadRequest("'%s' must be an integer from 1 to %d" % (name, highest))
+    return {name: document[name] for name in ("project", "pr", "issue", "round")}
+
+
+# ------------------------------------------------------- config / registry
+
+
+def read_text(path, what):
+    try:
+        with open(path, "rb") as handle:
+            data = handle.read(MAX_FILE + 1)
+    except OSError as error:
+        raise Stop("cannot read %s (%s)" % (what, type(error).__name__))
+    if len(data) > MAX_FILE:
+        raise Stop("%s is too large" % what)
+    try:
+        return data.decode("utf-8")
+    except UnicodeError:
+        raise Stop("%s is not valid UTF-8" % what)
+
+
+def load_conf():
+    conf = {}
+    for raw in read_text(CONF_PATH, "the config file").splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        match = re.match(r"([A-Z][A-Z0-9_]*)\s*=\s*(.*)$", line)
+        if not match:
+            raise Stop("the config file has a line that is not KEY=VALUE")
+        key, value = match.group(1), match.group(2).strip()
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+            value = value[1:-1]
+        if key not in CONF_KEYS:
+            raise Stop("the config file sets an unknown key")
+        if key in conf:
+            raise Stop("the config file sets %s twice" % key)
+        conf[key] = value
+    for key in CONF_KEYS:
+        if not conf.get(key):
+            raise Stop("the config file has no %s" % key)
+    for key in ("CLAUDE_BIN", "STATE_DIR", "WORK_DIR", "REGISTRY_PATH"):
+        if not conf[key].startswith("/"):
+            raise Stop("%s in the config file must be an absolute path" % key)
+    if not MODEL_RE.fullmatch(conf["MODEL"]):
+        raise Stop("MODEL in the config file is malformed")
+    if conf["EFFORT"] not in EFFORTS:
+        raise Stop("EFFORT in the config file is unknown")
+    for key, lowest in (("TIMEOUT_SEC", 1), ("RUNS_PER_DAY", 0)):
+        if not COUNT_RE.fullmatch(conf[key]) or int(conf[key]) < lowest:
+            raise Stop("%s in the config file must be an integer of at least %d" % (key, lowest))
+        conf[key] = int(conf[key])
+    return conf
+
+
+# A deliberately small reader for the shape of config/projects.yaml (only the
+# standard library is used), after scripts/factory/issue-token.
+
+
+def parse_scalar(raw):
+    """Return (value, quoted). Strips a trailing comment."""
+    text = raw.strip()
+    if text[:1] in ("'", '"'):
+        end = text.find(text[0], 1)
+        if end == -1:
+            raise Stop("the registry has an unterminated quoted value")
+        return text[1:end], True
+    match = re.search(r"\s#", text)
+    if match:
+        text = text[:match.start()]
+    return text.strip(), False
+
+
+def load_registry(path):
+    projects = []
+    in_projects = False
+    dash_indent = None
+    current = None
+    for line in read_text(path, "the project registry").splitlines():
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        if not line[0].isspace() and not line.startswith("-"):
+            in_projects = line.split("#")[0].strip() == "projects:"
+            current, dash_indent = None, None
+            continue
+        if not in_projects:
+            continue
+        match = re.match(r"(\s*)-\s+([A-Za-z_][\w-]*):(?:\s+(.*))?$", line)
+        if match and (dash_indent is None or len(match.group(1)) == dash_indent):
+            dash_indent = len(match.group(1))
+            current = {match.group(2): parse_scalar(match.group(3) or "")}
+            projects.append(current)
+            continue
+        match = re.match(r"(\s+)([A-Za-z_][\w-]*):(?:\s+(.*))?$", line)
+        if (match and current is not None and dash_indent is not None
+                and len(match.group(1)) == dash_indent + 2):
+            current[match.group(2)] = parse_scalar(match.group(3) or "")
+    return projects
+
+
+def check_project(registry, project_id):
+    hits = [p for p in load_registry(registry) if p.get("id", ("", False))[0] == project_id]
+    if not hits:
+        raise BadRequest("project '%s' is not in the registry" % project_id)
+    if len(hits) > 1:
+        raise BadRequest("project '%s' is listed more than once in the registry" % project_id)
+    entry = hits[0]
+    if entry.get("factory") != ("true", False):
+        raise BadRequest("project '%s' is not a factory project (factory: true is required)" % project_id)
+    match = REMOTE_RE.fullmatch(entry.get("remote", ("", False))[0])
+    if not match or match.group(1) in (".", ".."):
+        raise BadRequest("project '%s' has no usable remote (https://github.com/<owner>/<repo>)" % project_id)
+    if not APP_LOGIN_RE.fullmatch(entry.get("app_login", ("", False))[0]):
+        raise BadRequest("project '%s' has no usable app_login" % project_id)
+
+
+# ------------------------------------------------------------ state / work
+
+
+def write_private(path, text):
+    """Replace a file with a new one of mode 0600."""
+    temporary = path + ".tmp"
+    try:
+        os.unlink(temporary)
+    except FileNotFoundError:
+        pass
+    descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+        handle.write(text)
+    os.replace(temporary, path)
+
+
+def take_lock(state_dir):
+    """Held until this process ends. Return the descriptor."""
+    try:
+        descriptor = os.open(os.path.join(state_dir, "runs.lock"),
+                             os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    except OSError as error:
+        raise Stop("cannot open the lock in the state directory (%s)" % type(error).__name__)
+    try:
+        fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        os.close(descriptor)
+        raise Stop("another review is already running")
+    return descriptor
+
+
+def runs_today(state_dir):
+    path = os.path.join(state_dir, "runs.json")
+    if not os.path.lexists(path):
+        return 0
+    try:
+        document = json.loads(read_text(path, "the count of runs"))
+        day, count = document["date"], document["count"]
+        if not isinstance(day, str) or type(count) is not int or count < 0:
+            raise ValueError
+    except (ValueError, KeyError, TypeError, RecursionError):
+        raise Stop("the count of runs cannot be understood")
+    return count if day == today() else 0
+
+
+def count_run(state_dir, count):
+    try:
+        write_private(os.path.join(state_dir, "runs.json"),
+                      json.dumps({"date": today(), "count": count + 1}) + "\n")
+    except OSError as error:
+        raise Stop("cannot record the count of runs (%s)" % type(error).__name__)
+
+
+def empty_work_dir(conf):
+    """Make WORK_DIR empty. Refuse anything that does not look like the empty
+    work directory of the reviewer, so that a wrong config deletes nothing."""
+    work = conf["WORK_DIR"].rstrip("/")
+    try:
+        info = os.lstat(work)
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o022:
+            raise Stop("the work directory must be a directory of the reviewer that only it can write")
+        real = os.path.realpath(work)
+        if os.path.basename(real) != "work":
+            raise Stop("the work directory must be named 'work'")
+        for other in (REVIEWER_HOME, conf["STATE_DIR"], conf["CLAUDE_BIN"],
+                      conf["REGISTRY_PATH"], CONF_PATH):
+            other = os.path.realpath(other)
+            if other == real or other.startswith(real + os.sep):
+                raise Stop("the work directory holds something that must be kept")
+        if real.startswith(os.path.realpath(conf["STATE_DIR"]) + os.sep):
+            raise Stop("the work directory must not be inside the state directory")
+        with os.scandir(real) as entries:
+            for entry in list(entries):
+                if entry.is_dir(follow_symlinks=False):
+                    shutil.rmtree(entry.path)
+                else:
+                    os.unlink(entry.path)
+    except OSError as error:
+        raise Stop("cannot empty the work directory (%s)" % type(error).__name__)
+
+
+# ------------------------------------------------------------- review tool
+
+
+def call_review_gh(request, ticket=None):
+    """Run the review tool once. Return the 'data' of a successful answer."""
+    what = request["op"]
+    try:
+        done = subprocess.run(
+            list(REVIEW_GH), input=(json.dumps(request) + "\n").encode("utf-8"),
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, cwd="/", env=dict(GH_ENV),
+            start_new_session=True, timeout=GH_TIMEOUT_SEC, check=False)
+    except subprocess.TimeoutExpired:
+        raise Stop("%s: the review tool did not answer in time" % what)
+    except OSError as error:
+        raise Stop("%s: the review tool could not be started (%s)" % (what, type(error).__name__))
+    answer = None
+    if len(done.stdout) <= MAX_ANSWER:
+        try:
+            answer = json.loads(done.stdout.decode("utf-8"))
+        except (ValueError, RecursionError):
+            pass
+    if isinstance(answer, dict):
+        if answer.get("ok") is True and done.returncode == 0 and isinstance(answer.get("data"), dict):
+            return answer["data"]
+        code, message = answer.get("error"), answer.get("message")
+        if answer.get("ok") is False and isinstance(code, str) and ERROR_CODE_RE.fullmatch(code):
+            raise Stop("%s was refused: %s: %s" % (what, code, clean_line(message, ticket, 200)))
+    raise Stop("%s: the review tool gave no usable answer (exit %d)" % (what, done.returncode))
+
+
+# ------------------------------------------------------------------ claude
+
+
+class Watcher:
+    """Reads the stream of claude for the facts of the result line. Only what
+    claude itself reports about calls of the post tool counts as a post."""
+
+    def __init__(self):
+        self.started = False
+        self.calls = {}  # tool_use id -> input of a call of the post tool
+        self.posted = None  # (input, data, line)
+        self.refused_line = None
+
+    def see(self, document):
+        kind = document.get("type")
+        if kind == "system" and document.get("subtype") == "init":
+            self.started = True
+        if kind not in ("assistant", "user"):
+            return
+        message = document.get("message")
+        content = message.get("content") if isinstance(message, dict) else None
+        if not isinstance(content, list):
+            return
+        for block in content:
+            if not isinstance(block, dict):
+                continue
+            if kind == "assistant":
+                self.started = True
+                if (block.get("type") == "tool_use" and block.get("name") == POST_TOOL
+                        and isinstance(block.get("id"), str)):
+                    given = block.get("input")
+                    self.calls[block["id"]] = given if isinstance(given, dict) else {}
+            elif block.get("type") == "tool_result":
+                ident = block.get("tool_use_id")
+                if isinstance(ident, str) and ident in self.calls:
+                    self.answer(self.calls.pop(ident), block)
+
+    def answer(self, given, block):
+        content = block.get("content")
+        if isinstance(content, list):
+            content = "".join(part["text"] for part in content
+                              if isinstance(part, dict) and isinstance(part.get("text"), str))
+        if not isinstance(content, str):
+            content = ""
+        data = None
+        if block.get("is_error") is not True:
+            try:
+                data = json.loads(content)
+            except (ValueError, RecursionError):
+                pass
+        if (isinstance(data, dict) and isinstance(data.get("comment_url"), str)
+                and data["comment_url"].startswith("https://")
+                and isinstance(data.get("status_state"), str)):
+            if self.posted is None:
+                self.posted = (given, data, content)
+        else:
+            self.refused_line = content
+
+
+def forward(line, watcher, out):
+    """Pass one line of claude on as it is, and take note of it."""
+    try:
+        document = json.loads(line.decode("utf-8"))
+    except (ValueError, RecursionError):
+        document = None
+    if isinstance(document, dict):
+        # the only line of this type is the one that review-run writes itself
+        if document.get("type") == "review_result":
+            return
+        watcher.see(document)
+    out.write(line + b"\n")
+
+
+def signal_group(process, number):
+    try:
+        os.killpg(process.pid, number)  # claude leads its own process group
+    except OSError:
+        pass
+
+
+def run_claude(conf, request, watcher, out, interrupted):
+    """Run claude to its end. Return (exit status, None | 'timeout' | 'interrupted')."""
+    sentence = "Review pull request %d of %s against contract issue %d (round %d)." % (
+        request["pr"], request["project"], request["issue"], request["round"])
+    argv = [
+        conf["CLAUDE_BIN"], "-p", sentence,
+        "--output-format", "stream-json", "--verbose",
+        "--model", conf["MODEL"], "--effort", conf["EFFORT"],
+        "--setting-sources", "user",
+        "--settings", SETTINGS_PATH,
+        "--strict-mcp-config", "--mcp-config", MCP_CONFIG_PATH,
+        "--tools", "",
+        "--allowedTools", ALLOWED_TOOLS,
+        "--system-prompt-file", PROMPT_PATH,
+        "--no-session-persistence",
+    ]
+    try:
+        process = subprocess.Popen(
+            argv, cwd=conf["WORK_DIR"], env=dict(CLAUDE_ENV), stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE, start_new_session=True)
+    except OSError as error:
+        raise Stop("claude could not be started (%s)" % type(error).__name__)
+
+    descriptor = process.stdout.fileno()
+    deadline = time.monotonic() + conf["TIMEOUT_SEC"]
+    reason = kill_at = drain_until = None
+    pending, ended = [], False
+    try:
+        while True:
+            now = time.monotonic()
+            running = process.poll() is None
+            if reason is None and running:
+                if interrupted:
+                    reason = "interrupted"
+                elif now >= deadline:
+                    reason = "timeout"
+                if reason is not None:
+                    signal_group(process, signal.SIGTERM)
+                    kill_at = now + KILL_GRACE_SEC
+            if kill_at is not None and now >= kill_at:
+                signal_group(process, signal.SIGKILL)
+                kill_at = None
+                drain_until = now + DRAIN_SEC
+            if not running and drain_until is None:
+                drain_until = now + DRAIN_SEC
+            if ended:
+                if not running:
+                    break
+                time.sleep(0.05)
+                continue
+            if drain_until is not None and now >= drain_until:
+                break
+            if select.select([descriptor], [], [], 0.2)[0]:
+                chunk = os.read(descriptor, 65536)
+                if not chunk:
+                    ended = True
+                    continue
+                if b"\n" not in chunk:
+                    pending.append(chunk)
+                    continue
+                lines = (b"".join(pending) + chunk).split(b"\n")
+                pending = [lines.pop()]
+                for line in lines:
+                    forward(line, watcher, out)
+        rest = b"".join(pending)
+        if rest:
+            forward(rest, watcher, out)
+    finally:
+        # nothing that claude started may live on, whatever happened above
+        signal_group(process, signal.SIGKILL)
+        try:
+            process.wait(timeout=KILL_GRACE_SEC)
+        except subprocess.TimeoutExpired:
+            warn("claude did not go away after SIGKILL")
+        process.stdout.close()
+    return process.returncode, reason
+
+
+def judge(result, watcher, status, reason, ticket):
+    """Fill the result from what the run of claude showed."""
+    if watcher.posted is not None:
+        # a post that happened is reported even if the run ended badly after it
+        given, data, line = watcher.posted
+        verdict = given.get("verdict")
+        result["outcome"] = "posted"
+        result["verdict"] = verdict if verdict in VERDICTS else None
+        why = given.get("reason")
+        if result["verdict"] in ("fail", "unsure") and isinstance(why, str):
+            result["reason"] = clean_line(why, ticket)
+        head = data.get("head_sha")
+        if isinstance(head, str) and SHA_RE.fullmatch(head):
+            result["head_sha"] = head
+        result["comment_url"] = clean_line(data["comment_url"], ticket)
+        result["status_state"] = clean_line(data["status_state"], ticket)
+        result["post_line"] = clean_line(line, ticket)
+        return
+    if watcher.refused_line is not None:
+        result["post_line"] = clean_line(watcher.refused_line, ticket)
+    result["outcome"] = "not_posted"
+    if reason is not None:
+        result["error"] = reason
+    elif watcher.refused_line is not None:
+        result["error"] = clean_line("post did not succeed: " + watcher.refused_line, ticket, 300)
+    elif watcher.calls:
+        result["error"] = "claude ended during a post; whether anything was posted is unknown"
+    elif not watcher.started:
+        result["outcome"] = "stopped"
+        result["error"] = "claude did not start (exit %s)" % status
+    elif status != 0:
+        result["error"] = "claude ended with status %s without posting" % status
+    else:
+        result["error"] = "the reviewer ended without posting"
+
+
+# -------------------------------------------------------------------- main
+
+
+def review(result, out):
+    """One run. Fills 'result'; raises Stop for everything before claude."""
+    request = read_request()
+    result.update(request)
+    conf = load_conf()
+    check_project(conf["REGISTRY_PATH"], request["project"])
+
+    interrupted = []
+    for number in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+        # only noted: the run is wound down in order, never cut in the middle
+        signal.signal(number, lambda received, frame: interrupted.append(received))
+
+    lock = take_lock(conf["STATE_DIR"])
+    try:
+        count = runs_today(conf["STATE_DIR"])
+        if count >= conf["RUNS_PER_DAY"]:
+            raise Limit("the limit of %d runs a day is reached" % conf["RUNS_PER_DAY"])
+        empty_work_dir(conf)
+        if interrupted:
+            raise Stop("interrupted")
+        data = call_review_gh(dict(op="begin", **request))
+        ticket = data.get("ticket")
+        if not isinstance(ticket, str) or not TICKET_RE.fullmatch(ticket):
+            raise Stop("begin: the answer has no usable ticket")
+        job_path = os.path.join(conf["STATE_DIR"], "job.json")
+        failure = None
+        try:
+            head = data.get("head_sha")
+            if not isinstance(head, str) or not SHA_RE.fullmatch(head):
+                raise Stop("begin: the answer has no usable head commit")
+            result["head_sha"] = head
+            job = dict(ticket=ticket, head_sha=head, expires_at=data.get("expires_at"), **request)
+            try:
+                write_private(job_path, json.dumps(job) + "\n")
+            except OSError as error:
+                raise Stop("cannot write job.json (%s)" % type(error).__name__)
+            count_run(conf["STATE_DIR"], count)
+            if interrupted:
+                raise Stop("interrupted")
+            watcher = Watcher()
+            try:
+                status, reason = run_claude(conf, request, watcher, out, interrupted)
+            except Stop:
+                raise
+            except Exception as error:
+                status, reason = None, "unexpected error (%s)" % type(error).__name__
+            judge(result, watcher, status, reason, ticket)
+        except Stop as stop:
+            failure = stop
+            raise
+        finally:
+            problems = []
+            try:
+                call_review_gh({"op": "end", "ticket": ticket}, ticket)
+            except Exception as error:
+                problems.append(str(error) if isinstance(error, Stop)
+                                else "end: unexpected error (%s)" % type(error).__name__)
+            try:
+                os.unlink(job_path)
+            except FileNotFoundError:
+                pass
+            except OSError as error:
+                problems.append("cannot remove job.json (%s)" % type(error).__name__)
+            for problem in problems:
+                warn(clean_line(problem, ticket))
+            if problems and result["outcome"] != "posted":
+                first = result["error"] if failure is None else str(failure)
+                text = clean_line("; ".join(([first] if first else []) + problems), ticket, 400)
+                result["error"] = text
+                if failure is not None:
+                    failure.args = (text,)
+    finally:
+        os.close(lock)
+
+
+def main(argv):
+    os.umask(0o077)
+    out = Output()
+    result = {
+        "type": "review_result", "version": 1,
+        "project": None, "pr": None, "issue": None, "round": None,
+        "outcome": "stopped", "verdict": None, "reason": None, "head_sha": None,
+        "comment_url": None, "status_state": None, "post_line": None, "error": None,
+        "started_at": now_text(), "finished_at": None,
+    }
+    try:
+        if len(argv) != 1:
+            raise BadRequest("no argument is accepted")
+        review(result, out)
+    except Stop as stop:
+        result["outcome"] = stop.outcome
+        result["error"] = clean_line(stop, None, 400)
+    except Exception as error:  # whatever went wrong, the result line is written
+        # the text of an unforeseen error may quote the input: only its type is shown
+        if result["outcome"] != "posted":
+            result["error"] = "unexpected error (%s)" % type(error).__name__
+    result["finished_at"] = now_text()
+    out.write((json.dumps(result, separators=(",", ":")) + "\n").encode("utf-8"))
+    return EXIT_CODES[result["outcome"]]
+
+
+if __name__ == "__main__":
+    sys.tracebacklimit = 0
+    sys.exit(main(sys.argv))

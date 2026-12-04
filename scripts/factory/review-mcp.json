@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "review": {
+      "type": "stdio",
+      "command": "/usr/local/lib/shogun-factory/review-mcp",
+      "args": [],
+      "alwaysLoad": true
+    }
+  }
+}

@@ -1,0 +1,16 @@
+{
+  "permissions": {
+    "defaultMode": "default",
+    "deny": [
+      "Bash",
+      "Read",
+      "Write",
+      "Edit",
+      "WebFetch",
+      "WebSearch"
+    ]
+  },
+  "disableAllHooks": true,
+  "autoMemoryEnabled": false,
+  "disableClaudeAiConnectors": true
+}
