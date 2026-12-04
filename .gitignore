@@ -234,6 +234,7 @@ scripts/seo_qc.sh
 !tests/factory/setup_reviewer.bats
 !scripts/factory/request-review
 !tests/factory/request_review.bats
+!tests/factory/product_template.bats
 
 
 # SayTask (sample template only, not actual data)

@@ -1,0 +1,480 @@
+#!/usr/bin/env bats
+# product_template.bats — templates/factory-product/(新しい製品の守りの雛形)の形の試験(cmd_392 subtask_392c)
+#
+# 縛り:
+#   - 雛形の file を読むだけ。書き換えぬ。GitHub へ繋がぬ。
+#   - 使い捨ての repo と file は BATS_TEST_TMPDIR の下だけに作る。雛形の検査の script は、その中へ写して走らせる
+#     (image も Dockerfile も無い写しゆえ、Docker も網も使わぬ)。
+#   - 内部語の検査は共通の関門(scripts/githooks/common/leak_gate.py scan)をそのまま使う。出るのは件数だけ。
+#     語の一覧が読めぬ時は落とす(飛ばさぬ)。
+#
+# 実行: bats tests/factory/product_template.bats
+
+setup() {
+    REPO="$(cd "$BATS_TEST_DIRNAME/../.." && pwd)"
+    TPL="$REPO/templates/factory-product"
+    PRODUCT="$TPL/repo"
+    WORKFLOWS="$PRODUCT/.github/workflows"
+    GATE="$REPO/scripts/githooks/common/leak_gate.py"
+}
+
+# workflow の守りの形を見る。引数: workflow の dir。違反を 1 行ずつ出し、違反があれば 1。
+check_workflows() {
+    python3 - "$1" <<'PY'
+import pathlib
+import re
+import sys
+
+import yaml
+
+# write の権限を要る job があれば、ここに (file, job, 権限名) で名指しで足す。今は無し。
+ALLOWED_WRITE: set[tuple[str, str, str]] = set()
+PINNED = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_./-]+@[0-9a-f]{40}")
+FORBIDDEN_EVENTS = {"pull_request_target", "workflow_run"}
+
+root = pathlib.Path(sys.argv[1])
+files = sorted([*root.glob("*.yml"), *root.glob("*.yaml")])
+bad = []
+checkouts = 0
+if not files:
+    bad.append("no workflow file")
+for path in files:
+    name = path.name
+    doc = yaml.safe_load(path.read_text(encoding="utf-8"))
+    if "permissions" not in doc or doc["permissions"] != {}:
+        bad.append(f"{name}: top-level permissions is not {{}}")
+    # YAML 1.1 では鍵の on が真偽値の True に読まれる
+    on = doc.get("on", doc.get(True))
+    events = {on} if isinstance(on, str) else set(on or [])
+    if not events:
+        bad.append(f"{name}: no trigger")
+    for event in sorted(events & FORBIDDEN_EVENTS):
+        bad.append(f"{name}: forbidden trigger {event}")
+    jobs = doc.get("jobs") or {}
+    if not jobs:
+        bad.append(f"{name}: no job")
+    for job_id, job in jobs.items():
+        perms = job.get("permissions")
+        if not isinstance(perms, dict):
+            bad.append(f"{name}:{job_id}: job permissions missing or not a mapping")
+        else:
+            for scope, level in perms.items():
+                if level not in ("read", "none") and (name, job_id, scope) not in ALLOWED_WRITE:
+                    bad.append(f"{name}:{job_id}: permission {scope} is {level}")
+        steps = job.get("steps") or []
+        refs = [job["uses"]] if "uses" in job else []
+        refs += [s["uses"] for s in steps if "uses" in s]
+        for ref in refs:
+            if not PINNED.fullmatch(str(ref)):
+                bad.append(f"{name}:{job_id}: uses is not pinned to a 40-hex sha: {ref}")
+        for step in steps:
+            if str(step.get("uses", "")).startswith("actions/checkout@"):
+                checkouts += 1
+                if (step.get("with") or {}).get("persist-credentials") is not False:
+                    bad.append(f"{name}:{job_id}: checkout without persist-credentials: false")
+if files and checkouts == 0:
+    bad.append("no checkout step found at all (the checkout rule was not exercised)")
+for line in bad:
+    print(line)
+sys.exit(1 if bad else 0)
+PY
+}
+
+# 集約の job を見る。引数: workflow の file、必須チェックの名。
+check_aggregate() {
+    python3 - "$1" "$2" <<'PY'
+import sys
+
+import yaml
+
+path, want = sys.argv[1], sys.argv[2]
+with open(path, encoding="utf-8") as fh:
+    jobs = yaml.safe_load(fh)["jobs"]
+named = [job_id for job_id, job in jobs.items() if job.get("name", job_id) == want]
+if len(named) != 1:
+    sys.exit(f"exactly one job must be named {want}: found {named}")
+agg_id = named[0]
+agg = jobs[agg_id]
+needs = agg.get("needs") or []
+needs = {needs} if isinstance(needs, str) else set(needs)
+others = set(jobs) - {agg_id}
+if not others:
+    sys.exit(f"{want}: there is no job to aggregate")
+if needs != others:
+    sys.exit(f"{want}: needs does not list every other job; missing {sorted(others - needs)}")
+if "always()" not in str(agg.get("if", "")):
+    sys.exit(f"{want}: if must use always()")
+PY
+}
+
+@test "1) 必須の file が在る(割りの全 file と scripts/ci/ の script)" {
+    local missing=0 f
+    for f in \
+        README.md \
+        ADD-PRODUCT.md \
+        ruleset-main.json \
+        repo/.github/workflows/ci.yml \
+        repo/.github/workflows/security.yml \
+        repo/.github/workflows/README.md \
+        repo/.github/dependabot.yml \
+        repo/.github/image-scan-exceptions.yaml \
+        repo/.github/CODEOWNERS \
+        repo/.github/pull_request_template.md \
+        repo/docs/review-checklist.md; do
+        if [ ! -s "$TPL/$f" ]; then
+            echo "missing or empty: $f"
+            missing=1
+        fi
+    done
+    [ "$missing" -eq 0 ]
+    [ -n "$(find "$PRODUCT/scripts/ci" -maxdepth 1 -type f 2>/dev/null)" ]
+}
+
+@test "1c) workflow が呼ぶ scripts/ci/ の script が全て在る" {
+    local f n=0
+    while IFS= read -r f; do
+        n=$((n + 1))
+        [ -s "$PRODUCT/$f" ] || { echo "missing: $f"; return 1; }
+    done < <(grep -ohE 'bash scripts/ci/[A-Za-z0-9_.-]+\.sh' "$WORKFLOWS"/*.yml | awk '{print $2}' | sort -u)
+    echo "referenced scripts: $n"
+    [ "$n" -ge 1 ]
+}
+
+@test "1b) 雛形の全 file が本陣で追跡される(.gitignore に落ちぬ)" {
+    local f ignored=0
+    while IFS= read -r f; do
+        if ! git -C "$REPO" ls-files --error-unmatch -- "$f" >/dev/null 2>&1; then
+            echo "not tracked: $f"
+            ignored=1
+        fi
+    done < <(cd "$REPO" && find templates/factory-product -type f -not -path '*/__pycache__/*')
+    [ "$ignored" -eq 0 ]
+}
+
+@test "2) workflow の全て: permissions・checkout・契機・sha 固定" {
+    run check_workflows "$WORKFLOWS"
+    echo "$output"
+    [ "$status" -eq 0 ]
+}
+
+@test "2b) workflow の検査は悪い例を落とす" {
+    mkdir -p "$BATS_TEST_TMPDIR/bad"
+    cat > "$BATS_TEST_TMPDIR/bad/bad.yml" <<'EOF'
+on:
+  pull_request_target:
+  workflow_run:
+    workflows: [ci]
+permissions:
+  contents: read
+jobs:
+  a:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+  b:
+    runs-on: ubuntu-24.04
+    steps:
+      - run: "true"
+EOF
+    run check_workflows "$BATS_TEST_TMPDIR/bad"
+    echo "$output"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"top-level permissions is not {}"* ]]
+    [[ "$output" == *"forbidden trigger pull_request_target"* ]]
+    [[ "$output" == *"forbidden trigger workflow_run"* ]]
+    [[ "$output" == *"a: permission contents is write"* ]]
+    [[ "$output" == *"a: uses is not pinned"* ]]
+    [[ "$output" == *"a: checkout without persist-credentials: false"* ]]
+    [[ "$output" == *"b: job permissions missing"* ]]
+}
+
+@test "3) security.yml に毎日の schedule が在り、集約の job 名が security" {
+    run python3 - "$WORKFLOWS/security.yml" <<'PY'
+import sys
+
+import yaml
+
+with open(sys.argv[1], encoding="utf-8") as fh:
+    doc = yaml.safe_load(fh)
+on = doc.get("on", doc.get(True))
+if not isinstance(on, dict) or not on.get("schedule"):
+    sys.exit("no schedule trigger")
+for entry in on["schedule"]:
+    fields = str(entry["cron"]).split()
+    # 日・月・曜が * なら毎日走る
+    if len(fields) == 5 and fields[2:] == ["*", "*", "*"]:
+        break
+else:
+    sys.exit("no daily cron in schedule")
+for event in ("pull_request", "push"):
+    if event not in on:
+        sys.exit(f"missing trigger {event}")
+PY
+    echo "$output"
+    [ "$status" -eq 0 ]
+    run check_aggregate "$WORKFLOWS/security.yml" security
+    echo "$output"
+    [ "$status" -eq 0 ]
+}
+
+@test "3b) ci.yml の集約の job 名が ci" {
+    run check_aggregate "$WORKFLOWS/ci.yml" ci
+    echo "$output"
+    [ "$status" -eq 0 ]
+}
+
+@test "4) ruleset-main.json: 必須チェックは ci・security・ai-review の 3 つと出し手" {
+    run python3 - "$TPL/ruleset-main.json" <<'PY'
+import json
+import sys
+
+with open(sys.argv[1], encoding="utf-8") as fh:
+    doc = json.load(fh)
+rules = [r for r in doc["rules"] if r["type"] == "required_status_checks"]
+if len(rules) != 1:
+    sys.exit(f"exactly one required_status_checks rule expected, found {len(rules)}")
+checks = rules[0]["parameters"]["required_status_checks"]
+got = sorted((c["context"], c.get("integration_id")) for c in checks)
+want = sorted([("ai-review", 6052903), ("ci", 15368), ("security", 15368)])
+if got != want:
+    sys.exit(f"required checks differ: {got}")
+if doc.get("enforcement") != "active":
+    sys.exit("enforcement is not active")
+PY
+    echo "$output"
+    [ "$status" -eq 0 ]
+}
+
+@test "5) review-checklist.md: 共通の節と製品ごとの節の見出し" {
+    run python3 - "$PRODUCT/docs/review-checklist.md" <<'PY'
+import sys
+
+sections: dict[str, list[str]] = {}
+order = []
+current = None
+with open(sys.argv[1], encoding="utf-8") as fh:
+    for line in fh:
+        if line.startswith("## "):
+            current = line[3:].strip()
+            order.append(current)
+            sections[current] = []
+        elif line.startswith("### ") and current:
+            sections[current].append(line[4:].strip())
+if order != ["Common rules", "Rules of this product"]:
+    sys.exit(f"second-level headings differ: {order}")
+want = {
+    "Common rules": ["Verdict", "Contract", "Security", "Dependencies", "Records"],
+    "Rules of this product": ["promises", "Security in this product", "Dependencies in this product"],
+}
+bad = [f"{sec}: missing heading {w}" for sec, words in want.items() for w in words
+       if not any(w in h for h in sections[sec])]
+print("\n".join(bad))
+sys.exit(1 if bad else 0)
+PY
+    echo "$output"
+    [ "$status" -eq 0 ]
+}
+
+@test "6) CODEOWNERS に守りの行があり、持ち主の無い行が無い" {
+    run python3 - "$PRODUCT/.github/CODEOWNERS" <<'PY'
+import sys
+
+lines = []
+with open(sys.argv[1], encoding="utf-8") as fh:
+    for raw in fh:
+        parts = raw.split("#", 1)[0].split()
+        if parts:
+            lines.append((parts[0], parts[1:]))
+bad = []
+# 後ろの行が勝つので、持ち主の無い行は守りを外す
+bad += [f"no owner: {p}" for p, owners in lines if not any(o.startswith("@") for o in owners)]
+patterns = {p.lstrip("/") for p, _ in lines}
+for want in (".github/", "scripts/ci/", "docs/review-checklist.md", ".grype.yaml"):
+    if want not in patterns:
+        bad.append(f"missing line: {want}")
+for kind in ("Dockerfile", "Containerfile"):
+    if not any(kind in p for p in patterns):
+        bad.append(f"missing line for {kind}")
+print("\n".join(bad))
+sys.exit(1 if bad else 0)
+PY
+    echo "$output"
+    [ "$status" -eq 0 ]
+}
+
+@test "6b) repo/ の下に Grype の設定 file が無い" {
+    run find "$PRODUCT" \( -name .grype.yaml -o -name .grype.yml -o -name .grype \)
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ -z "$output" ]
+}
+
+# repo/ を使い捨ての製品の repo に写す。写し先の path を出す。
+make_product() {
+    local work
+    work="$(mktemp -d "$BATS_TEST_TMPDIR/product.XXXXXX")"
+    cp -a "$PRODUCT/." "$work/"
+    GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 git init -q -b main "$work"
+    GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 git -C "$work" add -A -f
+    echo "$work"
+}
+
+# 写しの中の検査の script を走らせる。引数: 写し、script の名。
+run_check() {
+    GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 TMPDIR="$BATS_TEST_TMPDIR" GITHUB_STEP_SUMMARY= \
+        bash "$1/scripts/ci/$2"
+}
+
+# 例外を 1 件だけ持つ file を書く。引数: 写し、期限(YYYY-MM-DD)。
+write_exception() {
+    cat > "$1/.github/image-scan-exceptions.yaml" <<EOF
+exceptions:
+  - id: CVE-0000-00000
+    image: built:app
+    reason: no fixed version can be used yet
+    expires: $2
+EOF
+}
+
+# 今日(UTC)から $1 日後の日付
+utc_day() {
+    date -u -d "$(date -u +%F) $1 days" +%F
+}
+
+@test "6c) security の images job が、例外と設定 file の検査を通る道で走査を呼ぶ" {
+    run python3 - "$WORKFLOWS/security.yml" <<'PY'
+import sys
+
+import yaml
+
+with open(sys.argv[1], encoding="utf-8") as fh:
+    jobs = yaml.safe_load(fh)["jobs"]
+runs = [str(s.get("run", "")).strip() for s in jobs["images"]["steps"]]
+if "bash scripts/ci/scan-images.sh" not in runs:
+    sys.exit("the images job does not run scan-images.sh")
+if "images" not in jobs["security"]["needs"]:
+    sys.exit("the security job does not need the images job")
+PY
+    echo "$output"
+    [ "$status" -eq 0 ]
+    local work
+    work="$(make_product)"
+    # 手を加えぬ雛形は通る(下の落ちる試験の対照)
+    run run_check "$work" scan-images.sh
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"nothing to scan"* ]]
+}
+
+@test "6d) security の検査は Grype の設定 file(.grype.yaml・.grype.yml・.grype/)が在れば落ちる" {
+    local work name
+    for name in .grype.yaml .grype.yml .grype/config.yaml sub/.grype.yaml; do
+        work="$(make_product)"
+        mkdir -p "$(dirname "$work/$name")"
+        echo "ignore: []" > "$work/$name"
+        # 下の階の file は追跡された物を見るので、index に入れる
+        GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 git -C "$work" add -A -f
+        run run_check "$work" scan-images.sh
+        echo "$name -> $status"
+        echo "$output"
+        [ "$status" -eq 1 ]
+        [[ "$output" == *"a configuration file of the scanner"* ]]
+    done
+}
+
+@test "7) 雛形の例外の file は空で、検査を通る" {
+    local work
+    work="$(make_product)"
+    run run_check "$work" check-image-exceptions.sh
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"0 valid exception(s)"* ]]
+}
+
+@test "7b) 期限が今日から 90 日以内の例外は通る" {
+    local work days
+    for days in 0 30 90; do
+        work="$(make_product)"
+        write_exception "$work" "$(utc_day "$days")"
+        run run_check "$work" check-image-exceptions.sh
+        echo "+$days -> $status"
+        echo "$output"
+        [ "$status" -eq 0 ]
+        [[ "$output" == *"1 valid exception(s)"* ]]
+    done
+}
+
+@test "7c) 期限切れの例外は落ちる(検査と走査の両方)" {
+    local work
+    work="$(make_product)"
+    write_exception "$work" "$(utc_day -1)"
+    run run_check "$work" check-image-exceptions.sh
+    echo "$output"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"expired on"* ]]
+    run run_check "$work" scan-images.sh
+    echo "$output"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"expired on"* ]]
+}
+
+@test "7d) 期限が 90 日を超える例外は落ちる" {
+    local work
+    work="$(make_product)"
+    write_exception "$work" "$(utc_day 91)"
+    run run_check "$work" check-image-exceptions.sh
+    echo "$output"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"more than 90 days ahead"* ]]
+}
+
+@test "7e) 期限の無い例外・例外の file の無い tree は落ちる" {
+    local work
+    work="$(make_product)"
+    write_exception "$work" "$(utc_day 30)"
+    sed -i '/expires:/d' "$work/.github/image-scan-exceptions.yaml"
+    run run_check "$work" check-image-exceptions.sh
+    echo "$output"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"lacks: expires"* ]]
+    mv "$work/.github/image-scan-exceptions.yaml" "$BATS_TEST_TMPDIR/moved.yaml"
+    run run_check "$work" check-image-exceptions.sh
+    echo "$output"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"cannot be read"* ]]
+}
+
+# repo/ の写しだけを持つ使い捨ての repo を作り、共通の関門の scan にかける。引数: 写す元の dir、語の一覧。
+leak_scan_tree() {
+    local src="$1" words="$2" work
+    work="$(mktemp -d "$BATS_TEST_TMPDIR/scan.XXXXXX")"
+    cp -a "$src/." "$work/"
+    GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 git init -q -b main "$work"
+    GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 git -C "$work" add -A -f
+    GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 \
+        git -C "$work" -c user.name=tester -c user.email=tester@example.invalid -c core.hooksPath=/dev/null \
+        commit -q -m "add files"
+    # 写した file の数と commit に入った数が同じこと(取りこぼしの無い確かめ)
+    [ "$(git -C "$work" ls-files | wc -l)" -eq "$(find "$src" -type f | wc -l)" ] || return 3
+    python3 "$GATE" scan --repo "$work" --range HEAD --words-file "$words"
+}
+
+@test "8) repo/ の下の全 file で leak_gate の当たりが 0" {
+    local words="${SHOGUN_LEAK_WORDS_FILE:-$HOME/.config/multi-agent-shogun/leak_words.txt}"
+    run leak_scan_tree "$PRODUCT" "$words"
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"commits=1 "*"findings=0 "* ]]
+}
+
+@test "8b) leak_gate の走査は当たりを数える(空振りでない)" {
+    mkdir -p "$BATS_TEST_TMPDIR/dirty/.github"
+    echo "see zzleakword-alpha here" > "$BATS_TEST_TMPDIR/dirty/.github/note.md"
+    echo "zzleakword-alpha" > "$BATS_TEST_TMPDIR/words.txt"
+    run leak_scan_tree "$BATS_TEST_TMPDIR/dirty" "$BATS_TEST_TMPDIR/words.txt"
+    echo "$output"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"findings=1 "* ]]
+}
