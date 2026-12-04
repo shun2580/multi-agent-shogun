@@ -848,12 +848,13 @@ assert doc == {"mcpServers": {"review": {"type": "stdio",
 PY
 }
 
-@test "review-settings.json: default mode, the six tools denied, no hooks, no auto memory, no allow rule" {
+@test "review-settings.json: default mode, the six tools denied, no hooks, no auto memory, no allow rule, no auto update" {
   python3 -I - "$REPO/scripts/factory/review-settings.json" <<'PY'
 import json, sys
 doc = json.load(open(sys.argv[1]))
 assert doc == {"permissions": {"defaultMode": "default",
                                "deny": ["Bash", "Read", "Write", "Edit", "WebFetch", "WebSearch"]},
+               "env": {"DISABLE_AUTOUPDATER": "1"},
                "disableAllHooks": True, "autoMemoryEnabled": False,
                "disableClaudeAiConnectors": True}, doc
 PY

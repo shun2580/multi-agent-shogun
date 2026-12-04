@@ -10,6 +10,9 @@
       "WebSearch"
     ]
   },
+  "env": {
+    "DISABLE_AUTOUPDATER": "1"
+  },
   "disableAllHooks": true,
   "autoMemoryEnabled": false,
   "disableClaudeAiConnectors": true
