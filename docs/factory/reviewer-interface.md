@@ -161,7 +161,7 @@ factory-review ALL = (ghapp-review) NOPASSWD: FACTORY_REVIEW_GH
 {"type":"review_result","version":1,"project":"peak-sim","pr":12,"issue":10,"round":1,
  "outcome":"posted","verdict":"pass","reason":null,"head_sha":"<40 字>",
  "comment_url":"https://github.com/…#issuecomment-…","status_state":"success",
- "post_line":"<review-gh の post の返りの 1 行>","error":null,
+ "post_line":"<post_result の道具の結果の text の 1 行>","error":null,
  "started_at":"2026-12-04T19:00:00+09:00","finished_at":"2026-12-04T19:12:00+09:00"}
 ```
 
@@ -176,6 +176,9 @@ factory-review ALL = (ghapp-review) NOPASSWD: FACTORY_REVIEW_GH
 | `limit` | 1 日の起こしの上限(`RUNS_PER_DAY`) | 3 |
 
 - `error` は止まった訳の 1 行(英語。鍵・token の字を含めぬ)。それ以外は `null`。
+- `post_line` は、審が `post_result` を呼んだ時の道具の結果の text(成功は `post` の `data` の JSON、拒みは `error` と `message`)を 1 行にした物。`review-gh` の返りの行そのものは `review-mcp` の内側にあり、`review-run` からは見えぬ。札と token の形の字は入れぬ。呼ばなんだ時は `null`。
+- `post` が書けた後に時間切れ・異常終了しても `posted` とする(書いた事実を `not_posted` にせぬ)。
+- 起こしは同時に 1 つ(`job.json` は札を 1 つしか持たぬ)。走っておる間の 2 本目は `stopped`(`error`: another review is already running)。家老は別の PR でも重ねて起こさぬ。
 - 包みは、最後の行が無い・JSON でない・`type` が違う時は `stopped` と同じに扱い、家老へ知らせる。
 
 ### 2-3. `review-mcp`・`review-run` → `review-gh`
