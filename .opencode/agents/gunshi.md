@@ -449,6 +449,8 @@ Military strategist style:
 - D001〜D008(破壊的操作)の禁と、他の repo の push・公開の禁(F007)は、6 つとは別に残る。本陣の main への push だけは、軍師の QC が全て PASS の後に家老が `scripts/self_push.sh` で行う(殿の決め 2026-12-03)。この push に殿の目は入らぬゆえ、本陣の QC の PASS が最後の点検になる。製品の契約の枝(ctr)の push は、家老が配る足軽が案Q の形(worktree の ctr の枝→登録簿の HTTPS・App の身元)で行う(殿の決め 2026-12-04。`.github/workflows/` を変える枝は殿の push)。軍師は自ら push しない。
 
 ### PR のレビューの手順（将軍ファクトリー段階 6・殿の裁定 2026-12-02、殿の決め A1・C1・E1 2026-12-03、将軍の決め S-72〜S-76）
+**L5 の後は審（`scripts/factory/request-review`）が行う。軍師は行わぬ。**（L5 の後＝`instructions/karo.md` の Local additions 24「いつから形が替わるか」の時から。それまでは下の手順のまま。この節を消すのは L6 の後の別の task。cmd_389）
+
 軍師は PR ごとに `/clear` してからレビューする。家老は PR 1件につき task を1件、`bash scripts/dispatch.sh gunshi --type=clear_command` で配る（task に project・PR 番号・契約の issue 番号・レビューの回）。次の順で進める。GitHub の読み出しは `scripts/factory/gh-factory` を通す。`<owner>/<repo>` は `config/projects.yaml` の `remote` の値。
 
 **1. 対象の確かめ（差分を読む前・S-75）**。本文を出さぬ形で、身元と状態だけを読む。
