@@ -1,0 +1,224 @@
+#!/usr/bin/env bash
+# request-review — PR のレビューを 1 本起こし、結果を残して家老へ知らせる(陣の側の包み)
+#
+# 呼ぶ所: instructions/karo.md の Local additions 24(家老が run_in_background で呼ぶ)
+# 約束の正本: docs/factory/reviewer-interface.md の §1-6・§2-1・§2-2
+#
+# Usage: request-review <project> <pr> <issue> <round>
+#   project  ^[a-z0-9][a-z0-9._-]{0,63}$
+#   pr       1〜999999999
+#   issue    1〜999999999(契約の issue)
+#   round    1〜99(レビューの回)
+#
+# 流れ: 4 つの字を検める → review-run を sudo で起こし、頼みの JSON の 1 行を標準入力へ渡す
+#       → 標準出力を logs/review/<名>.jsonl にそのまま残し、同じ時に <名>.txt へ審の語り
+#         (assistant の text)と道具の呼びの名だけを抜く
+#       → 最後の行を queue/reports/review_<project>_pr<N>.yaml に写す(前の物は …_r<回>.yaml へ)
+#       → 家老の inbox へ知らせる(from は request-review)。
+#
+# 終了コード: 0=posted / 1=not_posted・stopped(最後の行が無い・壊れておる時も) /
+#             2=字の誤り・bad_request / 3=limit / 4=レビューは起きたが結果の記録か知らせに失敗した
+#
+# sudo は手打ちでなくこの中で呼ぶ(陣の deny は sudo の手打ちを止めるため。gh-factory と同じ作り)。
+# 試験は、下の SUDO_BIN の 1 行だけを書き換えた写しで走らせる。環境変数で呼び先は替えられぬ。
+#
+# 結果の file は陣の側で書き換えうる。判じの正本は GitHub の status とコメント。
+# inbox の文には、字を縛った値(project・数・outcome・verdict・head の sha・路)だけを入れる。
+# reason・error・post_line は審の側から来る自由な字ゆえ、inbox に載せぬ(結果の file で読む)。
+set -u
+set -o pipefail
+
+NAME="request-review"
+SUDO_BIN="/usr/bin/sudo"
+REVIEW_USER="factory-review"
+REVIEW_RUN="/usr/local/lib/shogun-factory/review-run"
+PYTHON="/usr/bin/python3"
+
+usage() {
+    printf 'ERROR: %s: %s\n' "$NAME" "$1" >&2
+    printf 'usage: %s <project> <pr> <issue> <round>\n' "$NAME" >&2
+    exit 2
+}
+
+fail() {
+    printf 'ERROR: %s: %s\n' "$NAME" "$2" >&2
+    exit "$1"
+}
+
+# --- 頼みの字の検め(打たれた字は写さぬ) ---
+check_args() {
+    local LC_ALL=C
+    [[ "$1" =~ ^[a-z0-9][a-z0-9._-]{0,63}$ ]] || usage "invalid project"
+    [[ "$2" =~ ^[1-9][0-9]{0,8}$ ]] || usage "the pr must be an integer from 1 to 999999999"
+    [[ "$3" =~ ^[1-9][0-9]{0,8}$ ]] || usage "the issue must be an integer from 1 to 999999999"
+    [[ "$4" =~ ^[1-9][0-9]?$ ]] || usage "the round must be an integer from 1 to 99"
+}
+
+[ "$#" -eq 4 ] || usage "four arguments are required (found $#)"
+check_args "$@"
+project="$1"
+pr="$2"
+issue="$3"
+round="$4"
+
+self="$(readlink -f "${BASH_SOURCE[0]}")"
+root="$(cd "$(dirname "$self")/../.." && pwd)"
+
+stamp="$(date +%Y%m%dT%H%M%S)"
+started_at="$(date +%Y-%m-%dT%H:%M:%S%:z)"
+log_name="${project}-pr${pr}-r${round}-${stamp}"
+log_jsonl="logs/review/${log_name}.jsonl"
+log_txt="logs/review/${log_name}.txt"
+result_file="queue/reports/review_${project}_pr${pr}.yaml"
+
+# 起こす前に置き場を整える。同じ名の記録が在れば上書きせず止まる
+mkdir -p "$root/logs/review" "$root/queue/reports" || fail 1 "cannot make the directories for the log and the result"
+(set -C && : > "$root/$log_jsonl" && : > "$root/$log_txt") 2>/dev/null ||
+    fail 1 "cannot create a new log (it may already exist): $log_jsonl"
+
+printf '%s: started; watch with: tail -f %s\n' "$NAME" "$root/$log_txt"
+
+# 流れをそのまま残しつつ、読み物を 1 行ごとに書く。書けぬ時も読み切る(審を途中で切らぬ)
+read -r -d '' STORY <<'PY'
+import json, sys
+
+def clean(text):
+    # no control characters: the story is read on a terminal
+    return "".join(c for c in text if c in "\n\t" or not (ord(c) < 32 or 127 <= ord(c) < 160))
+
+broken = False
+with open(sys.argv[1], "ab", buffering=0) as raw, \
+        open(sys.argv[2], "a", encoding="utf-8", errors="replace") as story:
+    for line in iter(sys.stdin.buffer.readline, b""):
+        try:
+            raw.write(line)
+        except OSError:
+            broken = True
+        try:
+            event = json.loads(line.decode("utf-8"))
+            if event.get("type") != "assistant":
+                continue
+            for part in event["message"]["content"]:
+                if part.get("type") == "text":
+                    story.write(clean(part["text"]).rstrip("\n") + "\n")
+                elif part.get("type") == "tool_use":
+                    story.write("[tool] %s\n" % clean(part["name"]).replace("\n", " "))
+            story.flush()
+        except Exception:
+            continue
+sys.exit(1 if broken else 0)
+PY
+
+# 最後の行を判じて結果の file を書く。標準出力は「outcome verdict head_sha line|noline」の 1 行
+read -r -d '' RECORD <<'PY'
+import json, os, re, shutil, sys, tempfile
+import yaml
+
+jsonl, result, project, pr, issue, round_, started, finished, code, log, stamp = sys.argv[1:12]
+KEYS = ("type", "version", "project", "pr", "issue", "round", "outcome", "verdict", "reason",
+        "head_sha", "comment_url", "status_state", "post_line", "error", "started_at", "finished_at")
+OUTCOMES = ("posted", "not_posted", "stopped", "bad_request", "limit")
+wanted = {"project": project, "pr": int(pr), "issue": int(issue), "round": int(round_)}
+
+def judge():
+    """Return (the result of the last line, None) or (None, why it cannot be used)."""
+    last = b""
+    with open(jsonl, "rb") as handle:
+        for line in handle:
+            if line.strip():
+                last = line
+    if not last:
+        return None, "no result line"
+    try:
+        found = json.loads(last.decode("utf-8"))
+    except Exception:
+        return None, "the last line is not JSON"
+    if not isinstance(found, dict) or found.get("type") != "review_result":
+        return None, "the last line is not a review_result"
+    if found.get("outcome") not in OUTCOMES:
+        return None, "the outcome of the result line is unknown"
+    for key, value in wanted.items():
+        got = found.get(key)
+        if got is None and found["outcome"] != "posted":
+            continue
+        if type(got) is not type(value) or got != value:
+            return None, "the result line is not for this request (%s)" % key
+    return found, None
+
+found, why = judge()
+if found is None:
+    record = dict.fromkeys(KEYS)
+    record.update(type="review_result", version=1, outcome="stopped",
+                  error="request-review: %s (review-run exit %s)" % (why, code),
+                  started_at=started, finished_at=finished)
+else:
+    record = {key: found.get(key) for key in KEYS}
+record.update(wanted)
+
+if os.path.exists(result):
+    # keep the earlier result under its round before it is replaced
+    try:
+        with open(result, encoding="utf-8") as handle:
+            earlier = yaml.safe_load(handle)["round"]
+        if type(earlier) is not int or not 1 <= earlier <= 99:
+            raise ValueError
+        suffix = "_r%d" % earlier
+    except Exception:
+        suffix = "_r0-%s" % stamp
+    shutil.copyfile(result, result[:-len(".yaml")] + suffix + ".yaml")
+
+handle, temporary = tempfile.mkstemp(dir=os.path.dirname(result), prefix=".review_", suffix=".tmp")
+with os.fdopen(handle, "w", encoding="utf-8") as out:
+    out.write("# written by scripts/factory/request-review; log: %s\n" % log)
+    out.write("# the record to judge by is the status and the comment on GitHub\n")
+    yaml.safe_dump(record, out, sort_keys=False, allow_unicode=True, width=1000)
+os.chmod(temporary, 0o644)
+os.replace(temporary, result)
+
+verdict = record["verdict"] if record["verdict"] in ("pass", "fail", "unsure") else "-"
+sha = record["head_sha"]
+sha = sha if isinstance(sha, str) and re.fullmatch(r"[0-9a-f]{40}", sha) else "-"
+print(record["outcome"], verdict, sha, "line" if found is not None else "noline")
+PY
+
+request="$(printf '{"project":"%s","pr":%s,"issue":%s,"round":%s}' "$project" "$pr" "$issue" "$round")"
+
+printf '%s\n' "$request" |
+    "$SUDO_BIN" -n -u "$REVIEW_USER" "$REVIEW_RUN" |
+    "$PYTHON" -I -c "$STORY" "$root/$log_jsonl" "$root/$log_txt"
+codes=("${PIPESTATUS[@]}")
+run_code="${codes[1]}"
+trouble=""
+[ "${codes[2]}" -eq 0 ] || trouble="the log may be incomplete"
+
+finished_at="$(date +%Y-%m-%dT%H:%M:%S%:z)"
+
+outcome="" verdict="-" head_sha="-" found=""
+if summary="$("$PYTHON" -I -c "$RECORD" "$root/$log_jsonl" "$root/$result_file" \
+        "$project" "$pr" "$issue" "$round" "$started_at" "$finished_at" "$run_code" "$log_jsonl" "$stamp")"; then
+    read -r outcome verdict head_sha found <<< "$summary"
+    note="結果 ${result_file}"
+    [ "$found" = "line" ] || note="最後の結果の行が無いか使えぬ(review-run の終了 ${run_code})。${note}"
+else
+    trouble="the result file was not written"
+    outcome="unrecorded"
+    note="結果の file を書けなんだ(review-run の終了 ${run_code})"
+fi
+[ -z "$trouble" ] || note="${note}・包みの失敗あり(${trouble})"
+
+message="審のレビューが終わった: ${project} PR #${pr}(契約の issue #${issue}・回 ${round}) outcome=${outcome} verdict=${verdict} head=${head_sha}。${note}・記録 ${log_jsonl}"
+if ! bash "$root/scripts/inbox_write.sh" karo "$message" report_received "$NAME"; then
+    trouble="${trouble:+${trouble}; }the message to the karo was not delivered"
+fi
+
+printf '%s: outcome=%s verdict=%s head=%s result=%s log=%s\n' \
+    "$NAME" "$outcome" "$verdict" "$head_sha" "$result_file" "$log_jsonl"
+
+[ -z "$trouble" ] || fail 4 "$trouble"
+
+case "$outcome" in
+    posted) exit 0 ;;
+    bad_request) exit 2 ;;
+    limit) exit 3 ;;
+    *) exit 1 ;;
+esac
