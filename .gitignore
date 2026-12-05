@@ -294,6 +294,7 @@ logs/
 !docs/factory/ruleset-self-push.json
 !docs/factory/reviewer-interface.md
 !docs/factory/setup-reviewer.md
+!docs/factory/revert-contract-template.md
 
 # Screenshots (masked — no secrets)
 !images/

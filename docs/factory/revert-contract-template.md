@@ -1,0 +1,96 @@
+# 戻しの契約の型
+
+**日本語の説明(§1-1・1-2・1-4・1-5)と英語の型(§1-3 の題と本文)を分けて置く**。起票の題の file と本文の file に写すのは英語の型だけで、日本語の説明を混ぜぬ。
+
+## 1-1. 使う時
+
+- ダークで入った物(ライトで入った物も同じ型でよい)を戻す時。道は「起票 → 殿の `approved` → `ctr-<M>-revert-<名>` の枝 → 案Q の push → `pr-write open` → 審 → **ライト**としてマージ」(設計 §4-2 の推し)
+- 戻すかは将軍が決める。ライトのマージは今の縛りのまま(S-88: 殿の一言の後に画面の Claude)
+- main の履歴は書き換えぬ(force push せぬ)
+
+## 1-2. 穴の埋め方
+
+穴の名は型(§1-3)の英語の字。括弧は §1-4 の手順での呼び名。埋める値も英語で書く(公開の issue になる字)。
+
+| 穴 | 値の出所 |
+| --- | --- |
+| `<merge_sha>` | 台帳 `mandate/dark_ledger.yaml` の `merge_sha`(台帳に無い物は PR の `merge_commit_sha`)。40 字 |
+| `<issue>`・`<pr>`(元の issue・元の pr) | 台帳の `issue`・`pr`(戻される側の番号) |
+| `<project_id>` | 登録簿 `config/projects.yaml` のキー |
+| `<reason>`(戻す訳) | 英語の 1 行。内部語を書かぬ。番号の前に close・fix・resolve の類の語を置かぬ |
+| `<changed path>`(元の PR の変えた路) | `GET …/pulls/<元の pr>/files` の `filename` の全部。名を変えた file は `previous_filename` も。`allow` は 1 行に 1 つ・glob にせぬ |
+| `<changed paths, space separated>` | 同じ路を 1 行に空白で並べる(C2) |
+| `<base_sha>`(枝の元の sha) | 枝を切る元の main の sha(40 字) |
+| `<name>`(名) | 英小文字・数字・`-` だけ(枝の形 `ctr-<M>-revert-<名>`) |
+| `ctr-N-…` の `N`(`<M>`) | **本文では埋めぬ**(本文の字のまま「この契約の番号」と読む)。起票の後、足軽の task の枝の名と PR の本文に実の番号で書く |
+| `ctr_<issue number>` | **埋めぬ**。`file-contract` が起票の後に実の番号へ置き換える(`<issue>` の穴と取り違えぬ) |
+
+## 1-3. 英語の型(題と本文)
+
+製品の契約は英語の流儀(peak-sim の #13・#15 の本文の形に倣う)。承認の主は役の名を出さず `The criteria need the owner's approval` とする。
+
+題(1 行。この下の字を題の file にする):
+
+````text
+Contract: revert the change of pull request #<pr> (contract #<issue>)
+````
+
+本文(この下の字を本文の file にする。yaml の塊は 1 つだけ):
+
+````markdown
+This contract reverts the change that pull request #<pr> (contract #<issue>) brought into main.
+
+The history of main is not rewritten: the change is undone by a new commit made with `git revert`. The criteria need the owner's approval.
+
+```yaml
+id: ctr_<issue number>
+product: <project_id>
+intent: |
+  Revert what pull request #<pr> (contract #<issue>) brought into main with the merge commit <merge_sha>.
+  Reason: <reason>
+  How: on the branch ctr-N-revert-<name>, where N is the number of this contract, run `git revert --no-commit <merge_sha>` and commit with the title `chore: revert contract #<issue> (#<pr>)`.
+criteria:
+  - id: C1
+    rule: "At the head commit, `git diff --no-renames --name-only <base_sha>...HEAD` prints the same set of paths as `git diff --no-renames --name-only <merge_sha>^ <merge_sha>`"
+    verify: command
+  - id: C2
+    rule: "`git diff --exit-code <merge_sha>^ HEAD -- <changed paths, space separated>` exits 0: each of these paths is as it was before that merge commit"
+    verify: command
+  - id: C3
+    rule: "The required checks `ci` and `security` succeed on the head commit"
+    verify: command
+scope:
+  allow:
+    - <changed path>
+  deny:
+    - .github/**
+stop_when:
+  - git revert stops with a conflict because a later change overlaps
+  - A change to a file outside the allowed scope becomes necessary
+  - The same criterion fails 3 times in a row
+evidence:
+  - Output of git revert and of the commands of C1 and C2
+  - Results of the required checks ci and security for the head commit
+  - Execution log
+class_hint: light
+```
+````
+
+- `class_hint: light` を替えぬ。戻しは消す行を持ちうるうえ、人の目を通す(判じの条件 C2=`class_hint` が `dark` でない、でダークから外れる)
+- C1 の `--no-renames` を落とさぬ。元の PR が file の名を変えていると、無しでは 2 つの出力の片側の名が割れて C1 が成らぬ
+- 型を直したら、起票の前に内部語の関門を通ることを見る(起票の時にも `file-contract` が当て、当たれば issue を作らぬ)
+
+## 1-4. 起票の前の確かめと、足軽の手順の字
+
+- **起票の前に**: `<merge_sha>` より後の main に、同じ路の変えが無いかを見る(`git log --oneline <merge_sha>..<今の main の sha> -- <路…>` が空)。空でなければ C2 は成らぬ。C2 を「戻した後に在るべき中身」の字へ書き替えてから起票するか、将軍へ上げる
+- 手元の peak-sim に origin の名で git を当てぬ。main の取り込みは登録簿の https の URL を名指し
+- 枝の手順(足軽の task に書く):
+  1. `git -C <worktree> revert --no-commit <merge_sha>`(squash の commit は親が 1 つゆえ `-m` は要らぬ)
+  2. `git -C <worktree> commit -m "chore: revert contract #<元の issue> (#<元の pr>)"` に、空行と席の `Co-Authored-By` の行を添える。`git revert` の既定の題(`Revert "…"`)は Conventional Commits でないので使わぬ
+  3. C1・C2 を打って出力を貼る
+- dark-merge の squash の commit の字は固定(題 `chore: merge contract #<issue> (#<pr>)`・本文 `Closes #<issue>`)。戻しの題はこの字の `merge` を `revert` に替えた形で揃える
+- **戻しの PR の本文の閉じる語は `Closes #<M>`(戻しの契約の番号)ちょうど 1 つ**。元の契約の番号の前に close・fix・resolve の類の語を置かぬ(元の issue は「契約 <番号>」のように書く)。commit の字にも別の issue を閉じる語を入れぬ(約束 §10 の 1)
+
+## 1-5. 急ぎの時
+
+画面の Revert は殿が開く PR になり、審が受けぬ(`begin` の作成者の条件)ので `ai-review` が付かず、殿の迂回が要る。迂回の口が今のルールセットに在るかは未確認(設計 §4-2)。陣はこの型の道を採り、急ぎの道は将軍へ上げて殿の手に委ねる。
