@@ -590,7 +590,7 @@ V1〜V5 が殿の決めの 3 つの既定の確かめで、V6〜V9 は陣の足�
 | 5 | 陣 | `CLAUDE.md` の「push承認の運用」の「`.github/workflows/` を変える枝は殿の push」の字を直す(下の A3 より先)。あわせて権限の表の Workflows の行・「決定済み」の例外の行・テンプレートの `.github/workflows/README.md` も直す |
 | 6 | 陣・殿 | 付けた後の確かめ。A1=鍵の境界の `--check` が `RESULT: PASS`(殿)/A2=App の権限に Workflows が足され Administration は無い/A3=製品の契約の枝の workflow の注記 1 行の変えが案Q の形で push できる/A4=その PR は code owner の承認まで blocked で、追加の push で承認が外れる/A5=本陣の発行に `workflows` が無い(発行の script の試験で確かめ、本陣へ workflow を押して確かめぬ) |
 
-- 戻し方: 画面で Workflows を No access にすれば直ちに効く。続けて発行の script を前の版に戻す
+- 戻し方: 発行の script が常に `workflows` を頼む版のまま画面で Workflows を No access にすると、製品の `git` の発行(案Q の push)も App に無い権を頼むことになり止まる見込み(無い権を頼んだ時の発行の振る舞いは公式の頁に書かれておらぬ)。ゆえに順は、まず殿が sudo で発行の script を前の版に戻し(打つ 1 行は順 2 で用意する)、その後に画面で No access にする。急ぎで画面を先にした時は、案Q の push が止まるのを承知の上で、続けて前の版に戻す
 - 殿の判断の 6 つ: 付けること(3)は済。画面の承認・V2 と V4 の push と承認・順 4 の sudo は 6。確かめの中身を減らすのは 3
 - 公式の字: "When you add new **repository** or **organization** permissions for an app, each account where the app is installed will need to approve the new permissions." / "If you remove permissions or webhooks from your GitHub App, the changes will take effect immediately."([GitHub App の変更](https://docs.github.com/en/apps/maintaining-github-apps/modifying-a-github-app-registration))、"If your app specifically needs to access or edit Actions files in the `.github/workflows` directory, request the "Workflows" repository permission."([権限の選び方](https://docs.github.com/en/apps/creating-github-apps/registering-a-github-app/choosing-permissions-for-a-github-app))
 
