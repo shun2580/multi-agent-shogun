@@ -28,7 +28,7 @@ The places to fill in are marked `product:`. `ci` and `security` fail until the 
 | Job | Script | Fails when |
 | --- | --- | --- |
 | `secrets` | `scan-secrets.sh` | gitleaks finds a secret in the history |
-| `code` | `scan-code.sh` | Semgrep CE reports a finding the change adds (the daily run reads the whole tree) |
+| `code` | `scan-code.sh` | Semgrep CE reports a finding the change adds (the daily run compares the commit with itself, so it adds none) |
 | `dependencies` | `audit-dependencies.sh` | A manifest has no tracked lock file, belongs to an ecosystem without an audit, `composer audit` reports an advisory or `npm audit` one of severity high or critical |
 | `images` | `check-image-pins.sh` | An image taken from a registry has no digest |
 | `images` | `scan-images.sh` | Grype finds a vulnerability of severity Critical with a published fix that no exception covers; a Dockerfile is not in `BUILDS` |

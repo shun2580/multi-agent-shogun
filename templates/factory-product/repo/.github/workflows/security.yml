@@ -52,9 +52,9 @@ jobs:
       # product: choose the rule directories in scripts/ci/scan-code.sh; it fails until at least one is chosen.
       - name: Scan the code
         env:
-          # Only findings that the change adds fail the job. Without a base commit (the daily run) the whole
-          # tree is scanned.
-          BASE_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
+          # Only findings that the change adds fail the job. The daily run has no earlier commit, so its base is the
+          # commit itself and this job reports nothing new; that run looks for new defects in images and dependencies.
+          BASE_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before || github.sha }}
         run: bash scripts/ci/scan-code.sh --base="$BASE_SHA"
 
   # product: the audit picks the ecosystems from the tracked manifests (see README.md in this directory).

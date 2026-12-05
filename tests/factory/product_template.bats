@@ -219,6 +219,33 @@ PY
     [ "$status" -eq 0 ]
 }
 
+@test "3a) 毎日の走り(schedule)では code の走査の BASE_SHA が github.sha になる" {
+    run python3 - "$WORKFLOWS/security.yml" <<'PY'
+import sys
+
+import yaml
+
+with open(sys.argv[1], encoding="utf-8") as fh:
+    jobs = yaml.safe_load(fh)["jobs"]
+steps = [s for s in jobs["code"]["steps"] if "scan-code.sh" in str(s.get("run", ""))]
+if len(steps) != 1:
+    sys.exit(f"exactly one step must run scan-code.sh: found {len(steps)}")
+# 集約の security は needs の全部の success を求めるので、code の job も走査の step も飛ばさぬ
+if "if" in jobs["code"] or "if" in steps[0]:
+    sys.exit("the code scan must not be skipped")
+# schedule では pull_request の枝が偽で github.event.before も空ゆえ、末の github.sha が値になる
+want = ("${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha"
+        " || github.event.before || github.sha }}")
+got = str(steps[0].get("env", {}).get("BASE_SHA", ""))
+if got != want:
+    sys.exit(f"BASE_SHA differs: {got}")
+if str(steps[0]["run"]).strip() != 'bash scripts/ci/scan-code.sh --base="$BASE_SHA"':
+    sys.exit(f"the scan does not take BASE_SHA: {steps[0]['run']}")
+PY
+    echo "$output"
+    [ "$status" -eq 0 ]
+}
+
 @test "3b) ci.yml の集約の job 名が ci" {
     run check_aggregate "$WORKFLOWS/ci.yml" ci
     echo "$output"
