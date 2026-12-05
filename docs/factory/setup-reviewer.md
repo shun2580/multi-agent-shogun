@@ -159,7 +159,7 @@ sudo -k
 - 手: peak-sim の Settings → Rules → Rulesets → `main-protection` の必須の status `ai-review` の出し手を `shun2580-factory-reviewer` にして保存する。他の項目は変えない。
 - 後の陣の読み: 「始める前」の読みを打ち直す。`ai-review` が 6052903、`ci` と `security` が 15368 のまま。
 - 合格の印: 上の読みのとおり。
-- 後の陣の手: `mandate/decisions_journal.md` に L5 が済んだと記す(`instructions/karo.md` の「L5 の後の形」はこの記録から効く)。`scripts/factory/ai-review` の `WRITE_PATH_RETIRED` を真にする commit。
+- 後の陣の手: `mandate/decisions_journal.md` に L5 が済んだと記す(`instructions/karo.md` の「L5 の後の形」はこの記録から効く)。`scripts/factory/ai-review` の書きの道を閉じる commit(済み。L6 の後に書きの道そのものを消した)。
 
 ## 7. S7: 契約の PR で 1 度通す(陣)
 
@@ -181,7 +181,7 @@ S7 が通った後(先に外すと、戻しの時に今の App で `ai-review` �
 ### 前の条件(全て揃うまで入らない)
 
 - S7 が合格(7 の合格の印)。
-- `scripts/factory/ai-review` の `WRITE_PATH_RETIRED` を真にする commit が済んでいる。偽のまま L6 の後に `ai-review` が呼ばれると、コメントを書いた後に status の書きが 403 で落ち、**コメントだけが残る**。
+- `scripts/factory/ai-review` の書きの道が閉じている(`--dry-run` 無しの呼びは、何も読まず何も書かずに止まる。書きの道そのものは L6 の後に消した)。書きの道が開いたまま L6 の後に呼ばれると、コメントを書いた後に status の書きが 403 で落ち、**コメントだけが残る**。
 - `mandate/decisions_journal.md` に L4 と L5 が済んだと記されている。
 - `git status --short scripts/factory config/projects.yaml` が何も出さない(script が commit 済み)。`config/projects.yaml` は git が追わない file なので、直してあってもここには出ない。中身は 1 の sha256 と、2 の一覧の「5.」で照らす。
 
@@ -236,15 +236,14 @@ S7 が通った後(先に外すと、戻しの時に今の App で `ai-review` �
    | b | 書き手の発行の写しが statuses を頼まない | 3 の 2 行を打ち直す | `SAME` と `0` |
    | c | 書き手の `gh` の発行が生きている(写しは App に無い権を頼んでいない) | `scripts/factory/gh-factory peak-sim api repos/shun2580/peak-sim/pulls --jq length` | 数が返る |
    | d | status の読みが残る | 下の d の行 | S7 の `ai-review` の行が出て、書き手が審の App |
-   | e | `ai-review` の書きの道が閉じている | 下の e の 2 行 | 1 行目が 1 行出る。2 行目は `rc=1` で `the write path is retired` の字 |
+   | e | `ai-review` の書きの道が無い(L6 の時の読みは済み・記録は `mandate/decisions_journal.md`) | 下の e の行 | `rc=1` で `this tool writes nothing` の字(`--dry-run` 無しの `ai-review` が書かずに止まる) |
    | f | 必須の `ai-review` を満たせるのは審だけ | 「始める前」のルールセットの読み | `ai-review` が 6052903(L5 の後の値)、`ci` と `security` が 15368 |
 
    ```bash
    # d
    scripts/factory/gh-factory peak-sim api --paginate "repos/shun2580/peak-sim/commits/<S7 の head の sha>/statuses" \
      --jq '.[] | select(.context=="ai-review") | [.created_at, .state, .creator.login, .description] | @tsv'
-   # e(在らぬ製品の名を渡すので、どちらに転んでも GitHub へは何も行かない)
-   git show HEAD:scripts/factory/ai-review | grep -x 'WRITE_PATH_RETIRED = True'
+   # e(--dry-run を付けぬ呼びは何も読まずに止まる。在らぬ製品の名を渡すので、どちらに転んでも GitHub へは何も行かない)
    scripts/factory/ai-review no-such-project 1 pass /nonexistent; echo rc=$?
    ```
 
@@ -285,7 +284,7 @@ sudo -k
 
 ## 戻し方(早く切る順)
 
-1. **ルールセットの `ai-review` の出し手を 6022594 へ戻す**(画面・殿の承認)。陣は journal に記し、家老の手順を軍師と `ai-review` の形へ戻し、`WRITE_PATH_RETIRED` を戻す。
+1. **ルールセットの `ai-review` の出し手を 6022594 へ戻す**(画面・殿の承認)。陣は journal に記し、軍師と `ai-review` の形へ戻す: 書きの道と軍師のレビューの手順を消した commit(`refactor: retire the ai-review write path after the writer lost statuses`)と、`WRITE_PATH_RETIRED` を真にした commit(`feat: retire the old ai-review write path after the switch`)を、後の方から順に revert する(家老の手順は `instructions/karo.md` の Local additions 24)。
    - これがそのまま効くのは **L6 の前だけ**。L6 の後は、先に L6 の逆を打つ(守りを緩める向きゆえ、殿の判断を仰ぐ): 画面で「Commit statuses」を Read and write に戻す(画面が先)→ インストールの頁で新しい権を受け入れる(「Review request」の承認。App の権を増やす時はインストールの持ち主の受け入れが要る見込み。GitHub の文書の読みで、実の画面では**未確認**)→ `issue-token` の差分を戻す commit → 8 の 2 の打ち直し。
 2. **審を外す**(殿):
 

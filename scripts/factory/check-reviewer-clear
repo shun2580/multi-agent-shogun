@@ -3,10 +3,14 @@
 
 Usage:  check-reviewer-clear --since <ISO time> [--agent <id>] [--log <path>]
 
+No step calls this tool now: a pull request is reviewed by
+scripts/factory/request-review, in a new process every time. The tool was made
+for the time when gunshi reviewed pull requests, hence the default of --agent.
+
   --since   only watcher lines at or after this time count. Use the timestamp
-            of the task that asked for the review, e.g. 2026-12-03T08:06:55
-            (no offset = local time)
-  --agent   whose pane was cleared (default: gunshi, the reviewer)
+            of the task the agent was to be cleared for, e.g.
+            2026-12-03T08:06:55 (no offset = local time)
+  --agent   whose pane was cleared (default: gunshi)
   --log     watcher log to read (default: <repo>/logs/inbox_watcher_<agent>.log)
 
 PASS (exit 0): the latest /clear send at or after --since is followed by the

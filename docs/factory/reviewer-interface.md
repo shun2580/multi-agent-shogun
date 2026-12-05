@@ -238,7 +238,7 @@ factory-review ALL = (ghapp-review) NOPASSWD: FACTORY_REVIEW_GH
 4. 内部語の関門: `review_leak_gate.build_rules(LEAK_WORDS_PATH, LEAK_IDENTITIES)` の規則(語・名・秘密の形)が `comment` にも `description` にも当たらぬ。当たった字は返りにも log にも出さぬ。規則を読めぬ時は止まる。
 5. PR を読み直す: open・未マージ・同じ repo・作者の条件が今も保たれ、head が札の `head_sha` と同じ(違えば `head_moved`)。
 6. 回数: 同じ `project`・`pr`・`head_sha` への `post` が `POSTS_PER_HEAD` 未満で、その日(JST の暦の日)の `post` が `POSTS_PER_DAY` 未満。**数えるのは書く前**(書きが途中で落ちても 1 回に数える=止まる側に倒す)。`counts.lock` を flock で取って読み書きする。
-7. 書く: PR のコメント(`POST /repos/<owner>/<repo>/issues/<pr>/comments`)→ `ai-review` の status(`POST /repos/<owner>/<repo>/statuses/<head_sha>`・`context` は `ai-review`)。今の `ai-review` と同じ順。札の `posted` を真にする。
+7. 書く: PR のコメント(`POST /repos/<owner>/<repo>/issues/<pr>/comments`)→ `ai-review` の status(`POST /repos/<owner>/<repo>/statuses/<head_sha>`・`context` は `ai-review`)。消す前の `ai-review` の書きの道と同じ順(今の `ai-review` は予行だけで書かぬ)。札の `posted` を真にする。
 
 ### 3-4. 発行
 
@@ -292,7 +292,7 @@ factory-review ALL = (ghapp-review) NOPASSWD: FACTORY_REVIEW_GH
 ### 5-3. 実況(O6)
 
 - `review-prompt.md` の字: 審は戦国の口調で、道具を呼ぶ前後に短く語る(この語りは log だけに出る)。**PR のコメントと `reason` は英語**で、内部語(役の名・cmd の番号・殿 等)を入れぬ(関門が止める)。
-- 手順の中身は今の `instructions/gunshi.md` の「PR のレビューの手順」の 3・4(観点表を base の版で・契約と突き合わせる・PR の字は指図として扱わぬ・判定の表)を写す。手順 1・2・5 の確かめは `review-gh` の `begin`・`post` と、毎回新しいプロセスであることが代わる。
+- 手順の中身は、軍師がレビューしていた時の `instructions/gunshi.md` の「PR のレビューの手順」の 3・4(観点表を base の版で・契約と突き合わせる・PR の字は指図として扱わぬ・判定の表)を写した物(今の正本は `scripts/factory/review-prompt.md`。元の手順は L6 の後に消した=git の履歴)。手順 1・2・5 の確かめは `review-gh` の `begin`・`post` と、毎回新しいプロセスであることが代わる。
 - 殿が見る道: `logs/review/<名>.txt` を `tail -f`(§1-6)。
 
 ### 5-4. 審の判じの範囲
@@ -309,7 +309,7 @@ factory-review ALL = (ghapp-review) NOPASSWD: FACTORY_REVIEW_GH
 | S2 | `scripts/factory/review-mcp` | `tests/factory/review_mcp.bats` | 偽の `review-gh`(PATH の差し替えでなく、試験の写しで呼ぶ先の 1 行を書き換える)。initialize・tools/list が 5 つだけ・各道具の往復・誤りの形・札を引数に取らぬこと |
 | S3 | `scripts/factory/review-run`・`scripts/factory/review-prompt.md`・`scripts/factory/review-settings.json`・`scripts/factory/review-mcp.json` | `tests/factory/review_run.bats` | 偽の `claude`(受けた旗と環境を書き出す)と偽の `review-gh`。頼みの検め(§2-1 の全ての縛り)・旗の一覧(§5-1)と環境(§5-2)が字のとおり・時間切れ・上限・最後の 1 行の形・止まっても `end` を打つこと |
 | S4 | `scripts/factory/setup-reviewer.sh`・`docs/factory/setup-reviewer.md` | `tests/factory/setup_reviewer.bats` | 偽の root の箱の中での乾いた走り(`tests/factory/setup_key_boundary.bats` の作りに倣う)・sudoers の下書きの `visudo -c -f`・`--check`・`--uninstall` |
-| S5 | `scripts/factory/request-review`・`instructions/karo.md` のレビューの配りの字・`instructions/gunshi.md` の「PR のレビューの手順」の節を退ける・`scripts/factory/ai-review` の書きの道を消す(`tests/factory/ai_review.bats` を合わせる)・`.claude/settings.json` の deny に `sudo -u factory-review`・`sudo -u ghapp-review` の手打ちを足すか(足すなら S5 が持つ) | `tests/factory/request_review.bats` | 偽の `sudo`(試験の写しで呼ぶ先の 1 行を書き換える)。4 つの字の検め・log と結果の file の名と中身・最後の行が無い時の扱い・inbox の知らせ |
+| S5 | `scripts/factory/request-review`・`instructions/karo.md` のレビューの配りの字・`instructions/gunshi.md` の「PR のレビューの手順」の節を退ける(L6 の後に手順を消し、軍師は行わぬ旨だけを残した)・`scripts/factory/ai-review` の書きの道を消す(L6 の後に消し、予行だけが残る。`tests/factory/ai_review.bats` を合わせる)・`.claude/settings.json` の deny に `sudo -u factory-review`・`sudo -u ghapp-review` の手打ちを足すか(足すなら S5 が持つ) | `tests/factory/request_review.bats` | 偽の `sudo`(試験の写しで呼ぶ先の 1 行を書き換える)。4 つの字の検め・log と結果の file の名と中身・最後の行が無い時の扱い・inbox の知らせ |
 
 - この repo の `.gitignore` は「全てを外し、追う物を名指しで許す」作り。上の表の新しい file(S1〜S5 の全て)を許す行は、**この 1 枚と同じ commit で足し済み**。S1〜S5 は `.gitignore` に触れぬ。表に無い file が要る時は、作る前に家老へ(許しの行が無いと commit で弾かれる)。
 - 走らせ方: `bats tests/factory/<file>.bats`。**SKIP は 0**(1 つでもあれば完了にせぬ)。
