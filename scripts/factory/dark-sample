@@ -85,9 +85,10 @@ ENTRY_KEYS = ("n", "project", "pr", "issue", "head_sha", "merge_sha", "merged_at
               "judged_at", "rules_commit", "sample", "reported", "result", "result_basis")
 # only on an entry recorded after the fact ('adopt'): nothing judged that merge
 ADOPTED_KEYS = ("adopted", "adopted_at")
-# a closing word followed by an issue reference, read widely (the closed side)
+# a closing word followed by an issue reference, read widely (the closed side).
+# dark-judge judges with the same pattern (a test keeps them equal)
 CLOSING_RE = re.compile(
-    r"(?<![A-Za-z0-9])(?:close[sd]?|fix(?:es|ed)?|resolve[sd]?)\s*:?\s*"
+    r"(?<![A-Za-z0-9])(?:close[sd]?|fix(?:es|ed)?|resolve[sd]?)(?:\s*:)?\s*[\[<(]?\s*"
     r"(?:(?:[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)?#[0-9]+|GH-[0-9]+|https?://\S+)",
     re.IGNORECASE,
 )

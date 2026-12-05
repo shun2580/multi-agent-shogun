@@ -85,11 +85,11 @@ BRANCH_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._-]*")
 REF_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._/-]*")
 CONTRACT_BRANCH_RE = re.compile(r"ctr-([1-9][0-9]{0,8})-[a-z0-9][a-z0-9-]*")
 TIMESTAMP_RE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z")
-# every form that could close an issue; reading too many only stops the merge
+# every form that could close an issue; reading too many only stops the merge.
+# dark-sample reads the merge commit with the same pattern (a test keeps them equal)
 CLOSING_RE = re.compile(
-    r"(?<![A-Za-z0-9_])(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)(?:\s*:)?\s*[\[<(]?\s*"
-    r"(?:(?:[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)?#[0-9]+|GH-[0-9]+"
-    r"|https?://github\.com/[^\s/]+/[^\s/]+/(?:issues|pull)/[0-9]+)",
+    r"(?<![A-Za-z0-9])(?:close[sd]?|fix(?:es|ed)?|resolve[sd]?)(?:\s*:)?\s*[\[<(]?\s*"
+    r"(?:(?:[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)?#[0-9]+|GH-[0-9]+|https?://\S+)",
     re.IGNORECASE,
 )
 CLOSES_RE = re.compile(r"Closes #([1-9][0-9]{0,8})")

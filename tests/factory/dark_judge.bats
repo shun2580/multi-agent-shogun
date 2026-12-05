@@ -522,6 +522,9 @@ rules_refused() {
     breaks ng N1,C1 'b(PR)["body"] = "Closes https://github.com/example-owner/demo-app/issues/7\n"'
     breaks ng N1,C1 'b(PR)["body"] = "Closes #7\nCloses #7\n"'
     breaks ng N1,C1 'b(PR)["body"] += "RESOLVED: other/repo#3\n"'
+    for text in 'fixes (#9)' 'fixes [#9]' 'test_fix #9' 'fix: https://example.com/page'; do
+        breaks ng N1,C1 "b(PR)['body'] += '$text\n'"
+    done
     breaks ng N1,C1 'b(PR)["body"] = "Closes #7abc\n"'
     breaks ng N1,C1 'b(PR)["body"] = "Part of #7\n"'
     breaks ng N1,C1 'b(PR)["body"] = None'
@@ -540,6 +543,12 @@ rules_refused() {
         breaks ng N1,C1 "b(COMMITS)[0]['commit']['message'] = 'test: add tests\n\n${word^} #9\n'"
     done
     breaks ng N1,C1 'b(COMMITS)[0]["commit"]["message"] = "x\n\nfixes https://github.com/example-owner/demo-app/issues/9"'
+    # brackets, an underscore before the word and any URL, as the merge commit is read
+    for text in 'fixes (#9)' 'fixes [#9]' 'Closes: <owner/repo#9>' 'test_fix #9' 'fix: https://example.com/page' \
+                'resolves (https://docs.example.org/x)'; do
+        breaks ng N1,C1 "b(PR)['title'] = '$text'"
+        breaks ng N1,C1 "b(COMMITS)[0]['commit']['message'] = 'test: add tests\n\n$text'"
+    done
     # on a commit that is not the head
     two='old = "5" * 40; b(PR)["commits"] = 2; r[P + "commits/" + old + "/statuses?" + page] = {"body": []}'
     breaks ng N1,C1 "$two; b(COMMITS).insert(0, {'sha': old, 'commit': {'message': 'closes #9'}})"

@@ -777,6 +777,12 @@ appended fixed|body does not close|m(ok + '\nFIXED #999')
 appended resolve|body does not close|m(ok + '\nresolve #999')
 appended resolves|body does not close|m(ok + '\nresolves other-owner/other-repo#999')
 appended resolved by url|body does not close|m(ok + '\nresolved https://github.com/example-owner/demo-app/issues/999')
+appended in parentheses|body does not close|m(ok + '\nfixes (#999)')
+appended in square brackets|body does not close|m(ok + '\nfixes [#999]')
+appended in angle brackets|body does not close|m(ok + '\nCloses: <other-owner/other-repo#999>')
+appended after an underscore|body does not close|m(ok + '\ntest_fix #999')
+appended any url|body does not close|m(ok + '\nfix: https://example.com/page')
+appended url in parentheses|body does not close|m(ok + '\nresolves (https://docs.example.org/x)')
 reference on the next line|body does not close|m(ok + '\nfixes\n#999')
 the judged one twice|body does not close|m(ok + '\n\nCloses #13')
 another number only|body does not close|m(t + '\n\nCloses #130')
@@ -786,6 +792,32 @@ read fails|cannot be read|s['merge']['fail_after'] = ['^git/commits/']
 another sha served|cannot be read|s['commit'] = {'sha': '4' * 40}
 no message|cannot be read|s['commit'] = {'message': None}
 EOF
+}
+
+@test "closing words: dark-judge and dark-sample hold one pattern and read the same forms" {
+    /usr/bin/python3 -I -c '
+import importlib.machinery, importlib.util, sys
+sys.dont_write_bytecode = True
+def load(name, path):
+    loader = importlib.machinery.SourceFileLoader(name, path)
+    module = importlib.util.module_from_spec(importlib.util.spec_from_loader(name, loader))
+    loader.exec_module(module)
+    return module
+judge = load("dark_judge", sys.argv[1]).CLOSING_RE
+back = load("dark_sample", sys.argv[2]).CLOSING_RE
+assert (judge.pattern, judge.flags) == (back.pattern, back.flags), (judge.pattern, back.pattern)
+closing = ["Closes #7", "closes#7", "FIXED: #7", "fix :  #7", "resolves owner/repo#3", "close GH-3",
+           "fixes (#12)", "fixes [#12]", "fixes <#12>", "fixes ( #12", "test_fix #12", "_closes (GH-3)",
+           "fix: https://example.com/page", "fixes http://docs.example.org/x",
+           "resolved https://github.com/owner/repo/issues/9", "fixes <https://github.com/owner/repo/pull/9>",
+           "fixes\n#9"]
+other = ["fix: correct the sum", "prefix #3", "the suffixes #4", "fix2 #5", "see #7",
+         "* fix: handle #12 rows", "see https://example.com/page"]
+for text in closing:
+    assert judge.search(text) and back.search(text), text
+for text in other:
+    assert not judge.search(text) and not back.search(text), text
+' "$REPO/scripts/factory/dark-judge" "$REPO/scripts/factory/dark-sample"
 }
 
 @test "merge commit: the flag is cut even when the ledger cannot be written" {
