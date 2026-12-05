@@ -147,7 +147,7 @@ PY
   # ---------------- the fake review-gh: records requests
   cat > "$WORK/fake-review-gh" <<'PY'
 #!/usr/bin/python3 -I
-import json, os, sys, time
+import json, os, signal, sys, time
 
 BIN = os.path.dirname(os.path.abspath(sys.argv[0]))
 ROOT = os.path.dirname(BIN)
@@ -166,6 +166,17 @@ def answer(doc, code=0):
     sys.exit(code)
 
 
+if request["op"] in ("attest", "attest_check"):
+    if mode == "attest_slow":
+        time.sleep(30)
+    if mode == "attest_signal":
+        os.kill(os.getppid(), signal.SIGTERM)  # the parent is review-run
+        time.sleep(0.5)
+    # the answer of this op is written by the test: stdout and exit code as they are
+    with open(os.path.join(BIN, "attest_answer")) as handle:
+        sys.stdout.write(handle.read())
+    code = os.path.join(BIN, "attest_rc")
+    sys.exit(int(open(code).read()) if os.path.exists(code) else 0)
 if request["op"] == "begin":
     if mode == "begin_refused":
         answer({"ok": False, "error": "pr_state", "message": "the pull request is not open"}, 1)
@@ -242,6 +253,7 @@ MODEL=claude-opus-5-5
 EFFORT=high
 TIMEOUT_SEC=30
 RUNS_PER_DAY=20
+ATTEST_RUNS_PER_DAY=200
 STATE_DIR=$T/state
 WORK_DIR=$T/work
 REGISTRY_PATH=$WORK/projects.yaml
@@ -527,7 +539,8 @@ PY
   for edit in '/^MODEL=/d' '/^RUNS_PER_DAY=/d' '$aEXTRA=1' '$aMODEL=claude-opus-5-5' '$agarbage' \
               's#^MODEL=.*#MODEL=--dangerously-skip-permissions#' 's#^EFFORT=.*#EFFORT=huge#' \
               's#^TIMEOUT_SEC=.*#TIMEOUT_SEC=0#' 's#^TIMEOUT_SEC=.*#TIMEOUT_SEC=1.5#' \
-              's#^RUNS_PER_DAY=.*#RUNS_PER_DAY=-1#' 's#^CLAUDE_BIN=.*#CLAUDE_BIN=claude#' \
+              's#^RUNS_PER_DAY=.*#RUNS_PER_DAY=-1#' '/^ATTEST_RUNS_PER_DAY=/d' \
+              's#^ATTEST_RUNS_PER_DAY=.*#ATTEST_RUNS_PER_DAY=-1#' 's#^CLAUDE_BIN=.*#CLAUDE_BIN=claude#' \
               's#^WORK_DIR=.*#WORK_DIR=work#' 's#^REGISTRY_PATH=.*#REGISTRY_PATH=/nonexistent/r.yaml#'; do
     sed "$edit" "$T/good.conf" > "$T/run.conf"
     go "$REQ"
@@ -912,4 +925,391 @@ PY
   grep -qF '主張であって、証しではない' "$p"
   grep -qF 'base の版の file を読む。`path` は repo の root からの相対路' "$p"
   grep -qF 'ほかの file も読める。head の版は読めぬ' "$p"
+}
+
+# --- the attestation of CI (section 9) --------------------------------
+
+AREQ='{"mode":"attest","project":"peak-sim","pr":14}'
+CREQ='{"mode":"attest_check","project":"peak-sim","pr":14}'
+
+# gh_says <result> [python statement changing d (the data)]
+gh_says() {
+  python3 -I -c '
+import json, sys
+result, change = sys.argv[1:3]
+ids = ["P1", "P2", "P3", "P4", "P5", "W1", "W2", "W3", "C1", "C2", "M1", "M2", "R"]
+d = {"result": result, "head_sha": "c" * 40, "conditions": {i: "ok" for i in ids},
+     "forged": False, "status_written": None}
+if result == "attested":
+    d["status_written"] = "success"
+elif result == "refused":
+    d["conditions"]["W2"] = "ng"
+elif result == "pending":
+    d["conditions"]["W2"] = "pending"
+elif result == "unreadable":
+    d["conditions"]["R"] = "unread"
+exec(change)
+print(json.dumps({"ok": True, "data": d}))
+' "$1" "${2:-}" > "$T/bin/attest_answer"
+  rm -f -- "${T:?}/bin/attest_rc"
+}
+
+# gh_refuses <error word>
+gh_refuses() {
+  printf '{"ok":false,"error":"%s","message":"made-up refusal"}\n' "$1" > "$T/bin/attest_answer"
+  echo 1 > "$T/bin/attest_rc"
+}
+
+# one line of type attest_result and nothing else
+attest_one() {
+  [ "${#lines[@]}" -eq 1 ]
+  [ "$(n_results)" -eq 0 ]
+  result 'r["type"]=="attest_result" and r["version"]==1'
+  result 'list(r)==["type","version","mode","project","pr","outcome","head_sha","conditions","forged","status_written","error","started_at","finished_at"]'
+}
+
+# no usable answer: nothing of a judgement is claimed
+no_judgement() {
+  result 'r["conditions"] is None and r["forged"] is False and r["status_written"] is None and r["head_sha"] is None and r["error"]'
+}
+
+# nothing that belongs to a review was touched
+review_untouched() {
+  [ ! -e "$T/bin/claude_seen.json" ]
+  [ ! -e "$T/state/runs.json" ]
+  [ ! -e "$T/state/runs.lock" ]
+  [ "$(cat "$T/state/job.json")" = 'job of a review' ]
+  [ "$(cat "$T/work/keep")" = 'kept' ]
+}
+
+mark_review() {
+  echo 'job of a review' > "$T/state/job.json"
+  echo kept > "$T/work/keep"
+}
+
+@test "attest: one attest_result line, review-gh called once with op, project and pr; no claude, nothing of a review touched" {
+  mark_review
+  gh_says attested
+  go "$AREQ"$'\n'
+  [ "$status" -eq 0 ]
+  attest_one
+  result '(r["mode"],r["project"],r["pr"],r["outcome"])==("attest","peak-sim",14,"attested")'
+  result 'r["head_sha"]=="c"*40 and r["status_written"]=="success" and r["forged"] is False and r["error"] is None'
+  result 'list(r["conditions"])==["P1","P2","P3","P4","P5","W1","W2","W3","C1","C2","M1","M2","R"] and set(r["conditions"].values())=={"ok"}'
+  result '__import__("re").fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\+09:00", r["started_at"]) and r["finished_at"]>=r["started_at"]'
+  python3 -I -c '
+import json, sys
+calls = [json.loads(l) for l in open(sys.argv[1])]
+assert [c["request"] for c in calls] == [{"op": "attest", "project": "peak-sim", "pr": 14}], calls
+assert calls[0]["args"] == [] and calls[0]["lines"] == 1
+assert set(calls[0]["env"]) <= {"PATH", "LANG", "LC_CTYPE"}, calls
+' "$T/bin/gh.jsonl"
+  review_untouched
+  [ "$(stat -c %a "$T/state/attests.json")" = 600 ]
+}
+
+@test "attest_check: the op is attest_check and nothing is reported as written" {
+  mark_review
+  gh_says attested 'd["status_written"] = None'
+  go "$CREQ"
+  [ "$status" -eq 0 ]
+  attest_one
+  result 'r["mode"]=="attest_check" and r["outcome"]=="attested" and r["status_written"] is None'
+  [ "$(ops)" = "attest_check" ]
+  review_untouched
+}
+
+@test "attest: refused is 1, pending 4, unreadable 5; head, conditions, forged and the written status are carried" {
+  gh_says refused 'd["forged"] = True; d["conditions"]["C1"] = "ng"'
+  go "$AREQ"; [ "$status" -eq 1 ]; attest_one
+  result 'r["outcome"]=="refused" and r["forged"] is True and r["conditions"]["C1"]=="ng" and r["status_written"] is None and r["error"] is None'
+  gh_says refused 'd["status_written"] = "failure"'
+  go "$AREQ"; [ "$status" -eq 1 ]; attest_one
+  result 'r["status_written"]=="failure" and r["forged"] is False'
+  gh_says pending
+  go "$AREQ"; [ "$status" -eq 4 ]; attest_one
+  result 'r["outcome"]=="pending" and r["conditions"]["W2"]=="pending"'
+  gh_says unreadable 'd["head_sha"] = None'
+  go "$AREQ"; [ "$status" -eq 5 ]; attest_one
+  result 'r["outcome"]=="unreadable" and r["head_sha"] is None and r["conditions"]["R"]=="unread" and r["error"] is None'
+  gh_says refused
+  go "$CREQ"; [ "$status" -eq 1 ]; attest_one
+  [ "$(ops)" = "attest attest attest attest attest_check" ]
+  [ ! -e "$T/bin/claude_seen.json" ]
+}
+
+@test "attest: unreadable with forged (the pull request moved while read) is carried, exit 5, in both modes" {
+  local req
+  for req in "$AREQ" "$CREQ"; do
+    gh_says unreadable 'd["forged"] = True; d["conditions"]["R"] = "ng"; d["conditions"]["M1"] = "ng"'
+    go "$req"
+    echo "$req: $status ${lines[-1]}"
+    [ "$status" -eq 5 ]
+    attest_one
+    result 'r["outcome"]=="unreadable" and r["forged"] is True and r["status_written"] is None and r["error"] is None'
+    result 'r["head_sha"]=="c"*40 and r["conditions"]["R"]=="ng" and r["conditions"]["M1"]=="ng"'
+  done
+  [ "$(ops)" = "attest attest_check" ]
+}
+
+@test "attest request: everything outside the rules is bad_request (exit 2), as an attest_result, and nothing is called" {
+  local pad bad n=0
+  pad="$(printf '%*s' $((1025 - ${#AREQ})) '')"
+  for bad in \
+    '{"mode":"review","project":"peak-sim","pr":14}' \
+    '{"mode":"begin","project":"peak-sim","pr":14}' \
+    '{"mode":"ATTEST","project":"peak-sim","pr":14}' \
+    '{"mode":"","project":"peak-sim","pr":14}' \
+    '{"mode":null,"project":"peak-sim","pr":14}' \
+    '{"mode":["attest"],"project":"peak-sim","pr":14}' \
+    '{"mode":{"a":1},"project":"peak-sim","pr":14}' \
+    '{"mode":"attest","project":"peak-sim"}' \
+    '{"mode":"attest","pr":14}' \
+    '{"mode":"attest"}' \
+    '{"mode":"attest","project":"peak-sim","pr":14,"issue":10}' \
+    '{"mode":"attest","project":"peak-sim","pr":14,"issue":10,"round":1}' \
+    '{"mode":"attest","project":"peak-sim","pr":14,"head_sha":"x"}' \
+    '{"mode":"attest","project":"peak-sim","pr":14,"context":"ai-review"}' \
+    '{"mode":"attest","mode":"attest_check","project":"peak-sim","pr":14}' \
+    '{"mode":"attest","project":"peak-sim","pr":14,"pr":15}' \
+    '{"mode":"attest","project":"Peak","pr":14}' \
+    '{"mode":"attest","project":"a/b","pr":14}' \
+    '{"mode":"attest","project":7,"pr":14}' \
+    '{"mode":"attest","project":"peak-sim","pr":0}' \
+    '{"mode":"attest","project":"peak-sim","pr":1000000000}' \
+    '{"mode":"attest","project":"peak-sim","pr":"14"}' \
+    '{"mode":"attest","project":"peak-sim","pr":14.0}' \
+    '{"mode":"attest","project":"peak-sim","pr":true}' \
+    "$AREQ"$'\n\n' "$AREQ"$'\n'"$AREQ" "$AREQ"$'\r\n' $'{"mode":"attest",\n"project":"peak-sim","pr":14}' \
+    "$AREQ $AREQ" "$AREQ$pad" ; do
+    go "$bad"
+    n=$((n + 1))
+    echo "case $n: $status ${lines[-1]}"
+    [ "$status" -eq 2 ]
+    attest_one
+    result 'r["outcome"]=="bad_request" and r["mode"] is None and r["project"] is None and r["pr"] is None'
+    no_judgement
+    [ "$(ops)" = "" ]
+    [ ! -e "$T/bin/claude_seen.json" ]
+    [ ! -e "$T/state/attests.json" ]
+  done
+  [ "$n" -eq 30 ]
+}
+
+@test "attest: the largest accepted words, in any order of the fields" {
+  gh_says attested
+  go '{"pr":999999999,"project":"a234567890123456789012345678901234567890123456789012345678901234","mode":"attest"}'
+  [ "$status" -eq 0 ]
+  result 'r["pr"]==999999999'
+}
+
+@test "attest: a project that the registry does not allow is bad_request" {
+  local id
+  gh_says attested
+  for id in fx-unknown fx-off fx-quoted fx-ssh fx-noremote fx-nologin fx-dup fx-nested; do
+    go "{\"mode\":\"attest\",\"project\":\"$id\",\"pr\":14}"
+    echo "$id: $status ${lines[-1]}"
+    [ "$status" -eq 2 ]
+    attest_one
+    result 'r["outcome"]=="bad_request"'
+    no_judgement
+    [ "$(ops)" = "" ]
+  done
+}
+
+@test "attest config: a missing or malformed ATTEST_RUNS_PER_DAY stops (exit 5) before anything" {
+  gh_says attested
+  cp "$T/run.conf" "$T/good.conf"
+  local edit
+  for edit in '/^ATTEST_RUNS_PER_DAY=/d' 's#^ATTEST_RUNS_PER_DAY=.*#ATTEST_RUNS_PER_DAY=many#' '$aATTEST_EXTRA=1' '/^CLAUDE_BIN=/d'; do
+    sed "$edit" "$T/good.conf" > "$T/run.conf"
+    go "$AREQ"
+    echo "$edit: $status ${lines[-1]}"
+    [ "$status" -eq 5 ]
+    attest_one
+    result 'r["outcome"]=="stopped" and r["project"]=="peak-sim"'
+    no_judgement
+    [ "$(ops)" = "" ]
+  done
+}
+
+@test "attest limit: both modes are counted before the call; at ATTEST_RUNS_PER_DAY review-gh is not called (exit 3)" {
+  conf ATTEST_RUNS_PER_DAY 3
+  conf RUNS_PER_DAY 0
+  gh_says attested
+  go "$AREQ"; [ "$status" -eq 0 ]
+  gh_refuses github_error
+  go "$AREQ"; [ "$status" -eq 5 ]
+  gh_says refused
+  go "$CREQ"; [ "$status" -eq 1 ]
+  : > "$T/bin/gh.jsonl"
+  go "$AREQ"; [ "$status" -eq 3 ]; attest_one
+  result 'r["outcome"]=="limit" and "3 attests a day" in r["error"]'
+  no_judgement
+  go "$CREQ"; [ "$status" -eq 3 ]
+  [ "$(ops)" = "" ]
+  echo '{"date":"2000-01-01","count":99}' > "$T/state/attests.json"
+  go "$CREQ"; [ "$status" -eq 1 ]
+  python3 -I -c 'import json,sys; assert json.load(open(sys.argv[1]))["count"]==1' "$T/state/attests.json"
+  [ ! -e "$T/state/runs.json" ]
+  conf ATTEST_RUNS_PER_DAY 0
+  rm -f -- "${T:?}/state/attests.json"
+  : > "$T/bin/gh.jsonl"
+  go "$AREQ"; [ "$status" -eq 3 ]
+  [ "$(ops)" = "" ]
+}
+
+@test "attest limit: a count that cannot be understood or recorded stops without a call" {
+  local bad
+  gh_says attested
+  for bad in 'garbage' '{}' '{"date":"2000-01-01","count":-1}' '[1]'; do
+    echo "$bad" > "$T/state/attests.json"
+    go "$AREQ"
+    [ "$status" -eq 5 ]
+    result 'r["outcome"]=="stopped" and "count of attests" in r["error"]'
+    [ "$(ops)" = "" ]
+  done
+  rm -f -- "${T:?}/state/attests.json"
+  mkdir -p "$T/state/attests.json.tmp/in-the-way"
+  go "$AREQ"
+  [ "$status" -eq 5 ]
+  [ "$(ops)" = "" ]
+}
+
+@test "attest lock: a second attest is stopped; a running review does not stand in the way, nor an attest in the way of a review" {
+  gh_says attested
+  printf '%s' "$AREQ" > "$T/stdin"
+  run --separate-stderr flock "$T/state/attests.lock" "$T/bin/review-run" < "$T/stdin"
+  [ "$status" -eq 5 ]
+  result 'r["type"]=="attest_result" and r["outcome"]=="stopped" and r["error"]=="another attest is already running"'
+  no_judgement
+  [ "$(ops)" = "" ]
+  [ ! -e "$T/state/attests.json" ]
+  run --separate-stderr flock "$T/state/runs.lock" "$T/bin/review-run" < "$T/stdin"
+  [ "$status" -eq 0 ]
+  result 'r["outcome"]=="attested"'
+  printf '%s' "$REQ" > "$T/stdin"
+  run --separate-stderr flock "$T/state/attests.lock" "$T/bin/review-run" < "$T/stdin"
+  [ "$status" -eq 0 ]
+  result 'r["type"]=="review_result" and r["outcome"]=="posted"'
+}
+
+@test "attest: limit_head and limit_day of review-gh are limit (3); every other refusal is stopped (5); one call each" {
+  local word
+  for word in limit_head limit_day; do
+    : > "$T/bin/gh.jsonl"
+    gh_refuses "$word"
+    go "$AREQ"
+    [ "$status" -eq 3 ]
+    attest_one
+    result "r['outcome']=='limit' and '$word' in r['error']"
+    no_judgement
+    [ "$(ops)" = "attest" ]
+  done
+  for word in bad_request not_allowed github_error internal pr_state limit_other; do
+    : > "$T/bin/gh.jsonl"
+    gh_refuses "$word"
+    go "$AREQ"
+    echo "$word: $status ${lines[-1]}"
+    [ "$status" -eq 5 ]
+    attest_one
+    result "r['outcome']=='stopped' and '$word' in r['error']"
+    no_judgement
+    [ "$(ops)" = "attest" ]
+  done
+}
+
+@test "attest: an answer that is no JSON, no data, or ok with a failing exit code is stopped" {
+  local answer
+  for answer in '' 'sudo: a password is required' '{"ok":true}' '{"ok":true,"data":[]}' '[1]'; do
+    printf '%s\n' "$answer" > "$T/bin/attest_answer"
+    go "$AREQ"
+    [ "$status" -eq 5 ]
+    attest_one
+    result 'r["outcome"]=="stopped" and "no usable answer" in r["error"] and "password" not in r["error"]'
+    no_judgement
+  done
+  gh_says attested
+  echo 1 > "$T/bin/attest_rc"
+  go "$AREQ"
+  [ "$status" -eq 5 ]
+  result 'r["outcome"]=="stopped"'
+}
+
+@test "attest: data that sections 9-4 to 9-6 cannot give is stopped, whatever it claims" {
+  local base change n=0
+  while IFS='|' read -r base change; do
+    gh_says "$base" "$change"
+    go "$AREQ"
+    n=$((n + 1))
+    echo "case $n ($base: $change): $status ${lines[-1]}"
+    [ "$status" -eq 5 ]
+    attest_one
+    result 'r["outcome"]=="stopped" and "wrong shape" in r["error"]'
+    no_judgement
+  done <<'CASES'
+attested|del d["result"]
+attested|del d["head_sha"]
+attested|del d["conditions"]
+attested|del d["forged"]
+refused|del d["status_written"]
+attested|d["result"] = "posted"
+attested|d["result"] = ["attested"]
+attested|d["head_sha"] = None
+attested|d["head_sha"] = "C" * 40
+attested|d["head_sha"] = "c" * 39
+attested|d["conditions"] = None
+attested|del d["conditions"]["M2"]
+attested|d["conditions"]["X9"] = "ok"
+attested|d["conditions"]["P1"] = "OK"
+attested|d["conditions"]["P1"] = True
+attested|d["conditions"]["C1"] = "ng"
+attested|d["conditions"]["W2"] = "pending"
+attested|d["conditions"]["R"] = "unread"
+refused|d["conditions"]["W2"] = "ok"
+pending|d["conditions"]["W2"] = "ok"
+attested|d["forged"] = True
+pending|d["forged"] = True
+refused|d["forged"] = "false"
+attested|d["status_written"] = None
+attested|d["status_written"] = "failure"
+refused|d["status_written"] = "success"
+pending|d["status_written"] = "success"
+unreadable|d["status_written"] = "failure"
+refused|d["status_written"] = "error"
+CASES
+  [ "$n" -eq 29 ]
+  # attest_check writes nothing, so an answer that says otherwise is refused
+  for change in 'pass' 'd["status_written"] = "failure"'; do
+    gh_says attested "$change"
+    go "$CREQ"
+    [ "$status" -eq 5 ]
+    result 'r["outcome"]=="stopped" and "wrong shape" in r["error"]'
+  done
+}
+
+@test "attest: review-gh that does not answer in time is stopped, and is not called again" {
+  sed -i 's#^GH_TIMEOUT_SEC = .*#GH_TIMEOUT_SEC = 1#' "$T/bin/review-run"
+  grep -qx 'GH_TIMEOUT_SEC = 1' "$T/bin/review-run"
+  ghmode attest_slow
+  gh_says attested
+  local t0=$SECONDS
+  go "$AREQ"
+  [ "$status" -eq 5 ]
+  [ $((SECONDS - t0)) -lt 15 ]
+  attest_one
+  result 'r["outcome"]=="stopped" and "did not answer in time" in r["error"]'
+  no_judgement
+  [ "$(ops)" = "attest" ]
+  grep -qx 'GH_TIMEOUT_SEC = 120' "$SCRIPT"
+}
+
+@test "attest: SIGTERM while review-gh runs is only noted; the result line is still written" {
+  ghmode attest_signal
+  gh_says attested
+  printf '%s' "$AREQ" > "$T/stdin"
+  # without the outer 'timeout', so that the parent of review-gh is review-run
+  run --separate-stderr "$T/bin/review-run" < "$T/stdin"
+  [ "$status" -eq 0 ]
+  result 'r["type"]=="attest_result" and r["outcome"]=="attested"'
 }

@@ -6,7 +6,8 @@
 # .work/ directory, in which only the `SUDO_BIN=...` line is rewritten to a fake
 # sudo (a test below checks that the copy differs in exactly that line). The
 # copy finds logs/, queue/reports/ and scripts/inbox_write.sh in that tree; the
-# inbox_write.sh there is a fake that records its arguments.
+# inbox_write.sh there is a fake that records its arguments, and so is the
+# request-attest beside the copy (the real one is never started from here).
 #
 # Run: bats tests/factory/request_review.bats
 
@@ -47,6 +48,14 @@ EOF
 printf '%s\n' "$#" "$@" >> "$FAKE/inbox"
 [ ! -e "$FAKE/inbox.fail" ] || exit 1
 EOF
+
+    # fake request-attest: keeps its words and how much the karo had been told by then
+    cat > "$ROOT/scripts/factory/request-attest" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$#" "$@" "inbox=$(wc -l < "$FAKE/inbox" 2>/dev/null || echo none)" >> "$FAKE/attest"
+exit "$(cat "$FAKE/attest.rc" 2>/dev/null || echo 0)"
+EOF
+    chmod +x "$ROOT/scripts/factory/request-attest"
 }
 
 teardown() {
@@ -123,8 +132,15 @@ refused() {
     [[ "$stderr" == *"usage: request-review"* ]]
     [ ! -e "$FAKE/argv" ]
     [ ! -e "$FAKE/inbox" ]
+    [ ! -e "$FAKE/attest" ]
     [ ! -e "$ROOT/logs" ]
     [ ! -e "$ROOT/queue" ]
+}
+
+# attested_once — request-attest was started exactly once, for demo PR #12, without --check
+attested_once() {
+    [ "$(sed -n 1,3p "$FAKE/attest")" = $'2\ndemo\n12' ]
+    [ "$(wc -l < "$FAKE/attest")" -eq 4 ]
 }
 
 # unusable <why> — the result line cannot be used: treated as stopped
@@ -421,4 +437,92 @@ PY
     [ "$status" -eq 1 ]
     [ ! -e "$FAKE/argv" ]
     [ ! -e "$FAKE/inbox" ]
+    [ ! -e "$FAKE/attest" ]
+}
+
+# ── the attestation of CI at the end (section 9-8) ───────────────────────────
+
+@test "request-attest is started once after every outcome of the review, after the karo was told" {
+    local pair outcome code
+    for pair in posted:0 not_posted:1 stopped:1 bad_request:2 limit:3; do
+        outcome="${pair%:*}" code="${pair#*:}"
+        result_line "$outcome" > "$FAKE/stdout"
+        echo "$code" > "$FAKE/rc"
+        rm -f -- "${FAKE:?}/inbox" "${FAKE:?}/attest"
+        review demo 12 10 1
+        [ "$status" -eq "$code" ]
+        attested_once
+        [ "$(sed -n 4p "$FAKE/attest")" = "inbox=5" ]
+        told_karo
+        sleep 1.1   # the name of a log holds the time to the second
+    done
+}
+
+@test "a verdict fail and an unusable result line start request-attest as well" {
+    result_line posted 'r["verdict"] = "fail"; r["reason"] = "x"' > "$FAKE/stdout"
+    review demo 12 10 1
+    attested_once
+    rm -f -- "${FAKE:?}/attest" "${FAKE:?}/stdout"
+    echo 1 > "$FAKE/rc"
+    sleep 1.1
+    review demo 12 10 1
+    [ "$status" -eq 1 ]
+    attested_once
+}
+
+@test "the exit code of the review is not changed by the exit code of request-attest" {
+    local attest
+    for attest in 1 2 3 4 5; do
+        result_line posted > "$FAKE/stdout"
+        echo "$attest" > "$FAKE/attest.rc"
+        rm -f -- "${FAKE:?}/inbox" "${FAKE:?}/attest"
+        review demo 12 10 1
+        [ "$status" -eq 0 ]
+        attested_once
+        told_karo
+        sleep 1.1
+    done
+    result_line limit > "$FAKE/stdout"
+    echo 3 > "$FAKE/rc"
+    echo 0 > "$FAKE/attest.rc"
+    review demo 12 10 1
+    [ "$status" -eq 3 ]
+}
+
+@test "request-attest that could not tell the karo, or died: the karo is told by request-review" {
+    local attest
+    for attest in 6 126 137; do
+        result_line posted > "$FAKE/stdout"
+        echo "$attest" > "$FAKE/attest.rc"
+        rm -f -- "${FAKE:?}/inbox" "${FAKE:?}/attest"
+        review demo 12 10 1
+        [ "$status" -eq 0 ]
+        [ "$(wc -l < "$FAKE/inbox")" -eq 10 ]
+        [ "$(sed -n 7p "$FAKE/inbox")" = "karo" ]
+        [[ "$(sed -n 8p "$FAKE/inbox")" == *"demo PR #12 request-attest の終了=$attest。"* ]]
+        [ "$(sed -n 10p "$FAKE/inbox")" = "request-review" ]
+        sleep 1.1
+    done
+}
+
+@test "request-attest that is not there: the exit code stays and the karo is told" {
+    rm -f -- "${ROOT:?}/scripts/factory/request-attest"
+    result_line posted > "$FAKE/stdout"
+    review demo 12 10 1
+    [ "$status" -eq 0 ]
+    [[ "$(sed -n 8p "$FAKE/inbox")" == *"request-attest の終了=127。"* ]]
+}
+
+@test "request-attest is started even when the review could not be recorded or told" {
+    mkdir -p "$(RESULT)"
+    result_line posted > "$FAKE/stdout"
+    review demo 12 10 1
+    [ "$status" -eq 4 ]
+    attested_once
+    rm -f -- "${FAKE:?}/attest"
+    : > "$FAKE/inbox.fail"
+    sleep 1.1
+    review demo 12 10 1
+    [ "$status" -eq 4 ]
+    attested_once
 }

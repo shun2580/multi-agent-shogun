@@ -235,6 +235,8 @@ scripts/seo_qc.sh
 !tests/factory/setup_reviewer.bats
 !scripts/factory/request-review
 !tests/factory/request_review.bats
+!scripts/factory/request-attest
+!tests/factory/request_attest.bats
 !scripts/factory/stage7-metrics
 !tests/factory/stage7_metrics.bats
 !tests/factory/stage7_metrics_fixtures/
