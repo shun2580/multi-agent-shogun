@@ -77,6 +77,9 @@ PR のレビューを、陣と別の Linux の利用者で、PR ごとに 1 度�
 | `POSTS_PER_HEAD` | `2` |
 | `POSTS_PER_DAY` | `20` |
 | `JOB_TTL_SEC` | `2400` |
+| `APP_BOT_LOGIN` | 審の App の bot の login(`shun2580-factory-reviewer[bot]`)。`ci-attest` の出し手の見分けに使う |
+| `ATTEST_POSTS_PER_HEAD` | `4` |
+| `ATTEST_POSTS_PER_DAY` | `100` |
 
 `review-run.conf`:
 
@@ -90,6 +93,7 @@ PR のレビューを、陣と別の Linux の利用者で、PR ごとに 1 度�
 | `STATE_DIR` | `/home/factory-review/state` |
 | `WORK_DIR` | `/home/factory-review/work` |
 | `REGISTRY_PATH` | `/etc/shogun-factory/projects.yaml` |
+| `ATTEST_RUNS_PER_DAY` | `200` |
 
 ### 1-4. 鍵と審の home の中
 
@@ -373,16 +377,7 @@ PR の head の `ci`・`security` の成功が、本物の GitHub Actions の走
 - 必須の `ci`・`security`・`ai-review` は残し、`ci-attest` を足す。
 - 足す file は `scripts/factory/request-attest` とその試験。`.gitignore` の許しの行は、その file を作る時に足す。
 
-足す設定の欄(§1-3 の縛りのまま。欄と読む側の写しは同じ据え付けで入れる):
-
-| file | 欄 | 値 |
-|---|---|---|
-| `review-gh.conf` | `APP_BOT_LOGIN` | 審の App の bot の login(`shun2580-factory-reviewer[bot]`)。`ci-attest` の出し手の見分けに使う |
-| `review-gh.conf` | `ATTEST_POSTS_PER_HEAD` | `4` |
-| `review-gh.conf` | `ATTEST_POSTS_PER_DAY` | `100` |
-| `review-run.conf` | `ATTEST_RUNS_PER_DAY` | `200` |
-
-3 つの上限は、測った根拠の無い初めの値。この 4 つの行は、据え付けの script がこの欄を書く差分で §1-3 の表へ移す(試験が §1-3 の表と設定の欄の並びを突き合わせるため)。
+足す設定の欄は §1-3 の表の末の 4 つ: `review-gh.conf` の `APP_BOT_LOGIN`・`ATTEST_POSTS_PER_HEAD`・`ATTEST_POSTS_PER_DAY` と、`review-run.conf` の `ATTEST_RUNS_PER_DAY`(欄と読む側の写しは同じ据え付けで入れる)。3 つの上限は、測った根拠の無い初めの値。
 
 ### 9-2. 流れ
 

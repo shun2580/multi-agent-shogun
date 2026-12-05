@@ -624,19 +624,14 @@ WORK_DIR=/home/factory-review/work
 REGISTRY_PATH=/etc/shogun-factory/projects.yaml
 ATTEST_RUNS_PER_DAY=200
 EOF
-  # the field names are the ones the interface tables list: section 1-3, then
-  # the fields section 9-1 adds (until their rows are moved into 1-3)
+  # the field names, in order, are the ones the section 1-3 tables list
   /usr/bin/python3 - "$REPO/docs/factory/reviewer-interface.md" "$ETC/review-gh.conf" "$ETC/review-run.conf" <<'PY'
 import re, sys
 doc = open(sys.argv[1], encoding="utf-8").read()
 part = doc.split("### 1-3.", 1)[1].split("### 1-4.", 1)[0]
 tables = part.split("`review-run.conf`:", 1)
-added = doc.split("### 9-1.", 1)[1].split("### 9-2.", 1)[0]
 for name, table, conf in zip(("review-gh.conf", "review-run.conf"), tables, sys.argv[2:]):
     want = re.findall(r"^\| `([A-Z_]+)` \|", table, re.M)
-    new = re.findall(r"^\| `%s` \| `([A-Z_]+)` \|" % re.escape(name), added, re.M)
-    assert new, name
-    want += [k for k in new if k not in want]
     got = [l.split("=", 1)[0] for l in open(conf, encoding="utf-8").read().splitlines()]
     assert want and got == want, (name, want, got)
 PY
