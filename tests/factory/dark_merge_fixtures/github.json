@@ -1,0 +1,77 @@
+{
+  "fail": [],
+  "endless": false,
+  "closed_pages": [[]],
+  "compare": {"behind_by": 0},
+  "labels_status": "200 OK",
+  "pulls": {
+    "14": {
+      "number": 14,
+      "title": "TITLE-MARK closes #999",
+      "body": "BODY-MARK fixes #998",
+      "state": "open",
+      "merged": false,
+      "merged_at": null,
+      "merged_by": null,
+      "merge_commit_sha": null,
+      "head": {"sha": "1111111111111111111111111111111111111111", "ref": "ctr-13-HEADREF-MARK"}
+    }
+  },
+  "merge": {
+    "status": "200 OK",
+    "exit": 0,
+    "body": {"sha": "2222222222222222222222222222222222222222", "merged": true, "message": "Pull Request successfully merged"},
+    "fail_after": [],
+    "apply": {
+      "state": "closed",
+      "merged": true,
+      "merged_at": "2026-12-05T09:00:00Z",
+      "merged_by": {"login": "demo-factory-bot[bot]", "type": "Bot"},
+      "merge_commit_sha": "2222222222222222222222222222222222222222"
+    }
+  },
+  "judge": {
+    "exit": 0,
+    "raw": null,
+    "object": {
+      "version": 1,
+      "tool": "dark-judge",
+      "project": "demo",
+      "pr": 14,
+      "result": "dark",
+      "dark": true,
+      "issue": 13,
+      "head_sha": "1111111111111111111111111111111111111111",
+      "reviewed_sha": "1111111111111111111111111111111111111111",
+      "base_ref": "main",
+      "rules_commit": "3333333333333333333333333333333333333333",
+      "judged_at": "2026-12-05T18:00:00+09:00",
+      "checks": [
+        {"id": "G1", "result": "ok", "note": ""},
+        {"id": "G2", "result": "ok", "note": ""},
+        {"id": "G3", "result": "ok", "note": ""},
+        {"id": "P1", "result": "ok", "note": ""},
+        {"id": "P2", "result": "ok", "note": ""},
+        {"id": "P3", "result": "ok", "note": ""},
+        {"id": "C1", "result": "ok", "note": ""},
+        {"id": "C2", "result": "ok", "note": ""},
+        {"id": "N1", "result": "ok", "note": ""},
+        {"id": "C3", "result": "ok", "note": ""},
+        {"id": "C4", "result": "ok", "note": ""},
+        {"id": "F1", "result": "ok", "note": ""},
+        {"id": "F1b", "result": "ok", "note": ""},
+        {"id": "F1c", "result": "ok", "note": ""},
+        {"id": "F1d", "result": "ok", "note": ""},
+        {"id": "F1e", "result": "ok", "note": ""},
+        {"id": "F2", "result": "ok", "note": ""},
+        {"id": "S1", "result": "ok", "note": ""},
+        {"id": "S2", "result": "ok", "note": ""},
+        {"id": "S3", "result": "ok", "note": ""},
+        {"id": "S4", "result": "ok", "note": ""},
+        {"id": "S5", "result": "ok", "note": ""},
+        {"id": "S6", "result": "ok", "note": ""},
+        {"id": "L1", "result": "ok", "note": ""}
+      ]
+    }
+  }
+}

@@ -1,0 +1,26 @@
+#!/usr/bin/python3 -I
+"""A stand-in for dark-judge, copied next to dark-merge in a throwaway root.
+
+The answer comes from the 'judge' part of <root>/fake/state.json: 'raw' (a
+string printed as it is) or 'object' (printed as one line), and 'exit'. A hook
+script <root>/fake/judge_hook, when present, runs before the answer is printed
+so that a test can change the world after the judging.
+"""
+import json
+import os
+import subprocess
+import sys
+
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
+with open(os.path.join(ROOT, "fake", "judge.log"), "a", encoding="utf-8") as handle:
+    handle.write(json.dumps(sys.argv[1:]) + "\n")
+with open(os.path.join(ROOT, "fake", "state.json"), encoding="utf-8") as handle:
+    judge = json.load(handle)["judge"]
+hook = os.path.join(ROOT, "fake", "judge_hook")
+if os.path.exists(hook):
+    subprocess.run(["bash", hook], cwd=ROOT, check=True, stdout=subprocess.DEVNULL)
+if judge.get("raw") is not None:
+    sys.stdout.write(judge["raw"])
+else:
+    sys.stdout.write(json.dumps(judge["object"], separators=(",", ":")) + "\n")
+sys.exit(judge["exit"])

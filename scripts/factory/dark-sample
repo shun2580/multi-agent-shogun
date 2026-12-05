@@ -1,0 +1,684 @@
+#!/usr/bin/python3 -I
+"""dark-sample: the sampling and the ledger of the dark merges (stage 8).
+
+Usage: dark-sample result <project> <n> ok|ng <message id>
+       dark-sample reported <project> <n> <lord report id>
+       dark-sample audit <project>
+       dark-sample verify <project>
+
+  result    record the answer for a sampled, unread entry (never rewritten).
+            'ng' cuts the flag.
+  reported  record the lord report id of a sampled entry (once).
+  audit     look for a pull request merged by the app that the ledger lacks
+            (merged after 'audit_since'). One found cuts the flag.
+  verify    recompute the sampling from the merge_sha values of the ledger and
+            compare. Writes nothing.
+
+The ledger is mandate/dark_ledger.yaml. "Cutting the flag" appends one line to
+the stop file .work/dark/STOP; the rules file is never rewritten. No path can
+be replaced through the environment. This file is also loaded by dark-merge,
+which sits next to it. GitHub is only read, through gh-factory next to this
+script. Nothing is committed.
+
+Exit status: 0 = done, clean, matching / 1 = refused, found, mismatch or
+unreadable / 2 = wrong usage.
+"""
+import datetime
+import fcntl
+import hashlib
+import json
+import os
+import re
+import stat
+import subprocess
+import sys
+import tempfile
+import urllib.parse
+
+import yaml
+
+NAME = "dark-sample"
+PER_PAGE = 100
+MAX_PAGES = 20
+API_TIMEOUT_SECONDS = 60
+GIT_TIMEOUT_SECONDS = 60
+GROUP_SIZE = 10
+
+SCRIPT_DIR = os.path.dirname(os.path.realpath(__file__))
+ROOT = os.path.dirname(os.path.dirname(SCRIPT_DIR))
+GH_FACTORY = os.path.join(SCRIPT_DIR, "gh-factory")
+RULES_REL = "scripts/factory/dark-rules.yaml"
+RULES_PATH = os.path.join(ROOT, "scripts", "factory", "dark-rules.yaml")
+REGISTRY_PATH = os.path.join(ROOT, "config", "projects.yaml")
+LEDGER_PATH = os.path.join(ROOT, "mandate", "dark_ledger.yaml")
+WORK_DIR = os.path.join(ROOT, ".work", "dark")
+STOP_PATH = os.path.join(WORK_DIR, "STOP")
+LOCK_PATH = os.path.join(WORK_DIR, "lock")
+
+PROJECT_ID_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._-]*")
+NUMBER_RE = re.compile(r"[1-9][0-9]{0,8}")
+ID_RE = re.compile(r"[A-Za-z0-9_.-]{1,80}")
+SHA_RE = re.compile(r"[0-9a-f]{40}")
+REMOTE_RE = re.compile(
+    r"https://github\.com/([A-Za-z0-9][A-Za-z0-9-]*)/([A-Za-z0-9._-]+?)(?:\.git)?/?"
+)
+BRANCH_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._/-]*")
+GITHUB_TIME_RE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z")
+OFFSET_TIME_RE = re.compile(
+    r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]+)?(?:Z|[+-][0-9]{2}:[0-9]{2})"
+)
+
+RULES_KEYS = {"version", "enabled", "audit_since", "daily_merge_limit", "reviewer",
+              "ci_app_id", "required_checks", "products"}
+PRODUCT_KEYS = {"allow", "deny_paths", "deny_names", "deny_dirs"}
+ENTRY_KEYS = ("n", "project", "pr", "issue", "head_sha", "merge_sha", "merged_at",
+              "judged_at", "rules_commit", "sample", "reported", "result", "result_basis")
+
+
+class Unreadable(Exception):
+    """Something could not be read or judged; the closed side applies."""
+
+
+class Stopped(Exception):
+    """A readable reason not to go on."""
+
+
+def one_line(text, limit=300):
+    return " / ".join(line.strip() for line in str(text).splitlines() if line.strip())[:limit]
+
+
+def now_jst():
+    zone = datetime.timezone(datetime.timedelta(hours=9))
+    return datetime.datetime.now(zone).isoformat(timespec="seconds")
+
+
+def parse_time(text, pattern):
+    """Return an aware datetime, or None when the text is not one."""
+    if not isinstance(text, str) or not pattern.fullmatch(text):
+        return None
+    try:
+        value = datetime.datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return value if value.tzinfo is not None else None
+
+
+# --- strict reading (the text of the T0 contract, section 0-2) ---------------
+
+class StrictLoader(yaml.SafeLoader):
+    """Duplicate keys, aliases, merge keys and loose booleans are refused."""
+
+    def compose_node(self, parent, index):
+        if self.check_event(yaml.events.AliasEvent) or self.peek_event().anchor is not None:
+            raise yaml.YAMLError("anchors and aliases are not allowed")
+        return super().compose_node(parent, index)
+
+
+def strict_mapping(loader, node):
+    out = {}
+    for key_node, value_node in node.value:
+        if key_node.tag != "tag:yaml.org,2002:str":
+            raise yaml.YAMLError("every key must be a plain string")
+        key = loader.construct_object(key_node, deep=True)
+        if key in out:
+            raise yaml.YAMLError("duplicate key")
+        out[key] = loader.construct_object(value_node, deep=True)
+    return out
+
+
+def strict_bool(loader, node):
+    if node.value not in ("true", "false"):
+        raise yaml.YAMLError("a boolean must be written true or false")
+    return node.value == "true"
+
+
+StrictLoader.add_constructor("tag:yaml.org,2002:map", strict_mapping)
+StrictLoader.add_constructor("tag:yaml.org,2002:bool", strict_bool)
+
+
+def strict_yaml(text):
+    return yaml.load(text, Loader=StrictLoader)  # a second document raises
+
+
+def strict_json(text):
+    def pairs(items):
+        out = dict(items)
+        if len(out) != len(items):
+            raise ValueError("duplicate key")
+        return out
+
+    def constant(_):
+        raise ValueError("NaN and Infinity are not allowed")
+
+    return json.loads(text, object_pairs_hook=pairs, parse_constant=constant)
+
+
+def read_regular(path, what):
+    """Return the bytes of a regular file (a link is not one)."""
+    try:
+        descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(descriptor, "rb") as handle:
+            if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+                raise Unreadable("%s is not a regular file" % what)
+            return handle.read()
+    except OSError as error:
+        raise Unreadable("cannot read %s: %s" % (what, type(error).__name__))
+
+
+def load_strict(data, what):
+    try:
+        return strict_yaml(data.decode("utf-8"))
+    except Exception as error:  # any failure of the reader means unreadable
+        raise Unreadable("cannot parse %s: %s" % (what, one_line(error, 160)))
+
+
+# --- rules -------------------------------------------------------------------
+
+def need(condition, what):
+    if not condition:
+        raise Unreadable("the rules file has a bad %s" % what)
+
+
+def is_text_list(value):
+    return isinstance(value, list) and all(isinstance(item, str) and item for item in value)
+
+
+def check_allow(rule):
+    need(isinstance(rule, dict), "allow entry")
+    need(rule.get("kind") in ("test", "doc"), "allow kind")
+    if set(rule) == {"kind", "path"}:
+        need(isinstance(rule["path"], str) and rule["path"], "allow path")
+        return
+    need(set(rule) == {"kind", "dir", "recursive", "extensions"}, "allow entry shape")
+    need(isinstance(rule["dir"], str) and rule["dir"], "allow dir")
+    need(type(rule["recursive"]) is bool, "allow recursive")
+    need(is_text_list(rule["extensions"]) and all("." not in e for e in rule["extensions"]),
+         "allow extensions")
+
+
+def check_rules(rules):
+    need(isinstance(rules, dict) and set(rules) == RULES_KEYS, "set of top keys")
+    need(type(rules["version"]) is int and rules["version"] == 1, "version")
+    need(type(rules["enabled"]) is bool, "enabled")
+    since = rules["audit_since"]
+    need(isinstance(since, str) and (since == "" or parse_time(since, OFFSET_TIME_RE)), "audit_since")
+    need(type(rules["daily_merge_limit"]) is int and rules["daily_merge_limit"] >= 0, "daily_merge_limit")
+    reviewer = rules["reviewer"]
+    need(isinstance(reviewer, dict) and set(reviewer) == {"login", "user_id", "app_id"}, "reviewer")
+    need(isinstance(reviewer["login"], str) and reviewer["login"], "reviewer login")
+    need(type(reviewer["user_id"]) is int and type(reviewer["app_id"]) is int, "reviewer id")
+    need(type(rules["ci_app_id"]) is int, "ci_app_id")
+    checks = rules["required_checks"]
+    need(isinstance(checks, list) and checks, "required_checks")
+    for check in checks:
+        need(isinstance(check, dict) and set(check) == {"context", "integration_id"}, "required check")
+        need(isinstance(check["context"], str) and check["context"], "required check context")
+        need(type(check["integration_id"]) is int, "required check integration_id")
+    products = rules["products"]
+    need(isinstance(products, dict), "products")
+    for product in products.values():
+        need(isinstance(product, dict) and set(product) == PRODUCT_KEYS, "product")
+        need(isinstance(product["allow"], list) and product["allow"], "allow list")
+        for rule in product["allow"]:
+            check_allow(rule)
+        for key in ("deny_paths", "deny_names", "deny_dirs"):
+            need(is_text_list(product[key]), key)
+
+
+def load_rules():
+    """Return (bytes read, checked rules)."""
+    data = read_regular(RULES_PATH, "the rules file")
+    rules = load_strict(data, "the rules file")
+    check_rules(rules)
+    return data, rules
+
+
+def git_output(arguments):
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    env["GIT_CONFIG_GLOBAL"] = os.devnull
+    env["GIT_CONFIG_NOSYSTEM"] = "1"
+    env["GIT_NO_REPLACE_OBJECTS"] = "1"
+    env["GIT_OPTIONAL_LOCKS"] = "0"  # a check must not refresh the shared index
+    try:
+        result = subprocess.run(["git", "-C", ROOT] + arguments, env=env, stdin=subprocess.DEVNULL,
+                                capture_output=True, timeout=GIT_TIMEOUT_SECONDS)
+    except (OSError, subprocess.SubprocessError) as error:
+        raise Stopped("cannot check the rules file against HEAD: %s" % type(error).__name__)
+    if result.returncode != 0:
+        raise Stopped("the rules file is not the committed one (git %s exit %d)"
+                      % (arguments[0], result.returncode))
+    return result.stdout
+
+
+def require_committed_rules(data):
+    """The rules just read must be tracked and equal to the version in HEAD."""
+    git_output(["ls-files", "--error-unmatch", "--", RULES_REL])
+    git_output(["diff", "--quiet", "HEAD", "--", RULES_REL])
+    # 'git diff' trusts index flags (assume-unchanged); compare the bytes too
+    if git_output(["cat-file", "blob", "HEAD:./" + RULES_REL]) != data:
+        raise Stopped("the rules file differs from the version in HEAD")
+
+
+# --- registry and GitHub -----------------------------------------------------
+
+def load_registry(project_id):
+    data = read_regular(REGISTRY_PATH, "the registry")
+    try:
+        document = yaml.safe_load(data.decode("utf-8"))
+    except Exception as error:
+        raise Unreadable("cannot parse the registry: %s" % one_line(error, 160))
+    projects = document.get("projects") if isinstance(document, dict) else None
+    if not isinstance(projects, list):
+        raise Unreadable("the registry has no 'projects' list")
+    hits = [p for p in projects if isinstance(p, dict) and str(p.get("id")) == project_id]
+    if len(hits) != 1:
+        raise Unreadable("project '%s' is not listed exactly once in the registry" % project_id)
+    project = hits[0]
+    if project.get("factory") is not True:
+        raise Unreadable("project '%s' is not a factory project" % project_id)
+    remote = project.get("remote")
+    match = REMOTE_RE.fullmatch(remote.strip()) if isinstance(remote, str) else None
+    if match is None or match.group(2) in (".", ".."):
+        raise Unreadable("project '%s' has no usable 'remote'" % project_id)
+    branch = project.get("default_branch")
+    if not isinstance(branch, str) or not BRANCH_RE.fullmatch(branch) or ".." in branch:
+        raise Unreadable("project '%s' has no usable 'default_branch'" % project_id)
+    app_login = project.get("app_login")
+    if not isinstance(app_login, str) or not app_login:
+        raise Unreadable("project '%s' has no 'app_login'" % project_id)
+    return {"id": project_id, "owner": match.group(1), "repo": match.group(2),
+            "default_branch": branch, "app_login": app_login}
+
+
+def api_path(registry, tail):
+    return "repos/%s/%s/%s" % (registry["owner"], registry["repo"], tail)
+
+
+def pr_url(registry, number):
+    return "https://github.com/%s/%s/pull/%d" % (registry["owner"], registry["repo"], number)
+
+
+def gh_call(project_id, method, path, fields=()):
+    """Run one API call through gh-factory.
+
+    Return (exit code or None, HTTP status or None, header lines, body bytes).
+    """
+    env = dict(os.environ)
+    # debug output of gh would mix request details into the messages
+    env.pop("GH_DEBUG", None)
+    env.pop("DEBUG", None)
+    command = [GH_FACTORY, project_id, "api", "--include", "--method", method, path]
+    for field in fields:
+        command += ["-f", field]
+    try:
+        result = subprocess.run(command, env=env, stdin=subprocess.DEVNULL,
+                                capture_output=True, timeout=API_TIMEOUT_SECONDS)
+    except (OSError, subprocess.SubprocessError):
+        return None, None, [], b""
+    parts = re.split(rb"\r?\n\r?\n", result.stdout, maxsplit=1)
+    if len(parts) != 2:
+        return result.returncode, None, [], b""
+    headers = parts[0].decode("iso-8859-1").splitlines()
+    match = re.match(r"HTTP/\S+ ([0-9]{3})\b", headers[0]) if headers else None
+    status = int(match.group(1)) if match else None
+    return result.returncode, status, headers[1:], parts[1]
+
+
+def api_get(project_id, path):
+    """GET one API path. Return (has_next_page, parsed body)."""
+    code, status, headers, body = gh_call(project_id, "GET", path)
+    if code != 0 or status != 200:
+        raise Unreadable("cannot read %s (exit %s, status %s)" % (path, code, status))
+    has_next = any(
+        line.lower().startswith("link:") and re.search(r'rel\s*=\s*"?next\b', line)
+        for line in headers
+    )
+    try:
+        return has_next, strict_json(body.decode("utf-8"))
+    except (UnicodeError, ValueError, RecursionError):
+        raise Unreadable("cannot read %s: the body is not JSON" % path)
+
+
+# --- ledger ------------------------------------------------------------------
+
+def check_entry(entry):
+    if not isinstance(entry, dict) or set(entry) != set(ENTRY_KEYS):
+        raise Unreadable("a ledger entry does not have exactly the %d fields" % len(ENTRY_KEYS))
+    good = (
+        all(type(entry[k]) is int and entry[k] >= 1 for k in ("n", "pr", "issue"))
+        and isinstance(entry["project"], str) and PROJECT_ID_RE.fullmatch(entry["project"])
+        and all(isinstance(entry[k], str) and SHA_RE.fullmatch(entry[k])
+                for k in ("head_sha", "merge_sha", "rules_commit"))
+        and parse_time(entry["merged_at"], GITHUB_TIME_RE) is not None
+        and parse_time(entry["judged_at"], OFFSET_TIME_RE) is not None
+        and entry["sample"] in ("no", "pending", "yes")
+        and entry["result"] in (None, "unread", "ok", "ng")
+        and all(entry[k] is None or (isinstance(entry[k], str) and ID_RE.fullmatch(entry[k]))
+                for k in ("reported", "result_basis"))
+    )
+    if not good:
+        raise Unreadable("a ledger entry has a bad value")
+    if (entry["result"] is None) == (entry["sample"] == "yes"):
+        raise Unreadable("a ledger entry has a result that does not fit its sample")
+    if (entry["result_basis"] is None) == (entry["result"] in ("ok", "ng")):
+        raise Unreadable("a ledger entry has a result_basis that does not fit its result")
+
+
+def check_ledger(document):
+    if not isinstance(document, dict) or set(document) != {"version", "entries"}:
+        raise Unreadable("the ledger does not have exactly 'version' and 'entries'")
+    if type(document["version"]) is not int or document["version"] != 1:
+        raise Unreadable("the ledger version is not 1")
+    entries = document["entries"]
+    if not isinstance(entries, list):
+        raise Unreadable("the ledger 'entries' is not a list")
+    numbers, pulls = {}, set()
+    for entry in entries:
+        check_entry(entry)
+        key = (entry["project"], entry["pr"])
+        if key in pulls:
+            raise Unreadable("the ledger lists a pull request twice")
+        pulls.add(key)
+        numbers.setdefault(entry["project"], []).append(entry["n"])
+    for found in numbers.values():
+        if sorted(found) != list(range(1, len(found) + 1)):
+            raise Unreadable("the ledger numbers of a project are not 1, 2, 3, ...")
+    return entries
+
+
+def read_ledger():
+    """Return the entries; a missing or broken ledger is never recreated."""
+    data = read_regular(LEDGER_PATH, "the ledger")
+    return check_ledger(load_strict(data, "the ledger"))
+
+
+def write_ledger(entries):
+    """Replace the ledger atomically. The caller holds the lock."""
+    document = {"version": 1, "entries": entries}
+    check_ledger(document)
+    text = yaml.safe_dump(document, sort_keys=False, default_flow_style=False, width=1000)
+    if strict_yaml(text) != document:
+        raise Unreadable("the new ledger would not read back")
+    mode = stat.S_IMODE(os.lstat(LEDGER_PATH).st_mode)
+    descriptor, temporary = tempfile.mkstemp(prefix=".dark_ledger.", suffix=".tmp",
+                                             dir=os.path.dirname(LEDGER_PATH))
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+            handle.write(text)
+            handle.flush()
+            os.fchmod(handle.fileno(), mode)
+            os.fsync(handle.fileno())
+        os.replace(temporary, LEDGER_PATH)
+    finally:
+        if os.path.lexists(temporary):
+            os.unlink(temporary)
+
+
+# --- stop file and lock ------------------------------------------------------
+
+def stop_present():
+    try:
+        os.lstat(STOP_PATH)
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True  # cannot tell: treat as stopped
+    return True
+
+
+def cut_flag(reason):
+    """Append one line to the stop file. Return True when the stop is in place."""
+    line = "%s %s\n" % (now_jst(), one_line(reason))
+    try:
+        os.makedirs(WORK_DIR, exist_ok=True)
+        flags = os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK
+        descriptor = os.open(STOP_PATH, flags, 0o644)
+        with os.fdopen(descriptor, "a", encoding="utf-8") as handle:
+            handle.write(line)
+    except OSError:
+        # a directory or a link already stops everything; do not write through it
+        return os.path.lexists(STOP_PATH)
+    return True
+
+
+def take_lock():
+    """Return an open handle holding the lock; it is released when closed."""
+    try:
+        os.makedirs(WORK_DIR, exist_ok=True)
+        handle = open(LOCK_PATH, "a")
+    except OSError as error:
+        raise Stopped("cannot open the lock: %s" % type(error).__name__)
+    try:
+        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        handle.close()
+        raise Stopped("another run holds the lock")
+    return handle
+
+
+# --- audit -------------------------------------------------------------------
+
+def merged_candidates(registry, since, entries):
+    """Numbers of the merged pull requests to look at: after 'since', not recorded."""
+    recorded = {e["pr"] for e in entries if e["project"] == registry["id"]}
+    branch = urllib.parse.quote(registry["default_branch"], safe="")
+    found = []
+    for page in range(1, MAX_PAGES + 1):
+        path = api_path(registry, "pulls?state=closed&base=%s&per_page=%d&page=%d" % (branch, PER_PAGE, page))
+        has_next, body = api_get(registry["id"], path)
+        if not isinstance(body, list):
+            raise Unreadable("cannot read %s: the body is not a list" % path)
+        for item in body:
+            if not isinstance(item, dict) or type(item.get("number")) is not int or "merged_at" not in item:
+                raise Unreadable("cannot read %s: an item lacks a field" % path)
+            if item["merged_at"] is None:
+                continue
+            merged_at = parse_time(item["merged_at"], GITHUB_TIME_RE)
+            if merged_at is None:
+                raise Unreadable("cannot read %s: a bad merged_at" % path)
+            if (since is None or merged_at >= since) and item["number"] not in recorded:
+                found.append(item["number"])
+        if not has_next:
+            return found
+    raise Unreadable("more than %d pages of closed pull requests" % MAX_PAGES)
+
+
+def audit(registry, rules, entries):
+    """Return the numbers merged by the app that the ledger lacks."""
+    since = parse_time(rules["audit_since"], OFFSET_TIME_RE) if rules["audit_since"] else None
+    found, failure = [], None
+    for number in merged_candidates(registry, since, entries):
+        path = api_path(registry, "pulls/%d" % number)
+        try:
+            _, body = api_get(registry["id"], path)
+            merger = body.get("merged_by") if isinstance(body, dict) else None
+            if not isinstance(merger, dict) or not isinstance(merger.get("login"), str) \
+                    or body.get("number") != number:
+                raise Unreadable("cannot tell who merged PR #%d" % number)
+        except Unreadable as error:
+            failure = error
+            continue
+        if merger["login"] == registry["app_login"]:
+            found.append(number)
+    # what was found counts even if another read failed
+    if failure is not None and not found:
+        raise failure
+    return found
+
+
+def audit_notice(registry, number):
+    return "audit: %s PR #%d %s was merged by the app and is not in the ledger" % (
+        registry["id"], number, pr_url(registry, number))
+
+
+# --- sampling ----------------------------------------------------------------
+
+def sampled_number(k, shas):
+    """Position S-b: the number drawn in group k from its ten merge_sha values."""
+    joined = "".join(shas)
+    position = int(hashlib.sha256(joined.encode("ascii")).hexdigest(), 16) % GROUP_SIZE
+    return 2 + GROUP_SIZE * k + position
+
+
+def expected_samples(entries, project_id):
+    """Return {n: sample} as recomputed from the merge_sha values."""
+    shas = {e["n"]: e["merge_sha"] for e in entries if e["project"] == project_id}
+    expected = {n: ("yes" if n == 1 else "pending") for n in shas}
+    k = 0
+    while 2 + GROUP_SIZE * k + GROUP_SIZE - 1 <= len(shas):
+        group = range(2 + GROUP_SIZE * k, 2 + GROUP_SIZE * (k + 1))
+        drawn = sampled_number(k, [shas[n] for n in group])
+        for n in group:
+            expected[n] = "yes" if n == drawn else "no"
+        k += 1
+    return expected
+
+
+def sampling_mismatches(entries, project_id):
+    expected = expected_samples(entries, project_id)
+    return sorted(
+        (e["n"], e["sample"], expected[e["n"]])
+        for e in entries
+        if e["project"] == project_id and e["sample"] != expected[e["n"]]
+    )
+
+
+def add_entry(entries, fields):
+    """Return (new entries, the new entry, newly sampled entry or None, older unread)."""
+    updated = [dict(e) for e in entries]
+    project_id = fields["project"]
+    number = sum(1 for e in updated if e["project"] == project_id) + 1
+    entry = {key: None for key in ENTRY_KEYS}
+    entry.update(fields)
+    entry["n"] = number
+    entry["sample"] = "pending"
+    updated.append(entry)
+    expected = expected_samples(updated, project_id)
+    drawn = None
+    for item in updated:
+        if item["project"] != project_id or item["sample"] == expected[item["n"]]:
+            continue
+        # only the new entry and the pending ones may change
+        if item["sample"] != "pending":
+            raise Unreadable("the ledger sampling does not recompute")
+        item["sample"] = expected[item["n"]]
+        if item["sample"] == "yes":
+            item["result"] = "unread"
+            drawn = item
+    older = []
+    if drawn is not None:
+        older = [e for e in updated
+                 if e["project"] == project_id and e is not drawn and e["result"] == "unread"]
+    return updated, entry, drawn, older
+
+
+# --- commands ----------------------------------------------------------------
+
+def find_sampled(entries, project_id, number):
+    for entry in entries:
+        if entry["project"] == project_id and entry["n"] == number:
+            if entry["sample"] != "yes":
+                raise Stopped("entry %s #%d is not a sampled one" % (project_id, number))
+            return entry
+    raise Stopped("the ledger has no entry %s #%d" % (project_id, number))
+
+
+def command_result(project_id, number, verdict, message_id):
+    with take_lock():
+        entries = read_ledger()
+        entry = find_sampled(entries, project_id, number)
+        if entry["result"] != "unread":
+            raise Stopped("entry %s #%d already has a result; it is not rewritten" % (project_id, number))
+        # the flag goes first: a failed ledger write must not leave it on
+        if verdict == "ng" and not cut_flag("sample %s #%d was answered ng" % (project_id, number)):
+            raise Stopped("cannot write the stop file")
+        entry["result"] = verdict
+        entry["result_basis"] = message_id
+        write_ledger(entries)
+    print("result: %s #%d %s" % (project_id, number, verdict))
+    if verdict == "ng":
+        print("stop: the flag was cut because %s #%d was answered ng" % (project_id, number))
+    return 0
+
+
+def command_reported(project_id, number, report_id):
+    with take_lock():
+        entries = read_ledger()
+        entry = find_sampled(entries, project_id, number)
+        if entry["reported"] is not None:
+            raise Stopped("entry %s #%d is already reported" % (project_id, number))
+        entry["reported"] = report_id
+        write_ledger(entries)
+    print("reported: %s #%d %s" % (project_id, number, report_id))
+    return 0
+
+
+def command_audit(project_id):
+    registry = load_registry(project_id)
+    _, rules = load_rules()
+    with take_lock():
+        found = audit(registry, rules, read_ledger())
+        if not found:
+            print("audit: %s clean" % project_id)
+            return 0
+        cut = cut_flag("audit: %s merged by the app, not in the ledger: %s"
+                       % (project_id, ", ".join("#%d" % n for n in found)))
+    for number in found:
+        print(audit_notice(registry, number))
+    print("stop: the flag was cut" if cut else "stop: COULD NOT write the stop file")
+    return 1
+
+
+def command_verify(project_id):
+    entries = read_ledger()
+    mismatches = sampling_mismatches(entries, project_id)
+    for number, recorded, expected in mismatches:
+        print("verify: %s #%d is '%s' but recomputes to '%s'" % (project_id, number, recorded, expected))
+    if mismatches:
+        return 1
+    count = sum(1 for e in entries if e["project"] == project_id)
+    print("verify: %s matches (%d entries)" % (project_id, count))
+    return 0
+
+
+def parse_arguments(arguments):
+    """Return a callable for a well formed command line, or None."""
+    if len(arguments) < 2:
+        return None
+    command, project_id, rest = arguments[0], arguments[1], arguments[2:]
+    if not PROJECT_ID_RE.fullmatch(project_id) or ".." in project_id:
+        return None
+    if command == "audit" and not rest:
+        return lambda: command_audit(project_id)
+    if command == "verify" and not rest:
+        return lambda: command_verify(project_id)
+    if command == "result" and len(rest) == 3 and NUMBER_RE.fullmatch(rest[0]) \
+            and rest[1] in ("ok", "ng") and ID_RE.fullmatch(rest[2]):
+        return lambda: command_result(project_id, int(rest[0]), rest[1], rest[2])
+    if command == "reported" and len(rest) == 2 and NUMBER_RE.fullmatch(rest[0]) \
+            and ID_RE.fullmatch(rest[1]):
+        return lambda: command_reported(project_id, int(rest[0]), rest[1])
+    return None
+
+
+def main(argv):
+    run = parse_arguments(argv[1:])
+    if run is None:
+        sys.stderr.write(
+            "usage: %s result <project> <n> ok|ng <message id>\n"
+            "       %s reported <project> <n> <lord report id>\n"
+            "       %s audit <project>\n"
+            "       %s verify <project>\n" % ((NAME,) * 4))
+        return 2
+    try:
+        return run()
+    except (Unreadable, Stopped) as error:
+        sys.stderr.write("ERROR: %s\n" % one_line(error))
+        return 1
+    except Exception as error:
+        sys.stderr.write("ERROR: unexpected %s\n" % type(error).__name__)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

@@ -1,0 +1,294 @@
+#!/usr/bin/python3 -I
+"""dark-merge: merge a pull request that dark-judge calls dark (stage 8).
+
+Usage: dark-merge <project> <pr> [--dry-run]
+
+The order, and any doubt stops before the merge call:
+
+  1. read the registry, the rules and the ledger under the lock
+  2. audit: a pull request merged by the app that the ledger lacks cuts the flag
+  3. ask dark-judge (next to this script) once
+  4. read again, right before the call: 'behind_by' of the head is 0, the rules
+     file is the tracked one in HEAD with 'enabled: true' and lists the
+     project, and there is no stop file
+  5. --dry-run ends here and writes nothing
+  6. the merge call, once, bound to the judged head, squash, with a commit
+     title and message made only from the judged numbers
+  7. read the pull request back
+  8. record it in the ledger and draw the sample (see dark-sample)
+  9. add the labels 'dark' and, for a drawn entry, 'dark-sample'
+
+Standard output is exactly one JSON line. The notices in it are for the lord
+report; this tool writes none. This is a step of the procedure, not a security
+boundary. No path can be replaced through the environment. GitHub is reached
+only through gh-factory next to this script.
+
+Exit status: 0 = merged, or would merge / 1 = not dark, unreadable, stopped or
+rejected / 2 = wrong usage / 3 = uncertain (the merge call was sent; the flag
+is cut).
+"""
+import importlib.machinery
+import importlib.util
+import json
+import os
+import re
+import subprocess
+import sys
+
+NAME = "dark-merge"
+JUDGE_TIMEOUT_SECONDS = 600
+SCRIPT_DIR = os.path.dirname(os.path.realpath(__file__))
+JUDGE = os.path.join(SCRIPT_DIR, "dark-judge")
+LIBRARY = os.path.join(SCRIPT_DIR, "dark-sample")
+CHECK_IDS = ("G1", "G2", "G3", "P1", "P2", "P3", "C1", "C2", "N1", "C3", "C4", "F1",
+             "F1b", "F1c", "F1d", "F1e", "F2", "S1", "S2", "S3", "S4", "S5", "S6", "L1")
+EXIT_CODES = {"merged": 0, "would_merge": 0, "not_dark": 1, "unreadable": 1,
+              "stopped": 1, "rejected": 1, "uncertain": 3}
+
+
+def load_library():
+    """Load dark-sample, which holds the readers, the ledger and the sampling."""
+    sys.dont_write_bytecode = True
+    loader = importlib.machinery.SourceFileLoader("dark_sample", LIBRARY)
+    module = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+    loader.exec_module(module)
+    return module
+
+
+def read_judge(lib, project_id, number, default_branch):
+    """Run dark-judge once and return its object; anything off is unreadable."""
+    try:
+        result = subprocess.run([JUDGE, project_id, str(number)], stdin=subprocess.DEVNULL,
+                                capture_output=True, timeout=JUDGE_TIMEOUT_SECONDS)
+    except (OSError, subprocess.SubprocessError) as error:
+        raise lib.Unreadable("dark-judge did not run: %s" % type(error).__name__)
+
+    def need(condition, what):
+        if not condition:
+            raise lib.Unreadable("dark-judge answer: bad %s" % what)
+
+    need(result.returncode in (0, 1), "exit code %d" % result.returncode)
+    out = result.stdout
+    need(out.endswith(b"\n") and out.count(b"\n") == 1, "output (not exactly one line)")
+    try:
+        answer = lib.strict_json(out.decode("utf-8"))
+    except (UnicodeError, ValueError, RecursionError):
+        raise lib.Unreadable("dark-judge answer: not strict JSON")
+    need(isinstance(answer, dict), "object")
+    need(type(answer.get("version")) is int and answer["version"] == 1, "version")
+    need(answer.get("tool") == "dark-judge", "tool")
+    need(answer.get("project") == project_id, "project")
+    need(type(answer.get("pr")) is int and answer["pr"] == number, "pr")
+    verdict = answer.get("result")
+    need(verdict in ("dark", "not_dark", "unreadable"), "result")
+    need(type(answer.get("dark")) is bool, "dark")
+    need((result.returncode == 0) == (verdict == "dark") == answer["dark"],
+         "agreement of exit code, result and dark")
+    if verdict != "dark":
+        return answer
+
+    checks = answer.get("checks")
+    need(isinstance(checks, list) and all(isinstance(c, dict) and isinstance(c.get("id"), str)
+                                          for c in checks), "checks")
+    need(sorted(c["id"] for c in checks) == sorted(CHECK_IDS), "set of check ids")
+    need(all(c.get("result") == "ok" for c in checks), "checks (not all ok)")
+    for key in ("head_sha", "rules_commit"):
+        need(isinstance(answer.get(key), str) and lib.SHA_RE.fullmatch(answer[key]), key)
+    need(answer.get("reviewed_sha") == answer["head_sha"], "reviewed_sha")
+    need(type(answer.get("issue")) is int and answer["issue"] >= 1, "issue")
+    need(answer.get("base_ref") == default_branch, "base_ref")
+    need(lib.parse_time(answer.get("judged_at"), lib.OFFSET_TIME_RE) is not None, "judged_at")
+    return answer
+
+
+def not_dark_reason(answer):
+    checks = answer.get("checks")
+    failed = []
+    if isinstance(checks, list):
+        failed = [str(c.get("id")) for c in checks if isinstance(c, dict) and c.get("result") != "ok"]
+    return "dark-judge says %s (%s)" % (answer["result"], ", ".join(failed) or "no failed check listed")
+
+
+def check_before_merge(lib, registry, answer):
+    """The last reads: network first, the local stop last."""
+    # (the S2 seat of the T0 contract: to be filled after the CI attestation design)
+    path = lib.api_path(registry, "compare/%s...%s" % (registry["default_branch"], answer["head_sha"]))
+    _, body = lib.api_get(registry["id"], path)
+    behind = body.get("behind_by") if isinstance(body, dict) else None
+    if type(behind) is not int:
+        raise lib.Unreadable("cannot read 'behind_by' of the head")
+    if behind != 0:
+        raise lib.Stopped("the head is behind %s by %d" % (registry["default_branch"], behind))
+    data, rules = lib.load_rules()
+    lib.require_committed_rules(data)
+    if rules["enabled"] is not True:
+        raise lib.Stopped("the flag is off")
+    if registry["id"] not in rules["products"]:
+        raise lib.Stopped("the rules do not list the project")
+    if lib.stop_present():
+        raise lib.Stopped("the stop file is in place")
+
+
+def merge_call(lib, registry, number, answer):
+    """Send the merge once. Return the HTTP status, or None when there is none."""
+    issue = answer["issue"]
+    fields = (
+        "sha=%s" % answer["head_sha"],
+        "merge_method=squash",
+        # fixed text: GitHub must not build the commit from the pull request words
+        "commit_title=chore: merge contract #%d (#%d)" % (issue, number),
+        "commit_message=Closes #%d" % issue,
+    )
+    _, status, _, _ = lib.gh_call(registry["id"], "PUT",
+                                  lib.api_path(registry, "pulls/%d/merge" % number), fields)
+    return status
+
+
+def read_back(lib, registry, number):
+    try:
+        _, body = lib.api_get(registry["id"], lib.api_path(registry, "pulls/%d" % number))
+    except lib.Unreadable:
+        return None
+    return body if isinstance(body, dict) and body.get("number") == number else None
+
+
+def is_our_merge(lib, registry, body, head_sha):
+    if body is None or body.get("merged") is not True:
+        return False
+    merger, head, sha = body.get("merged_by"), body.get("head"), body.get("merge_commit_sha")
+    return (isinstance(merger, dict) and merger.get("login") == registry["app_login"]
+            and isinstance(head, dict) and head.get("sha") == head_sha
+            and isinstance(sha, str) and lib.SHA_RE.fullmatch(sha) is not None
+            and lib.parse_time(body.get("merged_at"), lib.GITHUB_TIME_RE) is not None)
+
+
+def add_label(lib, registry, number, label, notices):
+    try:
+        code, status, _, _ = lib.gh_call(registry["id"], "POST",
+                                         lib.api_path(registry, "issues/%d/labels" % number),
+                                         ("labels[]=%s" % label,))
+    except Exception:
+        code, status = None, None
+    if code != 0 or status != 200:
+        notices.append("label: could not add '%s' to %s PR #%d (status %s)"
+                       % (label, registry["id"], number, status))
+
+
+def record(lib, registry, number, answer, body, state):
+    entries, entry, drawn, older = lib.add_entry(lib.read_ledger(), {
+        "project": registry["id"],
+        "pr": number,
+        "issue": answer["issue"],
+        "head_sha": answer["head_sha"],
+        "merge_sha": body["merge_commit_sha"],
+        "merged_at": body["merged_at"],
+        "judged_at": answer["judged_at"],
+        "rules_commit": answer["rules_commit"],
+    })
+    lib.write_ledger(entries)
+    state["ledger_n"] = entry["n"]
+    if drawn is not None:
+        state["notices"].append("sample: %s #%d %s" % (registry["id"], drawn["n"],
+                                                       lib.pr_url(registry, drawn["pr"])))
+    if older:
+        reason = "sample: %s has unread samples (%s) at the next draw" % (
+            registry["id"], ", ".join("#%d" % e["n"] for e in older))
+        cut = lib.cut_flag(reason)
+        state["notices"].append(lib.one_line(
+            reason + ("; the flag was cut" if cut else "; COULD NOT write the stop file")))
+    add_label(lib, registry, number, "dark", state["notices"])
+    if drawn is not None:
+        add_label(lib, registry, drawn["pr"], "dark-sample", state["notices"])
+
+
+def run(lib, project_id, number, dry_run, state):
+    """Return (outcome, reason)."""
+    registry = lib.load_registry(project_id)
+    _, rules = lib.load_rules()
+    # held until the process ends, so that an uncertain run cuts the flag under it
+    state["lock"] = lib.take_lock()
+    entries = lib.read_ledger()
+
+    found = lib.audit(registry, rules, entries)
+    if found:
+        state["notices"].extend(lib.audit_notice(registry, n) for n in found)
+        if dry_run:
+            state["notices"].append("stop: dry run, the stop file was not written")
+        elif lib.cut_flag("audit: %s merged by the app, not in the ledger: %s"
+                          % (project_id, ", ".join("#%d" % n for n in found))):
+            state["notices"].append("stop: the flag was cut by the audit of %s" % project_id)
+        else:
+            state["notices"].append("stop: COULD NOT write the stop file")
+        return "stopped", "the audit found a merge by the app that the ledger lacks"
+
+    answer = read_judge(lib, project_id, number, registry["default_branch"])
+    state["judge"] = answer
+    if answer["result"] != "dark":
+        return answer["result"], not_dark_reason(answer)
+    if any(e["project"] == project_id and e["pr"] == number for e in entries):
+        raise lib.Stopped("the ledger already has this pull request")
+    if lib.sampling_mismatches(entries, project_id):
+        raise lib.Stopped("the ledger sampling does not recompute (see dark-sample verify)")
+
+    check_before_merge(lib, registry, answer)
+    if dry_run:
+        return "would_merge", "every check passed; dry run, nothing was written"
+
+    state["sent"] = True
+    status = merge_call(lib, registry, number, answer)
+    body = read_back(lib, registry, number)
+    if is_our_merge(lib, registry, body, answer["head_sha"]):
+        record(lib, registry, number, answer, body, state)
+        return "merged", "merged and recorded"
+    if status is not None and 400 <= status < 500 and body is not None and body.get("merged") is False:
+        return "rejected", "GitHub refused the merge with status %d; not retried" % status
+    return "uncertain", "the merge call was sent (status %s) and the read back does not confirm it" % status
+
+
+def main(argv):
+    arguments = argv[1:]
+    dry_run = len(arguments) == 3 and arguments[2] == "--dry-run"
+    if not (len(arguments) == 2 or dry_run) \
+            or not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9._-]*", arguments[0]) or ".." in arguments[0] \
+            or not re.fullmatch(r"[1-9][0-9]{0,8}", arguments[1]):
+        sys.stderr.write("usage: %s <project> <pr> [--dry-run]\n" % NAME)
+        return 2
+    project_id, number = arguments[0], int(arguments[1])
+    state = {"judge": None, "notices": [], "ledger_n": None, "sent": False}
+    lib = None
+    try:
+        lib = load_library()
+        outcome, reason = run(lib, project_id, number, dry_run, state)
+    except BaseException as error:  # every failure still ends in one JSON line
+        if lib is not None and isinstance(error, lib.Stopped):
+            outcome, reason = "stopped", str(error)
+        elif lib is not None and isinstance(error, lib.Unreadable):
+            outcome, reason = "unreadable", str(error)
+        else:
+            outcome, reason = "unreadable", "unexpected %s" % type(error).__name__
+        if state["sent"]:
+            if state["ledger_n"] is not None:
+                outcome, reason = "merged", "merged and recorded; a later step failed: %s" % reason
+                state["notices"].append("after: a step after the ledger write failed for %s PR #%d"
+                                        % (project_id, number))
+            else:
+                outcome, reason = "uncertain", "the merge call was sent; then: %s" % reason
+
+    if outcome == "uncertain":
+        message = "uncertain: %s PR #%d: the merge call was sent and the outcome is not recorded" % (
+            project_id, number)
+        cut = lib.cut_flag(message)
+        state["notices"].append(message + ("; the flag was cut" if cut else "; COULD NOT write the stop file"))
+        sys.stderr.write("%s: the merge call was sent; %s\n" % (NAME, " ".join(reason.split())[:300]))
+
+    print(json.dumps({
+        "version": 1, "tool": NAME, "project": project_id, "pr": number, "dry_run": dry_run,
+        "outcome": outcome, "reason": " ".join(str(reason).split())[:300],
+        "ledger_n": state["ledger_n"], "judge": state["judge"],
+        "notices": [" ".join(n.split())[:300] for n in state["notices"]],
+    }, separators=(",", ":")))
+    return EXIT_CODES[outcome]
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

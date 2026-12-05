@@ -1,0 +1,76 @@
+#!/usr/bin/python3 -I
+"""A stand-in for gh-factory, copied next to dark-merge in a throwaway root.
+
+It serves <root>/fake/state.json and appends every call to <root>/fake/calls.jsonl.
+Nothing leaves the machine.
+"""
+import json
+import os
+import re
+import sys
+
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
+STATE = os.path.join(ROOT, "fake", "state.json")
+CALLS = os.path.join(ROOT, "fake", "calls.jsonl")
+PREFIX = "repos/example-owner/demo-app/"
+
+
+def respond(status, body, extra=(), code=0):
+    sys.stdout.write("HTTP/2.0 %s\n" % status)
+    sys.stdout.write("Content-Type: application/json\r\n")
+    for line in extra:
+        sys.stdout.write(line + "\r\n")
+    sys.stdout.write("\r\n")
+    sys.stdout.write(body if isinstance(body, str) else json.dumps(body))
+    sys.exit(code)
+
+
+arguments = sys.argv[1:]
+with open(CALLS, "a", encoding="utf-8") as handle:
+    handle.write(json.dumps(arguments) + "\n")
+if arguments[:4] != ["demo", "api", "--include", "--method"] or len(arguments) < 6:
+    sys.stderr.write("fake gh-factory: unexpected call\n")
+    sys.exit(64)
+method, path = arguments[4], arguments[5]
+with open(STATE, encoding="utf-8") as handle:
+    state = json.load(handle)
+if not path.startswith(PREFIX):
+    sys.exit(64)
+tail = path[len(PREFIX):]
+
+if method == "GET" and any(re.search(p, tail) for p in state["fail"]):
+    respond("502 Bad Gateway", {}, code=1)
+
+if method == "GET":
+    match = re.fullmatch(r"pulls\?state=closed&base=main&per_page=100&page=([0-9]+)", tail)
+    if match:
+        page, pages = int(match.group(1)), state["closed_pages"]
+        link = 'Link: <https://api.example.invalid/x?page=0>; rel="next"'
+        if state["endless"]:
+            respond("200 OK", pages[0], [link])
+        respond("200 OK", pages[page - 1], [link] if page < len(pages) else [])
+    match = re.fullmatch(r"pulls/([0-9]+)", tail)
+    if match and match.group(1) in state["pulls"]:
+        respond("200 OK", state["pulls"][match.group(1)])
+    if re.fullmatch(r"compare/main\.\.\.[0-9a-f]{40}", tail):
+        respond("200 OK", state["compare"])
+    respond("404 Not Found", {"message": "Not Found"}, code=1)
+
+match = re.fullmatch(r"pulls/([0-9]+)/merge", tail)
+if method == "PUT" and match:
+    merge = state["merge"]
+    if merge["apply"] is not None:
+        state["pulls"][match.group(1)].update(merge["apply"])
+    state["fail"] += merge["fail_after"]
+    with open(STATE, "w", encoding="utf-8") as handle:
+        json.dump(state, handle)
+    if merge["status"] is None:
+        sys.exit(1)  # nothing came back, as with a cut connection
+    respond(merge["status"], merge["body"], code=merge["exit"])
+
+if method == "POST" and re.fullmatch(r"issues/[0-9]+/labels", tail):
+    status = state["labels_status"]
+    respond(status, [], code=0 if status.startswith("200") else 1)
+
+sys.stderr.write("fake gh-factory: unknown call: %s %s\n" % (method, tail))
+sys.exit(64)
