@@ -241,6 +241,19 @@ scripts/seo_qc.sh
 !tests/factory/stage7_metrics_fixtures/fake-gh
 !tests/factory/stage7_metrics_fixtures/github.json
 !tests/factory/product_template.bats
+!scripts/factory/dark-judge
+!scripts/factory/dark-rules.yaml
+!scripts/factory/dark-merge
+!scripts/factory/dark-sample
+!tests/factory/dark_judge.bats
+!tests/factory/dark_judge_fixtures/
+!tests/factory/dark_judge_fixtures/fake-gh-factory
+!tests/factory/dark_judge_fixtures/github.json
+!tests/factory/dark_merge.bats
+!tests/factory/dark_merge_fixtures/
+!tests/factory/dark_merge_fixtures/fake-gh-factory
+!tests/factory/dark_merge_fixtures/fake-dark-judge
+!tests/factory/dark_merge_fixtures/github.json
 
 
 # SayTask (sample template only, not actual data)
@@ -375,6 +388,7 @@ tests/specs/osato_lms_*
 !mandate/verifiers.md
 !mandate/approval_queue.md
 !mandate/weekly_distill.md
+!mandate/dark_ledger.yaml
 
 .claude/settings.local.json
 
