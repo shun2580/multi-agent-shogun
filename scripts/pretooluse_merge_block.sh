@@ -2,22 +2,28 @@
 # PreToolUse hook (Bash): deny direct pull request merge calls typed into the shell.
 #
 # Denied forms, whether sent with gh, scripts/factory/gh-factory, curl or another program:
-#   - gh pr merge (also with --auto, and with -R/--repo before or after "pr")
+#   - gh pr merge (also with --auto, and with -R/--repo before or after "pr"), also written as
+#     separate quoted list items as in a subprocess argument list
+#   - gh alias set / gh alias import whose definition holds pr merge or one of the API forms below
+#     (judged at definition time: the later call by alias name carries none of these words)
 #   - REST pulls/<n>/merge (every method: read the merge state from pulls/<n> instead)
-#   - REST repos/<owner>/<repo>/merges (the branch merge API)
-#   - GraphQL mergePullRequest and enablePullRequestAutoMerge
+#   - REST repos/<owner>/<repo>/merges (the branch merge API) and .../merge-upstream
+#   - GraphQL mergePullRequest, enablePullRequestAutoMerge, mergeBranch and enqueuePullRequest
+#   - GNU sed running commands (the e command or the e flag of s) when the word merge is in the sed
+#     call, or anywhere in the call when its input or script comes from a pipe, substitution or variable
 #
-# Not denied: commands that only read or carry text (grep, cat, git log, echo, gh pr view,
+# Not denied: commands that only read or carry text (grep, cat, git log, echo, plain sed, gh pr view,
 # gh pr comment, the repository's message scripts and so on). Those words are executed after all
 # when they reach a shell, eval, "$( )", backticks, a pipe into a shell or into xargs, or a request
 # body read from stdin, and are then judged. A program that is not on the read-only list is judged
 # (closed side).
 #
 # Limits: this is a guard against mistakes, not a boundary. Only the command string of the Bash tool
-# is inspected. A call made inside a script file, a request body or query read from a file, a name
-# assembled from variables, and other tools are not seen. The boundary is the separation of
-# credentials and the server side rules. A script that merges after its own checks calls the API
-# from inside the script and is therefore not affected.
+# is inspected. A call made inside a script file (also a sed script or alias list read from a file),
+# a request body or query read from a file, a name assembled from variables, an alias that holds only
+# a part of the call, and other tools are not seen. The boundary is the separation of credentials and
+# the server side rules. A script that merges after its own checks calls the API from inside the
+# script and is therefore not affected.
 #
 # features.pr_merge_block_enabled is off|observe|enforce:
 #   off     ... disabled (early return, python is not started)
@@ -62,9 +68,9 @@ if [ -n "$TOOL_NAME" ] && [ "$TOOL_NAME" != "Bash" ]; then
     exit 0
 fi
 
-# ---- early return 3: every denied form contains "merge" or "Merge" ----
+# ---- early return 3: every denied form contains one of these words ----
 case "$INPUT" in
-    *merge*|*Merge*) ;;
+    *merge*|*Merge*|*enqueuePullRequest*) ;;
     *) exit 0 ;;
 esac
 
@@ -77,10 +83,17 @@ import re
 import sys
 
 PULL_MERGE_RE = re.compile(r"pulls/[^/\s]+/merge(?![\w-])")
-BRANCH_MERGES_RE = re.compile(r"(?:repos/(?:[^/\s]+/){1,2}|repositories/[^/\s]+/)merges(?![\w-])")
-GRAPHQL_RE = re.compile(r"\b(mergePullRequest|enablePullRequestAutoMerge)\b")
+_REPO_PATH = r"(?:repos/(?:[^/\s]+/){1,2}|repositories/[^/\s]+/)"
+BRANCH_MERGES_RE = re.compile(_REPO_PATH + r"merges(?![\w-])")
+UPSTREAM_RE = re.compile(_REPO_PATH + r"merge-upstream(?![\w-])")
+GRAPHQL_RE = re.compile(r"\b(mergePullRequest|enablePullRequestAutoMerge|mergeBranch|enqueuePullRequest)\b")
 _REPO_FLAG = r"(?:\s+(?:-R|--repo)(?:\s+|=)?\S+)*"
-PR_MERGE_RE = re.compile(r"\bgh(?:-factory\s+\S+)?" + _REPO_FLAG + r"\s+pr" + _REPO_FLAG + r"\s+merge(?![\w-])")
+_PR_THEN_MERGE = r"pr" + _REPO_FLAG + r"\s+merge(?![\w-])"
+PR_MERGE_RE = re.compile(r"\bgh(?:-factory\s+\S+)?" + _REPO_FLAG + r"\s+" + _PR_THEN_MERGE)
+ALIAS_PR_MERGE_RE = re.compile(r"(?<![\w-])" + _PR_THEN_MERGE)
+# the same words as separate quoted items: ["gh", "pr", "merge"], with or without a repository flag
+LIST_PR_MERGE_RE = re.compile(
+    r"""["']pr["']\s*,\s*(?:["'](?:-R|--repo)(?:=[^"']*["']\s*,\s*|["']\s*,[^,]*,\s*))*["']merge["']""")
 
 
 def api_form(text):
@@ -88,6 +101,8 @@ def api_form(text):
         return "REST pulls/<n>/merge"
     if BRANCH_MERGES_RE.search(text):
         return "REST repos/<owner>/<repo>/merges"
+    if UPSTREAM_RE.search(text):
+        return "REST repos/<owner>/<repo>/merge-upstream"
     m = GRAPHQL_RE.search(text)
     if m:
         return "GraphQL " + m.group(1)
@@ -97,6 +112,8 @@ def api_form(text):
 def any_form(text):
     if PR_MERGE_RE.search(text):
         return "gh pr merge"
+    if LIST_PR_MERGE_RE.search(text):
+        return "gh pr merge as list items"
     return api_form(text)
 
 
@@ -298,6 +315,7 @@ def read_shell(src, i, closing, out, depth):
 
 # ---- judging the commands ----
 SHELLS = {"bash", "sh", "zsh", "dash", "ksh"}
+INTERPRETER_RE = re.compile(r"python[\d.]*|node|nodejs|ruby|perl")
 KEYWORDS = {"if", "then", "elif", "else", "fi", "do", "done", "while", "until", "!", "{", "}", "time", "coproc"}
 # wrapper -> (its flags that take a value, its own positional arguments before the wrapped command)
 WRAPPERS = {
@@ -350,6 +368,141 @@ def reads_body_from_stdin(args):
         if a in ("--input", "--body-file", "-K", "--config", "-T", "--upload-file") and args[k + 1:k + 2] == ["-"]:
             return True
     return False
+
+
+def all_text(cmds):
+    return " ".join(" ".join(c.words + c.stdin_texts) for c in cmds)
+
+
+def alias_form(rest, cmd, seen):
+    """rest: the arguments after "alias set" or "alias import". The definition itself is judged."""
+    rest = [a for a in rest if a not in ("-s", "--shell", "--clobber")]
+    texts = rest + [" ".join(rest)] + cmd.stdin_texts
+    if any(a == "-" or a.startswith("$") for a in rest):
+        # the definition comes from stdin or a variable: judge what could have produced it
+        texts.append(all_text(seen["all"] if cmd.piped_in or any("$" in a for a in rest) else [cmd]))
+    for text in texts:
+        flat = re.sub(r"[\"'\\]", "", text)
+        form = "pr merge" if ALIAS_PR_MERGE_RE.search(flat) else api_form(flat)
+        if form:
+            return "gh alias holding " + form
+    return None
+
+
+def alias_args(args):
+    """The arguments after "alias set" or "alias import", or None."""
+    for k, a in enumerate(args):
+        if a == "alias":
+            for j in range(k + 1, len(args)):
+                if not args[j].startswith("-"):
+                    return args[j + 1:] if args[j] in ("set", "import") else None
+    return None
+
+
+def sed_program(args):
+    """The script given on the command line, and whether a script file is read from stdin."""
+    scripts = []
+    operands = []
+    explicit = False
+    from_stdin = False
+    k = 0
+    while k < len(args):
+        a = args[k]
+        kind = value = None
+        if a == "--":
+            operands.extend(args[k + 1:])
+            break
+        if a.startswith("--"):
+            opt, eq, val = a.partition("=")
+            if len(opt) > 2 and "--expression".startswith(opt):
+                kind = "e"
+            elif len(opt) > 3 and "--file".startswith(opt):
+                kind = "f"
+            if kind:
+                if not eq:
+                    k += 1
+                    val = args[k] if k < len(args) else ""
+                value = val
+        elif a.startswith("-") and len(a) > 1:
+            for j in range(1, len(a)):
+                if a[j] == "i":
+                    break  # the rest is the backup suffix
+                if a[j] in "efl":
+                    kind, value = a[j], a[j + 1:]
+                    if not value:
+                        k += 1
+                        value = args[k] if k < len(args) else ""
+                    break
+        else:
+            operands.append(a)
+        if kind == "e":
+            scripts.append(value)
+            explicit = True
+        elif kind == "f":
+            explicit = True
+            from_stdin = from_stdin or value in ("-", "/dev/stdin") or SUB in value
+        k += 1
+    if not explicit and operands:
+        scripts.append(operands[0])
+    return "\n".join(scripts), from_stdin
+
+
+def sed_runs_commands(script):
+    """True when a GNU sed script has the e command or an s command with the e flag."""
+    n = len(script)
+
+    def after(i, delim):
+        while i < n and script[i] != delim:
+            i += 2 if script[i] == "\\" else 1
+        return i + 1
+
+    def upto(i, stops):
+        while i < n and script[i] not in stops:
+            i += 1
+        return i
+
+    i = 0
+    while i < n:
+        c = script[i]
+        # separators and addresses
+        if c in " \t\r\n;{}$,+~!IM" or c.isdigit():
+            i += 1
+        elif c == "/":
+            i = after(i + 1, "/")
+        elif c == "\\" and i + 1 < n:
+            i = after(i + 2, script[i + 1])
+        elif c == "#":
+            i = upto(i, "\n")
+        elif c == "e":
+            return True
+        elif c in "sy" and i + 1 < n:
+            delim = script[i + 1]
+            i = after(after(i + 2, delim), delim)
+            while c == "s" and i < n and script[i] not in ";\n}#":
+                if script[i] == "e":
+                    return True
+                i = upto(i, "\n") if script[i] == "w" else i + 1
+        elif c in "aic":
+            i = upto(i + 1, "\n")
+            while i < n and script[i - 1] == "\\":
+                i = upto(i + 1, "\n")
+        elif c in "rRwW":
+            i = upto(i + 1, "\n")
+        elif c in "btT:":
+            i = upto(i + 1, ";\n")
+        else:
+            i += 1
+    return False
+
+
+def sed_form(args, cmd, seen):
+    script, from_stdin = sed_program(args)
+    if not (from_stdin or sed_runs_commands(script)):
+        return None
+    fed = cmd.piped_in or cmd.procsub or any("$" in a for a in args)
+    if "merge" in all_text(seen["all"] if fed else [cmd]).lower():
+        return "sed running commands with the word merge"
+    return None
 
 
 def judge_text(text, seen, depth):
@@ -434,6 +587,9 @@ def judge_command(cmd, words, seen, depth):
 
     if via_xargs and cmd.piped_in and not is_text_only(name):
         seen["stdin_runs"] = True
+    if cmd.piped_in and INTERPRETER_RE.fullmatch(name) and all(
+            a.startswith("-") and a not in ("-c", "-e", "-m") for a in args):
+        seen["stdin_runs"] = True  # an interpreter that reads its program from the pipe
 
     if name == "find":
         for k, a in enumerate(args):
@@ -450,6 +606,9 @@ def judge_command(cmd, words, seen, depth):
             return "gh pr merge"
         if pos and "$" in pos[0] and "merge" in pos[1:]:
             return "gh <variable> merge"
+        if pos[:1] == ["alias"]:
+            rest = alias_args(gh_args)
+            return None if rest is None else alias_form(rest, cmd, seen)
         # only "gh api" (or an unknown subcommand) can reach an arbitrary endpoint
         if pos and pos[0] != "api" and "$" not in pos[0]:
             return None
@@ -458,6 +617,15 @@ def judge_command(cmd, words, seen, depth):
             pos = positionals(args)
             if any(pos[k:k + 2] == ["pr", "merge"] for k in (0, 1)):
                 return "<variable> pr merge"
+            rest = alias_args(args)
+            if rest is not None:
+                hit = alias_form(rest, cmd, seen)
+                if hit:
+                    return hit
+        if name in ("sed", "gsed"):
+            hit = sed_form(args, cmd, seen)
+            if hit:
+                return hit
         runs_text = (name == "awk" and any("system(" in a or "getline" in a for a in args)) or (
             name == "git" and any("alias." in a for a in args))
         if is_text_only(name) and not runs_text:
@@ -484,7 +652,7 @@ def judge(command):
     if hit or not seen["stdin_runs"]:
         return hit
     # some text is executed or sent from stdin: judge everything that could have produced it
-    return any_form(" ".join(" ".join(c.words + c.stdin_texts) for c in seen["all"]))
+    return any_form(all_text(seen["all"]))
 
 
 payload = json.load(sys.stdin)
@@ -516,8 +684,11 @@ if [ "$PY_EXIT" -ne 0 ]; then
     # the input is raw JSON here: turn escaped tabs and newlines into blanks and drop quotes
     FLAT="$(printf '%s' "$INPUT" | sed -e 's/\\[tn]/ /g' -e 's/\\"//g' -e "s/'//g")"
     FALLBACK_RE='pulls/[^/"[:space:]]+/merge([^[:alnum:]_-]|$)'
-    FALLBACK_RE+='|(repos|repositories)/([^/"[:space:]]+/){1,2}merges([^[:alnum:]_-]|$)'
-    FALLBACK_RE+='|mergePullRequest|enablePullRequestAutoMerge'
+    FALLBACK_RE+='|(repos|repositories)/([^/"[:space:]]+/){1,2}(merges|merge-upstream)([^[:alnum:]_-]|$)'
+    FALLBACK_RE+='|mergePullRequest|enablePullRequestAutoMerge|mergeBranch|enqueuePullRequest'
+    # quotes are already gone, so list items look like: pr, merge
+    FALLBACK_RE+='|(^|[^[:alnum:]_-])pr[[:space:]]*,[[:space:]]*merge([^[:alnum:]_-]|$)'
+    FALLBACK_RE+='|alias[[:space:]]+(set|import)[[:space:]](.*[^[:alnum:]_-])?pr[[:space:]]+merge([^[:alnum:]_-]|$)'
     FALLBACK_RE+='|gh(-factory[[:space:]]+[^[:space:]]+)?([[:space:]]+(-R|--repo)[=[:space:]]*[^[:space:]]+)*[[:space:]]+pr([[:space:]]+(-R|--repo)[=[:space:]]*[^[:space:]]+)*[[:space:]]+merge([^[:alnum:]_-]|$)'
     if [ "$MODE" = "enforce" ] && printf '%s' "$FLAT" | grep -qE "$FALLBACK_RE"; then
         log_line "FAIL-CLOSED-DENY mode=$MODE session=$SESSION_ID exit=$PY_EXIT err=$ERR_MSG"

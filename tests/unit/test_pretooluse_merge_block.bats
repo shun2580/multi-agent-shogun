@@ -158,7 +158,91 @@ allowed() { # command...
     [ "$output" -eq 1 ]
 }
 
+# ---- denied: definitions, sed that runs commands, list items and the neighbouring APIs ----
+
+@test "deny: gh alias set whose definition holds a merge call" {
+    denied "gh alias set pm 'pr merge'" \
+        'gh alias set pm "pr merge --squash"' \
+        "gh alias set --clobber pm 'pr -R owner/repo merge'" \
+        "gh alias set --shell pm 'gh pr merge \"\$1\"'" \
+        "gh alias set pm '!gh pr \"merge\" \$1'" \
+        "gh alias set mg 'api -X PUT repos/{owner}/{repo}/pulls/\$1/merge'" \
+        "gh alias set mb 'api repos/owner/repo/merges -f base=main'" \
+        "gh alias set gq 'api graphql -f query=mutation{mergePullRequest(input:{})}'" \
+        "scripts/factory/gh-factory demo alias set pm 'pr merge'" \
+        "\$GH alias set pm 'pr merge'" \
+        "bash -c \"gh alias set pm 'pr merge'\"" \
+        "echo 'pr merge' | gh alias set pm -" \
+        $'gh alias set pm - <<EOF\npr merge\nEOF' \
+        $'gh alias import - <<EOF\npm: pr merge\nEOF' \
+        "D='pr merge'; gh alias set pm \"\$D\""
+}
+
+@test "deny: GNU sed that runs commands when the word merge is there" {
+    denied "sed -n '1e gh pr merge 14' notes.txt" \
+        "sed 's/.*/gh pr merge 14/e' notes.txt" \
+        "sed -E 's#x#gh pr merge 14#ge' notes.txt" \
+        "sed -ne '\$e gh pr merge 14' notes.txt" \
+        "sed -n -e p -e '/^go/{e gh pr merge 14' -e '}' notes.txt" \
+        "sed --expression='1e gh pr merge 14' notes.txt" \
+        "echo 'gh pr merge 14' | sed -n e" \
+        "sed -n e <<< 'gh pr merge 14'" \
+        "echo 'merge 14' | sed 's/^/gh pr /e'" \
+        "sed 's/^/gh pr /e' <<< 'merge 14'" \
+        "V=merge; echo 14 | sed \"s/^/gh pr \$V /e\"" \
+        "echo '1e gh pr merge 14' | sed -f - notes.txt" \
+        "find . -name x -exec sed '1e gh pr merge 14' {} \\;"
+}
+
+@test "deny: the words as separate list items for another program" {
+    denied "python3 -c \"import subprocess; subprocess.run(['gh','pr','merge','14'])\"" \
+        "python3 -c 'import subprocess; subprocess.run([\"gh\", \"pr\", \"merge\"])'" \
+        $'python3 - <<\'EOF\'\nsubprocess.check_call([\n    "gh", "pr",\n    "merge", "14",\n])\nEOF' \
+        "python3 -c \"run(['gh', 'pr', '-R', 'owner/repo', 'merge', '14'])\"" \
+        "python3 -c \"run(['gh', 'pr', '--repo=owner/repo', 'merge'])\"" \
+        "node -e \"spawnSync('gh', ['pr', 'merge', '14'])\"" \
+        $'cat <<\'EOF\' | python3\nrun(["gh", "pr", "merge"])\nEOF'
+}
+
+@test "deny: merge-upstream, GraphQL mergeBranch and enqueuePullRequest" {
+    denied 'gh api -X POST repos/owner/repo/merge-upstream -f branch=main' \
+        'curl -X POST https://api.github.com/repos/owner/repo/merge-upstream' \
+        'scripts/factory/gh-factory demo api repos/$REPO/merge-upstream -f branch=main' \
+        "gh api graphql -f query='mutation{mergeBranch(input:{})}'" \
+        "gh api graphql -f query='mutation{enqueuePullRequest(input:{pullRequestId:\"X\"}){clientMutationId}}'" \
+        "curl https://api.github.com/graphql -d '{\"query\":\"mutation{enqueuePullRequest(input:{})}\"}'" \
+        "gh alias set up 'api -X POST repos/owner/repo/merge-upstream'" \
+        "gh alias set q 'api graphql -f query=mutation{enqueuePullRequest(input:{})}'"
+}
+
 # ---- allowed ----
+
+@test "allow: look-alikes of the definition, sed and list forms" {
+    allowed 'gh alias list' \
+        'gh alias list | grep merge' \
+        'gh alias delete merge-helper' \
+        "gh alias set mine 'pr list --state merged'" \
+        "gh alias set st 'pr view --json mergeable'" \
+        "grep -rn \"alias set pm 'pr merge'\" docs" \
+        "sed 's/merge/join/g' docs/a.md" \
+        "sed -i 's/merge/join/' docs/a.md" \
+        "sed -i.bak -E 's|(merge) me|\\1 e|2' docs/a.md" \
+        "sed -n '/gh pr merge/,/^end/p' docs/a.md" \
+        "sed -e 's/e/E/' -e '/merge/d' docs/a.md" \
+        "sed '/merge/a text here' docs/a.md" \
+        "sed -n '/merge/{p;q}' docs/a.md" \
+        "sed 's/merge/x/w out.e' docs/a.md" \
+        "git log --merges | sed -n '1,5p'" \
+        "sed -n '1e date' notes.txt; git log --merges" \
+        "grep -n \"['gh','pr','merge']\" tests/a.py" \
+        "python3 -c \"run(['gh','pr','view','14','--json','mergeable'])\"" \
+        "python3 -c \"run(['gh','pr','list','--state','merged'])\"" \
+        "cat docs/merges.json | python3 -m json.tool" \
+        "git log --merges | python3 -c 'import sys; print(sys.stdin.read())'" \
+        "grep -rn 'mergeBranch\\|enqueuePullRequest\\|merge-upstream' docs" \
+        'git log --grep enqueuePullRequest' \
+        'gh api repos/owner/repo/pulls/14 --jq .merge_commit_sha'
+}
 
 @test "allow: reading documents with grep, rg, cat, sed and git" {
     allowed 'grep -n "pulls/14/merge" docs/factory-design.md' \
@@ -257,15 +341,20 @@ allowed() { # command...
              'scripts/factory/gh-factory demo pr "merge" 14' \
              'curl -X POST https://api.github.com/repos/o/r/merges' \
              'gh api graphql -f query=mergePullRequest' \
-             'gh api graphql -f query=enablePullRequestAutoMerge'; do
+             'gh api graphql -f query=enablePullRequestAutoMerge' \
+             'gh api repos/o/r/merge-upstream -f branch=main' \
+             'gh api graphql -f query=mergeBranch' \
+             'gh api graphql -f query=enqueuePullRequest' \
+             "gh alias set pm 'pr merge'" \
+             "python3 -c \"run(['gh', 'pr', 'merge'])\""; do
         hook "$c"
         [[ "$output" == *'"permissionDecision":"deny"'* ]] || { echo "not denied: $c -> $output"; return 1; }
     done
-    allowed 'git log --merges' 'gh pr view 14 --json mergeable'
+    allowed 'git log --merges' 'gh pr view 14 --json mergeable' 'gh alias list | grep merge'
     run grep -c 'FAIL-CLOSED-DENY' "$LOG_FILE"
-    [ "$output" -eq 6 ]
+    [ "$output" -eq 11 ]
     run grep -c 'FAIL-OPEN' "$LOG_FILE"
-    [ "$output" -eq 2 ]
+    [ "$output" -eq 3 ]
 }
 
 @test "internal failure in observe: lets the call through" {
