@@ -6,7 +6,7 @@
 
 - 対象: デフォルトブランチ(`~DEFAULT_BRANCH`)。有効(active)。
 - ルール: 削除の禁止、非 fast-forward の禁止、プルリクエスト必須(承認 0 人・Code Owner のレビュー必須・squash のみ)。
-- bypass: リポジトリの役割 `actor_id: 5` を常時 bypass。App は入れない。必須ステータスチェックは `ci-attest`(出し手は審の App `shun2580-factory-reviewer`・integration_id 6052903。[`reviewer-interface.md`](reviewer-interface.md) の 9)の 1 つだけで、他の必須はこの JSON に入れない(段階 5 で足す)。一度も走っていない `ci-attest` を含む JSON が読み込めるかは確かめていない。欠けて読み込まれたら、足してから保存する。
+- bypass: リポジトリの役割 `actor_id: 5` を常時 bypass。App は入れない。必須ステータスチェックは 4 つで、`templates/factory-product/ruleset-main.json` と同じ: `ci`・`security`(出し手は GitHub Actions・integration_id 15368)と `ai-review`・`ci-attest`(出し手は審の App `shun2580-factory-reviewer`・integration_id 6052903。[`reviewer-interface.md`](reviewer-interface.md) の 9)。一度も走っていない status を含む JSON が読み込めるかは確かめていない。4 つのどれかが欠けて読み込まれたら、足してから保存する。
 
 ## 出典
 
@@ -18,4 +18,4 @@
 ## 取り込みの手順
 
 1. 新しい repo を作り、画面の「Import a ruleset」からこの JSON を読み込む(画面の経路は GitHub の版で変わることがある)。
-2. 画面で内容(名前・対象・ルール・bypass)を確かめてから保存する。
+2. 画面で内容(名前・対象・ルール・必須の 4 つと出し手・bypass)を確かめてから保存する。
