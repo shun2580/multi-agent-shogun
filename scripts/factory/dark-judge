@@ -5,9 +5,10 @@ Usage: dark-judge <project_id> <pull request number>
 
 24 conditions are judged, all of them every time. The pull request is "dark"
 only when every one of them is ok. A condition that cannot be read, that reads
-two ways or that has an unknown shape is 'unreadable', never ok. S2 (matching
-the check runs with real workflow runs) is not defined yet and is always
-unreadable, so this version never answers 'dark'.
+two ways or that has an unknown shape is 'unreadable', never ok. S2 does not
+match the check runs with the workflow runs itself: it reads the 'ci-attest'
+status that the reviewer app writes on a head after that match
+(docs/factory/reviewer-interface.md, section 9).
 
 Standard output is exactly one line of JSON. Exit status: 0 = dark / 1 = not
 dark or unreadable (unexpected failures included) / 2 = wrong usage (nothing on
@@ -62,6 +63,7 @@ FAILED_REVIEW_LIMIT = 3
 MAX_NOTE = 300
 
 STATUS_CONTEXT = "ai-review"
+ATTEST_CONTEXT = "ci-attest"
 PASS_DESCRIPTION = "AI review: pass"
 CI_CHECK_NAMES = ("ci", "security")
 CONTRACT_LABEL = "contract"
@@ -623,13 +625,24 @@ class Judge:
             raise Unread("the number of check runs does not match total_count")
         return runs
 
-    def review_statuses(self, sha):
-        """The ai-review statuses of one commit."""
+    def statuses(self, sha, wanted):
+        """The statuses of one commit under one context, whatever the case of its letters."""
         found = []
         for status in self.get_list("commits/%s/statuses" % sha):
-            if need(status, "context", str).casefold() == STATUS_CONTEXT:
+            if need(status, "context", str).casefold() == wanted:
                 found.append(status)
         return found
+
+    def review_statuses(self, sha):
+        """The ai-review statuses of one commit."""
+        return self.statuses(sha, STATUS_CONTEXT)
+
+    def written_by_reviewer(self, status):
+        """A status names no app, so the reviewer app is known by its bot: login, user id and type."""
+        reviewer = self.rules()["reviewer"]
+        creator = need(status, "creator", dict)
+        return (need(creator, "login", str) == reviewer["login"] and need(creator, "id", int) == reviewer["user_id"]
+                and need(creator, "type", str) == "Bot")
 
     # ------------------------------------------------------------ pull request
     def read_pull(self):
@@ -1015,10 +1028,27 @@ class Judge:
                 raise Ng("the check run '%s' of the CI app is missing" % name)
 
     def check_S2(self):
-        raise Unread("S2 is not defined yet")
+        """The head carries the CI attestation of the reviewer app, and nothing that speaks against it.
+
+        The attestation is only read, never asked for again: it is in the status
+        list that S3 and S5 read through gh-factory anyway, so S2 adds no call and
+        spends nothing of the unauthenticated hourly allowance.
+        """
+        head = self.head_sha()
+        found = self.statuses(head, ATTEST_CONTEXT)
+        if not any(status["context"] == ATTEST_CONTEXT for status in found):
+            raise Ng("the head has no CI attestation")
+        owner, repo = self.repository()
+        of_head = ("/repos/%s/%s/statuses/%s" % (owner, repo, head)).casefold()
+        for status in found:
+            if not need(status, "url", str).casefold().endswith(of_head):
+                raise Unread("a CI attestation does not name the head commit")
+            if not self.written_by_reviewer(status):
+                raise Ng("a CI attestation of the head was not written by the reviewer")
+            if need(status, "state", str) != "success":
+                raise Ng("the head has a CI attestation that is not a success")
 
     def check_S3(self):
-        reviewer = self.rules()["reviewer"]
         head = self.head_sha()
         statuses = self.review_statuses(head)
         if not statuses:
@@ -1028,9 +1058,7 @@ class Judge:
         latest = max(statuses, key=lambda s: (need_time(s, "created_at"), need(s, "id", int)))
         if need(latest, "description", str, NONE) != PASS_DESCRIPTION:
             raise Ng("the latest review status does not say pass")
-        creator = need(latest, "creator", dict)
-        if need(creator, "login", str) != reviewer["login"] or need(creator, "id", int) != reviewer["user_id"] \
-                or need(creator, "type", str) != "Bot":
+        if not self.written_by_reviewer(latest):
             raise Ng("the latest review status was not written by the reviewer")
         self.reviewed_sha = head
 

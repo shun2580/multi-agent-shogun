@@ -65,7 +65,8 @@
    {"name": "security", "status": "completed", "conclusion": "success", "app": {"id": 333}}
   ]}},
   "repos/example-owner/demo-app/commits/1111111111111111111111111111111111111111/statuses?per_page=100&page=1": {"body": [
-   {"id": 41, "context": "ai-review", "state": "success", "description": "AI review: pass", "created_at": "2026-01-01T00:02:01Z", "creator": {"login": "example-reviewer[bot]", "id": 111, "type": "Bot"}}
+   {"id": 41, "context": "ai-review", "state": "success", "description": "AI review: pass", "created_at": "2026-01-01T00:02:01Z", "creator": {"login": "example-reviewer[bot]", "id": 111, "type": "Bot"}},
+   {"id": 51, "context": "ci-attest", "state": "success", "description": "CI attested: ci and security runs verified", "created_at": "2026-01-01T00:02:30Z", "url": "https://api.github.com/repos/example-owner/demo-app/statuses/1111111111111111111111111111111111111111", "creator": {"login": "example-reviewer[bot]", "id": 111, "type": "Bot"}}
   ]},
   "repos/example-owner/demo-app/pulls/5/commits?per_page=100&page=1": {"body": [
    {"sha": "1111111111111111111111111111111111111111", "commit": {"message": "test: add tests\n\nA fix for the wording, see the contract.\n"}}

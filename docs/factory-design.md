@@ -644,6 +644,8 @@ V1〜V5 が殿の決めの 3 つの既定の確かめで、V6〜V9 は陣の足�
      - 実の設定: ルールセット `main-protection` は Active で、main の必須チェックは `ci`・`security`・`ai-review` の 3 つ。`ai-review` の出し手は GitHub App `shun2580-factory-bot`(integration_id 6022594)に固定、読んだ App の身元の迂回は `never`。GitHub App を差し替える時はルールセットの `ai-review` の出し手も替える(替えねば必須を満たせず、PR がマージできなくなる)
 7. 1製品で本番運用: 契約を数件流して計測する。ダークの自動マージはまだ入れない
 8. ダークの自動マージを入れる
+   - 判じの条件 S2 は、PR の head の `ci-attest`(出し手は審の App の bot。`docs/factory/reviewer-interface.md` の §9)の success を `scripts/factory/dark-judge` が読んで照らす。無い・出し手が違う・success でない物が混じる・読めぬ時はダークにせぬ
+   - `scripts/factory/dark-rules.yaml` の `required_checks` に `ci-attest` を足すのは、製品の main の必須に `ci-attest` を足す画面の手の後(逆の順は G3 が ng)
 9. ほかの製品へ広げる
 
 ### 残務(2026-12-03)
