@@ -10,7 +10,8 @@ Usage: dark-sample result <project> <n> ok|ng <message id>
             'ng' cuts the flag.
   reported  record the lord report id of a sampled entry (once).
   audit     look for a pull request merged by the app that the ledger lacks
-            (merged after 'audit_since'). One found cuts the flag.
+            (merged after 'audit_since'). One found cuts the flag. Refused
+            unless the rules file is the tracked one in HEAD.
   verify    recompute the sampling from the merge_sha values of the ledger and
             compare. Writes nothing.
 
@@ -615,7 +616,9 @@ def command_reported(project_id, number, report_id):
 
 def command_audit(project_id):
     registry = load_registry(project_id)
-    _, rules = load_rules()
+    data, rules = load_rules()
+    # a 'clean' must not come from an 'audit_since' moved in the work tree only
+    require_committed_rules(data)
     with take_lock():
         found = audit(registry, rules, read_ledger())
         if not found:

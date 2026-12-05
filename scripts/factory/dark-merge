@@ -14,7 +14,10 @@ The order, and any doubt stops before the merge call:
   5. --dry-run ends here and writes nothing
   6. the merge call, once, bound to the judged head, squash, with a commit
      title and message made only from the judged numbers
-  7. read the pull request back
+  7. read the pull request back, then the merge commit: its title must be the
+     fixed one and its body must close the judged issue only, once. Otherwise,
+     or when it cannot be read, cut the flag (the merge stays a merge: steps 8
+     and 9 still run and the outcome is 'uncertain')
   8. record it in the ledger and draw the sample (see dark-sample)
   9. add the labels 'dark' and, for a drawn entry, 'dark-sample'
 
@@ -25,7 +28,8 @@ only through gh-factory next to this script.
 
 Exit status: 0 = merged, or would merge / 1 = not dark, unreadable, stopped or
 rejected / 2 = wrong usage / 3 = uncertain (the merge call was sent; the flag
-is cut).
+is cut): the outcome is not recorded, or it is recorded ('ledger_n' is set) and
+the merge commit is not confirmed.
 """
 import importlib.machinery
 import importlib.util
@@ -44,6 +48,12 @@ CHECK_IDS = ("G1", "G2", "G3", "P1", "P2", "P3", "C1", "C2", "N1", "C3", "C4", "
              "F1b", "F1c", "F1d", "F1e", "F2", "S1", "S2", "S3", "S4", "S5", "S6", "L1")
 EXIT_CODES = {"merged": 0, "would_merge": 0, "not_dark": 1, "unreadable": 1,
               "stopped": 1, "rejected": 1, "uncertain": 3}
+# a closing word followed by an issue reference, read widely (the closed side)
+CLOSING_RE = re.compile(
+    r"(?<![A-Za-z0-9])(?:close[sd]?|fix(?:es|ed)?|resolve[sd]?)\s*:?\s*"
+    r"(?:(?:[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)?#[0-9]+|GH-[0-9]+|https?://\S+)",
+    re.IGNORECASE,
+)
 
 
 def load_library():
@@ -129,15 +139,20 @@ def check_before_merge(lib, registry, answer):
         raise lib.Stopped("the stop file is in place")
 
 
+def fixed_commit_text(issue, number):
+    """The title and the message of the merge commit, made from the numbers only."""
+    return "chore: merge contract #%d (#%d)" % (issue, number), "Closes #%d" % issue
+
+
 def merge_call(lib, registry, number, answer):
     """Send the merge once. Return the HTTP status, or None when there is none."""
-    issue = answer["issue"]
+    title, message = fixed_commit_text(answer["issue"], number)
     fields = (
         "sha=%s" % answer["head_sha"],
         "merge_method=squash",
         # fixed text: GitHub must not build the commit from the pull request words
-        "commit_title=chore: merge contract #%d (#%d)" % (issue, number),
-        "commit_message=Closes #%d" % issue,
+        "commit_title=%s" % title,
+        "commit_message=%s" % message,
     )
     _, status, _, _ = lib.gh_call(registry["id"], "PUT",
                                   lib.api_path(registry, "pulls/%d/merge" % number), fields)
@@ -160,6 +175,38 @@ def is_our_merge(lib, registry, body, head_sha):
             and isinstance(head, dict) and head.get("sha") == head_sha
             and isinstance(sha, str) and lib.SHA_RE.fullmatch(sha) is not None
             and lib.parse_time(body.get("merged_at"), lib.GITHUB_TIME_RE) is not None)
+
+
+def merge_commit_problem(lib, registry, number, issue, merge_sha):
+    """Read the merge commit. Return None when it closes the judged issue only.
+
+    It is not known whether GitHub replaces its own squash message with the one
+    sent or appends to it; words of the branch could then close another issue.
+    """
+    try:
+        _, body = lib.api_get(registry["id"], lib.api_path(registry, "git/commits/%s" % merge_sha))
+        if body.get("sha") != merge_sha or not isinstance(body.get("message"), str):
+            return "the merge commit cannot be read"
+    except Exception:  # whatever went wrong, the commit was not seen
+        return "the merge commit cannot be read"
+    title, closing = fixed_commit_text(issue, number)
+    first, _, rest = body["message"].partition("\n")
+    if first != title:
+        return "the merge commit title is not the fixed one"
+    if [found.group(0) for found in CLOSING_RE.finditer(rest)] != [closing]:
+        return "the merge commit body does not close exactly the judged issue"
+    return None
+
+
+def check_merge_commit(lib, registry, number, answer, merge_sha, state):
+    problem = merge_commit_problem(lib, registry, number, answer["issue"], merge_sha)
+    if problem is None:
+        return
+    state["commit_problem"] = problem
+    cut = lib.cut_flag("merge commit of %s PR #%d: %s" % (registry["id"], number, problem))
+    state["notices"].append("uncertain: %s PR #%d %s merged; %s; see whether an issue outside the check "
+                            "was closed; %s" % (registry["id"], number, lib.pr_url(registry, number), problem,
+                                                "the flag was cut" if cut else "COULD NOT write the stop file"))
 
 
 def add_label(lib, registry, number, label, notices):
@@ -238,6 +285,8 @@ def run(lib, project_id, number, dry_run, state):
     status = merge_call(lib, registry, number, answer)
     body = read_back(lib, registry, number)
     if is_our_merge(lib, registry, body, answer["head_sha"]):
+        # the flag goes first: a failing ledger write must not skip this look
+        check_merge_commit(lib, registry, number, answer, body["merge_commit_sha"], state)
         record(lib, registry, number, answer, body, state)
         return "merged", "merged and recorded"
     if status is not None and 400 <= status < 500 and body is not None and body.get("merged") is False:
@@ -254,7 +303,7 @@ def main(argv):
         sys.stderr.write("usage: %s <project> <pr> [--dry-run]\n" % NAME)
         return 2
     project_id, number = arguments[0], int(arguments[1])
-    state = {"judge": None, "notices": [], "ledger_n": None, "sent": False}
+    state = {"judge": None, "notices": [], "ledger_n": None, "sent": False, "commit_problem": None}
     lib = None
     try:
         lib = load_library()
@@ -274,11 +323,16 @@ def main(argv):
             else:
                 outcome, reason = "uncertain", "the merge call was sent; then: %s" % reason
 
+    if outcome == "merged" and state["commit_problem"] is not None:
+        outcome, reason = "uncertain", "merged and recorded, but %s" % state["commit_problem"]
+
     if outcome == "uncertain":
-        message = "uncertain: %s PR #%d: the merge call was sent and the outcome is not recorded" % (
-            project_id, number)
-        cut = lib.cut_flag(message)
-        state["notices"].append(message + ("; the flag was cut" if cut else "; COULD NOT write the stop file"))
+        # a recorded merge gets here only through the commit look, which has cut and told
+        if state["ledger_n"] is None:
+            message = "uncertain: %s PR #%d: the merge call was sent and the outcome is not recorded" % (
+                project_id, number)
+            cut = lib.cut_flag(message)
+            state["notices"].append(message + ("; the flag was cut" if cut else "; COULD NOT write the stop file"))
         sys.stderr.write("%s: the merge call was sent; %s\n" % (NAME, " ".join(reason.split())[:300]))
 
     print(json.dumps({

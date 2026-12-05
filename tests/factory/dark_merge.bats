@@ -32,8 +32,9 @@ setup() {
     ROOT="$BASE/root"
     mkdir -p "$ROOT/scripts/factory" "$ROOT/config" "$ROOT/mandate" "$ROOT/fake"
     cp "$REPO/scripts/factory/dark-merge" "$REPO/scripts/factory/dark-sample" "$ROOT/scripts/factory/"
-    cp "$FIXTURES/fake-gh-factory" "$ROOT/scripts/factory/gh-factory"
+    cp "$FIXTURES/fake-gh-factory" "$ROOT/scripts/factory/gh-factory-base"
     cp "$FIXTURES/fake-dark-judge" "$ROOT/scripts/factory/dark-judge"
+    write_commit_front "$ROOT/scripts/factory/gh-factory"
     chmod +x "$ROOT/scripts/factory/"*
     MERGE="$ROOT/scripts/factory/dark-merge"
     SAMPLE="$ROOT/scripts/factory/dark-sample"
@@ -67,6 +68,40 @@ teardown() {
         [ ! -d "$BASE/root/mandate" ] || chmod u+w "$BASE/root/mandate"
         rm -rf -- "${BASE:?}"
     fi
+}
+
+# write_commit_front <path> — the fake gh-factory plus the merge commit: it keeps
+# the title and message of the PUT and serves them back for GET git/commits/<sha>.
+# s['commit'] may replace the 'message' or the 'sha' served. The rest is the fixture.
+write_commit_front() {
+    cat > "$1" <<'EOF'
+#!/usr/bin/python3 -I
+import json, os, re, sys
+
+here = os.path.dirname(os.path.realpath(__file__))
+fake = os.path.join(os.path.dirname(os.path.dirname(here)), "fake")
+arguments = sys.argv[1:]
+method, path = arguments[4], arguments[5]
+sent = os.path.join(fake, "sent.json")
+if method == "PUT":
+    fields = dict(a.split("=", 1) for a in arguments[7::2])
+    with open(sent, "w") as handle:
+        json.dump(fields, handle)
+match = re.search(r"/git/commits/([0-9a-f]{40})$", path)
+if method != "GET" or match is None:
+    base = os.path.join(here, "gh-factory-base")
+    os.execv(base, [base] + arguments)
+with open(os.path.join(fake, "calls.jsonl"), "a") as handle:
+    handle.write(json.dumps(arguments) + "\n")
+state = json.load(open(os.path.join(fake, "state.json")))
+if any(re.search(p, "git/commits/" + match.group(1)) for p in state["fail"]):
+    sys.stdout.write("HTTP/2.0 502 Bad Gateway\r\n\r\n{}")
+    sys.exit(1)
+fields = json.load(open(sent))
+body = {"sha": match.group(1), "message": fields["commit_title"] + "\n\n" + fields["commit_message"]}
+body.update(state.get("commit", {}))
+sys.stdout.write("HTTP/2.0 200 OK\r\n\r\n" + json.dumps(body))
+EOF
 }
 
 # write_rules [enabled] [audit_since]
@@ -103,7 +138,7 @@ commit_rules() {
 fresh() {
     cp "$FIXTURES/github.json" "$ROOT/fake/state.json"
     printf 'version: 1\nentries: []\n' > "$LEDGER"
-    rm -f -- "${ROOT:?}/fake/calls.jsonl" "${ROOT:?}/fake/judge.log" "${ROOT:?}/fake/judge_hook" "${STOP:?}"
+    rm -f -- "${ROOT:?}/fake/calls.jsonl" "${ROOT:?}/fake/judge.log" "${ROOT:?}/fake/judge_hook" "${ROOT:?}/fake/sent.json" "${STOP:?}"
 }
 
 # state <python statements on the dict s>
@@ -254,6 +289,7 @@ for word in ("MARK", "#999", "#998"):
     assert word not in text, word
 order = [(c[4], c[5].replace("repos/example-owner/demo-app/", "").split("?")[0].split("...")[0]) for c in calls]
 assert order == [("GET", "pulls"), ("GET", "compare/main"), ("PUT", "pulls/14/merge"), ("GET", "pulls/14"),
+                 ("GET", "git/commits/" + "2" * 40),
                  ("POST", "issues/14/labels"), ("POST", "issues/14/labels")], order
 labels = [c[7] for c in calls if c[4] == "POST"]
 assert labels == ["labels[]=dark", "labels[]=dark-sample"], labels
@@ -669,6 +705,91 @@ EOF
     [ "$(entries 'len(e)')" = 1 ]
 }
 
+# --- the words of the merge commit -------------------------------------------
+
+@test "merge commit: the fixed title with the one closing reference, other words beside it, cuts no flag" {
+    local name code
+    while IFS='|' read -r name code; do
+        [ -n "$name" ] || continue
+        fresh
+        state "t = 'chore: merge contract #13 (#14)'
+$code"
+        dm
+        expect 0 merged "$name"
+        [ ! -e "$STOP" ] || { show "$name"; return 1; }
+        [ "$(entries 'len(e)')" = 1 ] || { show "$name"; return 1; }
+        [[ "$(field notices)" != *"uncertain:"* ]] || { show "$name"; return 1; }
+        grep -q "git/commits/$MERGE_SHA\"" "$ROOT/fake/calls.jsonl" || { show "$name"; return 1; }
+    done <<'EOF'
+as sent|pass
+trailing newline|s['commit'] = {'message': t + '\n\nCloses #13\n'}
+plain words appended|s['commit'] = {'message': t + '\n\n* add a test (see #999)\n* prefix #998 and a fixture\n\nCloses #13\n\nCo-authored-by: someone <someone@example.invalid>'}
+EOF
+}
+
+@test "merge commit: another title, another closing reference or an unreadable commit cuts the flag, exit 3, one notice, the merge stays recorded" {
+    local name why code
+    while IFS='|' read -r name why code; do
+        [ -n "$name" ] || continue
+        fresh
+        state "t = 'chore: merge contract #13 (#14)'
+ok = t + '\n\nCloses #13'
+def m(text): s['commit'] = {'message': text}
+$code"
+        dm
+        expect 3 uncertain "$name"
+        [ -f "$STOP" ] || { show "$name"; return 1; }
+        [ "$(wc -l < "$STOP")" -eq 1 ] || { show "$name"; return 1; }
+        [ "$(count PUT)" -eq 1 ] || { show "$name"; return 1; }
+        [ "$(count POST)" -eq 2 ] || { show "$name"; return 1; }
+        [ "$(field ledger_n)" = 1 ] || { show "$name"; return 1; }
+        [ "$(entries 'len(e), e[0]["merge_sha"]')" = "(1, '$MERGE_SHA')" ] || { show "$name"; return 1; }
+        [[ "$(field reason)" == "merged and recorded, but "*"$why"* ]] || { show "$name"; return 1; }
+        [[ "$stderr" == *"the merge call was sent"* ]] || { show "$name"; return 1; }
+        /usr/bin/python3 -I -c '
+import json, sys
+notices = json.loads(sys.argv[1])["notices"]
+hits = [n for n in notices if n.startswith("uncertain:")]
+assert len(hits) == 1, notices
+for part in ("demo PR #14", "/pull/14", sys.argv[2], "see whether an issue outside the check was closed", "the flag was cut"):
+    assert part in hits[0], (part, hits[0])
+' "$output" "$why" || { show "$name"; return 1; }
+    done <<'EOF'
+title of the pull request|title is not the fixed one|m('TITLE-MARK (#14)\n\nCloses #13')
+title with a suffix|title is not the fixed one|m(t + ' closes #999\n\nCloses #13')
+title of another issue|title is not the fixed one|m('chore: merge contract #12 (#14)\n\nCloses #13')
+appended close|body does not close|m(t + '\n\n* close #999\n\nCloses #13')
+appended closes|body does not close|m(ok + '\ncloses #999')
+appended closed|body does not close|m(ok + '\nClosed #999')
+appended fix|body does not close|m(ok + '\nfix #999')
+appended fixes with a colon|body does not close|m(ok + '\nFixes: #999')
+appended fixed|body does not close|m(ok + '\nFIXED #999')
+appended resolve|body does not close|m(ok + '\nresolve #999')
+appended resolves|body does not close|m(ok + '\nresolves other-owner/other-repo#999')
+appended resolved by url|body does not close|m(ok + '\nresolved https://github.com/example-owner/demo-app/issues/999')
+reference on the next line|body does not close|m(ok + '\nfixes\n#999')
+the judged one twice|body does not close|m(ok + '\n\nCloses #13')
+another number only|body does not close|m(t + '\n\nCloses #130')
+no closing reference|body does not close|m(t)
+other letters for the judged one|body does not close|m(t + '\n\ncloses #13')
+read fails|cannot be read|s['merge']['fail_after'] = ['^git/commits/']
+another sha served|cannot be read|s['commit'] = {'sha': '4' * 40}
+no message|cannot be read|s['commit'] = {'message': None}
+EOF
+}
+
+@test "merge commit: the flag is cut even when the ledger cannot be written" {
+    [ "$(id -u)" -ne 0 ]
+    state "s['commit'] = {'message': 'TITLE-MARK'}"
+    chmod u-w "$ROOT/mandate"
+    dm
+    chmod u+w "$ROOT/mandate"
+    expect 3 uncertain
+    [ -f "$STOP" ]
+    [[ "$(field notices)" == *"see whether an issue outside the check was closed"* ]]
+    [[ "$(field notices)" == *"the outcome is not recorded"* ]]
+}
+
 # --- sampling ----------------------------------------------------------------
 
 @test "sampling: the reference value of the contract (n=2..11 gives position 5, n=7)" {
@@ -888,6 +1009,33 @@ s['pulls']['3'] = {'number': 3, 'merged_by': {'login': 'demo-factory-bot[bot]'}}
     [ "$status" -eq 1 ]
     [ -f "$STOP" ]
     [[ "$output" == *"PR #3"* ]]
+}
+
+@test "dark-sample audit: a rules file that is not the committed one stops it before any call and cuts no flag" {
+    closed 3 2026-12-01T00:00:00Z "demo-factory-bot[bot]"
+    refused() {
+        ds audit demo
+        [ "$status" -eq 1 ] || { show "$1"; return 1; }
+        [ -z "$output" ] || { show "$1"; return 1; }
+        [[ "$stderr" == *"ERROR:"*"$2"* ]] || { show "$1"; return 1; }
+        [ ! -e "$STOP" ] || { show "$1"; return 1; }
+        [ ! -e "$ROOT/fake/calls.jsonl" ] || { show "$1"; return 1; }
+    }
+    write_rules true 2027-01-01T00:00:00+09:00
+    refused "work tree only" committed
+    git -C "$ROOT" add scripts/factory/dark-rules.yaml
+    refused "staged only" committed
+    write_rules
+    commit_rules
+    git -C "$ROOT" update-index --assume-unchanged scripts/factory/dark-rules.yaml
+    write_rules true 2027-01-01T00:00:00+09:00
+    git -C "$ROOT" diff --quiet HEAD -- scripts/factory/dark-rules.yaml
+    refused "assume-unchanged" "differs from the version in HEAD"
+    git -C "$ROOT" update-index --no-assume-unchanged scripts/factory/dark-rules.yaml
+    git -C "$ROOT" checkout -q HEAD -- scripts/factory/dark-rules.yaml
+    git -C "$ROOT" rm -q --cached scripts/factory/dark-rules.yaml
+    git -C "$ROOT" commit -q -m "untrack"
+    refused "untracked" committed
 }
 
 @test "dark-sample verify: matching exits 0, a moved sample or a broken ledger exits 1, and nothing is written" {
