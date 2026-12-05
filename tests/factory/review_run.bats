@@ -1038,6 +1038,20 @@ assert set(calls[0]["env"]) <= {"PATH", "LANG", "LC_CTYPE"}, calls
   [ ! -e "$T/bin/claude_seen.json" ]
 }
 
+@test "attest: unreadable with forged (the pull request moved while read) is carried, exit 5, in both modes" {
+  local req
+  for req in "$AREQ" "$CREQ"; do
+    gh_says unreadable 'd["forged"] = True; d["conditions"]["R"] = "ng"; d["conditions"]["M1"] = "ng"'
+    go "$req"
+    echo "$req: $status ${lines[-1]}"
+    [ "$status" -eq 5 ]
+    attest_one
+    result 'r["outcome"]=="unreadable" and r["forged"] is True and r["status_written"] is None and r["error"] is None'
+    result 'r["head_sha"]=="c"*40 and r["conditions"]["R"]=="ng" and r["conditions"]["M1"]=="ng"'
+  done
+  [ "$(ops)" = "attest attest_check" ]
+}
+
 @test "attest request: everything outside the rules is bad_request (exit 2), as an attest_result, and nothing is called" {
   local pad bad n=0
   pad="$(printf '%*s' $((1025 - ${#AREQ})) '')"

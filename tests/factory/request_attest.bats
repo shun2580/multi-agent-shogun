@@ -497,6 +497,17 @@ PY
     [[ "$(message)" == *"the result file was not written"* ]]
 }
 
+@test "forged with unreadable (the pull request moved while read): the urgent trouble is in the message" {
+    answers 5 unreadable 'r["forged"] = True; r["conditions"]["R"] = "ng"; r["conditions"]["M1"] = "ng"'
+    attest demo 14
+    [ "$status" -eq 5 ]
+    told_karo
+    [[ "$(message)" == "【急ぎの異変・偽りの緑の疑い】"* ]]
+    [[ "$(message)" == *"outcome=unreadable forged=true head=$SHA"* ]]
+    [ "$(field "$(RESULT)" outcome)" = '"unreadable"' ]
+    [ "$(field "$(RESULT)" forged)" = "true" ]
+}
+
 @test "free text of the answer is kept in the result file and never put into the message" {
     answers 5 stopped 'r["error"] = "ERRTEXT \x27\x27\x27 \\ words"; r["extra"] = "EXTRATEXT"'
     attest demo 14

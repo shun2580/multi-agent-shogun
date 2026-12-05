@@ -807,7 +807,8 @@ def attest_answer(mode, data):
         raise wrong
     if (outcome == "attested") != all(value == "ok" for value in conditions.values()):
         raise wrong
-    if (outcome == "attested" and head is None) or (forged and outcome != "refused"):
+    # forged stands whatever R says (section 9-6): an unreadable result carries it too
+    if (outcome == "attested" and head is None) or (forged and outcome not in ("refused", "unreadable")):
         raise wrong
     # what may have been written for this mode and this result
     if mode == "attest" and outcome == "attested":
