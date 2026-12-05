@@ -584,7 +584,7 @@ V1〜V5 が殿の決めの 3 つの既定の確かめで、V6〜V9 は陣の足�
 | 順 | 誰 | 手 |
 | --- | --- | --- |
 | 1 | 家老 | V の値を `lord_reports` に上げる |
-| 2 | 陣 | トークン発行の script(`scripts/factory/issue-token`)の差分を用意する(案・未設計。`factory: true` の製品の `git` の発行で求めた時だけ `workflows` を許し、`gh` の発行と本陣には許さぬ。`administration` の拒みは残す)。偽の API の試験と軍師の点検まで。据え付けはせぬ |
+| 2 | 陣 | トークン発行の script(`scripts/factory/issue-token`)の差分を用意する(案(差分は用意済み・据え付けはせぬ)。`factory: true` の製品の `git` の発行は常に `workflows` を頼み、`gh` の発行と本陣には頼まぬ(sudoers と資格の helper は変えぬ。据え付けは 3 の画面の後)。`administration` の拒みは残す)。偽の API の試験と軍師の点検まで。据え付けはせぬ |
 | 3 | claude.ai の Claude(押す前に殿の確認) | App の権限の Workflows を Read and write にし、導入先で新しい権限を承認する |
 | 4 | 殿 | sudo で発行の script を 2 の版に据え付ける(打つ 1 行は 2 で用意する)。3 より先にせぬ |
 | 5 | 陣 | `CLAUDE.md` の「push承認の運用」の「`.github/workflows/` を変える枝は殿の push」の字を直す(下の A3 より先)。あわせて権限の表の Workflows の行・「決定済み」の例外の行・テンプレートの `.github/workflows/README.md` も直す |
