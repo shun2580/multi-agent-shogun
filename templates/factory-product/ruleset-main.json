@@ -45,6 +45,10 @@
           {
             "context": "ai-review",
             "integration_id": 6052903
+          },
+          {
+            "context": "ci-attest",
+            "integration_id": 6052903
           }
         ]
       }

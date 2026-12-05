@@ -22,6 +22,8 @@ PR のレビューを、陣と別の Linux の利用者「審」で走らせる�
 
 前の手の合格の印が出るまで、次へ進まない。出ない時は止めて陣に知らせる。
 
+CI の照らし(`ci-attest`)を足す打ち直しと必須は、この表の後の手で、下の「9」に書く。
+
 ## 始める前(陣の読み)
 
 - 審の部品(`scripts/factory/` の `review-gh`・`review-mcp`・`review-run`・`review-prompt.md`・`review-settings.json`・`review-mcp.json`・`request-review`・`setup-reviewer.sh`)と、鍵の境界の合否の直し(審の起こしの 1 行を許す版)が commit 済みで、各段の試験が SKIP 0 で通っている。
@@ -254,6 +256,56 @@ S7 が通った後(先に外すと、戻しの時に今の App で `ai-review` �
 - 合格の印: 2 の `RESULT: PASS`、3 の `SAME` と `0`、4 の画面の 2 つの読み、5 の a〜f が全て期待のとおり。
 - 後の陣の手: `mandate/decisions_journal.md` に L6 が済んだと記す。
 
+## 9. CI の照らし(`ci-attest`)を足す打ち直しと必須
+
+約束は [reviewer-interface.md](reviewer-interface.md) の 9。切り替え(1〜8)の後に足す。利用者・sudoers の 2 行・審の App の権は変わらない。順は下の表のとおりで、前の手の合格の印が出るまで次へ進まない。
+
+| 順 | 手番 | 誰 | 殿の判断を仰ぐ 6 つ | 合格の印 |
+|---|---|---|---|---|
+| 9a | 審の写しと設定の打ち直し(1 行) | 殿 | 6 | 最後の行が `RESULT: PASS` |
+| 9b | 照らしの読みと、`ci-attest` の success を 1 つ書く | 陣 | ―(陣の手) | 下の読み |
+| 9c | ルールセットの必須に `ci-attest` を足す | 画面の Claude(殿の承認) | 6(締める向き) | 陣の読みで必須が 4 つと出し手が期待のとおり |
+
+### 9a. 打ち直し
+
+- 前の陣の手: 照らしを持つ `review-gh`・`review-run`・`scripts/factory/request-attest` と、欄を書く `setup-reviewer.sh` が**揃って** main に commit 済みで、試験が SKIP 0 で通っている。欄を書く script と欄を読む写しは同じ打ち直しで入れる(どちらも、知らぬ欄・欠けた欄で止まる)。
+- 打つのは「正本を直した後の打ち直し」の行。打つ前の確かめは L2 と同じ。
+- 一覧で見る所:
+  - 3 番: 差分が出るのは正本を直した file(少なくとも `review-gh` と `review-run`)。覚えの無い差分があれば `y` を打たない。`request-attest` は陣の側の包みで、root 持ちの置き場へは写らない。
+  - 4 番: `review-gh.conf` に `APP_BOT_LOGIN=shun2580-factory-reviewer[bot]`・`ATTEST_POSTS_PER_HEAD=4`・`ATTEST_POSTS_PER_DAY=100` の 3 行、`review-run.conf` に `ATTEST_RUNS_PER_DAY=200` の 1 行が増える。
+  - 7 番: sudoers の 2 行は据え付け済みと同じ。
+- 合格の印: 最後の行が `RESULT: PASS`。照らしの形の誤りの頼みに `review-run` が `attest_result` の `bad_request` を返す `PASS` の行が出る(古い `review-run` が残っていれば `FAIL`)。済んだら `sudo -k`。
+
+### 9b. 照らしの読みと success の 1 つ(陣)
+
+- 書かない読み: 閉じた PR に `scripts/factory/request-attest peak-sim <PR> --check`。結果(`queue/reports/attest_peak-sim_pr<PR>_check.yaml`)の `conditions` に `unread` が無い(審の App の token の読みが通る印。閉じた PR ゆえ全部は `ok` にならない)。
+- 開いている main への PR に `scripts/factory/request-attest peak-sim <PR>`。`outcome` が `attested`。
+- 後の読み:
+
+  ```bash
+  scripts/factory/gh-factory peak-sim api --paginate "repos/shun2580/peak-sim/commits/<head の sha>/statuses" \
+    --jq '.[] | select(.context=="ci-attest") | [.created_at, .state, .creator.login, .description] | @tsv'
+  ```
+
+- 合格の印: 書き手が `shun2580-factory-reviewer[bot]` の `success` の行がある。必須に選べるのは過去 7 日以内に成功した物なので([github-setup.md](github-setup.md) の 4-4)、9c は間を置かずに打つ。
+- どれかが通らなければ、**9c へ進まず**陣が止めて上げる。
+
+### 9c. 必須に足す(画面の Claude)
+
+- 手: peak-sim の Settings → Rules → Rulesets → `main-protection` → Require status checks to pass → Add checks で `ci-attest` を足し、出し手を `shun2580-factory-reviewer` にして保存する。他の項目は変えない(`ci`・`security`・`ai-review` は残す)。
+- **出し手に `shun2580-factory-reviewer` を選べない時は、足さずに止める。** 出し手を縛らずに足すと、repo に書く権を持つ者なら誰でも満たせる。
+- 後の陣の読み: 「始める前」の読みを打ち直す。
+- 合格の印: `ci` と `security` が 15368、`ai-review` と `ci-attest` が 6052903。
+- 効き: 開いている PR は、照らしが通るまで全部止まる。殿が開いた PR に `ai-review` が付かないのは今までどおり。
+- 後の陣の手: `mandate/decisions_journal.md` に 9c が済んだと記す。
+
+### 足した後
+
+- 照らしは `request-review` の終わりに呼ばれる。走りのやり直し・追加の push の後は、家老が `scripts/factory/request-attest peak-sim <PR>` を呼び直す。
+- `forged` が真の知らせは急ぎの異変として上げる。
+- 書き手の App に Workflows の権を付けるのは、`ci-attest` が必須に入った後に限る。必須でなくなれば、その判じの合格は失効する。
+- 照らしで塞がらぬ物は [reviewer-interface.md](reviewer-interface.md) の 9-10。
+
 ## `--check` の見る物
 
 ```bash
@@ -267,7 +319,7 @@ sudo -k
 - 鍵(`600 ghapp-review:ghapp-review`・`openssl pkey -noout` で読める・陣の利用者と審は読めぬ)と、審の home の中の置き場
 - root 持ちの 7 file と設定 2 つ(持ち主と mode・正本と同じ・道すがらに陣の利用者が書ける所が無い)、登録簿の写しが正本と同じ
 - 内部語の一覧の写し(`640 root:ghapp-review`・元と同じ・鍵持ちが規則として読める)
-- sudoers(`440 root:root`・定めの字・`visudo -c`)、拒まれるべき呼びが拒まれること、開いておるべき 2 つの道が通ること(形の誤りの頼みに `bad_request`。GitHub にも `claude` にも届かない)
+- sudoers(`440 root:root`・定めの字・`visudo -c`)、拒まれるべき呼びが拒まれること、開いておるべき 2 つの道が通ること(形の誤りの頼みに `bad_request`。GitHub にも `claude` にも届かない)。陣の利用者から `review-run` への道は、審の形と照らしの形の 2 つの誤りの頼みで確かめる(照らしの形は `attest_result` の `bad_request`。回数にも `review-gh` にも届かない)
 - 読みだけの token(`pull_requests: read`)の発行。表示せず捨てて失効させる。GitHub の repo には何も書かない
 - 審の `claude` の `--version` が固定の版 2.1.336 と一致する(違えば今の版と固定の版を出して `FAIL`)。ログインは見ない
 
@@ -298,6 +350,8 @@ sudo -k
 3. **GitHub**(画面・殿の承認): 審の App の導入を Suspend。やめるなら App の削除(取り返しがつかぬ手)。
 
 鍵の漏れが疑わしい時は、順に関わらず 3 の Suspend を先に打つ。
+
+照らし(`ci-attest`)が壊れた時は、全部の PR が止まる側に倒れる。照らしを戻すなら、先に必須の `ci-attest` を外し(画面。守りを緩める向きゆえ、殿の判断を仰ぐ)、その後に照らしの commit を欄を書く script ごと revert して、打ち直す。上の 2 で審を外す時も、必須の `ci-attest` と `ai-review` は満たせなくなる。
 
 ## この境界で塞げぬ物
 

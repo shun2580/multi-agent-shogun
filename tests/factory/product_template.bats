@@ -225,7 +225,7 @@ PY
     [ "$status" -eq 0 ]
 }
 
-@test "4) ruleset-main.json: 必須チェックは ci・security・ai-review の 3 つと出し手" {
+@test "4) ruleset-main.json: 必須チェックは ci・security・ai-review・ci-attest の 4 つと出し手" {
     run python3 - "$TPL/ruleset-main.json" <<'PY'
 import json
 import sys
@@ -237,7 +237,7 @@ if len(rules) != 1:
     sys.exit(f"exactly one required_status_checks rule expected, found {len(rules)}")
 checks = rules[0]["parameters"]["required_status_checks"]
 got = sorted((c["context"], c.get("integration_id")) for c in checks)
-want = sorted([("ai-review", 6052903), ("ci", 15368), ("security", 15368)])
+want = sorted([("ai-review", 6052903), ("ci", 15368), ("ci-attest", 6052903), ("security", 15368)])
 if got != want:
     sys.exit(f"required checks differ: {got}")
 if doc.get("enforcement") != "active":

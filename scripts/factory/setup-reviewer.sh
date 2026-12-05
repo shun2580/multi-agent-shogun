@@ -29,6 +29,7 @@ KUSER="ghapp-review"   # 審の App の鍵持ち
 WUSER="ghapp"          # 書き手の App の鍵持ち(今の物。変えぬ)
 PROJECT="peak-sim"
 APP_ID="6052903"            # 審の App shun2580-factory-reviewer
+APP_BOT_LOGIN="shun2580-factory-reviewer[bot]" # 審の App の bot の login(ci-attest の出し手の見分け)
 INSTALLATION_ID="188882411" # 審の App の peak-sim への導入(試しの読みの値)
 API_BASE="https://api.github.com"
 CLAUDE_VERSION="2.1.336" # 旗を確かめた版
@@ -245,6 +246,9 @@ READ_PATHS=docs/review-checklist.md
 POSTS_PER_HEAD=2
 POSTS_PER_DAY=20
 JOB_TTL_SEC=2400
+APP_BOT_LOGIN=$APP_BOT_LOGIN
+ATTEST_POSTS_PER_HEAD=4
+ATTEST_POSTS_PER_DAY=100
 EOF
 }
 
@@ -258,6 +262,7 @@ RUNS_PER_DAY=20
 STATE_DIR=$REAL_RHOME/state
 WORK_DIR=$REAL_RHOME/work
 REGISTRY_PATH=$REAL_REG
+ATTEST_RUNS_PER_DAY=200
 EOF
 }
 
@@ -1084,6 +1089,15 @@ check_sudo() {
         pass "通る: $AGENT_USER → $RUSER の review-run(形の誤りの頼みに bad_request)"
     else
         ng "$AGENT_USER → $RUSER の review-run が期待の返りでない(exit=$SUDO_RC): $SUDO_ERR"
+    fi
+    # 照らし(ci-attest)の型を持つ review-run が据わっておること。欄の足りぬ頼みゆえ、
+    # 回数にも review-gh にも GitHub にも届かぬ
+    probe_sudo "$AGENT_USER" '{"mode":"attest"}' -u "$RUSER" "$REAL_RUN"
+    if [ "$SUDO_RC" -eq 2 ] && printf '%s\n' "$SUDO_OUT" \
+        | python3 -I -c "$REPLY_PY" 'type="attest_result"' 'outcome="bad_request"'; then
+        pass "通る: $AGENT_USER → $RUSER の review-run(照らしの形の誤りの頼みに attest_result の bad_request)"
+    else
+        ng "$AGENT_USER → $RUSER の review-run が照らしの頼みに期待の返りでない(exit=$SUDO_RC): $SUDO_ERR"
     fi
     probe_sudo "$RUSER" '{"op":"begin"}' -u "$KUSER" "$REAL_GH"
     if [ "$SUDO_RC" -eq 2 ] && printf '%s\n' "$SUDO_OUT" \

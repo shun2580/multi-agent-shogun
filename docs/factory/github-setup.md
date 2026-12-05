@@ -71,7 +71,7 @@
 | 5 | App ID・installation ID を控え、`/etc/shogun-factory/issue-token.conf` に書く | §2 |
 | 6 | CODEOWNERS を peak-sim の main に置く(殿の手の push) | §5 |
 | 7 | main のルールセットを作る(必須チェックは抜き) | §4 |
-| 8 | 段階5で CI・security が初めて動いた後、必須チェックを足す(ai-review は段階6で動いた後) | §4-4 |
+| 8 | 段階5で CI・security が初めて動いた後、必須チェックを足す(ai-review は段階6で動いた後。ci-attest は照らしが一度 success を書いた後) | §4-4 |
 
 ## §1. GitHub App を作る
 
@@ -239,6 +239,19 @@ peak-sim の repo の Settings → 左の「Code, planning, and automation」の
 - 「Require branches to be up to date before merging」を入れると、必須チェックが 1 つ以上定義されていることが効く条件になる〔S12〕。これも設計書が触れぬので入れぬ
 - 公式に「成功と見なされる状態は success・skipped・neutral」〔S17〕
 - 必須チェックを足した後、止まる PR が出た時の見分け: 「Waiting for status to be reported」〔S17〕。名の綴りと 7 日以内の実績を疑え
+
+#### 必須の `ci-attest`(CI の照らし)
+
+PR の head の `ci`・`security` の成功が本物の GitHub Actions の走りから出た物かを、審の鍵持ちが照らし、全部の条件が通った時だけ commit status `ci-attest` を書く(約束は `docs/factory/reviewer-interface.md` の 9。据え付けと足す順は `docs/factory/setup-reviewer.md` の 9)。
+
+- 足す物: 必須の status `ci-attest`。出し手は審の App `shun2580-factory-reviewer`(integration_id 6052903)。
+- `ci`・`security`(15368)と `ai-review`(6052903)は**残す**。照らしに誤りがあっても、本物の失敗は `ci`・`security` が止める。
+- 順: 審の写しの打ち直し → 陣が実の PR で `ci-attest` の success を 1 つ書く(必須に選べるのは過去 7 日以内に成功した物〔S17〕)→ 画面で足す → 陣がルールセットを読み、必須 4 つと出し手を確かめる。
+- **出し手に `shun2580-factory-reviewer` を選べぬ時は、足さずに止める。** 出し手を縛らずに足すと、repo に書く権を持つ者なら誰でもその status を置けて必須を満たせる〔S13〕。新しい名の status で出し手の候補が出るかは**未確認**。
+- 足すと、開いている PR は照らしが通るまで全部止まる。
+- 製品の `ci.yml`・`security.yml` の `pull_request` の起こしに `paths`・`branches` の絞りや `types` を足さぬ(足すと照らしが通らなくなりうる。`reviewer-interface.md` の 9-9)。
+- 必須から外すのは守りを緩める変更(殿の判断を仰ぐ)。
+- 書き手の App に Workflows の権を付けるのは、`ci-attest` が製品の `main` の必須に入った後に限る。
 
 ## §5. CODEOWNERS
 

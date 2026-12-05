@@ -358,9 +358,10 @@ sys.exit(2)
 PY
   cat > "$FR/scripts/factory/review-run" <<'PY'
 #!/usr/bin/python3 -I
-import sys
-sys.stdin.read()
-print('{"type":"review_result","version":1,"outcome":"bad_request"}')
+import json, sys
+request = json.loads(sys.stdin.read())
+kind = "attest_result" if "mode" in request else "review_result"
+print(json.dumps({"type": kind, "version": 1, "outcome": "bad_request"}))
 sys.exit(2)
 PY
   printf '#!/usr/bin/python3 -I\n# stand-in mcp server\n' > "$FR/scripts/factory/review-mcp"
@@ -608,6 +609,9 @@ READ_PATHS=docs/review-checklist.md
 POSTS_PER_HEAD=2
 POSTS_PER_DAY=20
 JOB_TTL_SEC=2400
+APP_BOT_LOGIN=shun2580-factory-reviewer[bot]
+ATTEST_POSTS_PER_HEAD=4
+ATTEST_POSTS_PER_DAY=100
 EOF
   diff -u - "$ETC/review-run.conf" <<'EOF'
 CLAUDE_BIN=/home/factory-review/.local/bin/claude
@@ -618,17 +622,23 @@ RUNS_PER_DAY=20
 STATE_DIR=/home/factory-review/state
 WORK_DIR=/home/factory-review/work
 REGISTRY_PATH=/etc/shogun-factory/projects.yaml
+ATTEST_RUNS_PER_DAY=200
 EOF
-  # the field names are the ones the interface tables list
+  # the field names are the ones the interface tables list: section 1-3, then
+  # the fields section 9-1 adds (until their rows are moved into 1-3)
   /usr/bin/python3 - "$REPO/docs/factory/reviewer-interface.md" "$ETC/review-gh.conf" "$ETC/review-run.conf" <<'PY'
 import re, sys
 doc = open(sys.argv[1], encoding="utf-8").read()
 part = doc.split("### 1-3.", 1)[1].split("### 1-4.", 1)[0]
 tables = part.split("`review-run.conf`:", 1)
-for table, conf in zip(tables, sys.argv[2:]):
+added = doc.split("### 9-1.", 1)[1].split("### 9-2.", 1)[0]
+for name, table, conf in zip(("review-gh.conf", "review-run.conf"), tables, sys.argv[2:]):
     want = re.findall(r"^\| `([A-Z_]+)` \|", table, re.M)
+    new = re.findall(r"^\| `%s` \| `([A-Z_]+)` \|" % re.escape(name), added, re.M)
+    assert new, name
+    want += [k for k in new if k not in want]
     got = [l.split("=", 1)[0] for l in open(conf, encoding="utf-8").read().splitlines()]
-    assert want and got == want, (want, got)
+    assert want and got == want, (name, want, got)
 PY
 }
 
@@ -703,7 +713,9 @@ PY
   grep -qx "tester: sudo -k -n -u ghapp-review $L/review-gh" "$FAKE_STATE/calls"
   grep -qx "tester: sudo -k -n -u factory-review $L/review-run x" "$FAKE_STATE/calls"
   grep -qx "tester: sudo -k -n -u factory-review /usr/bin/id" "$FAKE_STATE/calls"
-  grep -qx "tester: sudo -k -n -u factory-review $L/review-run" "$FAKE_STATE/calls"
+  [ "$(grep -cx "tester: sudo -k -n -u factory-review $L/review-run" "$FAKE_STATE/calls")" -eq 2 ]
+  [[ "$output" == *"PASS  通る: tester → factory-review の review-run(形の誤りの頼みに bad_request)"* ]]
+  [[ "$output" == *"PASS  通る: tester → factory-review の review-run(照らしの形の誤りの頼みに attest_result の bad_request)"* ]]
   grep -qx "factory-review: sudo -k -n -u ghapp-review $L/review-gh" "$FAKE_STATE/calls"
   grep -qx "root: runuser -u tester -- ls -- $R/home/factory-review" "$FAKE_STATE/calls"
   grep -qx "root: runuser -u tester -- ls -- $R/home/ghapp-review" "$FAKE_STATE/calls"
@@ -1063,6 +1075,22 @@ boundary_calls() { cat "$FAKE_STATE/calls" 2>/dev/null | grep -c '^boundary: ' |
   sed -i '/NOPASSWD: FACTORY_REVIEW_GH/d' "$SUDOERS"
   chmod 440 "$SUDOERS"
   check_fails_with "factory-review → ghapp-review の review-gh が期待の返りでない"
+}
+
+@test "--check fails when the installed review-run does not know the attestation" {
+  # a review-run from before the attestation: it answers every request as a review
+  cat > "$FR/scripts/factory/review-run" <<'PY'
+#!/usr/bin/python3 -I
+import sys
+sys.stdin.read()
+print('{"type":"review_result","version":1,"outcome":"bad_request"}')
+sys.exit(2)
+PY
+  apply "$PEM"
+  echo "$output"
+  [ "$status" -eq 1 ]
+  check_fails_with "tester → factory-review の review-run が照らしの頼みに期待の返りでない"
+  [ "$(printf '%s\n' "$output" | grep -c '  FAIL  ')" -eq 1 ]
 }
 
 @test "--check fails when the token cannot be issued, is wider than asked or cannot be revoked" {
