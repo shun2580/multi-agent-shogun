@@ -287,7 +287,7 @@ App `shun2580-factory-reviewer` で 2-1 と同じ手。installation の ID が�
 | Settings → Rules → Rulesets の新規(target は tag) | `v*` の作成・更新・削除を縛り、迂回は殿だけ〔S2〕 | V8 |
 
 - 陣の App はこれらの設定の多くを読めない(Administration の権限が要る)ため、画面で見る
-- 秘匿値が要る製品だけ: Environment を作り、承認者(required reviewers)を殿、使える枝を main だけにする(`refs/pull/*/merge` を足さぬ)。値は殿が手で入れ、陣は名だけを書く。秘匿値を使う job は PR の code を走らせぬ。workflow が指す Environment の名の綴りは PR で見る(存在せぬ名を指すと守りの無い Environment ができる)〔S5〕。作成と値の投入は 6 つの 6
+- 秘匿値が要る製品だけ: Environment を作り、承認者(required reviewers)を殿、使える枝を main だけにする(`refs/pull/*/merge` を足さぬ)。値は殿が手で入れ、陣は名だけを書く。秘匿値を使う job は PR の code を走らせぬ。workflow が指す Environment の名の綴りは PR で見る(存在せぬ名を指すと守りの無い Environment ができる)〔S5〕。作成と値の投入は 6 つの 6。「Allow administrators to bypass configured protection rules」は切る(進め方を承認の 1 本にする。admin は戻せるゆえ境界ではない)。`prevent_self_review` は切のまま(走りを起こした本人が承認できるようにする)
 
 ### 2-4. main のルールセットを読み込む
 
@@ -471,7 +471,7 @@ echo "exit=$?"
 | V1 | Actions の既定の権限 | 画面か殿の `gh api`(App では 403) | `GET {r}/actions/permissions/workflow` が `default_workflow_permissions: read`・`can_approve_pull_request_reviews: false` |
 | V2 | V1 が実の走りで効く | 試しの枝は殿の push(6) | `permissions` を書かぬ job の commit status の書き込みが権限の不足で失敗し、status が無い |
 | V3 | repository secrets が無い | 画面か殿の `gh api` | 件数 0。workflow の `secrets.` の参照は `GITHUB_TOKEN` だけ |
-| V4 | 承認者つき Environment の設定(試しの Environment に秘匿でない仮の値) | claude.ai の Claude・殿(6) | `GET {r}/environments/<名>` の `protection_rules` に `required_reviewers`(殿の account)。使える枝は `main` だけ |
+| V4 | 承認者つき Environment の設定(試しの Environment に秘匿でない仮の値) | claude.ai の Claude・殿(6) | `GET {r}/environments/<名>` の `protection_rules` に `required_reviewers`(殿の account)。使える枝は `main` だけ。`can_admins_bypass` が `false` |
 | V4' | 同、実の走りで効く | 殿の push と承認(6) | 承認の前は走りが `waiting`。Reject で失敗、Approve で進む。main でない枝の走りは値に届かぬ |
 | V5 | 脆弱性の検査が最初からあり、実に落ちる | 陣(4-3) | 素の head は `security` が成功、仕込んだ各 head は失敗で PR は blocked。`schedule` の走りが 1 回以上 |
 | V6 | CODEOWNERS とルールセット | 陣(4-3) | `.github/` を触る PR は code owner の承認まで blocked。CODEOWNERS の errors が空。コードオーナーの承認必須・古い承認の取り消し・必須 `ci`/`security`/`ai-review`・App の迂回は `never` |

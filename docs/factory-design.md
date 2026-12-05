@@ -512,7 +512,7 @@ main(保護) ← ctr-<issue番号>-<短い名前>(契約1件に1本、マージ�
 印(S-82): (殿の決め) secret は承認者つき Environment に置くこと・公開リポジトリが前提(private の承認者の可否は確かめて記すだけ)。ほかの値は陣の推し。[6 つの 6] Environment の作成と値の投入。[6 つの 2] 有料の plan。[6 つの 1・4・5] 非公開のリポジトリを公開に変えること。
 
 - repository secrets は 0 件。CI と `security` は秘匿値なしで動く形にする
-- 秘匿値が要る時: Environment を作り、承認者(required reviewers)を殿、使える枝を main だけにする(`refs/pull/*/merge` を足さぬ)。値は殿が手で入れ、陣は名だけを書く。秘匿値を使う job は PR の code を走らせぬ。workflow が指す Environment の名の綴りは PR で見る(存在せぬ名を指すと守りの無い Environment ができる)
+- 秘匿値が要る時: Environment を作り、承認者(required reviewers)を殿、使える枝を main だけにする(`refs/pull/*/merge` を足さぬ)。値は殿が手で入れ、陣は名だけを書く。秘匿値を使う job は PR の code を走らせぬ。workflow が指す Environment の名の綴りは PR で見る(存在せぬ名を指すと守りの無い Environment ができる)。「Allow administrators to bypass configured protection rules」は切る(進め方を承認の 1 本にする。admin は戻せるゆえ境界ではない)。`prevent_self_review` は切のまま(殿が自ら起こした走りを殿が承認する)
 - 公開リポジトリでは無料の plan で使え、費用は出ぬ。確かめた事: private リポジトリでは、承認者は GitHub Free・Pro・Team のどれでも使えず、Free では Environment そのものも作れぬ。非公開の製品は雛形の前提にせず、要る時に別に決める(その時の材料は下書き)
 - 殿の判断の 6 つ: 置かぬのは当たらぬ。Environment の作成と値の投入は 6。有料の plan は 2。非公開のリポジトリを公開に変えるのは 1・4・5
 - 公式の字([Environment の管理](https://docs.github.com/en/actions/how-tos/deploy/configure-and-manage-deployments/manage-environments)): "Environments, environment secrets, and deployment protection rules are available in public repositories for all current GitHub plans." / "If you are on a GitHub Free, GitHub Pro, or GitHub Team plan, other deployment protection rules, such as a wait timer or required reviewers, are only available for public repositories."
@@ -569,7 +569,7 @@ file は 1 つ(`docs/review-checklist.md`。軍師は base の枝の写しを読
 | V1 | Actions の既定の権限(画面か殿の `gh api`。App では 403) | `GET …/actions/permissions/workflow` が `default_workflow_permissions: read`・`can_approve_pull_request_reviews: false` |
 | V2 | V1 が実の走りで効く(試しの枝は殿の push) | `permissions` を書かぬ job の commit status の書き込みが権限の不足で失敗し、status が無い |
 | V3 | repository secrets が無い(画面か殿の `gh api`) | 件数 0。workflow の `secrets.` の参照は `GITHUB_TOKEN` だけ |
-| V4 | 承認者つき Environment の設定(試しの Environment に秘匿でない仮の値) | `protection_rules` に `required_reviewers`(殿の account)。使える枝は `main` だけ |
+| V4 | 承認者つき Environment の設定(試しの Environment に秘匿でない仮の値) | `protection_rules` に `required_reviewers`(殿の account)。使える枝は `main` だけ。`can_admins_bypass` が `false` |
 | V4' | 同、実の走りで効く | 承認の前は走りが `waiting`。Reject で失敗、Approve で進む。main でない枝の走りは値に届かぬ |
 | V5 | 脆弱性の検査が最初からあり、実に落ちる(試しの PR。digest の無い image・修正版つき Critical を持つ image・既知の advisory を持つ lock) | 素の head は `security` が成功、仕込んだ各 head は失敗で PR は blocked。`schedule` の走りが 1 回以上。試しの PR はマージせず閉じる |
 | V6 | CODEOWNERS とルールセット | `.github/` を触る PR は code owner の承認まで blocked。CODEOWNERS の errors が空。コードオーナーの承認必須・古い承認の取り消し・必須チェック `ci`/`security`/`ai-review`・App の迂回は `never` |
