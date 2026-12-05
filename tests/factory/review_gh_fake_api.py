@@ -111,11 +111,13 @@ class H(BaseHTTPRequestHandler):
     def log_message(self, *a):
         pass
 
-    def send(self, status, doc=None, raw=None, content_type="application/json"):
+    def send(self, status, doc=None, raw=None, content_type="application/json", link=None):
         body = raw if raw is not None else json.dumps(doc).encode()
         self.send_response(status)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
+        if link is not None:
+            self.send_header("Link", link)
         self.end_headers()
         try:
             self.wfile.write(body)
@@ -211,6 +213,35 @@ class H(BaseHTTPRequestHandler):
             del doc["permissions"]
         return self.send(201, doc)
 
+    def events(self, rec, number, world, m):
+        """Pages of the issue events world["events"][number], with a Link header
+        as long as more is left. world["events_page_size"] makes the pages
+        shorter than asked for."""
+        if rec["auth"] == "token" and "events_token403" in m:
+            return self.fail(403)
+        if "events403" in m:
+            return self.fail(403)
+        if "events500" in m:
+            return self.fail(500)
+        if "events_not_json" in m:
+            return self.send(200, raw=("<html>" + MARKER).encode())
+        query = urllib.parse.parse_qs(rec["query"])
+        per_page = int(query.get("per_page", ["30"])[0])
+        page = int(query.get("page", ["1"])[0])
+        link = '<http://127.0.0.1/next?page=%d>; rel="next", <http://127.0.0.1/last>; rel="last"' % (page + 1)
+        if "events_endless_full" in m:
+            return self.send(200, [{"event": "labeled"}] * per_page)
+        if "events_endless_link" in m:
+            return self.send(200, [{"event": "labeled"}], link=link)
+        events = world["events"].get(number)
+        if events is None:
+            return self.fail(404)
+        if not isinstance(events, list):
+            return self.send(200, events)
+        size = min(per_page, world.get("events_page_size", per_page))
+        more = page * size < len(events)
+        return self.send(200, events[(page - 1) * size:page * size], link=link if more else None)
+
     def do_GET(self):
         rec = self.record(None)
         if rec["auth"] not in ("token", "none"):
@@ -229,8 +260,18 @@ class H(BaseHTTPRequestHandler):
                 if "move_after_diff" in m:
                     pull["head"]["sha"] = "f" * 40
                     save_world(world)
+                if "rebase_after_diff" in m:
+                    pull["base"]["ref"] = "other-branch"
+                    save_world(world)
                 return self.send(200, raw=world["diff"].encode(), content_type="text/plain")
             return self.send(200, pull)
+        found = re.match(r"^/repos/[^/]+/[^/]+/issues/(\d+)/events$", path)
+        if found:
+            return self.events(rec, found.group(1), world, m)
+        found = re.match(r"^/repos/[^/]+/[^/]+/issues/(\d+)/timeline$", path)
+        if found:
+            # as on GitHub: a timeline does not carry the changes of a base branch
+            return self.send(200, [{"event": "committed"}, {"event": "commented"}])
         found = re.match(r"^/repos/[^/]+/[^/]+/issues/(\d+)(/comments)?$", path)
         if found:
             if rec["auth"] == "token" and "issues_token403" in m:

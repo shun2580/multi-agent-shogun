@@ -78,6 +78,8 @@ MAX_CONTENT = 1 << 20
 MAX_COMMENTS = 50
 MAX_COMMENT_CHARS = 60000
 MAX_DESCRIPTION = 140
+EVENTS_PER_PAGE = 100
+MAX_EVENT_PAGES = 10  # a longer list of events cannot be checked: the pull request is refused
 
 CONF_KEYS = (
     "APP_ID", "INSTALLATION_ID", "KEY_PATH", "API_BASE", "REGISTRY_PATH",
@@ -97,6 +99,11 @@ VERDICTS = {
     "unsure": ("failure", "AI review: cannot decide: "),
 }
 DEPENDABOT_LOGIN = "dependabot[bot]"
+# Issue events that say the base branch of a pull request was changed, or that
+# GitHub tried to change it. GitHub gives them in the issue events only: the
+# timeline of a pull request does not carry them.
+BASE_CHANGE_EVENTS = ("base_ref_changed", "automatic_base_change_succeeded",
+                      "automatic_base_change_failed")
 JST = datetime.timezone(datetime.timedelta(hours=9))
 
 # op -> (required fields, optional fields), "op" itself aside
@@ -117,6 +124,9 @@ REMOTE_RE = re.compile(
     r"\Ahttps://github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+?)(?:\.git)?/?\Z"
 )
 APP_LOGIN_RE = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9-]{0,38}\[bot\]\Z")
+BRANCH_RE = re.compile(r"\A[A-Za-z0-9._/-]{1,255}\Z")
+# the head branch of a contract: ctr-<issue number, no leading zero>-<name>
+CONTRACT_BRANCH_RE = re.compile(r"\Actr-([1-9][0-9]{0,8})-.")
 # Do not check the token against a shape (GitHub documents it as opaque). Only
 # refuse what could not be one line of a credential.
 TOKEN_RE = re.compile(r"\A[\x21-\x7e]{8,4096}\Z")
@@ -330,7 +340,7 @@ def load_registry(path):
 
 
 def find_product(conf, project_id):
-    """Return (owner, repo, app_login) of a factory product."""
+    """Return (owner, repo, app_login, default_branch) of a factory product."""
     projects = load_registry(conf["REGISTRY_PATH"])
     hits = [p for p in projects if p.get("id", ("", False))[0] == project_id]
     if len(hits) != 1:
@@ -344,7 +354,10 @@ def find_product(conf, project_id):
     app_login = entry.get("app_login", ("", False))[0]
     if not APP_LOGIN_RE.match(app_login):
         refuse("not_allowed", "the project has no usable app_login")
-    return m.group(1), m.group(2), app_login
+    default_branch = entry.get("default_branch", ("", False))[0]
+    if not BRANCH_RE.match(default_branch):
+        refuse("not_allowed", "the project has no usable default_branch")
+    return m.group(1), m.group(2), app_login, default_branch
 
 
 # ---------------------------------------------------------------- state
@@ -510,11 +523,12 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 
 
 def http(conf, method, path, bearer=None, payload=None, accept="application/vnd.github+json",
-         expect=200, limit=MAX_API_BODY, cut=False):
+         expect=200, limit=MAX_API_BODY, cut=False, answered=None):
     """One call of the API. Return (body bytes, truncated).
 
     `bearer` goes into one request header and nowhere else. With `cut` a body
-    over `limit` is cut there; without it such a body is an error.
+    over `limit` is cut there; without it such a body is an error. A dict given
+    as `answered` receives the Link header of the answer.
     """
     url = conf["API_BASE"] + path
     headers = {"Accept": accept, "X-GitHub-Api-Version": "2022-11-28", "User-Agent": USER_AGENT}
@@ -534,6 +548,8 @@ def http(conf, method, path, bearer=None, payload=None, accept="application/vnd.
         request = urllib.request.Request(url, data=data, method=method, headers=headers)
         with opener.open(request, timeout=HTTP_TIMEOUT) as resp:
             status = resp.status
+            if answered is not None:
+                answered["link"] = ", ".join(resp.headers.get_all("Link") or [])
             body = resp.read(limit + 1)
     except urllib.error.HTTPError as e:
         e.close()
@@ -585,23 +601,23 @@ def issue_token(conf, repo, permissions):
     return token
 
 
-def get_json(conf, token, path, kind=dict):
-    body, _ = http(conf, "GET", path, bearer=token)
+def get_json(conf, token, path, kind=dict, answered=None):
+    body, _ = http(conf, "GET", path, bearer=token, answered=answered)
     return parse_json(body, kind)
 
 
-def get_public_or_token(conf, token, path, kind=dict):
+def get_public_or_token(conf, token, path, kind=dict, answered=None):
     """Read with the token; if the App may not read it, read it as anyone can.
 
     The reviewer's App holds neither Contents nor Issues. The products are
     public repositories, so the read without a token shows the same.
     """
     try:
-        return get_json(conf, token, path, kind)
+        return get_json(conf, token, path, kind, answered)
     except ApiError as e:
         if e.status not in (403, 404):
             raise
-    return get_json(conf, None, path, kind)
+    return get_json(conf, None, path, kind, answered)
 
 
 # ------------------------------------------------------------ pull requests
@@ -644,8 +660,49 @@ def get_pull(conf, token, owner, repo, number):
     return pull
 
 
-def judge_pull(pull, owner, repo, app_login):
-    """Return (head sha, base sha) of a pull request that may be reviewed."""
+def check_base(pull, default_branch):
+    """The base of a pull request can be changed after it was opened, and a status
+    stays on the head commit: only a change into the default branch is reviewed."""
+    base = pull.get("base")
+    if not isinstance(base, dict) or base.get("ref") != default_branch:
+        refuse("pr_state", "the base branch of the pull request is not the default branch")
+
+
+def check_contract_branch(pull, issue):
+    """The head branch ctr-<number>-<name> must name the contract issue asked for."""
+    head = pull.get("head")
+    ref = head.get("ref") if isinstance(head, dict) else None
+    m = CONTRACT_BRANCH_RE.match(ref) if isinstance(ref, str) else None
+    if m is None:
+        refuse("pr_state", "the head branch is not a contract branch (ctr-<issue>-<name>)")
+    if int(m.group(1)) != issue:
+        refuse("pr_state", "the head branch names another contract issue")
+
+
+def check_base_history(conf, token, owner, repo, number):
+    """A pull request whose base was ever changed is not reviewed, even if its
+    base is the default branch again. Its issue events must be read to the last
+    page: a page that cannot be read or understood refuses too."""
+    for page in range(1, MAX_EVENT_PAGES + 1):
+        answered = {}
+        events = get_public_or_token(
+            conf, token, "/repos/%s/%s/issues/%d/events?per_page=%d&page=%d"
+            % (owner, repo, number, EVENTS_PER_PAGE, page), list, answered)
+        for item in events:
+            name = item.get("event") if isinstance(item, dict) else None
+            if not isinstance(name, str) or not name:
+                raise ApiError("the events of the pull request have an unexpected shape")
+            if name in BASE_CHANGE_EVENTS:
+                refuse("pr_state", "the base branch of the pull request has been changed")
+        # either sign of a further page is enough to read on
+        if len(events) < EVENTS_PER_PAGE and 'rel="next"' not in answered.get("link", ""):
+            return
+    refuse("pr_state", "the events of the pull request are too many to be read to their end")
+
+
+def judge_pull(pull, owner, repo, app_login, default_branch, issue):
+    """Return (head sha, base sha) of a pull request that may be reviewed
+    against the contract issue `issue`."""
     wanted = ("%s/%s" % (owner, repo)).lower()
     if full_name_of(pull.get("base")) != wanted:
         refuse("pr_state", "the pull request does not belong to this repository")
@@ -657,6 +714,10 @@ def judge_pull(pull, owner, repo, app_login):
     if (not isinstance(user, dict) or user.get("type") != "Bot"
             or user.get("login") not in (app_login, DEPENDABOT_LOGIN)):
         refuse("pr_state", "the pull request was not opened by an account that may be reviewed")
+    check_base(pull, default_branch)
+    # Dependabot names its branches itself: its pull requests are not bound to a number
+    if user.get("login") == app_login:
+        check_contract_branch(pull, issue)
     return sha_of(pull.get("head")), sha_of(pull.get("base"))
 
 
@@ -669,12 +730,13 @@ def check_head(pull, job):
 
 
 def op_begin(conf, req):
-    owner, repo, app_login = find_product(conf, req["project"])
+    owner, repo, app_login, default_branch = find_product(conf, req["project"])
     with state_lock(conf):
         check_no_open_job(conf, req["project"], req["pr"])
     token = issue_token(conf, repo, dict(PERMS_READ))
     pull = get_pull(conf, token, owner, repo, req["pr"])
-    head_sha, base_sha = judge_pull(pull, owner, repo, app_login)
+    head_sha, base_sha = judge_pull(pull, owner, repo, app_login, default_branch, req["issue"])
+    check_base_history(conf, token, owner, repo, req["pr"])
     try:
         issue = get_public_or_token(conf, token, "/repos/%s/%s/issues/%d" % (owner, repo, req["issue"]))
     except ApiError as e:
@@ -712,12 +774,12 @@ def op_end(conf, req):
 def open_for_read(conf, req):
     """The job of a living ticket, its product and a read-only token."""
     job = live_job(conf, req["ticket"])
-    owner, repo, _ = find_product(conf, job["project"])
-    return job, owner, repo, issue_token(conf, repo, dict(PERMS_READ))
+    owner, repo, _, default_branch = find_product(conf, job["project"])
+    return job, owner, repo, default_branch, issue_token(conf, repo, dict(PERMS_READ))
 
 
 def op_read_pull(conf, req):
-    job, owner, repo, token = open_for_read(conf, req)
+    job, owner, repo, _, token = open_for_read(conf, req)
     pull = get_pull(conf, token, owner, repo, job["pr"])
     body, truncated = cut_text(text_of(pull.get("body")))
     return {
@@ -738,13 +800,20 @@ def op_read_pull(conf, req):
 
 
 def op_read_diff(conf, req):
-    job, owner, repo, token = open_for_read(conf, req)
-    # the diff endpoint follows the branch: only a diff of the job's head is returned
-    check_head(get_pull(conf, token, owner, repo, job["pr"]), job)
+    job, owner, repo, default_branch, token = open_for_read(conf, req)
+
+    # the diff endpoint follows both branches: only a diff of the job's head
+    # against the default branch is returned
+    def look():
+        pull = get_pull(conf, token, owner, repo, job["pr"])
+        check_head(pull, job)
+        check_base(pull, default_branch)
+
+    look()
     raw, truncated = http(conf, "GET", "/repos/%s/%s/pulls/%d" % (owner, repo, job["pr"]),
                           bearer=token, accept="application/vnd.github.diff",
                           limit=MAX_DIFF, cut=True)
-    check_head(get_pull(conf, token, owner, repo, job["pr"]), job)
+    look()
     diff = raw.decode("utf-8", "replace")
     if truncated:
         diff = diff.rstrip("�")  # a character cut in half
@@ -756,7 +825,7 @@ def op_read_file(conf, req):
     # the path goes into the URL of the API: ".." must not reach another endpoint
     if not is_plain_path(req["path"]):
         refuse("not_allowed", "path must be a plain relative path of a file in the repository")
-    owner, repo, _ = find_product(conf, job["project"])
+    owner, repo, _, _ = find_product(conf, job["project"])
     token = issue_token(conf, repo, dict(PERMS_READ))
     # always the version of the base: a pull request cannot swap what it is judged by
     doc = get_public_or_token(conf, token, "/repos/%s/%s/contents/%s?ref=%s" % (
@@ -775,7 +844,7 @@ def op_read_file(conf, req):
 
 
 def op_read_issue(conf, req):
-    job, owner, repo, token = open_for_read(conf, req)
+    job, owner, repo, _, token = open_for_read(conf, req)
     path = "/repos/%s/%s/issues/%d" % (owner, repo, job["issue"])
     issue = get_public_or_token(conf, token, path)
     if issue.get("number") != job["issue"] or "pull_request" in issue:
@@ -860,7 +929,7 @@ def op_post(conf, req):
     job = live_job(conf, req["ticket"])
     if job["posted"]:
         refuse("bad_ticket", "the ticket has already been used to post")
-    owner, repo, app_login = find_product(conf, job["project"])
+    owner, repo, app_login, default_branch = find_product(conf, job["project"])
     # 2. verdict, reason, description
     description = build_description(req["verdict"], req.get("reason"))
     # 3. the comment
@@ -870,8 +939,9 @@ def op_post(conf, req):
     # 5. the pull request, read again
     token = issue_token(conf, repo, dict(PERMS_POST))
     pull = get_pull(conf, token, owner, repo, job["pr"])
-    head_sha, _ = judge_pull(pull, owner, repo, app_login)
+    head_sha, _ = judge_pull(pull, owner, repo, app_login, default_branch, job["issue"])
     check_head(pull, job)
+    check_base_history(conf, token, owner, repo, job["pr"])
     # 6. the counts, taken before writing: a write that fails half way still counts
     take_post(conf, req["ticket"], job)
     # 7. the writes: the comment first, so that no status is left without its explanation

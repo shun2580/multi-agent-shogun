@@ -53,10 +53,26 @@ projects:
     factory: true          # trailing comment
     remote: https://github.com/fake-owner/fake-repo.git
     app_login: "fake-writer[bot]"  # trailing comment
+    default_branch: main  # trailing comment
   - id: fx-two
     factory: true
     remote: "https://github.com/fake-owner/second-repo"
     app_login: "fake-writer[bot]"
+    default_branch: "trunk"
+  - id: fx-nobranch
+    factory: true
+    remote: https://github.com/fake-owner/fake-repo.git
+    app_login: "fake-writer[bot]"
+  - id: fx-emptybranch
+    factory: true
+    remote: https://github.com/fake-owner/fake-repo.git
+    app_login: "fake-writer[bot]"
+    default_branch:
+  - id: fx-oddbranch
+    factory: true
+    remote: https://github.com/fake-owner/fake-repo.git
+    app_login: "fake-writer[bot]"
+    default_branch: "main branch"
   - id: fx-off
     factory: false
     remote: https://github.com/fake-owner/off-repo.git
@@ -141,20 +157,22 @@ reset_world() {
   python3 - "$SRV/world.json" "$HEAD_A" "$BASE_SHA" <<'PY'
 import json, sys
 path, head, base = sys.argv[1:4]
-def pull(n, repo="fake-owner/fake-repo"):
+def pull(n, repo="fake-owner/fake-repo", into="main"):
     return {"number": n, "state": "open", "draft": False, "merged": False,
             "title": "feat: add a thing %d" % n, "body": "the body of %d" % n,
             "changed_files": 2, "additions": 10, "deletions": 3,
             "user": {"login": "fake-writer[bot]", "type": "Bot"},
-            "head": {"sha": head, "repo": {"full_name": repo}},
-            "base": {"sha": base, "repo": {"full_name": repo}}}
+            "head": {"sha": head, "ref": "ctr-10-thing-%d" % n, "repo": {"full_name": repo}},
+            "base": {"sha": base, "ref": into, "repo": {"full_name": repo}}}
 world = {
-    "pulls": {"12": pull(12), "13": pull(13), "14": pull(14, "fake-owner/second-repo")},
+    "pulls": {"12": pull(12), "13": pull(13), "14": pull(14, "fake-owner/second-repo", "trunk")},
     "issues": {"10": {"number": 10, "title": "contract", "body": "do the thing", "state": "open"},
                "12": {"number": 12, "title": "a pr", "body": "", "state": "open", "pull_request": {}}},
     "comments": {"10": [{"user": {"login": "someone"}, "created_at": "2026-01-01T00:00:00Z", "body": "first"},
                         {"user": {"login": "other"}, "created_at": "2026-01-02T00:00:00Z", "body": "second"}]},
     "files": {"docs/review-checklist.md": {base: "# checklist of the base\n", head: "# checklist of the head\n"}},
+    "events": {n: [{"event": "labeled"}, {"event": "assigned"}, {"event": "head_ref_force_pushed"}]
+                  for n in ("12", "13", "14")},
     "diff": "diff --git a/x b/x\n+line\n",
 }
 json.dump(world, open(path, "w"))
@@ -350,9 +368,235 @@ PY
   seen "tokens[0]['path'] == '/app/installations/67890/access_tokens' and tokens[0]['auth'] == 'jwt'"
 }
 
-@test "begin accepts a pull request of dependabot" {
-  world 'w["pulls"]["12"]["user"] = {"login": "dependabot[bot]", "type": "Bot"}'
+# make the pull request 12 one of dependabot, on a branch name of its own shape
+as_dependabot() {
+  world 'p = w["pulls"]["12"]; p["user"] = {"login": "dependabot[bot]", "type": "Bot"}; p["head"]["ref"] = "dependabot/composer/vendor/name-1.2.3"'
+}
+
+@test "begin accepts a pull request of dependabot into the default branch, whatever its branch is called, and it posts" {
+  as_dependabot
   begin
+  post pass ok
+  succeeded
+}
+
+# begin on pull request 12 / issue 10 is refused as pr_state and leaves no job
+begin_pr_state() {
+  gh "$(req op begin project fx-ok pr =12 issue =10 round =1)"
+  refused pr_state || { echo "change: $1"; return 1; }
+  [ -z "$(ls -A "$STATE/jobs" 2>/dev/null)" ]
+}
+
+@test "begin accepts the writer's pull request whose branch ctr-<N>-<name> names the contract issue" {
+  local ref
+  for ref in ctr-10-x ctr-10-add-a-thing-2 ctr-10-11-x; do
+    reset_world
+    world "w['pulls']['12']['head']['ref'] = '$ref'"
+    begin
+    end_job
+    succeeded
+  done
+}
+
+@test "begin refuses the writer's pull request whose branch names another contract issue" {
+  local ref
+  for ref in ctr-11-x ctr-9-x ctr-1-x ctr-100-x ctr-1-0-x; do
+    reset_world
+    world "w['pulls']['12']['head']['ref'] = '$ref'"
+    : > "$SRV/requests.jsonl"
+    begin_pr_state "$ref"
+    [[ "$output" == *"another contract issue"* ]]
+    # refused on the pull request alone: the contract issue is not even read
+    seen "not [x for x in r if '/issues/' in x['path']]"
+    no_writes
+  done
+}
+
+@test "begin refuses the writer's pull request on a branch that is not ctr-<N>-<name>" {
+  local ref
+  for ref in '"main"' '"feature/x"' '"ctr-10"' '"ctr-10-"' '"ctr10-x"' '"ctr-10x-y"' '"CTR-10-x"' \
+             '"ctr--10-x"' '"ctr-010-x"' '"ctr-0-x"' '"xctr-10-x"' '"x/ctr-10-x"' '" ctr-10-x"' \
+             '"ctr-１０-x"' '"ctr-1000000000-x"' '"dependabot/composer/x"' '""' 'None' '10'; do
+    reset_world
+    world "w['pulls']['12']['head']['ref'] = $ref"
+    begin_pr_state "$ref"
+    [[ "$output" == *"not a contract branch"* ]]
+  done
+  reset_world
+  world 'del w["pulls"]["12"]["head"]["ref"]'
+  begin_pr_state "no head ref"
+  [[ "$output" == *"not a contract branch"* ]]
+  no_writes
+}
+
+@test "begin refuses a pull request whose base is not the default branch, of the writer or of dependabot" {
+  local who ref
+  for who in writer dependabot; do
+    for ref in develop ctr-9-x Main refs/heads/main "main " mai mainx trunk; do
+      reset_world
+      [ "$who" = writer ] || as_dependabot
+      world "w['pulls']['12']['base']['ref'] = '$ref'"
+      begin_pr_state "$who $ref"
+      [[ "$output" == *"not the default branch"* ]]
+    done
+  done
+  no_writes
+}
+
+@test "begin refuses a pull request whose base branch cannot be read" {
+  local who change
+  for who in writer dependabot; do
+    for change in 'del b["ref"]' 'b["ref"]=None' 'b["ref"]=""' 'b["ref"]=5' 'b["ref"]=["main"]'; do
+      reset_world
+      [ "$who" = writer ] || as_dependabot
+      world "b = w['pulls']['12']['base']; $change"
+      begin_pr_state "$who $change"
+      [[ "$output" == *"not the default branch"* ]]
+    done
+  done
+  no_writes
+}
+
+@test "begin takes the default branch of each product from the registry, not a fixed name" {
+  begin fx-two 14                 # its default branch is trunk
+  end_job
+  succeeded
+  world 'w["pulls"]["14"]["base"]["ref"] = "main"'
+  gh "$(req op begin project fx-two pr =14 issue =10 round =1)"
+  refused pr_state
+}
+
+@test "begin refuses a product without a usable default_branch in the registry, and calls nothing" {
+  local p
+  for p in fx-nobranch fx-emptybranch fx-oddbranch; do
+    gh "$(req op begin project "$p" pr =12 issue =10 round =1)"
+    refused not_allowed
+    [[ "$output" == *"default_branch"* ]]
+  done
+  [ "$(nreq)" -eq 0 ]
+}
+
+# set the issue events of pull request 12: $1 = python expression
+set_events() { world "w['events']['12'] = $1"; }
+
+# the pages of the issue events that were asked for, as a python expression on `r`
+PAGES="[x['query'] for x in r if x['path'].endswith('/issues/12/events')]"
+
+# $1 = number of pages: pages 1 to $1 were read, each once
+read_pages() {
+  seen "$PAGES == ['per_page=100&page=%d' % n for n in range(1, $1 + 1)]"
+}
+
+@test "begin reads the issue events of the pull request, with the read-only token, and not the timeline" {
+  begin
+  read_pages 1
+  seen "[x['auth'] for x in r if x['path'].endswith('/events')] == ['token']"
+  seen "not [x for x in r if x['path'].endswith('/timeline')]"
+  seen "len(tokens) == 1 and tokens[0]['body']['permissions'] == {'pull_requests': 'read'}"
+}
+
+@test "begin refuses a pull request whose base was ever changed, although it is the default branch now" {
+  local who name
+  for who in writer dependabot; do
+    for name in base_ref_changed automatic_base_change_succeeded automatic_base_change_failed; do
+      reset_world
+      [ "$who" = writer ] || as_dependabot
+      set_events "[{'event': 'labeled'}, {'event': '$name'}, {'event': 'assigned'}]"
+      begin_pr_state "$who $name"
+      [[ "$output" == *"has been changed"* ]]
+    done
+  done
+  no_writes
+}
+
+@test "begin reads every page of a long list of events and finds a base change on a later one" {
+  set_events "[{'event': 'labeled'}] * 120 + [{'event': 'base_ref_changed'}] + [{'event': 'labeled'}] * 29"
+  : > "$SRV/requests.jsonl"
+  begin_pr_state "second page"
+  [[ "$output" == *"has been changed"* ]]
+  read_pages 2
+  reset_world
+  set_events "[{'event': 'labeled'}] * 250"
+  : > "$SRV/requests.jsonl"
+  begin
+  read_pages 3
+  end_job
+  # a page that is exactly full may have a next one
+  set_events "[{'event': 'labeled'}] * 100"
+  : > "$SRV/requests.jsonl"
+  begin
+  read_pages 2
+  end_job
+  set_events "[{'event': 'labeled'}] * 999"
+  : > "$SRV/requests.jsonl"
+  begin
+  read_pages 10
+}
+
+@test "begin follows the Link header to the next page, even after a short page" {
+  world "w['events_page_size'] = 2"
+  set_events "[{'event': 'labeled'}] * 4 + [{'event': 'automatic_base_change_succeeded'}]"
+  : > "$SRV/requests.jsonl"
+  begin_pr_state "third short page"
+  [[ "$output" == *"has been changed"* ]]
+  read_pages 3
+  set_events "[{'event': 'labeled'}] * 5"
+  : > "$SRV/requests.jsonl"
+  begin
+  read_pages 3
+}
+
+@test "begin refuses a list of events that does not end within 10 pages" {
+  local m
+  for m in events_endless_full events_endless_link; do
+    echo "$m" > "$SRV/mode"
+    : > "$SRV/requests.jsonl"
+    begin_pr_state "$m"
+    [[ "$output" == *"too many"* ]]
+    read_pages 10
+  done
+  : > "$SRV/mode"
+  set_events "[{'event': 'labeled'}] * 1000"
+  begin_pr_state "1000 events"
+  [[ "$output" == *"too many"* ]]
+  no_writes
+}
+
+# begin on pull request 12 is refused as github_error and leaves no job
+begin_unreadable() {
+  gh "$(req op begin project fx-ok pr =12 issue =10 round =1)"
+  refused github_error || { echo "change: $1"; return 1; }
+  [ -z "$(ls -A "$STATE/jobs" 2>/dev/null)" ]
+}
+
+@test "begin refuses a list of events that cannot be read or understood" {
+  local m shape
+  for m in events500 events403 events_not_json; do
+    echo "$m" > "$SRV/mode"
+    begin_unreadable "$m"
+  done
+  : > "$SRV/mode"
+  for shape in "{}" "'x'" "None" "[{}]" "['base_ref_changed']" "[None]" "[{'event': None}]" \
+               "[{'event': ''}]" "[{'event': ['base_ref_changed']}]" \
+               "[{'event': 'labeled'}] * 100 + [{}]"; do
+    reset_world
+    set_events "$shape"
+    begin_unreadable "$shape"
+  done
+  reset_world
+  world "del w['events']['12']"
+  begin_unreadable "no events"
+  no_writes
+}
+
+@test "begin reads the events without a token if the App may not read them, and judges them the same" {
+  echo events_token403 > "$SRV/mode"
+  begin
+  seen "[x['auth'] for x in r if x['path'].endswith('/events')] == ['token', 'none']"
+  end_job
+  set_events "[{'event': 'base_ref_changed'}]"
+  begin_pr_state "without a token"
+  [[ "$output" == *"has been changed"* ]]
 }
 
 @test "begin refuses a product that is not a factory product, and calls nothing" {
@@ -382,10 +626,13 @@ PY
 }
 
 @test "begin refuses a contract issue that does not exist or is a pull request" {
+  world 'w["pulls"]["12"]["head"]["ref"] = "ctr-999-x"; w["pulls"]["13"]["head"]["ref"] = "ctr-12-x"'
   gh "$(req op begin project fx-ok pr =12 issue =999 round =1)"
   refused not_allowed
+  [[ "$output" == *"does not exist"* ]]
   gh "$(req op begin project fx-ok pr =13 issue =12 round =1)"
   refused not_allowed
+  [[ "$output" == *"is not an issue"* ]]
   [ -z "$(ls -A "$STATE/jobs")" ]
 }
 
@@ -539,6 +786,26 @@ all_ticket_ops_refused() {
   gh "$(req op read_diff ticket "$TICKET")"
   refused head_moved
   seen "'application/vnd.github.diff' not in [x['accept'] for x in r]"
+}
+
+@test "read_diff refuses when the base branch is changed, before or while the diff is read" {
+  begin
+  echo rebase_after_diff > "$SRV/mode"
+  gh "$(req op read_diff ticket "$TICKET")"
+  refused pr_state
+  : > "$SRV/mode"
+  : > "$SRV/requests.jsonl"
+  gh "$(req op read_diff ticket "$TICKET")"
+  refused pr_state
+  seen "'application/vnd.github.diff' not in [x['accept'] for x in r]"
+  reset_world
+  world 'del w["pulls"]["12"]["base"]["ref"]'
+  gh "$(req op read_diff ticket "$TICKET")"
+  refused pr_state
+  reset_world
+  gh "$(req op read_diff ticket "$TICKET")"
+  succeeded
+  no_writes
 }
 
 @test "read_file gives a listed path at the base of the job, never the head's version" {
@@ -926,6 +1193,77 @@ leak_refused() {
   reset_world
   post pass ok
   succeeded
+}
+
+@test "gate 5: a base moved off the default branch, or a head branch of another contract, is not written to" {
+  begin
+  local change
+  for change in 'p["base"]["ref"]="develop"' 'del p["base"]["ref"]' 'p["head"]["ref"]="ctr-11-x"' \
+                'p["head"]["ref"]="feature/x"' 'del p["head"]["ref"]'; do
+    reset_world
+    world "p = w['pulls']['12']; $change"
+    post pass ok
+    refused pr_state || { echo "change: $change"; return 1; }
+  done
+  no_writes
+  [ ! -e "$STATE/counts.json" ]
+  reset_world
+  post pass ok
+  succeeded
+}
+
+@test "gate 5: a pull request of dependabot whose base moved off the default branch is not written to" {
+  as_dependabot
+  begin
+  world 'w["pulls"]["12"]["base"]["ref"] = "develop"'
+  post pass ok
+  refused pr_state
+  no_writes
+}
+
+@test "gate 5: a base changed after begin and set back to the default branch is not written to" {
+  local who name
+  for who in writer dependabot; do
+    for name in base_ref_changed automatic_base_change_succeeded automatic_base_change_failed; do
+      reset_world
+      rm -f "$STATE"/jobs/*.json
+      [ "$who" = writer ] || as_dependabot
+      begin
+      # the base is the default branch again: only the events tell
+      world "w['events']['12'] += [{'event': '$name'}, {'event': '$name'}]"
+      : > "$SRV/requests.jsonl"
+      post pass ok
+      refused pr_state || { echo "change: $who $name"; return 1; }
+      [[ "$output" == *"has been changed"* ]]
+      no_writes
+    done
+  done
+  [ ! -e "$STATE/counts.json" ]
+}
+
+@test "gate 5: events that cannot be read to their end at the post are not written to; the ticket stays" {
+  begin
+  local m
+  for m in events500 events403 events_not_json; do
+    echo "$m" > "$SRV/mode"
+    post pass ok
+    refused github_error || { echo "mode: $m"; return 1; }
+  done
+  for m in events_endless_full events_endless_link; do
+    echo "$m" > "$SRV/mode"
+    post pass ok
+    refused pr_state || { echo "mode: $m"; return 1; }
+    [[ "$output" == *"too many"* ]]
+  done
+  no_writes
+  [ ! -e "$STATE/counts.json" ]
+  : > "$SRV/mode"
+  : > "$SRV/requests.jsonl"
+  post pass ok
+  succeeded
+  read_pages 1
+  # the events are read before the first write
+  seen "[x['path'].endswith('/events') for x in r if x['path'].endswith('/events') or x in writes][0]"
 }
 
 # one full round on a pull request: begin, post, end

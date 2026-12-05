@@ -199,7 +199,7 @@ factory-review ALL = (ghapp-review) NOPASSWD: FACTORY_REVIEW_GH
 | 1 | 拒んだ・GitHub が誤りを返した(`ok: false`) |
 | 2 | 頼みの形の誤り(`error: bad_request`) |
 
-`error` の字: `bad_request`・`bad_ticket`(札が無い・切れた・違う)・`not_allowed`(製品・PR・路の条件に当たらぬ)・`head_moved`・`pr_state`(open でない・マージ済み・fork・作者が違う)・`gate_leak`(内部語・名・秘密の形)・`limit_head`・`limit_day`・`github_error`・`internal`。`message` に GitHub の返りの本文・鍵・token・照らした字を写さぬ。
+`error` の字: `bad_request`・`bad_ticket`(札が無い・切れた・違う)・`not_allowed`(製品・PR・路の条件に当たらぬ)・`head_moved`・`pr_state`(open でない・マージ済み・fork・作者が違う・base の枝が既定の枝でない・base の枝を一度でも替えた・PR の issue の events が多すぎて終わりまで読めぬ・書き手の App の PR の head の枝が頼みの契約の枝でない)・`gate_leak`(内部語・名・秘密の形)・`limit_head`・`limit_day`・`github_error`・`internal`。`message` に GitHub の返りの本文・鍵・token・照らした字を写さぬ。
 
 ## 3. `review-gh` の op
 
@@ -209,8 +209,10 @@ factory-review ALL = (ghapp-review) NOPASSWD: FACTORY_REVIEW_GH
 
 | op | 欄 | 可の条件 | 返り(`data`) |
 |---|---|---|---|
-| `begin` | `project`・`pr`・`issue`・`round` | §2-1 の縛り・PR が open・未マージ・head が base と同じ repo・作者が登録簿の `app_login` か `dependabot[bot]`・`issue` が在り PR でない・同じ PR に開いた仕事が無い | `ticket`・`head_sha`・`expires_at` |
+| `begin` | `project`・`pr`・`issue`・`round` | §2-1 の縛り・PR が open・未マージ・head が base と同じ repo・作者が登録簿の `app_login` か `dependabot[bot]`・base の枝の名が写しの登録簿の `default_branch` と同じ(欄が無い製品は `not_allowed`、PR の base の欄を読めぬ時は `pr_state`)・作者が `app_login` の PR は head の枝が `ctr-<N>-<名>`(N は先頭の 0 なし)で N が `issue` と同じ(`dependabot[bot]` の PR は枝の名で結ばぬ)・base の枝を一度も替えておらぬ(下の「base の替えの跡」)・`issue` が在り PR でない・同じ PR に開いた仕事が無い | `ticket`・`head_sha`・`expires_at` |
 | `end` | `ticket` | 札が在る | `closed: true` |
+
+base の替えの跡(`begin` と `post` の両方で読む。作者を問わぬ): PR の issue の events(`GET /repos/<owner>/<repo>/issues/<pr>/events?per_page=100&page=<n>`)に `base_ref_changed`・`automatic_base_change_succeeded`・`automatic_base_change_failed` のどれかが 1 つでも在れば `pr_state` で拒む(今の base が `default_branch` でも)。頁は、100 件に満ちた頁か `Link` に `rel="next"` の在る頁の次を読み、10 頁で尽きねば `pr_state` で拒む。読めぬ(HTTP の誤り・JSON でない・並びでない・`event` の字の無い項が在る)時は `github_error` で拒む。token の読みが 403・404 なら token なしの公開の読みに替える。**timeline(`issues/<pr>/timeline`)で読んではならぬ**: この 3 つの event は issue の events にだけ載り、timeline には載らぬ(GitHub の文書「Issue event types」)。
 
 ### 3-2. 札(ticket)
 
@@ -225,7 +227,7 @@ factory-review ALL = (ghapp-review) NOPASSWD: FACTORY_REVIEW_GH
 | op | 欄 | 返り(`data`) | 縛り |
 |---|---|---|---|
 | `read_pull` | `ticket` | `number`・`state`・`draft`・`merged`・`author`・`base_sha`・`head_sha`・`title`・`body`・`changed_files`・`additions`・`deletions` | 本文は 64 KiB で切り `truncated` を付ける |
-| `read_diff` | `ticket` | `head_sha`・`diff`・`truncated` | 差分は 1 MiB で切る |
+| `read_diff` | `ticket` | `head_sha`・`diff`・`truncated` | 差分は 1 MiB で切る。差分の読みの前と後に PR を読み、head が札の `head_sha` でなければ `head_moved`、base の枝が `default_branch` でなければ `pr_state` で返さぬ |
 | `read_file` | `ticket`・`path` | `path`・`ref`(=仕事の `base_sha`)・`content`・`truncated` | `path` は base の版の任意の平らな相対路(観点表もその 1 つ)。検め: 空の字・先頭の `/`・空の節・`.` と `..` の節・`\`・制御の字(NUL を含む)に当たる路は `not_allowed` で拒む。`ref` は仕事の `base_sha` だけで、呼ぶ側は選べず、head の版を読む口は無い(PR が書き換えた観点表を使わぬため)。中身は 1 MiB で切る |
 | `read_issue` | `ticket` | `number`・`title`・`body`・`state`・`comments`(`author`・`created_at`・`body` の並び。古い順に 50 まで)・`truncated` | 本文とコメントは各 64 KiB で切る。本文かコメントのどれかを切った時と、コメントが 50 を超えて落ちた時は `truncated` を真にする |
 | `post` | `ticket`・`verdict`・`reason`・`comment` | `comment_url`・`status_state`・`description`・`head_sha` | 下の関門 |
@@ -236,7 +238,7 @@ factory-review ALL = (ghapp-review) NOPASSWD: FACTORY_REVIEW_GH
 2. `verdict` は `pass`・`fail`・`unsure`。`reason` は `fail`・`unsure` で要り、`pass` では受けぬ(`null`)。`description` は今の `scripts/factory/ai-review` と同じ字(`AI review: pass` / `AI review: changes requested: <reason>` / `AI review: cannot decide: <reason>`)で、140 字まで。`reason` は前後の空白を除いた 1 行(制御の字なし)で、前置きの分を引き、`fail` は 110 字まで・`unsure` は 114 字まで。超えた時の `bad_request` の `message` は、許される字数を添える。
 3. `comment` は 1〜60000 字。
 4. 内部語の関門: `review_leak_gate.build_rules(LEAK_WORDS_PATH, LEAK_IDENTITIES)` の規則(語・名・秘密の形)が `comment` にも `description` にも当たらぬ。当たった字は返りにも log にも出さぬ。規則を読めぬ時は止まる。
-5. PR を読み直す: open・未マージ・同じ repo・作者の条件が今も保たれ、head が札の `head_sha` と同じ(違えば `head_moved`)。
+5. PR を読み直す: open・未マージ・同じ repo・作者の条件・base の枝・書き手の App の PR の枝の番号(札の `issue`)が今も保たれ(§3-1 の `begin` と同じ)、head が札の `head_sha` と同じ(違えば `head_moved`)、issue の events に base の替えの跡が無い(§3-1。読めぬ時も書かぬ。札は使い切らぬ)。
 6. 回数: 同じ `project`・`pr`・`head_sha` への `post` が `POSTS_PER_HEAD` 未満で、その日(JST の暦の日)の `post` が `POSTS_PER_DAY` 未満。**数えるのは書く前**(書きが途中で落ちても 1 回に数える=止まる側に倒す)。`counts.lock` を flock で取って読み書きする。
 7. 書く: PR のコメント(`POST /repos/<owner>/<repo>/issues/<pr>/comments`)→ `ai-review` の status(`POST /repos/<owner>/<repo>/statuses/<head_sha>`・`context` は `ai-review`)。消す前の `ai-review` の書きの道と同じ順(今の `ai-review` は予行だけで書かぬ)。札の `posted` を真にする。
 
@@ -352,3 +354,5 @@ factory-review ALL = (ghapp-review) NOPASSWD: FACTORY_REVIEW_GH
 - 審の App は Issues の権限を持たぬ(試しの書 §2)。公開の repo の契約の issue を `read_issue`・`begin` で読めるか。読めねば token なしの公開の読みに替える。App に Issues の読みを足すのは殿の手(画面)ゆえ、替えで済ませるのを推す(S1・S6)。
 - 別の Linux の利用者の購読のログインで `claude -p` が動くか(S6)。
 - 必須が「この context の最新の status」で判じるという読み(試しの R7・R9 の観測からの推測)。
+- 審の App の token(`pull_requests`)で PR の issue の events が読めるか。読めねば token なしの公開の読みに替わる(非公開の製品では拒みになる)。
+- base の替えが画面・API のどちらからでも必ず issue の events に載ること(公式の event の字からの推測。実の替えは打っておらぬ)。
