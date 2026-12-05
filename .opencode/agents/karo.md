@@ -913,6 +913,7 @@ External PRs are reinforcements. Treat with respect.
     - 手順・用意の済む前の扱い・戻し方は `docs/factory/self-push.md`。
 24. **PR の AI レビューの配りと差し戻し(将軍ファクトリー段階 6・殿の決め A1・C1・E1 2026-12-03・将軍の決め S-72〜S-76)**: レビューするのは軍師(手順は `instructions/gunshi.md` の「PR のレビューの手順」)。家老は配り、結果を受けて流れを回す。**家老は `scripts/factory/ai-review` を呼ばぬ**(レビューもせぬ)。
     - **いつから形が替わるか(cmd_389)**: 末尾の「L5 の後の形」は、殿の L5(ルールセットの `ai-review` の出し手を審の App へ替える画面の手。`docs/factory/reviewer-interface.md` §7-1)が済んだと `mandate/decisions_journal.md` に記された時から効く。それまで(出し手を前の App へ戻した時も)は、この下の今の手順のまま。
+    - **L6 の後に消した物(cmd_390)**: `instructions/gunshi.md` の「PR のレビューの手順」の手順と、`scripts/factory/ai-review` の書きの道は消した。この項の「L5 の後の形」より上の行のうち軍師への配り・軍師の手順・`ai-review` の呼びの字は効かぬ(「L5 の後の形」が引く行は、レビューする者を審と読む)。項 25 の PR のコメントの字も、書くのは審だけと読む。軍師の形へ戻すには、`docs/factory/setup-reviewer.md` の「戻し方」の手の前に、消した commit と `WRITE_PATH_RETIRED` を真にした commit を、後の方から順に revert する。
     - **配り**: PR 1 件につきレビューの task を 1 件、`bash scripts/dispatch.sh gunshi --type=clear_command` で配る(差し戻し後の再レビューも配り直す)。task には project・PR 番号・契約の issue 番号・レビューの回(1〜)を書く。書き手の作業の経緯や足軽の報告は task に写さぬ。`/clear` は軍師の途中の仕事を消すゆえ、軍師の前の task が済んでから配る。
     - **対象**: 作成者がその製品の GitHub App か Dependabot の PR だけ(S-75)。人・fork の PR は軍師に読ませず、ライトとして受け入れの判断へ回す。
     - **可(pass)**: 受け入れの流れ(`docs/factory-design.md` の「AIレビューと受け入れ」)へ進める。

@@ -1,16 +1,19 @@
 #!/usr/bin/python3 -I
-"""ai-review: write the result of a review to a pull request of a factory product.
+"""ai-review: check the result of a review against a pull request of a factory product.
 
-呼ぶ所: instructions/gunshi.md の PR レビューの手順
-(the reviewer calls it once, at the end of a review; nobody else does)
+It writes nothing. The review is run, and its result is written to the pull
+request, by scripts/factory/request-review and the reviewer user
+(docs/factory/reviewer-interface.md). The write path that this tool had was
+removed after step L6 of section 7-1 there; the git history holds it.
+
+呼ぶ所: 手順の中の呼び手は無い(予行を手で打つ時だけ)
 
 Usage: ai-review <project_id> <PR number> <pass|fail|unsure> <comment file>
-                 [--reason "<one line>"] [--dry-run]
+                 [--reason "<one line>"] --dry-run
 
-It writes two things, in this order:
-
-  1. a comment on the pull request, with the content of the comment file
-  2. the commit status 'ai-review' on the head commit of the pull request
+With --dry-run the pull request is read and judged, and the comment and the
+commit status 'ai-review' that such a result stands for go to standard output.
+Without --dry-run it stops before anything is read.
 
   verdict  status    description
   pass     success   AI review: pass
@@ -20,7 +23,7 @@ It writes two things, in this order:
 --reason is required for fail and unsure and not accepted for pass. The whole
 description may hold at most 140 characters (the limit of GitHub).
 
-Nothing is written unless all of the following hold; anything that cannot be
+The plan is shown only when all of the following hold; anything that cannot be
 read or judged stops here (fail-closed):
 
   - the project is in the registry (config/projects.yaml) with factory: true,
@@ -31,26 +34,17 @@ read or judged stops here (fail-closed):
   - the pull request is open, not merged, and its head branch is in the same
     repository (no forks)
   - it was opened by a Bot account that is that GitHub App or dependabot[bot]
-  - when the pull request is read again just before the first write, all of the
-    above still holds and the head commit has not moved
+  - when the pull request is read a second time, all of the above still holds and
+    the head commit has not moved
 
-GitHub is read and written only through scripts/factory/gh-factory (a
-short-lived GitHub App token). With --dry-run the pull request is read as
-usual, no write request is sent, and what would be written goes to standard
-output.
-
-The write path is retired: scripts/factory/request-review has taken the review
-over (docs/factory/reviewer-interface.md, step L5 of section 7-1).
-WRITE_PATH_RETIRED below is True, so a run without --dry-run stops before
-anything is read or written. Going back (docs/factory/setup-reviewer.md) means
-setting it to False in a commit, and then everything above holds again. There is
-no option and no environment variable to switch it.
+GitHub is only read, through scripts/factory/gh-factory (a short-lived GitHub App
+token).
 
 Overrides for tests: SHOGUN_FACTORY_REGISTRY (same variable as worktree.sh) and
 SHOGUN_LEAK_WORDS_FILE (same variable as leak_gate.py).
 
-Exit status: 0 = written (with --dry-run: the plan was printed) / 1 = stopped
-or incomplete ('ERROR: ...' on standard error) / 2 = wrong usage.
+Exit status: 0 = the plan was printed / 1 = stopped ('ERROR: ...' on standard
+error) / 2 = wrong usage.
 """
 import importlib.util
 import json
@@ -63,8 +57,6 @@ from pathlib import Path
 import yaml
 
 NAME = "ai-review"
-# True since step L5; the write path itself is removed after step L6
-WRITE_PATH_RETIRED = True
 STATUS_CONTEXT = "ai-review"
 # verdict -> (status state, description without the reason)
 VERDICTS = {
@@ -119,7 +111,7 @@ def parse_args(argv):
         elif word == "--reason":
             if reason is not None:
                 raise Usage("--reason is given twice")
-            # '--reason --dry-run' must not turn a dry run into a real write
+            # '--reason --dry-run' must not take the option as the reason
             if not rest or rest[0].startswith("--"):
                 raise Usage("--reason needs a value")
             reason = rest.pop(0)
@@ -226,30 +218,23 @@ def check_leaks(texts):
                    % (len(found), "; ".join(found[:20])))
 
 
-def run_gh(project_id, args, payload, what):
-    """Run 'gh api' through gh-factory. Return its standard output as bytes."""
+def api_get(project_id, path):
+    """GET one API path through gh-factory. Return the parsed body of a '200' response."""
+    what = "GET %s" % path
     env = dict(os.environ)
     # debug output of gh would mix request details into the messages
     env.pop("GH_DEBUG", None)
     env.pop("DEBUG", None)
-    feed = {"stdin": subprocess.DEVNULL} if payload is None \
-        else {"input": json.dumps(payload).encode("utf-8")}
     try:
-        result = subprocess.run([GH_FACTORY, project_id, "api"] + args, env=env,
-                                capture_output=True, timeout=API_TIMEOUT_SECONDS, **feed)
+        result = subprocess.run([GH_FACTORY, project_id, "api", "--include", "--method", "GET", path],
+                                env=env, stdin=subprocess.DEVNULL, capture_output=True,
+                                timeout=API_TIMEOUT_SECONDS)
     except (OSError, subprocess.TimeoutExpired) as error:
         raise Stop("%s failed: %s" % (what, type(error).__name__))
     if result.returncode != 0:
         detail = one_line(result.stderr.decode("utf-8", "replace"))
         raise Stop("%s failed (exit %d): %s" % (what, result.returncode, detail))
-    return result.stdout
-
-
-def api_get(project_id, path):
-    """GET one API path. Return the parsed body of a '200' response."""
-    what = "GET %s" % path
-    output = run_gh(project_id, ["--include", "--method", "GET", path], None, what)
-    parts = re.split(rb"\r?\n\r?\n", output, maxsplit=1)
+    parts = re.split(rb"\r?\n\r?\n", result.stdout, maxsplit=1)
     if len(parts) != 2:
         raise Stop("%s: the response has no header block" % what)
     headers = parts[0].decode("iso-8859-1").splitlines()
@@ -259,19 +244,6 @@ def api_get(project_id, path):
         return json.loads(parts[1].decode("utf-8"))
     except (UnicodeError, ValueError):
         raise Stop("%s: the body is not JSON" % what)
-
-
-def api_post(project_id, path, payload):
-    """Send one JSON write. Return the parsed response."""
-    what = "POST %s" % path
-    output = run_gh(project_id, ["--method", "POST", path, "--input", "-"], payload, what)
-    try:
-        body = json.loads(output.decode("utf-8"))
-    except (UnicodeError, ValueError):
-        raise Stop("%s: the response is not JSON" % what)
-    if not isinstance(body, dict):
-        raise Stop("%s: the response is not an object" % what)
-    return body
 
 
 def full_name_of(side):
@@ -322,44 +294,20 @@ def plan(number, author, sha, comment_path, comment, status_path, status):
     return "\n".join([
         "DRY-RUN: nothing was written",
         "pull request: #%d by %s, head %s" % (number, author, sha),
-        "would POST %s%s" % (API_ROOT, comment_path),
+        "comment for %s%s" % (API_ROOT, comment_path),
         "  comment (%d characters), beginning:" % len(comment),
     ] + preview(comment) + [
-        "would POST %s%s" % (API_ROOT, status_path),
+        "status for %s%s" % (API_ROOT, status_path),
         "  state: %s" % status["state"],
         "  context: %s" % status["context"],
         "  description: %s" % status["description"],
     ])
 
 
-def publish(project_id, number, sha, comment_path, comment, status_path, status):
-    """The only place that writes to GitHub.
-
-    The comment goes first: if the second write fails, no status is left behind
-    that has no comment to explain it.
-    """
-    try:
-        posted = api_post(project_id, comment_path, {"body": comment})
-        url = posted.get("html_url")
-        if type(posted.get("id")) is not int or not isinstance(url, str) or not url.startswith("https://"):
-            raise Stop("POST %s: the response has no comment id and URL" % comment_path)
-    except Stop as reason:
-        raise Stop("%s (no status was written; check the pull request before running this again: "
-                   "a comment may have been posted)" % reason)
-    try:
-        written = api_post(project_id, status_path, status)
-        if written.get("state") != status["state"] or written.get("context") != status["context"]:
-            raise Stop("POST %s: the response does not show the new status" % status_path)
-    except Stop as reason:
-        raise Stop("%s (the comment was posted: %s ; the status may be missing; running this again "
-                   "posts the comment a second time)" % (reason, url))
-    return "%s %s on %s (pull request #%d), comment %s" % (STATUS_CONTEXT, status["state"], sha, number, url)
-
-
 def review(project_id, number, verdict, comment_file, reason, dry_run):
-    if WRITE_PATH_RETIRED and not dry_run:
-        raise Stop("the write path is retired: the review is run by scripts/factory/request-review; "
-                   "nothing was written (--dry-run still shows the plan)")
+    if not dry_run:
+        raise Stop("this tool writes nothing: the review is run by scripts/factory/request-review "
+                   "(--dry-run shows the plan)")
     registry = os.environ.get("SHOGUN_FACTORY_REGISTRY") \
         or os.path.join(BASE_ROOT, "config", "projects.yaml")
     owner, repo, app_login = load_project(registry, project_id)
@@ -371,16 +319,13 @@ def review(project_id, number, verdict, comment_file, reason, dry_run):
     status = {"state": VERDICTS[verdict][0], "context": STATUS_CONTEXT, "description": description}
     comment_path = "repos/%s/%s/issues/%d/comments" % (owner, repo, number)
 
-    # read again just before writing: never put a result on a head that moved
+    # read a second time: never show a plan for a head that moved
     latest, _ = read_pull(project_id, owner, repo, app_login, number)
     if latest != sha:
         raise Stop("the head of pull request #%d moved from %s to %s while this was running"
                    % (number, sha, latest))
     status_path = "repos/%s/%s/statuses/%s" % (owner, repo, latest)
-
-    if dry_run:
-        return plan(number, author, latest, comment_path, comment, status_path, status)
-    return publish(project_id, number, latest, comment_path, comment, status_path, status)
+    return plan(number, author, latest, comment_path, comment, status_path, status)
 
 
 def main(argv):
@@ -389,7 +334,7 @@ def main(argv):
     except Usage as problem:
         print("ERROR: %s: %s" % (NAME, problem), file=sys.stderr)
         print('usage: %s <project_id> <PR number> <pass|fail|unsure> <comment file> '
-              '[--reason "<one line>"] [--dry-run]' % NAME, file=sys.stderr)
+              '[--reason "<one line>"] --dry-run' % NAME, file=sys.stderr)
         return 2
     try:
         result = review(*arguments)

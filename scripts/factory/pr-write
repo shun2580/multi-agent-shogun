@@ -14,7 +14,9 @@ Usage: pr-write <project_id> open <head branch> <title file> <body file>
              new body is the present body, '\\n\\n---\\n\\n' and the note, and one
              request sends that body together with the state 'closed'.
 
-Comments on a pull request are not written here (see scripts/factory/ai-review).
+Comments on a pull request are not written here: the reviewer writes them with
+the result of a review (scripts/factory/request-review,
+docs/factory/reviewer-interface.md).
 
 The title file holds one line of at most 200 characters. The body file must not
 be empty and may hold at most 60000 bytes. The note file must not be empty and

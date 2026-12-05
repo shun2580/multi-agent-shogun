@@ -237,7 +237,8 @@ assert_fail() {
     [[ "$output" == "100755 "* ]]
 }
 
-@test "wiring: the reviewer instructions and the factory design name the tool" {
-    grep -qF 'scripts/factory/check-reviewer-clear --since' "$REPO/instructions/gunshi.md"
+@test "wiring: the factory design names the tool, the reviewer instructions no longer call it" {
     grep -qF 'scripts/factory/check-reviewer-clear' "$REPO/docs/factory-design.md"
+    run grep -F 'scripts/factory/check-reviewer-clear' "$REPO/instructions/gunshi.md"
+    [ "$status" -eq 1 ]
 }
