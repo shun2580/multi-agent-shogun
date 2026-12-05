@@ -2,7 +2,7 @@
 # request-review — PR のレビューを 1 本起こし、結果を残して家老へ知らせる(陣の側の包み)
 #
 # 呼ぶ所: instructions/karo.md の Local additions 24(家老が run_in_background で呼ぶ)
-# 約束の正本: docs/factory/reviewer-interface.md の §1-6・§2-1・§2-2
+# 約束の正本: docs/factory/reviewer-interface.md の §1-6・§2-1・§2-2・§9-8
 #
 # Usage: request-review <project> <pr> <issue> <round>
 #   project  ^[a-z0-9][a-z0-9._-]{0,63}$
@@ -15,9 +15,14 @@
 #         (assistant の text)と道具の呼びの名だけを抜く
 #       → 最後の行を queue/reports/review_<project>_pr<N>.yaml に写す(前の物は …_r<回>.yaml へ)
 #       → 家老の inbox へ知らせる(from は request-review)。
+#       → 終わりに、審の可否を問わず同じ置き場の request-attest <project> <pr> を呼ぶ(CI の照らし。
+#         走りの終わりを待つゆえ、この包みの終わりもその分遅れる)。照らしの結果は request-attest が
+#         自ら知らせる。起こせぬ時・自ら知らせられぬ時だけ、この包みが家老へ知らせる。
+#         字の誤りと、この包みが review-run を呼ぶ前に止まった時(置き場を整えられぬ等)は呼ばぬ。
 #
 # 終了コード: 0=posted / 1=not_posted・stopped(最後の行が無い・壊れておる時も) /
 #             2=字の誤り・bad_request / 3=limit / 4=レビューは起きたが結果の記録か知らせに失敗した
+#             (どれも審の結果の数。request-attest の終了では変えぬ)
 #
 # sudo は手打ちでなくこの中で呼ぶ(陣の deny は sudo の手打ちを止めるため。gh-factory と同じ作り)。
 # 試験は、下の SUDO_BIN の 1 行だけを書き換えた写しで走らせる。環境変数で呼び先は替えられぬ。
@@ -213,6 +218,18 @@ fi
 
 printf '%s: outcome=%s verdict=%s head=%s result=%s log=%s\n' \
     "$NAME" "$outcome" "$verdict" "$head_sha" "$result_file" "$log_jsonl"
+
+# 審の可否を問わず、CI の照らしを頼む(§9-8)。この包みの終了コードは変えぬ。
+# 0〜5 は request-attest が自ら家老へ知らせた数。それより大きい数は知らせが届いておらぬ見込み
+attest_code=0
+"$(dirname "$self")/request-attest" "$project" "$pr" || attest_code=$?
+if [ "$attest_code" -gt 5 ]; then
+    printf 'ERROR: %s: request-attest ended with %s\n' "$NAME" "$attest_code" >&2
+    bash "$root/scripts/inbox_write.sh" karo \
+        "CI の照らしの包みが知らせを終えずに終わった: ${project} PR #${pr} request-attest の終了=${attest_code}。request-attest を呼び直されたし" \
+        report_received "$NAME" ||
+        printf 'ERROR: %s: the message about request-attest was not delivered\n' "$NAME" >&2
+fi
 
 [ -z "$trouble" ] || fail 4 "$trouble"
 

@@ -1,0 +1,312 @@
+#!/usr/bin/env bash
+# request-attest — CI の照らし(ci-attest)を 1 度頼み、結果を残して家老へ知らせる(陣の側の包み)
+#
+# 呼ぶ所: scripts/factory/request-review の終わり(審の可否を問わず)と、
+#         家老の単独の呼び(走りのやり直し・追加の push の後)
+# 約束の正本: docs/factory/reviewer-interface.md の §9
+#
+# Usage: request-attest <project> <pr> [--check]
+#   project  ^[a-z0-9][a-z0-9._-]{0,63}$
+#   pr       1〜999999999
+#   --check  待たずに attest_check(何も書かぬ照らし)を 1 度頼む
+#
+# 流れ: 字を検める → (--check でなければ)PR の head の ci・security の走りの終わりを、
+#       書き手の App の読み(gh-factory の GET だけ)で POLL_SEC ごとに見る。2 つの走りが揃って
+#       全部 completed になるか、呼びから NO_RUN_SEC たってもどちらかの走りが 0 本なら次へ。
+#       読めぬ回は待ち続ける。MAX_WAIT_SEC を過ぎたら呼ばずに pending
+#       → review-run を sudo で起こし、頼みの JSON の 1 行を標準入力へ渡す(1 度だけ)
+#       → 結果の行を queue/reports/attest_<project>_pr<N>[_check].yaml に写す(前の物は名に刻を足す)
+#       → 家老の inbox へ知らせる(from は request-attest)。
+#
+# 終了コード: 0=attested / 1=refused / 2=字の誤り・bad_request / 3=limit /
+#             4=pending(時間切れを含む) / 5=unreadable・stopped(結果の行が無い・壊れておる時も) /
+#             6=結果の記録か知らせに失敗した
+#
+# 陣の読みは時の見計らいだけで、判じは鍵持ちの review-gh が読み直す。
+# sudo は手打ちでなくこの中で呼ぶ(request-review と同じ作り)。
+# 試験は、下の SUDO_BIN と 4 つの秒の行だけを書き換えた写しで走らせる。環境変数で呼び先は替えられぬ。
+#
+# 結果の file は陣の側で書き換えうる。判じの正本は GitHub の status。
+# inbox の文には、字を縛った値(project・pr・mode・outcome・forged・head の sha・status_written・路)
+# だけを入れる。error は自由な字ゆえ、inbox に載せぬ(結果の file で読む)。
+set -u
+set -o pipefail
+
+NAME="request-attest"
+SUDO_BIN="/usr/bin/sudo"
+REVIEW_USER="factory-review"
+REVIEW_RUN="/usr/local/lib/shogun-factory/review-run"
+PYTHON="/usr/bin/python3"
+POLL_SEC=60
+MAX_WAIT_SEC=1800
+NO_RUN_SEC=300
+GH_TIMEOUT_SEC=60
+
+usage() {
+    printf 'ERROR: %s: %s\n' "$NAME" "$1" >&2
+    printf 'usage: %s <project> <pr> [--check]\n' "$NAME" >&2
+    exit 2
+}
+
+fail() {
+    printf 'ERROR: %s: %s\n' "$NAME" "$2" >&2
+    exit "$1"
+}
+
+# --- 頼みの字の検め(打たれた字は写さぬ) ---
+check_args() {
+    local LC_ALL=C
+    [[ "$1" =~ ^[a-z0-9][a-z0-9._-]{0,63}$ ]] || usage "invalid project"
+    [[ "$2" =~ ^[1-9][0-9]{0,8}$ ]] || usage "the pr must be an integer from 1 to 999999999"
+}
+
+[ "$#" -eq 2 ] || [ "$#" -eq 3 ] || usage "two or three arguments are required (found $#)"
+check_args "$1" "$2"
+project="$1"
+pr="$2"
+mode="attest"
+suffix=""
+if [ "$#" -eq 3 ]; then
+    [ "$3" = "--check" ] || usage "the third argument can only be --check"
+    mode="attest_check"
+    suffix="_check"
+fi
+
+self="$(readlink -f "${BASH_SOURCE[0]}")"
+root="$(cd "$(dirname "$self")/../.." && pwd)"
+gh_factory="$(dirname "$self")/gh-factory"
+registry="$root/config/projects.yaml"
+
+stamp="$(date +%Y%m%dT%H%M%S)"
+started_at="$(date +%Y-%m-%dT%H:%M:%S%:z)"
+result_file="queue/reports/attest_${project}_pr${pr}${suffix}.yaml"
+
+# 結果の置き場を整えられぬ時は呼ばぬ
+mkdir -p "$root/queue/reports" || fail 6 "cannot make the directory for the result"
+
+# 登録簿から <owner>/<repo> を引く(走りを読む宛て。判じには使わぬ)
+read -r -d '' SLUG <<'PY'
+import re, sys
+import yaml
+
+registry, project = sys.argv[1:3]
+with open(registry, encoding="utf-8") as handle:
+    entries = yaml.safe_load(handle)["projects"]
+hits = [p for p in entries if isinstance(p, dict) and str(p.get("id")) == project]
+if len(hits) != 1 or hits[0].get("factory") is not True:
+    sys.exit(1)
+match = re.fullmatch(r"https://github\.com/([A-Za-z0-9][A-Za-z0-9-]*)/([A-Za-z0-9._-]+?)(?:\.git)?/?",
+                     str(hits[0].get("remote")))
+if match is None or match.group(2) in (".", ".."):
+    sys.exit(1)
+print("%s/%s" % match.groups())
+PY
+
+# 走りの様子を 1 度見る。標準出力は done / running / missing / unread の 1 語
+read -r -d '' PEEK <<'PY'
+import json, os, re, subprocess, sys
+
+gh, project, slug, pr, limit = sys.argv[1:6]
+WANTED = (".github/workflows/ci.yml", ".github/workflows/security.yml")
+env = dict(os.environ)
+env.pop("GH_DEBUG", None)
+env.pop("DEBUG", None)
+
+def get(path):
+    done = subprocess.run([gh, project, "api", "--method", "GET", path], env=env,
+                          stdin=subprocess.DEVNULL, capture_output=True, timeout=int(limit))
+    if done.returncode != 0:
+        raise OSError("gh-factory exit %d" % done.returncode)
+    return json.loads(done.stdout.decode("utf-8"))
+
+try:
+    head = get("repos/%s/pulls/%s" % (slug, pr))["head"]["sha"]
+    if not re.fullmatch(r"[0-9a-f]{40}", head):
+        raise ValueError
+    listing = get("repos/%s/actions/runs?head_sha=%s&per_page=100" % (slug, head))
+    runs, total = listing["workflow_runs"], listing["total_count"]
+    if not isinstance(runs, list) or type(total) is not int or total > len(runs):
+        raise ValueError
+    states = {path: [] for path in WANTED}
+    for run in runs:
+        if run["path"] in states:
+            states[run["path"]].append(run["status"])
+    if not all(states.values()):
+        print("missing")
+    elif all(state == "completed" for found in states.values() for state in found):
+        print("done")
+    else:
+        print("running")
+except Exception as error:
+    # only the kind of the failure: the answer of GitHub is not copied
+    sys.stderr.write("request-attest: a read of the runs failed (%s)\n" % type(error).__name__)
+    print("unread")
+PY
+
+# 結果の行(呼ばなんだ時はその訳)を判じて、知らせの値の 1 行を先に出し、結果の file を書く
+read -r -d '' RECORD <<'PY'
+import json, os, re, shutil, sys, tempfile
+import yaml
+
+result, mode, project, pr, started, finished, code, stamp, skipped, waited = sys.argv[1:11]
+KEYS = ("type", "version", "mode", "project", "pr", "outcome", "head_sha", "conditions", "forged",
+        "status_written", "error", "started_at", "finished_at")
+JUDGED = ("attested", "refused", "pending", "unreadable")
+OUTCOMES = JUDGED + ("bad_request", "limit", "stopped")
+IDS = {"P1", "P2", "P3", "P4", "P5", "W1", "W2", "W3", "C1", "C2", "M1", "M2", "R"}
+wanted = {"mode": mode, "project": project, "pr": int(pr)}
+
+def is_sha(value):
+    return isinstance(value, str) and re.fullmatch(r"[0-9a-f]{40}", value) is not None
+
+def judge(text):
+    """Return (the result of the last line, None) or (None, why it cannot be used)."""
+    lines = [line for line in text.split("\n") if line.strip()]
+    if not lines:
+        return None, "no result line"
+    try:
+        found = json.loads(lines[-1])
+    except Exception:
+        return None, "the last line is not JSON"
+    if not isinstance(found, dict) or found.get("type") != "attest_result":
+        return None, "the last line is not an attest_result"
+    outcome = found.get("outcome")
+    if outcome not in OUTCOMES:
+        return None, "the outcome of the result line is unknown"
+    for key, value in wanted.items():
+        got = found.get(key)
+        if got is None and outcome not in JUDGED:
+            continue
+        if type(got) is not type(value) or got != value:
+            return None, "the result line is not for this request (%s)" % key
+    head, written = found.get("head_sha"), found.get("status_written")
+    if type(found.get("forged")) is not bool:
+        return None, "'forged' of the result line is not true or false"
+    if head is not None and not is_sha(head):
+        return None, "'head_sha' of the result line is malformed"
+    if written not in (None, "success", "failure") or (mode == "attest_check" and written is not None):
+        return None, "'status_written' of the result line is not possible"
+    conditions = found.get("conditions")
+    if outcome in JUDGED and (not isinstance(conditions, dict) or set(conditions) != IDS):
+        return None, "'conditions' of the result line is incomplete"
+    if outcome == "attested" and (code != "0" or head is None
+                                  or any(value != "ok" for value in conditions.values())):
+        return None, "'attested' is not borne out by the rest of the answer"
+    return found, None
+
+found, why = None, None
+if skipped == "":
+    found, why = judge(sys.stdin.read())
+if found is None:
+    record = dict.fromkeys(KEYS)
+    record.update(type="attest_result", version=1, forged=False, started_at=started, finished_at=finished)
+    if skipped == "timeout":
+        record.update(outcome="pending", error="request-attest: the runs did not finish in %s seconds; "
+                      "review-run was not called" % waited)
+        kind = "timeout"
+    elif skipped == "registry":
+        record.update(outcome="stopped", error="request-attest: the project is not usable in the registry; "
+                      "review-run was not called")
+        kind = "registry"
+    else:
+        record.update(outcome="stopped", error="request-attest: %s (review-run exit %s)" % (why, code))
+        kind = "noline"
+else:
+    record = {key: found.get(key) for key in KEYS}
+    kind = "line"
+record.update(wanted)
+
+# the values for the message come first: they must be told even if the file cannot be written
+print(record["outcome"], "true" if record["forged"] else "false",
+      record["head_sha"] or "-", record["status_written"] or "-", kind, flush=True)
+
+if os.path.exists(result):
+    # keep the earlier result under a name with the time before it is replaced
+    stem = "%s_%s" % (result[:-len(".yaml")], stamp)
+    kept, number = stem + ".yaml", 1
+    while os.path.lexists(kept):
+        number += 1
+        kept = "%s-%d.yaml" % (stem, number)
+    shutil.copyfile(result, kept)
+
+handle, temporary = tempfile.mkstemp(dir=os.path.dirname(result), prefix=".attest_", suffix=".tmp")
+with os.fdopen(handle, "w", encoding="utf-8") as out:
+    out.write("# written by scripts/factory/request-attest\n")
+    out.write("# the record to judge by is the status on GitHub\n")
+    yaml.safe_dump(record, out, sort_keys=False, allow_unicode=True, width=1000)
+os.chmod(temporary, 0o644)
+os.replace(temporary, result)
+PY
+
+# --- 走りの終わりを待つ(時の見計らいだけ) ---
+skipped=""
+if [ "$mode" = "attest" ]; then
+    if slug="$("$PYTHON" -I -c "$SLUG" "$registry" "$project" 2>/dev/null)" && [ -n "$slug" ]; then
+        printf '%s: waiting for the ci and security runs of %s PR #%s\n' "$NAME" "$project" "$pr"
+        SECONDS=0
+        while :; do
+            seen="$("$PYTHON" -I -c "$PEEK" "$gh_factory" "$project" "$slug" "$pr" "$GH_TIMEOUT_SEC")" || seen="unread"
+            case "$seen" in
+                done) break ;;
+                missing) [ "$SECONDS" -lt "$NO_RUN_SEC" ] || break ;;
+            esac
+            if [ "$SECONDS" -ge "$MAX_WAIT_SEC" ]; then
+                skipped="timeout"
+                break
+            fi
+            sleep "$POLL_SEC"
+        done
+    else
+        skipped="registry"
+    fi
+fi
+
+# --- 呼ぶ(1 度だけ。打ち直さぬ) ---
+answer=""
+run_code="-"
+if [ -z "$skipped" ]; then
+    request="$(printf '{"mode":"%s","project":"%s","pr":%s}' "$mode" "$project" "$pr")"
+    answer="$(printf '%s\n' "$request" | "$SUDO_BIN" -n -u "$REVIEW_USER" "$REVIEW_RUN")"
+    run_code=$?
+fi
+
+finished_at="$(date +%Y-%m-%dT%H:%M:%S%:z)"
+
+trouble=""
+summary="$(printf '%s\n' "$answer" | "$PYTHON" -I -c "$RECORD" "$root/$result_file" \
+        "$mode" "$project" "$pr" "$started_at" "$finished_at" "$run_code" "$stamp" "$skipped" "$MAX_WAIT_SEC")" ||
+    trouble="the result file was not written"
+
+outcome="unrecorded" forged="false" head_sha="-" written="-" kind=""
+if [ -n "$summary" ]; then
+    read -r outcome forged head_sha written kind <<< "$summary"
+fi
+
+case "$kind" in
+    line) note="結果 ${result_file}" ;;
+    timeout) note="走りが ${MAX_WAIT_SEC} 秒で終わらず、照らしは呼ばなんだ。結果 ${result_file}" ;;
+    registry) note="登録簿でこの製品を使えず、照らしは呼ばなんだ。結果 ${result_file}" ;;
+    noline) note="最後の結果の行が無いか使えぬ(review-run の終了 ${run_code})。結果 ${result_file}" ;;
+    *) note="結果を判じられなんだ(review-run の終了 ${run_code})" ;;
+esac
+[ -z "$trouble" ] || note="${note}・包みの失敗あり(${trouble})"
+
+message="CI の照らしが終わった: ${project} PR #${pr} mode=${mode} outcome=${outcome} forged=${forged} head=${head_sha} status_written=${written}。${note}"
+[ "$forged" != "true" ] || message="【急ぎの異変・偽りの緑の疑い】${message}"
+if ! bash "$root/scripts/inbox_write.sh" karo "$message" report_received "$NAME"; then
+    trouble="${trouble:+${trouble}; }the message to the karo was not delivered"
+fi
+
+printf '%s: outcome=%s forged=%s head=%s status_written=%s result=%s\n' \
+    "$NAME" "$outcome" "$forged" "$head_sha" "$written" "$result_file"
+
+[ -z "$trouble" ] || fail 6 "$trouble"
+
+case "$outcome" in
+    attested) exit 0 ;;
+    refused) exit 1 ;;
+    bad_request) exit 2 ;;
+    limit) exit 3 ;;
+    pending) exit 4 ;;
+    *) exit 5 ;;
+esac

@@ -1,9 +1,10 @@
 #!/usr/bin/python3 -I
-"""review-run: start the reviewer once for one pull request.
+"""review-run: start the reviewer once for one pull request, or ask the review
+tool once for the CI attestation of one pull request.
 
-Contract: docs/factory/reviewer-interface.md (sections 2-1, 2-2, 3-2 and 5).
+Contract: docs/factory/reviewer-interface.md (sections 2-1, 2-2, 3-2, 5 and 9).
 
-呼ぶ所: scripts/factory/request-review だけ
+呼ぶ所: scripts/factory/request-review と scripts/factory/request-attest
   (sudo -n -u factory-review /usr/local/lib/shogun-factory/review-run)
 
 Usage:  review-run          (no argument; one line of JSON on standard input)
@@ -25,12 +26,34 @@ Order: count of runs -> begin -> job.json -> claude -> end -> remove job.json
 job.json are always done (SIGTERM, SIGINT and SIGHUP are only noted and the
 run is wound down). Only one run at a time: job.json holds a single ticket.
 
+A request with the field 'mode' is a CI attestation (section 9):
+
+  {"mode":"attest"|"attest_check","project":"<id>","pr":<n>}
+
+claude is not started, 'begin' and 'end' are not called, and job.json, WORK_DIR
+and the count and the lock of reviews are not touched. The review tool is called
+once with op=<mode>. Standard output is exactly one line of type
+"attest_result"; there is no "review_result".
+
+  outcome      exit  meaning
+  attested     0     every condition held
+  refused      1     a condition did not hold
+  bad_request  2     the request is not acceptable
+  limit        3     a limit of the day or of the head commit is reached
+  pending      4     a condition cannot be decided yet
+  unreadable   5     something could not be read
+  stopped      5     no usable answer; whether anything was written is unknown
+
+Order of an attestation: lock (attests.lock) -> count (attests.json) -> review
+tool, once -> result line.
+
 Trust boundary:
   Installed root-owned and run as the dedicated reviewer user through a sudoers
   rule. It reads NOTHING from the environment and takes NO argument. The only
-  input of the caller is the four checked fields on standard input; everything
-  else comes from one fixed, root-owned config file. claude is started with an
-  environment that is built here from scratch.
+  input of the caller is the checked fields on standard input (four for a
+  review, three for an attestation); everything else comes from one fixed,
+  root-owned config file. claude is started with an environment that is built
+  here from scratch.
 
 Secrets: the ticket goes only to job.json (0600) and to the review tool. It is
 never printed, never put on a command line and never given to claude.
@@ -86,11 +109,17 @@ JST = datetime.timezone(datetime.timedelta(hours=9))
 
 CONF_KEYS = (
     "CLAUDE_BIN", "MODEL", "EFFORT", "TIMEOUT_SEC", "RUNS_PER_DAY",
-    "STATE_DIR", "WORK_DIR", "REGISTRY_PATH",
+    "STATE_DIR", "WORK_DIR", "REGISTRY_PATH", "ATTEST_RUNS_PER_DAY",
 )
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
 VERDICTS = ("pass", "fail", "unsure")
 NUMBER_LIMITS = {"pr": 999999999, "issue": 999999999, "round": 99}
+ATTEST_MODES = ("attest", "attest_check")  # the name of the mode is the op
+ATTEST_RESULTS = ("attested", "pending", "refused", "unreadable")
+ATTEST_CONDITIONS = ("P1", "P2", "P3", "P4", "P5", "W1", "W2", "W3",
+                     "C1", "C2", "M1", "M2", "R")
+CONDITION_VALUES = ("ok", "ng", "pending", "unread")
+ATTEST_LIMIT_CODES = ("limit_head", "limit_day")
 
 PROJECT_ID_RE = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}")
 MODEL_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._\[\]-]{0,127}")
@@ -121,7 +150,17 @@ class Limit(Stop):
     outcome = "limit"
 
 
+class Refused(Stop):
+    """The review tool answered 'ok: false'. 'code' is its error word."""
+
+    def __init__(self, message, code):
+        super().__init__(message)
+        self.code = code
+
+
 EXIT_CODES = {"posted": 0, "not_posted": 1, "stopped": 1, "bad_request": 2, "limit": 3}
+ATTEST_EXIT_CODES = {"attested": 0, "refused": 1, "bad_request": 2, "limit": 3,
+                     "pending": 4, "unreadable": 5, "stopped": 5}
 
 
 def now_text():
@@ -175,9 +214,8 @@ def _no_duplicates(pairs):
     return dict(pairs)
 
 
-def read_request():
-    """Read standard input to its end (never more than the limit), close it,
-    and check the four fields."""
+def read_input():
+    """Read standard input to its end (never more than the limit) and close it."""
     data = b""
     try:
         while len(data) <= MAX_REQUEST:
@@ -191,6 +229,22 @@ def read_request():
             os.close(null)
     except OSError:
         raise BadRequest("standard input cannot be read")
+    return data
+
+
+def names_mode(data):
+    """True if the request is one for an attestation: it is then answered with
+    an attest_result line, also when it is refused. Such a request never starts
+    a review."""
+    try:
+        document = json.loads(data.decode("utf-8"))
+    except (UnicodeError, ValueError, RecursionError):
+        return b'"mode"' in data
+    return isinstance(document, dict) and "mode" in document
+
+
+def parse_request(data):
+    """The one JSON object of a request."""
     if len(data) > MAX_REQUEST:
         raise BadRequest("the request is larger than 1 KiB")
     if data.endswith(b"\n"):
@@ -203,16 +257,36 @@ def read_request():
         raise BadRequest("the request is not one JSON object")
     if not isinstance(document, dict):
         raise BadRequest("the request is not one JSON object")
-    if set(document) != {"project"} | set(NUMBER_LIMITS):
-        raise BadRequest("the request must have exactly the fields project, pr, issue and round")
+    return document
+
+
+def check_fields(document, numbers):
+    """Check 'project' and the named numbers."""
     project = document["project"]
     if not isinstance(project, str) or not PROJECT_ID_RE.fullmatch(project):
         raise BadRequest("'project' is malformed")
-    for name, highest in NUMBER_LIMITS.items():
-        value = document[name]
+    for name in numbers:
+        value, highest = document[name], NUMBER_LIMITS[name]
         if type(value) is not int or not 1 <= value <= highest:
             raise BadRequest("'%s' must be an integer from 1 to %d" % (name, highest))
+
+
+def review_request(document):
+    """Check the four fields of a request for a review."""
+    if set(document) != {"project"} | set(NUMBER_LIMITS):
+        raise BadRequest("the request must have exactly the fields project, pr, issue and round")
+    check_fields(document, NUMBER_LIMITS)
     return {name: document[name] for name in ("project", "pr", "issue", "round")}
+
+
+def attest_request(document):
+    """Check the three fields of a request for an attestation."""
+    if set(document) != {"mode", "project", "pr"}:
+        raise BadRequest("the request must have exactly the fields mode, project and pr")
+    if document["mode"] not in ATTEST_MODES:
+        raise BadRequest("'mode' must be attest or attest_check")
+    check_fields(document, ("pr",))
+    return {name: document[name] for name in ("mode", "project", "pr")}
 
 
 # ------------------------------------------------------- config / registry
@@ -259,7 +333,7 @@ def load_conf():
         raise Stop("MODEL in the config file is malformed")
     if conf["EFFORT"] not in EFFORTS:
         raise Stop("EFFORT in the config file is unknown")
-    for key, lowest in (("TIMEOUT_SEC", 1), ("RUNS_PER_DAY", 0)):
+    for key, lowest in (("TIMEOUT_SEC", 1), ("RUNS_PER_DAY", 0), ("ATTEST_RUNS_PER_DAY", 0)):
         if not COUNT_RE.fullmatch(conf[key]) or int(conf[key]) < lowest:
             raise Stop("%s in the config file must be an integer of at least %d" % (key, lowest))
         conf[key] = int(conf[key])
@@ -343,10 +417,10 @@ def write_private(path, text):
     os.replace(temporary, path)
 
 
-def take_lock(state_dir):
+def take_lock(state_dir, name="runs.lock", busy="another review is already running"):
     """Held until this process ends. Return the descriptor."""
     try:
-        descriptor = os.open(os.path.join(state_dir, "runs.lock"),
+        descriptor = os.open(os.path.join(state_dir, name),
                              os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
     except OSError as error:
         raise Stop("cannot open the lock in the state directory (%s)" % type(error).__name__)
@@ -354,30 +428,30 @@ def take_lock(state_dir):
         fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except OSError:
         os.close(descriptor)
-        raise Stop("another review is already running")
+        raise Stop(busy)
     return descriptor
 
 
-def runs_today(state_dir):
-    path = os.path.join(state_dir, "runs.json")
+def runs_today(state_dir, name="runs.json", what="the count of runs"):
+    path = os.path.join(state_dir, name)
     if not os.path.lexists(path):
         return 0
     try:
-        document = json.loads(read_text(path, "the count of runs"))
+        document = json.loads(read_text(path, what))
         day, count = document["date"], document["count"]
         if not isinstance(day, str) or type(count) is not int or count < 0:
             raise ValueError
     except (ValueError, KeyError, TypeError, RecursionError):
-        raise Stop("the count of runs cannot be understood")
+        raise Stop("%s cannot be understood" % what)
     return count if day == today() else 0
 
 
-def count_run(state_dir, count):
+def count_run(state_dir, count, name="runs.json", what="the count of runs"):
     try:
-        write_private(os.path.join(state_dir, "runs.json"),
+        write_private(os.path.join(state_dir, name),
                       json.dumps({"date": today(), "count": count + 1}) + "\n")
     except OSError as error:
-        raise Stop("cannot record the count of runs (%s)" % type(error).__name__)
+        raise Stop("cannot record %s (%s)" % (what, type(error).__name__))
 
 
 def empty_work_dir(conf):
@@ -434,7 +508,7 @@ def call_review_gh(request, ticket=None):
             return answer["data"]
         code, message = answer.get("error"), answer.get("message")
         if answer.get("ok") is False and isinstance(code, str) and ERROR_CODE_RE.fullmatch(code):
-            raise Stop("%s was refused: %s: %s" % (what, code, clean_line(message, ticket, 200)))
+            raise Refused("%s was refused: %s: %s" % (what, code, clean_line(message, ticket, 200)), code)
     raise Stop("%s: the review tool gave no usable answer (exit %d)" % (what, done.returncode))
 
 
@@ -635,17 +709,23 @@ def judge(result, watcher, status, reason, ticket):
 # -------------------------------------------------------------------- main
 
 
-def review(result, out):
-    """One run. Fills 'result'; raises Stop for everything before claude."""
-    request = read_request()
-    result.update(request)
-    conf = load_conf()
-    check_project(conf["REGISTRY_PATH"], request["project"])
-
+def note_signals():
+    """Return a list that grows when this process is asked to stop."""
     interrupted = []
     for number in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
         # only noted: the run is wound down in order, never cut in the middle
         signal.signal(number, lambda received, frame: interrupted.append(received))
+    return interrupted
+
+
+def review(result, data, out):
+    """One run. Fills 'result'; raises Stop for everything before claude."""
+    request = review_request(parse_request(data))
+    result.update(request)
+    conf = load_conf()
+    check_project(conf["REGISTRY_PATH"], request["project"])
+
+    interrupted = note_signals()
 
     lock = take_lock(conf["STATE_DIR"])
     try:
@@ -710,20 +790,103 @@ def review(result, out):
         os.close(lock)
 
 
-def main(argv):
-    os.umask(0o077)
-    out = Output()
-    result = {
+def attest_answer(mode, data):
+    """The facts of the result line from the answer of the review tool. Whatever
+    sections 9-4 to 9-6 cannot give is a wrong shape and stops."""
+    wrong = Stop("%s: the answer of the review tool has the wrong shape" % mode)
+    if any(name not in data for name in ("result", "head_sha", "conditions", "forged", "status_written")):
+        raise wrong
+    outcome, head, conditions = data["result"], data["head_sha"], data["conditions"]
+    forged, written = data["forged"], data["status_written"]
+    if outcome not in ATTEST_RESULTS or type(forged) is not bool:
+        raise wrong
+    if head is not None and not (isinstance(head, str) and SHA_RE.fullmatch(head)):
+        raise wrong
+    if (not isinstance(conditions, dict) or set(conditions) != set(ATTEST_CONDITIONS)
+            or any(value not in CONDITION_VALUES for value in conditions.values())):
+        raise wrong
+    if (outcome == "attested") != all(value == "ok" for value in conditions.values()):
+        raise wrong
+    if (outcome == "attested" and head is None) or (forged and outcome != "refused"):
+        raise wrong
+    # what may have been written for this mode and this result
+    if mode == "attest" and outcome == "attested":
+        allowed = ("success",)
+    elif mode == "attest" and outcome == "refused":
+        allowed = (None, "failure")
+    else:
+        allowed = (None,)
+    if written not in allowed:
+        raise wrong
+    return {"outcome": outcome, "head_sha": head,
+            "conditions": {name: conditions[name] for name in ATTEST_CONDITIONS},
+            "forged": forged, "status_written": written}
+
+
+def attest(result, data):
+    """One CI attestation (section 9). Fills 'result'; raises Stop otherwise.
+    claude is not started, and nothing that belongs to a review is touched."""
+    request = attest_request(parse_request(data))
+    result.update(request)
+    conf = load_conf()
+    check_project(conf["REGISTRY_PATH"], request["project"])
+    interrupted = note_signals()
+
+    lock = take_lock(conf["STATE_DIR"], "attests.lock", "another attest is already running")
+    try:
+        counted = ("attests.json", "the count of attests")
+        count = runs_today(conf["STATE_DIR"], *counted)
+        if count >= conf["ATTEST_RUNS_PER_DAY"]:
+            raise Limit("the limit of %d attests a day is reached" % conf["ATTEST_RUNS_PER_DAY"])
+        if interrupted:
+            raise Stop("interrupted")
+        # counted before the call: a call that fails half way is a call
+        count_run(conf["STATE_DIR"], count, *counted)
+        try:
+            answer = call_review_gh({"op": request["mode"], "project": request["project"],
+                                     "pr": request["pr"]})
+        except Refused as refused:
+            if refused.code in ATTEST_LIMIT_CODES:
+                raise Limit(str(refused))
+            raise
+        result.update(attest_answer(request["mode"], answer))
+    finally:
+        os.close(lock)
+
+
+def review_line(started):
+    return {
         "type": "review_result", "version": 1,
         "project": None, "pr": None, "issue": None, "round": None,
         "outcome": "stopped", "verdict": None, "reason": None, "head_sha": None,
         "comment_url": None, "status_state": None, "post_line": None, "error": None,
-        "started_at": now_text(), "finished_at": None,
+        "started_at": started, "finished_at": None,
     }
+
+
+def attest_line(started):
+    return {
+        "type": "attest_result", "version": 1, "mode": None, "project": None, "pr": None,
+        "outcome": "stopped", "head_sha": None, "conditions": None, "forged": False,
+        "status_written": None, "error": None,
+        "started_at": started, "finished_at": None,
+    }
+
+
+def main(argv):
+    os.umask(0o077)
+    out = Output()
+    started = now_text()
+    result, exit_codes = review_line(started), EXIT_CODES
     try:
         if len(argv) != 1:
             raise BadRequest("no argument is accepted")
-        review(result, out)
+        data = read_input()
+        if names_mode(data):
+            result, exit_codes = attest_line(started), ATTEST_EXIT_CODES
+            attest(result, data)
+        else:
+            review(result, data, out)
     except Stop as stop:
         result["outcome"] = stop.outcome
         result["error"] = clean_line(stop, None, 400)
@@ -733,7 +896,7 @@ def main(argv):
             result["error"] = "unexpected error (%s)" % type(error).__name__
     result["finished_at"] = now_text()
     out.write((json.dumps(result, separators=(",", ":")) + "\n").encode("utf-8"))
-    return EXIT_CODES[result["outcome"]]
+    return exit_codes[result["outcome"]]
 
 
 if __name__ == "__main__":

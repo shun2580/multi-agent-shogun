@@ -212,6 +212,19 @@ assert r[1]["result"] == res
 assert calls == []'
 }
 
+@test "the attestation of CI is no tool of the reviewer: a call of it is refused and nothing is run" {
+    send '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' \
+         "$(call 2 attest)" "$(call 3 attest_check)" "$(call 4 mcp__review__attest)" \
+         "$(call 5 request_attest)"
+    check '
+assert len(r[0]["result"]["tools"]) == 5
+assert not [t for t in r[0]["result"]["tools"] if "attest" in t["name"]]
+assert [m.get("error", {}).get("code") for m in r[1:]] == [-32602] * 4
+assert calls == []'
+    run ! grep -q 'attest' "$SCRIPT"
+    run ! grep -q 'mcp__review__attest' "$REPO/scripts/factory/review-run" "$REPO/scripts/factory/review-settings.json" "$REPO/scripts/factory/review-prompt.md"
+}
+
 # --- each tool, there and back ------------------------------------------------
 
 @test "read_pull, read_diff, read_issue: op and ticket go in, data comes back" {
