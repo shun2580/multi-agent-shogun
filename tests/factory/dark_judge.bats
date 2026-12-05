@@ -1,0 +1,857 @@
+#!/usr/bin/env bats
+# dark_judge.bats — tests for scripts/factory/dark-judge
+#
+# GitHub is never contacted: the tool is copied into a throwaway root under the
+# git-ignored .work/ directory and a fake gh-factory, put next to the copy,
+# serves a file. The rules, registry and ledger of that root are made up, as are
+# all logins. Nothing of the real set-up is reachable from the copy.
+#
+# Run: bats tests/factory/dark_judge.bats
+
+bats_require_minimum_version 1.5.0
+
+HEAD_SHA=1111111111111111111111111111111111111111
+
+setup() {
+    REPO="$(cd "$BATS_TEST_DIRNAME/../.." && pwd)"
+    FIXTURES="$BATS_TEST_DIRNAME/dark_judge_fixtures"
+
+    mkdir -p "$REPO/.work"
+    BASE="$(mktemp -d "$REPO/.work/factory_dark_judge_test.XXXXXX")"
+    git -C "$REPO" check-ignore -q "$BASE/probe" || { echo "test base is not git-ignored: $BASE" >&2; return 1; }
+
+    mkdir -p "$BASE/home"
+    export HOME="$BASE/home"
+    export XDG_CONFIG_HOME="$BASE/home/.config"
+    export GIT_CONFIG_GLOBAL="$BASE/home/.gitconfig"
+    export GIT_CONFIG_NOSYSTEM=1
+    export GIT_AUTHOR_NAME=tester GIT_AUTHOR_EMAIL=tester@example.invalid
+    export GIT_COMMITTER_NAME=tester GIT_COMMITTER_EMAIL=tester@example.invalid
+    export GIT_TERMINAL_PROMPT=0
+
+    ROOT="$BASE/root"
+    mkdir -p "$ROOT/scripts/factory" "$ROOT/config" "$ROOT/mandate" "$ROOT/fake"
+    cp "$REPO/scripts/factory/dark-judge" "$ROOT/scripts/factory/dark-judge"
+    cp "$FIXTURES/fake-gh-factory" "$ROOT/scripts/factory/gh-factory"
+    chmod +x "$ROOT/scripts/factory/dark-judge" "$ROOT/scripts/factory/gh-factory"
+    TOOL="$ROOT/scripts/factory/dark-judge"
+    RULES="$ROOT/scripts/factory/dark-rules.yaml"
+    LEDGER="$ROOT/mandate/dark_ledger.yaml"
+
+    cat > "$ROOT/config/projects.yaml" <<'EOF'
+projects:
+  - id: demo
+    factory: true
+    default_branch: main
+    remote: "https://github.com/example-owner/demo-app.git"
+    approver: "example-approver"
+    app_login: "example-bot[bot]"
+  - id: plain
+    factory: false
+    default_branch: main
+    remote: "https://github.com/example-owner/demo-app.git"
+EOF
+
+    git init -q -b main "$ROOT"
+    write_rules
+    commit_rules
+    printf 'version: 1\nentries: []\n' > "$LEDGER"
+    reset_github
+}
+
+teardown() {
+    cd "$REPO" || return 0
+    if [ -n "${BASE:-}" ] && [ -d "$BASE" ]; then
+        rm -rf -- "${BASE:?}"
+    fi
+}
+
+write_rules() {
+    cat > "$RULES" <<'EOF'
+version: 1
+enabled: true
+audit_since: ""
+daily_merge_limit: 5
+reviewer:
+  login: "example-reviewer[bot]"
+  user_id: 111
+  app_id: 222
+ci_app_id: 333
+required_checks:
+  - {context: ci, integration_id: 333}
+  - {context: security, integration_id: 333}
+  - {context: ai-review, integration_id: 222}
+products:
+  demo:
+    allow:
+      - {kind: test, dir: tests, recursive: true, extensions: [php, json, md, txt]}
+      - {kind: doc, path: README.md}
+      - {kind: doc, dir: docs, recursive: false, extensions: [md]}
+    deny_paths: [docs/spec.md]
+    deny_names: [CLAUDE.md, AGENTS.md]
+    deny_dirs: [.claude]
+EOF
+}
+
+commit_rules() {
+    git -C "$ROOT" add scripts/factory/dark-rules.yaml
+    git -C "$ROOT" commit -q --allow-empty -m rules
+}
+
+reset_github() {
+    cp "$FIXTURES/github.json" "$ROOT/fake/github.json"
+    : > "$ROOT/fake/calls.log"
+    printf '{}' > "$ROOT/fake/counts.json"
+}
+
+# mut <python statements> — change the answers of the fake GitHub
+mut() {
+    python3 - "$ROOT/fake/github.json" "$1" <<'EOF'
+import copy, json, sys
+path = sys.argv[1]
+with open(path) as handle:
+    document = json.load(handle)
+r = document["responses"]
+P = "repos/example-owner/demo-app/"
+H = "1" * 40
+T = "2" * 40
+page = "per_page=100&page=1"
+names = {
+    "RULES": P + "rules/branches/main?" + page,
+    "PR": P + "pulls/5",
+    "PR_EVENTS": P + "issues/5/events?" + page,
+    "REVIEWS": P + "pulls/5/reviews?" + page,
+    "LINES": P + "pulls/5/comments?" + page,
+    "TALK": P + "issues/5/comments?" + page,
+    "ISSUE": P + "issues/7",
+    "EVENTS": P + "issues/7/events?" + page,
+    "NOTES": P + "issues/7/comments?" + page,
+    "QUERY": "graphql",
+    "FILES": P + "pulls/5/files?" + page,
+    "COMMIT": P + "git/commits/" + H,
+    "TREE": P + "git/trees/" + T + "?recursive=1",
+    "OWNERS": P + "contents/.github/CODEOWNERS?ref=main",
+    "COMPARE": P + "compare/main..." + H,
+    "RUNS": P + "commits/" + H + "/check-runs?filter=all&" + page,
+    "STATUSES": P + "commits/" + H + "/statuses?" + page,
+    "COMMITS": P + "pulls/5/commits?" + page,
+}
+scope = dict(names, r=r, P=P, H=H, copy=copy, page=page)
+scope["b"] = lambda key: r[key]["body"]
+
+
+def contract(old, new):
+    body = r[names["ISSUE"]]["body"]
+    assert old in body["body"], old
+    body["body"] = body["body"].replace(old, new)
+
+
+def add_file(name, status="added", additions=1, deletions=0, mode="100644"):
+    r[names["FILES"]]["body"].append(
+        {"filename": name, "status": status, "additions": additions, "deletions": deletions})
+    r[names["TREE"]]["body"]["tree"].append({"path": name, "mode": mode, "type": "blob"})
+    r[names["PR"]]["body"]["changed_files"] += 1
+
+
+scope.update(contract=contract, add_file=add_file)
+exec(sys.argv[2], scope)
+with open(path, "w") as handle:
+    json.dump(document, handle)
+EOF
+}
+
+judge() {
+    run --separate-stderr "$TOOL" "${1:-demo}" "${2:-5}"
+    echo "status=$status stdout=[$output] stderr=[$stderr]"
+}
+
+# expect <exact|has> <overall result|not_ok> [ID=result ...]
+#   exact: every condition not named is ok, except S2 which is unreadable
+#   has:   only the named conditions are looked at
+expect() {
+    python3 - "$status" "$output" "$@" <<'EOF'
+import json, sys
+status, text, mode, overall = int(sys.argv[1]), sys.argv[2], sys.argv[3], sys.argv[4]
+wanted = dict(item.split("=") for item in sys.argv[5:])
+assert text.count("\n") == 0 and text, "not exactly one line"
+out = json.loads(text)
+got = {c["id"]: c["result"] for c in out["checks"]}
+ids = "G1 G2 G3 P1 P2 P3 C1 C2 N1 C3 C4 F1 F1b F1c F1d F1e F2 S1 S2 S3 S4 S5 S6 L1".split()
+assert [c["id"] for c in out["checks"]] == ids, "ids or order differ"
+if mode == "exact":
+    full = {i: "ok" for i in ids}
+    full["S2"] = "unreadable"
+    full.update(wanted)
+    wanted = full
+wrong = {i: (got[i], w) for i, w in wanted.items() if got[i] != w}
+assert not wrong, "got, wanted: %s\n%s" % (wrong, [c for c in out["checks"] if c["id"] in wrong])
+if overall == "not_ok":
+    assert out["result"] != "dark", out["result"]
+else:
+    assert out["result"] == overall, out["result"]
+assert out["dark"] is (out["result"] == "dark")
+assert status == (0 if out["dark"] else 1), status
+EOF
+}
+
+# breaks <result> <ID[,ID...]> <python statements> — one change of the answers
+breaks() {
+    local result="$1" ids="$2" id wanted=()
+    echo "--- $ids must be $result after: $3"
+    reset_github
+    mut "$3"
+    judge
+    for id in ${ids//,/ }; do
+        wanted+=("$id=$result")
+    done
+    expect has not_ok "${wanted[@]}"
+}
+
+# value <field> — one field of the output
+value() {
+    python3 -c 'import json,sys; print(json.dumps(json.loads(sys.argv[1])[sys.argv[2]]))' "$output" "$1"
+}
+
+# ---------------------------------------------------------------- the base case
+
+@test "all conditions but S2 are ok: unreadable, exit 1, every field filled" {
+    judge
+    expect exact unreadable
+    [ -z "$stderr" ]
+    [ "$(value version)" = 1 ]
+    [ "$(value tool)" = '"dark-judge"' ]
+    [ "$(value project)" = '"demo"' ]
+    [ "$(value pr)" = 5 ]
+    [ "$(value issue)" = 7 ]
+    [ "$(value head_sha)" = "\"$HEAD_SHA\"" ]
+    [ "$(value reviewed_sha)" = "\"$HEAD_SHA\"" ]
+    [ "$(value base_ref)" = '"main"' ]
+    [ "$(value rules_commit)" = "\"$(git -C "$ROOT" rev-parse HEAD)\"" ]
+    [[ "$(value judged_at)" =~ ^\"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\+09:00\"$ ]]
+    python3 -c 'import json,sys; assert len(json.loads(sys.argv[1])) == 13' "$output"
+    [[ "$output" == *'"note":"S2 is not defined yet"'* ]]
+}
+
+@test "reads only: every call is a GET or the one fixed query, and nothing local is written" {
+    before="$(git -C "$ROOT" status --porcelain --untracked-files=all | grep -v ' fake/')"
+    judge
+    expect exact unreadable
+    python3 - "$ROOT/fake/calls.log" <<'EOF'
+import json, sys
+calls = [json.loads(line) for line in open(sys.argv[1])]
+assert len(calls) > 15
+queries = 0
+for call in calls:
+    assert call[0] == "demo"
+    if call[1:4] == ["api", "--include", "graphql"]:
+        queries += 1
+        assert call[5].startswith("query=query(")
+        assert "mutation" not in " ".join(call)
+        continue
+    assert call[1:5] == ["api", "--include", "--method", "GET"] and len(call) == 6, call
+    assert call[5].startswith("repos/example-owner/demo-app/"), call
+assert queries == 1, queries
+EOF
+    [ "$before" = "$(git -C "$ROOT" status --porcelain --untracked-files=all | grep -v ' fake/')" ]
+    [ ! -e "$ROOT/.work" ]
+}
+
+@test "wrong usage is exit 2 with nothing on standard output and no call" {
+    for args in "" "demo" "demo 5 x" "../x 5" "a..b 5" "-demo 5" "demo 0" "demo 05" "demo 1234567890" "demo abc"; do
+        # shellcheck disable=SC2086
+        run --separate-stderr "$TOOL" $args
+        echo "args=[$args] status=$status stdout=[$output]"
+        [ "$status" -eq 2 ]
+        [ -z "$output" ]
+        [[ "$stderr" == usage:* ]]
+    done
+    [ ! -s "$ROOT/fake/calls.log" ]
+}
+
+# --------------------------------------------------------------- G1, G2, rules
+
+@test "G1: the committed flag off is ng" {
+    sed -i 's/^enabled: true/enabled: false/' "$RULES"
+    commit_rules
+    judge
+    expect exact not_dark G1=ng
+}
+
+@test "G1: a stop file of any kind is ng" {
+    mkdir -p "$ROOT/.work/dark"
+    : > "$ROOT/.work/dark/STOP"
+    judge
+    expect exact not_dark G1=ng
+    mv "$ROOT/.work/dark/STOP" "$ROOT/.work/dark/was"
+    ln -s /nonexistent-target "$ROOT/.work/dark/STOP"
+    judge
+    expect exact not_dark G1=ng
+    mv "$ROOT/.work/dark/STOP" "$ROOT/.work/dark/was-link"
+    mkdir "$ROOT/.work/dark/STOP"
+    judge
+    expect exact not_dark G1=ng
+}
+
+@test "G1: enabled true only in the work tree is unreadable" {
+    sed -i 's/^enabled: true/enabled: false/' "$RULES"
+    commit_rules
+    sed -i 's/^enabled: false/enabled: true/' "$RULES"
+    judge
+    expect exact unreadable G1=unreadable
+    # staged but not committed is no better
+    git -C "$ROOT" add scripts/factory/dark-rules.yaml
+    judge
+    expect exact unreadable G1=unreadable
+}
+
+@test "G1: an edit hidden from git diff by an index flag is unreadable" {
+    sed -i 's/^enabled: true/enabled: false/' "$RULES"
+    commit_rules
+    sed -i 's/^enabled: false/enabled: true/' "$RULES"
+    git -C "$ROOT" update-index --assume-unchanged scripts/factory/dark-rules.yaml
+    git -C "$ROOT" diff --quiet HEAD -- scripts/factory/dark-rules.yaml
+    judge
+    expect exact unreadable G1=unreadable
+}
+
+@test "G1: untracked rules are unreadable" {
+    git -C "$ROOT" rm -q --cached scripts/factory/dark-rules.yaml
+    git -C "$ROOT" commit -q -m untrack
+    judge
+    expect exact unreadable G1=unreadable
+}
+
+@test "G1: a root that is not its own git repository is unreadable and has no rules_commit" {
+    mv "$ROOT/.git" "$BASE/git-away"
+    judge
+    expect exact unreadable G1=unreadable
+    [ "$(value rules_commit)" = null ]
+}
+
+# rules_refused <label> — the rules file as it is now must be unreadable everywhere it is read
+rules_refused() {
+    echo "--- rules refused: $1"
+    commit_rules
+    reset_github
+    judge
+    expect has not_ok G1=unreadable G2=unreadable G3=unreadable F1=unreadable F1c=unreadable \
+        S1=unreadable S3=unreadable L1=unreadable
+}
+
+@test "rules: duplicate key, yes, alias, merge key and a second document are refused" {
+    write_rules; printf 'enabled: true\n' >> "$RULES"; rules_refused "duplicate key"
+    write_rules; sed -i 's/^enabled: true/enabled: yes/' "$RULES"; rules_refused "yes"
+    write_rules; sed -i 's/^ci_app_id: 333/ci_app_id: \&app 333/' "$RULES"; rules_refused "anchor"
+    write_rules; sed -i 's/^  demo:/  demo: \&p/' "$RULES"; printf '  other: *p\n' >> "$RULES"; rules_refused "alias"
+    write_rules; sed -i 's/^  app_id: 222/  <<: {app_id: 222}/' "$RULES"; rules_refused "merge key"
+    write_rules; printf -- '---\nversion: 1\n' >> "$RULES"; rules_refused "second document"
+}
+
+@test "rules: unknown, missing and mistyped values are refused" {
+    write_rules; printf 'extra: 1\n' >> "$RULES"; rules_refused "unknown key"
+    write_rules; sed -i '/^ci_app_id:/d' "$RULES"; rules_refused "missing key"
+    write_rules; sed -i 's/^enabled: true/enabled: "true"/' "$RULES"; rules_refused "enabled as text"
+    write_rules; sed -i 's/^version: 1/version: true/' "$RULES"; rules_refused "version as bool"
+    write_rules; sed -i 's/^audit_since: ""/audit_since: "2026-01-01T00:00:00"/' "$RULES"; rules_refused "time without offset"
+    write_rules; sed -i 's/^daily_merge_limit: 5/daily_merge_limit: -1/' "$RULES"; rules_refused "negative limit"
+    write_rules; sed -i 's/kind: test,/kind: code,/' "$RULES"; rules_refused "unknown kind"
+    write_rules; sed -i 's/extensions: \[md\]}/extensions: [.md]}/' "$RULES"; rules_refused "extension with a dot"
+    write_rules; printf '\xff\n' >> "$RULES"; rules_refused "not utf-8"
+}
+
+@test "rules: a symbolic link is refused" {
+    mv "$RULES" "$ROOT/other.yaml"
+    ln -s ../../other.yaml "$RULES"
+    rules_refused "symlink"
+}
+
+@test "the shipped rules file reads, and its flag is off" {
+    sed 's/^  peak-sim:/  demo:/' "$REPO/scripts/factory/dark-rules.yaml" > "$RULES"
+    grep -Eq '^enabled: false( |$)' "$REPO/scripts/factory/dark-rules.yaml"
+    commit_rules
+    judge
+    expect has not_dark G1=ng G2=ok L1=ok
+    [[ "$output" == *'"note":"the flag is off"'* ]]
+}
+
+@test "G2: a product that the rules do not name is ng, F1 and F1c are unreadable" {
+    sed -i 's/^  demo:/  elsewhere:/' "$RULES"
+    commit_rules
+    judge
+    expect has not_dark G1=ok G2=ng F1=unreadable F1c=unreadable
+}
+
+@test "G2: not in the registry, or not a factory project, is ng without any GitHub read" {
+    for project in nosuch plain; do
+        judge "$project"
+        expect has not_dark G2=ng G3=unreadable P1=unreadable S3=unreadable
+        [ "$(value head_sha)" = null ]
+    done
+    [ ! -s "$ROOT/fake/calls.log" ]
+}
+
+@test "G2: an unreadable registry is unreadable" {
+    printf 'projects: []\nprojects: []\n' > "$ROOT/config/projects.yaml"
+    judge
+    expect has unreadable G2=unreadable P1=unreadable
+    [ ! -s "$ROOT/fake/calls.log" ]
+}
+
+# -------------------------------------------------------------------------- G3
+
+@test "G3: a weaker ruleset is ng, an unknown shape is unreadable" {
+    breaks ng G3 'b(RULES).pop(0)'
+    breaks ng G3 'b(RULES).pop(1)'
+    breaks ng G3 'b(RULES)[2]["parameters"]["require_code_owner_review"] = False'
+    breaks ng G3 'b(RULES)[2]["parameters"]["dismiss_stale_reviews_on_push"] = False'
+    breaks ng G3 'b(RULES)[3]["parameters"]["required_status_checks"].pop(2)'
+    breaks ng G3 'b(RULES)[3]["parameters"]["required_status_checks"][2]["integration_id"] = 333'
+    breaks ng G3 'del b(RULES)[3]["parameters"]["required_status_checks"][0]["integration_id"]'
+    breaks unreadable G3 'del b(RULES)[2]["parameters"]["require_code_owner_review"]'
+    breaks unreadable G3 'r[RULES]["body"] = {"message": "x"}'
+}
+
+# ------------------------------------------------------------------ P1, P2, P3
+
+@test "P1: state, branches, author" {
+    breaks ng P1 'b(PR)["state"] = "closed"'
+    breaks ng P1 'b(PR)["draft"] = True'
+    breaks ng P1 'b(PR)["merged"] = True'
+    breaks ng P1 'b(PR)["base"]["ref"] = "other"'
+    breaks ng P1 'b(PR)["head"]["repo"] = {"id": 901, "full_name": "someone/demo-app"}'
+    breaks ng P1 'b(PR)["head"]["repo"] = None'
+    breaks ng P1 'b(PR)["head"]["ref"] = "feature/x"'
+    breaks ng P1 'b(PR)["head"]["ref"] = "ctr-07-x"'
+    breaks ng P1 'b(PR)["user"]["login"] = "someone-else"'
+    breaks ng P1 'b(PR)["user"]["type"] = "User"'
+    breaks unreadable P1 'del b(PR)["draft"]'
+    breaks unreadable P1 'b(PR)["draft"] = 0'
+}
+
+@test "P1: a changed base is found in the issue events, on any page" {
+    breaks ng P1 'b(PR_EVENTS).append({"id": 2, "event": "base_ref_changed"})'
+    breaks ng P1 'b(PR_EVENTS).append({"id": 2, "event": "automatic_base_change_succeeded"})'
+    breaks ng P1 'b(PR_EVENTS).append({"id": 2, "event": "automatic_base_change_failed"})'
+    breaks ng P1 'r[PR_EVENTS]["next"] = True; r[PR_EVENTS.replace("&page=1", "&page=2")] = {"body": [{"id": 3, "event": "base_ref_changed"}]}'
+    grep -q 'issues/5/events?per_page=100&page=2' "$ROOT/fake/calls.log"
+    # the timeline is not the source
+    run ! grep -q 'timeline' "$ROOT/fake/calls.log"
+}
+
+@test "P1 and S5: events that cannot be read to the end are unreadable" {
+    breaks unreadable P1,S5 'r[PR_EVENTS]["endless"] = True'
+    grep -q 'issues/5/events?per_page=100&page=20' "$ROOT/fake/calls.log"
+    run ! grep -q 'issues/5/events?per_page=100&page=21' "$ROOT/fake/calls.log"
+    breaks unreadable P1,S5 'r[PR_EVENTS] = {"exit": 1}'
+    breaks unreadable P1,S5 'r[PR_EVENTS]["next"] = True'
+    breaks unreadable P1,S5 'b(PR_EVENTS).append({"id": 2})'
+}
+
+@test "P2: auto-merge, blocking labels and review requests are ng" {
+    breaks ng P2 'b(PR)["auto_merge"] = {"merge_method": "squash"}'
+    breaks ng P2 'b(PR)["labels"] = [{"name": "light"}]'
+    breaks ng P2 'b(PR)["labels"] = [{"name": "Escalated"}]'
+    breaks ng P2 'b(PR)["requested_reviewers"] = [{"login": "x"}]'
+    breaks ng P2 'b(PR)["requested_teams"] = [{"slug": "x"}]'
+    breaks unreadable P2 'del b(PR)["auto_merge"]'
+    breaks unreadable P2 'b(PR)["labels"] = [{}]'
+}
+
+@test "P3: any trace of a person is ng" {
+    breaks ng P3 'b(REVIEWS).append({"id": 1})'
+    breaks ng P3 'b(LINES).append({"id": 1})'
+    breaks ng P3 'b(TALK).append({"id": 2, "user": {"login": "example-approver", "id": 5, "type": "User"}})'
+    breaks ng P3 'b(TALK)[0]["user"]["id"] = 112'
+    breaks ng P3 'b(TALK)[0]["user"]["login"] = "example-bot[bot]"'
+    breaks unreadable P3 'del b(TALK)[0]["user"]'
+    breaks unreadable P3 'r[REVIEWS] = {"exit": 1}'
+}
+
+# ---------------------------------------------------------------- the contract
+
+@test "C1: the contract issue and its approval" {
+    breaks ng C1 'b(ISSUE)["state"] = "closed"'
+    breaks ng C1 'b(ISSUE)["pull_request"] = {}'
+    breaks ng C1 'b(ISSUE)["labels"] = [{"name": "contract"}]'
+    breaks ng C1 'b(ISSUE)["labels"] = [{"name": "approved"}]'
+    breaks ng C1 'b(ISSUE)["labels"].append({"name": "escalated"})'
+    breaks ng C1 'b(ISSUE)["repository_url"] = "https://api.github.com/repos/example-owner/other"'
+    breaks ng C1 'b(EVENTS)[1]["actor"]["login"] = "someone-else"'
+    breaks ng C1 'b(EVENTS)[1]["actor"]["type"] = "Bot"'
+    breaks ng C1 'b(EVENTS)[1]["performed_via_github_app"] = {"slug": "x"}'
+    breaks ng C1 'b(EVENTS).append({"id": 13, "event": "unlabeled", "created_at": "2026-01-01T00:00:06Z", "label": {"name": "approved"}})'
+    breaks ng C1,N1 'b(PR)["body"] += "\nalso fixes #9\n"'
+    breaks unreadable C1 'b(EVENTS).pop(1)'
+    breaks unreadable C1 'r[EVENTS] = {"exit": 1}'
+}
+
+@test "C2: the yaml block of the contract" {
+    breaks ng C2 'contract("class_hint: dark", "class_hint: light")'
+    breaks ng C2 'contract("class_hint: dark", "class_hint: Dark")'
+    breaks ng C2 'contract("product: demo", "product: other")'
+    breaks ng C2 'contract("id: ctr_7", "id: ctr_8")'
+    breaks ng C2 'contract("```yaml", "```text")'
+    breaks ng C2 'b(ISSUE)["body"] += "\n```yaml\nid: ctr_7\n```\n"'
+    breaks ng C2 'b(ISSUE)["body"] = None'
+    breaks ng C2 'contract("class_hint: dark\n```\n", "class_hint: dark\n")'
+}
+
+@test "C2: duplicate key, yes, alias, merge key and a second document in the contract are refused" {
+    breaks unreadable C2,C3,F1e 'contract("class_hint: dark", "class_hint: light\nclass_hint: dark")'
+    breaks unreadable C2 'contract("class_hint: dark", "class_hint: dark\nflag: yes")'
+    breaks unreadable C2 'contract("product: demo", "product: &p demo\ncopy: *p")'
+    breaks unreadable C2 'contract("product: demo", "<<: {product: demo}")'
+    breaks unreadable C2 'contract("class_hint: dark", "class_hint: dark\n---\nid: ctr_7")'
+}
+
+@test "N1: the three numbers must be the same" {
+    breaks ng N1 'b(PR)["head"]["ref"] = "ctr-8-add-tests"'
+    breaks ng N1 'b(PR)["body"] = "Closes #8\n"'
+    breaks ng N1 'contract("id: ctr_7", "id: ctr_8")'
+    [ "$(value issue)" = null ]
+    breaks unreadable N1 'r[ISSUE] = {"exit": 1}'
+    breaks unreadable N1 'b(ISSUE)["number"] = 8'
+}
+
+@test "N1: only one closing reference, written 'Closes #N'" {
+    breaks ng N1,C1 'b(PR)["body"] = "Closes #07\n"'
+    breaks ng N1,C1 'b(PR)["body"] = "closes #7\n"'
+    breaks ng N1,C1 'b(PR)["body"] = "Fixes #7\n"'
+    breaks ng N1,C1 'b(PR)["body"] = "Closes: #7\n"'
+    breaks ng N1,C1 'b(PR)["body"] = "Closes example-owner/demo-app#7\n"'
+    breaks ng N1,C1 'b(PR)["body"] = "Closes https://github.com/example-owner/demo-app/issues/7\n"'
+    breaks ng N1,C1 'b(PR)["body"] = "Closes #7\nCloses #7\n"'
+    breaks ng N1,C1 'b(PR)["body"] += "RESOLVED: other/repo#3\n"'
+    breaks ng N1,C1 'b(PR)["body"] = "Closes #7abc\n"'
+    breaks ng N1,C1 'b(PR)["body"] = "Part of #7\n"'
+    breaks ng N1,C1 'b(PR)["body"] = None'
+    breaks unreadable C2,C3,C4,F1e 'b(PR)["body"] = "no reference\n"'
+    reset_github
+    mut 'b(PR)["body"] = "Closes #7\n\nA prefix #3 and the suffixes #4 are not closing words.\n"'
+    judge
+    expect exact unreadable
+}
+
+@test "N1 and C1: the title and the commit messages close nothing" {
+    breaks ng N1,C1 'b(PR)["title"] = "Closes #7"'
+    breaks ng N1,C1 'b(PR)["title"] = "fix: #9 in the usage document"'
+    breaks ng N1,C1 'b(PR)["title"] = "docs: resolved owner/repo#3"'
+    for word in close closes closed fix fixes fixed resolve resolves resolved; do
+        breaks ng N1,C1 "b(COMMITS)[0]['commit']['message'] = 'test: add tests\n\n${word^} #9\n'"
+    done
+    breaks ng N1,C1 'b(COMMITS)[0]["commit"]["message"] = "x\n\nfixes https://github.com/example-owner/demo-app/issues/9"'
+    # on a commit that is not the head
+    two='old = "5" * 40; b(PR)["commits"] = 2; r[P + "commits/" + old + "/statuses?" + page] = {"body": []}'
+    breaks ng N1,C1 "$two; b(COMMITS).insert(0, {'sha': old, 'commit': {'message': 'closes #9'}})"
+    breaks unreadable N1,C1 'del b(PR)["title"]'
+    breaks unreadable N1,C1 'del b(COMMITS)[0]["commit"]'
+    breaks unreadable N1,C1,S5 'b(PR)["commits"] = 2'
+    breaks unreadable N1,C1 'r[COMMITS] = {"exit": 1}'
+    reset_github
+    mut 'b(PR)["title"] = "fix: correct the prefix of #7"; b(COMMITS)[0]["commit"]["message"] = "fix: the usage line\n\nSee #7."'
+    judge
+    expect exact unreadable
+}
+
+@test "C3: every criterion is verified by a test or a command" {
+    breaks ng C3 'contract("verify: command", "verify: manual")'
+    breaks ng C3 'contract("    verify: command\n", "")'
+    breaks ng C3 'contract("verify: command", "verify: Test")'
+    breaks ng C3 'contract("criteria:", "criteria: []\nold:")'
+    breaks ng C3 'contract("criteria:", "other:")'
+}
+
+@test "C4: nothing changed after the approval" {
+    breaks ng C4 'b(QUERY)["data"]["repository"]["issue"]["lastEditedAt"] = "2026-01-01T00:00:06Z"'
+    breaks ng C4 'b(NOTES).append({"id": 1, "created_at": "2026-01-01T00:00:06Z"})'
+    breaks unreadable C4 'r[QUERY] = {"exit": 1}'
+    breaks unreadable C4 'b(QUERY)["errors"] = [{"message": "x"}]'
+    breaks unreadable C4 'del b(QUERY)["data"]["repository"]["issue"]["lastEditedAt"]'
+    breaks unreadable C4 'b(QUERY)["data"]["repository"]["issue"] = None'
+    breaks unreadable C4 'r[NOTES] = {"exit": 1}'
+    reset_github
+    mut 'b(QUERY)["data"]["repository"]["issue"]["lastEditedAt"] = None; b(NOTES).append({"id": 1, "created_at": "2026-01-01T00:00:03Z"})'
+    judge
+    expect exact unreadable
+}
+
+# ----------------------------------------------------------------------- files
+
+@test "F1: only the allowed paths" {
+    breaks ng F1 'add_file("src/a.php")'
+    breaks ng F1 'add_file("docs/spec.md")'
+    breaks ng F1 'add_file("docs/SPEC.md")'
+    breaks ng F1 'add_file("tests/CLAUDE.md")'
+    breaks ng F1 'add_file("tests/a/agents.md")'
+    breaks ng F1 'add_file("tests/.claude/a.md")'
+    breaks ng F1 'add_file("docs/deep/a.md")'
+    breaks ng F1 'add_file("tests/run.sh")'
+    breaks ng F1 'add_file("Tests/a.php")'
+    breaks ng F1 'add_file("readme.md")'
+    breaks ng F1 'b(PR)["changed_files"] = 101'
+    breaks ng F1 'b(PR)["changed_files"] = 0; r[FILES]["body"] = []'
+    breaks unreadable F1,F1b,F1c,F1d,F1e 'b(PR)["changed_files"] = 4'
+    breaks unreadable F1 'add_file("tests/../src/a.php")'
+    breaks unreadable F1 'r[FILES] = {"exit": 1}'
+    reset_github
+    mut 'add_file("README.md"); add_file("tests/fixtures/deep/a.json")'
+    judge
+    expect has not_ok F1=ok
+}
+
+@test "F1b: only added or modified plain files" {
+    breaks ng F1b 'b(FILES)[0]["status"] = "renamed"'
+    breaks ng F1b 'b(FILES)[0]["status"] = "removed"'
+    breaks ng F1b 'b(FILES)[0]["status"] = "copied"'
+    breaks ng F1b 'b(TREE)["tree"][1]["mode"] = "100755"'
+    breaks ng F1b 'b(TREE)["tree"][1]["mode"] = "120000"'
+    breaks ng F1b 'b(TREE)["tree"][1] = {"path": "tests/Unit/NewTest.php", "mode": "160000", "type": "commit"}'
+    breaks unreadable F1b 'b(TREE)["truncated"] = True'
+    breaks unreadable F1b 'b(TREE)["tree"].pop(1)'
+    breaks unreadable F1b 'b(COMMIT)["sha"] = "3" * 40'
+    breaks unreadable F1b 'r[TREE] = {"exit": 1}'
+}
+
+@test "F1c: an existing test file loses no line" {
+    breaks ng F1c 'b(FILES)[1]["deletions"] = 1'
+    breaks unreadable F1c 'b(FILES)[1]["additions"] = 0'
+    breaks unreadable F1c 'del b(FILES)[1]["deletions"]'
+}
+
+@test "F1d: a path with a code owner is ng" {
+    breaks ng F1d 'r[OWNERS]["text"] = "/docs/ @a\n"'
+    breaks ng F1d 'r[OWNERS]["text"] = "*.md @a\n"'
+    breaks ng F1d 'r[OWNERS]["text"] = "Unit @a\n"'
+    breaks ng F1d 'r[OWNERS]["text"] = "/tests/* @a\n"'
+    breaks ng F1d 'r[OWNERS]["text"] = "tests/Unit @a\n"'
+    breaks ng F1d 'r[OWNERS]["text"] = "Unit/ @a\n"'
+    breaks ng F1d 'r[OWNERS]["text"] = "/docs/usage.md\n"'
+    breaks ng F1d 'r[OWNERS]["text"] = "* @a\n/docs/ \n"'
+}
+
+@test "F1d: patterns that do not reach the changed paths are ok" {
+    reset_github
+    mut 'r[OWNERS]["text"] = "/test @a\nusage.md/ @a\n/Unit @a\ndocs/usage @a\n/src/*.md @a\r\n"'
+    judge
+    expect exact unreadable
+}
+
+@test "F1d: an unknown way of writing, or no CODEOWNERS, is unreadable" {
+    breaks unreadable F1d 'r[OWNERS]["text"] = "/src/**/x @a\n"'
+    breaks unreadable F1d 'r[OWNERS]["text"] = "!/src @a\n"'
+    breaks unreadable F1d 'r[OWNERS]["text"] = "/src/[ab] @a\n"'
+    breaks unreadable F1d 'r[OWNERS]["text"] = "/src/a\\ b @a\n"'
+    breaks unreadable F1d 'r[OWNERS]["text"] = "/src//a @a\n"'
+    breaks unreadable F1d 'r[OWNERS] = {"exit": 1}'
+    breaks unreadable F1d 'r[OWNERS] = {"body": {"type": "dir"}}'
+    breaks unreadable F1d 'r[OWNERS] = {"body": {"type": "file", "encoding": "base64", "content": "@@@"}}'
+}
+
+@test "F1e: the changed paths are inside the scope of the contract" {
+    breaks ng F1e 'contract("    - docs/*.md\n", "")'
+    breaks ng F1e 'contract("- src/**", "- tests/Unit/Old*")'
+    breaks ng F1e 'contract("- src/**", "- \"**/NewTest.php\"")'
+    breaks ng F1e 'contract("- tests/**", "- tests/*")'
+    breaks ng F1e 'contract("- docs/*.md", "- docs/usage.md/**")'
+    breaks unreadable F1e 'contract("- src/**", "- src/?")'
+    breaks unreadable F1e 'contract("- src/**", "- src**")'
+    breaks unreadable F1e 'contract("- src/**", "- /src/**")'
+    breaks unreadable F1e 'contract("- src/**", "- src/")'
+    breaks unreadable F1e 'contract("  deny:\n    - src/**\n", "")'
+    breaks unreadable F1e 'contract("  allow:\n    - tests/**\n    - docs/*.md\n", "  allow: []\n")'
+    reset_github
+    mut 'contract("  deny:\n    - src/**\n", "  deny: []\n"); contract("- tests/**", "- \"**/Unit/*.php\"")'
+    judge
+    expect exact unreadable
+}
+
+# -------------------------------------------------------------- base and checks
+
+@test "F2: the head must not be behind" {
+    breaks ng F2 'b(COMPARE)["behind_by"] = 1'
+    breaks unreadable F2 'del b(COMPARE)["behind_by"]'
+    breaks unreadable F2 'b(COMPARE)["behind_by"] = False'
+    breaks unreadable F2 'r[COMPARE] = {"exit": 1}'
+}
+
+@test "S1: every check run succeeded, and ci and security come from the CI app" {
+    breaks ng S1 'b(RUNS)["check_runs"][0]["conclusion"] = "failure"'
+    breaks ng S1 'b(RUNS)["check_runs"][0]["conclusion"] = "skipped"'
+    breaks ng S1 'b(RUNS)["check_runs"][0]["conclusion"] = "neutral"'
+    breaks ng S1 'b(RUNS)["check_runs"][0].update(status="in_progress", conclusion=None)'
+    breaks ng S1 'b(RUNS)["check_runs"].append({"name": "ci", "status": "completed", "conclusion": "failure", "app": {"id": 9}}); b(RUNS)["total_count"] = 3'
+    breaks ng S1 'b(RUNS)["check_runs"].pop(1); b(RUNS)["total_count"] = 1'
+    breaks ng S1 'b(RUNS)["check_runs"][0]["app"]["id"] = 9'
+    breaks ng S1 'b(RUNS).update(total_count=0, check_runs=[])'
+    breaks unreadable S1 'b(RUNS)["total_count"] = 3'
+    breaks unreadable S1 'r[RUNS]["endless"] = True'
+    breaks unreadable S1 'r[RUNS] = {"exit": 1}'
+}
+
+@test "S3: the review status of the head" {
+    breaks ng S3,S4 'r[STATUSES]["body"] = []'
+    breaks ng S3 'b(STATUSES).append(dict(b(STATUSES)[0], id=40, state="failure", created_at="2026-01-01T00:01:00Z"))'
+    breaks ng S3 'b(STATUSES).append(dict(b(STATUSES)[0], id=40, context="AI-Review", state="pending"))'
+    breaks ng S3 'b(STATUSES)[0]["description"] = "AI review: pass "'
+    breaks ng S3 'b(STATUSES).append(dict(b(STATUSES)[0], id=42, description="other"))'
+    breaks ng S3 'b(STATUSES)[0]["creator"]["login"] = "example-bot[bot]"'
+    breaks ng S3 'b(STATUSES)[0]["creator"]["id"] = 112'
+    breaks ng S3 'b(STATUSES)[0]["creator"]["type"] = "User"'
+    [ "$(value reviewed_sha)" = null ]
+    breaks unreadable S3,S4 'r[STATUSES] = {"exit": 1}'
+    breaks unreadable S3 'del b(STATUSES)[0]["creator"]'
+}
+
+@test "S4: nothing moved while judging" {
+    breaks ng S4 'first = r[PR]; second = copy.deepcopy(first); second["body"]["head"]["sha"] = "4" * 40; r[PR] = {"sequence": [first, second]}'
+    [ "$(value head_sha)" = "\"$HEAD_SHA\"" ]
+    breaks ng S4 'first = r[PR]; second = copy.deepcopy(first); second["body"]["state"] = "closed"; r[PR] = {"sequence": [first, second]}'
+    breaks ng S4 'first = r[PR]; second = copy.deepcopy(first); second["body"]["base"]["ref"] = "other"; r[PR] = {"sequence": [first, second]}'
+    breaks unreadable S4 'r[PR] = {"sequence": [r[PR], {"exit": 1}]}'
+}
+
+@test "S5: force pushes and repeated failed reviews" {
+    breaks ng S5 'b(PR_EVENTS).append({"id": 2, "event": "head_ref_force_pushed"})'
+    older='old = "5" * 40; b(PR)["commits"] = 2; b(COMMITS).insert(0, {"sha": old, "commit": {"message": "test: first"}}); bad = {"context": "ai-review", "state": "failure"}'
+    breaks ng S5 "$older; r[P + 'commits/' + old + '/statuses?' + page] = {'body': [bad, bad, bad]}"
+    breaks unreadable S5 'b(PR)["commits"] = 2'
+    breaks unreadable S5 'b(PR)["commits"] = 251'
+    breaks unreadable S5 'b(COMMITS)[0]["sha"] = "5" * 40'
+    breaks unreadable S5 "$older"
+    reset_github
+    mut "$older; r[P + 'commits/' + old + '/statuses?' + page] = {'body': [bad, bad]}"
+    judge
+    expect exact unreadable
+}
+
+@test "S6: the mergeable state" {
+    breaks ng S6 'b(PR)["mergeable_state"] = "blocked"'
+    breaks ng S6 'b(PR)["mergeable_state"] = "behind"'
+    breaks unreadable S6 'del b(PR)["mergeable_state"]'
+}
+
+@test "S6: unknown is read again, and stays unreadable when it does not settle" {
+    reset_github
+    mut 'unknown = copy.deepcopy(r[PR]); unknown["body"]["mergeable_state"] = "unknown"; r[PR] = {"sequence": [unknown, r[PR]]}'
+    judge
+    expect exact unreadable
+    reset_github
+    mut 'b(PR)["mergeable_state"] = "unknown"'
+    started=$SECONDS
+    judge
+    expect has unreadable S6=unreadable
+    [ $((SECONDS - started)) -ge 14 ]
+    # the first read, three more, and the last one of S4
+    [ "$(grep -c '"repos/example-owner/demo-app/pulls/5"\]' "$ROOT/fake/calls.log")" -eq 5 ]
+}
+
+# ----------------------------------------------------------------------- ledger
+
+# ledger <count> <days ago> [project] [first pr] — write that many merges
+ledger() {
+    python3 - "$LEDGER" "$@" <<'EOF'
+import datetime, sys
+path, count, days = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
+project = sys.argv[4] if len(sys.argv) > 4 else "other"
+first = int(sys.argv[5]) if len(sys.argv) > 5 else 100
+jst = datetime.timezone(datetime.timedelta(hours=9))
+day = datetime.datetime.now(jst).date() - datetime.timedelta(days=days)
+noon = datetime.datetime.combine(day, datetime.time(12), jst).astimezone(datetime.timezone.utc)
+lines = ["version: 1", "entries:"]
+for n in range(1, count + 1):
+    lines += ["- n: %d" % n, "  project: %s" % project, "  pr: %d" % (first + n - 1), "  issue: 1",
+              "  head_sha: '%s'" % ("a" * 40), "  merge_sha: '%040x'" % n,
+              "  merged_at: '%s'" % noon.strftime("%Y-%m-%dT%H:%M:%SZ"),
+              "  judged_at: '2026-01-01T09:00:00+09:00'", "  rules_commit: '%s'" % ("b" * 40),
+              "  sample: %s" % ("'yes'" if n == 1 else "pending"), "  reported: null",
+              "  result: %s" % ("unread" if n == 1 else "null"), "  result_basis: null"]
+with open(path, "w") as handle:
+    handle.write("\n".join(lines) + "\n")
+EOF
+}
+
+@test "L1: the daily limit counts the merges of today of all products" {
+    ledger 5 0
+    judge
+    expect exact not_dark L1=ng
+    ledger 4 0
+    judge
+    expect exact unreadable
+    ledger 5 1
+    judge
+    expect exact unreadable
+}
+
+@test "L1: a pull request already in the ledger is ng, and a limit of 0 is ng" {
+    ledger 1 3 demo 5
+    judge
+    expect exact not_dark L1=ng
+    ledger 1 3 other 5
+    judge
+    expect exact unreadable
+    sed -i 's/^daily_merge_limit: 5/daily_merge_limit: 0/' "$RULES"
+    commit_rules
+    judge
+    expect exact not_dark L1=ng
+}
+
+# ledger_refused <label>
+ledger_refused() {
+    echo "--- ledger refused: $1"
+    judge
+    expect exact unreadable L1=unreadable
+}
+
+@test "L1: a missing or broken ledger is unreadable" {
+    mv "$LEDGER" "$LEDGER.away"
+    ledger_refused "missing"
+    [ ! -e "$LEDGER" ]
+    printf 'version: 1\nentries: []\nentries: []\n' > "$LEDGER"; ledger_refused "duplicate key"
+    printf 'version: 1\nentries: []\nextra: yes\n' > "$LEDGER"; ledger_refused "yes"
+    printf 'version: &v 1\nentries: []\n' > "$LEDGER"; ledger_refused "anchor"
+    printf 'version: 1\n<<: {entries: []}\n' > "$LEDGER"; ledger_refused "merge key"
+    printf 'version: 1\nentries: []\n---\nversion: 1\n' > "$LEDGER"; ledger_refused "second document"
+    ledger 2 3; sed -i 's/^- n: 2/- n: 3/' "$LEDGER"; ledger_refused "gap in the numbers"
+    ledger 2 3; sed -i 's/^  pr: 101/  pr: 100/' "$LEDGER"; ledger_refused "same pull request twice"
+    ledger 1 3; sed -i 's/^  result: unread/  result: null/' "$LEDGER"; ledger_refused "sampled without result"
+    ledger 1 3; sed -i 's/^  result: unread/  result: ok/' "$LEDGER"; ledger_refused "ok without basis"
+    ledger 1 3; sed -i "s/^  sample: 'yes'/  sample: yes/" "$LEDGER"; ledger_refused "bare yes"
+    ledger 1 3; sed -i '/^  reported:/d' "$LEDGER"; ledger_refused "missing field"
+    ledger 1 3; sed -i "s/^  merged_at: .*/  merged_at: '2026-01-01T00:00:00'/" "$LEDGER"; ledger_refused "time without offset"
+}
+
+# ------------------------------------------------------------------- bad answers
+
+@test "a gh-factory that always fails: every GitHub condition is unreadable" {
+    printf '#!/bin/sh\nexit 1\n' > "$ROOT/scripts/factory/gh-factory"
+    judge
+    expect exact unreadable G3=unreadable P1=unreadable P2=unreadable P3=unreadable C1=unreadable \
+        C2=unreadable C3=unreadable C4=unreadable N1=unreadable F1=unreadable F1b=unreadable \
+        F1c=unreadable F1d=unreadable F1e=unreadable F2=unreadable S1=unreadable S3=unreadable \
+        S4=unreadable S5=unreadable S6=unreadable
+    [ "$(value head_sha)" = null ]
+    [ "$(value issue)" = null ]
+    [ "$(value base_ref)" = null ]
+}
+
+@test "a missing gh-factory is unreadable, not a crash" {
+    mv "$ROOT/scripts/factory/gh-factory" "$BASE/gh-factory.away"
+    judge
+    expect has unreadable P1=unreadable S1=unreadable
+}
+
+@test "answers that are not a clean 200 JSON are unreadable" {
+    breaks unreadable P1,S1 'r[PR] = {"raw": "oops"}'
+    breaks unreadable P1 'r[PR] = {"raw": "{\"number\": 5, \"number\": 5}"}'
+    breaks unreadable P1 'r[PR] = {"raw": "{\"number\": NaN}"}'
+    breaks unreadable P1 'r[PR]["status"] = "404 Not Found"'
+    breaks unreadable P1 'r[PR]["body"]["number"] = 6'
+    breaks unreadable P1 'r[PR]["next"] = True'
+    breaks unreadable P1 'r[PR]["body"] = []'
+}
+
+@test "an unexpected failure inside the judge still prints one line and exits 1" {
+    mut 'b(PR)["labels"] = [{"name": "x"}]; b(EVENTS)[1]["label"] = None'
+    judge
+    expect has not_ok C1=unreadable C4=unreadable
+}

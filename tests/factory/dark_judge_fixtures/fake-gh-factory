@@ -1,0 +1,76 @@
+#!/usr/bin/python3 -I
+"""Test double of gh-factory for dark_judge.bats. Copied next to the tool copy as 'gh-factory'.
+
+Serves <root>/fake/github.json and appends every call to <root>/fake/calls.log.
+Only a GET and the one fixed query are answered; anything else is exit 64.
+
+An answer: {"body": ...} and optionally "raw" (body text as it is), "next" (a
+next page is announced), "endless" (every later page repeats this one), "exit"
+(fail with that status), "status" (the status line), "text" (put into
+body.content as base64), "sequence" (one answer per call, the last repeats).
+"""
+import base64
+import json
+import os
+import re
+import sys
+
+QUERY = ("query($owner:String!,$repo:String!,$number:Int!){repository(owner:$owner,name:$repo)"
+         "{issue(number:$number){lastEditedAt}}}")
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
+FAKE = os.path.join(ROOT, "fake")
+
+
+def stop(code, message):
+    print("fake gh-factory: " + message, file=sys.stderr)
+    sys.exit(code)
+
+
+arguments = sys.argv[1:]
+with open(os.path.join(FAKE, "calls.log"), "a", encoding="utf-8") as log:
+    log.write(json.dumps(arguments) + "\n")
+with open(os.path.join(FAKE, "github.json"), encoding="utf-8") as handle:
+    answers = json.load(handle)["responses"]
+
+rest = arguments[1:]
+if len(rest) == 5 and rest[:4] == ["api", "--include", "--method", "GET"]:
+    key = rest[4]
+elif rest[:3] == ["api", "--include", "graphql"] and rest[3:] == [
+        "-f", "query=" + QUERY, "-f", "owner=example-owner", "-f", "repo=demo-app", "-F", "number=7"]:
+    key = "graphql"
+else:
+    stop(64, "unexpected call")
+
+answer = answers.get(key)
+if answer is None:
+    first = re.sub(r"([?&]page=)[0-9]+\Z", r"\g<1>1", key)
+    if answers.get(first, {}).get("endless"):
+        answer = answers[first]
+    else:
+        stop(1, "no answer for " + key)
+
+if "sequence" in answer:
+    path = os.path.join(FAKE, "counts.json")
+    try:
+        with open(path, encoding="utf-8") as handle:
+            counts = json.load(handle)
+    except FileNotFoundError:
+        counts = {}
+    index = counts.get(key, 0)
+    counts[key] = index + 1
+    with open(path, "w", encoding="utf-8") as handle:
+        json.dump(counts, handle)
+    answer = answer["sequence"][min(index, len(answer["sequence"]) - 1)]
+
+if "exit" in answer:
+    stop(answer["exit"], "told to fail")
+
+body = answer.get("body")
+if "text" in answer:
+    body = dict(body, content=base64.encodebytes(answer["text"].encode()).decode())
+text = answer["raw"] if "raw" in answer else json.dumps(body)
+
+out = "HTTP/2.0 %s\nContent-Type: application/json\r\n" % answer.get("status", "200 OK")
+if answer.get("next") or answer.get("endless"):
+    out += 'Link: <https://api.example.invalid/x?page=0>; rel="next"\r\n'
+sys.stdout.write(out + "\r\n" + text)

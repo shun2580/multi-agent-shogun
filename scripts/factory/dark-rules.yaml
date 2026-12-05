@@ -1,0 +1,24 @@
+# Rules of the unattended ("dark") merge. Read by the dark-* tools in this directory.
+# Changed only by a commit made by hand; the tools never write this file.
+version: 1
+enabled: false            # the default. Only the plain word true turns it on, after an explicit approval
+audit_since: ""           # merges after this time are audited; "" means all of them
+daily_merge_limit: 5      # per day (UTC+9), all products together; a first value, not measured
+reviewer:                 # the bot of the review app
+  login: "shun2580-factory-reviewer[bot]"
+  user_id: 364679995      # creator.id of its commit statuses
+  app_id: 6052903         # integration_id in the ruleset
+ci_app_id: 15368
+required_checks:          # what the ruleset of the default branch must require
+  - {context: ci, integration_id: 15368}
+  - {context: security, integration_id: 15368}
+  - {context: ai-review, integration_id: 6052903}
+products:
+  peak-sim:
+    allow:
+      - {kind: test, dir: tests, recursive: true, extensions: [php, json, md, txt]}
+      - {kind: doc, path: README.md}
+      - {kind: doc, dir: docs, recursive: false, extensions: [md]}
+    deny_paths: [docs/spec.md, docs/simulator-spec.md, docs/decisions.md, docs/review-checklist.md]
+    deny_names: [CLAUDE.md, AGENTS.md]
+    deny_dirs: [.claude]

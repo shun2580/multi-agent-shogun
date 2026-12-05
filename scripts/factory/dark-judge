@@ -1,0 +1,1148 @@
+#!/usr/bin/python3 -I
+"""dark-judge: judge whether one pull request of a product may be merged unattended.
+
+Usage: dark-judge <project_id> <pull request number>
+
+24 conditions are judged, all of them every time. The pull request is "dark"
+only when every one of them is ok. A condition that cannot be read, that reads
+two ways or that has an unknown shape is 'unreadable', never ok. S2 (matching
+the check runs with real workflow runs) is not defined yet and is always
+unreadable, so this version never answers 'dark'.
+
+Standard output is exactly one line of JSON. Exit status: 0 = dark / 1 = not
+dark or unreadable (unexpected failures included) / 2 = wrong usage (nothing on
+standard output).
+
+Writes nothing. GitHub is read through the gh-factory next to this script, with
+GET requests and one fixed GraphQL query. The records of GitHub and the files
+below are the only things judged:
+
+  scripts/factory/dark-rules.yaml   the rules (must equal the version in HEAD)
+  mandate/dark_ledger.yaml          the merges made so far
+  .work/dark/STOP                   the stop file
+  config/projects.yaml              the registry
+
+All paths are taken from the real path of this script; no environment variable
+replaces them. This is a step of the procedure, not a security boundary.
+"""
+import base64
+import datetime
+import json
+import os
+import re
+import stat
+import subprocess
+import sys
+import time
+
+import yaml
+
+NAME = "dark-judge"
+CHECK_IDS = ("G1", "G2", "G3", "P1", "P2", "P3", "C1", "C2", "N1", "C3", "C4",
+             "F1", "F1b", "F1c", "F1d", "F1e", "F2",
+             "S1", "S2", "S3", "S4", "S5", "S6", "L1")
+
+SCRIPT_DIR = os.path.dirname(os.path.realpath(__file__))
+ROOT = os.path.dirname(os.path.dirname(SCRIPT_DIR))
+GH_FACTORY = os.path.join(SCRIPT_DIR, "gh-factory")
+RULES_PATH = "scripts/factory/dark-rules.yaml"
+LEDGER_PATH = "mandate/dark_ledger.yaml"
+STOP_PATH = ".work/dark/STOP"
+REGISTRY_PATH = "config/projects.yaml"
+
+PER_PAGE = 100
+MAX_PAGES = 20
+API_TIMEOUT_SECONDS = 60
+GIT_TIMEOUT_SECONDS = 60
+MAX_FILES = 100
+MAX_COMMITS = 250
+MERGEABLE_RETRIES = 3
+MERGEABLE_WAIT_SECONDS = 5
+FAILED_REVIEW_LIMIT = 3
+MAX_NOTE = 300
+
+STATUS_CONTEXT = "ai-review"
+PASS_DESCRIPTION = "AI review: pass"
+CI_CHECK_NAMES = ("ci", "security")
+CONTRACT_LABEL = "contract"
+APPROVED_LABEL = "approved"
+BLOCKING_LABELS = ("light", "escalated")
+BASE_CHANGE_EVENTS = ("base_ref_changed", "automatic_base_change_succeeded",
+                      "automatic_base_change_failed")
+FORCE_PUSH_EVENT = "head_ref_force_pushed"
+CRITERIA_VERIFIERS = ("test", "command")
+LAST_EDITED_QUERY = ("query($owner:String!,$repo:String!,$number:Int!){repository(owner:$owner,name:$repo)"
+                     "{issue(number:$number){lastEditedAt}}}")
+
+PROJECT_ID_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._-]*")
+PR_RE = re.compile(r"[1-9][0-9]{0,8}")
+SHA_RE = re.compile(r"[0-9a-f]{40}")
+REMOTE_RE = re.compile(
+    r"https://github\.com/([A-Za-z0-9][A-Za-z0-9-]*)/([A-Za-z0-9._-]+?)(?:\.git)?/?"
+)
+LOGIN_RE = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})")
+BRANCH_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._-]*")
+REF_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._/-]*")
+CONTRACT_BRANCH_RE = re.compile(r"ctr-([1-9][0-9]{0,8})-[a-z0-9][a-z0-9-]*")
+TIMESTAMP_RE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z")
+# every form that could close an issue; reading too many only stops the merge
+CLOSING_RE = re.compile(
+    r"(?<![A-Za-z0-9_])(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)(?:\s*:)?\s*[\[<(]?\s*"
+    r"(?:(?:[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)?#[0-9]+|GH-[0-9]+"
+    r"|https?://github\.com/[^\s/]+/[^\s/]+/(?:issues|pull)/[0-9]+)",
+    re.IGNORECASE,
+)
+CLOSES_RE = re.compile(r"Closes #([1-9][0-9]{0,8})")
+
+JST = datetime.timezone(datetime.timedelta(hours=9))
+NONE = type(None)
+
+
+class Ng(Exception):
+    """The condition was read and does not hold."""
+
+
+class Unread(Exception):
+    """The condition cannot be judged."""
+
+
+# ------------------------------------------------------------- strict reading
+class StrictLoader(yaml.SafeLoader):
+    """Duplicate keys, aliases, merge keys and loose booleans are refused."""
+
+    def compose_node(self, parent, index):
+        if self.check_event(yaml.events.AliasEvent) or self.peek_event().anchor is not None:
+            raise yaml.YAMLError("anchors and aliases are not allowed")
+        return super().compose_node(parent, index)
+
+
+def strict_mapping(loader, node):
+    out = {}
+    for key_node, value_node in node.value:
+        if key_node.tag != "tag:yaml.org,2002:str":
+            raise yaml.YAMLError("every key must be a plain string")
+        key = loader.construct_object(key_node, deep=True)
+        if key in out:
+            raise yaml.YAMLError("duplicate key")
+        out[key] = loader.construct_object(value_node, deep=True)
+    return out
+
+
+def strict_bool(loader, node):
+    if node.value not in ("true", "false"):
+        raise yaml.YAMLError("a boolean must be written true or false")
+    return node.value == "true"
+
+
+StrictLoader.add_constructor("tag:yaml.org,2002:map", strict_mapping)
+StrictLoader.add_constructor("tag:yaml.org,2002:bool", strict_bool)
+
+
+def strict_yaml(text):
+    return yaml.load(text, Loader=StrictLoader)  # a second document raises
+
+
+def strict_json(text):
+    def pairs(items):
+        out = dict(items)
+        if len(out) != len(items):
+            raise ValueError("duplicate key")
+        return out
+
+    def constant(_):
+        raise ValueError("NaN and Infinity are not allowed")
+
+    return json.loads(text, object_pairs_hook=pairs, parse_constant=constant)
+
+
+# -------------------------------------------------------------- small helpers
+def need(obj, key, *types):
+    """obj[key], only when it is there and of exactly one of the types."""
+    if type(obj) is not dict or key not in obj:
+        raise Unread("the field '%s' is missing" % key)
+    if type(obj[key]) not in types:
+        raise Unread("the field '%s' has an unexpected type" % key)
+    return obj[key]
+
+
+def need_sha(obj, key):
+    value = need(obj, key, str)
+    if not SHA_RE.fullmatch(value):
+        raise Unread("the field '%s' is not a commit id" % key)
+    return value
+
+
+def need_time(obj, key):
+    value = need(obj, key, str)
+    if not TIMESTAMP_RE.fullmatch(value):
+        raise Unread("the field '%s' is not a time" % key)
+    return value
+
+
+def aware_time(value):
+    """An ISO 8601 time with an offset, or ValueError."""
+    moment = datetime.datetime.fromisoformat(value.replace("Z", "+00:00"))
+    if moment.tzinfo is None:
+        raise ValueError("a time without an offset")
+    return moment
+
+
+def label_names(owner_object):
+    names = set()
+    for label in need(owner_object, "labels", list):
+        # GitHub label names do not differ by case alone
+        names.add(need(label, "name", str).lower())
+    return names
+
+
+def read_regular_file(relative, what):
+    path = os.path.join(ROOT, relative)
+    try:
+        if not stat.S_ISREG(os.lstat(path).st_mode):
+            raise Unread("%s is not a regular file" % what)
+        with open(path, "rb") as handle:
+            return handle.read()
+    except OSError as error:
+        raise Unread("cannot read %s (%s)" % (what, type(error).__name__))
+
+
+def read_yaml_file(relative, what):
+    raw = read_regular_file(relative, what)
+    try:
+        return raw, strict_yaml(raw.decode("utf-8"))
+    except (UnicodeError, yaml.YAMLError, ValueError, TypeError, RecursionError):
+        raise Unread("%s cannot be read as strict yaml" % what)
+
+
+# ---------------------------------------------------------------------- rules
+def is_text_list(value):
+    return type(value) is list and all(type(item) is str and item for item in value)
+
+
+def is_allow_entry(entry):
+    if type(entry) is not dict or entry.get("kind") not in ("test", "doc"):
+        return False
+    if set(entry) == {"kind", "path"}:
+        return type(entry["path"]) is str and bool(entry["path"])
+    if set(entry) != {"kind", "dir", "recursive", "extensions"}:
+        return False
+    directory = entry["dir"]
+    return (type(directory) is str and bool(directory)
+            and not directory.startswith("/") and not directory.endswith("/")
+            and type(entry["recursive"]) is bool
+            and is_text_list(entry["extensions"])
+            and not any("." in ext or "/" in ext for ext in entry["extensions"]))
+
+
+def check_rules(doc):
+    """Return the rules, only when every key and type is the known one."""
+    def wrong(what):
+        raise Unread("the rules file has an unexpected %s" % what)
+
+    top = {"version", "enabled", "audit_since", "daily_merge_limit", "reviewer", "ci_app_id",
+           "required_checks", "products"}
+    if type(doc) is not dict or set(doc) != top:
+        wrong("set of top keys")
+    if type(doc["version"]) is not int or doc["version"] != 1:
+        wrong("version")
+    if type(doc["enabled"]) is not bool:
+        wrong("enabled")
+    since = doc["audit_since"]
+    if type(since) is not str:
+        wrong("audit_since")
+    if since:
+        try:
+            aware_time(since)
+        except ValueError:
+            wrong("audit_since")
+    if type(doc["daily_merge_limit"]) is not int or doc["daily_merge_limit"] < 0:
+        wrong("daily_merge_limit")
+    reviewer = doc["reviewer"]
+    if type(reviewer) is not dict or set(reviewer) != {"login", "user_id", "app_id"} \
+            or type(reviewer["login"]) is not str or not reviewer["login"] \
+            or type(reviewer["user_id"]) is not int or type(reviewer["app_id"]) is not int:
+        wrong("reviewer")
+    if type(doc["ci_app_id"]) is not int:
+        wrong("ci_app_id")
+    checks = doc["required_checks"]
+    if type(checks) is not list or not checks or not all(
+            type(c) is dict and set(c) == {"context", "integration_id"}
+            and type(c["context"]) is str and c["context"] and type(c["integration_id"]) is int
+            for c in checks):
+        wrong("required_checks")
+    if type(doc["products"]) is not dict:
+        wrong("products")
+    for product in doc["products"].values():
+        if type(product) is not dict or set(product) != {"allow", "deny_paths", "deny_names", "deny_dirs"}:
+            wrong("product entry")
+        if type(product["allow"]) is not list or not product["allow"] \
+                or not all(is_allow_entry(entry) for entry in product["allow"]):
+            wrong("allow list")
+        for key in ("deny_paths", "deny_names", "deny_dirs"):
+            if not is_text_list(product[key]):
+                wrong(key)
+    return doc
+
+
+def path_kind(path, product):
+    """'test', 'doc' or None (not allowed) for one changed path."""
+    parts = path.split("/")
+    folded = path.casefold()
+    if folded in {p.casefold() for p in product["deny_paths"]}:
+        return None
+    if parts[-1].casefold() in {n.casefold() for n in product["deny_names"]}:
+        return None
+    denied_dirs = {d.casefold() for d in product["deny_dirs"]}
+    if any(part.casefold() in denied_dirs for part in parts[:-1]):
+        return None
+    kinds = set()
+    for entry in product["allow"]:
+        if "path" in entry:
+            if path == entry["path"]:
+                kinds.add(entry["kind"])
+            continue
+        prefix = entry["dir"] + "/"
+        if not path.startswith(prefix):
+            continue
+        if not entry["recursive"] and "/" in path[len(prefix):]:
+            continue
+        if any(parts[-1].endswith("." + ext) for ext in entry["extensions"]):
+            kinds.add(entry["kind"])
+    if not kinds:
+        return None
+    return "test" if "test" in kinds else "doc"
+
+
+# ------------------------------------------------------------------- patterns
+def segment_regex(segment):
+    """One path segment, '*' standing for any characters within it."""
+    return re.compile("[^/]*".join(re.escape(piece) for piece in segment.split("*")))
+
+
+def codeowners_patterns(text):
+    patterns = []
+    for line in text.split("\n"):
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        word = line.split()[0]
+        if "**" in word or any(char in word for char in "![]?{}\\"):
+            raise Unread("CODEOWNERS has a pattern this tool does not read")
+        directory_only = word.endswith("/")
+        body = word[:-1] if directory_only else word
+        anchored = "/" in body
+        if body.startswith("/"):
+            body = body[1:]
+        segments = body.split("/")
+        if any(segment in ("", ".", "..") for segment in segments):
+            raise Unread("CODEOWNERS has a pattern this tool does not read")
+        patterns.append((anchored, directory_only, [segment_regex(s) for s in segments]))
+    return patterns
+
+
+def codeowners_hit(path, pattern):
+    """Whether the pattern may own the path. A pattern that hits a directory owns all below it."""
+    anchored, directory_only, segments = pattern
+    parts = path.split("/")
+    starts = (0,) if anchored else range(len(parts))
+    for start in starts:
+        end = start + len(segments)
+        if end > len(parts) or not all(s.fullmatch(p) for s, p in zip(segments, parts[start:end])):
+            continue
+        if end < len(parts) or not directory_only:
+            return True
+    return False
+
+
+def scope_pattern(text):
+    if type(text) is not str or any(char in text for char in "?[]{}!\\"):
+        raise Unread("the contract scope has a pattern this tool does not read")
+    segments = text.split("/")
+    out = []
+    for segment in segments:
+        if segment in ("", ".", "..") or ("**" in segment and segment != "**"):
+            raise Unread("the contract scope has a pattern this tool does not read")
+        out.append(None if segment == "**" else segment_regex(segment))
+    return out
+
+
+def scope_hit(parts, pattern):
+    """'**' is zero or more segments; as the last segment, one or more."""
+    if not pattern:
+        return not parts
+    head, rest = pattern[0], pattern[1:]
+    if head is None:
+        if not rest:
+            return bool(parts)
+        return any(scope_hit(parts[i:], rest) for i in range(len(parts) + 1))
+    return bool(parts) and head.fullmatch(parts[0]) is not None and scope_hit(parts[1:], rest)
+
+
+# --------------------------------------------------------------------- ledger
+LEDGER_KEYS = {"n", "project", "pr", "issue", "head_sha", "merge_sha", "merged_at", "judged_at",
+               "rules_commit", "sample", "reported", "result", "result_basis"}
+
+
+def check_ledger(doc):
+    def wrong(what):
+        raise Unread("the ledger has an unexpected %s" % what)
+
+    if type(doc) is not dict or set(doc) != {"version", "entries"} \
+            or type(doc["version"]) is not int or doc["version"] != 1 or type(doc["entries"]) is not list:
+        wrong("shape")
+    numbers, pulls = {}, set()
+    for entry in doc["entries"]:
+        if type(entry) is not dict or set(entry) != LEDGER_KEYS:
+            wrong("entry")
+        for key in ("n", "pr", "issue"):
+            if type(entry[key]) is not int or entry[key] < 1:
+                wrong(key)
+        if type(entry["project"]) is not str or not entry["project"]:
+            wrong("project")
+        for key in ("head_sha", "merge_sha", "rules_commit"):
+            if type(entry[key]) is not str or not SHA_RE.fullmatch(entry[key]):
+                wrong(key)
+        for key in ("merged_at", "judged_at"):
+            if type(entry[key]) is not str:
+                wrong(key)
+            try:
+                aware_time(entry[key])
+            except ValueError:
+                wrong(key)
+        if entry["sample"] not in ("no", "pending", "yes"):
+            wrong("sample")
+        if entry["result"] not in (None, "unread", "ok", "ng"):
+            wrong("result")
+        for key in ("reported", "result_basis"):
+            if entry[key] is not None and (type(entry[key]) is not str or not entry[key]):
+                wrong(key)
+        if (entry["result"] is not None) != (entry["sample"] == "yes"):
+            wrong("pair of sample and result")
+        if (entry["result_basis"] is not None) != (entry["result"] in ("ok", "ng")):
+            wrong("pair of result and result_basis")
+        seen = numbers.setdefault(entry["project"], set())
+        if entry["n"] in seen or (entry["project"], entry["pr"]) in pulls:
+            wrong("repeated entry")
+        seen.add(entry["n"])
+        pulls.add((entry["project"], entry["pr"]))
+    if any(seen != set(range(1, len(seen) + 1)) for seen in numbers.values()):
+        wrong("numbering")
+    return doc["entries"]
+
+
+# ---------------------------------------------------------------------- judge
+class Judge:
+    def __init__(self, project, pr):
+        self.project = project
+        self.pr = pr
+        self.memo = {}
+        self.results = {}
+        self.reviewed_sha = None
+        self.rules_commit = None
+
+    def once(self, key, producer):
+        """Read each source once; a failure is remembered as well."""
+        if key not in self.memo:
+            try:
+                self.memo[key] = (True, producer())
+            except (Ng, Unread) as error:
+                self.memo[key] = (False, error)
+        good, value = self.memo[key]
+        if not good:
+            raise value
+        return value
+
+    # ------------------------------------------------------------ local files
+    def rules_file(self):
+        def read():
+            raw, doc = read_yaml_file(RULES_PATH, "the rules file")
+            return raw, check_rules(doc)
+        return self.once("rules", read)
+
+    def rules(self):
+        return self.rules_file()[1]
+
+    def product_rules(self):
+        product = self.rules()["products"].get(self.project)
+        if product is None:
+            raise Unread("the product is not named in the rules")
+        return product
+
+    def git(self, *args):
+        # no GIT_* variable may point git at another repository or index
+        env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+        try:
+            return subprocess.run(["git", "-C", ROOT] + list(args), env=env, stdin=subprocess.DEVNULL,
+                                  capture_output=True, timeout=GIT_TIMEOUT_SECONDS)
+        except (OSError, subprocess.TimeoutExpired) as error:
+            raise Unread("cannot run git (%s)" % type(error).__name__)
+
+    def read_rules_commit(self):
+        top = self.git("rev-parse", "--show-toplevel")
+        if top.returncode != 0 or os.path.realpath(os.fsdecode(top.stdout.rstrip(b"\n"))) != ROOT:
+            return None
+        head = self.git("rev-parse", "--verify", "HEAD")
+        value = head.stdout.decode("ascii", "replace").strip()
+        return value if head.returncode == 0 and SHA_RE.fullmatch(value) else None
+
+    def rules_are_committed(self, raw):
+        """The rules that were read are tracked and are the version of HEAD."""
+        if self.git("ls-files", "--error-unmatch", "--", RULES_PATH).returncode != 0:
+            return False
+        if self.git("diff", "--quiet", "HEAD", "--", RULES_PATH).returncode != 0:
+            return False
+        # the bytes themselves, so that no index flag can hide a local edit
+        blob = self.git("cat-file", "blob", "HEAD:" + RULES_PATH)
+        return blob.returncode == 0 and blob.stdout == raw
+
+    def stop_present(self):
+        try:
+            os.lstat(os.path.join(ROOT, STOP_PATH))
+        except FileNotFoundError:
+            return False
+        except OSError:
+            return True  # a stop file that cannot be looked for counts as there
+        return True
+
+    def registry_entry(self):
+        def read():
+            _, doc = read_yaml_file(REGISTRY_PATH, "the registry")
+            projects = need(doc, "projects", list)
+            hits = [p for p in projects if type(p) is dict and p.get("id") == self.project]
+            if not hits:
+                raise Ng("the project is not in the registry")
+            if len(hits) > 1:
+                raise Unread("the project is listed more than once in the registry")
+            if hits[0].get("factory") is not True:
+                raise Ng("the project is not a factory project")
+            return hits[0]
+        return self.once("registry", read)
+
+    def registry_value(self, key, pattern):
+        try:
+            entry = self.registry_entry()
+        except Ng as reason:
+            raise Unread("%s (see G2)" % reason)
+        value = need(entry, key, str)
+        if not pattern.fullmatch(value) or ".." in value:
+            raise Unread("the registry value '%s' is not usable" % key)
+        return value
+
+    def repository(self):
+        try:
+            entry = self.registry_entry()
+        except Ng as reason:
+            raise Unread("%s (see G2)" % reason)
+        match = REMOTE_RE.fullmatch(need(entry, "remote", str).strip())
+        if match is None or match.group(2) in (".", ".."):
+            raise Unread("the registry has no usable remote")
+        return match.group(1), match.group(2)
+
+    def default_branch(self):
+        return self.registry_value("default_branch", BRANCH_RE)
+
+    # ----------------------------------------------------------------- GitHub
+    def call(self, arguments, label):
+        """Run gh-factory once. Return (has_next_page, parsed body)."""
+        env = dict(os.environ)
+        # debug output of gh would mix request details into the messages
+        env.pop("GH_DEBUG", None)
+        env.pop("DEBUG", None)
+        try:
+            result = subprocess.run([GH_FACTORY, self.project] + arguments, env=env,
+                                    stdin=subprocess.DEVNULL, capture_output=True,
+                                    timeout=API_TIMEOUT_SECONDS)
+        except (OSError, subprocess.TimeoutExpired) as error:
+            raise Unread("cannot read %s (%s)" % (label, type(error).__name__))
+        if result.returncode != 0:
+            raise Unread("cannot read %s (exit %d)" % (label, result.returncode))
+        parts = re.split(rb"\r?\n\r?\n", result.stdout, maxsplit=1)
+        if len(parts) != 2:
+            raise Unread("cannot read %s: no header block" % label)
+        headers = parts[0].decode("iso-8859-1").splitlines()
+        if not headers or not re.match(r"HTTP/\S+ 200\b", headers[0]):
+            raise Unread("cannot read %s: the response is not 200" % label)
+        has_next = any(
+            line.lower().startswith("link:") and re.search(r'rel\s*=\s*"?next\b', line)
+            for line in headers[1:]
+        )
+        try:
+            body = strict_json(parts[1].decode("utf-8"))
+        except (UnicodeError, ValueError, RecursionError):
+            raise Unread("cannot read %s: the body is not JSON" % label)
+        return has_next, body
+
+    def get_page(self, tail):
+        owner, repo = self.repository()
+        path = "repos/%s/%s/%s" % (owner, repo, tail)
+        return self.call(["api", "--include", "--method", "GET", path], tail)
+
+    def get(self, tail):
+        """One object; an answer that continues on another page is not one."""
+        has_next, body = self.get_page(tail)
+        if has_next or type(body) is not dict:
+            raise Unread("cannot read %s: not a single object" % tail)
+        return body
+
+    def get_once(self, tail):
+        return self.once(tail, lambda: self.get(tail))
+
+    def pages(self, tail):
+        """Every page of a list, or Unread; a partial list is never used."""
+        separator = "&" if "?" in tail else "?"
+        for page in range(1, MAX_PAGES + 1):
+            has_next, body = self.get_page("%s%sper_page=%d&page=%d" % (tail, separator, PER_PAGE, page))
+            yield body
+            if not has_next:
+                return
+        raise Unread("%s has more than %d pages" % (tail, MAX_PAGES))
+
+    def get_list(self, tail):
+        def read():
+            items = []
+            for body in self.pages(tail):
+                if type(body) is not list or not all(type(item) is dict for item in body):
+                    raise Unread("cannot read %s: not a list of objects" % tail)
+                items.extend(body)
+            return items
+        return self.once("list " + tail, read)
+
+    def check_runs(self, sha):
+        tail = "commits/%s/check-runs?filter=all" % sha
+        runs, totals = [], set()
+        for body in self.pages(tail):
+            totals.add(need(body, "total_count", int))
+            runs.extend(need(body, "check_runs", list))
+        if totals != {len(runs)}:
+            raise Unread("the number of check runs does not match total_count")
+        return runs
+
+    def review_statuses(self, sha):
+        """The ai-review statuses of one commit."""
+        found = []
+        for status in self.get_list("commits/%s/statuses" % sha):
+            if need(status, "context", str).casefold() == STATUS_CONTEXT:
+                found.append(status)
+        return found
+
+    # ------------------------------------------------------------ pull request
+    def read_pull(self):
+        body = self.get("pulls/%d" % self.pr)
+        if need(body, "number", int) != self.pr:
+            raise Unread("the answer is not the asked pull request")
+        return body
+
+    def pull(self):
+        return self.once("pull", self.read_pull)
+
+    def head_sha(self, pull=None):
+        return need_sha(need(pull or self.pull(), "head", dict), "sha")
+
+    def base_ref(self, pull=None):
+        value = need(need(pull or self.pull(), "base", dict), "ref", str)
+        if not REF_RE.fullmatch(value) or ".." in value:
+            raise Unread("the base branch name is not usable")
+        return value
+
+    def pull_events(self):
+        # the base change events are listed by the issue events, not by the timeline
+        events = self.get_list("issues/%d/events" % self.pr)
+        return [need(event, "event", str) for event in events]
+
+    def branch_number(self):
+        match = CONTRACT_BRANCH_RE.fullmatch(need(need(self.pull(), "head", dict), "ref", str))
+        if match is None:
+            raise Ng("the head branch is not a contract branch")
+        return int(match.group(1))
+
+    def closing_number(self):
+        body = need(self.pull(), "body", str, NONE) or ""
+        found = list(CLOSING_RE.finditer(body))
+        if len(found) != 1:
+            raise Ng("the description needs exactly one closing reference")
+        exact = CLOSES_RE.fullmatch(found[0].group(0))
+        following = body[found[0].end():found[0].end() + 1]
+        if exact is None or re.match(r"[A-Za-z0-9_]", following):
+            raise Ng("the closing reference is not written 'Closes #N'")
+        return int(exact.group(1))
+
+    def commits(self):
+        """Every commit of the pull request, only when the list is complete."""
+        count = need(self.pull(), "commits", int)
+        if not 0 < count <= MAX_COMMITS:
+            raise Unread("the number of commits is out of range")
+        items = self.get_list("pulls/%d/commits" % self.pr)
+        shas = {need_sha(item, "sha") for item in items}
+        if len(items) != count or len(shas) != count or self.head_sha() not in shas:
+            raise Unread("the commit list does not match the pull request")
+        return items
+
+    def no_other_closing_words(self):
+        """The title and the commit messages may close nothing: a squash merge may copy them."""
+        if CLOSING_RE.search(need(self.pull(), "title", str)):
+            raise Ng("the title has a closing reference")
+        for item in self.commits():
+            if CLOSING_RE.search(need(need(item, "commit", dict), "message", str)):
+                raise Ng("a commit message has a closing reference")
+
+    # --------------------------------------------------------------- contract
+    def contract_number(self):
+        try:
+            number = self.branch_number()
+            if number != self.closing_number():
+                raise Ng("two numbers")
+        except Ng:
+            raise Unread("no single contract number was established (see N1)")
+        return number
+
+    def issue(self):
+        number = self.contract_number()
+        body = self.get_once("issues/%d" % number)
+        if need(body, "number", int) != number:
+            raise Unread("the answer is not the contract issue")
+        return body
+
+    def contract(self):
+        """The one yaml block of the contract issue."""
+        body = need(self.issue(), "body", str, NONE) or ""
+        lines = body.splitlines()
+        starts = [i for i, line in enumerate(lines) if line.startswith("```yaml")]
+        if len(starts) != 1 or lines[starts[0]].rstrip() != "```yaml":
+            raise Ng("the contract body does not have exactly one yaml block")
+        for end in range(starts[0] + 1, len(lines)):
+            if lines[end].startswith("```"):
+                break
+        else:
+            raise Ng("the yaml block of the contract is not closed")
+        try:
+            doc = strict_yaml("\n".join(lines[starts[0] + 1:end]))
+        except (yaml.YAMLError, ValueError, TypeError, RecursionError):
+            raise Unread("the contract yaml cannot be read strictly")
+        if type(doc) is not dict:
+            raise Unread("the contract yaml is not a mapping")
+        return doc
+
+    def approval_events(self):
+        """The labeled and unlabeled events of 'approved', as (time, id, event)."""
+        history = []
+        for event in self.get_list("issues/%d/events" % self.contract_number()):
+            kind = need(event, "event", str)
+            if kind not in ("labeled", "unlabeled"):
+                continue
+            if need(need(event, "label", dict), "name", str).lower() != APPROVED_LABEL:
+                continue
+            history.append((need_time(event, "created_at"), need(event, "id", int), event))
+        return history
+
+    def last_edited(self):
+        number = self.contract_number()
+        owner, repo = self.repository()
+        arguments = ["api", "--include", "graphql", "-f", "query=" + LAST_EDITED_QUERY,
+                     "-f", "owner=" + owner, "-f", "repo=" + repo, "-F", "number=%d" % number]
+        _, body = self.call(arguments, "the last edit of the contract")
+        if type(body) is not dict or "errors" in body:
+            raise Unread("the query for the last edit failed")
+        issue = need(need(need(body, "data", dict), "repository", dict), "issue", dict)
+        value = need(issue, "lastEditedAt", str, NONE)
+        return None if value is None else need_time(issue, "lastEditedAt")
+
+    # ------------------------------------------------------------------ files
+    def files(self):
+        def read():
+            count = need(self.pull(), "changed_files", int)
+            if not 0 < count <= MAX_FILES:
+                raise Unread("the number of changed files is out of range")
+            items = self.get_list("pulls/%d/files" % self.pr)
+            if len(items) != count:
+                raise Unread("the file list does not match changed_files")
+            names = set()
+            for item in items:
+                name = need(item, "filename", str)
+                need(item, "status", str)
+                if any(part in ("", ".", "..") for part in name.split("/")) or name in names:
+                    raise Unread("a changed path is not usable")
+                names.add(name)
+            return items
+        return self.once("files", read)
+
+    # ------------------------------------------------------------- conditions
+    def check_G1(self):
+        if self.stop_present():
+            raise Ng("the stop file is present")
+        raw, rules = self.rules_file()
+        if rules["enabled"] is not True:
+            raise Ng("the flag is off")
+        if self.rules_commit is None:
+            raise Unread("the commit of the rules cannot be read")
+        if not self.rules_are_committed(raw):
+            raise Unread("the rules file is not tracked or differs from HEAD")
+
+    def check_G2(self):
+        self.registry_entry()
+        if self.project not in self.rules()["products"]:
+            raise Ng("the product is not named in the rules")
+
+    def check_G3(self):
+        wanted = {(c["context"], c["integration_id"]) for c in self.rules()["required_checks"]}
+        rules = self.get_list("rules/branches/%s" % self.default_branch())
+        types = [need(rule, "type", str) for rule in rules]
+        for kind in ("deletion", "non_fast_forward"):
+            if kind not in types:
+                raise Ng("the default branch has no '%s' rule" % kind)
+        guarded, present = False, set()
+        for rule in rules:
+            if rule["type"] == "pull_request":
+                parameters = need(rule, "parameters", dict)
+                owner = need(parameters, "require_code_owner_review", bool)
+                stale = need(parameters, "dismiss_stale_reviews_on_push", bool)
+                guarded = guarded or (owner and stale)
+            if rule["type"] == "required_status_checks":
+                for check in need(need(rule, "parameters", dict), "required_status_checks", list):
+                    context = need(check, "context", str)
+                    if type(check.get("integration_id")) is int:
+                        present.add((context, check["integration_id"]))
+        if not guarded:
+            raise Ng("the pull request rule does not require code owners and dismiss stale reviews")
+        if not wanted <= present:
+            raise Ng("a required status check of the rules file is not required on the branch")
+
+    def check_P1(self):
+        pull = self.pull()
+        if need(pull, "state", str) != "open":
+            raise Ng("the pull request is not open")
+        if need(pull, "draft", bool):
+            raise Ng("the pull request is a draft")
+        if need(pull, "merged", bool):
+            raise Ng("the pull request is already merged")
+        if self.base_ref() != self.default_branch():
+            raise Ng("the base is not the default branch")
+        base_repo = need(need(pull, "base", dict), "repo", dict, NONE)
+        head_repo = need(need(pull, "head", dict), "repo", dict, NONE)
+        if base_repo is None or head_repo is None:
+            raise Ng("a repository of the pull request is gone")
+        owner, repo = self.repository()
+        full = "%s/%s" % (owner, repo)
+        if need(base_repo, "full_name", str).casefold() != full.casefold() \
+                or need(head_repo, "id", int) != need(base_repo, "id", int):
+            raise Ng("the head is not a branch of the same repository")
+        self.branch_number()
+        entry_login = self.registry_value("app_login", re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,38}\[bot\]"))
+        user = need(pull, "user", dict)
+        if need(user, "login", str) != entry_login or need(user, "type", str) != "Bot":
+            raise Ng("the author is not the app of the registry")
+        if any(event in BASE_CHANGE_EVENTS for event in self.pull_events()):
+            raise Ng("the base branch of the pull request was changed")
+
+    def check_P2(self):
+        pull = self.pull()
+        if need(pull, "auto_merge", dict, NONE) is not None:
+            raise Ng("auto-merge is set")
+        names = label_names(pull)
+        for label in BLOCKING_LABELS:
+            if label in names:
+                raise Ng("the pull request has the '%s' label" % label)
+        if need(pull, "requested_reviewers", list) or need(pull, "requested_teams", list):
+            raise Ng("a review is requested")
+
+    def check_P3(self):
+        if self.get_list("pulls/%d/reviews" % self.pr):
+            raise Ng("the pull request has a review")
+        if self.get_list("pulls/%d/comments" % self.pr):
+            raise Ng("the pull request has a comment on a line")
+        for comment in self.get_list("issues/%d/comments" % self.pr):
+            user = need(comment, "user", dict)
+            login, user_id = need(user, "login", str), need(user, "id", int)
+            reviewer = self.rules()["reviewer"]
+            if login != reviewer["login"] or user_id != reviewer["user_id"]:
+                raise Ng("a comment was not written by the reviewer")
+
+    def check_C1(self):
+        number = self.closing_number()
+        self.no_other_closing_words()
+        if number != self.contract_number():
+            raise Unread("no single contract number was established (see N1)")
+        issue = self.issue()
+        owner, repo = self.repository()
+        if not need(issue, "repository_url", str).lower().endswith(("/repos/%s/%s" % (owner, repo)).lower()):
+            raise Ng("the contract issue does not belong to the repository")
+        if "pull_request" in issue:
+            raise Ng("the contract number is a pull request")
+        if need(issue, "state", str) != "open":
+            raise Ng("the contract issue is not open")
+        names = label_names(issue)
+        for wanted in (CONTRACT_LABEL, APPROVED_LABEL):
+            if wanted not in names:
+                raise Ng("the contract issue does not have the '%s' label" % wanted)
+        if "escalated" in names:
+            raise Ng("the contract issue has the 'escalated' label")
+        approver = self.registry_value("approver", LOGIN_RE)
+        history = self.approval_events()
+        if not history:
+            raise Unread("no event shows who approved the contract")
+        latest = max(history, key=lambda item: item[:2])[2]
+        if latest["event"] != "labeled":
+            raise Ng("the approval was removed after it was last added")
+        actor = need(latest, "actor", dict)
+        if need(actor, "type", str) != "User" or need(actor, "login", str) != approver:
+            raise Ng("the approval was not added by the approver")
+        if need(latest, "performed_via_github_app", dict, NONE) is not None:
+            raise Ng("the approval was added through a GitHub App")
+
+    def check_C2(self):
+        doc = self.contract()
+        if doc.get("id") != "ctr_%d" % self.contract_number():
+            raise Ng("the contract id does not match the issue")
+        if doc.get("product") != self.project:
+            raise Ng("the contract is for another product")
+        if doc.get("class_hint") != "dark":
+            raise Ng("the contract does not expect the dark class")
+
+    def check_N1(self):
+        number = self.branch_number()
+        if self.closing_number() != number:
+            raise Ng("the branch and the description name different contracts")
+        self.no_other_closing_words()
+        if self.contract().get("id") != "ctr_%d" % number:
+            raise Ng("the contract id does not match the number of the branch")
+
+    def check_C3(self):
+        criteria = self.contract().get("criteria")
+        if type(criteria) is not list or not criteria:
+            raise Ng("the contract has no list of criteria")
+        for item in criteria:
+            if type(item) is not dict or item.get("verify") not in CRITERIA_VERIFIERS:
+                raise Ng("a criterion is not verified by a test or a command")
+
+    def check_C4(self):
+        labeled = [item[0] for item in self.approval_events() if item[2]["event"] == "labeled"]
+        if not labeled:
+            raise Unread("no event shows when the contract was approved")
+        approved_at = max(labeled)
+        edited = self.last_edited()
+        if edited is not None and edited > approved_at:
+            raise Ng("the contract was edited after the approval")
+        for comment in self.get_list("issues/%d/comments" % self.contract_number()):
+            if need_time(comment, "created_at") > approved_at:
+                raise Ng("the contract has a comment after the approval")
+
+    def check_F1(self):
+        count = need(self.pull(), "changed_files", int)
+        if not 0 < count <= MAX_FILES:
+            raise Ng("the pull request changes no file or more than %d files" % MAX_FILES)
+        files = self.files()
+        product = self.product_rules()
+        if any(path_kind(f["filename"], product) is None for f in files):
+            raise Ng("a changed path is outside the allowed paths")
+
+    def check_F1b(self):
+        files = self.files()
+        if any(f["status"] not in ("added", "modified") for f in files):
+            raise Ng("a file is not simply added or modified")
+        head = self.head_sha()
+        commit = self.get_once("git/commits/%s" % head)
+        if need_sha(commit, "sha") != head:
+            raise Unread("the answer is not the head commit")
+        tree = self.get_once("git/trees/%s?recursive=1" % need_sha(need(commit, "tree", dict), "sha"))
+        if need(tree, "truncated", bool):
+            raise Unread("the tree of the head is truncated")
+        modes = {}
+        for item in need(tree, "tree", list):
+            modes[need(item, "path", str)] = (need(item, "mode", str), need(item, "type", str))
+        for f in files:
+            if f["filename"] not in modes:
+                raise Unread("a changed file is not in the tree of the head")
+            if modes[f["filename"]] != ("100644", "blob"):
+                raise Ng("a changed file is not a plain file without the execute bit")
+
+    def check_F1c(self):
+        files = self.files()
+        product = self.product_rules()
+        for f in files:
+            if f["status"] != "modified" or path_kind(f["filename"], product) != "test":
+                continue
+            if need(f, "deletions", int) != 0:
+                raise Ng("lines of an existing test file are removed")
+            if need(f, "additions", int) == 0:
+                # a binary change is counted as no line at all
+                raise Unread("a modified test file has no counted line")
+
+    def check_F1d(self):
+        files = self.files()
+        answer = self.get_once("contents/.github/CODEOWNERS?ref=%s" % self.default_branch())
+        if need(answer, "type", str) != "file" or need(answer, "encoding", str) != "base64":
+            raise Unread("CODEOWNERS is not a plain file")
+        try:
+            raw = base64.b64decode("".join(need(answer, "content", str).split()), validate=True)
+            text = raw.decode("utf-8")
+        except (ValueError, UnicodeError):
+            raise Unread("CODEOWNERS cannot be decoded")
+        patterns = codeowners_patterns(text)
+        if any(codeowners_hit(f["filename"], p) for f in files for p in patterns):
+            raise Ng("a changed path has a code owner")
+
+    def check_F1e(self):
+        scope = need(self.contract(), "scope", dict)
+        allow = need(scope, "allow", list)
+        if not allow:
+            raise Unread("the contract scope allows nothing")
+        allow = [scope_pattern(p) for p in allow]
+        deny = [scope_pattern(p) for p in need(scope, "deny", list)]
+        for f in self.files():
+            parts = f["filename"].split("/")
+            if not any(scope_hit(parts, p) for p in allow) or any(scope_hit(parts, p) for p in deny):
+                raise Ng("a changed path is outside the scope of the contract")
+
+    def check_F2(self):
+        answer = self.get_once("compare/%s...%s" % (self.base_ref(), self.head_sha()))
+        if need(answer, "behind_by", int) != 0:
+            raise Ng("the head is behind the base branch")
+
+    def check_S1(self):
+        runs = self.check_runs(self.head_sha())
+        seen = []
+        for run in runs:
+            if need(run, "status", str) != "completed" or need(run, "conclusion", str, NONE) != "success":
+                raise Ng("a check run of the head is not completed with success")
+            seen.append((need(run, "name", str), need(need(run, "app", dict), "id", int)))
+        for name in CI_CHECK_NAMES:
+            if (name, self.rules()["ci_app_id"]) not in seen:
+                raise Ng("the check run '%s' of the CI app is missing" % name)
+
+    def check_S2(self):
+        raise Unread("S2 is not defined yet")
+
+    def check_S3(self):
+        reviewer = self.rules()["reviewer"]
+        head = self.head_sha()
+        statuses = self.review_statuses(head)
+        if not statuses:
+            raise Ng("the head has no review status")
+        if any(need(s, "state", str) != "success" for s in statuses):
+            raise Ng("the head has a review status that is not a success")
+        latest = max(statuses, key=lambda s: (need_time(s, "created_at"), need(s, "id", int)))
+        if need(latest, "description", str, NONE) != PASS_DESCRIPTION:
+            raise Ng("the latest review status does not say pass")
+        creator = need(latest, "creator", dict)
+        if need(creator, "login", str) != reviewer["login"] or need(creator, "id", int) != reviewer["user_id"] \
+                or need(creator, "type", str) != "Bot":
+            raise Ng("the latest review status was not written by the reviewer")
+        self.reviewed_sha = head
+
+    def check_S4(self):
+        """Judged after every other condition: nothing moved while we were reading."""
+        head, base = self.head_sha(), self.base_ref()
+        now = self.read_pull()
+        if need(now, "state", str) != "open":
+            raise Ng("the pull request is not open any more")
+        if self.head_sha(now) != head:
+            raise Ng("the head moved while judging")
+        if self.base_ref(now) != base:
+            raise Ng("the base changed while judging")
+        if self.reviewed_sha != head:
+            if self.results.get("S3", ("",))[0] == "ng":
+                raise Ng("no review passed this head")
+            raise Unread("the reviewed commit is unknown (see S3)")
+
+    def check_S5(self):
+        if FORCE_PUSH_EVENT in self.pull_events():
+            raise Ng("the head branch was force pushed")
+        failed = 0
+        for sha in [item["sha"] for item in self.commits()]:
+            failed += sum(1 for s in self.review_statuses(sha) if need(s, "state", str) != "success")
+            if failed >= FAILED_REVIEW_LIMIT:
+                raise Ng("the reviews of this pull request failed %d times or more" % FAILED_REVIEW_LIMIT)
+
+    def check_S6(self):
+        state = need(self.pull(), "mergeable_state", str)
+        for _ in range(MERGEABLE_RETRIES):
+            if state != "unknown":
+                break
+            time.sleep(MERGEABLE_WAIT_SECONDS)
+            state = need(self.read_pull(), "mergeable_state", str)
+        if state == "unknown":
+            raise Unread("GitHub has not computed whether the pull request can be merged")
+        if state != "clean":
+            raise Ng("the mergeable state is not clean")
+
+    def check_L1(self):
+        limit = self.rules()["daily_merge_limit"]
+        _, doc = read_yaml_file(LEDGER_PATH, "the ledger")
+        entries = check_ledger(doc)
+        if any(e["project"] == self.project and e["pr"] == self.pr for e in entries):
+            raise Ng("the ledger already has this pull request")
+        today = datetime.datetime.now(JST).date()
+        if sum(1 for e in entries if aware_time(e["merged_at"]).astimezone(JST).date() == today) >= limit:
+            raise Ng("the daily limit of merges is reached")
+
+    # -------------------------------------------------------------------- run
+    def evaluate(self, check_id):
+        try:
+            getattr(self, "check_" + check_id)()
+        except Ng as reason:
+            return "ng", str(reason)
+        except Unread as reason:
+            return "unreadable", str(reason)
+        except Exception as error:  # whatever went wrong, do not pass
+            return "unreadable", "unexpected failure: %s" % type(error).__name__
+        return "ok", "ok"
+
+    def run(self):
+        try:
+            self.rules_commit = self.read_rules_commit()
+        except Unread:
+            self.rules_commit = None
+        for check_id in [c for c in CHECK_IDS if c != "S4"] + ["S4"]:
+            self.results[check_id] = self.evaluate(check_id)
+
+    def known(self, reader):
+        """A value of the output, or None when it cannot be read."""
+        try:
+            return reader()
+        except (Ng, Unread):
+            return None
+
+
+def report(project, pr, judge):
+    """The one object of standard output. Without a judge everything is unreadable."""
+    if judge is None:
+        results = {c: ("unreadable", "the judge failed unexpectedly") for c in CHECK_IDS}
+        issue = head = reviewed = base = rules_commit = None
+    else:
+        results = judge.results
+        issue = judge.known(judge.contract_number) if results["N1"][0] == "ok" else None
+        head = judge.known(judge.head_sha) if "pull" in judge.memo else None
+        base = judge.known(judge.base_ref) if "pull" in judge.memo else None
+        reviewed = judge.reviewed_sha if results["S3"][0] == "ok" else None
+        rules_commit = judge.rules_commit
+    outcomes = {results[c][0] for c in CHECK_IDS}
+    verdict = "not_dark" if "ng" in outcomes else "unreadable" if outcomes != {"ok"} else "dark"
+    return {
+        "version": 1, "tool": NAME, "project": project, "pr": pr,
+        "result": verdict, "dark": verdict == "dark",
+        "issue": issue, "head_sha": head, "reviewed_sha": reviewed, "base_ref": base,
+        "rules_commit": rules_commit,
+        "judged_at": datetime.datetime.now(JST).strftime("%Y-%m-%dT%H:%M:%S+09:00"),
+        "checks": [{"id": c, "result": results[c][0], "note": " ".join(results[c][1].split())[:MAX_NOTE]}
+                   for c in CHECK_IDS],
+    }
+
+
+def main(argv):
+    if len(argv) != 2 or not PROJECT_ID_RE.fullmatch(argv[0]) or ".." in argv[0] \
+            or not PR_RE.fullmatch(argv[1]):
+        print("usage: %s <project_id> <pull request number>" % NAME, file=sys.stderr)
+        return 2
+    project, pr = argv[0], int(argv[1])
+    try:
+        judge = Judge(project, pr)
+        judge.run()
+        output = report(project, pr, judge)
+    except Exception as error:  # whatever went wrong, do not pass
+        print("ERROR: %s: unexpected failure: %s" % (NAME, type(error).__name__), file=sys.stderr)
+        output = report(project, pr, None)
+    print(json.dumps(output, separators=(",", ":")))
+    return 0 if output["dark"] else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
