@@ -136,6 +136,7 @@ write_conf() {
   cat > "$WORK/live.conf" <<EOF
 # fixture config
 APP_ID=12345
+APP_BOT_LOGIN=fake-reviewer[bot]
 INSTALLATION_ID=67890
 KEY_PATH=$WORK/key.pem
 API_BASE=http://127.0.0.1:$PORT
@@ -147,6 +148,8 @@ READ_PATHS=docs/review-checklist.md
 POSTS_PER_HEAD=2
 POSTS_PER_DAY=20
 JOB_TTL_SEC=2400
+ATTEST_POSTS_PER_HEAD=4
+ATTEST_POSTS_PER_DAY=100
 EOF
 }
 
@@ -749,7 +752,8 @@ all_ticket_ops_refused() {
   : > "$SRV/requests.jsonl"
   gh "$(req op read_pull ticket "$TICKET")"
   succeeded
-  check "sorted(a['data']) == sorted(['number','state','draft','merged','author','base_sha','head_sha','title','body','changed_files','additions','deletions','truncated'])"
+  check "sorted(a['data']) == sorted(['number','state','draft','merged','author','base_ref','base_sha','head_sha','title','body','changed_files','additions','deletions','truncated'])"
+  check "a['data']['base_ref'] == 'main'"
   check "a['data']['number'] == 12 and a['data']['author'] == 'fake-writer[bot]' and a['data']['body'] == 'the body of 12'"
   check "a['data']['head_sha'] == '$HEAD_A' and a['data']['base_sha'] == '$BASE_SHA' and a['data']['truncated'] is False"
   seen "[t['body']['permissions'] for t in tokens] == [{'pull_requests': 'read'}]"
@@ -769,11 +773,30 @@ all_ticket_ops_refused() {
   gh "$(req op read_diff ticket "$TICKET")"
   succeeded
   check "a['data'] == {'head_sha': '$HEAD_A', 'diff': 'diff --git a/x b/x\n+line\n', 'truncated': False}"
-  seen "'application/vnd.github.diff' in [x['accept'] for x in r]"
+  # the diff of the two commits of the job, never the diff of the pull request as it is now
+  seen "[x['path'] for x in r if x['accept'] == 'application/vnd.github.diff'] == ['/repos/fake-owner/fake-repo/compare/$BASE_SHA...$HEAD_A']"
+  world 'w["pulls"]["12"]["base"]["sha"] = "'"$HEAD_B"'"'
+  : > "$SRV/requests.jsonl"
+  gh "$(req op read_diff ticket "$TICKET")"
+  succeeded
+  seen "[x['path'] for x in r if '/compare/' in x['path']] == ['/repos/fake-owner/fake-repo/compare/$BASE_SHA...$HEAD_A']"
   world 'w["diff"] = "x" * ((1 << 20) + 500)'
   gh "$(req op read_diff ticket "$TICKET")"
   succeeded
   check "a['data']['truncated'] is True and len(a['data']['diff']) == (1 << 20)"
+}
+
+@test "read_diff reads the comparison without a token if the App may not read contents; a failure is github_error" {
+  begin
+  : > "$SRV/requests.jsonl"
+  echo compare_token403 > "$SRV/mode"
+  gh "$(req op read_diff ticket "$TICKET")"
+  succeeded
+  check "a['data']['diff'].startswith('diff --git a/x b/x')"
+  seen "[x['auth'] for x in r if '/compare/' in x['path']] == ['token', 'none']"
+  echo compare500 > "$SRV/mode"
+  gh "$(req op read_diff ticket "$TICKET")"
+  refused github_error
 }
 
 @test "read_diff refuses when the head has moved, before or while the diff is read" {
@@ -1392,6 +1415,10 @@ round_of() {
   gh "$(req op read_file ticket "$TICKET" path docs/review-checklist.md)"; succeeded; keep
   post pass ok; succeeded; keep
   end_job; succeeded; keep
+  attest_world
+  gh "$(req op attest project fx-ok pr =12)"; succeeded; keep
+  check "a['data']['result'] == 'attested'"
+  reset_world
   begin fx-ok 13; keep
   for op in comment500 token403; do
     echo "$op" > "$SRV/mode"
@@ -1435,7 +1462,8 @@ EOF
 @test "every key of the config is required; unknown, double and junk lines stop" {
   local k
   for k in APP_ID INSTALLATION_ID KEY_PATH API_BASE REGISTRY_PATH LEAK_WORDS_PATH LEAK_IDENTITIES \
-           STATE_DIR READ_PATHS POSTS_PER_HEAD POSTS_PER_DAY JOB_TTL_SEC; do
+           STATE_DIR READ_PATHS POSTS_PER_HEAD POSTS_PER_DAY JOB_TTL_SEC \
+           APP_BOT_LOGIN ATTEST_POSTS_PER_HEAD ATTEST_POSTS_PER_DAY; do
     write_conf
     sed -i "/^$k=/d" "$WORK/live.conf"
     gh "$(req op begin project fx-ok pr =12 issue =10 round =1)"
@@ -1457,7 +1485,8 @@ EOF
   for pair in "API_BASE http://example.com" "KEY_PATH key.pem" "STATE_DIR state" "LEAK_WORDS_PATH w" \
               "READ_PATHS /etc/passwd" "READ_PATHS docs/../x" "READ_PATHS a,,b" "LEAK_IDENTITIES a,," \
               "JOB_TTL_SEC 0" "JOB_TTL_SEC ten" "POSTS_PER_HEAD -1" "POSTS_PER_DAY 99999999" \
-              "INSTALLATION_ID abc" "STATE_DIR $WORK/no-such-dir"; do
+              "INSTALLATION_ID abc" "STATE_DIR $WORK/no-such-dir" "APP_BOT_LOGIN fake-reviewer" \
+              "APP_BOT_LOGIN [bot]" "ATTEST_POSTS_PER_HEAD -1" "ATTEST_POSTS_PER_DAY ten"; do
     write_conf
     set_conf "${pair%% *}" "${pair#* }"
     gh "$(req op begin project fx-ok pr =12 issue =10 round =1)"
@@ -1526,4 +1555,618 @@ PY
   cmp "$REPO/scripts/githooks/common/leak_gate.py" "$WORK/bin/review_leak_gate.py"
   run git -C "$REPO" check-ignore -q "$WORK/key.pem"
   [ "$status" -eq 0 ]
+}
+
+# --- attest: is a green ci / security the work of a real run? -------------------
+#
+# A made-up product: pull request 12 of fx-ok, with one real run of each gate
+# workflow on its head. The fields are the ones GitHub answers with; the values
+# are invented. Each case breaks one thing.
+
+MERGE_SHA="dddddddddddddddddddddddddddddddddddddddd"
+
+# the world of a head that may be attested
+attest_world() {
+  reset_world
+  world '
+A, B, M = "'"$HEAD_A"'", "'"$HEAD_B"'", "'"$MERGE_SHA"'"
+w["pulls"]["12"].update(mergeable=True, merge_commit_sha=M)
+w["pulls"]["13"]["head"]["sha"] = B
+def run(i, path):
+    return {"id": i, "name": "a workflow", "path": path, "event": "pull_request",
+            "head_branch": "ctr-10-thing-12", "head_sha": A, "head_repository": {"full_name": "fake-owner/fake-repo"},
+            "status": "completed", "conclusion": "success", "run_attempt": 1, "check_suite_id": i * 7, "pull_requests": []}
+def job(i, run_id, name):
+    return {"id": i, "run_id": run_id, "run_attempt": 1, "name": name, "head_sha": A, "status": "completed",
+            "conclusion": "success", "check_run_url": "https://api.github.com/repos/fake-owner/fake-repo/check-runs/%d" % i}
+w["runs"] = {A: [run(101, ".github/workflows/ci.yml"), run(102, ".github/workflows/security.yml")]}
+w["jobs"] = {"101": [job(1001, 101, "test"), job(1002, 101, "ci")], "102": [job(2001, 102, "code"), job(2002, 102, "security")]}
+w["checks"] = {A: [{"id": j["id"], "name": j["name"], "status": "completed", "conclusion": "success",
+                    "app": {"id": 15368}, "check_suite": {"id": 7}, "details_url": "x"}
+                   for n in ("101", "102") for j in w["jobs"][n]], M: []}
+w["statuses"] = {A: [{"context": "ai-review", "state": "success", "creator": {"login": "fake-reviewer[bot]"}}], M: []}
+'
+}
+
+# python definitions that the mutations of the world may use
+HELPERS='
+import json as J
+A, B, M = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "dddddddddddddddddddddddddddddddddddddddd"
+P = w["pulls"]["12"]
+def copy(x): return J.loads(J.dumps(x))
+def check(i): return next(c for c in w["checks"][A] if c["id"] == i)
+def jobof(n, name): return next(j for j in w["jobs"][n] if j["name"] == name)
+def drop_check(i): w["checks"][A] = [c for c in w["checks"][A] if c["id"] != i]
+def made_up(name, i=9001, **kw):
+    c = {"id": i, "name": name, "status": "completed", "conclusion": "success", "app": {"id": 15368},
+         "check_suite": {"id": 7}, "details_url": "https://github.com/fake-owner/fake-repo/actions/runs/101/job/1002"}
+    c.update(kw)
+    return c
+def status(context, state="success", login="someone"): return {"context": context, "state": state, "creator": {"login": login}}
+def other_pull(**head):
+    p = copy(w["pulls"]["13"])
+    p.update(number=31, state="closed")
+    p["head"].update(head)
+    return p
+def failed(n, name):
+    w["runs"][A][0 if n == "101" else 1]["conclusion"] = "failure"
+    j = jobof(n, name)
+    j["conclusion"] = "failure"
+    check(j["id"])["conclusion"] = "failure"
+def reread(**change):
+    p = copy(P)
+    p.update(change)
+    w["next_pull"] = {"12": p}
+'
+
+# attest_world, then the python statements $1 (with the helpers above)
+broken_world() {
+  attest_world
+  world "$HELPERS
+$1"
+  : > "$SRV/requests.jsonl"
+  rm -f "$STATE/attest_counts.json"
+}
+
+# $1 = op (attest), $2 = project, $3 = pr
+attest() { gh "$(req op "${1:-attest}" project "${2:-fx-ok}" pr "=${3:-12}")"; }
+
+# $1 = result, $2 = forged (True|False), $3 = "ID=value ...": exactly these conditions are not ok
+judged() {
+  succeeded || return 1
+  check "sorted(a['data']) == ['conditions','forged','head_sha','result','status_written']" || return 1
+  check "sorted(a['data']['conditions']) == sorted(['P1','P2','P3','P4','P5','W1','W2','W3','C1','C2','M1','M2','R'])" || return 1
+  check "{k: v for k, v in a['data']['conditions'].items() if v != 'ok'} == dict(x.split('=') for x in '$3'.split())" || return 1
+  check "a['data']['result'] == '$1' and a['data']['forged'] is $2"
+}
+
+# one broken world: $1 = label, $2 = mutation, $3 = result, $4 = forged, $5 = conditions that are not ok.
+# attest writes nothing and counts nothing.
+case_of() {
+  broken_world "$2"
+  attest
+  { judged "$3" "$4" "$5" && check "a['data']['status_written'] is None" && no_writes && [ ! -e "$STATE/attest_counts.json" ]; } \
+    || { echo "case: $1 -- ${output:0:900}"; return 1; }
+}
+
+the_writes() { seen "[(w['path'], w['body']) for w in writes] == $1"; }
+
+SUCCESS_WRITE="[('/repos/fake-owner/fake-repo/statuses/$HEAD_A', {'state': 'success', 'context': 'ci-attest', 'description': 'CI attested: ci and security runs verified'})]"
+FAILURE_WRITE="[('/repos/fake-owner/fake-repo/statuses/$HEAD_A', {'state': 'failure', 'context': 'ci-attest', 'description': 'CI attestation refused: ci or security runs not verified'})]"
+
+@test "attest: the request names a product and a pull request, nothing else" {
+  local op f
+  for op in attest attest_check; do
+    for f in 'project "=1"' 'project "UPPER"' 'project "../x"' 'pr "=0"' 'pr "=1000000000"' 'pr "12"' 'pr "=true"'; do
+      eval "set -- $f"
+      gh "$(req op "$op" project fx-ok pr =12 "$1" "$2")"
+      refused bad_request 2
+    done
+    for f in head_sha ticket issue round context state description base_ref; do
+      gh "$(req op "$op" project fx-ok pr =12 "$f" x)"
+      refused bad_request 2
+    done
+    gh "$(req op "$op" project fx-ok)"
+    refused bad_request 2
+    gh "$(req op "$op" pr =12)"
+    refused bad_request 2
+  done
+  [ "$(nreq)" -eq 0 ]
+}
+
+@test "attest: a product that is not a usable factory product is not_allowed, and nothing is called" {
+  local op p
+  for op in attest attest_check; do
+    for p in no-such fx-off fx-push fx-quoted fx-ssh fx-nologin fx-dup fx-nobranch fx-oddbranch; do
+      attest "$op" "$p"
+      refused not_allowed || { echo "$op $p"; return 1; }
+    done
+  done
+  [ "$(nreq)" -eq 0 ]
+}
+
+@test "attest: a head whose ci and security are real runs gets one ci-attest success, nothing else" {
+  broken_world ''
+  attest
+  judged attested False ""
+  check "a['data']['head_sha'] == '$HEAD_A' and a['data']['status_written'] == 'success'"
+  the_writes "$SUCCESS_WRITE"
+  seen "[t['body'] for t in tokens] == [{'repositories': ['fake-repo'], 'permissions': {'pull_requests': 'read'}}, {'repositories': ['fake-repo'], 'permissions': {'pull_requests': 'read', 'statuses': 'write'}}]"
+  # the write is the last call, and the last read before it is the pull request again
+  seen "r[-1] == writes[0] and r[-2]['path'].startswith('/app/') and r[-3]['path'] == '/repos/fake-owner/fake-repo/pulls/12'"
+  # every list is read the way the interface names it
+  seen "{(x['path'].split('fake-repo/')[1], x['query']) for x in r if x['method'] == 'GET'} >= {('pulls', 'state=all&per_page=100&page=1'), ('actions/runs', 'head_sha=$HEAD_A&per_page=100'), ('actions/runs/101/jobs', 'filter=all&per_page=100&page=1'), ('actions/runs/102/jobs', 'filter=all&per_page=100&page=1'), ('commits/$HEAD_A/check-runs', 'filter=all&per_page=100&page=1'), ('commits/$HEAD_A/statuses', 'per_page=100&page=1'), ('commits/$MERGE_SHA/check-runs', 'filter=all&per_page=100&page=1'), ('commits/$MERGE_SHA/statuses', 'per_page=100&page=1'), ('issues/12/events', 'per_page=100&page=1')}"
+  seen "not [x for x in r if x['path'].endswith('/timeline')]"
+}
+
+@test "attest_check: the same judgement with a read-only token, no write and no count" {
+  broken_world ''
+  attest attest_check
+  judged attested False ""
+  check "a['data']['status_written'] is None"
+  no_writes
+  seen "[t['body']['permissions'] for t in tokens] == [{'pull_requests': 'read'}]"
+  [ ! -e "$STATE/attest_counts.json" ]
+  # a closed pull request into another branch still gets every condition
+  broken_world 'P["state"] = "closed"; P["base"]["ref"] = "ctr-9-weak"; P["mergeable"] = None'
+  attest attest_check
+  judged refused False "P1=ng P5=pending"
+  # and a success on a head that is now refused is not overwritten by a check
+  broken_world 'w["runs"][A] = []; w["statuses"][A].insert(0, status("ci-attest", login="fake-reviewer[bot]"))'
+  attest attest_check
+  judged refused True "W1=ng C1=ng"
+  no_writes
+}
+
+@test "attest: the author of the pull request does not matter; the default branch comes from the registry" {
+  broken_world 'P["user"] = {"login": "a-person", "type": "User"}'
+  attest
+  judged attested False ""
+  broken_world '
+for n in w["jobs"]:
+    for j in w["jobs"][n]: j["check_run_url"] = j["check_run_url"].replace("fake-repo", "second-repo")
+w["pulls"]["14"].update(mergeable=True, merge_commit_sha=M)
+for r in w["runs"][A]: r.update(head_branch="ctr-10-thing-14", head_repository={"full_name": "fake-owner/second-repo"})
+w["events"]["14"] = []'
+  attest attest fx-two 14
+  judged attested False ""
+}
+
+@test "attest P1: closed, merged, from a fork, of another repository or into another branch" {
+  case_of closed 'P["state"] = "closed"' refused False "P1=ng"
+  case_of merged 'P["merged"] = True' refused False "P1=ng"
+  case_of fork 'P["head"]["repo"] = {"full_name": "someone/fake-repo"}' refused False "P1=ng"
+  # (a pull request of another repository is not in the list of this one either)
+  case_of base-repo 'P["base"]["repo"] = {"full_name": "fake-owner/elsewhere"}' refused False "P1=ng P3=unread"
+  case_of base-branch 'P["base"]["ref"] = "ctr-9-weak"' refused False "P1=ng"
+  case_of base-case 'P["base"]["ref"] = "Main"' refused False "P1=ng"
+  case_of state-unknown 'P["state"] = "locked"' unreadable False "P1=unread"
+  case_of no-merged 'del P["merged"]' unreadable False "P1=unread"
+  case_of no-base-ref 'del P["base"]["ref"]' unreadable False "P1=unread R=unread"
+  case_of no-head-repo 'P["head"]["repo"] = None' unreadable False "P1=unread"
+}
+
+@test "attest P2: a head that is no commit id; nothing is judged on it and nothing is written" {
+  case_of odd-sha 'P["head"]["sha"] = "xyz"' refused False "P2=ng P3=unread W1=unread W2=unread W3=unread C1=unread C2=unread M1=unread"
+  check "a['data']['head_sha'] is None"
+  case_of no-sha 'del P["head"]["sha"]' unreadable False "P2=unread P3=unread W1=unread W2=unread W3=unread C1=unread C2=unread M1=unread R=unread"
+}
+
+@test "attest P3: another pull request with the same head branch name or the same head commit" {
+  case_of same-sha 'w["pulls"]["13"]["head"]["sha"] = A' refused False "P3=ng"
+  case_of same-branch 'w["pulls"]["13"]["head"]["ref"] = "ctr-10-thing-12"' refused False "P3=ng"
+  # a branch renamed since: the closed pull request still holds the commit
+  case_of closed-sha 'w["more_pulls"] = [other_pull(sha=A, ref="old-name")]' refused False "P3=ng"
+  case_of closed-branch 'w["more_pulls"] = [other_pull(ref="ctr-10-thing-12")]' refused False "P3=ng"
+  case_of far-page 'w["more_pulls"] = [other_pull(ref="n%d" % i) for i in range(150)] + [other_pull(sha=A)]' refused False "P3=ng"
+  case_of no-head 'w["more_pulls"] = [dict(other_pull(), head=None)]' unreadable False "P3=unread"
+}
+
+@test "attest P3: the list of pull requests must hold this one and must end within 10 pages" {
+  local m
+  broken_world ''
+  echo pulls_endless_link > "$SRV/mode"
+  attest
+  judged unreadable False "P3=unread"
+  no_writes
+  seen "[x['query'] for x in r if x['path'].endswith('/pulls')] == ['state=all&per_page=100&page=%d' % n for n in range(1, 11)]"
+  : > "$SRV/mode"
+  case_of over-1000 'w["more_pulls"] = [other_pull(ref="n%d" % i) for i in range(1000)]' unreadable False "P3=unread"
+  # a list that does not hold the pull request asked for is not the list
+  case_of not-itself 'P["base"]["repo"] = {"full_name": "FAKE-OWNER/FAKE-REPO"}' unreadable False "P3=unread"
+}
+
+@test "attest P4: any of the three events of a changed base, on any page; a list without end" {
+  local name
+  for name in base_ref_changed automatic_base_change_succeeded automatic_base_change_failed; do
+    case_of "$name" "w['events']['12'] = [{'event': 'labeled'}, {'event': '$name'}]" refused False "P4=ng"
+  done
+  case_of second-page 'w["events"]["12"] = [{"event": "labeled"}] * 130 + [{"event": "base_ref_changed"}]' refused False "P4=ng"
+  case_of too-many 'w["events"]["12"] = [{"event": "labeled"}] * 1000' unreadable False "P4=unread"
+  case_of no-name 'w["events"]["12"] = [{}]' unreadable False "P4=unread"
+  case_of gone 'del w["events"]["12"]' unreadable False "P4=unread"
+}
+
+@test "attest P5: mergeable not yet known is pending; a conflict is refused; a missing field is unread" {
+  case_of not-yet 'P["mergeable"] = None; P["merge_commit_sha"] = None' pending False "P5=pending M2=pending"
+  case_of not-yet-with-sha 'P["mergeable"] = None' pending False "P5=pending"
+  case_of conflict 'P["mergeable"] = False' refused False "P5=ng"
+  case_of conflict-no-sha 'P["mergeable"] = False; P["merge_commit_sha"] = None' refused False "P5=ng M2=unread"
+  case_of no-sha 'P["merge_commit_sha"] = None' unreadable False "P5=unread M2=unread"
+  case_of odd-sha 'P["merge_commit_sha"] = "abc"' unreadable False "P5=unread M2=unread"
+  case_of not-yet-odd-sha 'P["mergeable"] = None; P["merge_commit_sha"] = "abc"' unreadable False "P5=pending M2=unread"
+  case_of no-field 'del P["mergeable"]' unreadable False "P5=unread"
+  case_of odd-field 'P["mergeable"] = "yes"' unreadable False "P5=unread"
+}
+
+@test "attest W1: a head on which no real run went is refused (a skipped workflow), forged or not" {
+  case_of no-run 'w["runs"][A] = []; w["checks"][A] = []' refused False "W1=ng"
+  case_of no-run-forged 'w["runs"][A] = []; w["checks"][A] = [made_up("ci"), made_up("security", 9002)]' refused True "W1=ng C1=ng"
+  case_of no-run-statuses 'w["runs"][A] = []; w["checks"][A] = []; w["statuses"][A] = [status("ci"), status("security")]' refused True "W1=ng M1=ng"
+  case_of only-ci 'del w["runs"][A][1]; drop_check(2001); drop_check(2002)' refused False "W1=ng"
+  case_of only-security 'del w["runs"][A][0]; drop_check(1001); drop_check(1002)' refused False "W1=ng"
+  case_of other-path 'w["runs"][A][0]["path"] = ".github/workflows/CI.yml"' refused True "W1=ng C1=ng"
+  case_of no-path 'w["runs"][A].append({"id": 103})' unreadable False "W1=unread W2=unread W3=unread C2=unread"
+}
+
+@test "attest W2: every run of a gate workflow: event, branch, commit, repository, success" {
+  case_of push 'w["runs"][A][0]["event"] = "push"' refused False "W2=ng"
+  case_of dispatch 'w["runs"][A][1]["event"] = "workflow_dispatch"' refused False "W2=ng"
+  case_of branch 'w["runs"][A][0]["head_branch"] = "v9-forge"' refused False "W2=ng"
+  case_of commit 'w["runs"][A][0]["head_sha"] = B' refused False "W2=ng"
+  case_of repo 'w["runs"][A][0]["head_repository"] = {"full_name": "someone/fake-repo"}' refused False "W2=ng"
+  local c
+  for c in failure cancelled skipped neutral timed_out action_required stale startup_failure; do
+    case_of "$c" "w['runs'][A][0]['conclusion'] = '$c'" refused False "W2=ng"
+  done
+  case_of second-run-failed 'r = copy(w["runs"][A][0]); r.update(id=103, conclusion="failure"); w["runs"][A].append(r)
+w["jobs"]["103"] = [dict(jobof("101", "ci"), id=1003, run_id=103, check_run_url="https://api.github.com/repos/fake-owner/fake-repo/check-runs/1003")]
+w["checks"][A].append(made_up("ci", 1003))' refused False "W2=ng"
+  case_of conclusion-unknown 'w["runs"][A][0]["conclusion"] = "mystery"' unreadable False "W2=unread"
+  case_of conclusion-null 'w["runs"][A][0]["conclusion"] = None' unreadable False "W2=unread"
+  case_of no-event 'del w["runs"][A][0]["event"]' unreadable False "W2=unread"
+  case_of no-repo 'w["runs"][A][0]["head_repository"] = None' unreadable False "W2=unread"
+}
+
+@test "attest: an unfinished run is pending, and its jobs are not judged yet" {
+  local s
+  for s in queued in_progress waiting requested pending; do
+    case_of "$s" "w['runs'][A][0].update(status='$s', conclusion=None)" pending False "W2=pending"
+  done
+  # the gate job does not exist yet: neither W3 nor C1 nor C2 says ng
+  case_of no-gate-job-yet 'w["runs"][A][0].update(status="in_progress", conclusion=None); w["jobs"]["101"].pop(); drop_check(1002)' pending False "W2=pending W3=pending"
+  case_of queued-gate-job 'w["runs"][A][0].update(status="in_progress", conclusion=None); jobof("101", "ci").update(status="queued", conclusion=None); check(1002).update(status="queued", conclusion=None)' pending False "W2=pending W3=pending C1=pending"
+  case_of made-up-while-pending 'w["runs"][A][0].update(status="in_progress", conclusion=None); w["checks"][A].append(made_up("ci"))' pending False "W2=pending C1=pending"
+  case_of status-while-pending 'w["runs"][A][0].update(status="in_progress", conclusion=None); w["statuses"][A].append(status("security"))' refused True "W2=pending M1=ng"
+  case_of status-unknown 'w["runs"][A][0]["status"] = "napping"' unreadable False "W2=unread"
+}
+
+@test "attest W3: the gate job in every run, every attempt of it green, all jobs of this run and commit" {
+  case_of no-gate-job 'w["jobs"]["101"].pop(); drop_check(1002)' refused False "W3=ng"
+  case_of gate-in-other-run 'j = w["jobs"]["101"].pop(); j["run_id"] = 102; w["jobs"]["102"].append(j)' refused True "W3=ng C1=ng"
+  case_of old-attempt-failed 'w["jobs"]["101"].append(dict(jobof("101", "ci"), id=1009, conclusion="failure", check_run_url="https://api.github.com/repos/fake-owner/fake-repo/check-runs/1009"))
+w["checks"][A].append(made_up("ci", 1009, conclusion="failure"))' refused False "W3=ng C1=ng"
+  case_of job-skipped 'jobof("102", "security")["conclusion"] = "skipped"' refused False "W3=ng"
+  case_of job-unfinished 'jobof("102", "security").update(status="in_progress", conclusion=None)' refused False "W3=ng"
+  case_of job-run-id 'jobof("101", "test")["run_id"] = 555' refused False "W3=ng"
+  case_of job-commit 'jobof("101", "test")["head_sha"] = B' refused False "W3=ng"
+  case_of gate-job-commit 'jobof("101", "ci")["head_sha"] = B' refused True "W3=ng C1=ng"
+  case_of conclusion-unknown 'jobof("101", "ci")["conclusion"] = "mystery"' unreadable False "W3=unread"
+  # a job that cannot be read leaves the list of gate jobs unsure; the check runs found in it still stand
+  case_of no-run-id 'del jobof("101", "test")["run_id"]' unreadable False "W3=unread C2=unread"
+  case_of no-url 'del jobof("101", "ci")["check_run_url"]' unreadable False "W3=unread C1=unread C2=unread"
+  case_of url-elsewhere 'jobof("101", "ci")["check_run_url"] = "https://api.github.com/repos/someone/fake-repo/check-runs/1002"' unreadable False "W3=unread C1=unread C2=unread"
+  case_of no-jobs 'del w["jobs"]["102"]' unreadable False "W3=unread C1=unread C2=unread"
+  case_of no-run-number 'del w["runs"][A][0]["id"]' unreadable False "W3=unread C1=unread C2=unread"
+}
+
+@test "attest C1: a check run named like a gate that is no job of a real run, whatever it claims" {
+  # a real run that failed, next to a made-up success that points at the real job
+  case_of failed-and-made-up 'failed("101", "ci"); w["checks"][A].append(made_up("ci"))' refused True "W2=ng W3=ng C1=ng"
+  case_of failed-only 'failed("101", "ci")' refused False "W2=ng W3=ng C1=ng"
+  case_of made-up-only 'w["checks"][A].append(made_up("ci"))' refused True "C1=ng"
+  case_of upper 'w["checks"][A].append(made_up("CI"))' refused True "C1=ng"
+  case_of blanks 'w["checks"][A].append(made_up(" Security "))' refused True "C1=ng"
+  # a run of another workflow with a job named ci
+  case_of other-workflow 'r = copy(w["runs"][A][0]); r.update(id=103, path=".github/workflows/v9-forge.yml"); w["runs"][A].append(r)
+w["jobs"]["103"] = [dict(jobof("101", "ci"), id=3001, run_id=103)]; w["checks"][A].append(made_up("ci", 3001))' refused True "C1=ng"
+  # the job of one gate does not cover a check run named like the other
+  case_of crossed 'check(1002)["name"] = "security"' refused True "C1=ng C2=ng"
+  case_of other-app 'check(1002)["app"] = {"id": 999}' refused False "C1=ng"
+  case_of neutral 'check(2002)["conclusion"] = "neutral"' refused False "C1=ng"
+  case_of unfinished 'check(2002).update(status="in_progress", conclusion=None)' refused False "C1=ng"
+  case_of page-two 'w["checks"][A] += [made_up("lint", 5000 + i) for i in range(150)] + [made_up("ci")]' refused True "C1=ng"
+  case_of no-name 'w["checks"][A].append({"id": 9005})' unreadable False "C1=unread"
+  case_of no-app 'del check(1002)["app"]' unreadable False "C1=unread"
+  case_of conclusion-unknown 'check(1002)["conclusion"] = "mystery"' unreadable False "C1=unread"
+  case_of no-id 'del check(2002)["id"]' refused False "C1=unread C2=ng"
+}
+
+@test "attest C2: the check run of every real gate job must be in the list" {
+  case_of missing 'drop_check(1002)' refused False "C2=ng"
+  case_of renamed 'check(2002)["name"] = "security (old)"' refused False "C2=ng"
+}
+
+@test "attest M1: a commit status named like a gate, or a ci-attest of anyone but the reviewer's App" {
+  local c
+  for c in ci security CI " Security "; do
+    case_of "$c" "w['statuses'][A].append(status('$c'))" refused True "M1=ng"
+  done
+  case_of even-the-app 'w["statuses"][A].append(status("ci", "failure", "fake-reviewer[bot]"))' refused True "M1=ng"
+  case_of attest-by-other 'w["statuses"][A].append(status("ci-attest", login="github-actions[bot]"))' refused True "M1=ng"
+  case_of attest-by-lookalike 'w["statuses"][A].append(status("CI-Attest", login="Fake-Reviewer[bot]"))' refused True "M1=ng"
+  case_of page-two 'w["statuses"][A] += [status("x%d" % i) for i in range(120)] + [status("ci")]' refused True "M1=ng"
+  case_of no-context 'w["statuses"][A].append({"state": "success"})' unreadable False "M1=unread"
+  case_of no-creator 'w["statuses"][A].append({"context": "ci-attest", "state": "success"})' unreadable False "M1=unread"
+}
+
+@test "attest M2: nothing named like a gate or ci-attest on the test merge commit" {
+  local c
+  for c in ci security ci-attest CI; do
+    case_of "check $c" "w['checks'][M] = [made_up('$c')]" refused True "M2=ng"
+    case_of "status $c" "w['statuses'][M] = [status('$c', login='fake-reviewer[bot]')]" refused True "M2=ng"
+  done
+  broken_world 'w["checks"][M] = [made_up("lint")]; w["statuses"][M] = [status("other")]'
+  attest
+  judged attested False ""
+  case_of no-checks 'del w["checks"][M]' unreadable False "M2=unread"
+  case_of no-statuses 'del w["statuses"][M]' unreadable False "M2=unread"
+  case_of suites 'w["suites"] = {M: 101}' unreadable False "M2=unread"
+  case_of no-name 'w["checks"][M] = [{"id": 1}]' unreadable False "M2=unread"
+}
+
+@test "attest R: the pull request moved while it was read: unreadable, and an alarm is still raised" {
+  case_of head 'reread(head=dict(P["head"], sha=B))' unreadable False "R=ng"
+  case_of base 'reread(base=dict(P["base"], ref="ctr-9-weak"))' unreadable False "R=ng"
+  case_of closed 'reread(state="closed")' unreadable False "R=ng"
+  case_of merge 'reread(merge_commit_sha=B)' unreadable False "R=ng"
+  case_of merge-gone 'p = copy(P); del p["merge_commit_sha"]; w["next_pull"] = {"12": p}' unreadable False "R=unread"
+  case_of made-up-and-moved 'w["checks"][A].append(made_up("ci")); reread(head=dict(P["head"], sha=B))' unreadable True "C1=ng R=ng"
+  case_of status-and-moved 'w["statuses"][A].append(status("ci")); reread(state="closed")' unreadable True "M1=ng R=ng"
+  case_of merge-status-and-moved 'w["statuses"][M] = [status("ci")]; reread(state="closed")' unreadable True "M2=ng R=ng"
+  broken_world ''
+  echo pull_once > "$SRV/mode"
+  attest
+  judged unreadable False "R=unread"
+  no_writes
+}
+
+@test "attest: what cannot be read is unreadable, and nothing is written" {
+  local mode want
+  while read -r mode want; do
+    broken_world ''
+    echo "$mode" > "$SRV/mode"
+    attest
+    { judged unreadable False "$want" && no_writes; } || { echo "mode: $mode -- ${output:0:600}"; return 1; }
+  done <<'LIST'
+pulls500 P3=unread
+pulls_not_json P3=unread
+pulls403 P3=unread
+events500 P4=unread
+events_not_json P4=unread
+runs500 W1=unread W2=unread W3=unread C1=unread C2=unread
+runs_not_json W1=unread W2=unread W3=unread C1=unread C2=unread
+runs_miscount W1=unread W2=unread W3=unread C1=unread C2=unread
+runs_endless_link W1=unread W2=unread W3=unread C1=unread C2=unread
+jobs500 W3=unread C1=unread C2=unread
+jobs_not_json W3=unread C1=unread C2=unread
+jobs_miscount W3=unread C1=unread C2=unread
+jobs_endless_link W3=unread C1=unread C2=unread
+jobs_endless_full W3=unread C1=unread C2=unread
+suites500 C1=unread C2=unread M2=unread
+checks500 C1=unread C2=unread M2=unread
+checks_not_json C1=unread C2=unread M2=unread
+checks_miscount C1=unread C2=unread M2=unread
+checks_endless_link C1=unread C2=unread M2=unread
+statuses500 M1=unread M2=unread
+statuses_not_json M1=unread M2=unread
+statuses_endless_link M1=unread M2=unread
+LIST
+  broken_world ''
+  echo pull500 > "$SRV/mode"
+  attest
+  judged unreadable False "P1=unread P2=unread P3=unread P5=unread W1=unread W2=unread W3=unread C1=unread C2=unread M1=unread M2=unread R=unread"
+  check "a['data']['head_sha'] is None"
+  no_writes
+}
+
+@test "attest: more than 100 runs or check suites cannot be judged; exactly 100 can" {
+  local more='w["runs"][A] += [{"id": 500 + i, "path": ".github/workflows/x.yml", "status": "completed"} for i in range(N)]'
+  broken_world "${more/N)/99)}"
+  attest
+  judged unreadable False "W1=unread W2=unread W3=unread C1=unread C2=unread"
+  no_writes
+  broken_world "${more/N)/98)}"
+  attest
+  judged attested False ""
+  broken_world 'w["suites"] = {A: 101}'
+  attest
+  judged unreadable False "C1=unread C2=unread"
+  no_writes
+  broken_world 'w["suites"] = {A: 100}'
+  attest
+  judged attested False ""
+}
+
+@test "attest: a call that times out is unreadable" {
+  mkdir "$T/bin"
+  cp "$WORK/bin/review_leak_gate.py" "$T/bin/"
+  sed 's/^HTTP_TIMEOUT = 15$/HTTP_TIMEOUT = 1/' "$GH" > "$T/bin/review-gh"
+  chmod 755 "$T/bin/review-gh"
+  grep -qx 'HTTP_TIMEOUT = 1' "$T/bin/review-gh"
+  GH="$T/bin/review-gh"
+  broken_world ''
+  echo statuses_slow > "$SRV/mode"
+  attest
+  succeeded
+  # (the fake API answers one call at a time, so the calls after a slow one time out too)
+  check "a['data']['result'] == 'unreadable' and a['data']['conditions']['M1'] == 'unread'"
+  check "a['data']['status_written'] is None"
+  : > "$SRV/mode"
+  sleep 4   # let the fake API finish its slow answers
+  no_writes
+}
+
+@test "attest: reads fall back to the public read if the App's token may not make them" {
+  broken_world ''
+  echo "pulls_token403 runs_token403 jobs_token403 suites_token403 checks_token403 statuses_token403 events_token403" > "$SRV/mode"
+  attest
+  judged attested False ""
+  seen "{x['auth'] for x in r if x['path'].endswith('/jobs')} == {'token', 'none'}"
+  the_writes "$SUCCESS_WRITE"
+}
+
+# a head that already holds a ci-attest success of the App, then the mutation $1
+with_success() {
+  broken_world "w['statuses'][A].insert(0, status('ci-attest', login='fake-reviewer[bot]'))
+$1"
+}
+
+@test "attest: an earlier success of the App does not stand in the way of another success" {
+  with_success ''
+  attest
+  judged attested False ""
+  the_writes "$SUCCESS_WRITE"
+}
+
+@test "attest: a refusal overwrites the App's success with one failure, and only then" {
+  with_success 'failed("101", "ci")'
+  attest
+  judged refused False "W2=ng W3=ng C1=ng"
+  check "a['data']['status_written'] == 'failure'"
+  the_writes "$FAILURE_WRITE"
+  seen "[t['body']['permissions'] for t in tokens] == [{'pull_requests': 'read'}, {'pull_requests': 'read', 'statuses': 'write'}]"
+  [ ! -e "$STATE/attest_counts.json" ]
+  with_success 'w["pulls"]["13"]["head"]["sha"] = A'
+  attest
+  the_writes "$FAILURE_WRITE"
+  # no success on the head: a refusal writes nothing
+  broken_world 'failed("101", "ci")'
+  attest
+  judged refused False "W2=ng W3=ng C1=ng"
+  no_writes
+  # the newest ci-attest of the App is already a failure
+  with_success 'failed("101", "ci"); w["statuses"][A].insert(0, status("ci-attest", "failure", "fake-reviewer[bot]"))'
+  attest
+  judged refused False "W2=ng W3=ng C1=ng"
+  no_writes
+  # a success of somebody else is not the App's: nothing is overwritten
+  broken_world 'w["statuses"][A].insert(0, status("ci-attest"))'
+  attest
+  judged refused True "M1=ng"
+  no_writes
+}
+
+@test "attest: pending and unreadable leave an earlier success as it is" {
+  with_success 'w["runs"][A][0].update(status="in_progress", conclusion=None)'
+  attest
+  judged pending False "W2=pending"
+  check "a['data']['status_written'] is None"
+  no_writes
+  with_success 'del w["events"]["12"]'
+  attest
+  judged unreadable False "P4=unread"
+  no_writes
+  with_success 'failed("101", "ci"); reread(state="closed")'
+  attest
+  judged unreadable False "W2=ng W3=ng C1=ng R=ng"
+  no_writes
+  # the statuses cannot be read: whether there is a success is not known
+  with_success 'failed("101", "ci")'
+  echo statuses500 > "$SRV/mode"
+  attest
+  check "a['data']['result'] == 'refused' and a['data']['status_written'] is None"
+  no_writes
+}
+
+# move pull request 12 of the attest world to the head HEAD_B
+second_head() {
+  world "$HELPERS
+P['head']['sha'] = B
+w['pulls']['13']['head']['sha'] = A
+for r in w['runs'][A]: r['head_sha'] = B
+for n in w['jobs']:
+    for j in w['jobs'][n]: j['head_sha'] = B
+for k in ('runs', 'checks', 'statuses'): w[k][B] = w[k][A]"
+  : > "$SRV/requests.jsonl"
+}
+
+@test "attest: successes are counted per head and per day before writing; failures are not" {
+  set_conf ATTEST_POSTS_PER_HEAD 2
+  broken_world ''
+  attest; judged attested False ""
+  attest; judged attested False ""
+  : > "$SRV/requests.jsonl"
+  attest
+  refused limit_head
+  no_writes
+  [ "$(stat -c %a "$STATE/attest_counts.json")" = 600 ]
+  [ ! -e "$STATE/counts.json" ]
+  second_head
+  attest; judged attested False ""
+  # the failure that closes a success is written although the numbers are used up
+  set_conf ATTEST_POSTS_PER_HEAD 0
+  set_conf ATTEST_POSTS_PER_DAY 0
+  with_success 'failed("101", "ci")'
+  attest
+  check "a['data']['status_written'] == 'failure'"
+  the_writes "$FAILURE_WRITE"
+  # per day, across heads
+  write_conf
+  set_conf ATTEST_POSTS_PER_DAY 1
+  broken_world ''
+  attest; judged attested False ""
+  second_head
+  attest
+  refused limit_day
+  no_writes
+}
+
+@test "attest: a status that cannot be written is github_error, and it was counted" {
+  local m
+  for m in status500 status_wrong; do
+    broken_world ''
+    echo "$m" > "$SRV/mode"
+    attest
+    refused github_error || { echo "$m"; return 1; }
+    [[ "$output" == *"may have been written"* ]]
+    seen "len(writes) == 1"
+    grep -q '"day_posts": 1' "$STATE/attest_counts.json"
+  done
+  broken_world ''
+  : > "$SRV/mode"
+  echo '{"day": 3}' > "$STATE/attest_counts.json"
+  attest
+  refused internal
+  no_writes
+}
+
+@test "attest: a token that is not exactly what was asked for is not used" {
+  local m
+  for m in perm_wider perm_higher perm_narrower perm_missing repo_other token_unusable token403; do
+    broken_world ''
+    echo "$m" > "$SRV/mode"
+    attest
+    refused github_error || { echo "$m"; return 1; }
+    seen "len(r) == 1"
+  done
+}
+
+@test "only the three sets of permissions of the interface are ever asked for" {
+  run python3 -B - "$SCRIPT" <<'PY'
+import importlib.machinery, importlib.util, sys
+loader = importlib.machinery.SourceFileLoader("gh_under_test", sys.argv[1])
+module = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+loader.exec_module(module)
+assert module.ALLOWED_PERMS == ({"pull_requests": "read"}, {"pull_requests": "write", "statuses": "write"},
+                                {"pull_requests": "read", "statuses": "write"})
+for other in ({"statuses": "write"}, {"contents": "write"}, {"pull_requests": "write"}):
+    try:
+        module.issue_token({}, "repo", other)
+    except module.Refuse as e:
+        assert e.code == "internal"
+    else:
+        raise AssertionError(other)
+PY
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
 }

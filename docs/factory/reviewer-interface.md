@@ -204,7 +204,7 @@ factory-review ALL = (ghapp-review) NOPASSWD: FACTORY_REVIEW_GH
 
 ## 3. `review-gh` の op
 
-全ての op で: 設定を `review-gh.conf` だけから読み、環境変数・引数・cwd から何も読まぬ(`issue-token` の「Trust boundary」の作りに倣う)。token は op ごとに内側で発行し、返す前に捨てる。発行で頼む権限は `pull_requests: write`・`statuses: write`(読みの op は `pull_requests: read` だけ)。GitHub への道は python の中の HTTP だけで、子のプロセスに token を渡さぬ。
+全ての op で: 設定を `review-gh.conf` だけから読み、環境変数・引数・cwd から何も読まぬ(`issue-token` の「Trust boundary」の作りに倣う)。token は op ごとに内側で発行し、返す前に捨てる。発行で頼む権限は次の 3 組のどれかだけで、`review-gh` は他の組を頼まぬ: 読みは `pull_requests: read` だけ・`post` は `pull_requests: write` と `statuses: write`・`attest` の書きは `pull_requests: read` と `statuses: write`(§9-4)。GitHub への道は python の中の HTTP だけで、子のプロセスに token を渡さぬ。
 
 ### 3-1. 仕事の op(`review-run` だけが呼ぶ。MCP には出さぬ)
 
@@ -227,8 +227,8 @@ base の替えの跡(`begin` と `post` の両方で読む。作者を問わぬ)
 
 | op | 欄 | 返り(`data`) | 縛り |
 |---|---|---|---|
-| `read_pull` | `ticket` | `number`・`state`・`draft`・`merged`・`author`・`base_sha`・`head_sha`・`title`・`body`・`changed_files`・`additions`・`deletions` | 本文は 64 KiB で切り `truncated` を付ける |
-| `read_diff` | `ticket` | `head_sha`・`diff`・`truncated` | 差分は 1 MiB で切る。差分の読みの前と後に PR を読み、head が札の `head_sha` でなければ `head_moved`、base の枝が `default_branch` でなければ `pr_state` で返さぬ |
+| `read_pull` | `ticket` | `number`・`state`・`draft`・`merged`・`author`・`base_ref`・`base_sha`・`head_sha`・`title`・`body`・`changed_files`・`additions`・`deletions` | 本文は 64 KiB で切り `truncated` を付ける |
+| `read_diff` | `ticket` | `head_sha`・`diff`・`truncated` | 差分は、仕事の `base_sha` と `head_sha` を名指した比べ(`compare/{base}...{head}`)を読む(PR の今の差分は読まぬ。token の読みが 403・404 なら token なしの公開の読み)。差分は 1 MiB で切る。差分の読みの前と後に PR を読み、head が札の `head_sha` でなければ `head_moved`、base の枝が `default_branch` でなければ `pr_state` で返さぬ |
 | `read_file` | `ticket`・`path` | `path`・`ref`(=仕事の `base_sha`)・`content`・`truncated` | `path` は base の版の任意の平らな相対路(観点表もその 1 つ)。検め: 空の字・先頭の `/`・空の節・`.` と `..` の節・`\`・制御の字(NUL を含む)に当たる路は `not_allowed` で拒む。`ref` は仕事の `base_sha` だけで、呼ぶ側は選べず、head の版を読む口は無い(PR が書き換えた観点表を使わぬため)。中身は 1 MiB で切る |
 | `read_issue` | `ticket` | `number`・`title`・`body`・`state`・`comments`(`author`・`created_at`・`body` の並び。古い順に 50 まで)・`truncated` | 本文とコメントは各 64 KiB で切る。本文かコメントのどれかを切った時と、コメントが 50 を超えて落ちた時は `truncated` を真にする |
 | `post` | `ticket`・`verdict`・`reason`・`comment` | `comment_url`・`status_state`・`description`・`head_sha` | 下の関門 |
@@ -246,7 +246,7 @@ base の替えの跡(`begin` と `post` の両方で読む。作者を問わぬ)
 ### 3-4. 発行
 
 - JWT と installation token の作りは `scripts/factory/issue-token` を写す(`openssl` で署名・鍵をこのプロセスで読まぬ・応答の本文を出さぬ)。共通の module にはせぬ(root 持ちの写しは 1 file で閉じる)。
-- 発行の頼みは `repositories` に登録簿のその製品の repo の 1 つだけ。`permissions` は上の 2 つより広げぬ。返りの権限が頼みと違えば止まる(`issue-token` の検めに倣う)。
+- 発行の頼みは `repositories` に登録簿のその製品の repo の 1 つだけ。`permissions` は §3 の頭の 3 組のどれかで、それより広げぬ。返りの権限が頼みと違えば止まる(`issue-token` の検めに倣う)。
 
 ## 4. MCP の道具(server 名 `review`)
 
@@ -488,7 +488,7 @@ PR の head の `ci`・`security` の成功が、本物の GitHub Actions の走
 | `pending`・`unreadable` | 何も書かぬ |
 | `refused` | 何も書かぬ。ただし `H` の `ci-attest` で出し手が `APP_BOT_LOGIN` の物のうち最新が `success` の時だけ、`failure` で上書きする。`description` は `CI attestation refused: ci or security runs not verified` |
 
-- `forged` は、`result` が `refused` で、C1 の名の check run に本物の job でない id の物が在るか、M1 か M2 が `ng` の時に真。家老は急ぎの異変として上げる。
+- `forged` は、C1 が `ng` で C1 の名の check run に本物の job でない id の物が在るか、M1 か M2 が `ng` の時に真。`result` と R に依らず立てる(読む間に PR が動いて `unreadable` になっても知らせを落とさぬ)。呼ぶ側は急ぎの異変として上げる。
 - 古い head の成功を新しい head へ写す op は作らぬ。
 
 ### 9-7. `review-run` の結果の行と終了コード

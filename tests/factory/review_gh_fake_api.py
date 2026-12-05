@@ -9,6 +9,11 @@ Listens on 127.0.0.1 (random port, written to <state_dir>/port).
     the fake public key and answers with FAKE_TOKEN.
   - /repos/<owner>/<repo>/... answers from <state_dir>/world.json, which the
     tests rewrite. A request with a wrong Authorization header gets 401.
+    The lists attest reads (pulls, actions/runs, jobs, check-suites, check-runs,
+    statuses) have a name each: the modes <name>500, <name>403, <name>_token403,
+    <name>_not_json, <name>_slow, <name>_endless_full, <name>_endless_link and
+    <name>_miscount switch failures on.
+  - world["next_pull"][<number>] replaces a pull request after it was read once.
   - The words in <state_dir>/mode switch failures on.
   - Every request adds one line to <state_dir>/requests.jsonl (never the JWT or
     the token). While a request that carries a credential is waiting for its
@@ -242,6 +247,66 @@ class H(BaseHTTPRequestHandler):
         more = page * size < len(events)
         return self.send(200, events[(page - 1) * size:page * size], link=link if more else None)
 
+    def listed(self, rec, name, items, m, key=None, extra=0):
+        """One page of a list. `key`: an object holding the page under that name
+        and the length of the whole list in "total_count"."""
+        if rec["auth"] == "token" and name + "_token403" in m:
+            return self.fail(403)
+        if name + "403" in m:
+            return self.fail(403)
+        if name + "500" in m:
+            return self.fail(500)
+        if name + "_not_json" in m:
+            return self.send(200, raw=("<html>" + MARKER).encode())
+        if name + "_slow" in m:
+            time.sleep(3)
+        if items is None:
+            return self.fail(404)
+        query = urllib.parse.parse_qs(rec["query"])
+        per_page = int(query.get("per_page", ["30"])[0])
+        page = int(query.get("page", ["1"])[0])
+        link = '<http://127.0.0.1/next?page=%d>; rel="next"' % (page + 1)
+        batch = items[(page - 1) * per_page:page * per_page]
+        more = page * per_page < len(items)
+        if name + "_endless_full" in m:
+            batch, more = (items * per_page)[:per_page], False
+        if name + "_endless_link" in m:
+            more = True
+        total = len(items) + extra + (1 if name + "_miscount" in m else 0)
+        doc = batch if key is None else {"total_count": total, key: batch}
+        return self.send(200, doc, link=link if more else None)
+
+    def attest_reads(self, rec, world, m):
+        """The reads of attest. None if the path is none of them."""
+        path = rec["path"]
+        query = urllib.parse.parse_qs(rec["query"])
+        found = re.match(r"^/repos/([^/]+/[^/]+)/pulls$", path)
+        if found:
+            mine = [p for p in world["pulls"].values()
+                    if ((p.get("base") or {}).get("repo") or {}).get("full_name") == found.group(1)]
+            mine += world.get("more_pulls", [])
+            return self.listed(rec, "pulls", mine if query.get("state") == ["all"] else None, m) or True
+        if re.match(r"^/repos/[^/]+/[^/]+/actions/runs$", path):
+            sha = query.get("head_sha", [""])[0]
+            return self.listed(rec, "runs", world["runs"].get(sha), m, "workflow_runs") or True
+        found = re.match(r"^/repos/[^/]+/[^/]+/actions/runs/(\d+)/jobs$", path)
+        if found:
+            jobs = world["jobs"].get(found.group(1)) if query.get("filter") == ["all"] else None
+            return self.listed(rec, "jobs", jobs, m, "jobs") or True
+        found = re.match(r"^/repos/[^/]+/[^/]+/commits/([^/]+)/check-suites$", path)
+        if found:
+            checks = world["checks"].get(found.group(1))
+            suites = None if checks is None else [{}] * world.get("suites", {}).get(found.group(1), 2)
+            return self.listed(rec, "suites", suites, m, "check_suites") or True
+        found = re.match(r"^/repos/[^/]+/[^/]+/commits/([^/]+)/check-runs$", path)
+        if found:
+            checks = world["checks"].get(found.group(1)) if query.get("filter") == ["all"] else None
+            return self.listed(rec, "checks", checks, m, "check_runs") or True
+        found = re.match(r"^/repos/[^/]+/[^/]+/commits/([^/]+)/statuses$", path)
+        if found:
+            return self.listed(rec, "statuses", world["statuses"].get(found.group(1)), m) or True
+        return None
+
     def do_GET(self):
         rec = self.record(None)
         if rec["auth"] not in ("token", "none"):
@@ -253,18 +318,39 @@ class H(BaseHTTPRequestHandler):
         if found:
             if rec["auth"] != "token":
                 return self.fail(401)
-            pull = world["pulls"].get(found.group(1))
+            if "pull500" in m:
+                return self.fail(500)
+            number = found.group(1)
+            pull = world["pulls"].get(number)
             if pull is None:
                 return self.fail(404)
+            if number in world.get("next_pull", {}):
+                world["pulls"][number] = world["next_pull"].pop(number)
+                save_world(world)
+            elif "pull_once" in m:
+                with open(path_in_state("mode"), "w") as f:
+                    f.write("pull500")
             if rec["accept"] == "application/vnd.github.diff":
+                # the diff of a pull request follows its branches: review-gh must not ask for it
+                return self.send(200, raw=b"the diff of the pull request as it is now", content_type="text/plain")
+            return self.send(200, pull)
+        found = re.match(r"^/repos/[^/]+/[^/]+/compare/([0-9a-f]{40})\.\.\.([0-9a-f]{40})$", path)
+        if found:
+            if rec["auth"] == "token" and "compare_token403" in m:
+                return self.fail(403)
+            if "compare500" in m:
+                return self.fail(500)
+            if rec["accept"] != "application/vnd.github.diff":
+                return self.fail(406)
+            for pull in world["pulls"].values():
                 if "move_after_diff" in m:
                     pull["head"]["sha"] = "f" * 40
-                    save_world(world)
                 if "rebase_after_diff" in m:
                     pull["base"]["ref"] = "other-branch"
-                    save_world(world)
-                return self.send(200, raw=world["diff"].encode(), content_type="text/plain")
-            return self.send(200, pull)
+            save_world(world)
+            return self.send(200, raw=world["diff"].encode(), content_type="text/plain")
+        if self.attest_reads(rec, world, m):
+            return None
         found = re.match(r"^/repos/[^/]+/[^/]+/issues/(\d+)/events$", path)
         if found:
             return self.events(rec, found.group(1), world, m)

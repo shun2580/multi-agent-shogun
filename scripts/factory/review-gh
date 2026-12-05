@@ -1,8 +1,9 @@
 #!/usr/bin/python3 -I
 """review-gh: the one command of the reviewer's key holder.
 
-呼ぶ所: scripts/factory/review-run (begin, end) と scripts/factory/review-mcp (read_*, post) が
-sudo -n -u ghapp-review で引数なしに起こす。陣の利用者は呼ばない。約束は docs/factory/reviewer-interface.md の §1-3・§2-3・§3。
+呼ぶ所: scripts/factory/review-run (begin, end, attest, attest_check) と scripts/factory/review-mcp
+(read_*, post) が sudo -n -u ghapp-review で引数なしに起こす。陣の利用者は呼ばない。約束は
+docs/factory/reviewer-interface.md の §1-3・§2-3・§3・§9。
 
 Usage:  review-gh            (no arguments; one line of JSON on standard input, up to 1 MiB)
 
@@ -19,12 +20,17 @@ Usage:  review-gh            (no arguments; one line of JSON on standard input, 
   read_file  ticket, path
   read_issue ticket
   post       ticket, verdict, reason (only for fail and unsure), comment
+  attest        project, pr   check that the ci and security results of the head
+                              come from real workflow runs; write the ci-attest status
+  attest_check  project, pr   the same checks; writes nothing
 
 Trust boundary:
   This program is meant to be installed root-owned and run as the dedicated
   `ghapp-review` user through a sudoers rule. The caller must not be able to
   steer it, so it reads NOTHING from the environment, NOTHING from the current
-  directory and takes NO arguments. Where the key lives, which API to talk to,
+  directory and takes NO arguments. The same holds for attest: the caller names
+  a product and a pull request, and the head, the verdict, the status context
+  and its description are decided here. Where the key lives, which API to talk to,
   which registry and word list to read and every limit come from one fixed,
   root-owned config file. A request that works with a ticket names no project
   and no pull request: both come from the job the ticket opened.
@@ -80,16 +86,23 @@ MAX_COMMENT_CHARS = 60000
 MAX_DESCRIPTION = 140
 EVENTS_PER_PAGE = 100
 MAX_EVENT_PAGES = 10  # a longer list of events cannot be checked: the pull request is refused
+LIST_PER_PAGE = 100
+MAX_LIST_PAGES = 10  # a longer list cannot be judged by attest
+MAX_RUNS = 100  # workflow runs of one head commit that attest can judge
+MAX_SUITES = 100  # check suites of one commit that attest can judge
 
 CONF_KEYS = (
     "APP_ID", "INSTALLATION_ID", "KEY_PATH", "API_BASE", "REGISTRY_PATH",
     "LEAK_WORDS_PATH", "LEAK_IDENTITIES", "STATE_DIR", "READ_PATHS",
     "POSTS_PER_HEAD", "POSTS_PER_DAY", "JOB_TTL_SEC",
+    "APP_BOT_LOGIN", "ATTEST_POSTS_PER_HEAD", "ATTEST_POSTS_PER_DAY",
 )
 
 # Permissions of the token, by what the op does. Never anything wider.
 PERMS_READ = {"pull_requests": "read"}
 PERMS_POST = {"pull_requests": "write", "statuses": "write"}
+PERMS_ATTEST = {"pull_requests": "read", "statuses": "write"}
+ALLOWED_PERMS = (PERMS_READ, PERMS_POST, PERMS_ATTEST)  # no other set is ever asked for
 
 STATUS_CONTEXT = "ai-review"
 # verdict -> (status state, description without the reason)
@@ -104,6 +117,21 @@ DEPENDABOT_LOGIN = "dependabot[bot]"
 # timeline of a pull request does not carry them.
 BASE_CHANGE_EVENTS = ("base_ref_changed", "automatic_base_change_succeeded",
                       "automatic_base_change_failed")
+
+# attest: the gate jobs a product must have, and the workflow file each is in
+CI_GATES = (("ci", ".github/workflows/ci.yml"), ("security", ".github/workflows/security.yml"))
+GATE_NAMES = tuple(name for name, _ in CI_GATES)
+ACTIONS_APP_ID = 15368  # GitHub Actions
+ATTEST_CONTEXT = "ci-attest"
+ATTEST_OK = "CI attested: ci and security runs verified"
+ATTEST_REFUSED = "CI attestation refused: ci or security runs not verified"
+CONDITIONS = ("P1", "P2", "P3", "P4", "P5", "W1", "W2", "W3", "C1", "C2", "M1", "M2", "R")
+# what a condition is worth when several findings meet: the first one present
+WORST_FIRST = ("ng", "unread", "pending")
+# the values GitHub gives; any other value cannot be judged
+UNFINISHED = ("queued", "in_progress", "waiting", "requested", "pending")
+NOT_SUCCESS = ("failure", "cancelled", "skipped", "neutral", "timed_out", "action_required",
+               "stale", "startup_failure")
 JST = datetime.timezone(datetime.timedelta(hours=9))
 
 # op -> (required fields, optional fields), "op" itself aside
@@ -115,6 +143,8 @@ OPS = {
     "read_file": (("ticket", "path"), ()),
     "read_issue": (("ticket",), ()),
     "post": (("ticket", "verdict", "comment"), ("reason",)),
+    "attest": (("project", "pr"), ()),
+    "attest_check": (("project", "pr"), ()),
 }
 
 PROJECT_ID_RE = re.compile(r"\A[a-z0-9][a-z0-9._-]{0,63}\Z")
@@ -197,9 +227,12 @@ def parse_request(raw):
         refuse("bad_request", "the request has a field this op does not take")
     if "ticket" in required and not isinstance(doc["ticket"], str):
         refuse("bad_request", "ticket must be a string")
-    if op == "begin":
+    if "project" in required:
         if not isinstance(doc["project"], str) or not PROJECT_ID_RE.match(doc["project"]):
             refuse("bad_request", "project is malformed")
+    if op in ("attest", "attest_check") and not is_int(doc["pr"], 1, 999999999):
+        refuse("bad_request", "pr must be an integer from 1 to 999999999")
+    if op == "begin":
         if not is_int(doc["pr"], 1, 999999999) or not is_int(doc["issue"], 1, 999999999):
             refuse("bad_request", "pr and issue must be integers from 1 to 999999999")
         if not is_int(doc["round"], 1, 99):
@@ -267,6 +300,8 @@ def load_conf():
     for key in ("KEY_PATH", "REGISTRY_PATH", "LEAK_WORDS_PATH", "STATE_DIR"):
         if not conf[key].startswith("/"):
             broken("%s in the config file must be an absolute path" % key)
+    if not APP_LOGIN_RE.match(conf["APP_BOT_LOGIN"]):
+        broken("APP_BOT_LOGIN in the config file is not the login of an App's bot")
     conf["API_BASE"] = conf["API_BASE"].rstrip("/")
     u = urllib.parse.urlsplit(conf["API_BASE"])
     local = u.hostname in ("127.0.0.1", "localhost")
@@ -281,7 +316,8 @@ def load_conf():
         if not is_plain_path(path):
             broken("READ_PATHS in the config file has a path that is not a plain relative path")
     for key, low, high in (("POSTS_PER_HEAD", 0, 10000), ("POSTS_PER_DAY", 0, 10000),
-                           ("JOB_TTL_SEC", 1, 86400)):
+                           ("JOB_TTL_SEC", 1, 86400), ("ATTEST_POSTS_PER_HEAD", 0, 10000),
+                           ("ATTEST_POSTS_PER_DAY", 0, 10000)):
         if not re.match(r"\A[0-9]{1,6}\Z", conf[key]) or not low <= int(conf[key]) <= high:
             broken("%s in the config file must be a number from %d to %d" % (key, low, high))
         conf[key] = int(conf[key])
@@ -448,37 +484,52 @@ def check_no_open_job(conf, project, pr):
             refuse("not_allowed", "a review of this pull request is already open")
 
 
+def count_write(path, head, per_head, per_day):
+    """Count one write for a head commit and for the day (JST) in the file `path`,
+    or refuse. Call with counts.lock held, before writing."""
+    today = now_jst().date().isoformat()
+    counts = {"day": today, "day_posts": 0, "heads": {}}
+    if path.exists():
+        try:
+            counts = json.loads(read_text(path, "the counts file"))
+            if not (isinstance(counts["day"], str) and type(counts["day_posts"]) is int
+                    and isinstance(counts["heads"], dict)
+                    and all(type(n) is int for n in counts["heads"].values())):
+                raise ValueError
+        except (ValueError, KeyError, TypeError):
+            broken("the counts file is damaged")
+    if counts["day"] != today:
+        counts["day"], counts["day_posts"] = today, 0
+    if counts["heads"].get(head, 0) >= per_head:
+        refuse("limit_head", "this head commit has reached its number of posts")
+    if counts["day_posts"] >= per_day:
+        refuse("limit_day", "the number of posts of this day is used up")
+    counts["heads"][head] = counts["heads"].get(head, 0) + 1
+    counts["day_posts"] += 1
+    write_state(path, counts)
+
+
 def take_post(conf, ticket, job):
     """Count one post and use up the ticket. Call before the first write."""
     with state_lock(conf):
         current = live_job(conf, ticket)
         if current["posted"]:
             refuse("bad_ticket", "the ticket has already been used to post")
-        path = Path(conf["STATE_DIR"]) / "counts.json"
-        today = now_jst().date().isoformat()
-        counts = {"day": today, "day_posts": 0, "heads": {}}
-        if path.exists():
-            try:
-                counts = json.loads(read_text(path, "the counts file"))
-                if not (isinstance(counts["day"], str) and type(counts["day_posts"]) is int
-                        and isinstance(counts["heads"], dict)
-                        and all(type(n) is int for n in counts["heads"].values())):
-                    raise ValueError
-            except (ValueError, KeyError, TypeError):
-                broken("the counts file is damaged")
-        if counts["day"] != today:
-            counts["day"], counts["day_posts"] = today, 0
-        head = "%s#%d#%s" % (job["project"], job["pr"], job["head_sha"])
-        if counts["heads"].get(head, 0) >= conf["POSTS_PER_HEAD"]:
-            refuse("limit_head", "this head commit has reached its number of posts")
-        if counts["day_posts"] >= conf["POSTS_PER_DAY"]:
-            refuse("limit_day", "the number of posts of this day is used up")
-        counts["heads"][head] = counts["heads"].get(head, 0) + 1
-        counts["day_posts"] += 1
-        write_state(path, counts)
+        count_write(Path(conf["STATE_DIR"]) / "counts.json",
+                    "%s#%d#%s" % (job["project"], job["pr"], job["head_sha"]),
+                    conf["POSTS_PER_HEAD"], conf["POSTS_PER_DAY"])
         current["posted"] = True
         del current["expires"]
         write_state(job_path(conf, ticket), current)
+
+
+def take_attestation(conf, project, head_sha):
+    """Count one ci-attest success. Call before writing it. The count is per head
+    commit of a product, whichever pull request asked."""
+    with state_lock(conf):
+        count_write(Path(conf["STATE_DIR"]) / "attest_counts.json",
+                    "%s#%s" % (project, head_sha),
+                    conf["ATTEST_POSTS_PER_HEAD"], conf["ATTEST_POSTS_PER_DAY"])
 
 
 # ------------------------------------------------------------------- JWT
@@ -578,6 +629,8 @@ def parse_json(body, kind):
 
 def issue_token(conf, repo, permissions):
     """An installation token for one repository with exactly these permissions."""
+    if permissions not in ALLOWED_PERMS:
+        broken("this set of permissions may not be asked for")
     jwt = make_jwt(conf["APP_ID"], conf["KEY_PATH"])
     body, _ = http(conf, "POST", "/app/installations/%s/access_tokens" % conf["INSTALLATION_ID"],
                    bearer=jwt, payload={"repositories": [repo], "permissions": permissions},
@@ -618,6 +671,32 @@ def get_public_or_token(conf, token, path, kind=dict, answered=None):
         if e.status not in (403, 404):
             raise
     return get_json(conf, None, path, kind, answered)
+
+
+def get_list(conf, token, path, key=None):
+    """Every item of a list the API gives in pages of 100, read to its end.
+
+    Without `key` the answer is a JSON array; with it, an object that holds the
+    array under `key` and its length in "total_count". A list that does not end
+    within MAX_LIST_PAGES pages, or does not add up, cannot be judged.
+    """
+    items = []
+    for page in range(1, MAX_LIST_PAGES + 1):
+        answered = {}
+        doc = get_public_or_token(
+            conf, token, "%s%sper_page=%d&page=%d" % (path, "&" if "?" in path else "?",
+                                                      LIST_PER_PAGE, page),
+            list if key is None else dict, answered)
+        batch, total = (doc, None) if key is None else (doc.get(key), doc.get("total_count"))
+        if not isinstance(batch, list) or not all(isinstance(item, dict) for item in batch):
+            raise ApiError("a list of the GitHub API has an unexpected shape")
+        items += batch
+        # either sign of a further page is enough to read on
+        if len(batch) < LIST_PER_PAGE and 'rel="next"' not in answered.get("link", ""):
+            if key is not None and (type(total) is not int or total != len(items)):
+                raise ApiError("a list of the GitHub API does not hold all it counts")
+            return items
+    raise ApiError("a list of the GitHub API is too long to be read to its end")
 
 
 # ------------------------------------------------------------ pull requests
@@ -679,10 +758,11 @@ def check_contract_branch(pull, issue):
         refuse("pr_state", "the head branch names another contract issue")
 
 
-def check_base_history(conf, token, owner, repo, number):
-    """A pull request whose base was ever changed is not reviewed, even if its
-    base is the default branch again. Its issue events must be read to the last
-    page: a page that cannot be read or understood refuses too."""
+def scan_base_history(conf, token, owner, repo, number):
+    """Read the issue events of a pull request to the last page. Return "changed"
+    if its base was ever changed, "endless" if the events do not end within
+    MAX_EVENT_PAGES pages, "clean" otherwise. A page that cannot be read or
+    understood raises ApiError."""
     for page in range(1, MAX_EVENT_PAGES + 1):
         answered = {}
         events = get_public_or_token(
@@ -693,11 +773,21 @@ def check_base_history(conf, token, owner, repo, number):
             if not isinstance(name, str) or not name:
                 raise ApiError("the events of the pull request have an unexpected shape")
             if name in BASE_CHANGE_EVENTS:
-                refuse("pr_state", "the base branch of the pull request has been changed")
+                return "changed"
         # either sign of a further page is enough to read on
         if len(events) < EVENTS_PER_PAGE and 'rel="next"' not in answered.get("link", ""):
-            return
-    refuse("pr_state", "the events of the pull request are too many to be read to their end")
+            return "clean"
+    return "endless"
+
+
+def check_base_history(conf, token, owner, repo, number):
+    """A pull request whose base was ever changed is not reviewed, even if its
+    base is the default branch again. Events that cannot be read refuse too."""
+    found = scan_base_history(conf, token, owner, repo, number)
+    if found == "changed":
+        refuse("pr_state", "the base branch of the pull request has been changed")
+    if found == "endless":
+        refuse("pr_state", "the events of the pull request are too many to be read to their end")
 
 
 def judge_pull(pull, owner, repo, app_login, default_branch, issue):
@@ -788,6 +878,7 @@ def op_read_pull(conf, req):
         "draft": pull.get("draft"),
         "merged": pull.get("merged"),
         "author": login_of(pull),
+        "base_ref": text_of((pull.get("base") or {}).get("ref")),
         "base_sha": sha_of(pull.get("base")),
         "head_sha": sha_of(pull.get("head")),
         "title": text_of(pull.get("title")),
@@ -802,17 +893,23 @@ def op_read_pull(conf, req):
 def op_read_diff(conf, req):
     job, owner, repo, default_branch, token = open_for_read(conf, req)
 
-    # the diff endpoint follows both branches: only a diff of the job's head
-    # against the default branch is returned
+    # the head must still be the job's and the base the default branch, before
+    # and after; the diff itself names the two commits the job was opened with,
+    # so a base swapped while it is read cannot change what is returned
     def look():
         pull = get_pull(conf, token, owner, repo, job["pr"])
         check_head(pull, job)
         check_base(pull, default_branch)
 
     look()
-    raw, truncated = http(conf, "GET", "/repos/%s/%s/pulls/%d" % (owner, repo, job["pr"]),
-                          bearer=token, accept="application/vnd.github.diff",
-                          limit=MAX_DIFF, cut=True)
+    path = "/repos/%s/%s/compare/%s...%s" % (owner, repo, job["base_sha"], job["head_sha"])
+    asked = {"accept": "application/vnd.github.diff", "limit": MAX_DIFF, "cut": True}
+    try:
+        raw, truncated = http(conf, "GET", path, bearer=token, **asked)
+    except ApiError as e:
+        if e.status not in (403, 404):  # the App holds no Contents: read as anyone can
+            raise
+        raw, truncated = http(conf, "GET", path, **asked)
     look()
     diff = raw.decode("utf-8", "replace")
     if truncated:
@@ -970,6 +1067,417 @@ def op_post(conf, req):
             "head_sha": head_sha}
 
 
+# ---------------------------------------------------------------- attest
+#
+# Are the "ci" and "security" results on the head of a pull request the work of
+# real workflow runs? The name, the app and the suite of a check run can all be
+# made up by a token that may write checks; what cannot be made up is that the
+# id of a check run is listed as a job of a real run. docs/factory/
+# reviewer-interface.md §9.
+
+
+class Judgement:
+    """The values of the conditions. A condition stays "unread" unless it was judged."""
+
+    def __init__(self):
+        self.values = dict.fromkeys(CONDITIONS, "unread")
+
+    @contextlib.contextmanager
+    def of(self, name):
+        """Collect findings for one condition. Whatever goes wrong while judging
+        makes it unread, unless a finding already says it does not hold."""
+        marks = set()
+        try:
+            yield marks
+        except Exception:  # an error, a missing field, an unknown shape: cannot be judged
+            marks.add("unread")
+        self.values[name] = next((mark for mark in WORST_FIRST if mark in marks), "ok")
+
+
+def need(doc, key, kind):
+    """The field of an object, of exactly this type; anything else cannot be judged."""
+    value = doc.get(key) if isinstance(doc, dict) else None
+    if type(value) is not kind or (kind is str and not value):
+        raise ApiError("a field of the GitHub API response is missing or of an unknown shape")
+    return value
+
+
+def need_sha(doc, key):
+    value = need(doc, key, str)
+    if not SHA_RE.match(value):
+        raise ApiError("a commit id in the GitHub API response is malformed")
+    return value
+
+
+def known(value):
+    """A value the first read of the pull request gave, or cannot be judged."""
+    if value is None:
+        raise ApiError("what this condition is judged by could not be read")
+    return value
+
+
+def optional(read):
+    try:
+        return read()
+    except Exception:
+        return None
+
+
+def conclusion_mark(item):
+    """The finding for a run, job or check run that must have succeeded."""
+    status = item.get("status")
+    if status != "completed":
+        return "ng" if status in UNFINISHED else "unread"
+    conclusion = item.get("conclusion")
+    if conclusion == "success":
+        return None
+    return "ng" if conclusion in NOT_SUCCESS else "unread"
+
+
+def gate_of(name):
+    """The gate a check run or status context passes for (case and outer blanks ignored)."""
+    return name.strip().lower()
+
+
+def check_runs_of(conf, token, repo_path, sha):
+    answer = get_public_or_token(conf, token, "%s/commits/%s/check-suites?per_page=1"
+                                 % (repo_path, sha))
+    if need(answer, "total_count", int) > MAX_SUITES:
+        raise ApiError("the commit has more check suites than can be judged")
+    return get_list(conf, token, "%s/commits/%s/check-runs?filter=all" % (repo_path, sha),
+                    "check_runs")
+
+
+def statuses_of(conf, token, repo_path, sha):
+    return get_list(conf, token, "%s/commits/%s/statuses" % (repo_path, sha))
+
+
+def runs_of(conf, token, repo_path, sha):
+    """Every workflow run of one head commit."""
+    answered = {}
+    doc = get_public_or_token(conf, token, "%s/actions/runs?head_sha=%s&per_page=%d"
+                              % (repo_path, sha, MAX_RUNS), dict, answered)
+    runs = doc.get("workflow_runs")
+    if (not isinstance(runs, list) or not all(isinstance(run, dict) for run in runs)
+            or need(doc, "total_count", int) != len(runs) or len(runs) > MAX_RUNS
+            or 'rel="next"' in answered.get("link", "")):
+        raise ApiError("the workflow runs of the commit cannot all be read")
+    return runs
+
+
+def judge_pulls_of_repo(conf, token, repo_path, number, branch, head, marks):
+    """P3: no other pull request of the repository, open or not, has the same head
+    branch name or the same head commit."""
+    listed = get_list(conf, token, "%s/pulls?state=all" % repo_path)
+    seen_itself = False
+    for item in listed:
+        try:
+            if need(item, "number", int) == number:
+                seen_itself = True
+                continue
+            other = item.get("head")
+            if need(other, "ref", str) == branch or need_sha(other, "sha") == head:
+                marks.add("ng")
+        except ApiError:
+            marks.add("unread")
+    if not seen_itself or branch is None or head is None:
+        marks.add("unread")
+
+
+def judge_jobs(conf, token, repo_path, run, gate, head, ids, marks):
+    """W3 for one run of the gate's workflow file. Adds the check run ids of its
+    gate jobs to `ids`. Return False if they may not all be there."""
+    complete = True
+    run_id = need(run, "id", int)
+    jobs = get_list(conf, token, "%s/actions/runs/%d/jobs?filter=all" % (repo_path, run_id), "jobs")
+    found = False
+    url_re = re.compile(r"%s/check-runs/([1-9][0-9]*)\Z" % re.escape(repo_path), re.IGNORECASE)
+    for job in jobs:
+        try:
+            ours = need(job, "run_id", int) == run_id
+            ours = need_sha(job, "head_sha") == head and ours
+            if not ours:
+                marks.add("ng")
+            if need(job, "name", str) != gate:
+                continue
+            found = True
+            mark = conclusion_mark(job)
+            if mark:
+                marks.add(mark)
+            url = url_re.search(need(job, "check_run_url", str))
+            if url is None:
+                raise ApiError("a job does not name its check run")
+            if ours:
+                ids[gate].add(int(url.group(1)))
+        except ApiError:
+            marks.add("unread")
+            complete = False
+    if not found:
+        marks.add("ng")
+    return complete
+
+
+def judge_attestation(conf, token, owner, repo, number, default_branch):
+    """Judge every condition. Return a dict: result, head_sha, conditions, forged,
+    and attested_before (the newest ci-attest of the App on the head is a success).
+    Only reads."""
+    repo_path = "/repos/%s/%s" % (owner, repo)
+    wanted = ("%s/%s" % (owner, repo)).lower()
+    judged = Judgement()
+
+    def read_pull():
+        return get_pull(conf, token, owner, repo, number)
+
+    pull = optional(read_pull)
+    head_side = pull.get("head") if pull else None
+    head = None
+    with judged.of("P2") as marks:
+        sha = need(head_side, "sha", str)
+        if SHA_RE.match(sha):
+            head = sha
+        else:
+            marks.add("ng")
+    branch = optional(lambda: need(head_side, "ref", str))
+
+    with judged.of("P1") as marks:
+        known(pull)
+        state = pull.get("state")
+        if state != "open":
+            marks.add("ng" if state == "closed" else "unread")
+        merged = pull.get("merged")
+        if merged is not False:
+            marks.add("ng" if merged is True else "unread")
+        for side in (pull.get("base"), pull.get("head")):
+            name = full_name_of(side)
+            if name != wanted:
+                marks.add("unread" if name is None else "ng")
+        base = pull.get("base")
+        ref = base.get("ref") if isinstance(base, dict) else None
+        if ref != default_branch:
+            marks.add("ng" if isinstance(ref, str) and ref else "unread")
+
+    with judged.of("P3") as marks:
+        known(pull)
+        judge_pulls_of_repo(conf, token, repo_path, number, branch, head, marks)
+
+    with judged.of("P4") as marks:
+        found = scan_base_history(conf, token, owner, repo, number)
+        if found != "clean":
+            marks.add("ng" if found == "changed" else "unread")
+
+    merge_sha = optional(lambda: need_sha(pull, "merge_commit_sha"))
+    with judged.of("P5") as marks:
+        known(pull)
+        mergeable = pull["mergeable"]
+        if mergeable is None:
+            marks.add("pending")
+        elif mergeable is False:
+            marks.add("ng")
+        elif mergeable is not True or merge_sha is None:
+            marks.add("unread")
+
+    runs = optional(lambda: runs_of(conf, token, repo_path, known(head)))
+    gate_runs = []  # (gate, run) for every run of a gate's workflow file
+    unfinished = False
+    with judged.of("W1") as marks:
+        paths = set()
+        for run in known(runs):
+            try:
+                paths.add(need(run, "path", str))
+            except ApiError:
+                marks.add("unread")
+        for gate, path in CI_GATES:
+            if path not in paths:
+                marks.add("ng")
+    for run in runs or []:
+        for gate, path in CI_GATES:
+            if run.get("path") == path:
+                gate_runs.append((gate, run))
+                unfinished = unfinished or run.get("status") != "completed"
+
+    with judged.of("W2") as marks:
+        for run in known(runs):
+            if not isinstance(run.get("path"), str):
+                marks.add("unread")
+        for gate, run in gate_runs:
+            try:
+                if need(run, "event", str) != "pull_request":
+                    marks.add("ng")
+                if need(run, "head_branch", str) != known(branch):
+                    marks.add("ng")
+                if need_sha(run, "head_sha") != head:
+                    marks.add("ng")
+                name = full_name_of({"repo": run.get("head_repository")})
+                if name != wanted:
+                    marks.add("unread" if name is None else "ng")
+                if run.get("status") in UNFINISHED:
+                    marks.add("pending")
+                else:
+                    mark = conclusion_mark(run)
+                    if mark:
+                        marks.add(mark)
+            except ApiError:
+                marks.add("unread")
+
+    # the check runs of the gate jobs of the real runs, and whether all are known
+    ids = {gate: set() for gate in GATE_NAMES}
+    all_jobs = runs is not None and all(isinstance(run.get("path"), str) for run in runs)
+    with judged.of("W3") as marks:
+        known(runs)
+        if not all_jobs:
+            marks.add("unread")
+        for gate, run in gate_runs:
+            try:
+                all_jobs = judge_jobs(conf, token, repo_path, run, gate, head, ids, marks) and all_jobs
+            except Exception:
+                marks.add("unread")
+                all_jobs = False
+    if runs is None:
+        all_jobs = False
+
+    checks = optional(lambda: check_runs_of(conf, token, repo_path, known(head)))
+    listed = {gate: set() for gate in GATE_NAMES}  # ids of the check runs named like a gate
+    foreign = False  # a check run named like a gate that no real job made
+    with judged.of("C1") as marks:
+        for check in known(checks):
+            try:
+                gate = gate_of(need(check, "name", str))
+                if gate not in GATE_NAMES:
+                    continue
+                check_id = need(check, "id", int)
+                listed[gate].add(check_id)
+                if check_id not in ids[gate]:
+                    if all_jobs:
+                        marks.add("ng")
+                        foreign = True
+                    else:
+                        marks.add("unread")
+                if need(check.get("app"), "id", int) != ACTIONS_APP_ID:
+                    marks.add("ng")
+                mark = conclusion_mark(check)
+                if mark:
+                    marks.add(mark)
+            except ApiError:
+                marks.add("unread")
+
+    with judged.of("C2") as marks:
+        known(checks)
+        if any(ids[gate] - listed[gate] for gate in GATE_NAMES):
+            marks.add("ng")
+        if not all_jobs:
+            marks.add("unread")
+
+    # while a run is unfinished its jobs are not all there yet: no verdict on them
+    if unfinished:
+        for name in ("W3", "C1", "C2"):
+            if judged.values[name] != "ok":
+                judged.values[name] = "pending"
+
+    statuses = optional(lambda: statuses_of(conf, token, repo_path, known(head)))
+    attested_before = None  # the state of the newest ci-attest of the App
+    with judged.of("M1") as marks:
+        for status in known(statuses):  # newest first
+            try:
+                context = gate_of(need(status, "context", str))
+                if context in GATE_NAMES:
+                    marks.add("ng")
+                elif context == ATTEST_CONTEXT:
+                    if need(status.get("creator"), "login", str) != conf["APP_BOT_LOGIN"]:
+                        marks.add("ng")
+                    elif attested_before is None:
+                        attested_before = status.get("state")
+            except ApiError:
+                marks.add("unread")
+
+    with judged.of("M2") as marks:
+        known(pull)
+        if (merge_sha is None and pull["merge_commit_sha"] is None
+                and judged.values["P5"] == "pending"):
+            marks.add("pending")
+        else:
+            reserved = GATE_NAMES + (ATTEST_CONTEXT,)
+            for field, read in (("name", check_runs_of), ("context", statuses_of)):
+                try:
+                    for item in read(conf, token, repo_path, known(merge_sha)):
+                        try:
+                            if gate_of(need(item, field, str)) in reserved:
+                                marks.add("ng")
+                        except ApiError:
+                            marks.add("unread")
+                except ApiError:
+                    marks.add("unread")
+
+    # last read: the pull request must still be what everything above was judged on
+    with judged.of("R") as marks:
+        known(pull)
+        again = read_pull()
+        for look in (lambda p: need(p, "state", str),
+                     lambda p: need(p.get("head"), "sha", str),
+                     lambda p: need(p.get("base"), "ref", str),
+                     lambda p: p["merge_commit_sha"]):
+            if look(again) != look(pull):
+                marks.add("ng")
+
+    values = judged.values
+    if values["R"] != "ok":
+        result = "unreadable"
+    elif "ng" in values.values():
+        result = "refused"
+    elif "unread" in values.values():
+        result = "unreadable"
+    elif "pending" in values.values():
+        result = "pending"
+    else:
+        result = "attested"
+    # an alarm, raised even when the pull request moved while it was read
+    forged = (foreign and values["C1"] == "ng") or values["M1"] == "ng" or values["M2"] == "ng"
+    return {"result": result, "head_sha": head, "conditions": values, "forged": forged,
+            "attested_before": attested_before == "success"}
+
+
+def write_attestation(conf, owner, repo, head_sha, state, description):
+    token = issue_token(conf, repo, dict(PERMS_ATTEST))
+    try:
+        body, _ = http(conf, "POST", "/repos/%s/%s/statuses/%s" % (owner, repo, head_sha),
+                       bearer=token, expect=201,
+                       payload={"state": state, "context": ATTEST_CONTEXT,
+                                "description": description})
+        written = parse_json(body, dict)
+        if written.get("state") != state or written.get("context") != ATTEST_CONTEXT:
+            raise ApiError("the response does not show the new status")
+    except ApiError as e:
+        raise ApiError("writing the %s status failed (it may have been written): %s"
+                       % (ATTEST_CONTEXT, e.message), e.status) from None
+
+
+def attestation(conf, req, write):
+    owner, repo, _, default_branch = find_product(conf, req["project"])
+    token = issue_token(conf, repo, dict(PERMS_READ))
+    answer = judge_attestation(conf, token, owner, repo, req["pr"], default_branch)
+    attested_before = answer.pop("attested_before")
+    answer["status_written"] = None
+    if not write:
+        return answer
+    head = answer["head_sha"]
+    if answer["result"] == "attested":
+        take_attestation(conf, req["project"], head)  # counted before writing
+        write_attestation(conf, owner, repo, head, "success", ATTEST_OK)
+        answer["status_written"] = "success"
+    elif answer["result"] == "refused" and attested_before and head is not None:
+        # closing a success is never counted or limited
+        write_attestation(conf, owner, repo, head, "failure", ATTEST_REFUSED)
+        answer["status_written"] = "failure"
+    return answer
+
+
+def op_attest(conf, req):
+    return attestation(conf, req, write=True)
+
+
+def op_attest_check(conf, req):
+    return attestation(conf, req, write=False)
+
+
 HANDLERS = {
     "begin": op_begin,
     "end": op_end,
@@ -978,6 +1486,8 @@ HANDLERS = {
     "read_file": op_read_file,
     "read_issue": op_read_issue,
     "post": op_post,
+    "attest": op_attest,
+    "attest_check": op_attest_check,
 }
 
 
