@@ -48,7 +48,7 @@
 
 始める前の前提(どれかが欠ければ始めぬ):
 
-- 審の据え付けと切り替えが `docs/factory/setup-reviewer.md` の L5 まで済んでいること(`mandate/decisions_journal.md` の記録で見る)。このルールセットの `ai-review` の出し手は審の App(6052903)で、他の身は満たせぬ
+- 審の据え付けと切り替えが `docs/factory/setup-reviewer.md` の L5 まで済んでいること(`mandate/decisions_journal.md` の記録で見る)。このルールセットの `ai-review` と `ci-attest` の出し手は審の App(6052903)で、他の身は満たせぬ
 - 本陣の雛形が commit 済みであること。`git status --short templates/factory-product` が空
 
 以下の命令の `ID`・`REPO`・`OWNER` は、実の値に替えてから打つ。
@@ -314,11 +314,12 @@ App `shun2580-factory-reviewer` で 2-1 と同じ手。installation の ID が�
 | Require status checks to pass | 入 | `required_status_checks` |
 | 必須の status `ci`・`security` の出し手 | GitHub Actions | `integration_id` 15368 |
 | 必須の status `ai-review` の出し手 | `shun2580-factory-reviewer` | `integration_id` 6052903 |
+| 必須の status `ci-attest` の出し手 | `shun2580-factory-reviewer` | `integration_id` 6052903 |
 | Require branches to be up to date before merging | 切 | `strict_required_status_checks_policy` |
 | Bypass list | **Repository admin**・Always allow の 1 つだけ。GitHub App は無い | `bypass_actors`(`actor_id` 5・`RepositoryRole`・`always`) |
 
 - `actor_id` 5 が Repository admin に当たることは、公式の REST の頁では確かめられていない(`docs/factory/ruleset-main-protection.md`)。**画面の字が Repository admin でなければ、直してから保存し、将軍に知らせる**
-- 一度も走っていない status を含む JSON が読み込めるかは確かめていない。**必須の 3 つのどれかが欠けて読み込まれたら、欠けたまま先へ進まず**、足してから保存する(画面の選びは直近に走った物に限られる見込み。その時は 4-3 の初の PR を出して一度走らせ、マージの前に足す)
+- 一度も走っていない status を含む JSON が読み込めるかは確かめていない。**必須の 4 つのどれかが欠けて読み込まれたら、欠けたまま先へ進まず**、足してから保存する(画面の選びは直近に走った物に限られる見込み。その時は 4-3 の初の PR を出して一度走らせ、マージの前に足す)
 - 必須チェックや規則を減らす・迂回を足すのは 6 つの 3
 
 ## 3. 殿の sudo 1 行
@@ -404,12 +405,12 @@ PR は `scripts/factory/pr-write <id> open <ブランチ> <題の file> <本文�
 
 | PR | 触る物 | 期待 |
 | --- | --- | --- |
-| A | CODEOWNERS に当たらぬ文書(例 `README.md`) | `ci`・`security`・`ai-review` が success なら、承認が無くても `mergeable_state` が `clean` |
-| B | CODEOWNERS の路(例 `.gitignore`) | 3 つが success でも、殿のコードオーナー承認まで `blocked`。承認の後はマージできる(Squash だけ)。承認の後に commit を足すと承認が外れる |
+| A | CODEOWNERS に当たらぬ文書(例 `README.md`) | `ci`・`security`・`ai-review`・`ci-attest` が success なら、承認が無くても `mergeable_state` が `clean` |
+| B | CODEOWNERS の路(例 `.gitignore`) | 4 つが success でも、殿のコードオーナー承認まで `blocked`。承認の後はマージできる(Squash だけ)。承認の後に commit を足すと承認が外れる |
 
 - **A も B も同じ状態なら不合格**(承認 0 とコードオーナーの両立ができていない)。マージせず、殿に知らせる
 - `gh-factory <id> api repos/<owner>/<repo>/codeowners/errors` が空であること
-- `gh-factory <id> api repos/<owner>/<repo>/rulesets/<番号>` で、`require_code_owner_review`・`dismiss_stale_reviews_on_push`・`require_extra_approval_for_unattributed_changes` が true・必須の 3 つと出し手が JSON のとおり・`current_user_can_bypass` が `never`
+- `gh-factory <id> api repos/<owner>/<repo>/rulesets/<番号>` で、`require_code_owner_review`・`dismiss_stale_reviews_on_push`・`require_extra_approval_for_unattributed_changes` が true・必須の 4 つと出し手が JSON のとおり・`current_user_can_bypass` が `never`
 - 殿の画面には迂回の手が出ることがある。合否は迂回を使わずに見る。マージは殿が行う(ダークの自動マージは段階 8)
 
 検査が実に落ちること(V5。workflow は変えぬので陣が出せる):
@@ -474,7 +475,7 @@ echo "exit=$?"
 | V4 | 承認者つき Environment の設定(試しの Environment に秘匿でない仮の値) | claude.ai の Claude・殿(6) | `GET {r}/environments/<名>` の `protection_rules` に `required_reviewers`(殿の account)。使える枝は `main` だけ。`can_admins_bypass` が `false` |
 | V4' | 同、実の走りで効く | 殿の push と承認(6) | 承認の前は走りが `waiting`。Reject で失敗、Approve で進む。main でない枝の走りは値に届かぬ |
 | V5 | 脆弱性の検査が最初からあり、実に落ちる | 陣(4-3) | 素の head は `security` が成功、仕込んだ各 head は失敗で PR は blocked。`schedule` の走りが 1 回以上 |
-| V6 | CODEOWNERS とルールセット | 陣(4-3) | `.github/` を触る PR は code owner の承認まで blocked。CODEOWNERS の errors が空。コードオーナーの承認必須・古い承認の取り消し・必須 `ci`/`security`/`ai-review`・App の迂回は `never` |
+| V6 | CODEOWNERS とルールセット | 陣(4-3) | `.github/` を触る PR は code owner の承認まで blocked。CODEOWNERS の errors が空。コードオーナーの承認必須・古い承認の取り消し・必須 `ci`/`security`/`ai-review`/`ci-attest`・App の迂回は `never` |
 | V7 | fork の PR の走りの承認 | 画面 | 「Require approval for all external contributors」 |
 | V8 | tag を守るルールセット | 画面 | `v*` の作成・更新・削除を縛り、迂回は殿だけ。App の `GET {r}/rulesets` で Active |
 | V9 | `ci`・`security` の偽りの否の試し(手順は未設計) | 陣(手順を先に作る) | 書き換えた workflow の同じ名の結果で、落ちた check run を覆してマージできぬ |
