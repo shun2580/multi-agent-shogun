@@ -795,6 +795,43 @@ EOF
     expect exact not_dark L1=ng
 }
 
+# adopted <ledger arguments> — the same entries, recorded after the fact
+adopted() {
+    ledger "$@"
+    sed -i -e 's/^  judged_at: .*/  judged_at: null/' \
+        -e "s/^  rules_commit: .*/  rules_commit: null\n  adopted: true\n  adopted_at: '2026-01-02T09:00:00+09:00'/" "$LEDGER"
+}
+
+@test "L1: an entry adopted after the fact is read and counted; any other form of it is unreadable" {
+    adopted 1 3 other 5
+    judge
+    expect exact unreadable
+    adopted 1 3 demo 5
+    judge
+    expect exact not_dark L1=ng
+    adopted 5 0
+    judge
+    expect exact not_dark L1=ng
+    local name code
+    while IFS='|' read -r name code; do
+        [ -n "$name" ] || continue
+        adopted 1 3
+        sed -i "$code" "$LEDGER"
+        ledger_refused "$name"
+    done <<'EOF'
+adopted false|s/^  adopted: true/  adopted: false/
+adopted text|s/^  adopted: true/  adopted: 'true'/
+adopted with judged_at|s/^  judged_at: null/  judged_at: '2026-01-01T09:00:00+09:00'/
+adopted with rules_commit|s/^  rules_commit: null/  rules_commit: 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb'/
+adopted_at null|s/^  adopted_at: .*/  adopted_at: null/
+adopted_at without offset|s/^  adopted_at: .*/  adopted_at: '2026-01-02T09:00:00'/
+adopted without adopted_at|/^  adopted_at:/d
+adopted_at without adopted|/^  adopted: true/d
+EOF
+    ledger 1 3; sed -i 's/^  judged_at: .*/  judged_at: null/' "$LEDGER"; ledger_refused "judged_at null, not adopted"
+    ledger 1 3; sed -i 's/^  rules_commit: .*/  rules_commit: null/' "$LEDGER"; ledger_refused "rules_commit null, not adopted"
+}
+
 # ledger_refused <label>
 ledger_refused() {
     echo "--- ledger refused: $1"

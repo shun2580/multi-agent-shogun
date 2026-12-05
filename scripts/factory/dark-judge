@@ -381,6 +381,8 @@ def scope_hit(parts, pattern):
 # --------------------------------------------------------------------- ledger
 LEDGER_KEYS = {"n", "project", "pr", "issue", "head_sha", "merge_sha", "merged_at", "judged_at",
                "rules_commit", "sample", "reported", "result", "result_basis"}
+# only on an entry recorded after the fact (dark-sample adopt): nothing judged it
+ADOPTED_KEYS = {"adopted", "adopted_at"}
 
 
 def check_ledger(doc):
@@ -392,17 +394,21 @@ def check_ledger(doc):
         wrong("shape")
     numbers, pulls = {}, set()
     for entry in doc["entries"]:
-        if type(entry) is not dict or set(entry) != LEDGER_KEYS:
+        if type(entry) is not dict or set(entry) not in (LEDGER_KEYS, LEDGER_KEYS | ADOPTED_KEYS):
             wrong("entry")
+        adopted = "adopted" in entry
+        if adopted and (entry["adopted"] is not True or entry["judged_at"] is not None
+                        or entry["rules_commit"] is not None):
+            wrong("adopted entry")
         for key in ("n", "pr", "issue"):
             if type(entry[key]) is not int or entry[key] < 1:
                 wrong(key)
         if type(entry["project"]) is not str or not entry["project"]:
             wrong("project")
-        for key in ("head_sha", "merge_sha", "rules_commit"):
+        for key in ("head_sha", "merge_sha") + (() if adopted else ("rules_commit",)):
             if type(entry[key]) is not str or not SHA_RE.fullmatch(entry[key]):
                 wrong(key)
-        for key in ("merged_at", "judged_at"):
+        for key in ("merged_at", "adopted_at" if adopted else "judged_at"):
             if type(entry[key]) is not str:
                 wrong(key)
             try:
