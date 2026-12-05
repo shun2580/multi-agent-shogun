@@ -7,6 +7,7 @@
 - ダークで入った物(ライトで入った物も同じ型でよい)を戻す時。道は「起票 → 殿の `approved` → `ctr-<M>-revert-<名>` の枝 → 案Q の push → `pr-write open` → 審 → **ライト**としてマージ」(設計 §4-2 の推し)
 - 戻すかは将軍が決める。ライトのマージは今の縛りのまま(S-88: 殿の一言の後に画面の Claude)
 - main の履歴は書き換えぬ(force push せぬ)
+- 戻しの PR は main へ開くゆえ `pr-write open` に `--base` は付けぬ(`--base ctr-<N>-<名>` と `pr-write <id> retarget <PR番号> <枝>` は試しの PR の道具)
 
 ## 1-2. 穴の埋め方
 

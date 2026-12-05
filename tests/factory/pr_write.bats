@@ -124,6 +124,8 @@ if args[:2] == ["api", "--method"] and args[4:] == ["--input", "-"]:
         answer(p)
     if (method, path) == ("PATCH", repo + "/pulls/7"):
         p = load("pull.json")
+        if "base" in sent:
+            p["base"]["ref"] = sent.pop("base")
         p.update(sent)
         save("pull.json", p)
         answer(p)
@@ -171,6 +173,8 @@ pr_write() {
 open_it() { pr_write demo open "${1:-ctr-1-thing}" "$BASE/title.txt" "$BASE/body.md"; }
 edit_it() { pr_write demo edit-body 7 "$BASE/body.md"; }
 close_it() { pr_write demo close 7 "$BASE/note.md"; }
+open_into() { pr_write demo open ctr-1-thing "$BASE/title.txt" "$BASE/body.md" --base "$1"; }
+retarget_to() { pr_write demo retarget 7 "$1"; }
 
 # writes — number of write requests the fake gh received
 writes() {
@@ -323,7 +327,7 @@ repeat() {
 
 @test "an unknown command stops" {
     pr_write demo merge 7 "$BASE/body.md"
-    wrong_usage "the command must be one of: open, edit-body, close"
+    wrong_usage "the command must be one of: open, edit-body, close, retarget"
 }
 
 @test "comment is not a command: exit 2 and nothing is sent" {
@@ -351,6 +355,161 @@ repeat() {
         pr_write demo close "$number" "$BASE/note.md"
         wrong_usage "positive integer"
     done
+}
+
+# ── open --base ──────────────────────────────────────────────────────────────
+
+@test "open --base sends the contract branch as the base and reads it back" {
+    open_into ctr-2-other
+    [ "$status" -eq 0 ]
+    [ "$output" = "7 $PR_URL" ]
+    [ -z "$stderr" ]
+    sent_is '{"title": "Add a thing", "head": "ctr-1-thing", "base": "ctr-2-other", "body": body}'
+    [ "$(writes)" -eq 1 ]
+    [ "$(wc -l < "$FAKE_API/calls.log")" -eq 2 ]
+}
+
+@test "open --base stops for the default branch, main and any other name that is not a contract branch" {
+    local base
+    for base in trunk main develop "" feature-1 ctr-thing ctr-1 ctr-1- ctr-1-Thing ctr-1-a/b \
+        refs/heads/ctr-1-thing example-owner:ctr-1-thing $'ctr-1-thing\n'; do
+        open_into "$base"
+        wrong_usage "--base takes a contract branch only"
+    done
+}
+
+@test "open stops for an unknown or incomplete argument after the three" {
+    local files=("$BASE/title.txt" "$BASE/body.md")
+    pr_write demo open ctr-1-thing "${files[@]}" extra
+    wrong_usage "only '--base <branch>' may follow"
+    pr_write demo open ctr-1-thing "${files[@]}" --base
+    wrong_usage "only '--base <branch>' may follow"
+    pr_write demo open ctr-1-thing "${files[@]}" --onto ctr-2-other
+    wrong_usage "only '--base <branch>' may follow"
+    pr_write demo open ctr-1-thing "${files[@]}" --base=ctr-2-other extra
+    wrong_usage "only '--base <branch>' may follow"
+    pr_write demo open ctr-1-thing "${files[@]}" --base ctr-2-other extra
+    wrong_usage "only '--base <branch>' may follow"
+}
+
+@test "--base is not taken by the other commands" {
+    pr_write demo edit-body 7 "$BASE/body.md" --base ctr-2-other
+    wrong_usage "edit-body takes 2 arguments (found 4)"
+    pr_write demo close 7 "$BASE/note.md" --base ctr-2-other
+    wrong_usage "close takes 2 arguments (found 4)"
+}
+
+@test "open --base still stops on the leak gate" {
+    printf 'about zebrafruit\n' > "$BASE/body.md"
+    open_into ctr-2-other
+    stopped "body line 1: internal-word"
+    [ ! -e "$FAKE_API/calls.log" ]
+}
+
+@test "open --base sends nothing for a project that is not a factory project" {
+    pr_write plain open ctr-1-thing "$BASE/title.txt" "$BASE/body.md" --base ctr-2-other
+    stopped "not a factory project"
+    [ ! -e "$FAKE_API/calls.log" ]
+}
+
+@test "open fails when the base read back differs" {
+    printf 'p["base"]["ref"] = "trunk"\n' > "$FAKE_API/change.after"
+    open_into ctr-2-other
+    incomplete "not as expected: base"
+}
+
+# ── retarget ─────────────────────────────────────────────────────────────────
+
+@test "retarget sends only the base, reads it back and prints the base before and after" {
+    retarget_to ctr-2-other
+    [ "$status" -eq 0 ]
+    [ "$output" = $'before trunk\nafter ctr-2-other' ]
+    [ -z "$stderr" ]
+    sent_is '{"base": "ctr-2-other"}'
+    [ "$(writes)" -eq 1 ]
+    [ "$(wc -l < "$FAKE_API/calls.log")" -eq 3 ]
+    [ "$(sed -n 1p "$FAKE_API/calls.log")" = "api --method GET repos/$REPO_NAME/pulls/7" ]
+    [ "$(sed -n 2p "$FAKE_API/calls.log")" = "api --method PATCH repos/$REPO_NAME/pulls/7 --input -" ]
+    [ "$(sed -n 3p "$FAKE_API/calls.log")" = "api --method GET repos/$REPO_NAME/pulls/7" ]
+}
+
+@test "retarget takes the default branch of the registry as the new base" {
+    pull 'p["base"]["ref"] = "ctr-2-other"'
+    retarget_to trunk
+    [ "$status" -eq 0 ]
+    [ "$output" = $'before ctr-2-other\nafter trunk' ]
+    sent_is '{"base": "trunk"}'
+}
+
+@test "retarget stops for a branch that is neither a contract branch nor the default branch" {
+    local base
+    for base in main develop "" Trunk feature-1 ctr-thing ctr-1 ctr-1- ctr-1-Thing ctr-1-a/b \
+        refs/heads/trunk refs/heads/ctr-1-thing example-owner:ctr-1-thing $'trunk\n' $'ctr-1-thing\n'; do
+        retarget_to "$base"
+        stopped "retarget takes only a contract branch"
+        [ ! -e "$FAKE_API/calls.log" ]
+    done
+}
+
+@test "retarget stops on a wrong number of arguments, an unknown argument or a wrong PR number" {
+    pr_write demo retarget 7
+    wrong_usage "retarget takes 2 arguments (found 1)"
+    pr_write demo retarget 7 ctr-2-other extra
+    wrong_usage "retarget takes 2 arguments (found 3)"
+    pr_write demo retarget 7 --base ctr-2-other
+    wrong_usage "retarget takes 2 arguments (found 3)"
+    local number
+    for number in 0 -1 7a 7/../8; do
+        pr_write demo retarget "$number" ctr-2-other
+        wrong_usage "positive integer"
+    done
+}
+
+@test "retarget writes nothing to a pull request that the App did not open or that is not open" {
+    pull 'p["user"] = {"login": "example-owner", "type": "User"}'
+    retarget_to ctr-2-other
+    stopped "was not opened by $APP"
+    pull 'p["base"]["repo"]["full_name"] = "example-owner/other-app"'
+    retarget_to ctr-2-other
+    stopped "does not belong to"
+    pull 'p["state"] = "closed"'
+    retarget_to ctr-2-other
+    stopped "pull request #7 is not open"
+}
+
+@test "retarget writes nothing when the present base cannot be read from the answer" {
+    pull 'del p["base"]["ref"]'
+    retarget_to ctr-2-other
+    stopped "has no usable base"
+}
+
+@test "retarget sends nothing for a project that is not usable in the registry" {
+    pr_write unknown retarget 7 ctr-2-other
+    stopped "is not in the registry"
+    pr_write plain retarget 7 ctr-2-other
+    stopped "not a factory project"
+    pr_write noapp retarget 7 ctr-2-other
+    stopped "no usable 'app_login'"
+    [ ! -e "$FAKE_API/calls.log" ]
+}
+
+@test "retarget fails when the base read back differs and tells the base before" {
+    printf 'p["base"]["ref"] = "trunk"\n' > "$FAKE_API/change.after"
+    retarget_to ctr-2-other
+    incomplete "not as expected: base"
+    [[ "$stderr" == *"the base of pull request #7 was changed ($PR_URL)"* ]]
+    [[ "$stderr" == *"the base before this write: trunk"* ]]
+}
+
+@test "retarget says a write may have been made when the write fails, and does not repeat it" {
+    : > "$FAKE_API/fail.write"
+    retarget_to ctr-2-other
+    [ "$status" -eq 1 ]
+    [ -z "$output" ]
+    [[ "$stderr" == *"the write may have been made"* ]]
+    [[ "$stderr" == *"the base before this write: trunk"* ]]
+    [ "$(writes)" -eq 1 ]
+    [ "$(wc -l < "$FAKE_API/calls.log")" -eq 2 ]
 }
 
 # ── title and body ───────────────────────────────────────────────────────────
