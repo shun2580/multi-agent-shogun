@@ -61,8 +61,14 @@ def verify(jwt):
 def mode():
     with open(os.path.join(state, "mode")) as f: return f.read().strip()
 
+last = time.monotonic()  # when the latest request arrived (the start, until one does)
+
 class H(BaseHTTPRequestHandler):
     def log_message(self, *a): pass
+    def handle(self):  # every connection passes here, whatever its method
+        global last
+        last = time.monotonic()
+        super().handle()
     def send(self, status, doc=None):
         body = b"" if doc is None else json.dumps(doc).encode()
         self.send_response(status)
@@ -90,8 +96,7 @@ srv = HTTPServer(("127.0.0.1", 0), H)
 srv.timeout = 0.2
 with open(os.path.join(state, "port.tmp"), "w") as f: f.write(str(srv.server_port))
 os.replace(os.path.join(state, "port.tmp"), os.path.join(state, "port"))
-end = time.time() + 600
-while time.time() < end and not os.path.exists(os.path.join(state, "stop")):
+while time.monotonic() - last < 600 and not os.path.exists(os.path.join(state, "stop")):
     srv.handle_request()
 PY
   echo ok > "$BASE/api/mode"
