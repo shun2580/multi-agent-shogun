@@ -3,12 +3,21 @@
 
 Usage: dark-sample result <project> <n> ok|ng <message id>
        dark-sample reported <project> <n> <lord report id>
+       dark-sample adopt <project> <pr>
        dark-sample audit <project>
        dark-sample verify <project>
 
   result    record the answer for a sampled, unread entry (never rewritten).
             'ng' cuts the flag.
   reported  record the lord report id of a sampled entry (once).
+  adopt     record after the fact a pull request that the app merged and the
+            ledger lacks. Only when the pull request reads back as merged by the
+            app and its merge commit has the fixed title and closes the issue of
+            that title only, once. The entry has 'judged_at' and 'rules_commit'
+            null and 'adopted' / 'adopted_at'; it is numbered and sampled like
+            any other. The flag is cut and stays cut: the stop file is never
+            removed here. Refused unless the rules file is the tracked one in
+            HEAD. No label is added (GitHub is only read).
   audit     look for a pull request merged by the app that the ledger lacks
             (merged after 'audit_since'). One found cuts the flag. Refused
             unless the rules file is the tracked one in HEAD.
@@ -74,6 +83,14 @@ RULES_KEYS = {"version", "enabled", "audit_since", "daily_merge_limit", "reviewe
 PRODUCT_KEYS = {"allow", "deny_paths", "deny_names", "deny_dirs"}
 ENTRY_KEYS = ("n", "project", "pr", "issue", "head_sha", "merge_sha", "merged_at",
               "judged_at", "rules_commit", "sample", "reported", "result", "result_basis")
+# only on an entry recorded after the fact ('adopt'): nothing judged that merge
+ADOPTED_KEYS = ("adopted", "adopted_at")
+# a closing word followed by an issue reference, read widely (the closed side)
+CLOSING_RE = re.compile(
+    r"(?<![A-Za-z0-9])(?:close[sd]?|fix(?:es|ed)?|resolve[sd]?)\s*:?\s*"
+    r"(?:(?:[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)?#[0-9]+|GH-[0-9]+|https?://\S+)",
+    re.IGNORECASE,
+)
 
 
 class Unreadable(Exception):
@@ -340,18 +357,55 @@ def api_get(project_id, path):
         raise Unreadable("cannot read %s: the body is not JSON" % path)
 
 
+# --- the words of a merge commit ---------------------------------------------
+
+def fixed_commit_text(issue, number):
+    """The title and the message of the merge commit, made from the numbers only."""
+    return "chore: merge contract #%d (#%d)" % (issue, number), "Closes #%d" % issue
+
+
+def read_commit_message(registry, merge_sha):
+    """Return the message of that commit."""
+    _, body = api_get(registry["id"], api_path(registry, "git/commits/%s" % merge_sha))
+    if not isinstance(body, dict) or body.get("sha") != merge_sha \
+            or not isinstance(body.get("message"), str):
+        raise Unreadable("the merge commit cannot be read")
+    return body["message"]
+
+
+def commit_text_problem(message, issue, number):
+    """Return None when the message has the fixed title and closes that issue only."""
+    title, closing = fixed_commit_text(issue, number)
+    first, _, rest = message.partition("\n")
+    if first != title:
+        return "the merge commit title is not the fixed one"
+    if [found.group(0) for found in CLOSING_RE.finditer(rest)] != [closing]:
+        return "the merge commit body does not close exactly the judged issue"
+    return None
+
+
 # --- ledger ------------------------------------------------------------------
 
+def is_sha(value):
+    return isinstance(value, str) and SHA_RE.fullmatch(value) is not None
+
+
 def check_entry(entry):
-    if not isinstance(entry, dict) or set(entry) != set(ENTRY_KEYS):
-        raise Unreadable("a ledger entry does not have exactly the %d fields" % len(ENTRY_KEYS))
+    if not isinstance(entry, dict) or set(entry) not in (set(ENTRY_KEYS), set(ENTRY_KEYS + ADOPTED_KEYS)):
+        raise Unreadable("a ledger entry does not have exactly the %d fields (%d when adopted)"
+                         % (len(ENTRY_KEYS), len(ENTRY_KEYS + ADOPTED_KEYS)))
+    if "adopted" in entry:
+        origin = (entry["adopted"] is True
+                  and parse_time(entry["adopted_at"], OFFSET_TIME_RE) is not None
+                  and entry["judged_at"] is None and entry["rules_commit"] is None)
+    else:
+        origin = parse_time(entry["judged_at"], OFFSET_TIME_RE) is not None and is_sha(entry["rules_commit"])
     good = (
-        all(type(entry[k]) is int and entry[k] >= 1 for k in ("n", "pr", "issue"))
+        origin
+        and all(type(entry[k]) is int and entry[k] >= 1 for k in ("n", "pr", "issue"))
         and isinstance(entry["project"], str) and PROJECT_ID_RE.fullmatch(entry["project"])
-        and all(isinstance(entry[k], str) and SHA_RE.fullmatch(entry[k])
-                for k in ("head_sha", "merge_sha", "rules_commit"))
+        and all(is_sha(entry[k]) for k in ("head_sha", "merge_sha"))
         and parse_time(entry["merged_at"], GITHUB_TIME_RE) is not None
-        and parse_time(entry["judged_at"], OFFSET_TIME_RE) is not None
         and entry["sample"] in ("no", "pending", "yes")
         and entry["result"] in (None, "unread", "ok", "ng")
         and all(entry[k] is None or (isinstance(entry[k], str) and ID_RE.fullmatch(entry[k]))
@@ -614,6 +668,67 @@ def command_reported(project_id, number, report_id):
     return 0
 
 
+def read_app_merge(registry, number):
+    """Return head_sha, merge_sha and merged_at of a pull request the app merged."""
+    path = api_path(registry, "pulls/%d" % number)
+    _, body = api_get(registry["id"], path)
+    if not isinstance(body, dict) or body.get("number") != number:
+        raise Unreadable("cannot read %s: not that pull request" % path)
+    if body.get("merged") is not True:
+        raise Stopped("PR #%d is not merged" % number)
+    merger, head = body.get("merged_by"), body.get("head")
+    if not isinstance(merger, dict) or merger.get("login") != registry["app_login"]:
+        raise Stopped("PR #%d was not merged by the app" % number)
+    found = {"head_sha": head.get("sha") if isinstance(head, dict) else None,
+             "merge_sha": body.get("merge_commit_sha"), "merged_at": body.get("merged_at")}
+    if not is_sha(found["head_sha"]) or not is_sha(found["merge_sha"]) \
+            or parse_time(found["merged_at"], GITHUB_TIME_RE) is None:
+        raise Unreadable("cannot read %s: a bad head, merge_commit_sha or merged_at" % path)
+    return found
+
+
+def read_merged_issue(registry, number, merge_sha):
+    """Return the issue of the fixed merge commit text; any other text is refused."""
+    message = read_commit_message(registry, merge_sha)
+    title = re.match(r"chore: merge contract #([1-9][0-9]{0,8}) ", message)
+    if title is None:
+        raise Stopped("the merge commit title is not the fixed one")
+    issue = int(title.group(1))
+    problem = commit_text_problem(message, issue, number)
+    if problem is not None:
+        raise Stopped(problem)
+    return issue
+
+
+def command_adopt(project_id, number):
+    registry = load_registry(project_id)
+    data, _ = load_rules()
+    require_committed_rules(data)
+    with take_lock():
+        entries = read_ledger()
+        if any(e["project"] == project_id and e["pr"] == number for e in entries):
+            raise Stopped("the ledger already has PR #%d" % number)
+        if sampling_mismatches(entries, project_id):
+            raise Stopped("the ledger sampling does not recompute (see dark-sample verify)")
+        fields = read_app_merge(registry, number)
+        fields.update(project=project_id, pr=number,
+                      issue=read_merged_issue(registry, number, fields["merge_sha"]),
+                      judged_at=None, rules_commit=None, adopted=True, adopted_at=now_jst())
+        updated, entry, drawn, older = add_entry(entries, fields)
+        # the flag goes first: once the audit is clean again it must not be on by itself
+        if not cut_flag("adopt: %s PR #%d was recorded after the fact" % (project_id, number)):
+            raise Stopped("cannot write the stop file")
+        write_ledger(updated)
+    print("adopt: %s #%d recorded PR #%d %s" % (project_id, entry["n"], number, pr_url(registry, number)))
+    if drawn is not None:
+        print("sample: %s #%d %s" % (project_id, drawn["n"], pr_url(registry, drawn["pr"])))
+    if older:
+        print("sample: %s has unread samples (%s) at the next draw"
+              % (project_id, ", ".join("#%d" % e["n"] for e in older)))
+    print("stop: the flag is cut; turning it on again needs an explicit approval")
+    return 0
+
+
 def command_audit(project_id):
     registry = load_registry(project_id)
     data, rules = load_rules()
@@ -655,6 +770,8 @@ def parse_arguments(arguments):
         return lambda: command_audit(project_id)
     if command == "verify" and not rest:
         return lambda: command_verify(project_id)
+    if command == "adopt" and len(rest) == 1 and NUMBER_RE.fullmatch(rest[0]):
+        return lambda: command_adopt(project_id, int(rest[0]))
     if command == "result" and len(rest) == 3 and NUMBER_RE.fullmatch(rest[0]) \
             and rest[1] in ("ok", "ng") and ID_RE.fullmatch(rest[2]):
         return lambda: command_result(project_id, int(rest[0]), rest[1], rest[2])
@@ -670,8 +787,9 @@ def main(argv):
         sys.stderr.write(
             "usage: %s result <project> <n> ok|ng <message id>\n"
             "       %s reported <project> <n> <lord report id>\n"
+            "       %s adopt <project> <pr>\n"
             "       %s audit <project>\n"
-            "       %s verify <project>\n" % ((NAME,) * 4))
+            "       %s verify <project>\n" % ((NAME,) * 5))
         return 2
     try:
         return run()

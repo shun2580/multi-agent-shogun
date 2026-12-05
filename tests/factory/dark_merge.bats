@@ -581,6 +581,16 @@ field extra|seed:e[1]["extra"] = 1
 field missing|seed:del e[1]["reported"]
 pr true|seed:e[1]["pr"] = True
 sha upper case|seed:e[1]["merge_sha"] = "A" * 40
+judged_at null, not adopted|seed:e[1]["judged_at"] = None
+rules_commit null, not adopted|seed:e[1]["rules_commit"] = None
+adopted false|seed:e[1].update(adopted=False, adopted_at="2026-12-02T09:00:00+09:00", judged_at=None, rules_commit=None)
+adopted text|seed:e[1].update(adopted="true", adopted_at="2026-12-02T09:00:00+09:00", judged_at=None, rules_commit=None)
+adopted with judged_at|seed:e[1].update(adopted=True, adopted_at="2026-12-02T09:00:00+09:00", rules_commit=None)
+adopted with rules_commit|seed:e[1].update(adopted=True, adopted_at="2026-12-02T09:00:00+09:00", judged_at=None)
+adopted_at null|seed:e[1].update(adopted=True, adopted_at=None, judged_at=None, rules_commit=None)
+adopted_at without offset|seed:e[1].update(adopted=True, adopted_at="2026-12-02T09:00:00", judged_at=None, rules_commit=None)
+adopted without adopted_at|seed:e[1].update(adopted=True, judged_at=None, rules_commit=None)
+adopted_at without adopted|seed:e[1].update(adopted_at="2026-12-02T09:00:00+09:00")
 merged_at without Z|seed:e[1]["merged_at"] = "2026-12-01T00:00:00"
 sample unknown|seed:e[1]["sample"] = "maybe"
 result without sample|seed:e[1]["result"] = "unread"
@@ -933,7 +943,8 @@ EOF
     before="$(cat "$LEDGER")"
     for args in "" "audit" "result demo 1 ok" "result demo 0 ok msg" "result demo 1 maybe msg" \
                 "result demo 1 ok bad/id" "reported demo 1" "reported demo x lr" "audit demo extra" \
-                "verify ../demo" "other demo"; do
+                "adopt demo" "adopt demo 0" "adopt demo 014" "adopt demo x" "adopt demo 14 extra" \
+                "adopt ../demo 14" "verify ../demo" "other demo"; do
         # shellcheck disable=SC2086
         run --separate-stderr "$SAMPLE" $args
         [ "$status" -eq 2 ] || { show "$args"; return 1; }
@@ -1058,6 +1069,192 @@ e[7].update(sample='yes', result='unread')"
     [ ! -e "$STOP" ]
     [ ! -e "$ROOT/.work/dark/lock" ]
     [ ! -e "$ROOT/fake/calls.jsonl" ]
+}
+
+# --- dark-sample adopt -------------------------------------------------------
+
+# app_merged [merge sha] — the app merged pull request 14 and nothing was recorded
+app_merged() {
+    state "s['pulls']['14'].update(s['merge']['apply'])
+s['pulls']['14']['merge_commit_sha'] = '${1:-$MERGE_SHA}'
+s['closed_pages'][0].append({'number': 14, 'merged_at': '2026-12-05T09:00:00Z'})"
+    printf '%s' '{"commit_title": "chore: merge contract #13 (#14)", "commit_message": "Closes #13"}' \
+        > "$ROOT/fake/sent.json"
+}
+
+# judge_reads_ledger — the ledger reader of the real dark-judge accepts the ledger
+judge_reads_ledger() {
+    /usr/bin/python3 -I -c '
+import importlib.machinery, importlib.util, sys, yaml
+sys.dont_write_bytecode = True
+loader = importlib.machinery.SourceFileLoader("dark_judge", sys.argv[1])
+module = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+loader.exec_module(module)
+module.check_ledger(yaml.safe_load(open(sys.argv[2])))' "$REPO/scripts/factory/dark-judge" "$LEDGER"
+}
+
+@test "dark-sample adopt: the app's merge that the ledger lacks is recorded once, the flag stays cut and the audit is clean after it" {
+    app_merged
+    ds audit demo
+    [ "$status" -eq 1 ] || { show audit; return 1; }
+    [ "$(wc -l < "$STOP")" -eq 1 ]
+    ds adopt demo 14
+    [ "$status" -eq 0 ] || { show adopt; return 1; }
+    [[ "$output" == *"adopt: demo #1 recorded PR #14 https://github.com/example-owner/demo-app/pull/14"* ]]
+    [[ "$output" == *"sample: demo #1 https://github.com/example-owner/demo-app/pull/14"* ]]
+    [[ "$output" == *"the flag is cut"* ]]
+    [ "$(entries 'len(e), e[0]["n"], e[0]["pr"], e[0]["issue"], e[0]["sample"], e[0]["result"]')" = "(1, 1, 14, 13, 'yes', 'unread')" ]
+    [ "$(entries 'e[0]["head_sha"], e[0]["merge_sha"], e[0]["merged_at"]')" = "('$HEAD_SHA', '$MERGE_SHA', '2026-12-05T09:00:00Z')" ]
+    [ "$(entries 'e[0]["judged_at"], e[0]["rules_commit"], e[0]["adopted"]')" = "(None, None, True)" ]
+    [[ "$(entries 'e[0]["adopted_at"]')" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\+09:00$ ]]
+    judge_reads_ledger
+    # the earlier line stays and one is appended
+    [ "$(wc -l < "$STOP")" -eq 2 ]
+    grep -q 'audit: demo merged by the app' "$STOP"
+    grep -q 'adopt: demo PR #14 was recorded after the fact' "$STOP"
+    grep -q '^enabled: true$' "$RULES"
+    no_write
+    ds audit demo
+    [ "$status" -eq 0 ] || { show "audit after"; return 1; }
+    ds verify demo
+    [ "$status" -eq 0 ] || { show verify; return 1; }
+    before="$(cat "$LEDGER")"
+    ds adopt demo 14
+    [ "$status" -eq 1 ] || { show again; return 1; }
+    [[ "$stderr" == *"already has PR #14"* ]]
+    [ "$(cat "$LEDGER")" = "$before" ]
+    state "s['pulls']['15'] = dict(s['pulls']['14'], number=15, merged=False)
+s['judge']['object']['pr'] = 15"
+    run --separate-stderr "$MERGE" demo 15
+    expect 1 stopped "the next merge"
+    [[ "$(field reason)" == *"stop file"* ]]
+    no_write
+}
+
+@test "dark-sample adopt: without a stop file it places one, so a clean audit does not leave the flag on" {
+    app_merged
+    [ ! -e "$STOP" ]
+    ds adopt demo 14
+    [ "$status" -eq 0 ] || { show; return 1; }
+    [ -f "$STOP" ]
+}
+
+@test "dark-sample adopt: what does not read back as the app's merge with the fixed commit text is not recorded" {
+    local name why code before
+    while IFS='|' read -r name why code; do
+        [ -n "$name" ] || continue
+        fresh
+        app_merged
+        state "t = 'chore: merge contract #13 (#14)'
+ok = t + '\n\nCloses #13'
+p = s['pulls']['14']
+def m(text): s['commit'] = {'message': text}
+$code"
+        before="$(cat "$LEDGER")"
+        ds adopt demo 14
+        [ "$status" -eq 1 ] || { show "$name"; return 1; }
+        [ -z "$output" ] || { show "$name"; return 1; }
+        [[ "$stderr" == "ERROR: "*"$why"* ]] || { show "$name"; return 1; }
+        [ "$(cat "$LEDGER")" = "$before" ] || { show "$name"; return 1; }
+        [ ! -e "$STOP" ] || { show "$name"; return 1; }
+        no_write "$name"
+    done <<'EOF'
+not merged|is not merged|p['merged'] = False
+merged missing|is not merged|del p['merged']
+merged text|is not merged|p['merged'] = 'true'
+merged by a person|not merged by the app|p['merged_by'] = {'login': 'example-approver'}
+merged_by null|not merged by the app|p['merged_by'] = None
+no merge_commit_sha|a bad head|p['merge_commit_sha'] = None
+no merged_at|a bad head|p['merged_at'] = None
+no head|a bad head|p['head'] = None
+another number|not that pull request|p['number'] = 15
+pull read fails|cannot read|s['fail'] = ['^pulls/14$']
+commit read fails|cannot read|s['fail'] = ['^git/commits/']
+another sha served|the merge commit cannot be read|s['commit'] = {'sha': '4' * 40}
+no message|the merge commit cannot be read|s['commit'] = {'message': None}
+title of the pull request|title is not the fixed one|m('TITLE-MARK (#14)\n\nCloses #13')
+title with a suffix|title is not the fixed one|m(t + ' x\n\nCloses #13')
+title of another pull request|title is not the fixed one|m('chore: merge contract #13 (#15)\n\nCloses #13')
+title with a leading zero|title is not the fixed one|m('chore: merge contract #013 (#14)\n\nCloses #13')
+extra closing reference|body does not close|m(ok + '\nfixes #999')
+the closing one twice|body does not close|m(ok + '\nCloses #13')
+closes another issue|body does not close|m(t + '\n\nCloses #12')
+no closing reference|body does not close|m(t)
+EOF
+}
+
+@test "dark-sample adopt: a pull request already in the ledger, a sampling that does not recompute or a broken ledger stops it before any call" {
+    local before
+    for case in recorded tampered broken; do
+        fresh
+        app_merged
+        case "$case" in
+            recorded) seed 3 'e[2]["pr"] = 14' ;;
+            tampered) seed 3 'e[1]["sample"] = "no"' ;;
+            broken) printf 'version: 1\nentries: yes\n' > "$LEDGER" ;;
+        esac
+        before="$(cat "$LEDGER")"
+        ds adopt demo 14
+        [ "$status" -eq 1 ] || { show "$case"; return 1; }
+        [ "$(cat "$LEDGER")" = "$before" ] || { show "$case"; return 1; }
+        [ ! -e "$STOP" ] || { show "$case"; return 1; }
+        [ ! -e "$ROOT/fake/calls.jsonl" ] || { show "$case"; return 1; }
+    done
+    mv "$LEDGER" "$ROOT/fake/moved-ledger"
+    ds adopt demo 14
+    [ "$status" -eq 1 ]
+    [ ! -e "$LEDGER" ]
+}
+
+@test "dark-sample adopt: a rules file that is not the committed one, or a held lock, stops it before any call" {
+    app_merged
+    refused() {
+        ds adopt demo 14
+        [ "$status" -eq 1 ] || { show "$1"; return 1; }
+        [[ "$stderr" == *"ERROR:"*"$2"* ]] || { show "$1"; return 1; }
+        [ "$(entries 'len(e)')" = 0 ] || { show "$1"; return 1; }
+        [ ! -e "$STOP" ] || { show "$1"; return 1; }
+        [ ! -e "$ROOT/fake/calls.jsonl" ] || { show "$1"; return 1; }
+    }
+    write_rules false
+    refused "work tree only" committed
+    git -C "$ROOT" add scripts/factory/dark-rules.yaml
+    refused "staged only" committed
+    write_rules
+    commit_rules
+    git -C "$ROOT" update-index --assume-unchanged scripts/factory/dark-rules.yaml
+    write_rules false
+    refused "assume-unchanged" "differs from the version in HEAD"
+    git -C "$ROOT" update-index --no-assume-unchanged scripts/factory/dark-rules.yaml
+    git -C "$ROOT" checkout -q HEAD -- scripts/factory/dark-rules.yaml
+    git -C "$ROOT" rm -q --cached scripts/factory/dark-rules.yaml
+    git -C "$ROOT" commit -q -m "untrack"
+    refused "untracked" committed
+    git -C "$ROOT" add scripts/factory/dark-rules.yaml
+    git -C "$ROOT" commit -q -m "track"
+    mkdir -p "$ROOT/.work/dark"
+    run --separate-stderr flock -n "$ROOT/.work/dark/lock" "$SAMPLE" adopt demo 14
+    [ "$status" -eq 1 ]
+    [[ "$stderr" == *lock* ]]
+    [ ! -e "$ROOT/fake/calls.jsonl" ]
+}
+
+@test "dark-sample adopt: an adopted entry is numbered and sampled like any other, and an unread older sample is told" {
+    seed 10
+    app_merged "$(printf '%040x' 11)"
+    ds adopt demo 14
+    [ "$status" -eq 0 ] || { show; return 1; }
+    [ "$(entries 'len(e), e[10]["n"], e[10]["sample"], e[10]["adopted"]')" = "(11, 11, 'no', True)" ]
+    [ "$(entries '[x["n"] for x in e if x["sample"] == "yes"]')" = "[1, 7]" ]
+    [ "$(entries 'sum(1 for x in e if "adopted" in x)')" = 1 ]
+    [[ "$output" == *"sample: demo #7 https://github.com/example-owner/demo-app/pull/107"* ]]
+    [[ "$output" == *"unread samples (#1) at the next draw"* ]]
+    judge_reads_ledger
+    ds verify demo
+    [ "$status" -eq 0 ] || { show verify; return 1; }
+    ds result demo 7 ok msg_7
+    [ "$status" -eq 0 ] || { show result; return 1; }
+    no_write
 }
 
 @test "the tracked ledger mandate/dark_ledger.yaml is readable by the tools" {
