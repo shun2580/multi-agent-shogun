@@ -150,6 +150,7 @@ factory-review ALL = (ghapp-review) NOPASSWD: FACTORY_REVIEW_GH
 | `round` | 整数 | 1〜99(レビューの回) |
 
 - 4 つ以外の欄・型の違い・1 KiB を超える入力・2 行以上は止まる。
+- `mode` の欄を持つ頼みは CI の照らしの頼みで、形と結果は §9-3・§9-7。この節と §2-2 は `mode` を持たぬ審の頼みの約束。
 - `review-run` は読み終えたら、標準入力を閉じる。
 
 ### 2-2. `review-run` の標準出力と終了コード
@@ -356,3 +357,195 @@ base の替えの跡(`begin` と `post` の両方で読む。作者を問わぬ)
 - 必須が「この context の最新の status」で判じるという読み(試しの R7・R9 の観測からの推測)。
 - 審の App の token(`pull_requests`)で PR の issue の events が読めるか。読めねば token なしの公開の読みに替わる(非公開の製品では拒みになる)。
 - base の替えが画面・API のどちらからでも必ず issue の events に載ること(公式の event の字からの推測。実の替えは打っておらぬ)。
+
+## 9. CI の照らし(`ci-attest`)
+
+PR の head の `ci`・`security` の成功が、本物の GitHub Actions の走りから出た物かを、決まった script が照らし、全部の条件が通った時だけ commit status `ci-attest` を書く。この節は作る前の約束で、`review-gh`・`review-run`・`request-attest` はこの節に合わせて作る。
+
+**書き手の App に Workflows の権を付ける判じ(V9)の頭の字**: Workflows の権を付けるのは、`ci-attest` が製品の `main` の必須(出し手=審の App)に入った後に限る。`ci-attest` が必須でなくなれば、V9 の合格は失効する。
+
+### 9-1. 変えぬ物と足す物
+
+- `post` の status の `context` は定数 `ai-review` のまま。`attest` の status の `context` は定数 `ci-attest`。どちらも頼みから受けぬ。
+- MCP の道具は §4 の 5 つのまま。`attest`・`attest_check` は MCP に出さず、審の LLM からは呼べぬ。
+- 利用者(§1-1)・sudoers の 2 行(§1-5)・審の App の権は変えぬ。照らしは `claude` を起こさぬ。
+- 書き手は鍵持ちの `review-gh`、出し手は審の App(`6052903`)。
+- 必須の `ci`・`security`・`ai-review` は残し、`ci-attest` を足す。
+- 足す file は `scripts/factory/request-attest` とその試験。`.gitignore` の許しの行は、その file を作る時に足す。
+
+足す設定の欄(§1-3 の縛りのまま。欄と読む側の写しは同じ据え付けで入れる):
+
+| file | 欄 | 値 |
+|---|---|---|
+| `review-gh.conf` | `APP_BOT_LOGIN` | 審の App の bot の login(`shun2580-factory-reviewer[bot]`)。`ci-attest` の出し手の見分けに使う |
+| `review-gh.conf` | `ATTEST_POSTS_PER_HEAD` | `4` |
+| `review-gh.conf` | `ATTEST_POSTS_PER_DAY` | `100` |
+| `review-run.conf` | `ATTEST_RUNS_PER_DAY` | `200` |
+
+3 つの上限は、測った根拠の無い初めの値。この 4 つの行は、据え付けの script がこの欄を書く差分で §1-3 の表へ移す(試験が §1-3 の表と設定の欄の並びを突き合わせるため)。
+
+### 9-2. 流れ
+
+```
+家老(陣の利用者)
+  └ scripts/factory/request-attest <project> <pr> [--check]
+      ├ (走りの終わりを、書き手の App の読みで待つ)
+      └ sudo -n -u factory-review …/review-run     … 引数なし・頼みは標準入力
+          └ sudo -n -u ghapp-review …/review-gh    … op=attest か attest_check
+```
+
+- 陣が渡せるのは製品の名と PR の番号だけ。head の sha・結び・`context`・説明の字は `review-gh` が自ら決める。
+- `attest` は、誰がいつ呼んでも、本当の時にしか成功を書かぬ。
+- PR の字を LLM に読ませぬ。PR の作者の条件(§3-1 の `begin`)は当てぬ(同じ repo の PR なら照らす)。
+
+### 9-3. `request-attest` → `review-run` の頼み
+
+標準入力の JSON の 1 行:
+
+```json
+{"mode":"attest","project":"peak-sim","pr":14}
+```
+
+| 欄 | 型 | 縛り |
+|---|---|---|
+| `mode` | 文字 | `attest` か `attest_check` |
+| `project` | 文字 | §2-1 の `project` と同じ(登録簿の確かめも同じ) |
+| `pr` | 整数 | 1〜999999999 |
+
+- 3 つ以外の欄・欠けた欄・知らぬ `mode`・型の違い・1 KiB を超える入力・2 行以上は `bad_request`。
+- `mode` を持つ頼みで `review-run` は、`claude` を起こさず、`begin`・`end` を呼ばず、`job.json`・`WORK_DIR`・審の起こしの数(`runs.json`)・審の錠(`runs.lock`)に触れぬ。
+- 錠は別の `STATE_DIR/attests.lock`(待たぬ flock)。審が走る間も照らせる。照らしは同時に 1 つで、2 本目は `stopped`(`error`: another attest is already running)。
+- 1 日(JST の暦の日)の呼びは `ATTEST_RUNS_PER_DAY` まで。`attest` と `attest_check` の両方を、`review-gh` を呼ぶ前に `STATE_DIR/attests.json`(`date`・`count`)で数える。上限なら `limit`(`review-gh` を呼ばぬ)。
+- `review-gh` は 1 度だけ呼び、打ち直さぬ。待つのは今の `review-gh` の呼びと同じ 120 秒まで。
+
+### 9-4. `review-gh` の op `attest`・`attest_check`
+
+| op | 欄 | すること |
+|---|---|---|
+| `attest` | `project`・`pr` | §9-5 の条件を照らし、§9-6 のとおりに書く |
+| `attest_check` | `project`・`pr` | 同じ条件を照らし、何も書かぬ。base が既定の枝でない PR・閉じた PR でも、全部の条件を返す |
+
+- 欄の縛りは `begin` の同じ名の欄と同じ。札(`ticket`)は使わぬ。他の欄は `bad_request`。
+- 製品が登録簿にちょうど 1 度載り、`factory: true` で、`remote`・`default_branch` が在ること。当たらねば `not_allowed`。
+- token の権: 読みは `{"pull_requests":"read"}`。書く直前に `{"pull_requests":"read","statuses":"write"}` を 1 度発行する。返りの権が頼みと違えば止まる(§3-4)。`attest_check` は読みの権だけを発行する。
+- 読みの道: token の読みが 403・404 なら、token なしの公開の読みに替える(§3 の読みと同じ形)。
+- 回数: 成功の書きは、同じ `project` の同じ head の sha に `ATTEST_POSTS_PER_HEAD` まで、その日(JST の暦の日)に `ATTEST_POSTS_PER_DAY` まで。書く前に `STATE_DIR/attest_counts.json` で数える(`counts.lock` の flock の中)。超えれば書かず `limit_head`・`limit_day`。failure の上書き(§9-6)は数えず、上限で止めぬ(閉じる向きの書きを残すため)。
+
+返り: 照らせた時は、結びがどれでも `ok: true`(終了 0)。`data`:
+
+| 欄 | 型 | 中身 |
+|---|---|---|
+| `result` | 文字 | `attested`・`pending`・`refused`・`unreadable` |
+| `head_sha` | 40 字か `null` | 照らした head。読めねば `null` |
+| `conditions` | object | §9-5 の 13 の ID の全部を鍵に持つ。値は `ok`・`ng`・`pending`・`unread` |
+| `forged` | 真偽 | §9-6 |
+| `status_written` | `success`・`failure`・`null` | この呼びが書いた `ci-attest` の state。`attest_check` はいつも `null` |
+
+- 条件は途中で打ち切らず、全部を照らす。
+- `ok: false` の `error` は §2-3 の字のうち `bad_request`・`not_allowed`・`limit_head`・`limit_day`・`github_error`・`internal`。token の発行か status の書きの失敗は `github_error`(書けたか分からぬ形を含む)。
+
+### 9-5. 照らしの条件(全部が `ok` の時だけ成功を書く)
+
+`H` は PR の今の head の sha。`g` は `ci`(file は `.github/workflows/ci.yml`)と `security`(`.github/workflows/security.yml`)の 2 つ。一覧は頁を最後まで読み、上限を超えたら読めぬ扱い(下の表に上限の字が無い一覧は、100 件の頁を 10 頁まで)。例外・時間切れ・欄の欠け・知らぬ値も読めぬ扱い(`unread`)。
+
+| ID | 条件 |
+|---|---|
+| P1 | PR は open・未マージ。base と head の repo がその製品の repo。base の枝が写しの登録簿の `default_branch` |
+| P2 | `H` は 40 桁の sha |
+| P3 | repo の PR の全部(`pulls?state=all`。上限 1000 本)に、この PR のほかに `head.ref` がこの PR の枝と同じ物・`head.sha` が `H` の物が無い |
+| P4 | この PR の issue の events に `base_ref_changed`・`automatic_base_change_succeeded`・`automatic_base_change_failed` が 1 つも無い(頁は 100 件の 10 頁まで。尽きねば読めぬ扱い) |
+| P5 | `mergeable` が真で `merge_commit_sha` が在る(`mergeable` が `null` は `pending`・偽は `ng`) |
+| W1 | `actions/runs?head_sha=H`(上限 100 本)に、`g` の file の `path` の走りが、`ci`・`security` それぞれ 1 本以上 |
+| W2 | `path` が `g` の file の走りは全部: `event`=`pull_request`・`head_branch`=PR の枝・`head_sha`=`H`・`head_repository`=その repo・`status`=`completed`・`conclusion`=`success`(`completed` でない走りは `pending`) |
+| W3 | W2 の各走りの `jobs?filter=all` が全部: `run_id`・`head_sha` が一致。各走りに名 `g` の job が在り、名 `g` の job は(古い attempt も)全部 `completed`・`success` |
+| C1 | `commits/H/check-runs?filter=all`(check suite が 100 を超えたら読めぬ)で、名(大小と前後の空白を無視)が `ci`・`security` の物は全部: `id` が W3 の同じ名の job の `check_run_url` の id・`app.id`=`15368`(GitHub Actions)・`completed`・`success` |
+| C2 | 逆向き: W3 の名 `g` の job の check run が全部 C1 の一覧に在る |
+| M1 | `commits/H/statuses` に context `ci`・`security` が 1 つも無い(出し手を問わぬ)。context `ci-attest` で出し手が `APP_BOT_LOGIN` でない物も無い |
+| M2 | 試しの merge commit(`merge_commit_sha`)の check run と status に `ci`・`security`・`ci-attest` が無い |
+| R | 全部の読みの後に PR を読み直し、`state`・`head.sha`・`base.ref`・`merge_commit_sha` が同じ |
+
+- 照らしの芯は C1 の「check run の id が、本物の走りの job の一覧に在る」。check run の名・`app.id`・`check_suite.id`・`details_url` は偽れる欄ゆえ、それだけで判じぬ。走りの `pull_requests` の欄は当てにせぬ。
+- W2 の走りに `completed` でない物が在る間は、W3・C1・C2 は `ok` でなければ `pending` にする(`ng` にせぬ。job がまだ揃わぬため)。
+- P5 が `pending` で `merge_commit_sha` が無い時の M2 は `pending`。
+
+### 9-6. 結びと書き
+
+結びは次の順で、先に当たった物:
+
+| 順 | 当たる時 | `result` |
+|---|---|---|
+| 1 | R が `ok` でない(読む間に PR が動いた・読み直せぬ) | `unreadable` |
+| 2 | `ng` が 1 つでも在る | `refused` |
+| 3 | `unread` が 1 つでも在る | `unreadable` |
+| 4 | `pending` が 1 つでも在る | `pending` |
+| 5 | 全部 `ok` | `attested` |
+
+`attest` の書き(`POST /repos/<owner>/<repo>/statuses/<H>`・`context` は `ci-attest`):
+
+| `result` | 書き |
+|---|---|
+| `attested` | `success`・`description` は `CI attested: ci and security runs verified` |
+| `pending`・`unreadable` | 何も書かぬ |
+| `refused` | 何も書かぬ。ただし `H` の `ci-attest` で出し手が `APP_BOT_LOGIN` の物のうち最新が `success` の時だけ、`failure` で上書きする。`description` は `CI attestation refused: ci or security runs not verified` |
+
+- `forged` は、`result` が `refused` で、C1 の名の check run に本物の job でない id の物が在るか、M1 か M2 が `ng` の時に真。家老は急ぎの異変として上げる。
+- 古い head の成功を新しい head へ写す op は作らぬ。
+
+### 9-7. `review-run` の結果の行と終了コード
+
+`mode` を持つ頼みの標準出力は、次の 1 行だけ(`review_result` は出さぬ)。
+
+```json
+{"type":"attest_result","version":1,"mode":"attest","project":"peak-sim","pr":14,
+ "outcome":"attested","head_sha":"<40 字>","conditions":{"P1":"ok","…":"ok"},"forged":false,
+ "status_written":"success","error":null,
+ "started_at":"2026-12-05T19:00:00+09:00","finished_at":"2026-12-05T19:00:20+09:00"}
+```
+
+(上は折って見せた。実の出力は 1 行で、`conditions` は 13 の ID を全部持つ)
+
+| `outcome` | 意味 | 終了コード |
+|---|---|---|
+| `attested` | `review-gh` の `result` が `attested`(`attest_check` は全部 `ok`) | 0 |
+| `refused` | 同じく `refused` | 1 |
+| `bad_request` | §9-3 の縛りに当たらぬ(読めぬ欄は `null`) | 2 |
+| `limit` | 1 日の呼びの上限、または `review-gh` の `limit_head`・`limit_day` | 3 |
+| `pending` | `result` が `pending` | 4 |
+| `unreadable` | `result` が `unreadable` | 5 |
+| `stopped` | 設定や登録簿の誤り・錠・`review-gh` の他の拒み・時間切れ・返りの形の誤り。書けたか分からぬ形を含む | 5 |
+
+- `stopped`・`limit`・`bad_request` の行は `conditions` が `null`・`forged` が偽・`status_written` が `null`。`stopped` の `null` は、書かなんだ証しではない。書きの正本は GitHub の status。
+- `error` は §2-2 と同じ縛り。
+
+### 9-8. いつ走るか(`request-attest`)
+
+`request-attest <project> <pr> [--check]`。字の検めと `sudo` の呼び方は `request-review` と同じ作り。
+
+| 事 | 約束 |
+|---|---|
+| 起こし | `request-review` が終わりに(審の可否を問わず)`request-attest` を呼ぶ。`request-review` の終了コードは変えず、照らしの結果は `request-attest` が自ら知らせる。家老は単独でも呼ぶ(走りのやり直し・追加の push の後) |
+| 待ち | 書き手の App の読み(GET だけ)で `H` の `g` の走りの `status` を 60 秒ごとに見る。最大 30 分。`ci`・`security` の走りが揃って全部 `completed` になるか、呼びから 5 分たってもどちらかの走りが 0 本なら、`attest` を 1 度呼ぶ。読めぬ回は待ち続ける(60 秒・30 分・5 分は初めの値) |
+| 陣の読みの役 | 時の見計らいだけ。判じは `review-gh` が読み直す |
+| 時間切れ | `attest` を呼ばず、`outcome: pending` で家老へ知らせる。何も書かれず、PR は必須が欠けて止まる。家老が呼び直す。常駐は足さぬ |
+| `--check` | 待たずに `attest_check` を 1 度呼ぶ |
+| 追加の push | status は sha に結ぶ。新しい head には `ci-attest` が無く止まる。照らしの間に head が動けば R で書かぬ。家老は審の起こし直しと同じ呼びで照らし直す |
+| 走りのやり直し | 家老が `request-attest` を呼び直す(`ci`・`security` の gate の job に落ちた attempt が在れば `refused`) |
+| 結果 | `queue/reports/attest_<project>_pr<N>.yaml`(`--check` は名の末に `_check`)に §9-7 の欄を YAML で書く。前の物は名に刻(`date` から)を足して写してから上書き。家老の inbox へ知らせる(from は `request-attest`)。inbox の文には字を縛った値(`project`・`pr`・`mode`・`outcome`・`forged`・head の sha・`status_written`・路)だけを入れ、`error` は載せぬ |
+| 終了コード | §9-7 の表と同じ。結果の記録か知らせに失敗した時は 6。字の誤りは 2 |
+
+### 9-9. 雛形と製品の workflow の縛り
+
+- `ci.yml`・`security.yml` の `on:` の `pull_request` に、`paths`・`branches` の絞りや `types` を足さぬ。足すと W1(走りが 1 本以上)と W2(`event`=`pull_request`)に当たって PR が全部 `refused` になりうる。
+- PR の head の sha に `pull_request` の外の起こしの走りが付く変え(今の `push` の `branches: [main]` を広げる等)も W2 に当たるゆえ、せぬ。
+- `security.yml` に `schedule` を足すのは害なし(`schedule` の走りの `head_sha` は既定の枝の head で、PR の head に当たらぬ)。
+- 2 つの file の路と、gate の job の名 `ci`・`security` は変えぬ。
+- 照らしの試験には、走りが無い head が `refused` になる組を置く。
+
+### 9-10. この節が定めぬ物と、照らしで塞がらぬ物
+
+- PR の base の枝を `begin`・`post` で検める約束は §3-1・§3-3 の側で定め、この節は足さぬ。
+- PR の head が workflow や `scripts/ci/` を書き換える形は、走りが本物で中身が弱い。受けるのは CODEOWNERS の承認。CODEOWNERS の外の弱め(試験の削り等)は審と観点表。
+- `actions: write` の workflow が本物の落ちた走りを消し、同じ head に別の本物の成功が在る時は、書いてしまう。
+- 書いた後に同じ head の結果が変わっても status は残る。呼び直せば `failure` で上書きする。
+- 書き手の App が、必須の揃った PR を自らマージできることは、この照らしでは塞がらぬ。
+- 未確認: 審の App の token で走り・job・check run が読めること。偽りの check run が必須を覆ること、base の替えが issue の events に必ず載ること(どれも実の GitHub で未走)。
