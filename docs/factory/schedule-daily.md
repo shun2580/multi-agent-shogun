@@ -73,3 +73,48 @@ bash scripts/factory/schedule-daily --resume   # 止めの印を戻す(終わっ
 - 試験: `bats tests/factory/schedule_daily.bats`(17 件・SKIP 0)。刻の前は走らず・刻で 1 度・同日は重ねず・翌日また・遅い起動の追い走り・何日か落ちた後は 1 度・終了コード 0/1 は黙る・2 と時間切れは 1 通で再走せず・読み手が無い時は印を付けず・走りの錠・loop の 1 つ限りと停止の印・時間帯・不正な設定・秘匿値が log に出ぬ・出陣側の起動の冪等。
 - 実の連鎖: 起こし手 → 実の `schedule-watch --dry-run --project peak-sim` で `[NO RUN] peak-sim daily run: no schedule run has happened yet ...`、終了コード 1(普通)。ntfy は送らず(`--dry-run`)。
 - 再起動そのものは打たず。見立ては上(WSL の再起動で消え、出陣で起こし直され、その日の分を追い走る)。
+
+## 読み手自身が止まった時の知らせ(fail-loud・subtask_400h)
+
+読み手(`schedule-watch`)は「製品の定時の走りが赤」を殿へ知らせる。では**読み手を走らせる側が止まった**時は誰が知らせるのか。ここを別の見張り `scripts/factory/schedule-guard`(別の裏の待ち手・ユーザー権限・sudo 0)が受け持つ。
+
+### 印(起こし手が走るたび・周るたびに残す。`logs/schedule_daily/`・追われぬ所)
+
+| file | 中身 | 誰が読むか |
+|------|------|-----------|
+| `last_run_date` / `last_run_rc` / `last_run_at` | 最後に走った日・終了コード・刻 | 見張り |
+| `runs.log` | 1 走り 1 行(刻・日・終了コード・`green`/`not-green`/`failed`) | 殿・見張りの調べ |
+| `loop.pid` / `heartbeat` | 待ち手の pid と最後に周った刻(epoch) | 見張り |
+| `stop` | `stop` なら待ち手は終わる。`run` なら動く | 見張り |
+
+### 見張りが知らせる 4 つの欠け(殿へ ntfy。種類ごとに **1 日 1 通**・全て緑なら黙る)
+
+| 種類 | 見るもの |
+|------|---------|
+| `loop-down` | 待ち手の process が居ない(pid が古い)・`stop` が `stop` |
+| `loop-hung` | 待ち手は居るが heartbeat が 20 分(`SCHEDULE_GUARD_HUNG_SEC`)より古い |
+| `no-run-today` | 07:30 + 猶予 2 時間(`SCHEDULE_GUARD_GRACE_MIN`・既定 120)を過ぎても今日の印が無い |
+| `run-failed` | 今日の走りの終了コードが 0・1 以外。**3 = 読み手が自分の ntfy を送れなんだ**ことも名指しで知らせる |
+
+- 知らせが送れなんだ時は欠けを `ALERT` に残し、30 分後(`SCHEDULE_GUARD_RETRY_MIN`)に再び送る。欠けが直れば `ALERT` は消える。
+- `ALERT` の中身は欠けの種類・初めて見た刻・字だけ。秘匿値は書かぬ。
+- 見張りの死は、待ち手が見る(`guard.pid` が残っておるのに process が居らねば、07:30 以後に 1 日 1 通)。**互いに見合う**ゆえ、どちらか一方だけが死んでも殿に届く。
+
+### 配線の表
+
+| 何を | どこから | 止まる道 | 起こし直る道 |
+|------|---------|---------|-------------|
+| 待ち手(起こし手) | 出陣の STEP 6.6.5 → `start_schedule_daily_if_missing`(冪等) | `schedule-daily --stop`(`stop` に `stop`)・WSL の落ち・陣仕舞いでは止めぬ | `--resume` + `start_schedule_daily_if_missing`、または次の出陣 |
+| 見張り | 同じ STEP の直後 → `start_schedule_guard_if_missing`(冪等) | `schedule-guard --stop`(`guard_stop`)・WSL の落ち・陣仕舞いでは止めぬ | `start_schedule_guard_if_missing` か `schedule-guard --start`、または次の出陣 |
+| 出陣の時の見 | 出陣の同じ STEP の `schedule-guard --at-start`(60 秒で切る) | — | 毎出陣 |
+| 見張りが待ち手を照らす | 見張りの周期(300 秒ごと・起動後 10 秒で最初) | — | — |
+| 待ち手が見張りを照らす | 待ち手の周期(60 秒ごと・07:30 以後) | — | — |
+
+- **殿が待ち手を意図して止める時**(`--stop`)は、見張りが `loop-down` を 1 通知らせる。黙って止めたい時は先に `schedule-guard --stop` で見張りを止める。止めた見張りは黙る(`guard.pid` を残さぬゆえ待ち手も騒がぬ)。
+- **陣が落ちておる間**(WSL ごと落ちた・出陣せず): 待ち手も見張りも居らず、何も知らせぬ(ここは案 C でしか補えぬ)。次の出陣の `--at-start` が、最後の走りが昨日より前なら `run-gap`(走らなんだ日があった)を 1 通だけ知らせる。読み手は GitHub の最新を読むゆえ、日々の穴は読み手の追い走りで埋まる。
+- 見張りは `schedule-watch` の判じ・登録簿(`config/projects.yaml`)に触れぬ。
+
+### 確かめ(2026-12-06)
+
+- 試験: `bats tests/factory/schedule_guard.bats`(偽の時計・偽の ntfy)。印あり緑で黙る・印が無い・走りが落ちた(2 と 3)・待ち手が居ない(pid が古い・`stop`)・heartbeat が古い・同じ欠けは 1 日 1 通で翌日また・送れぬ時の `ALERT` と再送の間・出陣の見・待ち手が見張りの死を 1 通で知らせる・秘匿値が書かれぬ・不正な設定。SKIP 0。
+- 実で止めて確かめた: 待ち手を `schedule-daily --stop` で止める(kill は使わず)→ 見張り(偽の ntfy に差した試しの 1 本)が約 20 秒で `loop-down` を出し、同じ欠けは追って 12 秒待っても 1 通のまま → `--resume` と起こし直しで `ALERT` が消えた。実の ntfy は殿へ送っておらぬ。確かめの後、待ち手 1 本・見張り 1 本が生きておることを ps で示した(報告に貼る)。
