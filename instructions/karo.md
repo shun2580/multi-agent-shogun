@@ -1155,8 +1155,8 @@ External PRs are reinforcements. Treat with respect.
     - (ii) PR の base が登録簿の `default_branch`: `scripts/factory/gh-factory <project_id> api "repos/<owner>/<repo>/pulls/<PR番号>" --jq '[.state, .base.ref, .head.ref, .head.sha] | @tsv'`。
     - (iii) 同じ head の別の PR が無い: `scripts/factory/gh-factory <project_id> api --paginate "repos/<owner>/<repo>/commits/<head_sha>/pulls?per_page=100" --jq '.[] | [.number, .state, .base.ref, .head.ref] | @tsv'` と `scripts/factory/gh-factory <project_id> api --paginate "repos/<owner>/<repo>/pulls?state=all&head=<owner>:<head の枝>&per_page=100" --jq '.[] | [.number, .state, .base.ref, .head.ref] | @tsv'` の行が、その PR の番号だけ。
     - (iv) PR の本文が、審が可を出した回の時から書き換わっておらぬ: 本文は head の sha に結ばれず、可の後に本文を書き換えても `ai-review` の success は残る。ゆえに本文の sha256 が、可を出した回の時の sha256 と同じであること。
-      - 可の回の sha256 の控え: 審の結果の file(`queue/reports/review_<project_id>_pr<PR番号>.yaml`)にも `logs/review/` の `.jsonl` にも本文の hash の欄は無い(2026-12-07 に読んで確かめた)。ゆえに家老が、審の可の知らせ(`outcome: posted`・`verdict: pass`)を受けた時に次の 1 文を打ち、出た hash を手控えに記す: `scripts/factory/gh-factory <project_id> api "repos/<owner>/<repo>/pulls/<PR番号>" --jq .body | sha256sum`。マージの直前にも同じ 1 文を同じ打ち方で打ち、手控えと同じかを比べる。違えば頼まず、将軍へ上げる。
-      - 出典 S-94(軍師 407a side_findings・締める向き)。
+      - 可の回の sha256 の控え: 審の結果の file(`queue/reports/review_<project_id>_pr<PR番号>.yaml`)にも `logs/review/` の `.jsonl` にも本文の hash の欄は無い(2026-12-07 に読んで確かめた)。ゆえに家老が、審を呼ぶ直前と、審の可の知らせ(`outcome: posted`・`verdict: pass`)を受けた時の 2 度、次の 1 文を打ち、出た hash を手控えに記す: `scripts/factory/gh-factory <project_id> api "repos/<owner>/<repo>/pulls/<PR番号>" --jq .body | sha256sum`。審を呼ぶ直前の hash と可の回の hash が違えば(審の走りの間に本文が書き換わった)、頼まず将軍へ上げる。マージの直前にも同じ 1 文を同じ打ち方で打ち、手控えと同じかを比べる。違えば頼まず、将軍へ上げる。
+      - 出典 S-94(軍師 407a side_findings・締める向き)。審を呼ぶ前の控えは軍師 qc_407c の添え(2026-12-07)。
     - 1 つでも外れれば頼まず、将軍へ上げる。
     - 見直しの目当て: マージの直前の照らしを script にするか、`ci-attest`(照らし)がマージの直前の events と同じ sha の別の PR を拒む形で据わったら、この項を見直す。
     - (殿の許し factory62 2026-12-06・軍師の判じ cmd395_q_judgement.md・許しより狭い側を家老が採った)
