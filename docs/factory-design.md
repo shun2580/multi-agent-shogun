@@ -101,6 +101,11 @@ GitHub など外部のサービスの使い方は、業界標準のベストプ�
   - peak-sim は基盤の検証の場であり、その中身(版上げ・脆弱性の例外・機能の当否)は殿へ上げぬ。「殿の判断を仰ぐ 6 つ」の 3・5 に当たる物でも、peak-sim の中身なら画面の Claude が判じて approved や可を付ける
   - 殿へ上げるのは、基盤(将軍の陣・審・鍵・ルールセットの型・雛形の既定)に関わる事と、6 つの 1・2・4・6 だけ
   - 別の製品を登録した時は、その製品の扱いを改めて殿が決める
+- image の走査の例外は、独自の YAML でなく OpenVEX の文書にする(殿の決め、2026-12-06 12:10、出典 `queue/inbox/shogun.yaml` の msg_20261206_1210_factory65、cmd_399)
+  - 例外は「無視の一覧」でなく「なぜ当たらぬか」の記録が標準(VEX・CISA も認める)。Grype は OpenVEX を `--vex` でそのまま読む。独自の字のまま製品に入れると、後で移し替えの契約がもう 1 本要る。雛形(`templates/factory-product/`)が正本
+  - 落とす定め(修正版つきの Critical)は緩めぬ。status は `not_affected` だけを認め、`affected` や `under_investigation` で黙らせる道は作らぬ
+  - 期限は「各 statement の `timestamp` から 90 日を過ぎたら CI が落ちる」で持たせる。期限切れ・欄の欠け・読めぬ文書・定めに無い値はすべて落とす
+  - Grype の設定 file を木の他所に置けば落とす守りは残す。実の Grype での確かめは完了の根拠とする(字の上の確かめで済まさぬ)
 
 ### 対象範囲
 
@@ -487,7 +492,7 @@ main(保護) ← ctr-<issue番号>-<短い名前>(契約1件に1本、マージ�
 | --- | --- |
 | 依存の監査 | 必須チェック `security` に言語ごとの監査を入れる(Composer=`composer audit --locked`、npm=`npm audit --package-lock-only --audit-level=high`、Go=govulncheck、Python=pip-audit。Go と Python の雛形の script は未作成)。lock file は追跡する |
 | image の固定と走査 | registry から取る image はすべて `name:tag@sha256:<digest>`(固定の無い参照は script が落とす)。Grype(版と archive の sha256 を固定)で走査し、修正版のある Critical で落とす。High・Critical は一覧に出す。image の一覧は追跡した file から読む |
-| 例外 | `.github/image-scan-exceptions.yaml`。1 件に ID・image・訳・期限。欠け・期限切れ・読めぬ時は落とす。期限は足した日から 90 日以内で script が見る。道具の設定 file(Grype)が tree に在れば落とす。依存の監査の例外は当面置かぬ。例外の file・検査の script・固定の対象の file は CODEOWNERS |
+| 例外 | `.github/image-scan.openvex.json`。OpenVEX の文書 1 つで、statement は「なぜ当たらぬか」の記録。status は `not_affected` だけ、justification は OpenVEX の定めの 5 語(`component_not_present`・`vulnerable_code_not_present`・`vulnerable_code_not_in_execute_path`・`vulnerable_code_cannot_be_controlled_by_adversary`・`inline_mitigations_already_exist`)、`impact_statement` は必須。products は scan した image に結ぶ。OpenVEX に期限の欄が無いゆえ、各 statement の `timestamp` から 90 日で落とす(見直して新しい `timestamp` を書けば延ばせる)。欠け・読めぬ・期限切れ・定めに無い値・同じ鍵の重ねは落とす。Grype には `--vex` で渡し、修正版つきの Critical で落とす定めは変えず、`--fail-on` は足さぬ。道具の設定 file(Grype)が tree に在れば落とす。依存の監査の例外は当面置かぬ。例外の文書・検査の script・固定の対象の file は CODEOWNERS |
 | 集約の job | `security` は各 job を `needs` に持ち `if: always()` で結果を見る。action は full-length の commit SHA で固定 |
 | 毎日の走り | 必須チェックの落とし方は変えず、`security.yml` に毎日の `schedule` の走りを足して PR より先に気づく。例外の期限の 14 日前から警告を出す |
 | Dependabot | alerts と security updates を入。使う ecosystem の version updates(compose の file を持つ製品は `docker-compose` の塊も)。Docker と Docker Compose には security updates が無いため、image の脆弱性は走査で見つけ、契約で直す |
