@@ -1,0 +1,353 @@
+#!/usr/bin/python3 -I
+"""preview-install: foretell what the install lines will show, without sudo.
+
+Usage:  preview-install [--diff] [--repo DIR] [--root DIR]
+                        [--agent-user NAME] [--host NAME] [--emit DIR]
+
+The two install scripts (setup-reviewer.sh, setup-key-boundary.sh) show a plan
+and ask `y`. What they show is decided by comparing the installed files with
+the canonical tree, not by the commit log. This tool does the same comparison
+read-only, so the person who types the sudo line knows beforehand which files
+will differ, which script will be called and how many `y` prompts come.
+
+What is derived from the scripts (no hand-kept list): the files copied
+(LIB_FILES), the two generated config files (their heredocs and the
+assignments they use), the registry copy and its source, the project id the
+registry copy is installed for, the check that decides whether the token
+script is swapped too, and the number of `confirm` calls.
+
+What is never read: the leak-words file (a values file) and any key. Only its
+name is listed, as "cannot be foretold". sudoers files are generated and root
+0440; they do not decide a `y` and are listed as not compared.
+
+A file that cannot be read stops the run (exit 3): it is never taken as equal.
+Exit 0 = foretold, 2 = the scripts could not be read the expected way,
+3 = something could not be read.
+
+--root DIR   prefix for the installed paths (tests; default empty = the real ones)
+--repo DIR   the canonical tree (default: the tree this tool sits in)
+--diff       also print unified diffs of the files that differ (not the opaque ones)
+--emit DIR   write what the scripts would install now (the files it compares, never the
+             values file) under DIR, at their installed paths. For building a test root.
+"""
+import difflib
+import getpass
+import hashlib
+import os
+import re
+import subprocess
+import sys
+import tempfile
+
+sys.dont_write_bytecode = True
+
+OPAQUE_NAMES = ("review-leak-words.txt",)  # never opened; judged by name in the script
+
+
+class Stop(Exception):
+    def __init__(self, msg, code=2):
+        super().__init__(msg)
+        self.code = code
+
+
+def read_bytes(path):
+    try:
+        with open(path, "rb") as f:
+            return f.read()
+    except FileNotFoundError:
+        return None
+    except PermissionError:
+        raise Stop("cannot read (permission): %s" % path, 3)
+    except OSError as e:
+        raise Stop("cannot read: %s (%s)" % (path, e.strerror), 3)
+
+
+def sha(b):
+    return hashlib.sha256(b).hexdigest()
+
+
+# ---------------------------------------------------------------- reading the scripts
+
+def func_body(text, name):
+    m = re.search(r"^%s\(\) \{\n(.*?)^\}\n" % re.escape(name), text, re.S | re.M)
+    if not m:
+        raise Stop("function %s not found in the script" % name)
+    return m.group(1)
+
+
+def assignments(text):
+    """NAME=value (quoted or bare) lines, first one wins."""
+    out = {}
+    for m in re.finditer(r'^\s*([A-Z][A-Z0-9_]*)=(?:"([^"\n]*)"|([^\s"\'$(][^\s]*|\$[A-Za-z_{][^\s]*))', text, re.M):
+        name, quoted, bare = m.group(1), m.group(2), m.group(3)
+        out.setdefault(name, quoted if quoted is not None else bare)
+    return out
+
+
+def expand(s, env):
+    def sub(m):
+        k = m.group(1) or m.group(2)
+        if k not in env:
+            raise Stop("cannot resolve $%s in the script" % k)
+        return expand(env[k], env)
+    return re.sub(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)", sub, s)
+
+
+def lib_files(text):
+    m = re.search(r"^LIB_FILES=\(\n(.*?)^\)", text, re.S | re.M)
+    if not m:
+        raise Stop("LIB_FILES not found in setup-reviewer.sh")
+    specs = []
+    for line in m.group(1).splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        mm = re.fullmatch(r'"([^|"]+)\|([0-7]+)\|([^|"]+)"', line)
+        if not mm:
+            raise Stop("LIB_FILES line not understood: %s" % line)
+        specs.append((mm.group(1), mm.group(3)))
+    if not specs:
+        raise Stop("LIB_FILES is empty")
+    return specs
+
+
+def heredoc(text, fname):
+    body = func_body(text, fname)
+    m = re.search(r"cat <<EOF\n(.*?)^EOF\n", body, re.S | re.M)
+    if not m:
+        raise Stop("no heredoc in %s" % fname)
+    return m.group(1)
+
+
+def single_quoted_var(text, name):
+    m = re.search(r"^%s='\n(.*?)^'\n" % re.escape(name), text, re.S | re.M)
+    if not m:
+        raise Stop("%s not found in setup-key-boundary.sh" % name)
+    return m.group(1)
+
+
+def count_confirms(text, fname):
+    n = len(re.findall(r"^\s+confirm\s*$", func_body(text, fname), re.M))
+    return n
+
+
+# ---------------------------------------------------------------- the preview
+
+def main(argv):
+    show_diff = False
+    emit = None
+    repo = os.path.realpath(os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", ".."))
+    root = ""
+    agent_user = os.environ.get("SUDO_USER") or getpass.getuser()
+    host = os.uname().nodename
+    it = iter(argv)
+    for a in it:
+        if a == "--diff":
+            show_diff = True
+        elif a in ("--repo", "--root", "--agent-user", "--host", "--emit"):
+            try:
+                v = next(it)
+            except StopIteration:
+                raise Stop("%s needs a value" % a)
+            if a == "--repo":
+                repo = os.path.realpath(v)
+            elif a == "--root":
+                root = v.rstrip("/")
+            elif a == "--emit":
+                emit = v.rstrip("/")
+            elif a == "--agent-user":
+                agent_user = v
+            else:
+                host = v
+        else:
+            raise Stop("usage: preview-install [--diff] [--repo DIR] [--root DIR] [--agent-user NAME] [--host NAME] [--emit DIR]")
+
+    sr_path = os.path.join(repo, "scripts/factory/setup-reviewer.sh")
+    kb_path = os.path.join(repo, "scripts/factory/setup-key-boundary.sh")
+    sr_b, kb_b = read_bytes(sr_path), read_bytes(kb_path)
+    if sr_b is None or kb_b is None:
+        raise Stop("the install scripts are not in %s" % repo)
+    sr, kb = sr_b.decode("utf-8"), kb_b.decode("utf-8")
+
+    # ---- names, from the scripts
+    senv = assignments(sr)
+    kenv = assignments(kb)
+    lib_dir = expand(senv["REAL_LIB"], senv) if "REAL_LIB" in senv else None
+    etc_dir = expand(senv["REAL_ETC"], senv) if "REAL_ETC" in senv else None
+    if not lib_dir or not etc_dir:
+        raise Stop("REAL_LIB / REAL_ETC not found in setup-reviewer.sh")
+    project = senv.get("PROJECT")
+    if not project:
+        raise Stop("PROJECT not found in setup-reviewer.sh")
+    reg_inst = expand(kenv["REAL_REG"], kenv) if "REAL_REG" in kenv else None
+    reg_src_expr = kenv.get("SRC_REG")
+    tok_inst = expand(kenv["REAL_TOKEN_BIN"], kenv) if "REAL_TOKEN_BIN" in kenv else None
+    tok_src_expr = kenv.get("SRC_TOKEN")
+    if not (reg_inst and reg_src_expr and tok_inst and tok_src_expr):
+        raise Stop("REAL_REG / SRC_REG / REAL_TOKEN_BIN / SRC_TOKEN not found in setup-key-boundary.sh")
+    reg_src = reg_src_expr.replace("$REPO/", "")
+    tok_src = tok_src_expr.replace("$REPO/", "")
+    gh_conf = re.search(r'^\s*GH_CONF="\$ETC_DIR/([^"]+)"', sr, re.M)
+    run_conf = re.search(r'^\s*RUN_CONF="\$ETC_DIR/([^"]+)"', sr, re.M)
+    words = re.search(r'^\s*REAL_WORDS=\$REAL_ETC/(\S+)', sr, re.M)
+    if not (gh_conf and run_conf and words):
+        raise Stop("conf / words names not found in setup-reviewer.sh")
+    if words.group(1) not in OPAQUE_NAMES:
+        raise Stop("the leak-words file is named %s; this tool does not know it as a values file" % words.group(1))
+
+    # ---- the flow, from the scripts
+    if "--add-project" not in func_body(sr, "apply_registry") or "REG_DIFFERS" not in func_body(sr, "preflight"):
+        raise Stop("setup-reviewer.sh no longer calls the boundary script on a registry difference")
+    y_reviewer = count_confirms(sr, "main")
+    y_boundary = count_confirms(kb, "run_add_project")
+    if y_reviewer < 1 or y_boundary < 1:
+        raise Stop("could not count the confirm prompts (reviewer %d, boundary %d)" % (y_reviewer, y_boundary))
+
+    # ---- generated config files
+    try:
+        import yaml
+    except ImportError:
+        raise Stop("python yaml is needed")
+    sb = read_bytes(os.path.join(repo, "config/settings.yaml"))
+    if sb is None:
+        raise Stop("config/settings.yaml is not in %s" % repo)
+    try:
+        g = yaml.safe_load(sb.decode("utf-8"))["cli"]["agents"]["gunshi"]
+        model, effort = g["model"], g["effort"]
+    except Exception:
+        raise Stop("cli.agents.gunshi model / effort not readable in config/settings.yaml")
+    cenv = dict(senv)
+    # init_env's REAL_* lines reference each other; setup-reviewer's own top-level names too
+    cenv.update({"MODEL": model, "EFFORT": effort, "AGENT_USER": agent_user,
+                 "LEAK_IDENTITIES": "%s,%s" % (agent_user, host)})
+    gh_text = expand(heredoc(sr, "gh_conf_content"), cenv).encode()
+    run_text = expand(heredoc(sr, "run_conf_content"), cenv).encode()
+
+    entries = []  # (label, installed path, new bytes, kind)
+
+    def add(label, installed, new_bytes, kind="file"):
+        entries.append((label, root + installed, new_bytes, kind))
+
+    # canonical files copied into the lib dir
+    for name, src in lib_files(sr):
+        b = read_bytes(os.path.join(repo, src))
+        if b is None:
+            raise Stop("canonical file missing: %s" % src)
+        add(name, "%s/%s" % (lib_dir, name), b)
+    add(gh_conf.group(1), "%s/%s" % (etc_dir, gh_conf.group(1)), gh_text, "generated")
+    add(run_conf.group(1), "%s/%s" % (etc_dir, run_conf.group(1)), run_text, "generated")
+
+    # registry copy
+    reg_new = read_bytes(os.path.join(repo, reg_src))
+    if reg_new is None:
+        raise Stop("canonical registry missing: %s" % reg_src)
+    reg_label = os.path.basename(reg_inst)
+    tok_new = read_bytes(os.path.join(repo, tok_src))
+    if tok_new is None:
+        raise Stop("canonical token script missing: %s" % tok_src)
+
+    if emit is not None:
+        for _label, path, b, _kind in entries + [(reg_label, root + reg_inst, reg_new, "registry"),
+                                                  (os.path.basename(tok_inst), root + tok_inst, tok_new, "token")]:
+            dst = emit + path[len(root):]
+            os.makedirs(os.path.dirname(dst), exist_ok=True)
+            with open(dst, "wb") as f:
+                f.write(b)
+        print("emitted %d files under %s" % (len(entries) + 2, emit))
+        return 0
+
+    reg_old = read_bytes(root + reg_inst)
+    if reg_old is None:
+        raise Stop("the key boundary is not installed (no registry copy): %s" % (root + reg_inst))
+    reg_differs = reg_old != reg_new
+    if reg_differs:
+        entries.append((reg_label, root + reg_inst, reg_new, "registry"))
+
+    # the token script is swapped only when the installed one cannot read the project's entry
+    scripts = [os.path.basename(sr_path)]
+    token_swapped = False
+    if reg_differs:
+        scripts.append(os.path.basename(kb_path))
+        tok_old = read_bytes(root + tok_inst)
+        if tok_old is None:
+            raise Stop("the key boundary is not installed (no token script): %s" % (root + tok_inst))
+        if tok_old != tok_new:
+            reader = single_quoted_var(kb, "REGISTRY_PY")
+            with tempfile.NamedTemporaryFile("wb") as tf:
+                tf.write(reg_new)
+                tf.flush()
+                r = subprocess.run([sys.executable, "-I", "-c", reader, root + tok_inst, tf.name, project],
+                                   stdin=subprocess.DEVNULL, capture_output=True, text=True)
+            if r.returncode != 0:
+                token_swapped = True
+                entries.append((os.path.basename(tok_inst), root + tok_inst, tok_new, "token"))
+
+    # ---- compare
+    diffs, rows, unreadable = [], [], []
+    for label, path, new, kind in entries:
+        try:
+            old = read_bytes(path)
+        except Stop as e:
+            unreadable.append(str(e))
+            rows.append((label, "UNREADABLE", None, None, kind))
+            continue
+        if old is None:
+            state = "new"
+        elif old == new:
+            state = "same"
+        else:
+            state = "DIFFERS"
+        if state != "same":
+            diffs.append((label, state, old, new, kind))
+        rows.append((label, state, sha(old) if old is not None else None, sha(new), kind))
+
+    print("preview-install  repo=%s  root=%s" % (repo, root or "(real paths)"))
+    print("flow: %s asks %d y; %s%s" % (
+        scripts[0], y_reviewer,
+        ("%s --add-project %s asks %d more y (registry copy differs)" % (scripts[1], project, y_boundary)) if reg_differs
+        else "registry copy is the same: the boundary script is not called",
+        ("; the token script is swapped too (the installed one cannot read the %s entry)" % project) if token_swapped else ""))
+    for label, state, so, sn, kind in rows:
+        print("  %-10s %-24s %s" % (state, label, "[%s]" % kind if kind != "file" else ""))
+    print("  not compared: %s (the values file: never opened, name only; whether it differs cannot be foretold; no y depends on it)"
+          % words.group(1))
+    print("  not compared: sudoers files (generated, root 0440, no y depends on them)")
+    print("  not compared: the key file and the reviewer's Claude Code install (root/0700 homes; no y depends on them)")
+
+    if unreadable:
+        for u in unreadable:
+            print("STOP: %s" % u)
+        print("unreadable: %d  -> cannot foretell (nothing was taken as equal)" % len(unreadable))
+        return 3
+
+    if show_diff:
+        for label, state, old, new, kind in diffs:
+            print("\n--- diff: %s (%s)" % (label, state))
+            if old is None:
+                print("(new file, %d bytes)" % len(new))
+                continue
+            try:
+                a, b = old.decode("utf-8").splitlines(True), new.decode("utf-8").splitlines(True)
+            except UnicodeDecodeError:
+                print("(binary: sha256 %s -> %s)" % (sha(old), sha(new)))
+                continue
+            sys.stdout.writelines(difflib.unified_diff(a, b, "installed", "canonical", n=2))
+
+    ys = y_reviewer + (y_boundary if reg_differs else 0)
+    names = [d[0] for d in diffs]
+    print("")
+    if not diffs:
+        print("nothing differs: no install line is needed (typing it anyway would ask %d y)" % ys)
+        print("diffs: 0  files: -  scripts: -  y-prompts: 0")
+        return 0
+    print("diffs: %d  files: %s  scripts: %s  y-prompts: %d" % (
+        len(diffs), ", ".join(names), ", ".join(scripts), ys))
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main(sys.argv[1:]))
+    except Stop as e:
+        print("preview-install: %s" % e, file=sys.stderr)
+        sys.exit(e.code)
