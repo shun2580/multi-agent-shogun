@@ -1,10 +1,12 @@
 #!/usr/bin/python3 -I
 """pr-write: open a pull request of a factory product, change its body or base, or close it.
+It also replaces the body of a contract issue (edit-issue-body).
 
 Usage: pr-write <project_id> open <head branch> <title file> <body file> [--base <branch>]
        pr-write <project_id> retarget <PR number> <branch>
        pr-write <project_id> edit-body <PR number> <body file>
        pr-write <project_id> close <PR number> <note file>
+       pr-write <project_id> edit-issue-body <issue number> <body file>
 
   open       open a pull request from the head branch into the 'default_branch'
              of the registry. Only a contract branch is accepted as the head:
@@ -19,6 +21,15 @@ Usage: pr-write <project_id> open <head branch> <title file> <body file> [--base
              is not closed. Why it is closed is not written as a comment: the
              new body is the present body, '\\n\\n---\\n\\n' and the note, and one
              request sends that body together with the state 'closed'.
+  edit-issue-body
+             replace the body of an open contract issue (an issue with the
+             'contract' label, not a pull request) that the GitHub App created.
+             When the issue carries the 'approved' label, that label is removed
+             first and the removal is read back; if it cannot be removed (or the
+             read back still shows it) the body is not written. So a body that
+             changed after the approval is never approved by that approval: the
+             label has to be set again by a person who has read the new body.
+             The body must pass the same leak gate as a pull request body.
 
 Comments on a pull request are not written here: the reviewer writes them with
 the result of a review (scripts/factory/request-review,
@@ -41,10 +52,13 @@ read or judged stops here (fail-closed):
     was opened by the Bot account of that GitHub App and its state is 'open'
   - retarget: the present base of the pull request can be read
   - close: the pull request is not merged
+  - edit-issue-body: the issue belongs to that repository, is not a pull
+    request, was created by the Bot account of that GitHub App, is open and has
+    the 'contract' label
 
 After the write, what was written is read back with GET: its author must be the
 GitHub App, and the title, body and base (open), the base (retarget) or the body
-(edit-body, close) must be what was sent; close also expects the state 'closed'
+(edit-body, close, edit-issue-body) must be what was sent; close also expects the state 'closed'
 and merged false. If not, this fails and says that the write was made; nothing
 is sent a second time.
 
@@ -52,7 +66,10 @@ GitHub is read and written only through scripts/factory/gh-factory (a
 short-lived GitHub App token).
 
 On success the only line on standard output is '<number> <url>' (close:
-'<number> <url> closed'). retarget prints two lines instead: 'before <branch>'
+'<number> <url> closed'). edit-issue-body prints '<issue number> <sha256> approved-removed=<yes|no>': the
+sha256 (hex) of the body read back from GitHub, with line ends as LF and without
+trailing newlines, which is also the sha256 of the body file in that form.
+retarget prints two lines instead: 'before <branch>'
 and 'after <branch>' (the base before the change and the base read back).
 
 Overrides for tests: SHOGUN_FACTORY_REGISTRY (same variable as worktree.sh) and
@@ -61,6 +78,7 @@ SHOGUN_LEAK_WORDS_FILE (same variable as leak_gate.py).
 Exit status: 0 = written / 1 = stopped or incomplete ('ERROR: ...' on standard
 error) / 2 = wrong usage.
 """
+import hashlib
 import importlib.util
 import json
 import os
@@ -76,10 +94,13 @@ USAGE = (
     "usage: %(name)s <project_id> open <head branch> <title file> <body file> [--base <branch>]\n"
     "       %(name)s <project_id> retarget <PR number> <branch>\n"
     "       %(name)s <project_id> edit-body <PR number> <body file>\n"
-    "       %(name)s <project_id> close <PR number> <note file>"
+    "       %(name)s <project_id> close <PR number> <note file>\n"
+    "       %(name)s <project_id> edit-issue-body <issue number> <body file>"
 ) % {"name": NAME}
 # subcommand -> number of arguments after it
-COMMANDS = {"open": 3, "edit-body": 2, "close": 2, "retarget": 2}
+COMMANDS = {"open": 3, "edit-body": 2, "close": 2, "retarget": 2, "edit-issue-body": 2}
+CONTRACT_LABEL = "contract"
+APPROVED_LABEL = "approved"
 MAX_TITLE = 200  # characters
 MAX_BODY = 60000  # bytes
 MAX_NOTE = 2000  # bytes
@@ -141,7 +162,8 @@ def parse_args(argv):
         rest.append(base)
     else:
         if not PR_NUMBER_RE.fullmatch(rest[0]):
-            raise Usage("the PR number must be a positive integer")
+            raise Usage("the %s number must be a positive integer"
+                    % ("issue" if command == "edit-issue-body" else "PR"))
         rest[0] = int(rest[0])
     return project_id, command, rest
 
@@ -442,6 +464,114 @@ def close_pull(project_id, owner, repo, app_login, number, note_file):
     return "%d %s closed" % (number, url)
 
 
+def api_delete(project_id, path):
+    """Send one DELETE (no body). The response is not used; it must be JSON."""
+    what = "DELETE %s" % path
+    out = run_gh(project_id, ["--method", "DELETE", path], None, what)
+    try:
+        json.loads(out.decode("utf-8"))
+    except (UnicodeError, ValueError):
+        raise Stop("%s: the response is not JSON" % what)
+
+
+def label_names(issue):
+    """Return the set of label names of an issue, or None if they cannot be read."""
+    labels = issue.get("labels")
+    if not isinstance(labels, list):
+        return None
+    names = set()
+    for label in labels:
+        name = label.get("name") if isinstance(label, dict) else None
+        if not isinstance(name, str):
+            return None
+        names.add(name)
+    return names
+
+
+def check_issue(project_id, owner, repo, number, app_login):
+    """Read the issue that is about to be written to and judge it.
+
+    Return the issue as read, its URL and the set of its label names.
+    """
+    path = "repos/%s/%s/issues/%d" % (owner, repo, number)
+    issue = api_get(project_id, path)
+    if issue.get("number") != number:
+        raise Stop("the response for %s is not issue #%d" % (path, number))
+    url = issue.get("html_url")
+    prefix = "https://github.com/%s/%s/issues/%d" % (owner, repo, number)
+    if not isinstance(url, str) or url.lower() != prefix.lower():
+        raise Stop("issue #%d does not belong to %s/%s (or the response has no usable URL)" % (number, owner, repo))
+    if "pull_request" in issue:
+        raise Stop("#%d is a pull request, not an issue (use edit-body)" % number)
+    if login_of(issue) != app_login:
+        raise Stop("issue #%d was not created by %s" % (number, app_login))
+    if issue.get("state") != "open":
+        raise Stop("issue #%d is not open" % number)
+    names = label_names(issue)
+    if names is None:
+        raise Stop("the labels of issue #%d cannot be read" % number)
+    if CONTRACT_LABEL not in names:
+        raise Stop("issue #%d does not have the '%s' label" % (number, CONTRACT_LABEL))
+    return issue, url, names
+
+
+def sha256_of(text):
+    plain = text.replace("\r\n", "\n").rstrip("\n")
+    return hashlib.sha256(plain.encode("utf-8")).hexdigest()
+
+
+def patch_issue(project_id, path, number, body):
+    """Send one PATCH to an issue. It is not repeated."""
+    try:
+        issue = api_write(project_id, "PATCH", path, {"body": body})
+        if issue.get("number") != number:
+            raise Stop("PATCH %s: the response is not issue #%d" % (path, number))
+    except Stop as reason:
+        raise unsure_write(reason, "issue #%d" % number)
+
+
+def edit_issue_body(project_id, owner, repo, app_login, number, body_file):
+    body = read_body(body_file)
+    check_leaks([("body", body)])
+    url, names = check_issue(project_id, owner, repo, number, app_login)[1:]
+    path = "repos/%s/%s/issues/%d" % (owner, repo, number)
+    removed = APPROVED_LABEL in names
+    if removed:
+        # the approval belongs to the body that was read: remove it before the body changes
+        try:
+            api_delete(project_id, "%s/labels/%s" % (path, APPROVED_LABEL))
+            after = label_names(api_get(project_id, path))
+            if after is None or APPROVED_LABEL in after:
+                raise Stop("the label is still on the issue (or its labels cannot be read)")
+        except Stop as reason:
+            raise Stop("the '%s' label of issue #%d could not be removed, so the body was not written: %s "
+                       "(the label may have been removed: check issue #%d)"
+                       % (APPROVED_LABEL, number, reason, number))
+    try:
+        patch_issue(project_id, path, number, body)
+    except Stop as reason:
+        if removed:
+            raise Stop("%s (the '%s' label was removed before this write)" % (reason, APPROVED_LABEL))
+        raise
+    digest = []
+
+    def check():
+        item = api_get(project_id, path)
+        if login_of(item) != app_login:
+            raise Stop("GET %s: not as expected: author" % path)
+        read = item.get("body")
+        if not same_text(read, body):
+            raise Stop("GET %s: not as expected: body" % path)
+        if removed:
+            after = label_names(item)
+            if after is None or APPROVED_LABEL in after:
+                raise Stop("GET %s: not as expected: the '%s' label is on the issue again" % (path, APPROVED_LABEL))
+        digest.append(sha256_of(read))
+
+    after_write("the body of issue #%d was replaced (%s)" % (number, url), check)
+    return "%d %s approved-removed=%s" % (number, digest[0], "yes" if removed else "no")
+
+
 def pr_write(project_id, command, arguments):
     registry = os.environ.get("SHOGUN_FACTORY_REGISTRY") \
         or os.path.join(BASE_ROOT, "config", "projects.yaml")
@@ -452,6 +582,8 @@ def pr_write(project_id, command, arguments):
         return retarget(project_id, owner, repo, base, app_login, *arguments)
     if command == "close":
         return close_pull(project_id, owner, repo, app_login, *arguments)
+    if command == "edit-issue-body":
+        return edit_issue_body(project_id, owner, repo, app_login, *arguments)
     return edit_body(project_id, owner, repo, app_login, *arguments)
 
 

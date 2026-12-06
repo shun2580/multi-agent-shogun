@@ -221,6 +221,7 @@ scripts/seo_qc.sh
 !tests/factory/ai_review.bats
 !scripts/factory/pr-write
 !tests/factory/pr_write.bats
+!tests/factory/pr_write_issue.bats
 !scripts/factory/review-gh
 !tests/factory/review_gh.bats
 !scripts/factory/schedule-daily
