@@ -510,3 +510,138 @@ PY
     grep -q "NO RUN" "$FAKE_NTFY_LOG"
     grep -q "disabled_inactivity" "$FAKE_NTFY_LOG"
 }
+
+# --- schedule_expected of the registry: a product that is to have a schedule is told when it has none ----------
+
+# set_expected '<line>': the registry holds demo with this extra line (empty: no mark at all).
+set_expected() {
+    {
+        printf 'projects:\n  - id: demo\n    factory: true\n    remote: "https://github.com/example-owner/demo-app.git"\n    default_branch: main\n'
+        [ -n "$1" ] && printf '    %s\n' "$1"
+        true
+    } > "$BASE/projects.yaml"
+}
+
+@test "expected true + no schedule in the file: NO SCHEDULE is told once, exit 1, no runs request" {
+    scenario demo none
+    set_workflow_file $'on:\n  push:\n  pull_request:\n'
+    set_expected 'schedule_expected: true'
+    run "$TOOL"
+    [ "$status" -eq 1 ]
+    [ "$(ntfy_count)" -eq 1 ]
+    grep -q "\[NO SCHEDULE\] demo daily run" "$FAKE_NTFY_LOG"
+    grep -q "schedule_expected" "$FAKE_NTFY_LOG"
+    grep -q "https://github.com/example-owner/demo-app/blob/main/.github/workflows/security.yml" "$FAKE_NTFY_LOG"
+    run ! grep -q '/runs' "$FAKE_GHF_LOG"
+}
+
+@test "expected true + no schedule: the same condition is told once per day, as day N later" {
+    scenario demo none
+    set_workflow_file $'on: push\n'
+    set_expected 'schedule_expected: true'
+    run "$TOOL"
+    [ "$(ntfy_count)" -eq 1 ]
+    run "$TOOL"
+    [ "$status" -eq 1 ]
+    [ "$(ntfy_count)" -eq 1 ]
+    SHOGUN_SCHEDULE_WATCH_NOW="2026-12-07T12:00:00Z" run "$TOOL"
+    [ "$(ntfy_count)" -eq 2 ]
+    tail -1 "$FAKE_NTFY_LOG" | grep -q "(day 2)"
+}
+
+@test "expected true + no schedule: --dry-run prints the message and sends nothing" {
+    scenario demo none
+    set_workflow_file $'on: push\n'
+    set_expected 'schedule_expected: true'
+    run "$TOOL" --dry-run
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"DRY-RUN would send: [NO SCHEDULE] demo daily run"* ]]
+    [ "$(ntfy_count)" -eq 0 ]
+    [ ! -e "$(STATE)" ]
+}
+
+@test "expected true + a schedule in the file: the runs are read as before (green is silent, no run is NO RUN)" {
+    scenario demo green
+    set_expected 'schedule_expected: true'
+    run "$TOOL"
+    [ "$status" -eq 0 ]
+    [ "$(ntfy_count)" -eq 0 ]
+    grep -q '/runs' "$FAKE_GHF_LOG"
+    scenario demo none
+    run "$TOOL"
+    [ "$status" -eq 1 ]
+    grep -q "NO RUN" "$FAKE_NTFY_LOG"
+}
+
+@test "expected true: a schedule that comes back clears the NO SCHEDULE state" {
+    scenario demo green
+    set_workflow_file $'on: push\n'
+    set_expected 'schedule_expected: true'
+    run "$TOOL"
+    [ "$(ntfy_count)" -eq 1 ]
+    set_workflow_file $'on:\n  schedule:\n    - cron: "0 0 * * *"\n'
+    run "$TOOL"
+    [ "$status" -eq 0 ]
+    run ! grep -q '"key"' "$(STATE)"
+}
+
+@test "expected false + no schedule: skipped as before, silent, exit 0" {
+    scenario demo none
+    set_workflow_file $'on: push\n'
+    set_expected 'schedule_expected: false'
+    run "$TOOL"
+    [ "$status" -eq 0 ]
+    [ "$(ntfy_count)" -eq 0 ]
+    [[ "$output" == *"demo: no schedule in security.yml on main; skipped"* ]]
+}
+
+@test "expected false + a schedule in the file: the runs are read as before" {
+    scenario demo green
+    set_expected 'schedule_expected: false'
+    run "$TOOL"
+    [ "$status" -eq 0 ]
+    grep -q '/runs' "$FAKE_GHF_LOG"
+}
+
+@test "no mark + no schedule: skipped as before (absent is read as false)" {
+    scenario demo none
+    set_workflow_file $'on: push\n'
+    set_expected ''
+    run "$TOOL"
+    [ "$status" -eq 0 ]
+    [ "$(ntfy_count)" -eq 0 ]
+    [[ "$output" == *"; skipped"* ]]
+}
+
+@test "no mark + a schedule in the file: the runs are read as before" {
+    scenario demo green
+    set_expected ''
+    run "$TOOL"
+    [ "$status" -eq 0 ]
+    grep -q '/runs' "$FAKE_GHF_LOG"
+}
+
+@test "a broken mark (string, number, empty, list) is told as UNREADABLE, with a schedule or without" {
+    for mark in 'schedule_expected: "true"' 'schedule_expected: yes_please' 'schedule_expected: 1' \
+                'schedule_expected:' 'schedule_expected: [true]'; do
+        for text in $'on: push\n' $'on:\n  schedule:\n    - cron: "0 0 * * *"\n'; do
+            rm -f "$FAKE_NTFY_LOG" "$(STATE)"
+            scenario demo green
+            set_workflow_file "$text"
+            set_expected "$mark"
+            run "$TOOL"
+            [ "$status" -eq 1 ]
+            [ "$(ntfy_count)" -eq 1 ]
+            grep -q "UNREADABLE" "$FAKE_NTFY_LOG"
+            grep -q "schedule_expected of the registry is not true or false" "$FAKE_NTFY_LOG"
+        done
+    done
+}
+
+@test "a broken mark makes no request to GitHub at all" {
+    scenario demo green
+    set_expected 'schedule_expected: maybe'
+    run "$TOOL"
+    [ "$status" -eq 1 ]
+    [ ! -s "$FAKE_GHF_LOG" ]
+}

@@ -23,6 +23,14 @@ only, the workflow and its latest runs of event=schedule, and judges:
               If the file cannot be read, is not YAML, or its `on` is of a form not known, this is `unreadable`
               (told), never `skipped`: only a file that was read and plainly has no schedule is skipped.
               A workflow that has a schedule but no run is still `no run`.
+  no schedule the registry says the product is to have a schedule (`schedule_expected: true`) and the workflow
+              file has none -> ntfy ("NO SCHEDULE"). This closes the one quiet way out: a change of the workflow
+              file that only removes the schedule must not silence the last watcher of the daily run.
+
+`schedule_expected` of the product in the registry: true / false; absent is read as false (the behaviour above:
+no schedule is skipped). Any other value (a string, a number, an empty value) is `unreadable` (told) as a typing
+error of the registry, whatever the workflow file holds. WHEN a product's main gets its schedule (peak-sim: when
+the pull request of #10 is merged), set `schedule_expected: true` for it in config/projects.yaml.
 
 Which workflow: `schedule_workflow` of the product in the registry, else security.yml (the name of the template
 templates/factory-product/repo/.github/workflows/security.yml; --workflow overrides both). The age limit is a flat
@@ -190,9 +198,22 @@ def workflow_declares_schedule(project, repo, workflow, branch):
     return declares_schedule(found[0])
 
 
+def schedule_expected(entry):
+    """The `schedule_expected` mark of a product: True or False; absent is False. Any other value is a typing error
+    of the registry and raises Unreadable (the closed side)."""
+    if "schedule_expected" not in entry:
+        return False
+    value = entry["schedule_expected"]
+    if value is True or value is False:
+        return value
+    raise Unreadable("schedule_expected of the registry is not true or false")
+
+
 def judge(entry, workflow, max_age_hours, now):
-    """Returns (kind, key, text). kind: green | red | norun | unreadable | pending | skipped. text: the part after the product."""
+    """Returns (kind, key, text). kind: green | red | norun | unreadable | pending | skipped | noschedule.
+    text: the part after the product."""
     project = entry["id"]
+    expected = schedule_expected(entry)
     repo = repo_of(entry)
     base = "repos/%s/actions/workflows/%s" % (repo, workflow)
     page_url = "https://github.com/%s/actions/workflows/%s" % (repo, workflow)
@@ -209,6 +230,11 @@ def judge(entry, workflow, max_age_hours, now):
     if not (isinstance(branch, str) and re.fullmatch(r"[A-Za-z0-9._/-]+", branch)):
         branch = None
     if not workflow_declares_schedule(project, repo, workflow, branch):
+        if expected:
+            return ("noschedule", "noschedule:expected",
+                    "%s on %s has no schedule, but the registry says it should have one (schedule_expected) %s" %
+                    (workflow, branch or "the default branch",
+                     "https://github.com/%s/blob/%s/.github/workflows/%s" % (repo, branch or "HEAD", workflow)))
         return ("skipped", "", "no schedule in %s on %s; skipped" % (workflow, branch or "the default branch"))
 
     query = "?event=schedule&per_page=%d" % PER_PAGE
@@ -365,7 +391,7 @@ def main():
         day_number = (today - since_date).days + 1
         already_today = same and previous.get("last_sent") == today.isoformat()
 
-        label = {"red": "RED", "norun": "NO RUN", "unreadable": "UNREADABLE"}[kind]
+        label = {"red": "RED", "norun": "NO RUN", "unreadable": "UNREADABLE", "noschedule": "NO SCHEDULE"}[kind]
         message = "[%s] %s daily run: %s" % (label, project, text)
         if day_number > 1:
             message += " (day %d)" % day_number
