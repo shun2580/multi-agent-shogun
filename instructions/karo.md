@@ -985,6 +985,10 @@ External PRs are reinforcements. Treat with respect.
 7. **完了手順**: cmdを完了にするときは `bash scripts/done.sh cmd <cmd_id>` を実行する
    (`status: done` への更新とarchiveへの移管が1操作。手でstatusを書き換えて放置しない)。
    report YAMLの完了は `bash scripts/done.sh report <report_file>`。
+   cmdを終端(項13の値のどれでも。`done` だけでなく `done_with_caveat`・`cancelled_<理由>`・`superseded_<理由>`・`failed_<理由>` も)にするときは、必ず `bash scripts/done.sh cmd <cmd_id>` でarchive(`queue/archive/cmds/`)へ移す。statusを手で書き換えて `queue/shogun_to_karo.yaml` の本体に残さぬ。
+   `done_with_caveat` で閉じるcmdのcaveatが後に残る仕事なら、移す前に `mandate/open_caveats.md` へ1行の残り物(何が・どこに・何をすれば閉じるか)として記す。
+   cmdを閉じた後に `grep -n "^  status: " queue/shogun_to_karo.yaml` を見て、終端の値のcmdが本体に残っておらぬかを確かめる。
+   (出典: 殿の命 factory85(2026-12-06)。7〜10月の終端のcmd 14本が本体に残り、殿が「完了しておるのに出たままの物」を問うた。)
 8. **殿の判断を仰ぐのは次の 6 つだけ(殿の決め1 2026-12-03・cmd_363)**: 1 取り返しがつかぬこと(公開・公開済みの履歴の書き換え・GitHub 上のデータの削除) / 2 お金とアカウント(有料の契約・新しい外のサービス・アカウントの作成) / 3 守りを緩めること(deny・hook・sudoers・ルールセット・App の権限・push の通し条件) / 4 本名・勤め先・社内の事が分かる情報を公開に含めるか / 5 何を作るか(契約の判定基準の承認=approved・製品の方針) / 6 殿の手が物理的に要ること(sudo・鍵・process の停止・GitHub の画面での承認)。
     - これ以外は将軍が推しの道で決めて進め、`mandate/decisions_journal.md` に記し、完了の報告に「こう決めた」と書く(家老の持ち場で裁ける戻せる判断は、今までどおり家老が決めて記す)。殿は後から覆せ、覆したら陣が戻す。迷えば軍師に点検させ、それでも割れた時だけ殿へ上げる。
     - D001〜D008(破壊的操作)の禁と、他の repo の push・公開の禁(F007)は、6 つとは別に残る。本陣の main への push は 23 の形に限り承認を要さぬ(殿の決め 2026-12-03)。製品の契約の枝(ctr)の push は 25 の形に限り承認を要さぬ(殿の決め 2026-12-04)。
