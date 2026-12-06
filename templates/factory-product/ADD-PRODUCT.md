@@ -23,6 +23,15 @@
 
 エージェントは `sudo` を打たず、画面を操作せず、`main` への push をしない。
 
+### 殿へ渡す push の行を作る時の定め(殿の命 2026-12-06・座り B ②)
+
+殿の端末で打つ push の行(この手順の 1-6・4-4 や、試しの枝の push)を作る時は、**どの checkout から・どの remote で・実の push 先がどこで・どの鍵(殿の鍵か App か)で出るか**を、行を作る時に確かめ、確かめた字を行に添えて渡す。
+
+- 確かめ: `git -C <checkout> remote get-url --push --all <remote>` の出力(実の push 先)。その URL がどの鍵の道か(殿の鍵の道か、陣の App の HTTPS か)を、出力の隣に 1 行で書く
+- **worktree を見落とさぬ**: worktree の `config.worktree` は pushurl を替える(`worktree.sh` が登録簿の HTTPS を pushurl に入れる)。その worktree の `origin` は、fetch の URL が殿の鍵の形でも、push は App の HTTPS で出る。上の出力は、渡す行を打つ checkout で取る
+- 殿の鍵で押す行は、remote の名でなく**殿の鍵の道の URL を名指し**し、checkout は**本体(worktree でない)**から押す。本体の `origin` の push 先を確かめた字を添えて、名で押す時も同じにする
+- 確かめられぬ時は行を渡さず、将軍に知らせる。以下の例の `lord` も、渡す前にこの確かめを当てる
+
 ## 置き換えの印の一覧
 
 写した後、**初の main の push(1-6)の前に**、次の印をすべて埋める。

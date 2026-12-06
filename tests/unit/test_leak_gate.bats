@@ -360,3 +360,126 @@ EOF
     ! grep -q -i -F -- "$USER_NAME" "$COMMON_DIR/leak_gate.py"
     ! grep -q -i -F -- "$HOST_NAME" "$COMMON_DIR/leak_gate.py"
 }
+
+# ---- cmd_401 subtask_401a: 送り先が URL の時に全履歴を読まぬ・読む commit 数の上限 ----
+# 上限は SHOGUN_LEAK_MAX_COMMITS で下げて試す(既定は 200。環境変数は下げる向きにしか効かぬ)。
+
+published_history() { # $1=repo $2=本数 → 公開済みの履歴を作る(origin の追跡の枝も進む)
+    local i
+    for i in $(seq 1 "$2"); do commit_in "$1" "h$i.txt" "published $i" "h$i"; done
+    nohook_push "$1" origin main
+}
+
+@test "27) 送り先が URL(remote の URL と同じ場所): 公開済みを除き、新しい枝は自分の commit だけを読む" {
+    published_history "$PRODUCT" 6
+    export SHOGUN_LEAK_MAX_COMMITS=3
+    git -C "$PRODUCT" checkout -q -b feature/url
+    commit_in "$PRODUCT" u1.txt "clean" "u1"
+    run git -C "$PRODUCT" push "$PRODUCT.remote.git" feature/url
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"published commits taken from: origin"* ]]
+    [ "$(git -C "$PRODUCT.remote.git" rev-parse feature/url)" = "$(git -C "$PRODUCT" rev-parse HEAD)" ]
+}
+
+@test "27b) URL の末尾の / の違いは同じ場所と読む" {
+    published_history "$PRODUCT" 6
+    export SHOGUN_LEAK_MAX_COMMITS=3
+    git -C "$PRODUCT" checkout -q -b feature/slash
+    commit_in "$PRODUCT" u1.txt "clean" "u1"
+    run git -C "$PRODUCT" push "$PRODUCT.remote.git/" feature/slash
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"taken from: origin"* ]]
+}
+
+@test "27c) URL の送り先でも、公開済みの履歴にある語は責めず、新しい commit の語は止める" {
+    commit_in "$PRODUCT" old.txt "old $DUMMY_WORD" "old"
+    nohook_push "$PRODUCT" origin main
+    commit_in "$PRODUCT" bad.txt "new $DUMMY_WORD" "bad"
+    run git -C "$PRODUCT" push "$PRODUCT.remote.git" main
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"bad.txt:1"* ]]
+    [[ "$output" != *"old.txt"* ]]
+    assert_no_leak_in_output
+}
+
+@test "28) 送り先が remote の名: 今までどおり(名の追跡の枝で除く・知らせは出ぬ)" {
+    published_history "$PRODUCT" 6
+    export SHOGUN_LEAK_MAX_COMMITS=3
+    git -C "$PRODUCT" checkout -q -b feature/name
+    commit_in "$PRODUCT" n1.txt "clean" "n1"
+    run git -C "$PRODUCT" push origin feature/name
+    [ "$status" -eq 0 ]
+    [[ "$output" != *"published commits taken from"* ]]
+}
+
+@test "29) 合う remote が無い URL: 既知の remote 全部の追跡の枝で除き、その旨を知らせる" {
+    published_history "$PRODUCT" 6
+    git init -q --bare "$T/elsewhere.git"
+    export SHOGUN_LEAK_MAX_COMMITS=3
+    git -C "$PRODUCT" checkout -q -b feature/else
+    commit_in "$PRODUCT" e1.txt "clean" "e1"
+    run git -C "$PRODUCT" push "$T/elsewhere.git" feature/else
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"matches no remote"* ]]
+    [ "$(git -C "$T/elsewhere.git" rev-parse feature/else)" = "$(git -C "$PRODUCT" rev-parse HEAD)" ]
+}
+
+@test "30) 上限ちょうどは通り、超えると黙らず知らせて止まる(push は届かぬ)" {
+    export SHOGUN_LEAK_MAX_COMMITS=3
+    git -C "$PRODUCT" checkout -q -b feature/cap
+    for i in 1 2 3; do commit_in "$PRODUCT" "c$i.txt" "clean $i" "c$i"; done
+    run git -C "$PRODUCT" push origin feature/cap
+    [ "$status" -eq 0 ]
+    commit_in "$PRODUCT" c4.txt "clean 4" "c4"
+    commit_in "$PRODUCT" c5.txt "clean 5" "c5"
+    commit_in "$PRODUCT" c6.txt "clean 6" "c6"
+    commit_in "$PRODUCT" c7.txt "clean 7" "c7"
+    run git -C "$PRODUCT" push origin feature/cap
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"3 本を超える"* ]]
+    [ "$(git -C "$PRODUCT.remote.git" rev-parse feature/cap)" != "$(git -C "$PRODUCT" rev-parse HEAD)" ]
+}
+
+@test "31) 新しい枝で公開済みの印が無い(一度も繋がぬ remote): 全履歴を読まず、上限で止まる" {
+    published_history "$PRODUCT" 6
+    git init -q --bare "$T/mirror.git"
+    git -C "$PRODUCT" remote add mirror "$T/mirror.git"
+    export SHOGUN_LEAK_MAX_COMMITS=3
+    git -C "$PRODUCT" checkout -q -b feature/fresh
+    commit_in "$PRODUCT" f1.txt "clean" "f1"
+    run git -C "$PRODUCT" push mirror feature/fresh
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"3 本を超える"* ]]
+    run git -C "$T/mirror.git" rev-parse --verify -q refs/heads/feature/fresh
+    [ "$status" -ne 0 ]
+}
+
+@test "32) 上限を超える 1 回の push は、複数の ref にまたがっても全体の数で止まる" {
+    export SHOGUN_LEAK_MAX_COMMITS=3
+    git -C "$PRODUCT" checkout -q -b feature/m1
+    commit_in "$PRODUCT" m1a.txt "clean" "m1a"
+    commit_in "$PRODUCT" m1b.txt "clean" "m1b"
+    git -C "$PRODUCT" checkout -q -b feature/m2 main
+    commit_in "$PRODUCT" m2a.txt "clean" "m2a"
+    commit_in "$PRODUCT" m2b.txt "clean" "m2b"
+    run git -C "$PRODUCT" push origin feature/m1 feature/m2
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"3 本を超える"* ]]
+}
+
+@test "33) 環境変数は上限を上げられぬ(下げる向きにしか効かぬ)" {
+    run python3 -I -c "
+import os, sys
+sys.path.insert(0, '$COMMON_DIR')
+import leak_gate as g
+os.environ['SHOGUN_LEAK_MAX_COMMITS'] = '100000'
+assert g.max_commits() == g.MAX_PUSHED_COMMITS == 200
+os.environ['SHOGUN_LEAK_MAX_COMMITS'] = 'abc'
+assert g.max_commits() == 200
+os.environ['SHOGUN_LEAK_MAX_COMMITS'] = '0'
+assert g.max_commits() == 200
+os.environ['SHOGUN_LEAK_MAX_COMMITS'] = '5'
+assert g.max_commits() == 5
+"
+    [ "$status" -eq 0 ]
+}

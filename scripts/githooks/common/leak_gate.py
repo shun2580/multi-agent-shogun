@@ -24,6 +24,10 @@ What it looks at
     message of each commit in the pushed range, and the ref names.  The range is the same as the
     secret-value check: a new ref sends every commit the remote does not hold; an existing ref sends
     ``<remote sha>..<local sha>``.  Removed lines and unchanged lines are not looked at.
+    "Holds" means the remote-tracking refs of the destination.  When the push names a URL (git then gives the
+    URL as the remote name), the remotes whose URL is the same place are used; when none is, every remote's
+    tracking refs are (a note goes to stderr).  The gate never reads more than ``MAX_PUSHED_COMMITS`` commits:
+    a longer range stops the push with a message (cmd_401).
 
 What it looks for (three kinds, as in advisory-runbook-public tools/history_scan.py)
     ``internal-word``  words from a list kept OUTSIDE every repository (a list inside would be found by the scan).
@@ -97,9 +101,25 @@ BASE_ALLOWED_HITS: frozenset[tuple[str, str, str]] = frozenset(
 
 ZERO = re.compile(r"^0+$")
 
+# The most commits one push may send through the gate.  Reading a commit costs a diff each, so a range with no
+# published base (a new branch whose remote-tracking refs are missing, an unknown destination) used to run for
+# minutes without a word.  Past the limit the gate stops the push and says so (the safe direction).
+# 200: a contract branch or a feature branch sends a handful to a few dozen commits; 200 is a few times the
+# largest of those; 200 commits read in a few seconds (small commits) to about a minute (large ones).  SHOGUN_LEAK_MAX_COMMITS may only LOWER it (a test door).
+MAX_PUSHED_COMMITS = 200
+MAX_COMMITS_ENV = "SHOGUN_LEAK_MAX_COMMITS"
+
 
 class GateError(Exception):
     """The gate could not decide; the push is stopped (fail closed)."""
+
+
+class TooManyCommits(GateError):
+    """The push would send more commits than the gate reads (``limit``); the push is stopped."""
+
+    def __init__(self, limit: int) -> None:
+        super().__init__(f"more than {limit} commits")
+        self.limit = limit
 
 
 @dataclass(frozen=True)
@@ -309,8 +329,58 @@ def commit_findings(
     return out
 
 
-def pushed_commits(remote_name: str, local_sha: str, remote_sha: str) -> list[str]:
-    """The commits this push would send (same range as the secret-value check in common/pre-push)."""
+def max_commits() -> int:
+    """The commit limit: ``MAX_PUSHED_COMMITS``, or a smaller positive number from the environment."""
+    raw = os.environ.get(MAX_COMMITS_ENV, "")
+    if raw.isdigit() and 0 < int(raw) < MAX_PUSHED_COMMITS:
+        return int(raw)
+    return MAX_PUSHED_COMMITS
+
+
+def _same_place(url: str) -> str:
+    """A URL reduced for comparison: no user name or password, no trailing slash or ``.git``."""
+    u = url.strip()
+    m = re.match(r"^(([A-Za-z0-9+.-]+::)?[A-Za-z][A-Za-z0-9+.-]*://)([^/?#]*)(.*)$", u)
+    if m:
+        u = m.group(1) + m.group(3).rsplit("@", 1)[-1] + m.group(4)
+    else:
+        head = u.split("/", 1)[0]
+        if "@" in head and ":" in head.rsplit("@", 1)[-1]:
+            u = u[len(head.rsplit("@", 1)[0]) + 1 :]
+    u = u.rstrip("/")
+    return u[:-4] if u.endswith(".git") else u
+
+
+def published_exclusions(remote_name: str, url: str) -> tuple[list[str], str | None]:
+    """The rev-list arguments that name what the destination already holds, and a note when it is a guess.
+
+    git hands the hook the remote's NAME, or the URL itself when the push names a URL.  The remote-tracking
+    refs of a URL are not under any pattern, so ``--remotes=<URL>`` removed nothing and every commit of the
+    history was read.  A URL is therefore matched to the remotes whose fetch or push URL is the same place;
+    when none is, the tracking refs of every known remote are used (the commit limit still holds).
+    """
+    known = [r for r in git("remote").split("\n") if r]
+    if remote_name in known:
+        return [f"--remotes={remote_name}"], None
+    wanted = {_same_place(x) for x in (remote_name, url) if x}
+    matched: list[str] = []
+    for name in known:
+        urls: list[str] = []
+        for extra in ([], ["--push"]):
+            with contextlib.suppress(GateError):
+                urls += git("remote", "get-url", *extra, "--all", name).split("\n")
+        if any(u and _same_place(u) in wanted for u in urls):
+            matched.append(name)
+    if matched:
+        return [f"--remotes={n}" for n in matched], "destination is a URL; published commits taken from: " + ", ".join(matched)
+    return ["--remotes"], "destination is a URL that matches no remote; published commits taken from every remote"
+
+
+def pushed_commits(remote_name: str, local_sha: str, remote_sha: str, url: str = "") -> list[str]:
+    """The commits this push would send (same range as the secret-value check in common/pre-push).
+
+    At most ``max_commits()`` are read; a longer range raises ``TooManyCommits``.
+    """
     remote_known = False
     if not ZERO.match(remote_sha):
         try:
@@ -318,11 +388,18 @@ def pushed_commits(remote_name: str, local_sha: str, remote_sha: str) -> list[st
             remote_known = True
         except GateError:
             remote_known = False
+    excl, note = published_exclusions(remote_name, url)
+    if note:
+        sys.stderr.write(f"pre-push: {note}\n")
+    limit = max_commits()
+    args = ["rev-list", f"--max-count={limit + 1}", local_sha, "--not"]
     if remote_known:
-        args = ["rev-list", local_sha, "--not", remote_sha, f"--remotes={remote_name}"]
-    else:
-        args = ["rev-list", local_sha, "--not", f"--remotes={remote_name}"]
-    return [c for c in git(*args).split("\n") if c]
+        args.append(remote_sha)
+    args += excl
+    commits = [c for c in git(*args).split("\n") if c]
+    if len(commits) > limit:
+        raise TooManyCommits(limit)
+    return commits
 
 
 # ---------------------------------------------------------------- registry
@@ -433,7 +510,7 @@ def report(findings: Sequence[Finding], file=sys.stderr) -> None:
     )
 
 
-def cmd_check(remote_name: str) -> int:
+def cmd_check(remote_name: str, url: str = "") -> int:
     try:
         guarded = guarded_git_dirs()
         if not guarded:
@@ -456,13 +533,22 @@ def cmd_check(remote_name: str) -> int:
             for ref in dict.fromkeys([local_ref, remote_ref]):
                 for r in hits(ref, rules):
                     findings.append(Finding("", "ref name (withheld)", None, None, r.kind, r.name if r.secret else ""))
-            for sha in pushed_commits(remote_name, local_sha, remote_sha):
+            for sha in pushed_commits(remote_name, local_sha, remote_sha, url):
                 if sha in seen:
                     continue
                 seen.add(sha)
+                if len(seen) > max_commits():
+                    raise TooManyCommits(max_commits())
                 findings.extend(commit_findings(sha, rules, allowed))
         if base:  # dropped after the scan, so the name rules still mask paths shown in a report
             findings = [f for f in findings if f.kind != KIND_IDENTITY]
+    except TooManyCommits as exc:
+        sys.stderr.write(
+            f"pre-push: 拒否 — 送る commit が {exc.limit} 本を超えるため、内部語の関門は読み切らず push を止めます。\n"
+            "  公開済みの印(remote の追跡の枝)が無い新しい枝や、remote の名でない送り先で起きます。\n"
+            "  対処: remote の名で押す・先に fetch して追跡の枝を新しくする・押す範囲を分ける。\n"
+        )
+        return EXIT_BLOCK
     except GateError as exc:
         sys.stderr.write(f"pre-push: 内部語の関門が判断できないため push を拒否します ({exc})。\n")
         sys.stderr.write(
@@ -519,7 +605,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     except SystemExit:
         return EXIT_USAGE
     if args.cmd == "check":
-        return cmd_check(args.remote_name)
+        return cmd_check(args.remote_name, args.url)
     return cmd_scan(args.repo, args.revrange, args.words_file)
 
 
