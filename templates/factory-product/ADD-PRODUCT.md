@@ -335,6 +335,26 @@ App `shun2580-factory-reviewer` で 2-1 と同じ手。installation の ID が�
 - 一度も走っていない status を含む JSON が読み込めるかは確かめていない。**必須の 4 つのどれかが欠けて読み込まれたら、欠けたまま先へ進まず**、足してから保存する(画面の選びは直近に走った物に限られる見込み。その時は 4-3 の初の PR を出して一度走らせ、マージの前に足す)
 - 必須チェックや規則を減らす・迂回を足すのは 6 つの 3
 
+### 2-5. ctr-* のルールセットも作る(殿の画面)
+
+読み込む物は本陣の `templates/factory-product/ruleset-ctr.json`。2-4 と同じ手で、もう 1 つ読み込む。
+
+1. Settings → Rules → Rulesets →「New ruleset」→「Import a ruleset」→ `ruleset-ctr.json` を開く → 中身を確かめて「Create」〔S2〕
+2. 画面の値を JSON と突き合わせる
+
+| 画面の項目 | 期待 | JSON の鍵 |
+| --- | --- | --- |
+| Ruleset name | `ctr-no-force` | `name` |
+| Enforcement status | Active | `enforcement` |
+| Target branches | `refs/heads/ctr-*` | `conditions.ref_name.include` |
+| Block force pushes | 入(これだけ) | `non_fast_forward` |
+| Restrict deletions | 入れぬ(マージ後の枝の削除を妨げぬ) | ― |
+| Bypass list | 空 | `bypass_actors` |
+
+- 訳: 契約の枝(`ctr-*`)は、足軽の rebase の後の force を必ず落とす。2026-12-06、殿の端末から App の身元で契約の枝への force が通った事故があり、その塞ぎ(`docs/factory-design.md` の「決定済み」)
+- 迂回は空のまま(殿も App も force は通らぬ)。殿が契約の枝を force したい時の手順は `docs/factory-design.md` の同じ項に書いた
+- 作るのは殿の画面の手(6 つの 6)。押す前に殿の承認、作った後は App の `GET {r}/rulesets` で Active と `include` を照らす
+
 ## 3. 殿の sudo 1 行
 
 打つ場所は、エージェントの pane の外の端末(`docs/factory/setup-key-boundary.md`)。2 の画面の操作を済ませてから打つ。
@@ -521,6 +541,7 @@ echo "exit=$?"
 | 雛形 `templates/factory-product/repo/` | code からは呼ばれない。1-4 の写しの手 | 写した先で GitHub が `.github/` を読み、workflow が `scripts/ci/` を呼ぶ。審は base の `docs/review-checklist.md` を読む |
 | 雛形の形の試験 `tests/factory/product_template.bats` | 手で `bats` | 雛形の dir の file |
 | `ruleset-main.json` | code からは呼ばれない。画面の「Import a ruleset」(2-4) | ― |
+| `ruleset-ctr.json` | code からは呼ばれない。画面の「Import a ruleset」(2-5) | ― |
 | `--add-project` | 殿の手の 1 行だけ | 登録簿の正本。読み方は据え付け済みの `issue-token` |
 | 内部語の関門 `leak_gate.py` | git の push → 全リポジトリ共通の pre-push | 登録簿の正本の `factory: true` と `path`。登録簿に足すだけで効き、入れ直しは要らない |
 | 登録簿の正本 `config/projects.yaml` | 手で書く(1-3) | credential helper・`worktree.sh`・`assign-contract`・push の止めの hook・関門・`--add-project` |

@@ -119,6 +119,11 @@ GitHub など外部のサービスの使い方は、業界標準のベストプ�
   - 期限: 束に 90 日(`timestamp` から。例外と同じ規律)。残り 14 日(約 75 日目)から警告で、そこが束を読み直す時。空の束は切れぬ。PR と push では base の commit の負債と比べ、`limit` が上がる・新しい負債が入る(入れ替えを含む)・`limit` を下げずに `timestamp` を新しくする、は落とす=負債は下がる一方で、払った変更だけが時を買う。base に file が無い時は新しい束として比べぬ(初めて入れる時の 1 度だけ。持ち主が読む)
   - 減らす契約: 負債を初めて書く時に 1 本起こし、警告のたびにまた起こして `limit` 0 まで続ける(雛形の ADD-PRODUCT.md に書いた)。足す・`limit` を上げるのは守りを緩める側(6 つの 3)
   - 黙らせた件数と訳の内訳: `scripts/ci/check-code-exceptions.sh` が成功のたびに 1 行出す(`silenced: excepted with a reason N (訳の語ごと); known debt M (limit M, until 日付)`)。初めて走査を入れる変更の説明にこの行を貼る。peak-sim の中身の判じ(137 件のうち訳を書ける物・負債に回す物)は画面の Claude
+- 契約の枝 `ctr-*` に force を禁じるルールセットを足す(殿の画面の手、2026-12-06、cmd_401 の案 A・cmd_402・subtask_402a、`lord_reports` の lr_20261206_140902_2089。「殿の判断を仰ぐ 6 つ」の 3・6)
+  - 事故: 殿の端末から App の身元で、契約の枝への force が通った。エージェントの rebase の後の force を必ず落とす塞ぎが要る
+  - 殿が peak-sim の画面で作った: ルールセット `ctr-no-force`(id 28851296・Active・対象 `refs/heads/ctr-*`・規則は `non_fast_forward` だけ・迂回なし)。削除の禁は入れぬ(マージ後の枝の削除を妨げぬ)。家老が 2026-12-06 14:17 の GET で照らし済み
+  - 雛形の既定へ写した: `templates/factory-product/ruleset-ctr.json` と ADD-PRODUCT.md の 2-5。新しい製品も `ruleset-main.json` と並べて作る
+  - 殿が契約の枝を force したい時の手順: 画面の Rulesets で `ctr-no-force` を一時に Disabled にする → force する → すぐ Active に戻す → 戻したかを `GET {r}/rulesets` で照らす(Active と `include` が `refs/heads/ctr-*`)。Disabled の間は App の身元の force も通るゆえ、短く済ませる
 
 ### 対象範囲
 

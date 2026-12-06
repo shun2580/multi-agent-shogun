@@ -9,6 +9,7 @@
 | `README.md`(この file) | 写らぬ | 雛形の dir の地図 |
 | `ADD-PRODUCT.md` | 写らぬ | 製品を足す手順書(正本) |
 | `ruleset-main.json` | 写らぬ。画面(か API)で製品の repo に読み込む | main のルールセット。必須の status は `ci`・`security`・`ai-review`・`ci-attest` |
+| `ruleset-ctr.json` | 写らぬ。画面(か API)で製品の repo に読み込む | 契約の枝 `ctr-*` の force を禁じるルールセット `ctr-no-force`(削除は禁じず・迂回なし) |
 | `repo/` | **この下の全部を、そのまま製品の repo の根へ写す** | |
 | `repo/.github/workflows/ci.yml` | 写る | 試験の job と集約の `ci` |
 | `repo/.github/workflows/security.yml` | 写る | 秘匿値・code・依存・image・workflow の検査と集約の `security`。毎日も走る |
