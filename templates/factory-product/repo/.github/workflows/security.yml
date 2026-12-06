@@ -1,13 +1,15 @@
 name: security
 
-# pull_request, push and schedule only: never run a pull request's code with pull_request_target or workflow_run.
-# The daily run finds a newly published vulnerability or an expiring exception before a pull request does.
+# pull_request, push, schedule and a run by hand only: never run a pull request's code with pull_request_target or
+# workflow_run. The daily run finds a newly published vulnerability, a flaw in code that no pull request touches or an
+# expiring exception before a pull request does.
 on:
   pull_request:
   push:
     branches: [main]
   schedule:
     - cron: '23 3 * * *'
+  workflow_dispatch:
 
 permissions: {}
 
@@ -52,9 +54,10 @@ jobs:
       # product: choose the rule directories in scripts/ci/scan-code.sh; it fails until at least one is chosen.
       - name: Scan the code
         env:
-          # Only findings that the change adds fail the job. The daily run has no earlier commit, so its base is the
-          # commit itself and this job reports nothing new; that run looks for new defects in images and dependencies.
-          BASE_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before || github.sha }}
+          # A pull request or a push is judged on the findings that the change adds. A run with no earlier commit (the
+          # daily run, a run by hand) judges the whole tree. Either way a finding passes only with an exception of
+          # .github/code-scan-exceptions.json.
+          BASE_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
         run: bash scripts/ci/scan-code.sh --base="$BASE_SHA"
 
   # product: the audit picks the ecosystems from the tracked manifests (see README.md in this directory).

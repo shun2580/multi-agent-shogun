@@ -1,0 +1,397 @@
+#!/usr/bin/env bash
+# Checks the exceptions to the code scan, .github/code-scan-exceptions.json, refuses override files of the scanner,
+# and settles the findings of a Semgrep run against the exceptions.
+#
+#   scripts/ci/check-code-exceptions.sh [--unread=<glob>]... [--lowercase-only=<glob>]...
+#                                       [--results=<Semgrep JSON> --mode=whole|diff]
+#
+# An exception says why a finding that the scan reports does not make the code unsafe. It has the shape of an OpenVEX
+# statement (the status, the justification and the impact_statement of scripts/ci/check-image-exceptions.sh), but it is
+# not OpenVEX: a finding is a rule that fires on a line of this repository, not a vulnerability of a package. The
+# document is one JSON file; with no exception "exceptions" is an empty list. An entry looks like this and has no other
+# key:
+#
+#   {
+#     "rule": "<the check_id as Semgrep prints it in the JSON: it starts with rules.>",
+#     "path": "<the tracked file, from the root of the repository, with no wildcard>",
+#     "code": "<the text of the flagged lines, as the check prints it when the finding has no exception>",
+#     "status": "not_affected",
+#     "justification": "inline_mitigations_already_exist",
+#     "impact_statement": "<why the flagged code is safe here, in words a reviewer can check>",
+#     "timestamp": "2000-01-01T00:00:00Z"
+#   }
+#
+# An entry covers one finding: the same rule, in the same file, on lines whose text is the same (every line trimmed,
+# runs of white space made one space, lines joined by a line feed). A line number is not part of it, so a change above
+# the line does not break the entry; a change of the text does, and then the finding is new. An entry cannot name a
+# whole file or a whole rule. Two findings of the same rule on the same text need two entries.
+#
+# The check fails when the document cannot be read, repeats a key or has a key that is not listed; when an entry lacks
+# a key or has one that is not listed; when the status is anything but "not_affected"; when the justification is
+# not one of the three of the OpenVEX specification that mean something for a rule that flags code
+# (vulnerable_code_not_in_execute_path, vulnerable_code_cannot_be_controlled_by_adversary,
+# inline_mitigations_already_exist; the other two say a component or code is absent, which a finding on a tracked
+# line cannot be); when the impact_statement is empty; when the path is not a plain relative path or
+# the code is empty or not in its normal form; when the timestamp is missing, is not a date and time with a zone
+# (RFC 3339), lies in the future or is more than 90 days old. An entry lives 90 days from its timestamp: to keep it,
+# check it again and write a new timestamp. An entry that expires within 14 days is reported as a warning.
+#
+# Four things in the repository could narrow what the scan reads, and each fails the check: a .semgrepignore at any depth
+# of the tracked files, or in the root; a submodule (Semgrep does not read into one); a tracked file whose name matches
+# an --unread glob (code of an extension Semgrep does not read, matched without regard to case) or whose extension is not
+# written in lower case while its lower-case name matches a --lowercase-only glob (Semgrep knows .php, not .PHP, and a
+# web server may run both); and, with --results, an inline "nosemgrep" or "nosem"
+# comment in a file that was scanned (the scan ignores it itself, --disable-nosem; it is refused so that nobody thinks
+# it works), and a file that Semgrep skipped.
+#
+# With --results the findings of the Semgrep run are read. A finding that no valid entry covers fails the check, and it
+# is printed with the text an entry needs. A file that Semgrep cannot parse (an error "Syntax error" or "PartialParsing")
+# hides its findings, so it is a finding too: the rule is semgrep.syntax-error or semgrep.partial-parsing and the lines
+# are the lines of the error, so an entry can cover it when the parser is wrong (new syntax) and the file is right. A run that reports an error of level error fails, and so does a whole-tree run that scans no file. --mode=whole is for a run
+# over the whole tree: an entry that covers no finding fails too (the code was fixed or changed: remove it).
+# --mode=diff is for a run that reports only what a change adds: an unused entry is only counted, because the old
+# findings are not in that run.
+#
+# Needs bash, git and python3 (standard library only). Nothing is fetched.
+# Exit status: 0 passed; 1 failed; 2 usage.
+set -euo pipefail
+
+NAME="check-code-exceptions"
+FILE=".github/code-scan-exceptions.json"
+MAXIMUM_DAYS=90
+WARNING_DAYS=14
+
+usage() {
+    echo "usage: scripts/ci/$NAME.sh [--results=<Semgrep JSON> --mode=whole|diff]" >&2
+}
+
+results=""
+mode=""
+unread=""
+for arg in "$@"; do
+    case $arg in
+        --unread=?*) unread="$unread${arg#--unread=}"$'\n' ;;
+        --lowercase-only=?*) unread="$unread=${arg#--lowercase-only=}"$'\n' ;;
+        --results=?*) results=${arg#--results=} ;;
+        --mode=whole | --mode=diff) mode=${arg#--mode=} ;;
+        -h | --help) usage; exit 0 ;;
+        *) usage; echo "::error::$NAME: unknown argument: $arg" >&2; exit 2 ;;
+    esac
+done
+if [ -n "$results" ] && [ -z "$mode" ]; then
+    usage; echo "::error::$NAME: --results needs --mode=whole or --mode=diff" >&2; exit 2
+fi
+if [ -z "$results" ] && [ -n "$mode" ]; then
+    usage; echo "::error::$NAME: --mode is for --results" >&2; exit 2
+fi
+case $results in
+    "" | /*) ;;
+    *) results="$PWD/$results" ;;
+esac
+
+here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+ROOT=$(cd "$here/../.." && pwd)
+
+exec python3 -I - "$ROOT" "$FILE" "$MAXIMUM_DAYS" "$WARNING_DAYS" "$results" "$mode" "$unread" <<'PYTHON'
+import datetime
+import fnmatch
+import json
+import os
+import posixpath
+import re
+import subprocess
+import sys
+
+NAME = "check-code-exceptions"
+ROOT, FILE = sys.argv[1:3]
+MAXIMUM, WARNING = int(sys.argv[3]), int(sys.argv[4])
+RESULTS, MODE = sys.argv[5:7]
+UNREAD = [glob for glob in sys.argv[7].split("\n") if glob]
+STATUS = "not_affected"
+JUSTIFICATIONS = (
+    "vulnerable_code_not_in_execute_path",
+    "vulnerable_code_cannot_be_controlled_by_adversary",
+    "inline_mitigations_already_exist",
+)
+KEYS = ("rule", "path", "code", "status", "justification", "impact_statement", "timestamp")
+IGNORE_FILE = re.compile(r"(^|/)\.semgrepignore$")
+NOSEM = re.compile(r"nosem", re.IGNORECASE)
+ERROR_LINE = re.compile(r"Syntax error at line (.+?):(\d+):")
+MOMENT = re.compile(r"\d{4}-\d{2}-\d{2}[Tt]\d{2}:\d{2}:\d{2}(\.\d+)?([Zz]|[+-]\d{2}:\d{2})")
+RULE = re.compile(r"[A-Za-z0-9_.-]+")
+PLAIN_PATH = re.compile(r"[^\x00-\x1f\\*?\[\]{}!]+")
+
+problems = []  # (path or None, message)
+warnings = []
+
+
+class Repeated(ValueError):
+    pass
+
+
+def no_repeats(pairs):
+    keys = [key for key, _ in pairs]
+    for key in keys:
+        if keys.count(key) > 1:
+            raise Repeated(key)
+    return dict(pairs)
+
+
+def moment(value):
+    """A timestamp written as RFC 3339 with a zone, as an aware datetime; None when it cannot be read."""
+    if not isinstance(value, str) or not MOMENT.fullmatch(value):
+        return None
+    try:
+        parsed = datetime.datetime.fromisoformat(value.replace("Z", "+00:00").replace("z", "+00:00"))
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo is not None else None
+
+
+def text(value):
+    return isinstance(value, str) and bool(value.strip())
+
+
+def normal(lines):
+    """The normal form of the flagged lines: each line trimmed, white space made one space, joined by a line feed."""
+    return "\n".join(" ".join(line.split()) for line in lines)
+
+
+def load(path, what):
+    try:
+        with open(path, encoding="utf-8") as handle:
+            return json.load(handle, object_pairs_hook=no_repeats)
+    except OSError as error:
+        problems.append((None, "%s cannot be read: %s" % (what, type(error).__name__)))
+    except UnicodeError:
+        problems.append((None, "%s is not UTF-8" % what))
+    except Repeated as error:
+        problems.append((None, "%s writes the key %s twice" % (what, error)))
+    except ValueError:
+        problems.append((None, "%s is not valid JSON" % what))
+    return None
+
+
+def read_exceptions(now):
+    """The valid entries as a list of (key, number, last day) and the number of the entries."""
+    document = load(os.path.join(ROOT, FILE), "the document " + FILE)
+    valid = []
+    if document is None:
+        return valid, 0
+    if not isinstance(document, dict) or set(document) != {"version", "exceptions"}:
+        problems.append((FILE, "the document has to be an object with the keys version and exceptions only"))
+        return valid, 0
+    version = document["version"]
+    if isinstance(version, bool) or version != 1:
+        problems.append((FILE, "version of the document has to be the integer 1"))
+    entries = document["exceptions"]
+    if not isinstance(entries, list):
+        problems.append((FILE, "exceptions has to be a list ([] when there is no exception)"))
+        return valid, 0
+    for number, entry in enumerate(entries, 1):
+        where = "exception %d" % number
+        if not isinstance(entry, dict):
+            problems.append((FILE, "%s is not an object" % where))
+            continue
+        before = len(problems)
+        for key in sorted(set(entry) - set(KEYS)):
+            problems.append((FILE, "%s has the key %s, which is not listed" % (where, key)))
+        for key in KEYS:
+            if key not in entry:
+                problems.append((FILE, "%s lacks %s" % (where, key)))
+        if len(problems) != before:
+            continue
+        rule, path, code = entry["rule"], entry["path"], entry["code"]
+        if isinstance(rule, str) and RULE.fullmatch(rule):
+            where = "exception %d (%s)" % (number, rule)
+        else:
+            problems.append((FILE, "%s: rule has to be one rule id, as Semgrep prints it" % where))
+        if not (isinstance(path, str) and PLAIN_PATH.fullmatch(path) and not path.startswith("/")
+                and posixpath.normpath(path) == path and ".." not in path.split("/")):
+            problems.append((FILE, "%s: path has to be one tracked file, written from the root, with no wildcard" % where))
+        elif not isinstance(rule, str) or RULE.fullmatch(rule):
+            where += " " + path
+        if not (isinstance(code, str) and code.strip() and code == normal(code.split("\n"))):
+            problems.append((FILE, "%s: code is empty or not in its normal form (trimmed lines, single spaces)" % where))
+        if entry["status"] != STATUS:
+            problems.append((FILE, "%s: status is %s; only %s is accepted"
+                             % (where, json.dumps(entry["status"]), STATUS)))
+        if entry["justification"] not in JUSTIFICATIONS:
+            problems.append((FILE, "%s: justification is %s; use one of %s"
+                             % (where, json.dumps(entry["justification"]), ", ".join(JUSTIFICATIONS))))
+        if not text(entry["impact_statement"]):
+            problems.append((FILE, "%s: impact_statement is empty" % where))
+        written = moment(entry["timestamp"])
+        last = None
+        if written is None:
+            problems.append((FILE, "%s: timestamp is not a date and time with a zone (RFC 3339)" % where))
+        else:
+            last = (written + datetime.timedelta(days=MAXIMUM)).astimezone(datetime.timezone.utc)
+            if written > now:
+                problems.append((FILE, "%s: timestamp lies in the future" % where))
+            elif last < now:
+                problems.append((FILE, "%s: the exception is older than %d days (its timestamp is %s); check it again "
+                                 "and write a new timestamp" % (where, MAXIMUM, entry["timestamp"])))
+            elif last - now <= datetime.timedelta(days=WARNING):
+                warnings.append((FILE, "%s expires on %s" % (where, last.date().isoformat())))
+        if len(problems) == before:
+            valid.append(((rule, path, code), number, last.date().isoformat()))
+    return valid, len(entries)
+
+
+def narrowing():
+    """What in the repository could narrow the scan, as (path, message)."""
+    listing = subprocess.run(["git", "-C", ROOT, "ls-files", "-s", "-z"], check=True, capture_output=True).stdout
+    found = []
+    tracked = []
+    for record in listing.decode("utf-8", "surrogateescape").split("\0"):
+        if not record:
+            continue
+        meta, _, path = record.partition("\t")
+        tracked.append(path)
+        if meta.split(" ")[0] == "160000":
+            found.append((path, "a submodule: Semgrep does not read into one, so the code in it is not scanned"))
+    for path in sorted({p for p in tracked if IGNORE_FILE.search(p)}):
+        found.append((path, "a .semgrepignore would change what the code scan reads"))
+    if os.path.lexists(os.path.join(ROOT, ".semgrepignore")) and ".semgrepignore" not in tracked:
+        found.append((".semgrepignore", "a .semgrepignore would change what the code scan reads"))
+    for glob in UNREAD:
+        lower_only = glob.startswith("=")
+        glob = glob.lstrip("=").lower()
+        for path in tracked:
+            name = path.rsplit("/", 1)[-1]
+            if not fnmatch.fnmatchcase(name.lower(), glob):
+                continue
+            if lower_only and name.rsplit(".", 1)[-1] == name.rsplit(".", 1)[-1].lower():
+                continue
+            found.append((path, "the name matches %s: the code scan does not read a file of this kind, so it would "
+                          "scan nothing here" % glob))
+    return found
+
+
+def flagged(path, first, last):
+    """The normal form of lines first..last of a file, or None when they cannot be read."""
+    try:
+        with open(os.path.join(ROOT, path), encoding="utf-8", errors="replace") as handle:
+            lines = handle.read().split("\n")
+    except OSError:
+        return None
+    if not 1 <= first <= last <= len(lines):
+        return None
+    return normal(lines[first - 1:last])
+
+
+def settle(valid, now):
+    """Match the findings of a Semgrep run with the valid entries. Returns the counts."""
+    document = load(RESULTS, "the Semgrep output")
+    if document is None:
+        return None
+    if (not isinstance(document, dict) or not isinstance(document.get("results"), list)
+            or not isinstance(document.get("errors"), list) or not isinstance(document.get("paths"), dict)):
+        problems.append((None, "the Semgrep output is not a Semgrep JSON report (results, errors and paths are needed)"))
+        return None
+    parse_errors = []  # (rule, path, first line, last line)
+    for error in document["errors"]:
+        level = error.get("level") if isinstance(error, dict) else None
+        kind = error.get("type") if isinstance(error, dict) else None
+        label = json.dumps(kind)[:80]
+        where = error.get("path") if isinstance(error, dict) and isinstance(error.get("path"), str) else None
+        if level == "error":
+            problems.append((where, "Semgrep reported an error: %s" % label))
+        elif kind == "Syntax error" and where:
+            seen = ERROR_LINE.match(str(error.get("message")))
+            line = int(seen.group(2)) if seen else 0
+            parse_errors.append(("semgrep.syntax-error", where, line, line))
+        elif isinstance(kind, list) and kind and kind[0] == "PartialParsing":
+            for span in (kind[1] if len(kind) > 1 and isinstance(kind[1], list) else []):
+                try:
+                    parse_errors.append(("semgrep.partial-parsing", span["path"], span["start"]["line"], span["end"]["line"]))
+                except (KeyError, TypeError):
+                    parse_errors.append(("semgrep.partial-parsing", where or "", 0, 0))
+        else:
+            warnings.append((where, "Semgrep reported a %s: %s" % (level or "problem", label)))
+    skipped = document["paths"].get("skipped")
+    if not isinstance(skipped, list):
+        problems.append((None, "the Semgrep output does not list the skipped files (run Semgrep with --verbose)"))
+    else:
+        parsed = {path for _, path, _, _ in parse_errors}
+        for item in skipped:
+            path = item.get("path") if isinstance(item, dict) else None
+            reason = item.get("reason") if isinstance(item, dict) else "unknown"
+            # A file that cannot be parsed is listed as skipped and as an error; the error is judged below as a finding.
+            if reason == "analysis_failed_parser_or_internal_error" and path in parsed:
+                continue
+            problems.append((path, "Semgrep skipped this file (%s): code in it is not scanned" % reason))
+    for path in document["paths"].get("scanned", []):
+        try:
+            with open(os.path.join(ROOT, path), encoding="utf-8", errors="replace") as handle:
+                for number, line in enumerate(handle, 1):
+                    if NOSEM.search(line):
+                        problems.append((path, "line %d has an inline nosemgrep comment: it does not work here "
+                                         "(--disable-nosem), so remove it and, if the finding is a false one, add an "
+                                         "exception" % number))
+        except OSError:
+            pass
+    # A run over the whole tree that reads no file is broken; a run over a change that touches no code reads none.
+    if MODE == "whole" and not document["paths"].get("scanned"):
+        problems.append((None, "Semgrep scanned no file"))
+    pool = {}
+    for key, number, last in valid:
+        pool.setdefault(key, []).append((number, last))
+    covered = uncovered = 0
+    judged = []
+    for finding in document["results"]:
+        try:
+            judged.append((finding["check_id"], posixpath.normpath(finding["path"]),
+                           finding["start"]["line"], finding["end"]["line"]))
+        except (KeyError, TypeError):
+            problems.append((None, "a finding of the Semgrep output has no rule, path or lines"))
+            uncovered += 1
+    judged += [(rule, posixpath.normpath(path), first, last) for rule, path, first, last in parse_errors]
+    for rule, path, first, last in judged:
+        code = flagged(path, first, last)
+        spent = pool.get((rule, path, code))
+        if code is not None and spent:
+            number, until = spent.pop(0)
+            covered += 1
+            print("excepted until %s (exception %d): %s:%d %s" % (until, number, path, first, rule))
+        else:
+            uncovered += 1
+            shown = json.dumps(code) if code is not None else "(the lines cannot be read)"
+            problems.append((path, "no exception covers the finding of %s at line %d; to except it, an entry needs "
+                             "rule %s, path %s and code %s" % (rule, first, json.dumps(rule), json.dumps(path), shown)))
+    unused = [(key, number) for key, items in pool.items() for number, _ in items]
+    if MODE == "whole":
+        for (rule, path, _), number in sorted(unused, key=lambda item: item[1]):
+            problems.append((FILE, "exception %d (%s %s) covers no finding: the code is fixed or changed, remove it"
+                             % (number, rule, path)))
+    return len(judged), covered, uncovered, len(unused)
+
+
+def main():
+    now = datetime.datetime.now(datetime.timezone.utc)
+    refused = narrowing()
+    valid, total = read_exceptions(now)
+    counts = settle(valid, now) if RESULTS else None
+
+    for path, message in warnings:
+        print("::warning file=%s::%s: %s" % (path or FILE, NAME, message))
+    for path, message in refused:
+        print("::error file=%s::%s: %s" % (path, NAME, message))
+    for path, message in problems:
+        print("::error file=%s::%s: %s" % (path or FILE, NAME, message))
+    failed = len(problems) + len(refused)
+    if failed:
+        print("%s: %d problem(s)" % (NAME, failed), file=sys.stderr)
+        return 1
+    if counts is None:
+        print("%s: %d valid exception(s)" % (NAME, len(valid)))
+    else:
+        found, covered, _, unused = counts
+        print("%s: %d finding(s), all excepted (%d); %d exception(s) not used in this run (%s)"
+              % (NAME, found, covered, unused, MODE))
+    return 0
+
+
+sys.exit(main())
+PYTHON

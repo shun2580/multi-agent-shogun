@@ -3,12 +3,21 @@
 #
 #   scripts/ci/scan-code.sh [--base=<commit>]
 #
-# With a usable --base commit only the findings added since that commit fail the scan; without one the whole tree
-# is scanned. Semgrep runs in an image referenced by tag and digest, without a network. A tracked .semgrepignore at
-# any depth is refused, and inline "nosemgrep" comments are ignored.
+# With a usable --base commit only the findings added since that commit are judged (a pull request, a push); without
+# one the whole tree is scanned and judged (the daily run, a run started by hand, a push that has no earlier commit).
+# A finding passes only when an entry of .github/code-scan-exceptions.json covers it; the file, its entries and the
+# match are checked by scripts/ci/check-code-exceptions.sh, which also refuses a .semgrepignore. Semgrep runs in an
+# image referenced by tag and digest, without a network.
 #
-# Needs bash, git and Docker, and the whole history when --base is given.
-# Exit status: 0 no finding; non-zero when there is one or the scan cannot be completed; 2 usage.
+# The scan reads every tracked file of a language of the rules, tests included: Semgrep's own list of ignored paths
+# (tests/, test/, vendor/, node_modules/, dist/, build/) is switched off, files of any size are read, and the report
+# lists every file Semgrep skipped. Nothing in the repository can narrow the scan: an inline "nosemgrep" comment is
+# ignored by the run and refused by the check, a .semgrepignore, a submodule and a file of an extension Semgrep does
+# not read (UNREAD_CODE) fail the check, and a file that Semgrep cannot parse is a finding that needs an exception.
+#
+# Needs bash, git, python3 and Docker, and the whole history when --base is given.
+# Exit status: 0 no finding that lacks an exception; non-zero when there is one, when an exception is broken, expired or
+# (in a whole-tree run) unused, or when the scan cannot be completed; 2 usage.
 set -euo pipefail
 
 NAME="scan-code"
@@ -18,6 +27,13 @@ RULES_COMMIT="a5ad1714f00c9f7fde980cab0ea1d6dc6d414fd2"
 # product: the directories of the rules repository for this product's languages and frameworks, for example
 # RULE_DIRS=(php/lang php/laravel) or RULE_DIRS=(javascript/lang typescript/lang). The scan fails while it is empty.
 RULE_DIRS=()
+# product: globs (on the file name) of code that the web server or the runtime runs but that Semgrep does not read
+# by its extension, for example UNREAD_CODE=('*.inc' '*.php[3-8]' '*.phps' '*.pht'). A tracked file that matches fails
+# the check. Empty (the default) checks nothing.
+UNREAD_CODE=()
+# product: globs of code that Semgrep reads only when the extension is written in lower case, for example
+# LOWERCASE_ONLY_CODE=('*.php' '*.phtml'): a tracked file with the same name written .PHP or .Phtml fails the check.
+LOWERCASE_ONLY_CODE=()
 
 fail() {
     echo "::error::$NAME: $1"
@@ -38,8 +54,11 @@ ROOT=$(cd "$here/../.." && pwd)
 cd "$ROOT"
 
 [ ${#RULE_DIRS[@]} -gt 0 ] || fail "no rule directory is chosen; set RULE_DIRS in scripts/ci/$NAME.sh"
-found=$(git ls-files -- ':(glob)**/.semgrepignore')
-[ -z "$found" ] || fail "a tracked .semgrepignore would change what the code scan reads"
+# The exceptions and the override files are checked first, so that a broken file fails before anything is fetched.
+unread=()
+for glob in ${UNREAD_CODE[@]+"${UNREAD_CODE[@]}"}; do unread+=("--unread=$glob"); done
+for glob in ${LOWERCASE_ONLY_CODE[@]+"${LOWERCASE_ONLY_CODE[@]}"}; do unread+=("--lowercase-only=$glob"); done
+bash "$here/check-code-exceptions.sh" ${unread[@]+"${unread[@]}"} || fail "the exceptions of the code scan did not pass (see above)"
 
 work=$(mktemp -d "${TMPDIR:-/tmp}/$NAME.XXXXXX") || fail "no temporary directory"
 trap 'rm -rf -- "${work:?}"' EXIT
@@ -55,12 +74,30 @@ for dir in "${RULE_DIRS[@]}"; do
 done
 
 baseline=()
+mode="whole"
 if [ -n "$base" ] && git cat-file -e "${base}^{commit}" 2>/dev/null; then
     baseline=(--baseline-commit "$base")
+    mode="diff"
+fi
+if [ "$mode" = diff ]; then
+    echo "$NAME: judging the findings added since $base"
+else
+    echo "$NAME: judging the whole tree"
 fi
 
+mkdir "$work/out"
+# No --error: Semgrep reports the findings in the JSON, and check-code-exceptions.sh judges them. A non-zero status
+# of Semgrep itself means the scan did not complete. --disable-nosem: an inline comment cannot hide a finding.
+# --x-ignore-semgrepignore-files: no .semgrepignore, and so not Semgrep's default list either, narrows the scan (the
+# flag is internal to Semgrep; the image is pinned, so a new version is a change of this file, and a version without the
+# flag stops the scan with a usage error). --max-target-bytes=0: no file is skipped for its size. --verbose: the JSON
+# lists the files that were skipped, and the check refuses a run that skipped one.
 docker run --rm --pull missing --network none --user "$(id -u):$(id -g)" --env HOME=/tmp \
-    --volume "$ROOT:/src" --volume "$work/rules:/rules:ro" --workdir /src \
+    --volume "$ROOT:/src" --volume "$work/rules:/rules:ro" --volume "$work/out:/out" --workdir /src \
     "$SEMGREP_IMAGE" \
-    semgrep scan --metrics=off --disable-version-check --disable-nosem --error \
-    "${configs[@]}" "${baseline[@]}" .
+    semgrep scan --metrics=off --disable-version-check --disable-nosem --x-ignore-semgrepignore-files \
+    --max-target-bytes=0 --verbose --json --output /out/semgrep.json \
+    "${configs[@]}" "${baseline[@]}" . || fail "the scan could not be completed"
+
+bash "$here/check-code-exceptions.sh" ${unread[@]+"${unread[@]}"} --results="$work/out/semgrep.json" --mode="$mode" ||
+    fail "the code scan did not pass (see above)"

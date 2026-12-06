@@ -32,7 +32,7 @@
 | `@OWNER` | `.github/CODEOWNERS` | 持ち主(殿)の GitHub のログイン名に `@` を付けた物 | 持ち主の行が効かず、守りの file が承認なしで通る。`GET …/codeowners/errors` に出る見込み(推測) |
 | `PRODUCT_NAME` | `docs/review-checklist.md` | 製品の名 | 審が製品の節を読み違える |
 | `TODO(product)` | `docs/review-checklist.md` | 製品の約束(P1〜)・OWASP の 10 行の「この製品で見る所」・依存の節 | 当たる変更の判定は「判断できず」(観点表の字)。埋まらぬまま初の PR を出さぬ |
-| `# product:` の注記が指す値 | `.github/workflows/ci.yml`・`security.yml`・`dependabot.yml`・`scripts/ci/*.sh` | 試験の命令(`test.sh`)・走査の規則の dir(`scan-code.sh` の `RULE_DIRS`)・build する image の表(`scan-images.sh` の `BUILDS`)・手元で build する image の名の頭(`check-image-pins.sh`)・npm の workspace の dir(`audit-dependencies.sh`)・使う ecosystem(`dependabot.yml`) | `test.sh` と `scan-code.sh` は埋めるまで落ちる(空の `ci`・`security` を通さぬ)。`BUILDS` に無い Dockerfile は走査が落とす。`dependabot.yml` の埋め忘れは落ちぬ(版の更新の PR が来ぬだけ) |
+| `# product:` の注記が指す値 | `.github/workflows/ci.yml`・`security.yml`・`dependabot.yml`・`scripts/ci/*.sh` | 試験の命令(`test.sh`)・走査の規則の dir(`scan-code.sh` の `RULE_DIRS`)・Semgrep が読まぬ拡張子の code の名(同じ script の `UNREAD_CODE`・`LOWERCASE_ONLY_CODE`。使う言語に合わせる。空なら何も検べぬ)・build する image の表(`scan-images.sh` の `BUILDS`)・手元で build する image の名の頭(`check-image-pins.sh`)・npm の workspace の dir(`audit-dependencies.sh`)・使う ecosystem(`dependabot.yml`) | `test.sh` と `scan-code.sh` は埋めるまで落ちる(空の `ci`・`security` を通さぬ)。`BUILDS` に無い Dockerfile は走査が落とす。`dependabot.yml` の埋め忘れは落ちぬ(版の更新の PR が来ぬだけ) |
 
 `# product:` は注記の目印ゆえ、埋めた後に残ってよい。値そのものを読んで確かめる。
 
@@ -172,6 +172,9 @@ comm -23 <( { git ls-files | grep -E "$DEF"; git grep -l '^services:' -- '*.yml'
 - 各 job と script の役と、埋め方は `.github/workflows/README.md`
 - `.github/dependabot.yml` は、使う ecosystem の version updates を入れる(compose の file を持つ製品は `docker` と別に `docker-compose` の塊)。定義の file がルート以外にある時は `directory` を直す
 - `.github/image-scan.openvex.json`(OpenVEX の文書)は **statement 0 のまま**写す(`author` の `OWNER` は持ち主に替える)。足すのは後の契約で、例外の追加は 6 つの 3。statement は `not_affected` だけを認め、`justification` と `impact_statement` が要り、`timestamp` から 90 日で CI が落ちる。`products` の `@id` は `pkg:oci/<名>@sha256:<64 桁の digest>`(`?repository_url=<registry>/<path>` は付けてよい)だけで、image の digest を名指す(版なし・tag・素の字は落ちる)。`subcomponents`・`aliases` は書けず(Grype が見ぬ・効く範囲は image の全 package)、`BUILDS` の image は digest が無いゆえ例外にできぬ(書き方は `.github/workflows/README.md`)
+- `.github/code-scan-exceptions.json`(code の走査の例外)は **entry 0 のまま**写す。足すのは後の契約で、例外の追加は 6 つの 3(peak-sim の中身の例外は画面の Claude が判じる)。OpenVEX と同じ規律(`status` は `not_affected` だけ・`impact_statement` が要り・`timestamp` から 90 日で CI が落ちる)で、`justification` は code の指摘に意味を成す 3 つ(`vulnerable_code_not_in_execute_path`・`vulnerable_code_cannot_be_controlled_by_adversary`・`inline_mitigations_already_exist`)だけ。1 entry は 1 つの指摘(rule・path・指摘の行の字)を覆い、file 全体・rule 全体は書けぬ。毎日の走りと手動の走りは木の全体を、tests/ も含めて読むので、**初めて走らせると既存の code の指摘が一度に出る**(tests/ の中の物も)。その数を先に数え、entry を書くか code を直すかを決めてから main に入れる。`nosemgrep` の注記・`.semgrepignore`・submodule・Semgrep が読まぬ拡張子の追跡 file・構文が通らぬ file は、素通りの道として落ちる(構文は指摘として数え、entry で覆える)
+- 毎日の走りの赤は、PR の check ではないので誰も見ぬ。本陣が毎朝 Actions の API を GET で読み、赤なら殿へ ntfy する(仕組みは本陣の側)。そうした読み手の無い製品は、workflow 自身の通知を見張る(`.github/workflows/README.md`)
+- Semgrep の image の版を上げる時は、e2e(tests/ を読むこと・植えた素通りが落ちること)をやり直す。`--x-ignore-semgrepignore-files` は Semgrep の内部の旗で、版で変わりうる(書き方は `.github/workflows/README.md` の Notes)
 - lock file は追跡する。image は `name:tag@sha256:<digest>` で固定する
 - 雛形に監査の無い言語の定義を置くと、依存の監査は落ちる作り。監査を `scripts/ci/` に足してから入れる
 - workflow の `secrets.` の参照を足さぬ(repository secrets は 0)

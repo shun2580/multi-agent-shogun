@@ -3,7 +3,7 @@
 | Required check | What it does | Where it comes from |
 | --- | --- | --- |
 | `ci` | Tests, type check, format check and build of this product | `ci.yml` |
-| `security` | Secrets, static analysis of the code, lock files and dependency advisories, image digests and known vulnerabilities of the images, the workflows themselves | `security.yml`, also run every day |
+| `security` | Secrets, static analysis of the code, lock files and dependency advisories, image digests and known vulnerabilities of the images, the workflows themselves | `security.yml`, also run every day and by hand |
 | `ai-review` | Result of the AI review (pass / fail / cannot judge) | A commit status posted by the AI reviewer, not a workflow |
 
 `ci` and `security` are jobs that collect the other jobs of their workflow: they fail unless every one of them succeeded, so a failed or skipped job cannot pass the required check.
@@ -28,7 +28,8 @@ The places to fill in are marked `product:`. `ci` and `security` fail until the 
 | Job | Script | Fails when |
 | --- | --- | --- |
 | `secrets` | `scan-secrets.sh` | gitleaks finds a secret in the history |
-| `code` | `scan-code.sh` | Semgrep CE reports a finding the change adds (the daily run compares the commit with itself, so it adds none) |
+| `code` | `scan-code.sh` | Semgrep CE reports a finding that no exception covers: on a pull request or a push the findings the change adds, on the daily run and on a run by hand every finding of the whole tree. The scan reads every tracked file of a language of the rules, tests included (Semgrep's own list of ignored paths is off, and so is its size limit) |
+| `code` | `check-code-exceptions.sh` (run by `scan-code.sh`) | The exceptions file is missing, unreadable or malformed; an exception has a status other than `not_affected`, a justification outside the three of OpenVEX that mean something for code, no `impact_statement`, no readable `timestamp`, a `timestamp` in the future or more than 90 days old; in a whole-tree run an exception covers no finding; a `.semgrepignore`, a submodule or a tracked file of a kind the scan does not read (`UNREAD_CODE` in the script) exists; a scanned file has an inline `nosemgrep` or `nosem` comment; Semgrep skipped a file; or a file cannot be parsed (a finding of the rule `semgrep.syntax-error` or `semgrep.partial-parsing`, which an exception can cover) |
 | `dependencies` | `audit-dependencies.sh` | A manifest has no tracked lock file, belongs to an ecosystem without an audit, `composer audit` reports an advisory or `npm audit` one of severity high or critical |
 | `images` | `check-image-pins.sh` | An image taken from a registry has no digest |
 | `images` | `scan-images.sh` | Grype finds a vulnerability of severity Critical with a published fix that no `not_affected` statement covers; a Dockerfile is not in `BUILDS` |
@@ -49,7 +50,16 @@ The language of a product is not chosen by the template: `dependencies` and `ima
   - `impact_statement`: why, in words a reviewer can check.
   - `timestamp`: when the statement was written or last checked, as a date and time with a zone (`2000-01-01T00:00:00Z`). OpenVEX has no expiry field, so the check fails 90 days after it; a statement within 14 days of that is a warning. To keep a statement, check it again and write a new `timestamp`.
   A statement that matches no finding is reported as a warning: remove it.
+- Code scan: `.github/code-scan-exceptions.json`. It records why the code that a rule flags is safe; it is not a list of risks to put up with. It needs the code owner's approval. It is not OpenVEX (a finding is a rule on a line of this repository, not a vulnerability of a package), but an entry has the same discipline. An entry covers one finding and has exactly these keys:
+  - `rule`: the id as the scan prints it (`rules.` and the path of the rule).
+  - `path`: the tracked file, written from the root, with no wildcard.
+  - `code`: the text of the flagged lines, each line trimmed and white space made one space. The check prints it for a finding that has no exception: copy it from there.
+  - `status`: `not_affected` only. `justification`: one of `vulnerable_code_not_in_execute_path`, `vulnerable_code_cannot_be_controlled_by_adversary` and `inline_mitigations_already_exist` (the two OpenVEX words that say a component or code is absent do not fit a finding on a tracked line). `impact_statement`: why, in words a reviewer can check.
+  - `timestamp`: when the entry was written or last checked, as a date and time with a zone. The check fails 90 days after it; within 14 days of that it is a warning. To keep an entry, check it again and write a new `timestamp`.
+  An entry covers neither a whole file nor a whole rule, and a change of the flagged text ends it: the finding is new, and a new entry is a new review. An entry that covers no finding fails the daily run: remove it. Nothing in the repository narrows the scan: an inline `nosemgrep` comment is ignored and fails the check, a `.semgrepignore` or a submodule fails the check, and a file that Semgrep cannot parse is a finding (`semgrep.syntax-error`, `semgrep.partial-parsing`; the entry's `code` is the line the parser stopped at). Tests are read like any other code: a flagged line in a test needs an entry too.
 - Dependency advisories: none. Update the package.
+- The code scan on a pull request reads the findings the change adds; the daily run and a run by hand (Actions, Run workflow) read the whole tree, so old code is judged too. A failed daily run is not a check of any pull request, so it is read every morning from the Actions API (a read-only request) and a red run is reported to the owner; a product that does not have such a reader has to watch the notifications of the workflow itself.
+- When the Semgrep image in `scan-code.sh` is updated, run the scan by hand before the change is merged and read two things in the output: the scan still reads `tests/` (the count of scanned files includes it), and a planted finding that must fail still fails (a `// nosemgrep` comment, a `.semgrepignore`, a file of 1 MB or more, a file that does not parse). The scan relies on `--x-ignore-semgrepignore-files`, a flag that Semgrep marks as internal and may change in any version. One way a finding can go missing has not been checked: a file that Semgrep gives up on because of a timeout. It is not known whether the scan notices that.
 - A new fixable Critical vulnerability stops every pull request until it is fixed. Update the image or the package first; add a statement only for what an update cannot remove and what really does not affect the image. After the fix is merged, bring the base branch into the open pull requests.
 
 ## Rules for changing a workflow
