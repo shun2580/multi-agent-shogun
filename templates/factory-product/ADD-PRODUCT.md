@@ -41,7 +41,7 @@
 | `@OWNER` | `.github/CODEOWNERS` | 持ち主(殿)の GitHub のログイン名に `@` を付けた物 | 持ち主の行が効かず、守りの file が承認なしで通る。`GET …/codeowners/errors` に出る見込み(推測) |
 | `PRODUCT_NAME` | `docs/review-checklist.md` | 製品の名 | 審が製品の節を読み違える |
 | `TODO(product)` | `docs/review-checklist.md` | 製品の約束(P1〜)・OWASP の 10 行の「この製品で見る所」・依存の節 | 当たる変更の判定は「判断できず」(観点表の字)。埋まらぬまま初の PR を出さぬ |
-| `# product:` の注記が指す値 | `.github/workflows/ci.yml`・`security.yml`・`dependabot.yml`・`scripts/ci/*.sh` | 試験の命令(`test.sh`)・走査の規則の dir(`scan-code.sh` の `RULE_DIRS`)・Semgrep が読まぬ拡張子の code の名(同じ script の `UNREAD_CODE`・`LOWERCASE_ONLY_CODE`。使う言語に合わせる。空なら何も検べぬ)・build する image の表(`scan-images.sh` の `BUILDS`)・手元で build する image の名の頭(`check-image-pins.sh`)・npm の workspace の dir(`audit-dependencies.sh`)・使う ecosystem(`dependabot.yml`) | `test.sh` と `scan-code.sh` は埋めるまで落ちる(空の `ci`・`security` を通さぬ)。`BUILDS` に無い Dockerfile は走査が落とす。`dependabot.yml` の埋め忘れは落ちぬ(版の更新の PR が来ぬだけ) |
+| `# product:` の注記が指す値 | `.github/workflows/ci.yml`・`security.yml`・`dependabot.yml`・`scripts/ci/*.sh` | 試験の命令(`test.sh`)・走査の規則の dir(`scan-code.sh` の `RULE_DIRS`)・Semgrep が読まぬ拡張子の code の名(同じ script の `UNREAD_CODE`・`LOWERCASE_ONLY_CODE`。使う言語に合わせる。空なら何も検べぬ)・build する image の表(`scan-images.sh` の `BUILDS`)と、registry から image を取る repo では `REQUIRE_REGISTRY_IMAGE=1`(pin の検査が image を 1 つも挙げねば走査が落ちる)・手元で build する image の名の頭(`check-image-pins.sh`)・npm の workspace の dir(`audit-dependencies.sh`)・使う ecosystem(`dependabot.yml`) | `test.sh` と `scan-code.sh` は埋めるまで落ちる(空の `ci`・`security` を通さぬ)。`BUILDS` に無い Dockerfile は走査が落とす。`dependabot.yml` の埋め忘れは落ちぬ(版の更新の PR が来ぬだけ) |
 
 `# product:` は注記の目印ゆえ、埋めた後に残ってよい。値そのものを読んで確かめる。
 

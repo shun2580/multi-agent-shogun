@@ -874,6 +874,70 @@ run_full_scan() {
     [[ "$output" == *"an image of BUILDS has no digest to name"* ]]
 }
 
+@test "7l) 走査(全体): pin の検査が Dockerfile と読む名は、大小の字・Containerfile・拡張でも、BUILDS に無ければ走査が落とす" {
+    local work name
+    for name in Dockerfile dockerfile DOCKERFILE Dockerfile.dev Containerfile Containerfile.dev containerfile.prod \
+        app.dockerfile APP.Dockerfile sub/dir/dockerfile.Prod; do
+        work="$(make_product)"
+        mkdir -p "$(dirname "$work/$name")"
+        printf 'FROM scratch\n' > "$work/$name"
+        GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 git -C "$work" add -f "$name"
+        # 手元の写しの pin の検査はその名を Dockerfile と読む(読んで pin を検べる名は、走査も数える)
+        run run_check "$work" check-image-pins.sh --dockerfiles
+        [ "$status" -eq 0 ]
+        [ "$output" = "$name" ]
+        write_result "$BATS_TEST_TMPDIR/none.json" "[]" "[]"
+        run run_scan "$work" "$BATS_TEST_TMPDIR/none.json" --full
+        echo "$name -> $status"
+        echo "$output"
+        [ "$status" -eq 2 ]
+        [[ "$output" == *"::error file=$name::scan-images: this Dockerfile is not in BUILDS"* ]]
+        [[ "$output" == *"1 Dockerfile(s) would not be scanned"* ]]
+        [ ! -s "$BATS_TEST_TMPDIR/grype.log" ]
+    done
+    # 対照: Dockerfile と読まれぬ名(Dockerfile-dev・Dockerfile の語を含むだけの名)は pin の検査も走査も数えぬ
+    work="$(make_product)"
+    printf 'FROM scratch\n' > "$work/Dockerfile-dev"
+    printf 'FROM scratch\n' > "$work/notes-about-Dockerfile.md"
+    GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 git -C "$work" add -f Dockerfile-dev notes-about-Dockerfile.md
+    run run_check "$work" check-image-pins.sh --dockerfiles
+    [ "$status" -eq 0 ]
+    [ -z "$output" ]
+    run run_check "$work" scan-images.sh
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"nothing to scan"* ]]
+}
+
+@test "7m) 走査(全体): REQUIRE_REGISTRY_IMAGE が 1 で pin の検査が image を 1 つも挙げねば、build する image が有っても落ちる" {
+    local work
+    work="$(make_product)"
+    sed -i -e 's/^REQUIRE_REGISTRY_IMAGE=0/REQUIRE_REGISTRY_IMAGE=1/' -e 's/^BUILDS=()/BUILDS=("app . Dockerfile")/' \
+        "$work/scripts/ci/scan-images.sh"
+    printf 'FROM scratch\n' > "$work/Dockerfile"
+    GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 git -C "$work" add -f Dockerfile
+    write_vex "$work"
+    write_result "$BATS_TEST_TMPDIR/none.json" "[]" "[]"
+    run run_scan "$work" "$BATS_TEST_TMPDIR/none.json" --full
+    echo "$output"
+    [ "$status" -eq 2 ]
+    [[ "$output" == *"scan-images: no image found in the tracked files"* ]]
+    [ ! -s "$BATS_TEST_TMPDIR/grype.log" ]
+    # 対照: 同じ写しで image が 1 つ挙がれば先へ進んで通る
+    run run_full_scan "$work" "$BATS_TEST_TMPDIR/none.json" "registry.example/app:1@$DIGEST_A"
+    echo "$output"
+    [ "$status" -eq 0 ]
+    # 対照: 既定(0)では、image が無くても build する image が有れば先へ進む(7k と同じ形)
+    work="$(make_product)"
+    sed -i 's/^BUILDS=()/BUILDS=("app . Dockerfile")/' "$work/scripts/ci/scan-images.sh"
+    printf 'FROM scratch\n' > "$work/Dockerfile"
+    GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 git -C "$work" add -f Dockerfile
+    write_vex "$work"
+    run run_scan "$work" "$BATS_TEST_TMPDIR/none.json" --full
+    echo "$output"
+    [[ "$output" != *"no image found in the tracked files"* ]]
+}
+
 # repo/ の写しだけを持つ使い捨ての repo を作り、共通の関門の scan にかける。引数: 写す元の dir、語の一覧。
 leak_scan_tree() {
     local src="$1" words="$2" work

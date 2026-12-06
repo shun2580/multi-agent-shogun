@@ -5,8 +5,10 @@
 #
 # Without --image: every image the tracked Dockerfiles and compose files take from a registry (the list that
 # scripts/ci/check-image-pins.sh --list reads from them, so a new one is scanned without editing a list), and every
-# image of BUILDS below. A tracked Dockerfile that BUILDS does not name fails the scan. With --image only that
-# reference is pulled and scanned.
+# image of BUILDS below. A tracked Dockerfile that BUILDS does not name fails the scan; which files are Dockerfiles is
+# decided by scripts/ci/check-image-pins.sh --dockerfiles, the code that also decides which Dockerfiles have their pins
+# checked, so a name that is read for pins and not scanned cannot exist. With --image only that reference is pulled and
+# scanned.
 #
 # The exceptions, the OpenVEX document .github/image-scan.openvex.json, are checked first
 # (scripts/ci/check-image-exceptions.sh) and then given to Grype with --vex. A statement of status not_affected that
@@ -43,6 +45,10 @@ SCANNER_URL="https://github.com/anchore/grype/releases/download/v${SCANNER_VERSI
 # product: one entry for every image this repository builds: "<tag> <build context> <Dockerfile> [NAME=value ...]",
 # the last part being build arguments. For example BUILDS=("app . Dockerfile" "tool docker docker/tool.Dockerfile").
 BUILDS=()
+# product: 1 when the repository already takes at least one image from a registry. The list that check-image-pins.sh
+# --list prints being empty then means the pin check lost sight of them, and the scan fails instead of passing on the
+# built images alone. 0 (the default) lets a repository that takes no image from a registry pass.
+REQUIRE_REGISTRY_IMAGE=0
 
 usage() {
     echo "usage: scripts/ci/$NAME.sh [--image=<reference>]" >&2
@@ -85,7 +91,11 @@ if [ -n "$only" ]; then
     refs=("$only")
 else
     listed=$(bash "$here/check-image-pins.sh" --list) || fail "the images cannot be read from the tracked files (see above)"
-    [ -z "$listed" ] || mapfile -t refs <<<"$listed"
+    if [ -n "$listed" ]; then
+        mapfile -t refs <<<"$listed"
+    elif [ "$REQUIRE_REGISTRY_IMAGE" = 1 ]; then
+        fail "no image found in the tracked files"
+    fi
     builds=("${BUILDS[@]}")
     dockerfiles=$(bash "$here/check-image-pins.sh" --dockerfiles) || fail "the Dockerfiles cannot be listed"
     unlisted=0
