@@ -433,6 +433,8 @@ sudo -k
 
 試しの小さな契約を起票し(`scripts/factory/file-contract`)、殿が `approved` を付け(6 つの 5)、`scripts/factory/assign-contract <id> <issue番号> <短い名>` で worktree を起こす。worktree の中で直し、路を名指しして commit する。
 
+契約の本文を直す時は、陣が `scripts/factory/pr-write <project_id> edit-issue-body <issue番号> <本文の file>` で差し替える(画面の Claude に本文の差し替えは頼まず、`approved` を付けるのは殿の側だけ)。`approved` が付いた契約を差し替えると `approved` は外れるゆえ、差し替えの後は本文の file の路と道具が出した GitHub の本文の sha256 を添えて、`approved` の付け直しを殿へ乞う。
+
 push は、止めの hook が通す形が 1 つだけである。**1 回の呼びに、次の 1 文だけを、変数を使わず字で打つ**(`&&`・`;`・`$` が入ると止まる)。旗 `git_push_factory_allow` が on であることも要る。
 
 ```text
