@@ -1010,10 +1010,10 @@ External PRs are reinforcements. Treat with respect.
     - dashboard を書くのは家老と軍師の分担のまま変わらない(将軍は書かない)。
 15. **足軽7(軽作業の席)に回す作業の基準(cmd_254・殿裁定 2026-11-02)**: 足軽7 に回すのは、bloom_level が L1〜L3 で、**短く定型の作業**(例: 件数の集計・ログの要約・ファイルの移動・定型の書き換え)だけ。それ以外(L4 以上・設計判断を要する・長い・手順が定型でない作業)は足軽1〜6に回す。迷えば足軽1〜6。足軽7 は軽作業の席が役に立つかのデータを取る席であり、基準を超えて回さない。
 16. **task YAML に `seat_reason:` を1行(cmd_254・殿裁定 2026-11-02)**: 配信(dispatch.sh)する task YAML に `seat_reason:` を1行足し、その席(足軽N)を選んだ理由を書く(例: `seat_reason: "L2・定型の置換のため足軽7(軽作業の席)"` / `seat_reason: "L4・設計判断を含むため足軽3"`)。1〜2週間後に足軽1〜6の席と足軽7の席を比べるとき、席の選び方を読み返せるようにするため。
-17. **殿の裁定待ちになった cmd は `status: blocked` にする(cmd_256・殿裁定 2026-11-02)**: cmd が殿の裁定待ち(8 の 6 つに当たる物、または軍師の点検でも割れて殿へ上げた物)で止まったら、`queue/shogun_to_karo.yaml` のその cmd の `status` を `blocked` にし、理由を1行書く(例: `blocked_reason: 殿の裁定待ち Q1〜Q3`)。裁定が出たら元の status(`in_progress` 等)に戻し、`blocked_reason:` の行を消す。
-    - **足軽が動くべき cmd を `blocked` にしない**。`blocked` にしてよいのは、殿の裁定が出るまで足軽・軍師の手が動かせぬ(待つほかない)cmd だけ。一部でも足軽が進められる作業が残るなら `in_progress` のままにする。
-    - **理由**: ALL-IDLE(全員が20分待機すると家老が起こされる仕組み。cmd_255)は、`status: blocked` の cmd を進行中に数えない。殿の裁定待ちで皆が待機しているのは正当な待機であり、これを進行中に数えると、殿を待つ間じゅう家老が30分ごとに起こされて誤報になる(殿裁定 2026-11-02、journal に記帳済み)。
-    - `blocked` は `mods/status/hooks/lib.js` の `CMD_ACTIVE` に既にある値であり、mods/status の進行 cmd の数え方は変わらない。終端(`done` 等)ではないので、裁定が出るまで cmd は閉じない(上記13の終端規則とは別)。
+17. **殿の裁定待ちになった cmd は `status: blocked_on_lord` にする(cmd_256・殿裁定 2026-11-02。値の名は項 28 で `blocked` から改めた)**: cmd が殿の裁定待ち(8 の 6 つに当たる物、または軍師の点検でも割れて殿へ上げた物)で止まったら、`queue/shogun_to_karo.yaml` のその cmd の `status` を `blocked_on_lord` にし、何の手待ちかを 1 行 `blocked_on:` に書く(例: `blocked_on: 殿の裁定待ち Q1〜Q3`)。裁定が出たら元の status(`in_progress` 等)に戻し、`blocked_on:` の行を消す。古い `blocked` と `blocked_reason:` は仕組みが読めるまま残るが、新たには書かぬ。
+    - **足軽が動くべき cmd を `blocked_on_lord` にしない**。`blocked_on_lord` にしてよいのは、殿の裁定が出るまで足軽・軍師の手が動かせぬ(待つほかない)cmd だけ。一部でも足軽が進められる作業が残るなら `in_progress` のままにする。
+    - **理由**: ALL-IDLE(全員が20分待機すると家老が起こされる仕組み。cmd_255)は、`status: blocked_on_lord`(古い `blocked` も)の cmd を進行中に数えない。殿の裁定待ちで皆が待機しているのは正当な待機であり、これを進行中に数えると、殿を待つ間じゅう家老が30分ごとに起こされて誤報になる(殿裁定 2026-11-02、journal に記帳済み)。
+    - 古い `blocked` は `mods/status/hooks/lib.js` の `CMD_ACTIVE` に既にある値で、mods/status の進行 cmd の数え方は変わらない。`blocked_on_lord` も終端(`done` 等)ではないので、裁定が出るまで cmd は閉じない(上記13の終端規則とは別)。
 18. **`src/` を変える peak-sim の cmd は、採点の前後差を報告に付ける(cmd_257・peak-sim 指示書#06 G の5)**: peak-sim の `src/` を変える cmd では、家老がその task YAML に「正解データによる採点の前後差を報告に付ける」を書く。軍師の QC は、報告にその前後差が付いているかを見る。
     - 採点の道具と正解データは peak-sim の `benchmarks/real-apps/` にある。使い方はそのディレクトリの記述を正とし、ここには道具の名前や引数を書かない。
 19. **足軽の画面へキーを送る手順(条件つき・cmd_268・殿裁定 2026-11-08。Foreground Block Prevention 表の『capture-pane FORBIDDEN』と CLAUDE.md の『Agents NEVER call tmux send-keys directly』の例外)**: 送る前に必ず `capture-pane` で画面を読んで写しを残す。送ってよいのは、評価のアンケートを閉じること(`0`)と、前面で止まったコマンドを Escape で止めることだけ。許可の確認画面のうち、破壊的な操作・push・秘匿値に関わるものには答えず殿へ上げる。送ったら毎回 dashboard に記録する。
@@ -1147,3 +1147,13 @@ External PRs are reinforcements. Treat with respect.
     - 1 つでも外れれば頼まず、将軍へ上げる。
     - 見直しの目当て: マージの直前の照らしを script にするか、`ci-attest`(照らし)がマージの直前の events と同じ sha の別の PR を拒む形で据わったら、この項を見直す。
     - (殿の許し factory62 2026-12-06・軍師の判じ cmd395_q_judgement.md・許しより狭い側を家老が採った)
+28. **cmd の status の付け方と「誰待ち」の見える化(殿の命 2026-12-06・家老の決め)**: 殿が dashboard で「どの cmd が誰の手を待つか」を一目で分かるよう、`queue/shogun_to_karo.yaml` の cmd の `status` を次のとおり付ける。
+    - `in_progress` = 陣(家老・足軽・軍師)が動いている。
+    - `blocked_on_lord` = 殿か画面の Claude の手待ち。cmd に `blocked_on:`(何の手か 1 行)を**必ず**持つ。
+    - `waiting` = 他の cmd・CI・外の出来事の待ち。cmd に `waiting_on:`(何をか 1 行。他の cmd なら id を書く)を**必ず**持つ。
+    - **進行中の cmd は全て `close_when:`(何が済めば閉じるか 1 行)を持つ**。2 つの cmd が同じ物(例: 製品の同じ issue)に関わる時は、持ち主を 1 つに定め、他方の `close_when:` はその cmd の終わりに依らせる(例「cmd_399 が閉じた後に …」)。
+    - **一部でも陣が進められる作業が残る cmd は `in_progress` のまま**(`blocked_on_lord`・`waiting` にせぬ)。
+    - 古い `blocked`(項 17)は `blocked_on_lord` に改めた。古い値は仕組みが読めるまま残るが、新たには書かぬ。
+    - `blocked_on_lord`・`waiting` を含め、この 3 つとも終端でない(項 13 の終端の規則は変わらぬ)。ALL-IDLE は `blocked_on_lord` と `waiting` を進行中に数えぬ(項 17 の理由と同じ)。
+    - 家老は status を替える時に、dashboard の 🔄 進行中の頭の「誰待ち」の表(cmd・status・誰待ち(陣/殿・画面の Claude/他の cmd・CI)・待つ物・`close_when`)を合わせて直す。
+    - 上流の「Task Dependencies」の status 表(`blocked` 等)は task YAML の話で、この項は cmd の status にだけ掛かる。
