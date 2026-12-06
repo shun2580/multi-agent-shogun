@@ -203,11 +203,16 @@ for t in tools.values():
     s = t["inputSchema"]
     assert s["type"] == "object" and s["additionalProperties"] is False and t["description"]
 args = {n: sorted(t["inputSchema"]["properties"]) for n, t in tools.items()}
-assert args == {"read_pull": [], "read_diff": ["files_from", "limit", "offset", "path"],
-                "read_file": ["path"], "read_issue": [],
+assert args == {"read_pull": ["limit", "offset"], "read_diff": ["files_from", "limit", "offset", "path"],
+                "read_file": ["limit", "offset", "path"], "read_issue": ["limit", "offset"],
                 "post_result": ["comment", "reason", "verdict"]}
 assert tools["read_file"]["inputSchema"]["required"] == ["path"]
-assert "required" not in tools["read_diff"]["inputSchema"]
+for name in ("read_pull", "read_diff", "read_issue"):
+    assert "required" not in tools[name]["inputSchema"]
+for name in ("read_pull", "read_file", "read_issue"):
+    pp = tools[name]["inputSchema"]["properties"]
+    assert [pp[n]["type"] for n in ("offset", "limit")] == ["integer", "integer"]
+    assert [pp[n]["minimum"] for n in ("offset", "limit")] == [0, 1]
 dp = tools["read_diff"]["inputSchema"]["properties"]
 assert [dp[n]["type"] for n in ("path", "offset", "limit", "files_from")] == ["string", "integer", "integer", "integer"]
 assert tools["post_result"]["inputSchema"]["required"] == ["verdict", "comment"]
@@ -233,15 +238,25 @@ assert calls == []'
 
 @test "read_pull, read_issue: op and ticket go in, data comes back" {
     reply_ok '{"number": 12, "title": "t", "truncated": false, "body": "line1\nline2 日本"}'
-    send "$(call 1 read_pull)" \
-         '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"read_issue","_meta":{"progressToken":3}}}'
+    send "$(call 1 read_pull)"
     [ "$status" -eq 0 ]
     [ ! -s "$BASE/err" ]
     check '
-assert [m["id"] for m in r] == [1, 2]
-assert [sent(i) for i in range(2)] == [{"op": op, "ticket": T} for op in ("read_pull", "read_issue")]
-for i in range(2):
-    assert text(i) == {"number": 12, "title": "t", "truncated": False, "body": "line1\nline2 日本"}
+assert sent() == {"op": "read_pull", "ticket": T}
+assert text() == {"number": 12, "title": "t", "truncated": False, "body": "line1\nline2 日本",
+                  "offset": 0, "next_offset": None, "total_chars": 14, "complete": True}'
+    reply_ok '{"number": 12, "title": "t", "state": "open", "truncated": false, "body": "line1\nline2 日本",
+               "comments": [{"author": "a", "created_at": "2026-12-06T00:00:00Z", "body": "c1"}]}'
+    send '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"read_issue","_meta":{"progressToken":3}}}'
+    [ "$status" -eq 0 ]
+    [ ! -s "$BASE/err" ]
+    check '
+assert sent(1) == {"op": "read_issue", "ticket": T}
+assert text() == {"number": 12, "title": "t", "state": "open", "truncated": False, "body": "line1\nline2 日本",
+                  "body_offset": 0, "body_chars": 14,
+                  "comments": [{"author": "a", "created_at": "2026-12-06T00:00:00Z", "body": "c1",
+                                "offset": 0, "chars": 2}], "comment_count": 1,
+                  "offset": 0, "next_offset": None, "total_chars": 16, "complete": True}
 for c in calls:
     assert c["argv"] == ["-n", "-u", "ghapp-review", "/usr/local/lib/shogun-factory/review-gh"], c["argv"]
     assert T not in " ".join(c["argv"]) and T not in json.dumps(c["env"])
@@ -254,7 +269,8 @@ for c in calls:
     send "$(call 1 read_file '{"path":"docs/review-checklist.md"}')"
     check '
 assert sent() == {"op": "read_file", "ticket": T, "path": "docs/review-checklist.md"}
-assert text()["content"] == "# c"'
+d = text()
+assert d["content"] == "# c" and d["complete"] is True and d["next_offset"] is None and d["total_chars"] == 3'
 }
 
 @test "post_result pass: becomes op post with reason null" {
@@ -328,6 +344,8 @@ def calls():
     except FileNotFoundError:
         return []
 NL = chr(10)
+Q = chr(34)
+C1 = chr(1)
 def section(name, body):
     return ("diff --git a/%s b/%s" + NL + "index 1234567..89abcde 100644" + NL + "--- a/%s" + NL
             + "+++ b/%s" + NL + "@@ -1 +1 @@" + NL + "%s") % (name, name, name, name, body)
@@ -568,6 +586,258 @@ ask("read_diff", {"offset": 2})
 assert calls() == [{"op": "read_diff", "ticket": T}] * 3'
 }
 
+# --- read_pull, read_file, read_issue in pages --------------------------------
+
+@test "read_pull: a 53,938 character body is not returned whole and is read to the end in pages" {
+    drive '
+def body_of(size):
+    out, i = "", 0
+    while len(out) < size:
+        out += "Evidence line %d: the " % i + Q + "check" + Q + " passed on 日本語 text" + NL
+        i += 1
+    return out[:size]
+body = body_of(53938)
+assert len(body) == 53938
+meta = {"number": 36, "state": "open", "draft": False, "merged": False, "author": "app", "base_ref": "main",
+        "base_sha": "b" * 40, "head_sha": HEAD, "title": "A title", "changed_files": 3, "additions": 9,
+        "deletions": 1, "truncated": False}
+def serve_pull(text, **more):
+    d = dict(meta); d.update(more); d["body"] = text
+    reply({"ok": True, "data": d}, 0)
+serve_pull(body)
+pieces, args, answers = [], {"offset": 0}, []
+while True:
+    data, is_error, size = ask("read_pull", dict(args))
+    assert not is_error and size <= PAGE_LIMIT, (size, data)
+    assert data["head_sha"] == HEAD and data["title"] == "A title" and data["truncated"] is False
+    assert data["total_chars"] == 53938 and data["offset"] == args["offset"]
+    pieces.append(data["body"]); answers.append(data)
+    if data["next_offset"] is None:
+        break
+    assert data["next_offset"] == data["offset"] + len(data["body"]) and data["complete"] is False
+    args["offset"] = data["next_offset"]
+assert "".join(pieces) == body and len(answers) >= 3
+# no argument at all: the first page, which says that more follows
+first, is_error, size = ask("read_pull")
+assert not is_error and size <= PAGE_LIMIT and first["offset"] == 0 and first["complete"] is False
+assert first["body"] == answers[0]["body"] and first["next_offset"] == answers[0]["next_offset"]
+# every page asked the review tool for the whole pull request and nothing else
+assert calls() == [{"op": "read_pull", "ticket": T}] * (len(answers) + 1)'
+}
+
+@test "read_pull: a short body is complete in one answer; an empty body too" {
+    drive '
+reply({"ok": True, "data": {"head_sha": HEAD, "title": "t", "truncated": False, "body": "short"}}, 0)
+data, is_error, _ = ask("read_pull")
+assert not is_error and data["body"] == "short" and data["complete"] is True and data["next_offset"] is None
+reply({"ok": True, "data": {"head_sha": HEAD, "title": "t", "truncated": False, "body": ""}}, 0)
+data, is_error, _ = ask("read_pull", {"offset": 0})
+assert not is_error and data["body"] == "" and data["complete"] is True and data["total_chars"] == 0'
+}
+
+@test "read_pull: every page fits for a body of escapes, many bytes per character and no line breaks" {
+    drive '
+for unit in (Q + " ", "日", C1, "😀"):
+    body = (unit * 40000)[:40000]
+    reply({"ok": True, "data": {"head_sha": HEAD, "title": "t", "truncated": False, "body": body}}, 0)
+    pieces, offset = [], 0
+    while offset is not None:
+        data, is_error, size = ask("read_pull", {"offset": offset})
+        assert not is_error and size <= PAGE_LIMIT, (unit, size)
+        pieces.append(data["body"]); offset = data["next_offset"]
+    assert "".join(pieces) == body, unit'
+}
+
+@test "read_pull: limit makes smaller pages; the truncated mark and head_sha come on every page" {
+    drive '
+body = "".join("row %d" % i + NL for i in range(400))
+reply({"ok": True, "data": {"head_sha": HEAD, "title": "t", "truncated": True, "body": body}}, 0)
+pieces, offset = [], 0
+while offset is not None:
+    data, is_error, size = ask("read_pull", {"offset": offset, "limit": 300})
+    assert not is_error and len(data["body"]) <= 300 and data["truncated"] is True and data["head_sha"] == HEAD
+    pieces.append(data["body"]); offset = data["next_offset"]
+assert "".join(pieces) == body and len(pieces) >= len(body) // 300'
+}
+
+@test "read_pull: a refusal of the review tool on a later page (the head moved) ends the reading" {
+    drive '
+reply({"ok": True, "data": {"head_sha": HEAD, "title": "t", "truncated": False, "body": "x" * 50000}}, 0)
+data, is_error, _ = ask("read_pull", {"offset": 0})
+assert not is_error and data["next_offset"] is not None
+refuse("head_moved", "the head of the pull request moved")
+err, is_error, _ = ask("read_pull", {"offset": data["next_offset"]})
+assert is_error and err == {"error": "head_moved", "message": "the head of the pull request moved"}'
+}
+
+@test "read_pull, read_file, read_issue: a bad offset or limit is refused and an unusable answer is an error" {
+    drive '
+reply({"ok": True, "data": {"head_sha": HEAD, "body": "abc", "content": "abc", "comments": []}}, 0)
+for tool, args in (("read_pull", {}), ("read_file", {"path": "a"}), ("read_issue", {})):
+    for bad in ({"offset": -1}, {"offset": "1"}, {"offset": 1.5}, {"offset": True}, {"limit": 0}, {"limit": "5"}):
+        a = dict(args); a.update(bad)
+        err, is_error, _ = ask(tool, a)
+        assert is_error and err["error"] == "bad_request", (tool, bad, err)
+    ok, is_error, _ = ask(tool, dict(args, offset=None, limit=None))
+    assert not is_error
+    err, is_error, _ = ask(tool, dict(args, offset=4))
+    assert is_error and err["error"] == "bad_request" and "past the end" in err["message"], (tool, err)
+    err, is_error, _ = ask(tool, dict(args, path_x=1))
+    assert is_error and err["error"] == "bad_request"
+for data, tool, args in (({"head_sha": HEAD}, "read_pull", {}), ({"head_sha": HEAD, "body": 5}, "read_pull", {}),
+                         ({"path": "a"}, "read_file", {"path": "a"}),
+                         ({"body": "x", "comments": "no"}, "read_issue", {}),
+                         ({"body": "x", "comments": [{"body": 3}]}, "read_issue", {}),
+                         ({"body": "x", "comments": ["no"]}, "read_issue", {})):
+    reply({"ok": True, "data": data}, 0)
+    err, is_error, _ = ask(tool, args)
+    assert is_error and err["error"] == "internal" and "no usable answer" in err["message"], (data, err)'
+}
+
+@test "read_file: a file of 1 MiB is read to the end in pages and each call names the path" {
+    drive '
+content = "".join("line %d of the file with a \"quote\" and 日本" % i + NL for i in range(40000))[:1 << 20]
+assert len(content) == 1 << 20
+reply({"ok": True, "data": {"path": "docs/a.md", "ref": "b" * 40, "content": content, "truncated": False}}, 0)
+pieces, offset, pages = [], 0, 0
+while offset is not None:
+    data, is_error, size = ask("read_file", {"path": "docs/a.md", "offset": offset})
+    assert not is_error and size <= PAGE_LIMIT, size
+    assert data["path"] == "docs/a.md" and data["ref"] == "b" * 40 and data["total_chars"] == 1 << 20
+    assert data["offset"] == offset
+    pieces.append(data["content"]); offset = data["next_offset"]; pages += 1
+assert "".join(pieces) == content and pages >= 50
+assert calls() == [{"op": "read_file", "ticket": T, "path": "docs/a.md"}] * pages'
+}
+
+@test "read_file: a 20,000 character file is complete only when it fits; the review tool cut passes on" {
+    drive '
+reply({"ok": True, "data": {"path": "a", "ref": "r", "content": "c" * 30000, "truncated": True}}, 0)
+data, is_error, size = ask("read_file", {"path": "a"})
+assert not is_error and size <= PAGE_LIMIT and data["complete"] is False and data["truncated"] is True
+assert data["next_offset"] == len(data["content"]) and data["total_chars"] == 30000
+rest, is_error, _ = ask("read_file", {"path": "a", "offset": data["next_offset"]})
+assert data["content"] + rest["content"] == "c" * 30000 and rest["next_offset"] is None and rest["truncated"] is True'
+}
+
+@test "read_issue: a long body and 50 long comments are read to the end in pages, each text whole" {
+    drive '
+def text_of(tag, size):
+    out, i = "", 0
+    while len(out) < size:
+        out += "%s line %d with \"quotes\" and 日本語" % (tag, i) + NL
+        i += 1
+    return out[:size]
+body = text_of("body", 53938)
+comments = [{"author": "user%d" % i, "created_at": "2026-12-0%dT00:00:00Z" % (i % 9 + 1),
+             "body": text_of("c%d" % i, 1000 + 1300 * i)} for i in range(50)]
+head = {"number": 10, "title": "Contract", "state": "open", "truncated": True}
+reply({"ok": True, "data": dict(head, body=body, comments=comments)}, 0)
+total = len(body) + sum(len(c["body"]) for c in comments)
+got_body, got = "", {}
+offset, pages = 0, 0
+while offset is not None:
+    data, is_error, size = ask("read_issue", {"offset": offset})
+    assert not is_error and size <= PAGE_LIMIT, (size, offset)
+    assert data["number"] == 10 and data["truncated"] is True and data["comment_count"] == 50
+    assert data["total_chars"] == total and data["offset"] == offset and data["body_chars"] == len(body)
+    assert data["body_offset"] == len(got_body) if data["body"] else True
+    got_body += data["body"]
+    for c in data["comments"]:
+        i = int(c["author"][4:])
+        have = got.get(i, "")
+        assert c["offset"] == len(have) and c["chars"] == len(comments[i]["body"]), (i, c["offset"], len(have))
+        assert c["created_at"] == comments[i]["created_at"]
+        got[i] = have + c["body"]
+    pages += 1
+    offset = data["next_offset"]
+assert got_body == body and sorted(got) == list(range(50)) and pages >= 8
+assert all(got[i] == comments[i]["body"] for i in range(50))
+assert calls() == [{"op": "read_issue", "ticket": T}] * pages'
+}
+
+@test "read_issue: small issue is whole in one answer; a page starts after the body and in the middle of a comment" {
+    drive '
+comments = [{"author": "a0", "created_at": "t0", "body": "0123456789"}, {"author": "a1", "created_at": "t1", "body": "abcdefghij"}]
+reply({"ok": True, "data": {"number": 1, "title": "t", "state": "open", "truncated": False, "body": "BODY", "comments": comments}}, 0)
+whole, is_error, _ = ask("read_issue")
+assert not is_error and whole["complete"] is True and whole["body"] == "BODY" and whole["next_offset"] is None
+assert [c["body"] for c in whole["comments"]] == ["0123456789", "abcdefghij"] and whole["total_chars"] == 24
+mid, is_error, _ = ask("read_issue", {"offset": 9})   # 4 body + 5 characters of the first comment
+assert not is_error and mid["complete"] is False and mid["next_offset"] is None
+assert mid["body"] == "" and mid["body_offset"] == 4 and mid["body_chars"] == 4
+assert [(c["author"], c["offset"], c["chars"], c["body"]) for c in mid["comments"]] == [
+    ("a0", 5, 10, "56789"), ("a1", 0, 10, "abcdefghij")]
+cut, is_error, _ = ask("read_issue", {"offset": 2, "limit": 5})   # 2 of BODY, then 3 of the comment
+assert cut["body"] == "DY" and cut["next_offset"] == 7 and [c["body"] for c in cut["comments"]] == ["012"], cut
+edge, is_error, _ = ask("read_issue", {"offset": 14})   # exactly where the first comment ends
+assert [(c["author"], c["offset"], c["body"]) for c in edge["comments"]] == [("a1", 0, "abcdefghij")], edge
+edge, is_error, _ = ask("read_issue", {"offset": 14, "limit": 4})
+assert [c["body"] for c in edge["comments"]] == ["abcd"] and edge["next_offset"] == 18
+edge, is_error, _ = ask("read_issue", {"offset": 4})   # exactly where the body ends
+assert edge["body"] == "" and edge["body_offset"] == 4 and edge["comments"][0]["author"] == "a0"
+last, is_error, _ = ask("read_issue", {"offset": 20})
+assert [(c["author"], c["body"]) for c in last["comments"]] == [("a1", "ghij")] and last["body"] == ""'
+}
+
+@test "read_issue: empty bodies and empty comments are shown once and never loop" {
+    drive '
+comments = [{"author": "e0", "created_at": "t", "body": ""}, {"author": "big", "created_at": "t", "body": "z" * 30000},
+            {"author": "e1", "created_at": "t", "body": ""}, {"author": "e2", "created_at": "t", "body": ""}]
+reply({"ok": True, "data": {"number": 1, "title": "t", "state": "open", "truncated": False, "body": "", "comments": comments}}, 0)
+seen, big, offset, last = [], "", 0, -1
+while offset is not None:
+    assert offset > last or offset == 0 and last == -1, (offset, last)
+    last = offset
+    data, is_error, size = ask("read_issue", {"offset": offset})
+    assert not is_error and size <= PAGE_LIMIT
+    for c in data["comments"]:
+        if c["author"] == "big":
+            big += c["body"]
+        else:
+            seen.append(c["author"])
+    offset = data["next_offset"]
+assert seen == ["e0", "e1", "e2"] and big == "z" * 30000
+# no comments at all, and nothing in the body
+reply({"ok": True, "data": {"number": 1, "title": "t", "state": "open", "truncated": False, "body": "", "comments": []}}, 0)
+data, is_error, _ = ask("read_issue")
+assert not is_error and data["complete"] is True and data["comments"] == [] and data["total_chars"] == 0'
+}
+
+@test "read_issue: every page fits for comments with escapes and many bytes per character; limit makes small pages" {
+    drive '
+comments = [{"author": "u%d" % i, "created_at": "t", "body": (((Q + " " + C1 + "日😀") * 9000)[:9000 + 700 * i])} for i in range(30)]
+body = ("日本語" + Q + " ") * 5000
+reply({"ok": True, "data": {"number": 1, "title": "t", "state": "open", "truncated": False, "body": body, "comments": comments}}, 0)
+for limit in (None, 700):
+    got_body, got, offset = "", {}, 0
+    while offset is not None:
+        args = {"offset": offset}
+        if limit:
+            args["limit"] = limit
+        data, is_error, size = ask("read_issue", args)
+        assert not is_error and size <= PAGE_LIMIT, (limit, size)
+        if limit:
+            assert len(data["body"]) + sum(len(c["body"]) for c in data["comments"]) <= limit
+        got_body += data["body"]
+        for c in data["comments"]:
+            got[c["author"]] = got.get(c["author"], "") + c["body"]
+        offset = data["next_offset"]
+    assert got_body == body and all(got["u%d" % i] == comments[i]["body"] for i in range(30)), limit'
+}
+
+@test "read_issue: the paging arguments never reach the review tool" {
+    drive '
+reply({"ok": True, "data": {"number": 1, "title": "t", "state": "open", "truncated": False, "body": "abc", "comments": []}}, 0)
+ask("read_issue", {"offset": 1, "limit": 1})
+reply({"ok": True, "data": {"path": "a", "ref": "r", "content": "abc", "truncated": False}}, 0)
+ask("read_file", {"path": "a", "offset": 1, "limit": 1})
+reply({"ok": True, "data": {"head_sha": HEAD, "body": "abc", "truncated": False}}, 0)
+ask("read_pull", {"offset": 1, "limit": 1})
+assert calls() == [{"op": "read_issue", "ticket": T}, {"op": "read_file", "ticket": T, "path": "a"},
+                   {"op": "read_pull", "ticket": T}]'
+}
+
 # --- the shape of errors ------------------------------------------------------
 
 @test "a refusal of the review tool is a tool error with only error and message" {
@@ -672,12 +942,13 @@ assert calls == []'
 
 @test "the environment does not select the ticket, the command or the state dir" {
     export TICKET_FILE=/nonexistent REVIEW_TICKET="$OTHER_TICKET" REVIEW_GH_CMD=/bin/false STATE_DIR=/nonexistent
+    reply_ok '{"closed": true, "body": ""}'
     send "$(call 1 read_pull)"
-    check 'assert sent() == {"op": "read_pull", "ticket": T} and text() == {"closed": True}'
+    check 'assert sent() == {"op": "read_pull", "ticket": T} and text()["closed"] is True'
 }
 
 @test "the ticket is read once at start-up" {
-    reply_ok '{}' "{\"swap_ticket\": \"$OTHER_TICKET\"}"
+    reply_ok '{"body": ""}' "{\"swap_ticket\": \"$OTHER_TICKET\"}"
     send "$(call 1 read_pull)" "$(call 2 read_pull)"
     grep -q "$OTHER_TICKET" "$BASE/state/job.json"
     check 'assert [sent(0)["ticket"], sent(1)["ticket"]] == [T, T]'
@@ -714,7 +985,7 @@ assert calls == []' || { echo "failed for: $body" >&2; return 1; }
 @test "the ticket never reaches stdout, stderr or the log; the log is private and has no tool text" {
     : > "$BASE/state/mcp.log"
     chmod 644 "$BASE/state/mcp.log"
-    reply_ok "{\"echo\": \"$TICKET\", \"$TICKET\": 1}"
+    reply_ok "{\"echo\": \"$TICKET\", \"$TICKET\": 1, \"content\": \"\"}"
     send "$(call 1 read_file '{"path":"PATHMARK_q"}')" "$(call 2 post_result '{"verdict":"pass","comment":"COMMENTMARK_q"}')"
     check 'assert T.encode() not in raw and text()["echo"] == "<ticket>"'
     [ ! -s "$BASE/err" ]
@@ -734,10 +1005,11 @@ assert calls == []' || { echo "failed for: $body" >&2; return 1; }
 
 @test "a log that cannot be written does not stop the server; a symlinked log is not followed" {
     ln -s "$BASE/target" "$BASE/state/mcp.log"
+    reply_ok '{"closed": true, "body": ""}'
     send "$(call 1 read_pull)"
     [ "$status" -eq 0 ]
     [ ! -e "$BASE/target" ]
-    check 'assert text() == {"closed": True}'
+    check 'assert text()["closed"] is True'
 }
 
 # --- JSON-RPC errors ----------------------------------------------------------

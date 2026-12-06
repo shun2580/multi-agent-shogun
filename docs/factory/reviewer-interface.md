@@ -258,15 +258,15 @@ base の替えの跡(`begin` と `post` の両方で読む。作者を問わぬ)
 
 | 道具(Claude の上の名) | 引数 | 返り(道具の結果の text) |
 |---|---|---|
-| `mcp__review__read_pull` | なし | `read_pull` の `data` の JSON |
+| `mcp__review__read_pull` | すべて任意: `offset`(0 以上の整数)・`limit`(1 以上の整数) | 下の「`read_pull`・`read_file`・`read_issue` の頁」 |
 | `mcp__review__read_diff` | すべて任意: `path`(文字)・`offset`(0 以上の整数)・`limit`(1 以上の整数)・`files_from`(0 以上の整数) | 下の「`read_diff` の頁」 |
-| `mcp__review__read_file` | `path`(文字) | `read_file` の `data` の JSON |
-| `mcp__review__read_issue` | なし | `read_issue` の `data` の JSON |
+| `mcp__review__read_file` | `path`(文字・必須)・`offset`・`limit`(任意) | 下の「`read_pull`・`read_file`・`read_issue` の頁」 |
+| `mcp__review__read_issue` | すべて任意: `offset`・`limit` | 下の「`read_pull`・`read_file`・`read_issue` の頁」 |
 | `mcp__review__post_result` | `verdict`(`pass`/`fail`/`unsure`)・`reason`(文字・任意)・`comment`(文字) | `post` の `data` の JSON |
 
 ### 4-1. `read_diff` の頁
 
-審の側の `claude` は、MCP の道具の 1 つの返りが token の上限(既定 25,000 token)を越えると、道具の返りを捨てて「上限を越えた」誤りを返す(2026-12-06 に peak-sim の PR の審が 136,176 字の差分でこれに当たり、差分を読めず印を付けずに終えた)。上限は `review-mcp` や `review-gh` の側ではなく審の `claude` の側にある。そのため `review-mcp` は `read_diff` だけ、`review-gh` の返りの差分を頁に割って返す。**`review-gh` の `read_diff` の約束(§3-3)は変えぬ**: 毎回、差分の全体(1 MiB まで)を `{op, ticket}` だけで頼み、頁の引数は `review-gh` に渡さぬ。ゆえに頁の返りごとに、`review-gh` の側の head と base の確かめ(読みの前と後)が掛かり、`head_sha` は札の値で付く。何も溜めぬ(頁の間の状態は持たぬ)。
+審の側の `claude` は、MCP の道具の 1 つの返りが token の上限(既定 25,000 token)を越えると、道具の返りを捨てて「上限を越えた」誤りを返す(2026-12-06 に peak-sim の PR の審が 136,176 字の差分でこれに当たり、差分を読めず印を付けずに終えた)。上限は `review-mcp` や `review-gh` の側ではなく審の `claude` の側にある。そのため `review-mcp` は、`review-gh` の返りの差分を頁に割って返す(本文・file・issue も同じ理由で §4-2 のとおり頁に割る)。**`review-gh` の `read_diff` の約束(§3-3)は変えぬ**: 毎回、差分の全体(1 MiB まで)を `{op, ticket}` だけで頼み、頁の引数は `review-gh` に渡さぬ。ゆえに頁の返りごとに、`review-gh` の側の head と base の確かめ(読みの前と後)が掛かり、`head_sha` は札の値で付く。何も溜めぬ(頁の間の状態は持たぬ)。
 
 - 引数(全て任意・空や null は「与えぬ」と同じ): `path` は一覧の名の 1 つ(その file の差分だけを読む)、`offset` は読み始める字(`path` があればその file の差分の頭から、無ければ差分の全体の頭から数える。字は Unicode の字数)、`limit` は 1 頁の字数の上限、`files_from` は一覧の何番目から返すか。型の違う値・負の値・`limit` 0・知らぬ引数は、何も走らせず `bad_request`。`path` が一覧に無い・`offset` が終わりの字以降(空の差分の 0 を除く)・`path` と `files_from` の併用は、差分を読んだ後に `bad_request`。
 - 返り(`data`): `head_sha`・`truncated`(`review-gh` が 1 MiB で切った時に真)・`total_chars`・`file_count`・`offset`・`next_offset`(最後の頁は null)・`complete`・`diff`。`path` を渡した返りは `path` も付く。引数なし(`path` も `offset` も無い)の返りにはさらに `files`(`path`・`start`=差分の全体の中の頭の字・`chars`)・`files_from`・`files_next`(一覧の続きが無ければ null)が付く。
@@ -275,6 +275,17 @@ base の替えの跡(`begin` と `post` の両方で読む。作者を問わぬ)
   - 頁の大きさは、JSON の文字列になった時の byte 数(引用符と escape を含む)で 20,000 byte までで、`limit` があれば字数もそれ以内。行の終わりで切れるなら(頁の半分より前に落とさぬ時だけ)そこで切る。切れぬ長い 1 行は字で切る。頁は隙間も重なりも無く繋がり(`next_offset` = `offset` + 頁の字数)、全てを繋ぐと `review-gh` の返りの差分に等しい。
   - 一覧は 1 度に 100 件・JSON で 12,000 byte までで、残りは `files_next` を `files_from` に渡して読む。file の名は `diff --git a/X b/X` の `X`。名が違う(改名等)・分けられぬ名は `diff --git` の行の残りの全て、同じ名が重なる時は 2 つ目から `(2)`・`(3)` を付ける。
 - 審が全てを読んだと言えるのは、`next_offset` が null になるまで頁を読んだ時だけ。審の手順(`review-prompt.md` の手順 4)はこれに合わせ、読み切れぬ時は印を付けずに終える。
+
+### 4-2. `read_pull`・`read_file`・`read_issue` の頁
+
+`read_diff` と同じ穴を、ほかの 3 つの道具も持つ(2026-12-06 に peak-sim の PR #36 の審の第 5 回が、本文を足して 52,870 字になった PR の `read_pull` の返り 53,938 字で上限に当たり、PR を読めず印を付けずに終えた)。`review-gh` は本文を 64 KiB・file を 1 MiB・issue のコメントを各 64 KiB で切るだけで、1 つの返りの大きさは審の `claude` の上限より大きくなりうる。`review-mcp` はこの 3 つも、`read_diff` と同じ作りで頁に割る。**`review-gh` は変えず**、頁の引数(`offset`・`limit`)は `review-gh` に渡さぬ(`read_file` の `path` だけが渡る)。毎回、`{op, ticket}`(`read_file` は `path` も)を頼み直すので、頁ごとに `review-gh` の側の確かめが掛かる: `read_pull` は PR を今読んで `head_sha` を返す(頁ごとに最初の頁と照らせる)。`read_file` は base の版(`base_sha` で固定)で、何度頼んでも同じ字が返る。`read_issue` は今の issue を読むので、頁の間に issue が書き換わると頁が繋がらぬことがある(審は判定を書く前の字だけを見るので害は無く、読み切れねば印を付けぬ側に倒れる)。何も溜めぬ。
+
+- 引数(任意・null は「与えぬ」と同じ): `offset` は読み始める字(Unicode の字数・0 以上の整数)、`limit` は 1 頁の字数の上限(1 以上の整数)。型の違う値・負の値・`limit` 0・知らぬ引数は、何も走らせず `bad_request`。`offset` が終わりの字以降(空の本文・空の file の 0 を除く)は、読んだ後に `bad_request`。`read_issue` だけは `offset` が全体の字数と等しい値も受ける(続きに空のコメントだけが残る時)。`review-gh` の答えの形が約束と違えば(本文が文字でない・コメントが object の並びでない等)道具の誤り `internal`。
+- 頁の大きさは `read_diff` と同じ: 本文の字が JSON の文字列になった時の byte 数で、ほかの欄を引いた分(`read_pull` と `read_file` は 20,000 byte から他の欄と 200 byte を引いた残り・最小 1,000 byte)まで。行の終わりで切れるなら(頁の半分より前に落とさぬ時だけ)そこで切る。頁は隙間も重なりも無く繋がる。
+- `read_pull` の返り(`data`): `review-gh` の `data` の欄(`head_sha`・`title`・`truncated` ほか)に、本文の頁を入れた `body` と、`offset`・`next_offset`(最後の頁は null)・`total_chars`(本文の全字数)・`complete`(引数なしで本文の全部が 1 度に収まった時だけ真)を足す。`read_file` は `content` が頁で、同じ 4 欄が付く。
+- `read_issue` の返り: 本文とコメントの本文を、この順に 1 続きの字として数える(`offset`・`total_chars` はこの数)。返りは `review-gh` の形を保つ: `number`・`title`・`state`・`truncated`・`body`(その頁に入った本文の字)・`comments`(その頁に入ったコメントだけ。各々 `author`・`created_at`・`body`(その頁に入った字)・`offset`(そのコメントの何字目からか)・`chars`(そのコメントの全字数))に、`body_offset`・`body_chars`(本文の何字目から・全字数)・`comment_count`(`review-gh` が返したコメントの数)・`offset`・`next_offset`・`total_chars`・`complete` を足す。頁の始めがちょうどあるコメントの終わりなら、そのコメントは次の頁に出ぬ。字の無い(空の)コメントは、続きがそこへ届いた頁に 1 度だけ出る。
+- `truncated` は `review-gh` の値のまま全ての頁に付く(本文・file・コメントを `review-gh` が切った、またはコメントが 50 を超えて落ちた印)。頁に割ったことでは真にならぬ。審は、`truncated` が真なら `pass` にせぬ(`review-prompt.md`)。**限り**: `review-gh` が本文を 64 KiB(byte)で切るので、3 byte の字ばかりの本文なら約 21,800 字を超える PR 本文などは、頁に割る前に切れて `truncated` が真になる。これは今までと同じ閉じた側の振る舞いで、直すには `review-gh` の変えと殿の据え付けが要る。
+- 審が全てを読んだと言えるのは、4 つの道具のどれも `next_offset` が null になるまで頁を読んだ時だけ。審の手順(`review-prompt.md`)はこれに合わせる。
 
 - `review-gh` が `ok: false` を返した時は、道具の誤り(`isError: true`)として `error` と `message` だけを返す。
 - `review-mcp` は標準出力に JSON-RPC 以外を書かぬ。自らの log は `/home/factory-review/state/mcp.log`(0600。札を書かぬ)。

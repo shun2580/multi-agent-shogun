@@ -928,6 +928,27 @@ PY
   grep -qF '頁のどれかが `truncated` を真で返した時も含む' "$p"
 }
 
+@test "review-prompt.md: the body, the files and the issue are read to their last page too, as the tools page them" {
+  local p="$REPO/scripts/factory/review-prompt.md" m="$REPO/scripts/factory/review-mcp"
+  python3 -I - "$p" "$m" <<'PY'
+import runpy, sys
+prompt = open(sys.argv[1], encoding="utf-8").read()
+tool = runpy.run_path(sys.argv[2], run_name="review_mcp_read_only")
+for name, args in (("read_pull", ["limit", "offset"]), ("read_file", ["limit", "offset", "path"]),
+                   ("read_issue", ["limit", "offset"])):
+    props = tool["TOOLS"][name][2]["properties"]
+    assert sorted(props) == args, (name, sorted(props))
+    assert "`mcp__review__%s`" % name in prompt, name
+for field in ("offset", "limit", "next_offset", "complete", "chars", "body", "comments"):
+    assert "`%s`" % field in prompt, field
+PY
+  grep -qF '頁で返る道具(`read_pull`・`read_file`・`read_issue`・`read_diff`)は、どれも最後の頁まで読む' "$p"
+  grep -qF '頁ごとに `head_sha` が最初の頁と同じことを確かめる' "$p"
+  grep -qF '読み切るまで判定を決めず、読み切れねば印を付けず終える' "$p"
+  grep -qF '最後の頁まで読み切れぬ' "$p"
+  grep -qF '頁に割ったことの印ではない' "$p"
+}
+
 @test "review-prompt.md: one retry for bad_request only, never for gate_leak" {
   local p="$REPO/scripts/factory/review-prompt.md"
   grep -qF '返った `error` が `bad_request`(書く前の断り)の時だけ' "$p"

@@ -8,13 +8,15 @@ post_result - and does nothing but pass each call to the review tool of the
 key-holding user (JSON on stdin, JSON on stdout) and wrap the answer as a tool
 result. The interface is docs/factory/reviewer-interface.md.
 
-One exception to "passes the answer as it is": read_diff. The client of the
-reviewer (Claude Code) refuses a tool result above its token limit and the diff
-of a real pull request is often larger, so read_diff hands the diff over in
-pages (see page_diff). The review tool is still asked for the whole diff on
-every call, so each page carries a fresh head check; nothing new is trusted or
-cached here, and the arguments that choose the page never reach the review
-tool.
+One exception to "passes the answer as it is": the four tools that read text.
+The client of the reviewer (Claude Code) refuses a tool result above its token
+limit, and the diff, the body of a pull request, a file and a contract issue
+with its comments can each be larger. So read_diff, read_pull, read_file and
+read_issue hand their text over in pages (see page_diff, page_pull, page_file
+and page_issue). The review tool is still asked for the whole text on every
+call, so each page carries a fresh check by the review tool (for read_pull and
+read_diff the head); nothing new is trusted or cached here, and the arguments
+that choose the page never reach the review tool.
 
 Trust boundary:
   Installed root-owned and started by the reviewer's `claude`. The job ticket
@@ -57,9 +59,9 @@ MAX_REQUEST = 1 << 20  # one request to the review tool (its own limit)
 MAX_ANSWER = 16 << 20  # one answer; a 1 MiB diff grows when JSON-escaped
 MAX_JOB = 4096
 
-# read_diff pages. The limit that stopped a review (a 136,176 character answer)
-# is the client's own cap on one tool result (25,000 tokens by default), not a
-# limit of this server. A page is measured as the JSON text it becomes (quotes
+# Pages. The limit that stopped a review (a 136,176 character answer, then a
+# 53,938 character one) is the client's own cap on one tool result (25,000
+# tokens by default), not a limit of this server. A page is measured as the JSON text it becomes (quotes
 # and escapes included), because that is what the client counts; 20,000 bytes
 # stays inside the cap even at 1.25 bytes per token, and the other fields of an
 # answer are kept small (FILES_BUDGET, FILES_MAX) for the same reason.
@@ -88,12 +90,21 @@ def _schema(properties=None, required=()):
     return schema
 
 
+PAGING = {
+    "offset": {"type": "integer", "minimum": 0,
+               "description": "Character to start from; give the next_offset of the last answer."},
+    "limit": {"type": "integer", "minimum": 1,
+              "description": "Most characters of one page (a page is also cut to fit the size of an answer)."},
+}
+
 # tool name -> (op of the review tool, description, input schema)
 TOOLS = {
     "read_pull": (
         "read_pull",
-        "Read the pull request under review: state, author, commits, title, body and size.",
-        _schema(),
+        "Read the pull request under review: state, author, commits, title, body and size. A body that "
+        "does not fit in one answer is read in pages: while next_offset is not null, call again with "
+        "offset set to it. complete is true when the whole body came in this one answer.",
+        _schema(PAGING),
     ),
     "read_diff": (
         "read_diff",
@@ -115,15 +126,22 @@ TOOLS = {
     ),
     "read_file": (
         "read_file",
-        "Read one file of the repository as it is on the base commit of the pull request.",
-        _schema({"path": {"type": "string",
-                          "description": "Relative path of the file from the root of the repository."}},
+        "Read one file of the repository as it is on the base commit of the pull request. A file that "
+        "does not fit in one answer is read in pages: while next_offset is not null, call again with "
+        "offset set to it. complete is true when the whole file came in this one answer.",
+        _schema(dict({"path": {"type": "string",
+                               "description": "Relative path of the file from the root of the repository."}},
+                     **PAGING),
                 ("path",)),
     ),
     "read_issue": (
         "read_issue",
-        "Read the contract issue of this review and its comments.",
-        _schema(),
+        "Read the contract issue of this review and its comments. What does not fit in one answer is read "
+        "in pages: while next_offset is not null, call again with offset set to it. The body and the "
+        "comments are counted as one text, in order; each page shows the part of the body and of the "
+        "comments that falls in it (a comment cut by a page continues on the next, see offset and chars "
+        "of the comment). complete is true when everything came in this one answer.",
+        _schema(PAGING),
     ),
     "post_result": (
         "post",
@@ -310,15 +328,15 @@ def diff_files(diff):
     return files
 
 
-def take_page(text, offset, limit):
+def take_page(text, offset, limit, budget=PAGE_BYTES):
     """The longest piece of text[offset:] of at most `limit` characters that
-    fits in PAGE_BYTES as JSON; cut at the end of a line when that loses less
-    than half of the piece."""
-    top = min(limit, len(text) - offset, PAGE_BYTES)  # a character is at least a byte
+    fits in `budget` bytes as JSON; cut at the end of a line when that loses
+    less than half of the piece."""
+    top = max(0, min(limit, len(text) - offset, budget))  # a character is at least a byte
     lo, hi = 0, top  # the most characters that fit
     while lo < hi:
         mid = (lo + hi + 1) // 2
-        if json_size(text[offset:offset + mid]) <= PAGE_BYTES:
+        if json_size(text[offset:offset + mid]) <= budget:
             lo = mid
         else:
             hi = mid - 1
@@ -398,6 +416,119 @@ def page_diff(data, paging):
     return out
 
 
+def check_offset(offset, total, whole=False):
+    """The offset a page starts from. It must lie inside the text; the end itself
+    is allowed only for an empty text (or, with `whole`, whenever: the parts of
+    a text can still be waiting there)."""
+    if offset is None:
+        return 0
+    if offset > total or (offset == total and total and not whole):
+        raise ToolError("bad_request", "offset is at or past the end (%d characters)" % total)
+    return offset
+
+
+def room_for(out, text_key):
+    """Bytes left for a page of text in an answer whose other fields are `out`
+    (the paging fields that are added later are counted as 200 bytes)."""
+    rest = {k: v for k, v in out.items() if k != text_key}
+    return max(PAGE_BYTES - json_size(rest) - 200, 1000)
+
+
+def page_text(data, paging, key):
+    """One page of the text data[key] (the body of a pull request, the content
+    of a file): the other fields as they are, and the paging fields offset,
+    next_offset (null on the last page), total_chars and complete. Without
+    arguments the first page comes; when the text fits in it, it is the whole
+    text and complete is true."""
+    text = data.get(key)
+    if not isinstance(text, str):
+        raise ToolError("internal", "the review tool gave no usable answer for the text")
+    start = check_offset(paging.get("offset"), len(text))
+    limit = paging.get("limit")
+    out = dict(data)
+    end = take_page(text, start, limit if limit is not None else len(text), room_for(out, key))
+    out[key] = text[start:end]
+    out.update({"offset": start, "next_offset": end if end < len(text) else None,
+                "total_chars": len(text)})
+    out["complete"] = start == 0 and out["next_offset"] is None
+    return out
+
+
+def page_pull(data, paging):
+    """read_pull: the body in pages. head_sha and the other fields are those of
+    the review tool, fresh on every page."""
+    return page_text(data, paging, "body")
+
+
+def page_file(data, paging):
+    """read_file: the content in pages (always the base commit's file)."""
+    return page_text(data, paging, "content")
+
+
+def page_issue(data, paging):
+    """read_issue: the body of the issue and the bodies of its comments are one
+    text, counted in that order; a page is the part of it that starts at offset.
+    The answer keeps the shape of the review tool's (body, comments with author,
+    created_at and body), with the body and each comment body cut to the page.
+    body_offset and body_chars say where in the body this page is, and every
+    comment has offset and chars the same way. next_offset is null when
+    nothing is left (it can point to the very end while empty comments wait)."""
+    body, comments = data.get("body"), data.get("comments")
+    if not isinstance(body, str) or not isinstance(comments, list) \
+            or not all(isinstance(c, dict) and isinstance(c.get("body"), str) for c in comments):
+        raise ToolError("internal", "the review tool gave no usable answer for the issue")
+    texts = [body] + [c["body"] for c in comments]
+    total = sum(len(t) for t in texts)
+    start = check_offset(paging.get("offset"), total, whole=True)
+    limit = paging.get("limit")
+    left = limit if limit is not None else total
+    out = {k: v for k, v in data.items() if k not in ("body", "comments")}
+    room = max(PAGE_BYTES - json_size(out) - 400, 1000)
+    shown = []  # (index in texts, first character, end) of the pieces of this page
+    base = 0
+    next_offset = None
+    taken = False
+    for i, text in enumerate(texts):
+        stop = base + len(text)
+        if stop < start or (stop == start and text):
+            base = stop
+            continue
+        first = max(start - base, 0)
+        cost = 60 if i == 0 else json_size({k: v for k, v in comments[i - 1].items() if k != "body"}) + 60
+        if taken and (room < cost + (1 if len(text) > first else 0) or (left <= 0 and text)):
+            next_offset = base + first
+            break
+        room -= cost
+        end = take_page(text, first, left, max(room, 10)) if len(text) > first else first
+        room -= json_size(text[first:end])
+        left -= end - first
+        shown.append((i, first, end))
+        taken = True
+        if end < len(text):
+            next_offset = base + end
+            break
+        base = stop
+    pieces = {i: (first, end) for i, first, end in shown}
+    first, end = pieces.get(0, (len(body), len(body)))
+    out.update({"body": body[first:end], "body_offset": first, "body_chars": len(body), "comments": []})
+    for i, c in enumerate(comments, 1):
+        if i in pieces:
+            first, end = pieces[i]
+            entry = {k: v for k, v in c.items() if k != "body"}
+            entry.update({"body": c["body"][first:end], "offset": first, "chars": len(c["body"])})
+            out["comments"].append(entry)
+    out.update({"comment_count": len(comments), "offset": start, "next_offset": next_offset,
+                "total_chars": total, "complete": start == 0 and next_offset is None})
+    return out
+
+
+# op -> the function that makes one page of its answer, and the arguments that
+# choose the page (they never reach the review tool)
+PAGERS = {"read_diff": page_diff, "read_pull": page_pull, "read_file": page_file, "read_issue": page_issue}
+PAGE_ARGUMENTS = {"read_diff": ("path", "offset", "limit", "files_from"), "read_pull": ("offset", "limit"),
+                  "read_file": ("offset", "limit"), "read_issue": ("offset", "limit")}
+
+
 def tool_result(value, ticket, is_error):
     text = json.dumps(value, ensure_ascii=False)
     if ticket:
@@ -425,12 +556,13 @@ def call_tool(params, ticket):
         if op == "post":
             fields.setdefault("reason", None)
         paging = None
-        if op == "read_diff":  # these choose the page; the review tool is asked for the whole diff
-            paging = {k: fields.pop(k) for k in ("path", "offset", "limit", "files_from") if k in fields}
+        pager = PAGERS.get(op)
+        if pager is not None:  # these choose the page; the review tool is asked for the whole text
+            paging = {k: fields.pop(k) for k in PAGE_ARGUMENTS[op] if k in fields}
             paging = {k: v for k, v in paging.items() if v is not None}
         data = call_review_tool(op, ticket, fields)
-        if paging is not None:
-            data = page_diff(data, paging)
+        if pager is not None:
+            data = pager(data, paging)
     except ToolError as e:
         code = e.error if ERROR_CODE_RE.match(e.error) else "unrecognised"
         log("tool=%s error=%s" % (name, code))
