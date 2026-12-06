@@ -340,8 +340,8 @@ YAML
   done
 }
 
-@test "(i3) 非終端 (paused/idle/blocked/done_x) は cmd・report とも done へ置換される" {
-  for st in paused idle blocked done_partial; do
+@test "(i3) 非終端 (paused/idle/blocked/blocked_on_lord/waiting/done_x) は cmd・report とも done へ置換される" {
+  for st in paused idle blocked blocked_on_lord waiting done_partial; do
     make_body_with_status cmd_t215 "$st"
     run bash "$SCRIPT_PATH" cmd cmd_t215
     [ "$status" -eq 0 ]
@@ -353,5 +353,40 @@ YAML
     run bash "$SCRIPT_PATH" report "$report"
     [ "$status" -eq 0 ]
     grep -qx '  status: done' "$report"
+  done
+}
+
+@test "(j) cmd: blocked_on_lord / waiting は進行中(非終端)。close_when / blocked_on / waiting_on の欄ごと done 化して archive へ移り、他 cmd は無変更" {
+  local st
+  for st in blocked_on_lord waiting; do
+    cat > "$BODY" <<YAML
+commands:
+- id: cmd_t403
+  timestamp: '2026-12-06T00:00:00Z'
+  status: $st   # 手待ち
+  blocked_on: 殿の手
+  waiting_on: cmd_other
+  close_when: 殿が鍵を置けば閉じる
+  purpose: |
+    本文
+    status: pending と書いてあっても無関係
+- id: cmd_other
+  timestamp: '2026-12-06T00:00:01Z'
+  status: waiting
+  waiting_on: 別の cmd
+YAML
+    run bash "$SCRIPT_PATH" cmd cmd_t403
+    echo "status=$st output=$output"
+    [ "$status" -eq 0 ]
+    archive="$DONE_ROOT/queue/archive/cmds/cmd_t403.yaml"
+    grep -qx '  status: done' "$archive"
+    grep -qx '  close_when: 殿が鍵を置けば閉じる' "$archive"
+    grep -qx '  waiting_on: cmd_other' "$archive"
+    [[ "$output" == *"(本体から除去済み)"* ]]
+    [[ "$output" != *"status 保持"* ]]
+    ! grep -q '^- id: cmd_t403$' "$BODY"
+    grep -q '^- id: cmd_other$' "$BODY"
+    grep -qx '  waiting_on: 別の cmd' "$BODY"
+    rm -f "$archive"
   done
 }

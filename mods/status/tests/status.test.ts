@@ -47,8 +47,55 @@ const inbox = (...reads: string[]) =>
 // ---- ① cmds ---------------------------------------------------------------------------------
 
 test('cmds: counts only cmds that are not finished', async () => {
-  expect(parseCommands(CMDS_ACTIVE)).toEqual({ ok: true, active: ['cmd_002', 'cmd_007'] })
-  expect(parseCommands('commands: []\n')).toEqual({ ok: true, active: [] })
+  expect(parseCommands(CMDS_ACTIVE)).toEqual({ ok: true, active: ['cmd_002', 'cmd_007'], waits: { jin: 2, lord: 0, other: 0 } })
+  expect(parseCommands('commands: []\n')).toEqual({ ok: true, active: [], waits: { jin: 0, lord: 0, other: 0 } })
+})
+
+// The two new in-progress values (blocked_on_lord, waiting) and the old blocked: all unfinished, none of them '?'.
+const CMDS_WAITS = `commands:
+- id: cmd_010
+  status: in_progress
+  close_when: the report passes
+- id: cmd_011
+  status: blocked_on_lord
+  blocked_on: a key only the Lord holds
+  close_when: the key is set
+- id: cmd_012
+  status: waiting   # for another cmd
+  waiting_on: cmd_010
+  close_when: cmd_010 is done
+- id: cmd_013
+  status: blocked
+- id: cmd_014
+  status: done
+  close_when: already closed
+- id: cmd_015
+  status: pending
+`
+
+test('cmds: blocked_on_lord, waiting and the old blocked count as in progress, split by who is waited on', async () => {
+  expect(parseCommands(CMDS_WAITS)).toEqual({
+    ok: true,
+    active: ['cmd_010', 'cmd_011', 'cmd_012', 'cmd_013', 'cmd_015'],
+    waits: { jin: 2, lord: 2, other: 1 },
+  })
+})
+
+test('cmds: close_when / blocked_on / waiting_on are optional and never read as a status', async () => {
+  const noExtras = 'commands:\n- id: cmd_1\n  status: waiting\n'
+  expect(parseCommands(noExtras)).toEqual({ ok: true, active: ['cmd_1'], waits: { jin: 0, lord: 0, other: 1 } })
+  const folded = 'commands:\n- id: cmd_1\n  status: blocked_on_lord\n  close_when: |\n    a long line\n    status: done\n  blocked_on: >\n    folded\n'
+  expect(parseCommands(folded)).toEqual({ ok: true, active: ['cmd_1'], waits: { jin: 0, lord: 1, other: 0 } })
+  expect(parseCommands('commands:\n- id: cmd_1\n  status: waiting_for_nothing\n').ok).toBe(false) // a made-up value is still ?
+})
+
+test('band: shows who is waited on only when someone other than the fleet is', async () => {
+  const line = (t: string) => formatLine({ ...unknownView(), cmds: parseCommands(t) })
+  expect(line(CMDS_ACTIVE)).toContain('進行cmd 2 [cmd_002 cmd_007]') // all fleet: unchanged
+  expect(line(CMDS_ACTIVE)).not.toContain('陣')
+  expect(line(CMDS_WAITS)).toContain('進行cmd 5 (陣2 殿2 他1) [cmd_010 cmd_011 cmd_012 …]')
+  expect(line('commands: []\n')).toContain('進行cmd 0 │')
+  expect(line('commands:\n- id: cmd_1\n  status: blocked_on_lord\n')).toContain('進行cmd 1 (陣0 殿1 他0) [cmd_1]')
 })
 
 test('cmds: every unreadable shape is ?, never 0', async () => {

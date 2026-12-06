@@ -117,6 +117,33 @@ PY
     [ "$archive_count" -eq 1 ]
 }
 
+@test "blocked_on_lord / waiting / blocked commands are kept, never archived, and not reported as non-canonical (close_when / blocked_on / waiting_on fields survive)" {
+    write_yaml "$SHOGUN_QUEUE_DIR/shogun_to_karo.yaml" $'queue:\n- id: cmd_done\n  status: done\n- id: cmd_lord\n  status: blocked_on_lord\n  blocked_on: a key only the Lord holds\n  close_when: the key is set\n- id: cmd_wait\n  status: waiting\n  waiting_on: cmd_lord\n  close_when: cmd_lord is done\n- id: cmd_old\n  status: blocked\n'
+
+    run run_slim karo
+    assert_success
+    echo "$output"
+    [[ "$output" != *"non-canonical command status"* ]]
+
+    "$TEST_PYTHON" - "$SHOGUN_QUEUE_DIR/shogun_to_karo.yaml" <<'PY'
+import sys, yaml
+data = yaml.safe_load(open(sys.argv[1], encoding="utf-8"))
+ids = [item["id"] for item in data["queue"]]
+assert ids == ["cmd_lord", "cmd_wait", "cmd_old"], ids
+assert data["queue"][0]["blocked_on"] == "a key only the Lord holds"
+assert data["queue"][1]["waiting_on"] == "cmd_lord"
+assert data["queue"][1]["close_when"] == "cmd_lord is done"
+PY
+}
+
+@test "a made-up command status is still reported as non-canonical (the new values are not a catch-all)" {
+    write_yaml "$SHOGUN_QUEUE_DIR/shogun_to_karo.yaml" $'queue:\n- id: cmd_weird\n  status: waiting_for_nothing\n'
+
+    run run_slim karo
+    assert_success
+    [[ "$output" == *"non-canonical command status: cmd_weird:waiting_for_nothing"* ]]
+}
+
 @test "supports current top-level task status and resets canonical task to top-level idle" {
     write_yaml "$SHOGUN_QUEUE_DIR/shogun_to_karo.yaml" "queue: []"
     write_yaml "$SHOGUN_QUEUE_DIR/tasks/ashigaru1.yaml" $'worker_id: ashigaru1\ntask_id: subtask_done\nstatus: done\n'

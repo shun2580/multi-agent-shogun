@@ -3368,8 +3368,9 @@ _st_tick() {
 #                 ③進行中の cmd が1つ以上 — かつ ①〜③が all_idle_minutes 続く
 #   進行中の定義は新しく作らず既存に合わせる: 終端 = scripts/done.sh の TERMINAL_STATUSES/TERMINAL_PREFIXES
 #     (= mods/status/hooks/lib.js の CMD_TERMINAL を含む)、進行中 = lib.js の CMD_ACTIVE のうち blocked を除く(pending/in_progress/assigned)。
-#     status=blocked の cmd は進行中に数えない(cmd_256 / 殿裁定『殿の裁定待ちの cmd は進行中に数えない』。ここだけの判定で、
-#     mods/status の数え方・CMD_TERMINAL・done.sh は変えない)。blocked しか無いときは reason=all_blocked でログに残す(fail-loud)。
+#     status=blocked / blocked_on_lord / waiting の cmd は進行中に数えない(cmd_256 / 殿裁定『殿の裁定待ちの cmd は進行中に数えない』。
+#     blocked は古い名・blocked_on_lord は殿か画面の Claude の手待ち・waiting は他の cmd や CI の待ち。ここだけの判定で、
+#     mods/status の数え方・CMD_TERMINAL・done.sh は変えない)。これらしか無いときは reason=all_blocked でログに残す(fail-loud)。
 #     どれでもない値は進行中に数えず、ログに unknown_status として残す。
 #   1段目: 家老へ scripts/inbox_write.sh(from=inbox_watcher・type=info・task_id=allidle_<cmd>。キーは直接打たない)。
 #          同じ進行 cmd の組へは all_idle_repeat_minutes に1回まで。
@@ -3438,7 +3439,7 @@ _ai_check_peers() {
 
 # _ai_read_cmds — queue/shogun_to_karo.yaml の cmd の status から進行中を数える。
 #   AI_CMDS_OK: 1=読めた 0=ファイルが無い 2=読めない  AI_CMDS_ACTIVE: 進行中の id(ファイルの順・空白区切り・blocked は含めない)
-#   AI_CMDS_BLOCKED: status=blocked の id(数えない・ログ用)  AI_CMDS_UNKNOWN: 想定外の status の id:値
+#   AI_CMDS_BLOCKED: status=blocked / blocked_on_lord / waiting の id(数えない・ログ用)  AI_CMDS_UNKNOWN: 想定外の status の id:値
 # 結果はファイルの mtime-size で覚え、変わらぬ間は読み直さぬ(大きなファイルを毎tick解析せぬ)。
 _ai_read_cmds() {
     local f="${SCRIPT_DIR}/queue/shogun_to_karo.yaml" msig out
@@ -3452,8 +3453,8 @@ _ai_read_cmds() {
 import re, sys, yaml
 TERM = {'done', 'done_with_caveat', 'superseded', 'cancelled', 'failed'}   # scripts/done.sh TERMINAL_STATUSES
 PREF = ('superseded_', 'cancelled_', 'failed_')                            # scripts/done.sh TERMINAL_PREFIXES / lib.js CMD_TERMINAL
-ACTIVE = {'pending', 'in_progress', 'assigned'}                            # mods/status/hooks/lib.js CMD_ACTIVE から blocked を除く(cmd_256)
-BLOCKED = 'blocked'                                                        # 殿の裁定待ち。進行中に数えない
+ACTIVE = {'pending', 'in_progress', 'assigned'}                            # mods/status/hooks/lib.js CMD_ACTIVE のうち陣が動ける値(cmd_256)
+BLOCKED = {'blocked', 'blocked_on_lord', 'waiting'}                        # 殿・画面の Claude の手待ち(blocked は古い名)・他の cmd や CI の待ち。進行中に数えない
 try:
     loader = getattr(yaml, 'CSafeLoader', yaml.SafeLoader)
     with open(sys.argv[1], encoding='utf-8') as f:
@@ -3469,7 +3470,7 @@ try:
             continue
         if s in ACTIVE:
             act.append(i)
-        elif s == BLOCKED:
+        elif s in BLOCKED:
             blk.append(i)
         else:
             unk.append(i + ':' + (s or 'none'))
@@ -3631,7 +3632,7 @@ _ai_tick() {
     ids="$AI_CMDS_ACTIVE"
     if [ -z "$ids" ] && [ -n "${AI_CMDS_BLOCKED:-}" ]; then
         _ai_reset_run
-        _ai_log_state "all_blocked:${AI_CMDS_BLOCKED}:${AI_CMDS_UNKNOWN}" "skip agent=$AGENT_ID reason=all_blocked blocked=$(_ai_ids_disp "$AI_CMDS_BLOCKED")${AI_CMDS_UNKNOWN:+ unknown_status=$AI_CMDS_UNKNOWN} — 進行中の cmd が無く blocked(殿の裁定待ち)だけ。blocked は進行中に数えない。全員待機の時計は捨てた"
+        _ai_log_state "all_blocked:${AI_CMDS_BLOCKED}:${AI_CMDS_UNKNOWN}" "skip agent=$AGENT_ID reason=all_blocked blocked=$(_ai_ids_disp "$AI_CMDS_BLOCKED")${AI_CMDS_UNKNOWN:+ unknown_status=$AI_CMDS_UNKNOWN} — 進行中の cmd が無く blocked / blocked_on_lord / waiting(殿や他の手待ち)だけ。これらは進行中に数えない。全員待機の時計は捨てた"
         return 0
     fi
     if [ -z "$ids" ]; then

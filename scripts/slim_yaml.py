@@ -21,7 +21,8 @@ CANONICAL_REPORTS = {f'ashigaru{i}_report' for i in range(1, 9)} | {'gunshi_repo
 IDLE_STUB = {'task': {'status': 'idle'}}
 TOP_LEVEL_IDLE_STUB = {'status': 'idle'}
 TERMINAL_STATUSES = {'done', 'cancelled', 'paused'}
-ACTIVE_STATUSES = {'pending', 'in_progress', 'blocked'}
+# blocked is the old name of blocked_on_lord; waiting waits on another cmd / CI. All are unfinished (kept, never archived).
+ACTIVE_STATUSES = {'pending', 'in_progress', 'blocked', 'blocked_on_lord', 'waiting'}
 TASK_ACTIVE_STATUSES = {'idle', 'assigned', 'pending_blocked'}
 INVENTORY_AGE_SECONDS = 30 * 86400
 

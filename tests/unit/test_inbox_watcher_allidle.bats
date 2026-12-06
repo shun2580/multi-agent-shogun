@@ -109,6 +109,7 @@ start_pane() {
 #   AI_NOFLAG   idleフラグを立てない agent(空白区切り)。他は全員立てる
 #   AI_BADCMDS=1 壊れた YAML を置く
 #   AI_CMDS     queue/shogun_to_karo.yaml の中身 "cmd_255=in_progress cmd_254=done"(空なら commands: [])。AI_NOCMDFILE=1 ならファイルを作らぬ
+#   AI_CMD_EXTRA 各 cmd の status の行の後ろへ足す行(printf %b。例 '  close_when: x\n  waiting_on: y\n')。cmd_403 の新しい欄の試験用
 #   AI_TASKS    各 agent の task YAML "ashigaru3=assigned:subtask_x gunshi=done:subtask_y"(未記載は作らぬ)
 #   AI_TICKERS  各回、karo の前に busy_guard_tick を回す agent(足軽ごとの停滞 cmd_252 との重なりの試験用)。空白区切り
 #   AI_AGENTS   BUSYGUARD_ALLIDLE_AGENTS を上書き(P1 用)
@@ -159,7 +160,7 @@ write_cmds() {
     [ "${AI_NOCMDFILE:-0}" = 1 ] && { rm -f "$WORK/queue/shogun_to_karo.yaml"; return 0; }
     [ "${AI_BADCMDS:-0}" = 1 ] && { printf 'commands: [\n  - id: x\n  :::\n' > "$WORK/queue/shogun_to_karo.yaml"; return 0; }
     if [ -z "${AI_CMDS:-}" ]; then printf 'commands: []\n' > "$WORK/queue/shogun_to_karo.yaml"; return 0; fi
-    { echo "commands:"; local ent; for ent in $AI_CMDS; do printf -- '- id: %s\n  timestamp: "2026-11-02T00:00:00"\n  status: %s\n' "${ent%%=*}" "${ent#*=}"; done; } > "$WORK/queue/shogun_to_karo.yaml"
+    { echo "commands:"; local ent; for ent in $AI_CMDS; do printf -- '- id: %s\n  timestamp: "2026-11-02T00:00:00"\n  status: %s\n' "${ent%%=*}" "${ent#*=}"; printf '%b' "${AI_CMD_EXTRA:-}"; done; } > "$WORK/queue/shogun_to_karo.yaml"
 }
 write_tasks() {
     local ent a rest
@@ -729,5 +730,68 @@ EOF
     ai_run "$(steps 1860 60 3059)" AI_CMDS="cmd_253=in_progress" AI_KEEP=1
     [ "$(ai_msgs)" -eq 0 ]
     ai_run "$(steps 3060 60 3060)" AI_CMDS="cmd_253=in_progress" AI_KEEP=1
+    [ "$(ai_msgs)" -eq 1 ]
+}
+
+# ═══════════════════════════════════════════════════════════════
+# C. 新しい status 値 blocked_on_lord / waiting(cmd_403)
+#    blocked_on_lord=殿か画面の Claude の手待ち・waiting=他の cmd や CI の待ち。blocked と同じく進行中に数えない。
+#    どちらも想定外の status(unknown_status)として扱われず、all_blocked として止まる。close_when 等の欄があっても壊れぬ。
+# ═══════════════════════════════════════════════════════════════
+
+@test "T-AI-C1: blocked_on_lord / waiting だけなら発火しない — 何時間待っても家老の inbox にも ntfy にも出ない" {
+    ai_run "$(steps 0 60 3600)" AI_CMDS="cmd_400=blocked_on_lord"
+    [ "$(ai_msgs)" -eq 0 ]
+    [ "$(ai_notify_count)" -eq 0 ]
+    ai_run "$(steps 0 60 3600)" AI_CMDS="cmd_401=waiting"
+    [ "$(ai_msgs)" -eq 0 ]
+    [ "$(ai_notify_count)" -eq 0 ]
+    ai_run "$(steps 0 60 7200)" AI_CMDS="cmd_400=blocked_on_lord cmd_401=waiting cmd_402=blocked cmd_1=done"
+    [ "$(ai_msgs)" -eq 0 ]
+    [ "$(ai_notify_count)" -eq 0 ]
+}
+
+@test "T-AI-C2: 新しい値は all_blocked として1回だけログに残り、unknown_status にも no_active_cmd にもならぬ" {
+    ai_run "$(steps 0 60 1800)" AI_CMDS="cmd_400=blocked_on_lord cmd_401=waiting"
+    echo "--- ALL-IDLE ---"; grep "ALL-IDLE" "$WORK/driver.log"
+    grep -q "\[ALL-IDLE\].*skip.*reason=all_blocked.*blocked=cmd_400.*cmd_401" "$WORK/driver.log"
+    [ "$(grep -c "reason=all_blocked" "$WORK/driver.log")" -eq 1 ]
+    not grep -q "unknown_status" "$WORK/driver.log"
+    not grep -q "reason=no_active_cmd" "$WORK/driver.log"
+}
+
+@test "T-AI-C3: 新しい値と進行中が混ざれば発火する — 文面・task_id・ログには進行中の cmd だけが載る(1199sは0通・1200sで1通)" {
+    local s
+    for s in blocked_on_lord waiting; do
+        ai_run "$(steps 0 60 1199)" AI_CMDS="cmd_400=$s cmd_300=in_progress"
+        [ "$(ai_msgs)" -eq 0 ]
+        ai_run "$(steps 0 60 1200)" AI_CMDS="cmd_400=$s cmd_300=in_progress"
+        echo "status=$s msgs=$(ai_msgs)"
+        [ "$(ai_msgs)" -eq 1 ]
+        grep -q "task_id: allidle_cmd_300" "$WORK/queue/inbox/karo.yaml"
+        content="$(ai_content)"
+        [[ "$content" == *cmd_300* ]]
+        [[ "$content" != *cmd_400* ]]
+        not grep -q "unknown_status" "$WORK/driver.log"
+    done
+}
+
+@test "T-AI-C4: close_when / blocked_on / waiting_on の欄があっても読めて、数え方は変わらぬ(止まるのは殿・他の待ち、発火するのは in_progress)" {
+    ai_run "$(steps 0 60 3600)" AI_CMDS="cmd_400=blocked_on_lord cmd_401=waiting" \
+        AI_CMD_EXTRA='  close_when: the Lord sets the key\n  blocked_on: a key\n  waiting_on: cmd_300\n'
+    [ "$(ai_msgs)" -eq 0 ]
+    grep -q "reason=all_blocked" "$WORK/driver.log"
+    not grep -q "reason=cmds_unreadable" "$WORK/driver.log"
+    ai_run "$(steps 0 60 1200)" AI_CMDS="cmd_400=blocked_on_lord cmd_300=in_progress" \
+        AI_CMD_EXTRA='  close_when: the report passes\n  waiting_on: nothing\n'
+    [ "$(ai_msgs)" -eq 1 ]
+}
+
+@test "T-AI-C5: 手待ちが in_progress に戻れば、また数える — 新しい値の間に積んだ時計は捨てられ、戻した時点から20分で発火する" {
+    ai_run "$(steps 0 60 1800)" AI_CMDS="cmd_400=waiting"
+    [ "$(ai_msgs)" -eq 0 ]
+    ai_run "$(steps 1860 60 3059)" AI_CMDS="cmd_400=in_progress" AI_KEEP=1
+    [ "$(ai_msgs)" -eq 0 ]
+    ai_run "$(steps 3060 60 3060)" AI_CMDS="cmd_400=in_progress" AI_KEEP=1
     [ "$(ai_msgs)" -eq 1 ]
 }

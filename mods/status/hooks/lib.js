@@ -21,7 +21,17 @@ export const AGENTS = [
 
 // cmd status values that mean "finished". Everything else must be a known in-progress value, or the item is '?'.
 const CMD_TERMINAL = /^(done|done_with_caveat|(superseded|cancelled|failed)_\S+)$/
-const CMD_ACTIVE = new Set(['pending', 'in_progress', 'assigned', 'blocked'])
+// Whose move each in-progress value waits on: jin = the fleet can work on it, lord = the Lord or the screen's Claude, other = another cmd, CI, ...
+// 'blocked' is the old name for blocked_on_lord and stays readable. Every one of these counts as in progress (not finished).
+const CMD_WAIT = {
+  pending: 'jin',
+  in_progress: 'jin',
+  assigned: 'jin',
+  blocked: 'lord',
+  blocked_on_lord: 'lord',
+  waiting: 'other',
+}
+const CMD_ACTIVE = new Set(Object.keys(CMD_WAIT))
 
 // task status -> one-character state shown in the band
 const TASK_STATE = {
@@ -52,7 +62,8 @@ function lines(text) {
   return text.replace(/\r\n/g, '\n').split('\n')
 }
 
-// ① queue/shogun_to_karo.yaml -> ids of cmds that are not finished
+// ① queue/shogun_to_karo.yaml -> ids of cmds that are not finished, and how many of them wait on the fleet / the Lord / something else
+// Other keys of an entry (close_when, blocked_on, waiting_on, ...) are not read: only the 2-space `status:` line is.
 export function parseCommands(text) {
   const ls = lines(text)
   if (!ls) return { ok: false, reason: 'not-text' }
@@ -89,13 +100,14 @@ export function parseCommands(text) {
   if (!sawRoot) return { ok: false, reason: 'no-commands-key' }
   if (!empty && entries.length === 0) return { ok: false, reason: 'no-entries' }
   const active = []
+  const waits = { jin: 0, lord: 0, other: 0 }
   for (const e of entries) {
     if (e.status === undefined) return { ok: false, reason: 'missing-status:' + e.id }
     if (CMD_TERMINAL.test(e.status)) continue
-    if (CMD_ACTIVE.has(e.status)) { active.push(e.id); continue }
+    if (CMD_ACTIVE.has(e.status)) { active.push(e.id); waits[CMD_WAIT[e.status]] += 1; continue }
     return { ok: false, reason: 'unexpected-status:' + e.id }
   }
-  return { ok: true, active }
+  return { ok: true, active, waits }
 }
 
 // ② dashboard.md '## 🚨 要対応' -> number of items that are neither ✅ nor struck through
@@ -194,7 +206,10 @@ export function formatLine(v) {
   if (v.cmds.ok) {
     const ids = v.cmds.active
     const shown = ids.slice(0, MAX_IDS).join(' ') + (ids.length > MAX_IDS ? ' …' : '')
-    cmds = '進行cmd ' + ids.length + (ids.length > 0 ? ' [' + shown + ']' : '')
+    // Who each in-progress cmd waits on (陣 = the fleet, 殿 = the Lord, 他 = another cmd or CI). Shown only when someone other than the fleet is waited on, so the usual band stays short.
+    const w = v.cmds.waits
+    const who = w && (w.lord > 0 || w.other > 0) ? ' (陣' + w.jin + ' 殿' + w.lord + ' 他' + w.other + ')' : ''
+    cmds = '進行cmd ' + ids.length + who + (ids.length > 0 ? ' [' + shown + ']' : '')
   }
   const alerts = '🚨' + (v.alerts.ok ? v.alerts.count : '?')
   const agents = v.agents
