@@ -9,7 +9,9 @@
 # match are checked by scripts/ci/check-code-exceptions.sh, which also refuses a .semgrepignore. A finding that has no
 # reason to be written passes only as a known debt of .github/code-scan-debt.json (a limit that is always the count of
 # the debts, 90 days, and only going down: the same script checks it, and in a run with --base it compares it with the
-# debt of that commit). Semgrep runs in an image referenced by tag and digest, without a network.
+# debt of that commit). In a run with --base every reported finding is new, so the debt covers none and an exception
+# covers one only when the entry is not one the base commit had. Semgrep runs in an image referenced by tag and digest,
+# without a network.
 #
 # The scan reads every tracked file of a language of the rules, tests included: Semgrep's own list of ignored paths
 # (tests/, test/, vendor/, node_modules/, dist/, build/) is switched off, files of any size are read, and the report

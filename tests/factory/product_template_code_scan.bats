@@ -94,6 +94,24 @@ ago_day() {
     date -u -d "$1 days ago" +%Y-%m-%dT%H:%M:%SZ
 }
 
+# diff の走り(--mode=diff は --base を要する)。基の commit は使い捨ての repo の今の木で、例外の文書だけは空にして
+# 取る(entry は『この変更が足した新しい物』になる)。第 3 引数が old なら、今の例外の文書のまま取る(entry は基に既に在った物)。
+# 出力と status は run と同じに $output・$status に入る。
+diff_check() {
+    local work=$1 json=${2:-semgrep.json} keep=${3:-} base kept=""
+    local doc="$work/.github/code-scan-exceptions.json"
+    if [ "$keep" != old ] && [ -f "$doc" ]; then
+        kept="$(cat "$doc")"
+        printf '{"version": 1, "exceptions": []}\n' > "$doc"
+    fi
+    GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 git -C "$work" add -A -f
+    GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 git -C "$work" -c user.name=tester -c user.email=tester@example.invalid \
+        -c commit.gpgsign=false -c core.hooksPath=/dev/null commit -q --allow-empty -m base
+    base="$(git -C "$work" rev-parse HEAD)"
+    if [ -n "$kept" ]; then printf '%s\n' "$kept" > "$doc"; fi
+    run run_check "$work" check-code-exceptions.sh --results="$work/$json" --mode=diff --base="$base"
+}
+
 @test "c1) 雛形に例外の文書が在り、空で、検査を通る" {
     [ -s "$PRODUCT/.github/code-scan-exceptions.json" ]
     [ -s "$PRODUCT/scripts/ci/check-code-exceptions.sh" ]
@@ -285,7 +303,11 @@ EOF
         work="$(make_product)"
         write_exceptions "$work"
         write_run "$work"
-        run run_check "$work" check-code-exceptions.sh --results="$work/semgrep.json" --mode=$mode
+        if [ "$mode" = diff ]; then
+            diff_check "$work"
+        else
+            run run_check "$work" check-code-exceptions.sh --results="$work/semgrep.json" --mode=whole
+        fi
         echo "$mode -> $status"
         echo "$output"
         [ "$status" -eq 0 ]
@@ -339,7 +361,7 @@ EOF
         work="$(make_product)"
         write_exceptions "$work" "$change"
         write_run "$work"
-        run run_check "$work" check-code-exceptions.sh --results="$work/semgrep.json" --mode=diff
+        diff_check "$work" semgrep.json
         echo "$change -> $status"
         echo "$output"
         [ "$status" -eq 1 ]
@@ -357,6 +379,36 @@ EOF
     [ "$status" -eq 0 ]
 }
 
+@test "c6g) diff: 基に在った entry は新しい copy を覆わず、足した entry(1 つ多い)は覆う。基に無い entry は覆う" {
+    local work
+    work="$(make_product)"
+    # 木は同じ字の行が 2 つ。diff の出力は新しい 3 行目だけ。entry は基(old)にも 1 つ在る
+    write_exceptions "$work"
+    write_run "$work" "t.insert(2, t[1]); f[0]['start']['line'] = f[0]['end']['line'] = 3"
+    diff_check "$work" semgrep.json old
+    echo "$output"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"no exception covers the finding of rules.php.lang.security.exec-use at line 3"* ]]
+    [[ "$output" == *"new copy of a line that an exception of the base commit covers"* ]]
+    # 基は entry 1 つ。変更で 2 つにすれば(1 つは基に在った物・1 つは足した物)、新しい copy は足した entry が覆う
+    local base
+    base="$(commit_all "$work" "one entry")"
+    write_exceptions "$work" "d['exceptions'] = [e, dict(e)]"
+    run run_check "$work" check-code-exceptions.sh --results="$work/semgrep.json" --mode=diff --base="$base"
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"excepted until"*"src/a.php:3"* ]]
+    # 基に entry が無ければ(足した物)、1 つで覆う
+    write_exceptions "$work"
+    diff_check "$work"
+    echo "$output"
+    [ "$status" -eq 0 ]
+    # 基の文書が読めぬ・基が commit でないなら、新旧が分からぬので落ちる
+    run run_check "$work" check-code-exceptions.sh --results="$work/semgrep.json" --mode=diff --base=0000000000000000000000000000000000000000
+    echo "$output"
+    [ "$status" -eq 1 ]
+}
+
 @test "c7) 何にも当たらぬ entry は、whole なら落ち、diff なら数えるだけ" {
     local work
     work="$(make_product)"
@@ -366,7 +418,7 @@ EOF
     echo "$output"
     [ "$status" -eq 1 ]
     [[ "$output" == *"covers no finding"* ]]
-    run run_check "$work" check-code-exceptions.sh --results="$work/semgrep.json" --mode=diff
+    diff_check "$work" semgrep.json
     echo "$output"
     [ "$status" -eq 0 ]
     [[ "$output" == *"1 exception(s) not used in this run (diff)"* ]]
@@ -377,7 +429,7 @@ EOF
     work="$(make_product)"
     write_exceptions "$work" "e['timestamp'] = '$(ago_day 120)'"
     write_run "$work"
-    run run_check "$work" check-code-exceptions.sh --results="$work/semgrep.json" --mode=diff
+    diff_check "$work" semgrep.json
     echo "$output"
     [ "$status" -eq 1 ]
     [[ "$output" == *"older than 90 days"* ]]
@@ -404,17 +456,17 @@ EOF
     [[ "$output" == *"scanned no file"* ]]
     # 変更が code に触れぬ run(diff)は 0 件を読む。それは正しい
     write_run "$work" "d['paths'] = {'scanned': [], 'skipped': []}; f.clear()"
-    run run_check "$work" check-code-exceptions.sh --results="$work/semgrep.json" --mode=diff
+    diff_check "$work" semgrep.json
     echo "$output"
     [ "$status" -eq 0 ]
     echo '{"hello": 1}' > "$work/semgrep.json"
-    run run_check "$work" check-code-exceptions.sh --results="$work/semgrep.json" --mode=diff
+    diff_check "$work" semgrep.json
     echo "$output"
     [ "$status" -eq 1 ]
     printf 'not json' > "$work/semgrep.json"
-    run run_check "$work" check-code-exceptions.sh --results="$work/semgrep.json" --mode=diff
+    diff_check "$work" semgrep.json
     [ "$status" -eq 1 ]
-    run run_check "$work" check-code-exceptions.sh --results="$work/nothing.json" --mode=diff
+    diff_check "$work" nothing.json
     [ "$status" -eq 1 ]
 }
 
@@ -427,6 +479,10 @@ EOF
     [ "$status" -eq 2 ]
     run run_check "$work" check-code-exceptions.sh --nope
     [ "$status" -eq 2 ]
+    # diff は新旧の entry を分けるので --base を要する
+    run run_check "$work" check-code-exceptions.sh --results="$work/semgrep.json" --mode=diff
+    [ "$status" -eq 2 ]
+    [[ "$output" == *"--mode=diff needs --base"* ]]
 }
 
 @test "c9) scan-code.sh は、壊れた例外・.semgrepignore のとき、rules を取りに行く前に落ちる" {
@@ -654,7 +710,7 @@ PY
 commit_all() {
     GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 git -C "$1" add -A -f
     GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 git -C "$1" -c user.name=tester -c user.email=tester@example.invalid \
-        -c commit.gpgsign=false -c core.hooksPath=/dev/null commit -q -m "$2"
+        -c commit.gpgsign=false -c core.hooksPath=/dev/null commit -q --allow-empty -m "$2"
     git -C "$1" rev-parse HEAD
 }
 
@@ -683,19 +739,42 @@ PY
     [[ "$output" == *"silenced: excepted with a reason 0 (none); known debt 0 (limit 0)"* ]]
 }
 
-@test "d2) 上限ちょうどの負債は finding を覆って通る(whole と diff)・件数と期限の一行" {
-    local work mode
-    for mode in whole diff; do
-        work="$(make_product)"
-        debt_product "$work"
-        run run_check "$work" check-code-exceptions.sh --results="$work/semgrep.json" --mode=$mode
-        echo "$mode -> $status"
-        echo "$output"
-        [ "$status" -eq 0 ]
-        [[ "$output" == *"known debt (debt 1): src/a.php:2 rules.php.lang.security.exec-use"* ]]
-        [[ "$output" == *"1 finding(s), all settled (excepted 0, known debt 1)"* ]]
-        [[ "$output" == *"known debt 1 (limit 1, until 20"* ]]
-    done
+@test "d2) 上限ちょうどの負債は whole の finding を覆って通る・件数と期限の一行。diff の finding は覆わぬ" {
+    local work
+    work="$(make_product)"
+    debt_product "$work"
+    run run_check "$work" check-code-exceptions.sh --results="$work/semgrep.json" --mode=whole
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"known debt (debt 1): src/a.php:2 rules.php.lang.security.exec-use"* ]]
+    [[ "$output" == *"1 finding(s), all settled (excepted 0, known debt 1)"* ]]
+    [[ "$output" == *"known debt 1 (limit 1, until 20"* ]]
+    # diff の run の finding は全部新しい(古い物は run に無い)。負債は元の行の物ゆえ、diff では何も覆わぬ
+    diff_check "$work"
+    echo "$output"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"no exception covers the finding of rules.php.lang.security.exec-use at line 2"* ]]
+    [[ "$output" == *"new copy of a line that the known debt carries"* ]]
+}
+
+@test "d2b) diff: 負債のある行の同じ字の 2 つ目(新しい finding だけの出力)は落ち、whole は 2 件目を落とす" {
+    local work
+    work="$(make_product)"
+    # 木は同じ字の行が 2 つ(2 行目と 3 行目)。負債は元の 1 件。diff の出力は新しい 3 行目だけ
+    debt_product "$work" "t.insert(2, t[1]); f[0]['start']['line'] = f[0]['end']['line'] = 3"
+    diff_check "$work"
+    echo "$output"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"at line 3"* ]]
+    [[ "$output" == *"new copy of a line"* ]]
+    [[ "$output" != *"known debt (debt"* ]]
+    # whole は 2 件とも読むので、負債が 1 件目を覆い、2 つ目は落ちる(毎日の走りの守りは変わらぬ)
+    debt_product "$work" "t.insert(2, t[1]); f.append(dict(f[0], start={'line': 3, 'col': 5, 'offset': 80}, end={'line': 3, 'col': 60, 'offset': 140}))"
+    run run_check "$work" check-code-exceptions.sh --results="$work/semgrep.json" --mode=whole
+    echo "$output"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"at line 3"* ]]
+    [[ "$output" != *"at line 2"* ]]
 }
 
 @test "d3) 負債の数が上限を超えれば落ち、下回っても落ちる(上限は常に実の数と同じ)" {
@@ -762,7 +841,7 @@ PY
     work="$(make_product)"
     # 字の違う場所の finding(負債は元の 1 件だけ): 新しい指摘として落ち、負債は未使用
     debt_product "$work" "t[1] = '    exec(\$other);'"
-    run run_check "$work" check-code-exceptions.sh --results="$work/semgrep.json" --mode=diff
+    diff_check "$work" semgrep.json
     echo "$output"
     [ "$status" -eq 1 ]
     [[ "$output" == *"no exception covers the finding of rules.php.lang.security.exec-use at line 2"* ]]
@@ -778,7 +857,7 @@ PY
     local change
     for change in "e['path'] = 'src/b.php'" "e['rule'] = 'rules.php.lang.security.unlink-use'"; do
         debt_product "$work" pass "$change"
-        run run_check "$work" check-code-exceptions.sh --results="$work/semgrep.json" --mode=diff
+        diff_check "$work" semgrep.json
         echo "$change -> $status"
         [ "$status" -eq 1 ]
         [[ "$output" == *"no exception covers"* ]]
@@ -884,7 +963,7 @@ EOF
     echo "$output"
     [ "$status" -eq 1 ]
     [[ "$output" == *"debt 1 (rules.php.lang.security.exec-use src/a.php) covers no finding"*"lower the limit"* ]]
-    run run_check "$work" check-code-exceptions.sh --results="$work/semgrep.json" --mode=diff
+    diff_check "$work" semgrep.json
     echo "$output"
     [ "$status" -eq 0 ]
     [[ "$output" == *"0 finding(s), all excepted (0); 0 exception(s) not used in this run (diff)"* ]]
@@ -894,7 +973,7 @@ EOF
     local work
     work="$(make_product)"
     debt_product "$work" pass "d['timestamp'] = '$(ago_day 120)'"
-    run run_check "$work" check-code-exceptions.sh --results="$work/semgrep.json" --mode=diff
+    diff_check "$work" semgrep.json
     echo "$output"
     [ "$status" -eq 1 ]
     [[ "$output" == *"the debt is older than 90 days"* ]]

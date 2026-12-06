@@ -50,8 +50,12 @@
 # hides its findings, so it is a finding too: the rule is semgrep.syntax-error or semgrep.partial-parsing and the lines
 # are the lines of the error, so an entry can cover it when the parser is wrong (new syntax) and the file is right. A run that reports an error of level error fails, and so does a whole-tree run that scans no file. --mode=whole is for a run
 # over the whole tree: an entry that covers no finding fails too (the code was fixed or changed: remove it).
-# --mode=diff is for a run that reports only what a change adds: an unused entry is only counted, because the old
-# findings are not in that run.
+# --mode=diff is for a run that reports only what a change adds (it needs --base=<commit>, the commit that the run
+# compared with): every finding in it is new, so the debt covers none of them, and an exception covers a finding only
+# when the entry is one that the base commit did not have (an entry is counted: a second entry for the same rule, file
+# and text is new when the base commit had one). Without that, a new copy of a line that is already excepted or in the
+# debt would be covered by the entry of the old line, because the old finding is not in the run to use it. An unused
+# entry is only counted, because the old findings are not in that run.
 #
 # The known debt is a second document, .github/code-scan-debt.json, for a finding that has no reason to be written (so
 # it is not an exception) and is not fixed yet. It never carries a reason and is never mixed with the exceptions. It is
@@ -109,6 +113,9 @@ if [ -n "$results" ] && [ -z "$mode" ]; then
 fi
 if [ -z "$results" ] && [ -n "$mode" ]; then
     usage; echo "::error::$NAME: --mode is for --results" >&2; exit 2
+fi
+if [ "$mode" = diff ] && [ -z "$base" ]; then
+    usage; echo "::error::$NAME: --mode=diff needs --base=<commit>: it tells the new entries from the old ones" >&2; exit 2
 fi
 case $results in
     "" | /*) ;;
@@ -369,6 +376,34 @@ def read_old_debt():
     return document["limit"], written, named
 
 
+def read_old_exceptions():
+    """The exceptions of the base commit as {(rule, path, code): number of entries}. None when it cannot be read (a
+    problem is added): then no exception is told old or new."""
+    if subprocess.run(["git", "-C", ROOT, "cat-file", "-e", BASE + "^{commit}"], capture_output=True).returncode:
+        problems.append((FILE, "--base is not a commit of this repository"))
+        return None
+    listed = subprocess.run(["git", "-C", ROOT, "ls-tree", "--name-only", BASE, "--", FILE],
+                            capture_output=True, check=True).stdout
+    if not listed.strip():
+        return {}
+    shown = subprocess.run(["git", "-C", ROOT, "show", "%s:%s" % (BASE, FILE)], capture_output=True)
+    old = {}
+    try:
+        if shown.returncode:
+            raise ValueError
+        document = json.loads(shown.stdout.decode("utf-8"), object_pairs_hook=no_repeats)
+        for entry in document["exceptions"]:
+            key = (entry["rule"], entry["path"], entry["code"])
+            if not all(isinstance(part, str) for part in key):
+                raise ValueError
+            old[key] = old.get(key, 0) + 1
+    except (ValueError, KeyError, TypeError, UnicodeError):
+        problems.append((FILE, "the exceptions of the base commit cannot be read, so the new entries cannot be told "
+                         "from the old ones"))
+        return None
+    return old
+
+
 def compare_debt(debt):
     """The debt only goes down: against the document of the base commit (a pull request, a push)."""
     if not BASE or debt is None:
@@ -437,8 +472,10 @@ def flagged(path, first, last):
     return normal(lines[first - 1:last])
 
 
-def settle(valid, debts):
-    """Match the findings of a Semgrep run with the valid exceptions and then with the valid debts. Returns the counts."""
+def settle(valid, debts, old=None):
+    """Match the findings of a Semgrep run with the valid exceptions and then with the valid debts. Returns the counts.
+    In a diff run old is given ({key: entries of the base commit}) and the debts are not used: every finding of such a
+    run is new, so only an entry that the base commit did not have may cover it."""
     document = load(RESULTS, "the Semgrep output")
     if document is None:
         return None
@@ -495,6 +532,20 @@ def settle(valid, debts):
     for key, number, last in valid:
         pool.setdefault(key, []).append((number, last))
     owed = {}
+    in_debt = set()
+    seen_before = set()
+    dropped = 0
+    if old is not None:
+        # A finding of a diff run is new: the debt and the entries of the base commit belong to the lines that were
+        # there already, whose findings are not in this run.
+        in_debt = {key for key, _ in debts}
+        seen_before = {key for key, count in old.items() if count}
+        for key, count in old.items():
+            items = pool.get(key, [])
+            cut = min(count, len(items))
+            del items[:cut]
+            dropped += cut
+        debts = []
     for key, number in debts:
         owed.setdefault(key, []).append(number)
     covered = uncovered = known = 0
@@ -524,6 +575,14 @@ def settle(valid, debts):
             problems.append((path, "no exception covers the finding of %s at line %d; to except it, an entry needs "
                              "rule %s, path %s and code %s (the debt takes no new finding)"
                              % (rule, first, json.dumps(rule), json.dumps(path), shown)))
+            if (rule, path, code) in in_debt:
+                problems.append((path, "the finding at line %d is a new copy of a line that the known debt carries: the "
+                                 "debt takes no new finding and an exception cannot carry the text of a debt, so fix "
+                                 "this copy" % first))
+            elif (rule, path, code) in seen_before:
+                problems.append((path, "the finding at line %d is a new copy of a line that an exception of the base "
+                                 "commit covers: that entry is for the line that is already there, so this copy needs an "
+                                 "exception of its own (one more entry, with its reason) or a fix" % first))
     unused = [(key, number) for key, items in pool.items() for number, _ in items]
     unpaid = [(key, number) for key, numbers in owed.items() for number in numbers]
     if MODE == "whole":
@@ -533,7 +592,7 @@ def settle(valid, debts):
         for (rule, path, _), number in sorted(unpaid, key=lambda item: item[1]):
             problems.append((DEBT, "debt %d (%s %s) covers no finding: the code is fixed or changed, remove it and "
                              "lower the limit" % (number, rule, path)))
-    return len(judged), covered, uncovered, len(unused), known, len(unpaid)
+    return len(judged), covered, uncovered, len(unused) + dropped, known, len(unpaid)
 
 
 def silenced(valid, debt):
@@ -559,7 +618,11 @@ def main():
             problems.append((DEBT, "the finding of %s in %s is in the exceptions and in the debt: a finding is one or "
                              "the other" % (rule, path)))
     compare_debt(debt)
-    counts = settle([item[:3] for item in valid], debt["valid"] if debt else []) if RESULTS else None
+    counts = None
+    if RESULTS:
+        old = read_old_exceptions() if MODE == "diff" else None
+        if MODE != "diff" or old is not None:
+            counts = settle([item[:3] for item in valid], debt["valid"] if debt else [], old)
 
     for path, message in warnings:
         print("::warning file=%s::%s: %s" % (path or FILE, NAME, message))
