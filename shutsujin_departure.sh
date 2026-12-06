@@ -985,6 +985,12 @@ NINJA_EOF
     echo "  $_watcher_status_line"
     log_success "  └─ watcher_supervisor.sh 稼働確認完了"
 
+    # cmd_400: 製品の schedule の走りを毎朝読む読み手の定時の起こし手(sudo 不要・冪等)
+    if [ -x "$SCRIPT_DIR/scripts/factory/schedule-daily" ]; then
+        _schedule_daily_line=$(start_schedule_daily_if_missing "$SCRIPT_DIR" "$SCRIPT_DIR/logs/schedule_daily.out")
+        echo "  $_schedule_daily_line"
+    fi
+
     # dashboard.mdへ常設表示（サイレント死の再発を次回セッション開始で必ず目に入るようにする）
     # cmd_116 S-2修正: wait_for_process_pid()のタイムアウトを「未起動」という確定断定に
     # フォールバックしていたのが虚偽表示の根本原因だった(pgrep -f はパターン照合方式のため

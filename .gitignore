@@ -223,6 +223,9 @@ scripts/seo_qc.sh
 !tests/factory/pr_write.bats
 !scripts/factory/review-gh
 !tests/factory/review_gh.bats
+!scripts/factory/schedule-daily
+!tests/factory/schedule_daily.bats
+!docs/factory/schedule-daily.md
 !tests/factory/review_gh_fake_api.py
 !scripts/factory/review-mcp
 !tests/factory/review_mcp.bats
@@ -257,6 +260,12 @@ scripts/seo_qc.sh
 !tests/factory/dark_merge_fixtures/fake-gh-factory
 !tests/factory/dark_merge_fixtures/fake-dark-judge
 !tests/factory/dark_merge_fixtures/github.json
+!scripts/factory/schedule-watch
+!tests/factory/schedule_watch.bats
+!tests/factory/schedule_watch_fixtures/
+!tests/factory/schedule_watch_fixtures/fake-gh-factory
+!tests/factory/schedule_watch_fixtures/fake-ntfy
+!tests/factory/schedule_watch_fixtures/make-data.py
 
 
 # SayTask (sample template only, not actual data)

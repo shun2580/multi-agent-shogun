@@ -29,6 +29,24 @@ start_watcher_supervisor_if_missing() {
     echo "[$(date)] [START] watcher_supervisor.sh を起動した(PID=${new_pid})。"
 }
 
+# cmd_400: the morning reader of the products' scheduled runs is woken by a small loop that
+# runs as the user (this WSL has no systemd and its cron daemon is not running). Started
+# here, idempotent: the loop itself holds a flock, and pgrep keeps us from even trying twice.
+start_schedule_daily_if_missing() {
+    local script_dir="$1"
+    local log_file="${2:-$script_dir/logs/schedule_daily.out}"
+
+    if pgrep -f "^bash $script_dir/scripts/factory/schedule-daily --loop" >/dev/null 2>&1; then
+        echo "[$(date)] [OK] schedule-daily は稼働中。二重起動せず。"
+        return 0
+    fi
+
+    mkdir -p "$(dirname "$log_file")"
+    nohup setsid bash "$script_dir/scripts/factory/schedule-daily" --loop >> "$log_file" 2>&1 9>&- &
+    disown
+    echo "[$(date)] [START] schedule-daily を起動した。"
+}
+
 # cmd_113 Part1-B可視化バグ修正: watcher_supervisor.shはpreflight_check.sh実行と
 # 全エージェント分のwatcher起動ループを実行するため、起動直後の単発pgrepでは
 # 対象プロセスのPIDをまだ検出できずdashboard.mdに「未起動」と誤表示される

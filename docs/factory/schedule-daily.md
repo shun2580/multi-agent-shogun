@@ -1,0 +1,75 @@
+# 毎朝の定時の起こし手(schedule-daily)
+
+製品の毎日の走り(`security.yml` の schedule)を読む `scripts/factory/schedule-watch` を、毎朝 1 度起こす仕掛け。cmd_400(subtask_400b)。
+
+- 起こし手: `scripts/factory/schedule-daily`(ユーザー権限の裏の待ち手。sudo 0)
+- 読み手: `scripts/factory/schedule-watch`(判じと ntfy はこちら。字は読み手の頭の注)
+- 起動: `shutsujin_departure.sh` が `lib/watcher_lifecycle.sh` の `start_schedule_daily_if_missing` を呼ぶ(冪等)
+- 状態・log(追われぬ所=`logs/` は git-ignore 済み): `logs/schedule_daily/`(`last_run_date`・`last_run_rc`・`schedule_daily.log`・`stop`・錠)、起動の出力は `logs/schedule_daily.out`
+
+## 決めた形と、採らなかった形
+
+調べた事実(2026-12-06):
+
+- ユーザーの crontab は空に近い(1 行の注のみ)。`/usr/sbin/cron` は入っているが **daemon は動いておらず**、起こすには root が要る(`/etc/init.d/cron` を root が起動するか、`/etc/wsl.conf` の `[boot]` を root が書く)。
+- WSL の init は systemd ではない(`ps -p 1` は `init(Ubuntu)`)。`systemctl --user` は使えぬ。
+- `/etc/wsl.conf` は `[interop] enabled=false`。WSL の中から Windows のタスク スケジューラを触る道はない(殿の手で Windows 側に作る形になる)。
+- 陣の常駐は既に「出陣の script が起こす裏の待ち手」の型(`scripts/watcher_supervisor.sh`・`lib/watcher_lifecycle.sh`)。
+
+| 案 | sudo・殿の手 | WSL が落ちておる時 | 逃した朝の追い走り | 二重 | 判じ |
+|----|-------------|-------------------|-------------------|------|------|
+| A. ユーザーの crontab + cron の daemon | daemon の起動に sudo が要る(WSL の起動ごと) | 落ちておれば走らぬ。起こしても daemon が居らぬ | 無い(cron は逃した刻を走らぬ) | cron 次第 | **不採用**(sudo が要る) |
+| B. 出陣の script が起こす裏の待ち手(**推し**) | 0 | 落ちておれば走らぬ。次の出陣で起き、その日の分を追い走る | 在る(起きた時に今日の分が無く、定時を過ぎておれば即走る) | 錠(flock)で 1 つ | **採用** |
+| C. Windows のタスク スケジューラから `wsl.exe` を起こす | 殿の手(Windows 側の設定)。interop 無効ゆえ陣からは作れぬ | WSL を起こす(落ちておっても走る) | タスク側の「逃したら走る」設定で可 | B と同じ状態の file を共有すれば 1 日 1 度 | 任意の補強(下の下書き)。作らず案のみ |
+
+B を採る理由: sudo 0 で今すぐ動く・陣の型と同じ・追い走りを自前で持てる。弱みは「陣が落ちておる間は走らぬ」ことで、その間の赤は陣が起きた時の追い走りで 1 日遅れで拾う(読み手は GitHub の最新の状態を読むゆえ、数日分を 1 度で拾える)。陣が落ちておる朝も要るなら C を重ねる。
+
+## 動き
+
+- 既定の刻は日本時間 07:30(`SCHEDULE_DAILY_TIME`・`SCHEDULE_DAILY_TZ` で変える)。60 秒ごとに起きて、「今日の走りの印(`last_run_date`)が無く、刻が設定の刻以後」なら読み手を 1 度走らせて今日の印を付ける。
+- 追い走り: 出陣・WSL の再起動・待ち手の再起動の後、刻を過ぎて起きた最初の 1 周で走る。何日も落ちておった後も 1 度だけ走る(読み手が GitHub の最新を読むゆえ足りる)。
+- 二重に走らぬ: 待ち手は `daemon.lock` の flock で 1 つだけ(2 つ目は即 exit 0)・読み手は `run.lock` で 1 つだけ・同じ日は印で 1 度だけ。
+- 読み手の終了コード 0(緑)・1(緑でない。読み手が自分で知らせた)は普通。それ以外(2・3・124=時間切れ・126/127・128 以上)は読み手が仕事を果たさなんだ印で、起こし手が **1 通だけ** ntfy を打つ(誰も知らせぬ穴を塞ぐ)。同じ日は再走せぬ。
+- 読み手がまだ無い・実行できぬ時は log に 1 日 1 行だけ書き、印は付けず(読み手が現れれば同じ日に走る)、ntfy も打たぬ。
+- log には刻と終了コードしか書かぬ。ntfy の topic・token の値は扱わぬ(送りは `scripts/ntfy.sh` 任せ)。
+
+## 起こし方と止め方
+
+```bash
+# 起こす(出陣で自動。手で起こす時)
+nohup setsid bash scripts/factory/schedule-daily --loop >> logs/schedule_daily.out 2>&1 &
+
+# 様子を見る
+bash scripts/factory/schedule-daily --status
+tail logs/schedule_daily/schedule_daily.log
+
+# 今すぐ 1 度走らせる(印も今日になる)
+bash scripts/factory/schedule-daily --force
+
+# 止める(kill は使わぬ。stop の file に stop と書き、待ち手が 1 周以内に自分で終わる)
+bash scripts/factory/schedule-daily --stop
+bash scripts/factory/schedule-daily --resume   # 止めの印を戻す(終わった待ち手は戻らぬ。出陣か上の nohup で起こし直す)
+```
+
+陣仕舞い(全停止)では待ち手は WSL ごと落ちるか、`--stop` で止める。次の出陣の `start_schedule_daily_if_missing` が起こし直し、その日の分を追い走る。
+
+## WSL の再起動の後
+
+待ち手は WSL の中のただのプロセスゆえ WSL の再起動で消える。出陣の流れ(`shutsujin_departure.sh` STEP 6.6.5)が起こし直す。出陣せぬまま WSL だけが再起動した朝は走らぬ(案 C の補強が要る場合)。見立て: 殿が毎朝出陣する運びなら B だけで足りる。出陣せぬ朝にも読みたいなら、殿の手で次の補強を足す。
+
+### 殿の手の下書き(任意・Windows 側。陣は作らぬ・変えぬ)
+
+タスク スケジューラで、毎日 07:35(日本時間)・「ユーザーがログオンしておらぬ時も実行」ではなく「ログオン時に実行」でよい・「スケジュールされた開始時刻を逃した場合、できるだけ早くタスクを開始する」にチェック、の操作:
+
+```
+プログラム: wsl.exe
+引数:       -d Ubuntu -u nishikawa -- bash -lc "cd ~/projects/multi-agent-shogun && bash scripts/factory/schedule-daily --tick"
+```
+
+`--tick` は印を共有するゆえ、待ち手と重なっても 1 日 1 度しか読み手を走らせぬ。WSL が落ちておっても起こして 1 度走る。
+
+## 確かめ(2026-12-06)
+
+- 試験: `bats tests/factory/schedule_daily.bats`(17 件・SKIP 0)。刻の前は走らず・刻で 1 度・同日は重ねず・翌日また・遅い起動の追い走り・何日か落ちた後は 1 度・終了コード 0/1 は黙る・2 と時間切れは 1 通で再走せず・読み手が無い時は印を付けず・走りの錠・loop の 1 つ限りと停止の印・時間帯・不正な設定・秘匿値が log に出ぬ・出陣側の起動の冪等。
+- 実の連鎖: 起こし手 → 実の `schedule-watch --dry-run --project peak-sim` で `[NO RUN] peak-sim daily run: no schedule run has happened yet ...`、終了コード 1(普通)。ntfy は送らず(`--dry-run`)。
+- 再起動そのものは打たず。見立ては上(WSL の再起動で消え、出陣で起こし直され、その日の分を追い走る)。
