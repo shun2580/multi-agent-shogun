@@ -1,0 +1,235 @@
+#!/usr/bin/env bash
+# schedule-guard: watch the morning time-keeper (scripts/factory/schedule-daily) and tell the owner
+# when the reading of the products' scheduled runs itself has stopped.
+#
+# Why this exists: schedule-watch tells the owner when a product's scheduled run is red. Nobody
+# tells the owner when schedule-watch itself does not run (the loop is gone, the day's run never
+# happened, the run crashed, the notice could not be sent). This is a separate loop that reads
+# the marks the time-keeper leaves (SCHEDULE_DAILY_STATE) and sends ONE notice a day per kind of
+# problem. It sends nothing while all is well. No sudo; it runs as the user like schedule-daily.
+#
+# Usage: schedule-guard [--loop | --check | --at-start | --status | --start | --stop]
+#   --loop      (default) run forever: every SCHEDULE_GUARD_INTERVAL seconds do one --check.
+#               One loop at a time (flock on guard.lock; a second one exits 0 at once).
+#               Removes guard.pid when it ends on request; a crash leaves guard.pid behind, which
+#               schedule-daily then notices (it tells the owner once a day).
+#   --check     one look. Problems found (each is told at most once per day):
+#                 loop-down     schedule-daily's loop has no live process, or its stop file says stop
+#                 loop-hung     the loop's heartbeat is older than SCHEDULE_GUARD_HUNG_SEC
+#                 no-run-today  the set time + SCHEDULE_GUARD_GRACE_MIN has passed and today has no run mark
+#                 run-failed    today's run ended with an exit code other than 0/1 (3 = its notice
+#                               could not be sent either)
+#               When nothing is wrong the ALERT file is removed and nothing is sent.
+#               If the notice itself cannot be sent, the problem stays in the ALERT file, the
+#               failure is logged, and the send is retried after SCHEDULE_GUARD_RETRY_MIN minutes.
+#   --at-start  the look made at departure (shutsujin_departure.sh): a --check, plus the days
+#               missed while nothing ran (last run before yesterday) are told once.
+#   --status    print the state (read only).
+#   --start     start the loop in the background if none is alive (idempotent).
+#   --stop      ask the loop to end by writing 'stop' into guard_stop (no kill; within one interval).
+#               A guard stopped on purpose is silent; stop it before a deliberate pause of the
+#               time-keeper, or the time-keeper's stop will be told.
+#
+# Environment (all optional; the tests use them):
+#   SCHEDULE_DAILY_STATE      state directory shared with schedule-daily   (default <repo>/logs/schedule_daily)
+#   SCHEDULE_DAILY_TIME       the time-keeper's set time HH:MM             (default 07:30)
+#   SCHEDULE_DAILY_TZ         time zone                                    (default Asia/Tokyo)
+#   SCHEDULE_DAILY_NOW        fake clock "YYYY-MM-DD HH:MM" (tests only)
+#   SCHEDULE_GUARD_GRACE_MIN  minutes past the set time before "no run today" (default 120)
+#   SCHEDULE_GUARD_HUNG_SEC   heartbeat age that counts as hung             (default 1200)
+#   SCHEDULE_GUARD_INTERVAL   seconds between checks of the loop            (default 300)
+#   SCHEDULE_GUARD_RETRY_MIN  minutes before retrying a notice that failed  (default 30)
+#   SCHEDULE_GUARD_WAIT_SEC   --at-start waits this long for a just-started time-keeper (default 5)
+#   SCHEDULE_GUARD_FIRST_DELAY  the loop waits this long before its first check   (default 10)
+#   SCHEDULE_GUARD_NTFY       command that sends one notice, text as $1      (default: bash scripts/ntfy.sh)
+#
+# State (SCHEDULE_DAILY_STATE): guard_sent (kinds already told, one 'DATE kind' line each),
+# guard_retry_at (epoch of the last failed send), ALERT (the problems now standing, with the time
+# first seen), guard.pid, guard_heartbeat, guard.lock, guard_stop, schedule_guard.log.
+# No secret value is ever written here: files and notices hold times, exit codes and file names only.
+set -u
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+TIME="${SCHEDULE_DAILY_TIME:-07:30}"
+TZ_NAME="${SCHEDULE_DAILY_TZ:-Asia/Tokyo}"
+STATE="${SCHEDULE_DAILY_STATE:-$ROOT/logs/schedule_daily}"
+GRACE_MIN="${SCHEDULE_GUARD_GRACE_MIN:-120}"
+HUNG_SEC="${SCHEDULE_GUARD_HUNG_SEC:-1200}"
+INTERVAL="${SCHEDULE_GUARD_INTERVAL:-300}"
+RETRY_MIN="${SCHEDULE_GUARD_RETRY_MIN:-30}"
+LOG="$STATE/schedule_guard.log"
+
+case "$TIME" in
+    [0-2][0-9]:[0-5][0-9]) ;;
+    *) echo "schedule-guard: SCHEDULE_DAILY_TIME must be HH:MM, got '$TIME'" >&2; exit 2 ;;
+esac
+case "$GRACE_MIN$HUNG_SEC$INTERVAL$RETRY_MIN" in
+    ''|*[!0-9]*) echo "schedule-guard: grace, hung, interval and retry must be whole numbers" >&2; exit 2 ;;
+esac
+TARGET=$((10#${TIME%:*} * 60 + 10#${TIME#*:}))   # minutes since midnight
+
+mkdir -p "$STATE"
+
+now_date() {
+    if [ -n "${SCHEDULE_DAILY_NOW:-}" ]; then printf '%s\n' "${SCHEDULE_DAILY_NOW%% *}"; else TZ="$TZ_NAME" date +%F; fi
+}
+now_min() {
+    local hm
+    if [ -n "${SCHEDULE_DAILY_NOW:-}" ]; then hm="${SCHEDULE_DAILY_NOW##* }"; else hm="$(TZ="$TZ_NAME" date +%H:%M)"; fi
+    printf '%s\n' "$((10#${hm%:*} * 60 + 10#${hm#*:}))"
+}
+stamp_time() { TZ="$TZ_NAME" date '+%Y-%m-%dT%H:%M:%S%z'; }
+log() { printf '%s [schedule-guard] %s\n' "$(stamp_time)" "$*" >> "$LOG"; }
+
+notify() {
+    # $1 = the text. Output is dropped (ntfy.sh never prints the topic; keep nothing else either).
+    if [ -n "${SCHEDULE_GUARD_NTFY:-}" ]; then
+        # shellcheck disable=SC2086
+        $SCHEDULE_GUARD_NTFY "$1" >/dev/null 2>&1
+    else
+        (cd "$ROOT" && bash scripts/ntfy.sh "$1") >/dev/null 2>&1
+    fi
+}
+
+# is the process in pid file $1 alive and one of ours? $2 = text its command line must contain
+alive_pid() {
+    local pid
+    pid="$(cat "$STATE/$1" 2>/dev/null || true)"
+    case "$pid" in ''|*[!0-9]*) return 1 ;; esac
+    [ -r "/proc/$pid/cmdline" ] && tr '\0' ' ' < "/proc/$pid/cmdline" | grep -q -- "$2"
+}
+
+# problems found by one look: one "kind|text" line each
+look() {
+    local today min last rc age
+    today="$(now_date)"; min="$(now_min)"
+    if [ "$(cat "$STATE/stop" 2>/dev/null || true)" = "stop" ]; then
+        echo "loop-down|the time-keeper (schedule-daily) is stopped (its stop file says stop), so the products' scheduled runs are not being read"
+    elif ! alive_pid loop.pid 'schedule-daily'; then
+        echo "loop-down|the time-keeper (schedule-daily) has no live process, so the products' scheduled runs are not being read"
+    else
+        age=""
+        if [ -f "$STATE/heartbeat" ]; then age=$(( $(date +%s) - $(cat "$STATE/heartbeat" 2>/dev/null || echo 0) )); fi
+        if [ -z "$age" ] || [ "$age" -gt "$HUNG_SEC" ]; then
+            echo "loop-hung|the time-keeper (schedule-daily) is alive but has not ticked for ${age:-an unknown time}s (limit ${HUNG_SEC}s)"
+        fi
+    fi
+    last="$(cat "$STATE/last_run_date" 2>/dev/null || true)"
+    if [ "$last" != "$today" ]; then
+        if [ "$min" -ge $((TARGET + GRACE_MIN)) ]; then
+            echo "no-run-today|no run of the morning reader today ($today); the last was ${last:-never}; it was due at $TIME and ${GRACE_MIN} minutes of grace have passed"
+        fi
+    else
+        rc="$(cat "$STATE/last_run_rc" 2>/dev/null || echo 0)"
+        case "$rc" in
+            0|1) ;;
+            3) echo "run-failed|today's run of the morning reader failed (exit 3: its own notice could not be sent). See logs/schedule_daily/schedule_daily.log" ;;
+            *) echo "run-failed|today's run of the morning reader failed (exit $rc). See logs/schedule_daily/schedule_daily.log" ;;
+        esac
+    fi
+}
+
+already_sent() { grep -qxF -- "$1 $2" "$STATE/guard_sent" 2>/dev/null; }
+
+# $1 = problems ("kind|text" lines). Tells the owner of those not yet told today: one notice for all.
+tell() {
+    local problems="$1" today kind text fresh="" kinds="" now retry_at
+    today="$(now_date)"
+    while IFS='|' read -r kind text; do
+        [ -n "$kind" ] || continue
+        already_sent "$today" "$kind" && continue
+        fresh="${fresh}${fresh:+; }${text}"
+        kinds="${kinds}${kinds:+ }${kind}"
+    done <<< "$problems"
+    [ -n "$fresh" ] || return 0
+    now="$(date +%s)"
+    retry_at="$(cat "$STATE/guard_retry_at" 2>/dev/null || echo 0)"
+    if [ $((now - retry_at)) -lt $((RETRY_MIN * 60)) ]; then return 0; fi
+    if notify "schedule-guard: $fresh. Look at: bash scripts/factory/schedule-daily --status"; then
+        for kind in $kinds; do printf '%s %s\n' "$today" "$kind" >> "$STATE/guard_sent"; done
+        rm -f -- "$STATE/guard_retry_at"
+        log "told the owner: $kinds"
+    else
+        printf '%s\n' "$now" > "$STATE/guard_retry_at"
+        log "NOTICE NOT SENT ($kinds): the problem stays in $STATE/ALERT; retry in ${RETRY_MIN} minutes"
+    fi
+}
+
+check() {
+    local problems
+    problems="$(look)"
+    if [ -z "$problems" ]; then
+        rm -f -- "$STATE/ALERT"
+        return 0
+    fi
+    # the standing problems, with the time each was first seen (kept while it stands)
+    {
+        while IFS='|' read -r kind text; do
+            [ -n "$kind" ] || continue
+            since="$(grep -m1 "^$kind " "$STATE/ALERT" 2>/dev/null | sed -n 's/^[^ ]* since=\([^ ]*\) .*/\1/p')"
+            printf '%s since=%s %s\n' "$kind" "${since:-$(stamp_time)}" "$text"
+        done <<< "$problems"
+    } > "$STATE/ALERT.new" && mv -f -- "$STATE/ALERT.new" "$STATE/ALERT"
+    tell "$problems"
+    return 1
+}
+
+# departure: days missed while nothing ran (the last run is before yesterday) are told once
+at_start() {
+    local today yesterday last
+    today="$(now_date)"
+    last="$(cat "$STATE/last_run_date" 2>/dev/null || true)"
+    # the camp starts the time-keeper just before this: give its pid file a moment to appear
+    local waited=0
+    while [ "$waited" -lt "${SCHEDULE_GUARD_WAIT_SEC:-5}" ] && ! alive_pid loop.pid 'schedule-daily' \
+          && [ "$(cat "$STATE/stop" 2>/dev/null || true)" != "stop" ]; do
+        sleep 1; waited=$((waited + 1))
+    done
+    check; local rc=$?
+    if [ -n "$last" ]; then
+        yesterday="$(TZ="$TZ_NAME" date -d "$today -1 day" +%F)"
+        if [ "$last" \< "$yesterday" ]; then
+            tell "run-gap|the morning reader did not run since $last (before yesterday); the time-keeper reads the latest state of every product today, so nothing is lost but the days in between were not watched"
+        fi
+    fi
+    return $rc
+}
+
+case "${1:---loop}" in
+    --check) check; exit 0 ;;
+    --at-start) at_start; exit 0 ;;
+    --status)
+        echo "state=$STATE time=$TIME tz=$TZ_NAME grace=${GRACE_MIN}min"
+        if alive_pid guard.pid 'schedule-guard'; then echo "guard: alive pid=$(cat "$STATE/guard.pid")"; else echo "guard: not running"; fi
+        if alive_pid loop.pid 'schedule-daily'; then echo "time-keeper: alive pid=$(cat "$STATE/loop.pid")"; else echo "time-keeper: not running"; fi
+        if [ -f "$STATE/ALERT" ]; then echo "ALERT:"; cat "$STATE/ALERT"; else echo "ALERT: none"; fi
+        ;;
+    --start)
+        if alive_pid guard.pid 'schedule-guard'; then echo "schedule-guard already running"; exit 0; fi
+        mkdir -p "$STATE"
+        nohup setsid bash "$ROOT/scripts/factory/schedule-guard" --loop >> "$ROOT/logs/schedule_guard.out" 2>&1 9>&- &
+        disown
+        echo "schedule-guard started"
+        ;;
+    --stop) printf 'stop\n' > "$STATE/guard_stop"; log "stop requested"; echo "guard_stop written; the loop ends within ${INTERVAL}s" ;;
+    --loop)
+        exec 9>"$STATE/guard.lock"
+        if ! flock -n 9; then exit 0; fi
+        printf 'run\n' > "$STATE/guard_stop"
+        printf '%s\n' "$$" > "$STATE/guard.pid"
+        log "loop started pid=$$ interval=${INTERVAL}s grace=${GRACE_MIN}min"
+        sleep "${SCHEDULE_GUARD_FIRST_DELAY:-10}"
+        while true; do
+            if [ "$(cat "$STATE/guard_stop" 2>/dev/null || true)" = "stop" ]; then
+                log "stop file seen; loop ends"
+                rm -f -- "$STATE/guard.pid"
+                exit 0
+            fi
+            date +%s > "$STATE/guard_heartbeat"
+            check 9>&-
+            sleep "$INTERVAL"
+        done
+        ;;
+    -h|--help) sed -n '2,46p' "${BASH_SOURCE[0]}" ;;
+    *) echo "usage: schedule-guard [--loop|--check|--at-start|--status|--start|--stop]" >&2; exit 2 ;;
+esac

@@ -989,6 +989,13 @@ NINJA_EOF
     if [ -x "$SCRIPT_DIR/scripts/factory/schedule-daily" ]; then
         _schedule_daily_line=$(start_schedule_daily_if_missing "$SCRIPT_DIR" "$SCRIPT_DIR/logs/schedule_daily.out")
         echo "  $_schedule_daily_line"
+        # cmd_400: its watcher (separate loop) + the departure look: tells the owner at once if
+        # the reading stopped, and the days missed while the camp was down (fail-loud)
+        if [ -x "$SCRIPT_DIR/scripts/factory/schedule-guard" ]; then
+            _schedule_guard_line=$(start_schedule_guard_if_missing "$SCRIPT_DIR" "$SCRIPT_DIR/logs/schedule_guard.out")
+            echo "  $_schedule_guard_line"
+            timeout 60 bash "$SCRIPT_DIR/scripts/factory/schedule-guard" --at-start 9>&- || true
+        fi
     fi
 
     # dashboard.mdへ常設表示（サイレント死の再発を次回セッション開始で必ず目に入るようにする）

@@ -47,6 +47,24 @@ start_schedule_daily_if_missing() {
     echo "[$(date)] [START] schedule-daily を起動した。"
 }
 
+# cmd_400: schedule-guard is the separate loop that watches the one above and tells the owner
+# when the reading of the scheduled runs itself stops (loop gone, no run today, run failed).
+# Same shape: started here, idempotent (the loop holds a flock; pgrep avoids trying twice).
+start_schedule_guard_if_missing() {
+    local script_dir="$1"
+    local log_file="${2:-$script_dir/logs/schedule_guard.out}"
+
+    if pgrep -f "^bash $script_dir/scripts/factory/schedule-guard --loop" >/dev/null 2>&1; then
+        echo "[$(date)] [OK] schedule-guard は稼働中。二重起動せず。"
+        return 0
+    fi
+
+    mkdir -p "$(dirname "$log_file")"
+    nohup setsid bash "$script_dir/scripts/factory/schedule-guard" --loop >> "$log_file" 2>&1 9>&- &
+    disown
+    echo "[$(date)] [START] schedule-guard を起動した。"
+}
+
 # cmd_113 Part1-B可視化バグ修正: watcher_supervisor.shはpreflight_check.sh実行と
 # 全エージェント分のwatcher起動ループを実行するため、起動直後の単発pgrepでは
 # 対象プロセスのPIDをまだ検出できずdashboard.mdに「未起動」と誤表示される

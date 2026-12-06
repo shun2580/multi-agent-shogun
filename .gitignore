@@ -225,6 +225,8 @@ scripts/seo_qc.sh
 !tests/factory/review_gh.bats
 !scripts/factory/schedule-daily
 !tests/factory/schedule_daily.bats
+!scripts/factory/schedule-guard
+!tests/factory/schedule_guard.bats
 !docs/factory/schedule-daily.md
 !tests/factory/review_gh_fake_api.py
 !scripts/factory/review-mcp

@@ -37,8 +37,15 @@
 # does not exist yet is only logged (once a day), never stamped.
 #
 # State (SCHEDULE_DAILY_STATE): last_run_date (YYYY-MM-DD of the last run), last_run_rc,
-# run.lock (one reader at a time), daemon.lock (one loop), stop (end request), schedule_daily.log.
+# last_run_at (time of the last run), runs.log (one line per run: time, date, exit code, result),
+# run.lock (one reader at a time), daemon.lock (one loop), loop.pid and heartbeat (written by the
+# loop, read by scripts/factory/schedule-guard), stop (end request), schedule_daily.log.
 # No secret value is ever written here: the log has times and exit codes only.
+#
+# Who watches this loop: scripts/factory/schedule-guard (a separate loop). It reads the marks above
+# and tells the owner when the loop is gone, when today's run is missing, or when the run failed.
+# This loop in turn tells the owner, once a day, when the guard's own process died (guard.pid is
+# left behind but nothing lives): each of the two watches the other. See docs/factory/schedule-daily.md.
 set -u
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -96,6 +103,13 @@ run_reader() {
     rc=$?
     printf '%s\n' "$today" > "$STATE/last_run_date"
     printf '%s\n' "$rc" > "$STATE/last_run_rc"
+    printf '%s\n' "$(stamp_time)" > "$STATE/last_run_at"
+    case "$rc" in
+        0) result=green ;;
+        1) result=not-green ;;
+        *) result=failed ;;
+    esac
+    printf '%s date=%s rc=%s result=%s\n' "$(stamp_time)" "$today" "$rc" "$result" >> "$STATE/runs.log"
     case "$rc" in
         0|1) log "reader finished rc=$rc" ;;
         *)
@@ -107,10 +121,31 @@ run_reader() {
     return 0
 }
 
+# The guard (schedule-guard) is a separate loop that watches this one. If its process has died
+# (its pid file is still there and nothing lives behind it), say so once a day, after the set
+# time. A guard that was stopped on purpose removes its pid file and is not an alarm.
+guard_alive() {
+    local pid
+    pid="$(cat "$STATE/guard.pid" 2>/dev/null || true)"
+    case "$pid" in ''|*[!0-9]*) return 1 ;; esac
+    [ -r "/proc/$pid/cmdline" ] && tr '\0' ' ' < "/proc/$pid/cmdline" | grep -q 'schedule-guard'
+}
+check_guard() {
+    local today="$1" hm="$2"
+    [ -f "$STATE/guard.pid" ] || return 0
+    [ "$hm" -ge "$TARGET" ] || return 0
+    guard_alive && return 0
+    [ "$(cat "$STATE/guard_missing_notified" 2>/dev/null || true)" = "$today" ] && return 0
+    printf '%s\n' "$today" > "$STATE/guard_missing_notified"
+    log "the guard process is gone (guard.pid is stale)"
+    notify "schedule-daily: schedule-guard, which watches the morning reader of the products' scheduled runs, is not running. Start it: bash scripts/factory/schedule-guard --start" || log "notice could not be sent"
+}
+
 tick() {
     local today hm
     today="$(now_date)"
     hm="$(now_hm)"
+    check_guard "$today" "$hm"
     if [ "$(last_date)" = "$today" ]; then return 0; fi
     if [ "$hm" -lt "$TARGET" ]; then return 0; fi
     if [ ! -x "$READER" ]; then
@@ -133,7 +168,7 @@ case "${1:---loop}" in
     --status)
         echo "time=$TIME tz=$TZ_NAME reader=$READER state=$STATE"
         echo "today=$(now_date) now=$(now_hm) last_run_date=$(last_date) last_run_rc=$(cat "$STATE/last_run_rc" 2>/dev/null || echo -)"
-        echo "stop file: $(cat "$STATE/stop" 2>/dev/null || echo absent)"
+        echo "stop file: $(cat "$STATE/stop" 2>/dev/null || echo absent) last_run_at=$(cat "$STATE/last_run_at" 2>/dev/null || echo -)"
         ;;
     --stop) printf 'stop\n' > "$STATE/stop"; log "stop requested"; echo "stop file written; the loop ends within ${INTERVAL}s" ;;
     --resume) printf 'run\n' > "$STATE/stop"; log "stop file cleared"; echo "stop file cleared" ;;
@@ -141,13 +176,15 @@ case "${1:---loop}" in
         exec 9>"$STATE/daemon.lock"
         if ! flock -n 9; then exit 0; fi
         printf 'run\n' > "$STATE/stop"   # starting a loop is the wish to run: clear an old stop request
+        printf '%s\n' "$$" > "$STATE/loop.pid"
         log "loop started pid=$$ set_time=$TIME interval=${INTERVAL}s"
         while true; do
             if [ "$(cat "$STATE/stop" 2>/dev/null || true)" = "stop" ]; then log "stop file seen; loop ends"; exit 0; fi
+            date +%s > "$STATE/heartbeat"
             tick
             sleep "$INTERVAL"
         done
         ;;
-    -h|--help) sed -n '2,38p' "${BASH_SOURCE[0]}" ;;
+    -h|--help) sed -n '2,47p' "${BASH_SOURCE[0]}" ;;
     *) echo "usage: schedule-daily [--loop|--tick|--force|--status|--stop|--resume]" >&2; exit 2 ;;
 esac
