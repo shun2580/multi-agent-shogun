@@ -73,6 +73,14 @@
 | 7 | main のルールセットを作る(必須チェックは抜き) | §4 |
 | 8 | 段階5で CI・security が初めて動いた後、必須チェックを足す(ai-review は段階6で動いた後。ci-attest は照らしが一度 success を書いた後) | §4-4 |
 
+### 殿の push が送りの後に戻らぬ時の読み(cmd_404)
+
+殿の端末の `git push` が、送りの行(`[new branch]` 等)を出した後に戻らぬことが 1 度あった(2026-12-06)。原因は突き止められておらぬ。陣の側の候補(送りの後の hook・内部語の関門・ssh の多重化・残った ssh の process)は外した。再び止まったら、止まった端末はそのままにし、別の端末で次の 1 行を打って出力を将軍へ渡す(読みだけ):
+
+    ps -eo pid,ppid,pgid,tpgid,stat,etime,args --forest | grep -E 'git|ssh|bash' | grep -v grep
+
+読み方は `queue/reports/ashigaru3_report.yaml`(cmd_404)にある。
+
 ## §1. GitHub App を作る
 
 殿の個人アカウントの下に作る。
