@@ -53,6 +53,31 @@ ntfy_count() { if [ -f "$FAKE_NTFY_LOG" ]; then wc -l < "$FAKE_NTFY_LOG"; else e
 LOG() { echo "$SHOGUN_SCHEDULE_WATCH_ROOT/logs/schedule-watch.log"; }
 STATE() { echo "$SHOGUN_SCHEDULE_WATCH_ROOT/.work/schedule-watch/state.json"; }
 
+# set_workflow_file '<yaml text>': the text becomes the workflow file the fake contents API serves for demo.
+set_workflow_file() {
+    WF_TEXT="$1" python3 - "$FAKE_GHF_DATA" <<'PY'
+import base64, json, os, sys
+path = sys.argv[1]
+data = json.load(open(path))
+key = "repos/example-owner/demo-app/contents/.github/workflows/security.yml"
+data["demo"][key] = {"type": "file", "encoding": "base64",
+                     "content": base64.encodebytes(os.environ["WF_TEXT"].encode()).decode()}
+json.dump(data, open(path, "w"))
+PY
+}
+
+# set_contents_answer '<json>': the contents API answers with this JSON (or, with {"__fail__": ...}, fails).
+set_contents_answer() {
+    ANSWER="$1" python3 - "$FAKE_GHF_DATA" <<'PY'
+import json, os, sys
+path = sys.argv[1]
+data = json.load(open(path))
+key = "repos/example-owner/demo-app/contents/.github/workflows/security.yml"
+data["demo"][key] = json.loads(os.environ["ANSWER"])
+json.dump(data, open(path, "w"))
+PY
+}
+
 add_second_product() {
     cat > "$BASE/projects.yaml" <<'YAML'
 projects:
@@ -345,4 +370,143 @@ PY
     [ "$status" -eq 0 ]
     run git -C "$REPO" check-ignore -q logs/schedule-watch.log
     [ "$status" -eq 0 ]
+}
+
+# --- the workflow file has no schedule: skipped (log only), never a NO RUN -------------------------------------
+
+@test "skipped: no schedule in the workflow file is silent, exit 0, one log line, no runs request" {
+    scenario demo none
+    set_workflow_file $'name: security\non:\n  push:\n  pull_request:\njobs: {}\n'
+    run "$TOOL"
+    [ "$status" -eq 0 ]
+    [ "$(ntfy_count)" -eq 0 ]
+    [[ "$output" == *"demo: no schedule in security.yml on main; skipped"* ]]
+    grep -q "demo: no schedule in security.yml on main; skipped" "$(LOG)"
+    run ! grep -q '/runs' "$FAKE_GHF_LOG"
+}
+
+@test "skipped: the file is read on the default branch of the product, with a GET" {
+    scenario demo none
+    set_workflow_file $'on: push\n'
+    run "$TOOL"
+    [ "$status" -eq 0 ]
+    grep -q 'contents/.github/workflows/security.yml?ref=main' "$FAKE_GHF_LOG"
+}
+
+@test "skipped: the shapes of on without a schedule (string, list, map, quoted key, dispatch only)" {
+    scenario demo none
+    for text in $'on: push\n' $'on: [push, pull_request]\n' $'on:\n  - push\n  - workflow_dispatch\n' \
+                $'"on":\n  push:\n' $'on:\n  workflow_dispatch:\n' $'on:\n  push:\n    branches: [main]\n  pull_request:\n'; do
+        rm -f "$FAKE_NTFY_LOG"
+        set_workflow_file "$text"
+        run "$TOOL"
+        [ "$status" -eq 0 ]
+        [ "$(ntfy_count)" -eq 0 ]
+        [[ "$output" == *"; skipped"* ]]
+    done
+}
+
+@test "schedule in the file but no run is still NO RUN (string, list, map, quoted key)" {
+    scenario demo none
+    for text in $'on: schedule\n' $'on: [push, schedule]\n' $'on:\n  - schedule\n' \
+                $'"on":\n  schedule:\n    - cron: "0 0 * * *"\n' $'on:\n  push:\n  schedule:\n    - cron: "0 0 * * *"\n'; do
+        rm -f "$FAKE_NTFY_LOG" "$(STATE)"
+        set_workflow_file "$text"
+        run "$TOOL"
+        [ "$status" -eq 1 ]
+        [ "$(ntfy_count)" -eq 1 ]
+        grep -q "NO RUN" "$FAKE_NTFY_LOG"
+        grep -q "no schedule run has happened" "$FAKE_NTFY_LOG"
+    done
+}
+
+@test "skipped: --dry-run says skipped and sends nothing" {
+    scenario demo none
+    set_workflow_file $'on: push\n'
+    run "$TOOL" --dry-run
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"demo: no schedule in security.yml on main; skipped"* ]]
+    [ "$(ntfy_count)" -eq 0 ]
+    [ ! -e "$(STATE)" ]
+}
+
+@test "skipped: it forgets an earlier NO RUN, so a schedule that comes back is told afresh" {
+    scenario demo none
+    run "$TOOL"
+    [ "$(ntfy_count)" -eq 1 ]
+    set_workflow_file $'on: push\n'
+    run "$TOOL"
+    [ "$status" -eq 0 ]
+    [ "$(ntfy_count)" -eq 1 ]
+    run ! grep -q '"key"' "$(STATE)"
+    set_workflow_file $'on:\n  schedule:\n    - cron: "0 0 * * *"\n'
+    run "$TOOL"
+    [ "$status" -eq 1 ]
+    [ "$(ntfy_count)" -eq 2 ]
+}
+
+@test "a schedule in the file and a green run is green as before" {
+    scenario demo green
+    run "$TOOL"
+    [ "$status" -eq 0 ]
+    grep -q "demo green" "$(LOG)"
+    grep -q '/runs' "$FAKE_GHF_LOG"
+}
+
+@test "unreadable: the workflow file cannot be read (HTTP 404) is told, not skipped" {
+    scenario demo none
+    set_contents_answer '{"__fail__": "gh: Not Found (HTTP 404)"}'
+    run "$TOOL"
+    [ "$status" -eq 1 ]
+    [ "$(ntfy_count)" -eq 1 ]
+    grep -q "UNREADABLE" "$FAKE_NTFY_LOG"
+    grep -q "HTTP 404" "$FAKE_NTFY_LOG"
+    run ! grep -q 'skipped' "$(LOG)"
+}
+
+@test "unreadable: the contents answer is not a file, not base64, or not UTF-8" {
+    scenario demo none
+    for answer in '[{"name": "x"}]' '{"type": "dir"}' '{"type": "file", "encoding": "none", "content": ""}' \
+                  '{"type": "file", "encoding": "base64", "content": "!!!not base64!!!"}' \
+                  '{"type": "file", "encoding": "base64", "content": "/w=="}' \
+                  '{"type": "file", "encoding": "base64"}'; do
+        rm -f "$FAKE_NTFY_LOG" "$(STATE)"
+        set_contents_answer "$answer"
+        run "$TOOL"
+        [ "$status" -eq 1 ]
+        [ "$(ntfy_count)" -eq 1 ]
+        grep -q "UNREADABLE" "$FAKE_NTFY_LOG"
+    done
+}
+
+@test "unreadable: a workflow file that is broken YAML is told, not skipped" {
+    scenario demo none
+    set_workflow_file $'on: [push\njobs: {a: }}\n'
+    run "$TOOL"
+    [ "$status" -eq 1 ]
+    [ "$(ntfy_count)" -eq 1 ]
+    grep -q "UNREADABLE" "$FAKE_NTFY_LOG"
+    grep -q "not readable YAML" "$FAKE_NTFY_LOG"
+}
+
+@test "unreadable: an on of an unknown form, no on, a doubled on, or a file that is not a mapping" {
+    scenario demo none
+    for text in $'on:\njobs: {}\n' $'on: 5\n' $'on: [push, {schedule: x}]\n' $'name: security\njobs: {}\n' \
+                $'on: push\n"on": push\n' $'- on\n- push\n' $'just a string\n' ''; do
+        rm -f "$FAKE_NTFY_LOG" "$(STATE)"
+        set_workflow_file "$text"
+        run "$TOOL"
+        [ "$status" -eq 1 ]
+        [ "$(ntfy_count)" -eq 1 ]
+        grep -q "UNREADABLE" "$FAKE_NTFY_LOG"
+    done
+}
+
+@test "a disabled workflow is told even when its file has no schedule (the state is read first)" {
+    scenario demo disabled
+    set_workflow_file $'on: push\n'
+    run "$TOOL"
+    [ "$status" -eq 1 ]
+    grep -q "NO RUN" "$FAKE_NTFY_LOG"
+    grep -q "disabled_inactivity" "$FAKE_NTFY_LOG"
 }

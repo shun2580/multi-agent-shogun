@@ -15,8 +15,11 @@ Times are relative to NOW = 2026-12-06T12:00:00Z. Scenarios (the product is demo
   runsfail       the runs request fails and prints a token-like text
   noconclusion   a completed run without conclusion
   badtime        a run with a bad created_at
+Every scenario also gives the workflow file (contents API, base64) with a `schedule` in its `on`; a test that wants
+another file overwrites that one entry (see set_workflow_file in schedule_watch.bats).
 Several scenarios for different products can be merged by running it again on the same file.
 """
+import base64
 import datetime
 import json
 import os
@@ -44,7 +47,11 @@ def runs(items):
     return {"total_count": len(items), "workflow_runs": items}
 
 
-entries = {base: {"id": 1, "state": "active", "name": "security"}}
+WORKFLOW_TEXT = "name: security\non:\n  push:\n  schedule:\n    - cron: '17 21 * * *'\njobs: {}\n"
+contents = "repos/%s/contents/.github/workflows/security.yml" % repo
+entries = {base: {"id": 1, "state": "active", "name": "security"},
+           contents: {"type": "file", "encoding": "base64",
+                      "content": base64.encodebytes(WORKFLOW_TEXT.encode()).decode()}}
 kind, _, arg = scenario.partition(":")
 if kind == "green":
     entries[base + "/runs"] = runs([run(103, 9), run(102, 33)])

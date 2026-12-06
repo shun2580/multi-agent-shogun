@@ -18,6 +18,11 @@ only, the workflow and its latest runs of event=schedule, and judges:
   unreadable  the API failed, a field is missing, a page is empty although runs exist, the workflow is not there,
               or the registry cannot be read                                            -> ntfy (the closed side)
   pending     a run is under way and there is no completed one yet                      -> silent (log only)
+  skipped     the workflow file (read with a GET of the contents API, on the default branch of the product) has
+              no `schedule` in its `on`, so no daily run is to be expected yet           -> silent (log only)
+              If the file cannot be read, is not YAML, or its `on` is of a form not known, this is `unreadable`
+              (told), never `skipped`: only a file that was read and plainly has no schedule is skipped.
+              A workflow that has a schedule but no run is still `no run`.
 
 Which workflow: `schedule_workflow` of the product in the registry, else security.yml (the name of the template
 templates/factory-product/repo/.github/workflows/security.yml; --workflow overrides both). The age limit is a flat
@@ -37,7 +42,7 @@ token, the ntfy topic or the text a failed request printed (only a short reason 
 --dry-run prints what would be sent and sends nothing, and changes no state.
 --project ID  reads only that product (it must be a `factory: true` one).
 
-Exit status: 0 = every product is green (or pending) / 1 = at least one product is not green (told, kept quiet
+Exit status: 0 = every product is green (or pending, or skipped) / 1 = at least one product is not green (told, kept quiet
 because it was told today, or printed by --dry-run) / 2 = wrong usage / 3 = ntfy failed for at least one product.
 
 Overrides for tests: SHOGUN_SCHEDULE_WATCH_ROOT (root of .work/ and logs/), SHOGUN_SCHEDULE_WATCH_GH (the
@@ -45,6 +50,7 @@ gh-factory), SHOGUN_SCHEDULE_WATCH_NTFY (the ntfy script), SHOGUN_SCHEDULE_WATCH
 SHOGUN_FACTORY_REGISTRY (the registry; same variable as worktree.sh and stage7-metrics).
 """
 import argparse
+import base64
 import datetime
 import json
 import os
@@ -144,8 +150,48 @@ def gh_get(project, path):
         raise Unreadable("answer is not JSON")
 
 
+def declares_schedule(on_value):
+    """True if the value of the `on` key of a workflow names the schedule event, False if it plainly does not.
+    Anything of a form not known raises Unreadable (the closed side)."""
+    if isinstance(on_value, str):  # on: push
+        return on_value == "schedule"
+    if isinstance(on_value, list):  # on: [push, schedule]
+        if not all(isinstance(item, str) for item in on_value):
+            raise Unreadable("workflow `on` list holds a non-string")
+        return "schedule" in on_value
+    if isinstance(on_value, dict):  # on: {push: ..., schedule: [...]}
+        return "schedule" in on_value
+    raise Unreadable("workflow `on` is of an unknown form")
+
+
+def workflow_declares_schedule(project, repo, workflow, branch):
+    """Reads the workflow file (GET only) and returns whether its `on` has a schedule. Raises Unreadable otherwise."""
+    path = "repos/%s/contents/.github/workflows/%s" % (repo, workflow)
+    if branch:
+        path += "?ref=" + branch
+    answer = gh_get(project, path)
+    if (not isinstance(answer, dict) or answer.get("type") != "file" or answer.get("encoding") != "base64"
+            or not isinstance(answer.get("content"), str)):
+        raise Unreadable("workflow file answer is not a base64 file")
+    try:
+        text = base64.b64decode("".join(answer["content"].split()), validate=True).decode("utf-8")
+    except ValueError:
+        raise Unreadable("workflow file cannot be decoded")
+    try:
+        document = yaml.safe_load(text)
+    except Exception:
+        raise Unreadable("workflow file is not readable YAML")
+    if not isinstance(document, dict):
+        raise Unreadable("workflow file is not a mapping")
+    # YAML 1.1 reads an unquoted `on` as the boolean True; a quoted "on" stays a string.
+    found = [document[key] for key in (True, "on") if key in document]
+    if len(found) != 1:
+        raise Unreadable("workflow file has no single `on` key")
+    return declares_schedule(found[0])
+
+
 def judge(entry, workflow, max_age_hours, now):
-    """Returns (kind, key, text). kind: green | red | norun | unreadable | pending. text: the part after the product."""
+    """Returns (kind, key, text). kind: green | red | norun | unreadable | pending | skipped. text: the part after the product."""
     project = entry["id"]
     repo = repo_of(entry)
     base = "repos/%s/actions/workflows/%s" % (repo, workflow)
@@ -159,9 +205,14 @@ def judge(entry, workflow, max_age_hours, now):
         return ("norun", "norun:workflow-%s" % state,
                 "the workflow is not active (state %s); GitHub may have stopped its schedule %s" % (state, page_url))
 
-    query = "?event=schedule&per_page=%d" % PER_PAGE
     branch = entry.get("default_branch")
-    if isinstance(branch, str) and re.fullmatch(r"[A-Za-z0-9._/-]+", branch):
+    if not (isinstance(branch, str) and re.fullmatch(r"[A-Za-z0-9._/-]+", branch)):
+        branch = None
+    if not workflow_declares_schedule(project, repo, workflow, branch):
+        return ("skipped", "", "no schedule in %s on %s; skipped" % (workflow, branch or "the default branch"))
+
+    query = "?event=schedule&per_page=%d" % PER_PAGE
+    if branch:
         query += "&branch=" + branch
     answer = gh_get(project, base + "/runs" + query)
     if not isinstance(answer, dict) or not isinstance(answer.get("workflow_runs"), list):
@@ -289,6 +340,12 @@ def main():
 
     for entry, (kind, key, text) in work:
         project = entry["id"]
+        if kind == "skipped":
+            log("%s: %s" % (project, text))
+            print("%s: %s" % (project, text))
+            if not args.dry_run:
+                state["projects"].pop(project, None)
+            continue
         if kind in ("green", "pending"):
             log("%s %s: %s" % (project, kind, text))
             print("%s: %s" % (project, kind))
