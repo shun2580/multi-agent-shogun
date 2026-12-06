@@ -1157,3 +1157,9 @@ External PRs are reinforcements. Treat with respect.
     - `blocked_on_lord`・`waiting` を含め、この 3 つとも終端でない(項 13 の終端の規則は変わらぬ)。ALL-IDLE は `blocked_on_lord` と `waiting` を進行中に数えぬ(項 17 の理由と同じ)。
     - 家老は status を替える時に、dashboard の 🔄 進行中の頭の「誰待ち」の表(cmd・status・誰待ち(陣/殿・画面の Claude/他の cmd・CI)・待つ物・`close_when`)を合わせて直す。
     - 上流の「Task Dependencies」の status 表(`blocked` 等)は task YAML の話で、この項は cmd の status にだけ掛かる。
+29. **殿へ渡す据え付けの `sudo` の行を作る時は、出る差分・呼ばれる script・`y` の問いの数を、据え付け済みとの比べで全部予告する(殿の命 2026-12-06・factory77・cmd_405)**: 行を作る task(足軽へ配る時も同じ)は、次の 4 つを守らせる。手順の全文は `docs/factory/setup-reviewer.md` の「打つ行を作る時の予告(据え付け済みとの比べ)」と `docs/factory/setup-key-boundary.md` の「打つ行を作る時の予告」。
+    - 予告は `scripts/factory/preview-install`(読みだけ・`sudo` なし)の出力だけに拠る。出力(差が出る file・呼ばれる script・`y` の問いの数・終わりの `diffs: N  files: …  scripts: …  y-prompts: N` の 1 行)を、打つ行の file に貼る。正本の commit の差から推さぬ。
+    - 止める印は「予告に無い差・予告より多い `y` の問いが出たら、`y` を打たず止める」の形で書く。
+    - 道具が「読めぬゆえ予告できぬ」と出した file は、その旨を打つ行に書き、殿の判じを仰ぐ。
+    - 予告を作ってから殿が打つまでの間に本陣の main が動いたら、打つ前に道具を打ち直す。
+    - 理由: 399k の打つ行は「差が出るのは 2 つだけ」と予告したが実は 4 つ出た(登録簿の写しの 1 行で鍵の境界の script が呼ばれ 2 度目の `y`・`review_leak_gate.py` の差)。殿は止める印に従えば止める所で打たされた。

@@ -33,6 +33,21 @@ sudo-rs と元の sudo では、`sudo -l` の出力の字面などが少し違�
 | 5 | 動くことと、拒まれることを確かめる | ― |
 | 6 | (やめる時だけ)元に戻す | ― |
 
+### 打つ行を作る時の予告
+
+この節の行(一括の据え付け・`--check`・`--add-project`・写し直し)を殿へ渡す時は、出る差分・呼ばれる script・`y` の問いの数を、正本の commit の差でなく**据え付け済みの物との比べ**で全部予告する。手順の全文は [setup-reviewer.md](setup-reviewer.md) の「打つ行を作る時の予告(据え付け済みとの比べ)」。要点:
+
+- 行を作る時に、読みだけの道具(`sudo` 不要)を打ち、出力(差が出る file・呼ばれる script・`y` の問いの数・終わりの `diffs: N  files: …  scripts: …  y-prompts: N` の 1 行)を渡す行の file に貼る。
+
+  ```bash
+  cd /home/nishikawa/projects/multi-agent-shogun && scripts/factory/preview-install
+  ```
+
+- 予告はその出力だけに拠る。止める印は「予告に無い差が出た・予告より多い `y` の問いが出たら、`y` を打たず止める」と書く。
+- 道具が「読めぬゆえ予告できぬ」と出した file(`STOP:` の行・終了コード 3、または `not compared:` の行の名)は、その旨を行に書いて殿の判じを仰ぐ。
+- 予告を作ってから殿が打つまでの間に本陣の main が動いたら、打つ前に道具を打ち直す。
+- 登録簿の写し(`/etc/shogun-factory/projects.yaml`)に差があると、`setup-reviewer.sh` が `--add-project` を中から呼び、`y` の問いが増える。この数も出力に含まれる。
+
 ## 一括のスクリプトで打つ(1〜5 節をまとめて)
 
 1〜5 節の手は、`scripts/factory/setup-key-boundary.sh` の 1 行でも打てる。**0 節の確認は先に済ませる。** 打つ場所は上と同じく、エージェントの pane の外の端末。

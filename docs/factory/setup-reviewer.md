@@ -37,6 +37,22 @@ CI の照らし(`ci-attest`)を足す打ち直しと必須は、この表の後�
 
 - 殿の手元の前提: 内部語の一覧が置き場に在る(据え付けの script が写す。中身は表示されない)。WSL の Windows 連携は切ったまま([interop-off.md](interop-off.md))。入れ直すと、この境界は名ばかりになる。
 
+## 打つ行を作る時の予告(据え付け済みとの比べ)
+
+殿へ渡す `sudo` の行(L2・9a・「正本を直した後の打ち直し」・鍵の境界の `--add-project` を含む)を作る時は、**出る差分・呼ばれる script・`y` の問いの数を、正本の commit の差から推さず、据え付け済みの物との比べで全部予告する。** 正本の差だけを見ると、据え付け済みの側が先に動いていた分(登録簿の写しの 1 行・別の commit で直した file)を数え落とす。実際に、差が 2 つと予告した行が 4 つ出て、鍵の境界の script が中から呼ばれて 2 度目の `y` を問われたことがある。
+
+1. 行を作る時に、読みだけの道具(`sudo` 不要)を打つ。
+
+   ```bash
+   cd ~/projects/multi-agent-shogun && scripts/factory/preview-install
+   ```
+
+   出るのは、差が出る file(正本の路 → 据え付け先の路)・呼ばれる script・`y` の問いの数、そして終わりの 1 行の要約(`diffs: N  files: …  scripts: …  y-prompts: N`)。差の中身も見たい時は `--diff` を付ける。**出力を、渡す行の file にそのまま貼る。**
+2. **予告はその出力だけに拠る。** 正本の commit の差・前の行の写し・記憶から足し引きしない。「差が出るのは A と B だけ」と数え上げる文は、出力の file の並びと同じ時だけ書く。
+3. 止める印は「**予告に無い差が出た・予告より多い `y` の問いが出たら、`y` を打たず止めて陣に知らせる**」の形で書く。印に従えば止まる所を、殿が打たされることがないようにする。
+4. 道具が「読めぬゆえ予告できぬ」と出した file があれば、その旨を打つ行にそのまま書き、殿の判じを仰ぐ。権限で読めぬ file は `STOP:` の行と `unreadable: N  -> cannot foretell` が出て終了コード 3 で止まる(同じと見なさぬ)ので、予告は出ぬ。鍵や値の file(内部語の一覧)は中身を読まず、出力の `not compared:` の行に名だけが出る(差の有無は予告できぬ。`y` の数には響かぬ)。予告できぬ file を「同じ」と書かない。
+5. 予告を作ってから殿が打つまでの間に、本陣の main が動いた(`git log -1 --format=%h` が予告の時と違う)・据え付け先が動いた時は、**打つ前に道具を打ち直し**、出力を貼り替える。
+
 ## 1. L1: 審の App の新しい秘密鍵(画面の Claude)
 
 - 手: GitHub の App `shun2580-factory-reviewer` の設定の「Private keys」で、新しい鍵を作る(本人確認が出れば殿)。`.pem` が 1 つ落ちる。**試しの鍵はまだ消さない**(消すのは L4)。
@@ -70,7 +86,7 @@ sha256sum scripts/factory/setup-reviewer.sh scripts/factory/setup-key-boundary.s
 sudo bash scripts/factory/setup-reviewer.sh '<落ちた .pem の路>'
 ```
 
-一覧が出る。**読んでから** `y` を打つ。見る所:
+一覧が出る。**読んでから** `y` を打つ。見込みは上の「打つ行を作る時の予告」の `preview-install` の出力に拠る(その出力に無い差・多い `y` の問いが出たら止める)。見る所:
 
 - 0 番: 登録簿の写し(`/etc/shogun-factory/projects.yaml`)が正本 `config/projects.yaml` と違う時は差分が出る。初回の見込みは、`peak-sim` の `app_login` の 1 行が増えるだけ。覚えの無い行があれば `y` を打たない。
 - 3 番と 4 番: 置く file の正本の sha256(上で照らした値と同じこと)と、据え付け済みとの差分。設定の `MODEL=claude-opus-5-5`・`EFFORT=high`・`APP_ID=6052903`・`INSTALLATION_ID=188882411`。
@@ -271,7 +287,7 @@ S7 が通った後(先に外すと、戻しの時に今の App で `ai-review` �
 - 前の陣の手: 照らしを持つ `review-gh`・`review-run`・`scripts/factory/request-attest` と、欄を書く `setup-reviewer.sh` が**揃って** main に commit 済みで、試験が SKIP 0 で通っている。欄を書く script と欄を読む写しは同じ打ち直しで入れる(どちらも、知らぬ欄・欠けた欄で止まる)。
 - 打つのは「正本を直した後の打ち直し」の行。打つ前の確かめは L2 と同じ。
 - 一覧で見る所:
-  - 3 番: 差分が出るのは正本を直した file(少なくとも `review-gh` と `review-run`)。覚えの無い差分があれば `y` を打たない。`request-attest` は陣の側の包みで、root 持ちの置き場へは写らない。
+  - 3 番: 差分が出るのは正本を直した file(少なくとも `review-gh` と `review-run`)。見込みは `preview-install` の出力に拠り、そこに無い差分があれば `y` を打たない。`request-attest` は陣の側の包みで、root 持ちの置き場へは写らない。
   - 4 番: `review-gh.conf` に `APP_BOT_LOGIN=shun2580-factory-reviewer[bot]`・`ATTEST_POSTS_PER_HEAD=4`・`ATTEST_POSTS_PER_DAY=100` の 3 行、`review-run.conf` に `ATTEST_RUNS_PER_DAY=200` の 1 行が増える。
   - 7 番: sudoers の 2 行は据え付け済みと同じ。
 - 合格の印: 最後の行が `RESULT: PASS`。照らしの形の誤りの頼みに `review-run` が `attest_result` の `bad_request` を返す `PASS` の行が出る(古い `review-run` が残っていれば `FAIL`)。済んだら `sudo -k`。
@@ -325,7 +341,7 @@ sudo -k
 
 ## 正本を直した後の打ち直し
 
-審の道具・手順・設定、`config/projects.yaml`、`config/settings.yaml` の軍師のモデルと effort、内部語の一覧のどれかを直すと、`--check` はその行が `FAIL` になる。L2 の「打つ前の確かめ」をしてから、在らぬ路を渡して打ち直す(鍵はそのまま)。
+審の道具・手順・設定、`config/projects.yaml`、`config/settings.yaml` の軍師のモデルと effort、内部語の一覧のどれかを直すと、`--check` はその行が `FAIL` になる。L2 の「打つ前の確かめ」をしてから、在らぬ路を渡して打ち直す(鍵はそのまま)。行を渡す前に、上の「打つ行を作る時の予告」のとおり `scripts/factory/preview-install` の出力を貼って、出る差分・呼ばれる script・`y` の問いの数を予告する(登録簿の写しに差があれば、鍵の境界の script が呼ばれて `y` の問いが増える)。
 
 ```bash
 sudo bash scripts/factory/setup-reviewer.sh '/nonexistent/review.pem'
