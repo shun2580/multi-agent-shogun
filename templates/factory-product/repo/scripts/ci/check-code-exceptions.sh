@@ -49,6 +49,9 @@
 # is printed with the text an entry needs. A file that Semgrep cannot parse (an error "Syntax error" or "PartialParsing")
 # hides its findings, so it is a finding too: the rule is semgrep.syntax-error or semgrep.partial-parsing and the lines
 # are the lines of the error, so an entry can cover it when the parser is wrong (new syntax) and the file is right. A run that reports an error of level error fails, and so does a whole-tree run that scans no file. --mode=whole is for a run
+# A file that Semgrep gave up on (an error of type Timeout or Out of memory, even at level warn) fails the run too. In a run with --mode=diff a
+# parse error is reported for every changed file, so one that an entry or a debt of the base commit already covers
+# (same rule, file and text) is not new and passes; a parse error without such an entry still fails.
 # over the whole tree: an entry that covers no finding fails too (the code was fixed or changed: remove it).
 # --mode=diff is for a run that reports only what a change adds (it needs --base=<commit>, the commit that the run
 # compared with): every finding in it is new, so the debt covers none of them, and an exception covers a finding only
@@ -153,6 +156,7 @@ DEBT_DOCUMENT_KEYS = {"version", "limit", "timestamp", "debts"}
 IGNORE_FILE = re.compile(r"(^|/)\.semgrepignore$")
 NOSEM = re.compile(r"nosem", re.IGNORECASE)
 ERROR_LINE = re.compile(r"Syntax error at line (.+?):(\d+):")
+GIVEN_UP = re.compile(r"time\s*-?out|out\s*[ _-]?of\s*[ _-]?memory", re.IGNORECASE)
 MOMENT = re.compile(r"\d{4}-\d{2}-\d{2}[Tt]\d{2}:\d{2}:\d{2}(\.\d+)?([Zz]|[+-]\d{2}:\d{2})")
 RULE = re.compile(r"[A-Za-z0-9_.-]+")
 PLAIN_PATH = re.compile(r"[^\x00-\x1f\\*?\[\]{}!]+")
@@ -489,8 +493,14 @@ def settle(valid, debts, old=None):
         kind = error.get("type") if isinstance(error, dict) else None
         label = json.dumps(kind)[:80]
         where = error.get("path") if isinstance(error, dict) and isinstance(error.get("path"), str) else None
+        head = kind if isinstance(kind, str) else kind[0] if isinstance(kind, list) and kind else None
         if level == "error":
             problems.append((where, "Semgrep reported an error: %s" % label))
+        elif isinstance(head, str) and GIVEN_UP.search(head):
+            # A file that Semgrep gave up on (a timeout, no memory) is not scanned whatever the level of the report says;
+            # it is listed as skipped as well, and this line fails the run even if that list ever leaves it out.
+            problems.append((where, "Semgrep gave up on this file (%s, level %s): code in it is not scanned"
+                             % (head, level or "none")))
         elif kind == "Syntax error" and where:
             seen = ERROR_LINE.match(str(error.get("message")))
             line = int(seen.group(2)) if seen else 0
@@ -535,16 +545,22 @@ def settle(valid, debts, old=None):
     in_debt = set()
     seen_before = set()
     dropped = 0
+    carried = {}  # a diff run: the entries and debts of the base commit, which may cover a parse error that was there
     if old is not None:
         # A finding of a diff run is new: the debt and the entries of the base commit belong to the lines that were
-        # there already, whose findings are not in this run.
+        # there already, whose findings are not in this run. A parse error is the one exception: Semgrep reports it
+        # for every changed file, new or not, so an error that the base commit already carried (an entry or a debt of
+        # the same rule, file and text) is not new. A parse error that has no such entry left is judged as before.
         in_debt = {key for key, _ in debts}
         seen_before = {key for key, count in old.items() if count}
         for key, count in old.items():
             items = pool.get(key, [])
             cut = min(count, len(items))
+            carried.setdefault(key, []).extend(("exception", number) for number, _ in items[:cut])
             del items[:cut]
             dropped += cut
+        for key, number in debts:
+            carried.setdefault(key, []).append(("debt", number))
         debts = []
     for key, number in debts:
         owed.setdefault(key, []).append(number)
@@ -557,11 +573,21 @@ def settle(valid, debts, old=None):
         except (KeyError, TypeError):
             problems.append((None, "a finding of the Semgrep output has no rule, path or lines"))
             uncovered += 1
-    judged += [(rule, posixpath.normpath(path), first, last) for rule, path, first, last in parse_errors]
-    for rule, path, first, last in judged:
+    judged = [item + (False,) for item in judged]
+    judged += [(rule, posixpath.normpath(path), first, last, True) for rule, path, first, last in parse_errors]
+    for rule, path, first, last, parsing in judged:
         code = flagged(path, first, last)
         spent = pool.get((rule, path, code))
-        if code is not None and spent:
+        before = carried.get((rule, path, code)) if parsing and code is not None else None
+        if before:
+            kind, number = before.pop(0)
+            if kind == "exception":
+                dropped -= 1
+                covered += 1
+            else:
+                known += 1
+            print("known since the base commit (%s %d): %s:%d %s" % (kind, number, path, first, rule))
+        elif code is not None and spent:
             number, until = spent.pop(0)
             covered += 1
             print("excepted until %s (exception %d): %s:%d %s" % (until, number, path, first, rule))

@@ -444,7 +444,7 @@ EOF
     echo "$output"
     [ "$status" -eq 1 ]
     [[ "$output" == *"Semgrep reported an error"* ]]
-    write_run "$work" "d['errors'] = [{'code': 3, 'level': 'warn', 'type': 'Timeout', 'path': 'src/a.php'}]"
+    write_run "$work" "d['errors'] = [{'code': 3, 'level': 'warn', 'type': 'Lexical error', 'path': 'src/a.php'}]"
     run run_check "$work" check-code-exceptions.sh --results="$work/semgrep.json" --mode=whole
     echo "$output"
     [ "$status" -eq 0 ]
@@ -659,6 +659,90 @@ leak_scan_tree() {
     [[ "$output" == *"Semgrep skipped this file (analysis_failed_parser_or_internal_error)"* ]]
 }
 
+@test "c15b) 時間切れ・メモリ切れの警告は、skipped の一覧に載らずとも落ちる(warn でも)。他の警告は通る" {
+    local work type
+    work="$(make_product)"
+    write_exceptions "$work"
+    for type in 'Timeout' 'Out of memory' 'OutOfMemory' 'Out_of_memory' 'timeout'; do
+        write_run "$work" "d['errors'] = [{'code': 28, 'level': 'warn', 'type': '$type', 'path': 'src/a.php', 'message': 'Semgrep exceeded timeout'}]"
+        run run_check "$work" check-code-exceptions.sh --results="$work/semgrep.json" --mode=whole
+        echo "$type: $output"
+        [ "$status" -eq 1 ]
+        [[ "$output" == *"Semgrep gave up on this file ($type, level warn)"* ]]
+        diff_check "$work" semgrep.json
+        [ "$status" -eq 1 ]
+        [[ "$output" == *"Semgrep gave up on this file ($type, level warn)"* ]]
+    done
+    # skipped にも載る本物の形でも落ちる(重ねの守り。載らぬ形でも上で落ちた)
+    write_run "$work" "d['errors'] = [{'code': 28, 'level': 'warn', 'type': 'Timeout', 'path': 'src/a.php'}]; d['paths']['skipped'] = [{'path': 'src/a.php', 'reason': 'analysis_failed_parser_or_internal_error'}]"
+    run run_check "$work" check-code-exceptions.sh --results="$work/semgrep.json" --mode=whole
+    [ "$status" -eq 1 ]
+    # 'PartialParsing' の範囲に timeout の字が在る path があっても、時間切れとは読まれぬ(型の頭だけを見る)
+    write_exceptions "$work" "e['rule'] = 'semgrep.partial-parsing'; e['path'] = 'src/a.php'; e['code'] = \"exec('git -C ' . escapeshellarg(\$path) . ' rev-parse HEAD', \$out);\\necho 'done';\""
+    write_run "$work" "d['errors'] = [{'code': 3, 'level': 'warn', 'type': ['PartialParsing', [{'path': 'src/a.php', 'start': {'line': 2, 'col': 1, 'offset': 0}, 'end': {'line': 3, 'col': 1, 'offset': 9}}]], 'path': 'src/timeout.php'}]; f.clear()"
+    run run_check "$work" check-code-exceptions.sh --results="$work/semgrep.json" --mode=whole
+    echo "$output"
+    [ "$status" -eq 0 ]
+}
+
+# diff の走り: 構文の error は、触れた file ごとに毎回出る。基が既に覆っていた物(例外か負債)は新しくない。
+# 基に無い新しい構文の error は今どおり落ちる。
+@test "c15c) diff: 基が既に覆っていた構文の error は、file に触れても通る。新しい構文の error は落ちる" {
+    local work
+    work="$(make_product)"
+    local syntax="d['errors'] = [{'code': 3, 'level': 'warn', 'type': 'Syntax error', 'path': 'src/a.php', 'message': 'Syntax error at line src/a.php:3:\\n \`}\` was unexpected'}]; d['paths']['skipped'] = [{'path': 'src/a.php', 'reason': 'analysis_failed_parser_or_internal_error'}]; f.clear()"
+    # (1) 基の例外が覆っていた構文の error: 通る
+    write_exceptions "$work" "e['rule'] = 'semgrep.syntax-error'; e['code'] = \"echo 'done';\""
+    write_run "$work" "$syntax"
+    diff_check "$work" semgrep.json old
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"known since the base commit (exception 1): src/a.php:3 semgrep.syntax-error"* ]]
+    [[ "$output" == *"0 exception(s) not used"* ]]
+    # (2) 基に例外が無い(新しい構文の error)は落ちる
+    write_exceptions "$work"
+    write_run "$work" "$syntax"
+    diff_check "$work" semgrep.json old
+    echo "$output"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"no exception covers the finding of semgrep.syntax-error"* ]]
+    # (3) 基の例外があっても、同じ字の 2 つ目(新しい物)は、足した entry が無ければ落ちる
+    write_exceptions "$work" "e['rule'] = 'semgrep.syntax-error'; e['code'] = \"echo 'done';\""
+    write_run "$work" "$syntax; d['errors'].append(dict(d['errors'][0]))"
+    diff_check "$work" semgrep.json old
+    echo "$output"
+    [ "$status" -eq 1 ]
+    # (4) 基の例外があっても、行の字が変われば(新しい誤り)落ちる
+    write_exceptions "$work" "e['rule'] = 'semgrep.syntax-error'; e['code'] = \"echo 'other';\""
+    write_run "$work" "$syntax"
+    diff_check "$work" semgrep.json old
+    echo "$output"
+    [ "$status" -eq 1 ]
+    # (5) 基の負債が覆っていた構文の error: 通る(負債の件数は変えぬ)
+    write_exceptions "$work" "d['exceptions'] = []"
+    write_debt "$work" "e['rule'] = 'semgrep.syntax-error'; e['code'] = \"echo 'done';\""
+    write_run "$work" "$syntax"
+    diff_check "$work" semgrep.json old
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"known since the base commit (debt 1): src/a.php:3 semgrep.syntax-error"* ]]
+    # (6) 基に負債が無ければ(基の後で足した負債は)落ちる
+    write_debt "$work" "d['debts'] = []; d['limit'] = 0"
+    write_run "$work" "$syntax"
+    diff_check "$work" semgrep.json old
+    write_debt "$work" "e['rule'] = 'semgrep.syntax-error'; e['code'] = \"echo 'done';\""
+    run run_check "$work" check-code-exceptions.sh --results="$work/semgrep.json" --mode=diff --base="$(git -C "$work" rev-parse HEAD)"
+    echo "$output"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"the debt lists a finding that the debt of the base commit did not"* ]]
+    # (7) 普通の finding は変わらず新しい物として落ちる(基の例外は新しい copy を覆わぬ)
+    write_exceptions "$work"
+    write_debt "$work" "d['debts'] = []; d['limit'] = 0"
+    write_run "$work"
+    diff_check "$work" semgrep.json old
+    [ "$status" -eq 1 ]
+}
+
 @test "c16) 文書(README)は、全て読む・nosemgrep を落とす・構文の error・毎朝の読みを言う" {
     local readme="$WORKFLOWS/README.md"
     grep -q 'tests included' "$readme"
@@ -674,6 +758,17 @@ leak_scan_tree() {
     grep -q 'Semgrep image' "$readme"
     grep -q -- '--x-ignore-semgrepignore-files' "$readme"
     grep -q 'timeout' "$readme"
+}
+
+@test "c17) 雛形の観点表と ADD-PRODUCT は、登録簿の image を持つ製品に REQUIRE_REGISTRY_IMAGE=1 の点検を言う" {
+    grep -q 'REQUIRE_REGISTRY_IMAGE=1' "$PRODUCT/docs/review-checklist.md"
+    grep -q 'scripts/ci/scan-images.sh' "$PRODUCT/docs/review-checklist.md"
+    grep -q 'REQUIRE_REGISTRY_IMAGE' "$TPL/ADD-PRODUCT.md"
+    grep -q "grep -nE '^REQUIRE_REGISTRY_IMAGE=' scripts/ci/scan-images.sh" "$TPL/ADD-PRODUCT.md"
+    # 共通の節(Common rules)は字を変えぬ: 点検は製品の節の側に在る
+    local common
+    common="$(sed -n '/^## Common rules$/,/^## Rules of this product$/p' "$PRODUCT/docs/review-checklist.md")"
+    [[ "$common" != *REQUIRE_REGISTRY_IMAGE* ]]
 }
 
 # ---- 殿の命 factory67(subtask_399f): 既知の負債(訳が書けぬ指摘を別の file で持つ) ----

@@ -203,6 +203,13 @@ diff <(git -C "$BASE" show HEAD:templates/factory-product/repo/docs/review-check
 
 最後の 1 行は、共通の節のずれを見る手でもある(ずれを自動で見る道具は未作成)。
 
+**登録簿の image を持つ製品の点検**: registry から image を取る製品(Dockerfile の `FROM`・compose の `image:` が registry の image を指す)は、`scripts/ci/scan-images.sh` の `REQUIRE_REGISTRY_IMAGE` を **1** にし、観点表の「Dependencies in this product」にそれを書く(1 なら pin の検査が image を 1 つも挙げぬ時に走査が落ちる。0 のままだと、検査が空を読んでも走査が通る)。
+
+```bash
+grep -nE '^REQUIRE_REGISTRY_IMAGE=' scripts/ci/scan-images.sh      # registry の image を持つなら =1 であること
+grep -nE 'REQUIRE_REGISTRY_IMAGE' docs/review-checklist.md          # 観点表に書いてあること
+```
+
 #### README の開示の節
 
 次を元に、**この製品で本当のことだけを残して**書く。
