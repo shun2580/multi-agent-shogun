@@ -1,0 +1,8 @@
+{
+  "@context": "https://openvex.dev/ns/v0.2.0",
+  "@id": "https://openvex.dev/docs/image-scan-exceptions",
+  "author": "OWNER",
+  "timestamp": "2000-01-01T00:00:00Z",
+  "version": 1,
+  "statements": []
+}

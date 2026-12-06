@@ -117,7 +117,7 @@ PY
         repo/.github/workflows/security.yml \
         repo/.github/workflows/README.md \
         repo/.github/dependabot.yml \
-        repo/.github/image-scan-exceptions.yaml \
+        repo/.github/image-scan.openvex.json \
         repo/.github/CODEOWNERS \
         repo/.github/pull_request_template.md \
         repo/docs/review-checklist.md; do
@@ -386,21 +386,48 @@ make_product() {
     echo "$work"
 }
 
-# 写しの中の検査の script を走らせる。引数: 写し、script の名。
+# 写しの中の検査の script を走らせる。引数: 写し、script の名、script への引数。
 run_check() {
     GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 TMPDIR="$BATS_TEST_TMPDIR" GITHUB_STEP_SUMMARY= \
-        bash "$1/scripts/ci/$2"
+        bash "$1/scripts/ci/$2" "${@:3}"
 }
 
-# 例外を 1 件だけ持つ file を書く。引数: 写し、期限(YYYY-MM-DD)。
-write_exception() {
-    cat > "$1/.github/image-scan-exceptions.yaml" <<EOF
-exceptions:
-  - id: CVE-0000-00000
-    image: built:app
-    reason: no fixed version can be used yet
-    expires: $2
-EOF
+# 試験用の OpenVEX の文書を書く。引数: 写し、statement の欄を替える python の式(s=statement, d=文書。省略で替えぬ)。
+# 基の statement は有効で、timestamp は今から 1 日前。
+write_vex() {
+    python3 - "$1" "${2:-pass}" <<'PY'
+import datetime
+import json
+import sys
+
+work, change = sys.argv[1:3]
+now = datetime.datetime.now(datetime.timezone.utc)
+
+
+def ago(days):
+    return (now - datetime.timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+s = {
+    "vulnerability": {"name": "CVE-0000-00000"},
+    "products": [{"@id": "pkg:oci/app", "subcomponents": [{"@id": "pkg:deb/debian/zlib1g"}]}],
+    "status": "not_affected",
+    "justification": "vulnerable_code_not_present",
+    "impact_statement": "The affected function is not compiled into this build.",
+    "timestamp": ago(1),
+}
+d = {
+    "@context": "https://openvex.dev/ns/v0.2.0",
+    "@id": "https://openvex.dev/docs/test",
+    "author": "tester",
+    "timestamp": ago(1),
+    "version": 1,
+    "statements": [s],
+}
+exec(change)
+with open(work + "/.github/image-scan.openvex.json", "w", encoding="utf-8") as handle:
+    json.dump(d, handle, indent=2)
+PY
 }
 
 # 今日(UTC)から $1 日後の日付
@@ -435,7 +462,7 @@ PY
 
 @test "6d) security の検査は Grype の設定 file(.grype.yaml・.grype.yml・.grype/)が在れば落ちる" {
     local work name
-    for name in .grype.yaml .grype.yml .grype/config.yaml sub/.grype.yaml; do
+    for name in .grype.yaml .grype.yml .grype/config.yaml sub/.grype.yaml .syft.yaml; do
         work="$(make_product)"
         mkdir -p "$(dirname "$work/$name")"
         echo "ignore: []" > "$work/$name"
@@ -449,66 +476,277 @@ PY
     done
 }
 
-@test "7) 雛形の例外の file は空で、検査を通る" {
+@test "7) 雛形の例外の文書は statement が 0 の OpenVEX で、検査を通る" {
     local work
     work="$(make_product)"
+    [ ! -e "$work/.github/image-scan-exceptions.yaml" ]
     run run_check "$work" check-image-exceptions.sh
     echo "$output"
     [ "$status" -eq 0 ]
     [[ "$output" == *"0 valid exception(s)"* ]]
 }
 
-@test "7b) 期限が今日から 90 日以内の例外は通る" {
+@test "7b) 有効な statement は通る(古さは 0・1・60・89 日、zone つきの時刻も)" {
     local work days
-    for days in 0 30 90; do
+    for days in 0 1 60 89; do
         work="$(make_product)"
-        write_exception "$work" "$(utc_day "$days")"
+        write_vex "$work" "s['timestamp'] = ago($days)"
         run run_check "$work" check-image-exceptions.sh
-        echo "+$days -> $status"
+        echo "-$days -> $status"
         echo "$output"
         [ "$status" -eq 0 ]
         [[ "$output" == *"1 valid exception(s)"* ]]
     done
-}
-
-@test "7c) 期限切れの例外は落ちる(検査と走査の両方)" {
-    local work
     work="$(make_product)"
-    write_exception "$work" "$(utc_day -1)"
+    write_vex "$work" "s['timestamp'] = (now - datetime.timedelta(days=2)).astimezone(datetime.timezone(datetime.timedelta(hours=9))).isoformat()"
     run run_check "$work" check-image-exceptions.sh
     echo "$output"
-    [ "$status" -eq 1 ]
-    [[ "$output" == *"expired on"* ]]
+    [ "$status" -eq 0 ]
+    # 2 つ・justification の 5 語の全てが通る
+    work="$(make_product)"
+    write_vex "$work" "d['statements'] = [dict(s, justification=j) for j in ['component_not_present', 'vulnerable_code_not_present', 'vulnerable_code_not_in_execute_path', 'vulnerable_code_cannot_be_controlled_by_adversary', 'inline_mitigations_already_exist']]"
+    run run_check "$work" check-image-exceptions.sh
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"5 valid exception(s)"* ]]
+}
+
+@test "7c) 期限(timestamp から 90 日)の近い statement は警告、過ぎた statement は落ちる(検査と走査の両方)" {
+    local work
+    work="$(make_product)"
+    write_vex "$work" "s['timestamp'] = ago(80)"
+    run run_check "$work" check-image-exceptions.sh
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"::warning"*"expires on"* ]]
+    for days in 91 400; do
+        write_vex "$work" "s['timestamp'] = ago($days)"
+        run run_check "$work" check-image-exceptions.sh
+        echo "-$days -> $status"
+        echo "$output"
+        [ "$status" -eq 1 ]
+        [[ "$output" == *"older than 90 days"* ]]
+    done
     run run_check "$work" scan-images.sh
     echo "$output"
     [ "$status" -eq 1 ]
-    [[ "$output" == *"expired on"* ]]
+    [[ "$output" == *"older than 90 days"* ]]
 }
 
-@test "7d) 期限が 90 日を超える例外は落ちる" {
+# 落ちる文書。1 行 = 「訳 | 欄を替える式 | 出るはずの語」
+@test "7d) 定めに外れる文書は全て落ちる(status・justification・impact_statement・timestamp・products・形)" {
+    local work line label change want
+    while IFS='|' read -r label change want; do
+        [ -n "$label" ] || continue
+        work="$(make_product)"
+        write_vex "$work" "$change"
+        run run_check "$work" check-image-exceptions.sh
+        echo "[$label] -> $status"
+        echo "$output"
+        [ "$status" -eq 1 ]
+        [[ "$output" == *"$want"* ]]
+    done <<'CASES'
+status affected|s['status'] = 'affected'|only not_affected is accepted
+status under_investigation|s['status'] = 'under_investigation'|only not_affected is accepted
+status fixed|s['status'] = 'fixed'|only not_affected is accepted
+status missing|del s['status']|status is missing
+status wrong case|s['status'] = 'Not_Affected'|only not_affected is accepted
+justification missing|del s['justification']|justification is missing
+justification outside the five|s['justification'] = 'we_accept_the_risk'|use one of
+justification with a space|s['justification'] = 'component_not_present '|use one of
+justification not a string|s['justification'] = ['component_not_present']|use one of
+impact_statement missing|del s['impact_statement']|impact_statement is missing or empty
+impact_statement empty|s['impact_statement'] = ''|impact_statement is missing or empty
+impact_statement blank|s['impact_statement'] = '   '|impact_statement is missing or empty
+timestamp missing|del s['timestamp']|timestamp is missing or not
+timestamp unreadable|s['timestamp'] = 'yesterday'|timestamp is missing or not
+timestamp date only|s['timestamp'] = ago(1)[:10]|timestamp is missing or not
+timestamp without a zone|s['timestamp'] = ago(1)[:-1]|timestamp is missing or not
+timestamp not a string|s['timestamp'] = 20261206|timestamp is missing or not
+timestamp in the future|s['timestamp'] = ago(-2)|timestamp lies in the future
+timestamp 91 days old|s['timestamp'] = ago(91)|older than 90 days
+vulnerability missing|del s['vulnerability']|lacks vulnerability.name
+vulnerability without a name|s['vulnerability'] = {}|lacks vulnerability.name
+products missing|del s['products']|lists no product
+products empty|s['products'] = []|lists no product
+product without @id|s['products'] = [{}]|a product lacks @id
+subcomponent without @id|s['products'] = [{'@id': 'pkg:oci/app', 'subcomponents': [{}]}]|a subcomponent lacks @id
+statement not an object|d['statements'] = ['CVE-0000-00000']|is not an object
+statements not a list|d['statements'] = {}|statements has to be a list
+statements missing|del d['statements']|statements has to be a list
+one bad statement among good ones|d['statements'] = [s, dict(s, status='affected')]|only not_affected is accepted
+not OpenVEX|d['@context'] = 'https://example.invalid/ns'|not an OpenVEX document
+context missing|del d['@context']|not an OpenVEX document
+author missing|del d['author']|lacks author
+document id missing|del d['@id']|lacks @id
+version missing|del d['version']|version of the document
+version not an integer|d['version'] = '1'|version of the document
+document timestamp missing|del d['timestamp']|timestamp of the document
+document timestamp in the future|d['timestamp'] = ago(-2)|timestamp of the document lies in the future
+document not an object|d = ['x']|not a JSON object
+CASES
+}
+
+@test "7e) 読めぬ文書・JSON でない文書・同じ鍵の重ね・無い文書は落ちる" {
     local work
     work="$(make_product)"
-    write_exception "$work" "$(utc_day 91)"
+    printf '{"statements": [' > "$work/.github/image-scan.openvex.json"
     run run_check "$work" check-image-exceptions.sh
     echo "$output"
     [ "$status" -eq 1 ]
-    [[ "$output" == *"more than 90 days ahead"* ]]
-}
-
-@test "7e) 期限の無い例外・例外の file の無い tree は落ちる" {
-    local work
-    work="$(make_product)"
-    write_exception "$work" "$(utc_day 30)"
-    sed -i '/expires:/d' "$work/.github/image-scan-exceptions.yaml"
+    [[ "$output" == *"not valid JSON"* ]]
+    printf '\377\376' > "$work/.github/image-scan.openvex.json"
     run run_check "$work" check-image-exceptions.sh
     echo "$output"
     [ "$status" -eq 1 ]
-    [[ "$output" == *"lacks: expires"* ]]
-    mv "$work/.github/image-scan-exceptions.yaml" "$BATS_TEST_TMPDIR/moved.yaml"
+    [[ "$output" == *"not UTF-8"* ]]
+    : > "$work/.github/image-scan.openvex.json"
+    run run_check "$work" check-image-exceptions.sh
+    echo "$output"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"not valid JSON"* ]]
+    # 同じ鍵を 2 度書く(後の方だけが読まれて前の方が隠れる)
+    write_vex "$work"
+    sed -i 's/"status": "not_affected"/"status": "affected", "status": "not_affected"/' "$work/.github/image-scan.openvex.json"
+    run run_check "$work" check-image-exceptions.sh
+    echo "$output"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"writes the key status twice"* ]]
+    mv "$work/.github/image-scan.openvex.json" "$BATS_TEST_TMPDIR/moved.json"
     run run_check "$work" check-image-exceptions.sh
     echo "$output"
     [ "$status" -eq 1 ]
     [[ "$output" == *"cannot be read"* ]]
+}
+
+# 偽の道具で scan-images.sh を --image つきで走らせる。引数: 写し、Grype の結果の fixture。
+# curl・sha256sum・uname・docker を偽にし、偽の grype が引数と --vex の文書を STUB_LOG に残す。網も Docker も使わぬ。
+run_scan() {
+    local work="$1" result="$2" stubs="$BATS_TEST_TMPDIR/stubs"
+    mkdir -p "$stubs/pack"
+    cat > "$stubs/pack/grype" <<'SH'
+#!/usr/bin/env bash
+case "$*" in
+    *"db update"*) exit 0 ;;
+    *"db status"*) echo '{"valid": true, "built": "2026-01-01T00:00:00Z"}'; exit 0 ;;
+esac
+printf '%s\n' "$*" >> "$STUB_LOG"
+previous=""
+for argument in "$@"; do
+    [ "$previous" != "--vex" ] || cp -- "$argument" "$STUB_LOG.vex"
+    [ "$previous" != "--file" ] || cp -- "$STUB_RESULT" "$argument"
+    previous=$argument
+done
+SH
+    chmod +x "$stubs/pack/grype"
+    cat > "$stubs/curl" <<'SH'
+#!/usr/bin/env bash
+while [ $# -gt 0 ]; do
+    if [ "$1" = "-o" ]; then tar -czf "$2" -C "$STUB_PACK" grype; fi
+    shift
+done
+SH
+    printf '#!/usr/bin/env bash\nexit 0\n' > "$stubs/sha256sum"
+    printf '#!/usr/bin/env bash\nexit 0\n' > "$stubs/docker"
+    cat > "$stubs/uname" <<'SH'
+#!/usr/bin/env bash
+case "$1" in -s) echo Linux ;; -m) echo x86_64 ;; *) echo Linux ;; esac
+SH
+    chmod +x "$stubs/curl" "$stubs/sha256sum" "$stubs/docker" "$stubs/uname"
+    : > "$BATS_TEST_TMPDIR/grype.log"
+    rm -f "$BATS_TEST_TMPDIR/grype.log.vex"
+    PATH="$stubs:$PATH" STUB_PACK="$stubs/pack" STUB_LOG="$BATS_TEST_TMPDIR/grype.log" STUB_RESULT="$result" \
+        run_check "$work" scan-images.sh --image=registry.example/app:1
+}
+
+# Grype の結果の fixture を書く。引数: file、matches と ignoredMatches の中身(python の式 2 つ)
+write_result() {
+    python3 - "$1" "$2" "$3" <<'PY'
+import json
+import sys
+
+path, matches, ignored = sys.argv[1:4]
+
+
+def finding(vulnerability, severity, fixed, rules=None):
+    found = {
+        "vulnerability": {"id": vulnerability, "severity": severity,
+                          "fix": {"state": "fixed", "versions": ["1.2.3"]} if fixed else {"state": "not-fixed", "versions": []}},
+        "artifact": {"name": "zlib1g", "version": "1.2.0"},
+    }
+    if rules is not None:
+        found["appliedIgnoreRules"] = rules
+    return found
+
+
+vex = [{"vulnerability": "x", "vex-status": "not_affected", "vex-justification": "vulnerable_code_not_present"}]
+default = [{"vulnerability": "x", "namespace": "", "fix-state": "unknown"}]
+with open(path, "w", encoding="utf-8") as handle:
+    json.dump({"matches": eval(matches), "ignoredMatches": eval(ignored)}, handle)
+PY
+}
+
+@test "7f) 走査: 検査を通った文書を --vex で Grype に渡し、--fail-on は足さぬ" {
+    local work
+    work="$(make_product)"
+    write_vex "$work"
+    write_result "$BATS_TEST_TMPDIR/none.json" "[]" "[]"
+    run run_scan "$work" "$BATS_TEST_TMPDIR/none.json"
+    echo "$output"
+    [ "$status" -eq 0 ]
+    cat "$BATS_TEST_TMPDIR/grype.log"
+    [ "$(grep -c -- ' --vex ' "$BATS_TEST_TMPDIR/grype.log")" -eq 1 ]
+    ! grep -q -- '--fail-on' "$BATS_TEST_TMPDIR/grype.log"
+    ! grep -q -- '--vex-add' "$BATS_TEST_TMPDIR/grype.log"
+    cmp "$work/.github/image-scan.openvex.json" "$BATS_TEST_TMPDIR/grype.log.vex"
+}
+
+@test "7g) 走査: not_affected の statement が黙らせた物は列に残って落とさず、他は今までどおり落とす" {
+    local work
+    work="$(make_product)"
+    write_vex "$work"
+    # 黙らされた Critical・修正版つき(CVE-0000-00000)だけ: 通る・列には残る
+    write_result "$BATS_TEST_TMPDIR/silenced.json" "[]" "[finding('CVE-0000-00000', 'Critical', True, vex)]"
+    run run_scan "$work" "$BATS_TEST_TMPDIR/silenced.json"
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"CVE-0000-00000"*"excepted until"* ]]
+    [[ "$output" == *"(blocking: 0)"* ]]
+    [[ "$output" != *"the statement for CVE-0000-00000 matches no finding"* ]]
+    # 黙らされていない Critical・修正版つき: 落ちる
+    write_result "$BATS_TEST_TMPDIR/open.json" "[finding('CVE-0000-00001', 'Critical', True)]" "[]"
+    run run_scan "$work" "$BATS_TEST_TMPDIR/open.json"
+    echo "$output"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"(blocking: 1)"* ]]
+    # statement に無い id が Grype の既定の規則で外れた物: 今までどおり数えて落とす(statement の印が無い)
+    write_result "$BATS_TEST_TMPDIR/default.json" "[]" "[finding('CVE-0000-00002', 'Critical', True, default)]"
+    run run_scan "$work" "$BATS_TEST_TMPDIR/default.json"
+    echo "$output"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"set aside by a default rule of Grype"* ]]
+    # 修正版の無い Critical・High は落とさぬ(定めのまま)
+    write_result "$BATS_TEST_TMPDIR/soft.json" "[finding('CVE-0000-00003', 'Critical', False), finding('CVE-0000-00004', 'High', True)]" "[]"
+    run run_scan "$work" "$BATS_TEST_TMPDIR/soft.json"
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"(blocking: 0)"* ]]
+    # statement に当たる発見が無い: 通る(当たらぬ statement の警告は全体の走査だけで、--image では出ぬ)
+    write_result "$BATS_TEST_TMPDIR/none.json" "[]" "[]"
+    run run_scan "$work" "$BATS_TEST_TMPDIR/none.json"
+    [ "$status" -eq 0 ]
+}
+
+@test "7h) 走査: 文書が落ちれば Grype を呼ぶ前に落ちる" {
+    local work
+    work="$(make_product)"
+    write_vex "$work" "s['status'] = 'under_investigation'"
+    write_result "$BATS_TEST_TMPDIR/none.json" "[]" "[]"
+    run run_scan "$work" "$BATS_TEST_TMPDIR/none.json"
+    echo "$output"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"only not_affected is accepted"* ]]
+    [ ! -s "$BATS_TEST_TMPDIR/grype.log" ]
 }
 
 # repo/ の写しだけを持つ使い捨ての repo を作り、共通の関門の scan にかける。引数: 写す元の dir、語の一覧。

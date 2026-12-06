@@ -1,32 +1,43 @@
 #!/usr/bin/env bash
-# Checks the exceptions to the image scan, .github/image-scan-exceptions.yaml, and refuses configuration files of
-# the scanner.
+# Checks the exceptions to the image scan, the OpenVEX document .github/image-scan.openvex.json, and refuses
+# configuration files of the scanner.
 #
 #   scripts/ci/check-image-exceptions.sh [--out=<file>]
 #
-# The exceptions file is either "exceptions: []" or a list in exactly this form (comments and blank lines aside):
+# An exception says why a vulnerability that the scan reports does not affect the image, in the form of an OpenVEX
+# statement (https://openvex.dev). The document is one JSON file; with no exception "statements" is an empty list.
+# An entry looks like this (the document also needs "@context", "@id", "author", "timestamp" and "version"):
 #
-#   exceptions:
-#     - id: <vulnerability id as the scan prints it>
-#       image: <image as the scan prints it>
-#       reason: <why it cannot be fixed now>
-#       expires: <YYYY-MM-DD, the last day the exception is valid, in UTC>
+#   {
+#     "vulnerability": {"name": "CVE-0000-00000"},
+#     "products": [{"@id": "<the image, in the form the scan matches: see .github/workflows/README.md>"}],
+#     "status": "not_affected",
+#     "justification": "vulnerable_code_not_present",
+#     "impact_statement": "<why the vulnerable code cannot run here>",
+#     "timestamp": "2000-01-01T00:00:00Z"
+#   }
 #
-# The check fails when the file is missing or cannot be read, when an entry lacks one of the four keys or has another
-# one, when an exception has expired, and when it expires more than 90 days after today. An exception that expires
-# within 14 days is reported as a warning.
+# The check fails when the document cannot be read, is not an OpenVEX document or repeats a key; when a statement's
+# status is anything but "not_affected" (affected, under_investigation and fixed do not silence the scan); when the
+# justification is missing or not one of the five of the OpenVEX specification (component_not_present,
+# vulnerable_code_not_present, vulnerable_code_not_in_execute_path,
+# vulnerable_code_cannot_be_controlled_by_adversary, inline_mitigations_already_exist); when impact_statement is
+# missing or empty; when the vulnerability or the products are missing; when the statement's timestamp is missing,
+# cannot be read as a date and time with a zone (RFC 3339) or lies in the future; and when it is more than 90 days
+# old. OpenVEX has no expiry field, so a statement lives 90 days from its timestamp: to keep it, check it again and
+# write a new timestamp. A statement that expires within 14 days is reported as a warning.
 #
 # A Grype or Syft configuration file anywhere in the repository (.grype.yaml, .grype.yml, .grype/, .syft.yaml,
 # .syft.yml, .syft/) fails the check: it would change what the scan reports.
 #
-# --out writes the valid exceptions to <file>, one "<id> TAB <image> TAB <expires>" per line.
+# --out writes the vulnerability of each valid statement to <file>, one "<id> TAB <last day, UTC>" per line.
 #
 # Needs bash, git and python3 (standard library only). Nothing is fetched.
 # Exit status: 0 passed; 1 failed; 2 usage.
 set -euo pipefail
 
 NAME="check-image-exceptions"
-FILE=".github/image-scan-exceptions.yaml"
+FILE=".github/image-scan.openvex.json"
 MAXIMUM_DAYS=90
 WARNING_DAYS=14
 
@@ -52,6 +63,7 @@ ROOT=$(cd "$here/../.." && pwd)
 
 exec python3 -I - "$ROOT" "$FILE" "$MAXIMUM_DAYS" "$WARNING_DAYS" "$out" <<'PYTHON'
 import datetime
+import json
 import os
 import re
 import subprocess
@@ -61,61 +73,61 @@ NAME = "check-image-exceptions"
 ROOT, FILE = sys.argv[1:3]
 MAXIMUM, WARNING = int(sys.argv[3]), int(sys.argv[4])
 OUT = sys.argv[5]
-KEYS = ("id", "image", "reason", "expires")
+JUSTIFICATIONS = (
+    "component_not_present",
+    "vulnerable_code_not_present",
+    "vulnerable_code_not_in_execute_path",
+    "vulnerable_code_cannot_be_controlled_by_adversary",
+    "inline_mitigations_already_exist",
+)
 OVERRIDES = re.compile(r"(^|/)\.(grype|syft)(\.ya?ml$|/|$)")
+MOMENT = re.compile(r"\d{4}-\d{2}-\d{2}[Tt]\d{2}:\d{2}:\d{2}(\.\d+)?([Zz]|[+-]\d{2}:\d{2})")
 
-problems = []  # (path, line or None, message)
+problems = []  # (path, message)
 
 
-def value_of(text):
-    """A plain or quoted value on one line, with an optional comment after it."""
-    text = text.strip()
-    if text[:1] in ("\"", "'"):
-        match = re.fullmatch(r"(\"[^\"\\]*\"|'[^']*')(\s+#.*)?", text)
-        return match.group(1)[1:-1].strip() if match else None
-    text = re.split(r"(?:^|\s+)#", text)[0].strip()
-    if text[:1] in tuple("&*|>{[!%@`"):
+class Repeated(ValueError):
+    pass
+
+
+def no_repeats(pairs):
+    keys = [key for key, _ in pairs]
+    for key in keys:
+        if keys.count(key) > 1:
+            raise Repeated(key)
+    return dict(pairs)
+
+
+def moment(value):
+    """A timestamp written as RFC 3339 with a zone, as an aware datetime; None when it cannot be read."""
+    if not isinstance(value, str) or not MOMENT.fullmatch(value):
         return None
-    return text
+    try:
+        parsed = datetime.datetime.fromisoformat(value.replace("Z", "+00:00").replace("z", "+00:00"))
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo is not None else None
 
 
-def read_entries(text):
-    """The entries as (line, dict). Anything outside the documented form is a problem."""
-    lines = [(number, line.rstrip()) for number, line in enumerate(text.splitlines(), 1)
-             if line.strip() and not line.lstrip().startswith("#")]
-    if not lines:
-        problems.append((FILE, None, "the file has no 'exceptions' key"))
-        return []
-    number, head = lines[0]
-    if re.fullmatch(r"exceptions:\s*\[\s*\](\s+#.*)?", head):
-        for extra, _ in lines[1:]:
-            problems.append((FILE, extra, "nothing may follow 'exceptions: []'"))
-        return []
-    if not re.fullmatch(r"exceptions:(\s+#.*)?", head):
-        problems.append((FILE, number, "the file has to start with 'exceptions:' or 'exceptions: []'"))
-        return []
-    if len(lines) == 1:
-        problems.append((FILE, number, "write 'exceptions: []' when there is no exception"))
-    entries = []
-    for number, line in lines[1:]:
-        first = re.fullmatch(r"  - ([a-z]+):(?: (.*))?", line)
-        following = re.fullmatch(r"    ([a-z]+):(?: (.*))?", line)
-        match = first or following
-        if not match or (following and not entries):
-            problems.append((FILE, number, "this line is not in the documented form"))
-            continue
-        if first:
-            entries.append((number, {}))
-        key, value = match.group(1), value_of(match.group(2) or "")
-        if key not in KEYS:
-            problems.append((FILE, number, "unknown key: %s" % key))
-        elif key in entries[-1][1]:
-            problems.append((FILE, number, "the key %s is written twice" % key))
-        elif value is None or "\t" in value:
-            problems.append((FILE, number, "the value of %s cannot be read" % key))
-        else:
-            entries[-1][1][key] = value
-    return entries
+def text(value):
+    return isinstance(value, str) and bool(value.strip())
+
+
+def read_document():
+    try:
+        with open(os.path.join(ROOT, FILE), encoding="utf-8") as handle:
+            document = json.load(handle, object_pairs_hook=no_repeats)
+    except OSError as error:
+        problems.append("the document cannot be read: %s" % type(error).__name__)
+    except UnicodeError:
+        problems.append("the document is not UTF-8")
+    except Repeated as error:
+        problems.append("the document writes the key %s twice" % error)
+    except ValueError:
+        problems.append("the document is not valid JSON")
+    else:
+        return document
+    return None
 
 
 def main():
@@ -123,50 +135,93 @@ def main():
     overrides = {p for p in listing.decode("utf-8", "surrogateescape").split("\0") if OVERRIDES.search(p)}
     overrides |= {n for n in (".grype.yaml", ".grype.yml", ".grype", ".syft.yaml", ".syft.yml", ".syft")
                   if os.path.lexists(os.path.join(ROOT, n))}
-    for path in sorted(overrides):
-        problems.append((path, None, "a configuration file of the scanner would change what the scan reports"))
+    scanner_files = sorted(overrides)
 
-    entries = []
-    try:
-        with open(os.path.join(ROOT, FILE), encoding="utf-8") as handle:
-            entries = read_entries(handle.read())
-    except (OSError, UnicodeError) as error:
-        problems.append((FILE, None, "the file cannot be read: %s" % type(error).__name__))
-
-    today = datetime.datetime.now(datetime.timezone.utc).date()
+    now = datetime.datetime.now(datetime.timezone.utc)
     valid, warnings = [], []
-    for number, entry in entries:
-        missing = [key for key in KEYS if not entry.get(key)]
-        if missing:
-            problems.append((FILE, number, "the entry lacks: %s" % ", ".join(missing)))
-            continue
-        written = entry["expires"]
-        try:
-            if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", written):
-                raise ValueError
-            expires = datetime.date.fromisoformat(written)
-        except ValueError:
-            problems.append((FILE, number, "expires is not a date written as YYYY-MM-DD: %s" % written))
-            continue
-        left = (expires - today).days
-        if left < 0:
-            problems.append((FILE, number, "the exception for %s expired on %s" % (entry["id"], written)))
-        elif left > MAXIMUM:
-            problems.append((FILE, number, "the exception for %s expires more than %d days ahead: %s"
-                             % (entry["id"], MAXIMUM, written)))
+    document = read_document()
+    if document is not None:
+        if not isinstance(document, dict):
+            problems.append("the document is not a JSON object")
         else:
-            if left <= WARNING:
-                warnings.append((number, "the exception for %s expires on %s (%d day(s) left)"
-                                 % (entry["id"], written, left)))
-            valid.append((entry["id"], entry["image"], written))
+            context = document.get("@context")
+            if not isinstance(context, str) or not context.startswith("https://openvex.dev/ns"):
+                problems.append("this is not an OpenVEX document: @context has to be https://openvex.dev/ns/<version>")
+            for key in ("@id", "author"):
+                if not text(document.get(key)):
+                    problems.append("the document lacks %s" % key)
+            version = document.get("version")
+            if isinstance(version, bool) or not isinstance(version, int) or version < 1:
+                problems.append("version of the document has to be an integer of 1 or more")
+            stamp = moment(document.get("timestamp"))
+            if stamp is None:
+                problems.append("the timestamp of the document is missing or not a date and time with a zone (RFC 3339)")
+            elif stamp > now:
+                problems.append("the timestamp of the document lies in the future")
+            statements = document.get("statements")
+            if not isinstance(statements, list):
+                problems.append("statements has to be a list ([] when there is no exception)")
+                statements = []
+            for number, statement in enumerate(statements, 1):
+                where = "statement %d" % number
+                if not isinstance(statement, dict):
+                    problems.append("%s is not an object" % where)
+                    continue
+                before = len(problems)
+                vulnerability = statement.get("vulnerability")
+                name = vulnerability.get("name") if isinstance(vulnerability, dict) else None
+                if not text(name):
+                    problems.append("%s lacks vulnerability.name" % where)
+                else:
+                    where = "statement %d (%s)" % (number, name)
+                products = statement.get("products")
+                if not isinstance(products, list) or not products:
+                    problems.append("%s lists no product" % where)
+                else:
+                    for product in products:
+                        if not isinstance(product, dict) or not text(product.get("@id")):
+                            problems.append("%s: a product lacks @id" % where)
+                        elif "subcomponents" in product and (
+                                not isinstance(product["subcomponents"], list)
+                                or not all(isinstance(s, dict) and text(s.get("@id"))
+                                           for s in product["subcomponents"])):
+                            problems.append("%s: a subcomponent lacks @id" % where)
+                status = statement.get("status")
+                if status != "not_affected":
+                    problems.append("%s: status is %s; only not_affected is accepted"
+                                    % (where, json.dumps(status) if status is not None else "missing"))
+                justification = statement.get("justification")
+                if justification not in JUSTIFICATIONS:
+                    problems.append("%s: justification is %s; use one of %s"
+                                    % (where, json.dumps(justification) if justification is not None else "missing",
+                                       ", ".join(JUSTIFICATIONS)))
+                if not text(statement.get("impact_statement")):
+                    problems.append("%s: impact_statement is missing or empty" % where)
+                written = moment(statement.get("timestamp"))
+                if written is None:
+                    problems.append("%s: timestamp is missing or not a date and time with a zone (RFC 3339)" % where)
+                else:
+                    last = (written + datetime.timedelta(days=MAXIMUM)).astimezone(datetime.timezone.utc)
+                    if written > now:
+                        problems.append("%s: timestamp lies in the future" % where)
+                    elif last < now:
+                        problems.append("%s: the statement is older than %d days (its timestamp is %s); check it "
+                                        "again and write a new timestamp" % (where, MAXIMUM, statement["timestamp"]))
+                    elif last - now <= datetime.timedelta(days=WARNING):
+                        warnings.append("%s expires on %s" % (where, last.date().isoformat()))
+                if len(problems) == before:
+                    valid.append((name, last.date().isoformat()))
 
-    for number, message in warnings:
-        print("::warning file=%s,line=%d::%s: %s" % (FILE, number, NAME, message))
-    for path, number, message in problems:
-        place = "file=%s" % path if number is None else "file=%s,line=%d" % (path, number)
-        print("::error %s::%s: %s" % (place, NAME, message))
-    if problems:
-        print("%s: %d problem(s)" % (NAME, len(problems)), file=sys.stderr)
+    for message in warnings:
+        print("::warning file=%s::%s: %s" % (FILE, NAME, message))
+    for path in scanner_files:
+        print("::error file=%s::%s: a configuration file of the scanner would change what the scan reports"
+              % (path, NAME))
+    for message in problems:
+        print("::error file=%s::%s: %s" % (FILE, NAME, message))
+    total = len(problems) + len(scanner_files)
+    if total:
+        print("%s: %d problem(s)" % (NAME, total), file=sys.stderr)
         return 1
     if OUT:
         with open(OUT, "w", encoding="utf-8") as handle:

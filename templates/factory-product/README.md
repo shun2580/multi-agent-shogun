@@ -14,7 +14,7 @@
 | `repo/.github/workflows/security.yml` | 写る | 秘匿値・code・依存・image・workflow の検査と集約の `security`。毎日も走る |
 | `repo/.github/workflows/README.md` | 写る | job と script の役、初の PR の前に埋める所 |
 | `repo/.github/dependabot.yml` | 写る | 版の更新の定め |
-| `repo/.github/image-scan-exceptions.yaml` | 写る | image の走査の例外(初めは空) |
+| `repo/.github/image-scan.openvex.json` | 写る | image の走査の例外。OpenVEX の文書(初めは statement 0) |
 | `repo/.github/CODEOWNERS` | 写る | 守りの file・依存と image の定義の持ち主。持ち主は印 `@OWNER` |
 | `repo/.github/pull_request_template.md` | 写る | PR の本文の形 |
 | `repo/scripts/ci/` | 写る | workflow が呼ぶ検査の script |

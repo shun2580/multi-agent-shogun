@@ -8,9 +8,10 @@
 # image of BUILDS below. A tracked Dockerfile that BUILDS does not name fails the scan. With --image only that
 # reference is pulled and scanned.
 #
-# The exceptions of .github/image-scan-exceptions.yaml are checked first (scripts/ci/check-image-exceptions.sh). An
-# exception takes one vulnerability of one image out of the failure; the finding is still listed. The "image" of an
-# exception is the reference as written, or "built:<tag>" for an image of BUILDS.
+# The exceptions, the OpenVEX document .github/image-scan.openvex.json, are checked first
+# (scripts/ci/check-image-exceptions.sh) and then given to Grype with --vex. A statement of status not_affected that
+# matches a finding takes it out of the failure; the finding is still listed, marked as excepted. A statement matches
+# by what Grype reads as the product: see .github/workflows/README.md.
 #
 # Grype is the release archive of the version below, checked against its sha256; it needs no account. Its
 # vulnerability database is downloaded anew by every run (it has to be current, so it has no fixed digest). The images
@@ -25,7 +26,7 @@
 # Needs bash, git, curl, tar, sha256sum, python3 and Docker on a linux x86_64 host, and several GB of free disk space
 # in TMPDIR for the database.
 # Exit status: 0 the scan completed and found no vulnerability of severity Critical for which a fixed version is
-# published, exceptions aside; 1 it found one, or the exceptions file did not pass; 2 usage, or the scan could not be
+# published, exceptions aside; 1 it found one, or the exceptions document did not pass; 2 usage, or the scan could not be
 # completed (the Grype archive or the database cannot be downloaded, the archive does not match its sha256, an image
 # cannot be pulled, built or scanned).
 set -euo pipefail
@@ -67,8 +68,11 @@ work=$(mktemp -d "${TMPDIR:-/tmp}/$NAME.XXXXXX") || fail "no temporary directory
 trap 'rm -rf -- "${work:?}"' EXIT
 trap 'exit 2' INT TERM
 
+VEX_FILE=".github/image-scan.openvex.json"
 bash "$here/check-image-exceptions.sh" --out="$work/exceptions.tsv" ||
     fail "the exceptions of the image scan did not pass (see above)" 1
+# Grype reads the copy that was checked.
+cp -- "$ROOT/$VEX_FILE" "$work/vex.json" || fail "the exceptions document could not be copied"
 
 refs=()
 builds=()
@@ -141,7 +145,7 @@ not_done() {
 # scan <reference in the local Docker> <name in the output and in the exceptions>
 scan() {
     local reference=$1 label=$2
-    if ! grype "docker:$reference" -o json --file "$work/result.json" >"$work/scan.log" 2>&1; then
+    if ! grype "docker:$reference" --vex "$work/vex.json" -o json --file "$work/result.json" >"$work/scan.log" 2>&1; then
         tail -n 30 "$work/scan.log" >&2
         not_done "the image could not be scanned: $label"
         return 0
@@ -153,16 +157,28 @@ import sys
 result, label, work = sys.argv[1:4]
 with open(result, encoding="utf-8") as handle:
     document = json.load(handle)
-excepted = {}
+expires = {}
 with open(work + "/exceptions.tsv", encoding="utf-8") as handle:
     for line in handle:
-        identifier, image, expires = line.rstrip("\n").split("\t")
-        if image == label:
-            excepted[identifier] = expires
-matches = [(match, "") for match in document["matches"]]
-matches += [(match, " (set aside by a default rule of Grype)") for match in document.get("ignoredMatches") or []]
+        identifier, last = line.rstrip("\n").split("\t")
+        expires[identifier] = min(last, expires.get(identifier, last))
+
+
+def by_statement(match):
+    """The statement of the exceptions document that set the match aside; Grype names it in a rule of its own."""
+    return any(rule.get("vex-status") == "not_affected" and match["vulnerability"]["id"] in expires
+               for rule in match.get("appliedIgnoreRules") or [])
+
+
+matches = [(match, "", False) for match in document["matches"]]
+for match in document.get("ignoredMatches") or []:
+    if by_statement(match):
+        matches.append((match, " (excepted until %s)" % expires[match["vulnerability"]["id"]], True))
+    else:
+        matches.append((match, " (set aside by a default rule of Grype)", False))
+excepted = {match["vulnerability"]["id"] for match, _, covered in matches if covered}
 rows = set()
-for match, note in matches:
+for match, note, covered in matches:
     vulnerability, artifact = match["vulnerability"], match["artifact"]
     severity = vulnerability.get("severity")
     if severity not in ("High", "Critical"):
@@ -171,10 +187,7 @@ for match, note in matches:
     versions = ",".join(fix.get("versions") or [])
     fixed = fix.get("state") == "fixed" or bool(versions)
     state = "fixed in " + versions if fixed else (fix.get("state") or "unknown")
-    expires = excepted.get(vulnerability["id"])
-    if expires:
-        note += " (excepted until %s)" % expires
-    blocks = severity == "Critical" and fixed and not expires
+    blocks = severity == "Critical" and fixed and not covered
     rows.add((severity, vulnerability["id"], artifact["name"], artifact["version"], state + note, blocks))
 rows = sorted(rows, key=lambda row: (row[0] != "Critical", row[1:]))
 critical = sum(1 for row in rows if row[0] == "Critical")
@@ -185,7 +198,7 @@ with open(work + "/findings.tsv", "a", encoding="utf-8") as handle:
 with open(work + "/scanned.tsv", "a", encoding="utf-8") as handle:
     handle.write("%s\t%d\t%d\t%d\n" % (label, len(rows) - critical, critical, blocking))
 with open(work + "/used.tsv", "a", encoding="utf-8") as handle:
-    for identifier in sorted({row[1] for row in rows} & set(excepted)):
+    for identifier in sorted(excepted):
         handle.write("%s\t%s\n" % (identifier, label))
 print("scan-images: scanned %s: High %d, Critical %d (blocking: %d)" % (label, len(rows) - critical, critical, blocking))
 PYTHON
@@ -260,11 +273,11 @@ with open(work + "/summary.md", "w", encoding="utf-8") as handle:
     handle.write("```\n")
 PYTHON
 
-# An exception that matches nothing can be removed.
+# A statement that matches no finding can be removed.
 if [ -z "$only" ] && [ ${#incomplete[@]} -eq 0 ]; then
-    while IFS=$'\t' read -r identifier image _; do
-        grep -qxF -- "$identifier"$'\t'"$image" "$work/used.tsv" ||
-            echo "::warning::$NAME: the exception for $identifier in $image matches no finding"
+    while IFS=$'\t' read -r identifier _; do
+        cut -f1 "$work/used.tsv" | grep -qxF -- "$identifier" ||
+            echo "::warning::$NAME: the statement for $identifier matches no finding"
     done <"$work/exceptions.tsv"
 fi
 

@@ -89,8 +89,8 @@ jobs:
       - name: Require a digest on every image taken from a registry
         run: bash scripts/ci/check-image-pins.sh
 
-      # Fails on a vulnerability of severity Critical with a published fix, unless a valid exception in
-      # .github/image-scan-exceptions.yaml covers it. A broken or expired exception fails as well.
+      # Fails on a vulnerability of severity Critical with a published fix, unless a not_affected statement of the
+      # OpenVEX document .github/image-scan.openvex.json covers it. A broken or expired statement fails as well.
       - name: Scan the images for known vulnerabilities
         if: ${{ !cancelled() }}
         run: bash scripts/ci/scan-images.sh

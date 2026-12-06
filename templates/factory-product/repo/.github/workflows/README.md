@@ -31,17 +31,24 @@ The places to fill in are marked `product:`. `ci` and `security` fail until the 
 | `code` | `scan-code.sh` | Semgrep CE reports a finding the change adds (the daily run compares the commit with itself, so it adds none) |
 | `dependencies` | `audit-dependencies.sh` | A manifest has no tracked lock file, belongs to an ecosystem without an audit, `composer audit` reports an advisory or `npm audit` one of severity high or critical |
 | `images` | `check-image-pins.sh` | An image taken from a registry has no digest |
-| `images` | `scan-images.sh` | Grype finds a vulnerability of severity Critical with a published fix that no exception covers; a Dockerfile is not in `BUILDS` |
-| `images` | `check-image-exceptions.sh` (run by `scan-images.sh`) | The exceptions file is missing or unreadable, an exception is incomplete, expired or more than 90 days ahead, or a Grype or Syft configuration file exists |
+| `images` | `scan-images.sh` | Grype finds a vulnerability of severity Critical with a published fix that no `not_affected` statement covers; a Dockerfile is not in `BUILDS` |
+| `images` | `check-image-exceptions.sh` (run by `scan-images.sh`) | The OpenVEX document is missing, unreadable or not OpenVEX; a statement has a status other than `not_affected`, a justification outside the five of OpenVEX, no `impact_statement`, no readable `timestamp`, a `timestamp` in the future or more than 90 days old; or a Grype or Syft configuration file exists |
 | `workflows` | `lint-workflows.sh` | actionlint or zizmor reports a finding |
 
 The language of a product is not chosen by the template: `dependencies` and `images` look at the tracked files, and a repository without a manifest or an image passes them.
 
 ## Exceptions
 
-- Image scan: `.github/image-scan-exceptions.yaml`, with the vulnerability, the image, the reason and a last day at most 90 days ahead. It needs the code owner's approval.
+- Image scan: `.github/image-scan.openvex.json`, an [OpenVEX](https://openvex.dev) document. It records why a vulnerability does not affect the image; it is not a list of risks to put up with. It needs the code owner's approval. A statement has:
+  - `vulnerability.name`: the id as the scan prints it.
+  - `products`: at least one entry with an `@id`, written so that Grype matches it to the scanned image.
+  - `status`: `not_affected` only. `affected`, `under_investigation` and `fixed` fail the check.
+  - `justification`: one of `component_not_present`, `vulnerable_code_not_present`, `vulnerable_code_not_in_execute_path`, `vulnerable_code_cannot_be_controlled_by_adversary`, `inline_mitigations_already_exist`.
+  - `impact_statement`: why, in words a reviewer can check.
+  - `timestamp`: when the statement was written or last checked, as a date and time with a zone (`2000-01-01T00:00:00Z`). OpenVEX has no expiry field, so the check fails 90 days after it; a statement within 14 days of that is a warning. To keep a statement, check it again and write a new `timestamp`.
+  A statement that matches no finding is reported as a warning: remove it.
 - Dependency advisories: none. Update the package.
-- A new fixable Critical vulnerability stops every pull request until it is fixed. Update the image or the package first; add an exception only for what an update cannot remove. After the fix is merged, bring the base branch into the open pull requests.
+- A new fixable Critical vulnerability stops every pull request until it is fixed. Update the image or the package first; add a statement only for what an update cannot remove and what really does not affect the image. After the fix is merged, bring the base branch into the open pull requests.
 
 ## Rules for changing a workflow
 
