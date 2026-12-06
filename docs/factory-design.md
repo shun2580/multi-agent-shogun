@@ -71,7 +71,7 @@ GitHub など外部のサービスの使い方は、業界標準のベストプ�
   - これ以外は将軍が推しの道で決めて進め、`mandate/decisions_journal.md` に記し、完了の報告に「こう決めた」と書く。殿は後から覆せ、覆したら陣が戻す
   - 迷えば軍師に点検させ、それでも割れた時だけ殿へ上げる。`lord_reports` の `decision` は 6 つに当たる物だけ
   - D001〜D008(破壊的操作)の禁と、他のリポジトリの push・公開の扱い(F007)は、6 つとは別に残る(2026-12-04 改め: F007 の例外に、製品の契約の枝を案Q の形で押すことを足した。下の項)
-- peak-sim(Public・PHP)の `security` 検査の道具(将軍の決め、cmd_363、2026-12-03。後から殿が覆せる。journal の S-58): 秘匿値=gitleaks(CLI を直に使う。gitleaks-action は組織での利用に許諾が要るゆえ使わぬ)/コードの脆弱性=Semgrep CE(PHP の規則)/依存=composer audit/ワークフローの定義=actionlint と zizmor/PHPStan は CI(試験)の側/CodeQL は PHP を対象にせぬゆえ採らぬ。軍師が出典を確かめ中(subtask_364c)=確かめの結果は後で家老が足す。出典の確かめ済み(2026-12-03・subtask_364c): CodeQL は PHP を対象にせぬ(https://codeql.github.com/docs/codeql-overview/supported-languages-and-frameworks/)、Semgrep の規則の許諾は自前の CI での使用が典型(https://semgrep.dev/legal/rules-license)
+- peak-sim(Public・PHP)の `security` 検査の道具(将軍の決め、cmd_363、2026-12-03。後から殿が覆せる。journal の S-58): 秘匿値=gitleaks(CLI を直に使う。gitleaks-action は組織での利用に許諾が要るゆえ使わぬ)/コードの脆弱性=Semgrep CE(PHP の規則)/依存=composer audit/ワークフローの定義=actionlint と zizmor/PHPStan は CI(試験)の側/CodeQL は PHP を対象にせぬゆえ採らぬ。軍師が出典を確かめ中(subtask_364c)=確かめの結果は後で家老が足す。出典の確かめ済み(2026-12-03・subtask_364c): CodeQL は PHP を対象にせぬ(https://codeql.github.com/docs/codeql-overview/supported-languages-and-frameworks/)、Semgrep の規則の許諾は自前の CI での使用が典型(https://semgrep.dev/legal/rules-license)(2026-12-06 改め: code の走査が読む範囲と例外の置き方は「決定済み」の項の S-91)
 - 製品の契約の枝の push を陣に任せる(殿の決め、2026-12-04 00:18、cmd_377)。これは**守りを緩める変更**(「殿の判断を仰ぐ 6 つ」の 3 を殿が裁いた)で、2026-12-01 の「push はエージェントに任せる(製品リポジトリのみ)」を、通し方まで決めて実行に移す。殿の言: 「ソフトウェアファクトリー化をしたいため、push を任せるのは必然」
   - 任せるのは製品(登録簿 `config/projects.yaml` で `factory: true` のリポジトリ。今は peak-sim)の契約の枝(ctr)の push だけ。旗 `git_push_factory_allow` を on にする
   - 訳: 殿は中身を見ずに打つだけで、殿の push は関門として働いていなかった(本陣の push を任せた項と同じ理)。peak-sim の真の守りは、pre-push の秘匿値・内部語の関門、ルールセット(PR 必須・App は迂回できぬ)、CODEOWNERS の殿の承認であり、push の打ち手によらず効く
@@ -106,6 +106,13 @@ GitHub など外部のサービスの使い方は、業界標準のベストプ�
   - 落とす定め(修正版つきの Critical)は緩めぬ。status は `not_affected` だけを認め、`affected` や `under_investigation` で黙らせる道は作らぬ
   - 期限は「各 statement の `timestamp` から 90 日を過ぎたら CI が落ちる」で持たせる。期限切れ・欄の欠け・読めぬ文書・定めに無い値はすべて落とす
   - Grype の設定 file を木の他所に置けば落とす守りは残す。実の Grype での確かめは完了の根拠とする(字の上の確かめで済まさぬ)
+- 雛形の code の走査(Semgrep)は木の全体を tests/ も含めて読み、既知の指摘の例外は別の file に OpenVEX と同じ規律で置く(将軍の決め S-91、2026-12-06、後から殿が覆せる。journal の同日の RULE 行 S-91、出典 `queue/reports/gunshi_report_qc_397l.yaml`・`lr_20261206_124425_7774`、cmd_397・cmd_399)
+  - 穴は 2 つだった: 毎日の走りは自分との差を取り、読む file が 0 のまま緑になる/既定の無視で tests/ を読まぬ。今は走査 0 件で通る=守りが無いのと同じゆえ、全体を読む向きは締める側で、殿の判断の 6 つの 3 に当たらぬ
+  - ① 毎日の走り(と手動の走り)は木の全体を読み、tests/ も含める。PR の走りは今のまま差分だけ
+  - ② 例外は `.github/code-scan-exceptions.json`。status は `not_affected` だけ・訳の語は code の指摘に意味を成す 3 つ(`vulnerable_code_not_in_execute_path`・`vulnerable_code_cannot_be_controlled_by_adversary`・`inline_mitigations_already_exist`)・`impact_statement` が要り・`timestamp` から 90 日で落ちる・欠けや期限切れは落とす・CODEOWNERS の `/.github/` の下。1 entry は 1 つの指摘(rule・path・指摘の行の字)を覆い、file 全体・rule 全体は書けぬ
+  - ③ 毎日の走りの赤は PR の check でないので、陣が毎朝 Actions の API を GET で読み、赤なら殿へ ntfy する(雛形の字は README の Notes。読み手そのものは別の cmd)
+  - 足した条件: (a) 行の中の `nosemgrep` 等の無視の字で例外を素通りする道は落とす(実の Semgrep で確かめた: nosemgrep 5 形・`.semgrepignore`・1 MB 超・読まれぬ拡張子・submodule・構文の error。tests/ を読む旗は `--x-ignore-semgrepignore-files`) (b) tests/ を読み始めて増える数は peak-sim の写しで 14 から 135(+121)、初回の entry は構文の 2 件を足して 137
+  - 残る穴: Semgrep の timeout で指摘が消える道は植えられず未確認。構文の error の entry は error の行の字しか縛らぬ。旗は Semgrep の内部の旗ゆえ、image の版を上げる時は e2e(tests/ を読む・植えた素通りが落ちる)をやり直す(雛形の README に書いた)
 
 ### 対象範囲
 
