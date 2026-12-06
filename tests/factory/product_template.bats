@@ -121,6 +121,7 @@ PY
         repo/.github/workflows/README.md \
         repo/.github/dependabot.yml \
         repo/.github/image-scan.openvex.json \
+        repo/.github/code-scan-exceptions.json \
         repo/.github/CODEOWNERS \
         repo/.github/pull_request_template.md \
         repo/docs/review-checklist.md; do
@@ -236,9 +237,10 @@ if len(steps) != 1:
 # 集約の security は needs の全部の success を求めるので、code の job も走査の step も飛ばさぬ
 if "if" in jobs["code"] or "if" in steps[0]:
     sys.exit("the code scan must not be skipped")
-# schedule では pull_request の枝が偽で github.event.before も空ゆえ、末の github.sha が値になる
+# schedule・workflow_dispatch では pull_request の枝が偽で github.event.before も空ゆえ、値は空になる。
+# 空なら scan-code.sh は木の全体を読む(github.sha を足すと自分との差で 0 件になり、緑のまま何も読まぬ)
 want = ("${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha"
-        " || github.event.before || github.sha }}")
+        " || github.event.before }}")
 got = str(steps[0].get("env", {}).get("BASE_SHA", ""))
 if got != want:
     sys.exit(f"BASE_SHA differs: {got}")

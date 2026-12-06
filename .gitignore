@@ -243,6 +243,7 @@ scripts/seo_qc.sh
 !tests/factory/stage7_metrics_fixtures/fake-gh
 !tests/factory/stage7_metrics_fixtures/github.json
 !tests/factory/product_template.bats
+!tests/factory/product_template_code_scan.bats
 !scripts/factory/dark-judge
 !scripts/factory/dark-rules.yaml
 !scripts/factory/dark-merge
