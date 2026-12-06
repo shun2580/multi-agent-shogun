@@ -1,0 +1,348 @@
+#!/usr/bin/env bats
+# schedule_watch.bats — tests for scripts/factory/schedule-watch
+#
+# GitHub and ntfy are never contacted: a fake gh-factory answers from a JSON file written by
+# schedule_watch_fixtures/make-data.py and a fake ntfy appends the message to a file. The registry, the state and
+# the log are throwaway ones under the git-ignored .work/ directory. All names are made up.
+#
+# Run: bats tests/factory/schedule_watch.bats
+
+bats_require_minimum_version 1.5.0
+
+setup() {
+    REPO="$(cd "$BATS_TEST_DIRNAME/../.." && pwd)"
+    TOOL="$REPO/scripts/factory/schedule-watch"
+    FIXTURES="$BATS_TEST_DIRNAME/schedule_watch_fixtures"
+
+    mkdir -p "$REPO/.work"
+    BASE="$(mktemp -d "$REPO/.work/factory_schedule_watch_test.XXXXXX")"
+    git -C "$REPO" check-ignore -q "$BASE/probe" || { echo "test base is not git-ignored: $BASE" >&2; return 1; }
+
+    export TZ=UTC
+    export SHOGUN_SCHEDULE_WATCH_ROOT="$BASE/root"
+    export SHOGUN_SCHEDULE_WATCH_GH="$FIXTURES/fake-gh-factory"
+    export SHOGUN_SCHEDULE_WATCH_NTFY="$FIXTURES/fake-ntfy"
+    export SHOGUN_SCHEDULE_WATCH_NOW="2026-12-06T12:00:00Z"
+    export SHOGUN_FACTORY_REGISTRY="$BASE/projects.yaml"
+    export FAKE_GHF_DATA="$BASE/data.json"
+    export FAKE_GHF_LOG="$BASE/ghf.log"
+    export FAKE_NTFY_LOG="$BASE/ntfy.log"
+    # A secret that must never come out anywhere
+    export NTFY_TOPIC="SECRET_TOPIC_VALUE_xyz"
+    export GH_TOKEN="ghs_SECRETTOKENVALUE"
+    mkdir -p "$BASE/root"
+
+    cat > "$BASE/projects.yaml" <<'YAML'
+projects:
+  - id: demo
+    factory: true
+    remote: "https://github.com/example-owner/demo-app.git"
+    default_branch: main
+  - id: other
+    status: active
+YAML
+}
+
+teardown() {
+    cd "$REPO" && [ -n "${BASE:-}" ] && [ -d "$BASE" ] && rm -r "${BASE:?}"
+    true
+}
+
+scenario() { python3 "$FIXTURES/make-data.py" "$FAKE_GHF_DATA" "$@"; }
+ntfy_count() { if [ -f "$FAKE_NTFY_LOG" ]; then wc -l < "$FAKE_NTFY_LOG"; else echo 0; fi; }
+LOG() { echo "$SHOGUN_SCHEDULE_WATCH_ROOT/logs/schedule-watch.log"; }
+STATE() { echo "$SHOGUN_SCHEDULE_WATCH_ROOT/.work/schedule-watch/state.json"; }
+
+add_second_product() {
+    cat > "$BASE/projects.yaml" <<'YAML'
+projects:
+  - id: demo
+    factory: true
+    remote: "https://github.com/example-owner/demo-app.git"
+  - id: second
+    factory: true
+    remote: "https://github.com/example-owner/second-app.git"
+  - id: other
+    status: active
+YAML
+}
+
+@test "green: silent, exit 0, one log line, no state" {
+    scenario demo green
+    run "$TOOL"
+    [ "$status" -eq 0 ]
+    [ "$(ntfy_count)" -eq 0 ]
+    grep -q "demo green" "$(LOG)"
+    [ ! -e "$(STATE)" ] || [ "$(grep -c '"demo"' "$(STATE)")" -eq 0 ]
+}
+
+@test "red: one ntfy with the product, the conclusion and the run URL; exit 1" {
+    scenario demo red:failure
+    run "$TOOL"
+    [ "$status" -eq 1 ]
+    [ "$(ntfy_count)" -eq 1 ]
+    grep -q "RED" "$FAKE_NTFY_LOG"
+    grep -q "demo" "$FAKE_NTFY_LOG"
+    grep -q "failure" "$FAKE_NTFY_LOG"
+    grep -q "https://github.com/example-owner/demo-app/actions/runs/203" "$FAKE_NTFY_LOG"
+}
+
+@test "red: cancelled, timed_out, startup_failure and action_required are red too" {
+    for conclusion in cancelled timed_out startup_failure action_required; do
+        rm -f "$FAKE_NTFY_LOG" "$(STATE)"
+        scenario demo "red:$conclusion"
+        run "$TOOL"
+        [ "$status" -eq 1 ]
+        [ "$(ntfy_count)" -eq 1 ]
+        grep -q "$conclusion" "$FAKE_NTFY_LOG"
+    done
+}
+
+@test "no run: the newest run is older than 26 hours" {
+    scenario demo old
+    run "$TOOL"
+    [ "$status" -eq 1 ]
+    [ "$(ntfy_count)" -eq 1 ]
+    grep -q "NO RUN" "$FAKE_NTFY_LOG"
+    grep -q "40 hours" "$FAKE_NTFY_LOG"
+}
+
+@test "no run: --max-age-hours moves the limit" {
+    scenario demo old
+    run "$TOOL" --max-age-hours 48
+    [ "$status" -eq 0 ]
+    [ "$(ntfy_count)" -eq 0 ]
+}
+
+@test "no run: no schedule run has ever happened" {
+    scenario demo none
+    run "$TOOL"
+    [ "$status" -eq 1 ]
+    grep -q "NO RUN" "$FAKE_NTFY_LOG"
+    grep -q "no schedule run has happened" "$FAKE_NTFY_LOG"
+}
+
+@test "no run: the workflow is disabled for inactivity" {
+    scenario demo disabled
+    run "$TOOL"
+    [ "$status" -eq 1 ]
+    grep -q "NO RUN" "$FAKE_NTFY_LOG"
+    grep -q "disabled_inactivity" "$FAKE_NTFY_LOG"
+}
+
+@test "no run: a run that has not finished for 10 hours is stuck" {
+    scenario demo stuck
+    run "$TOOL"
+    [ "$status" -eq 1 ]
+    grep -q "NO RUN" "$FAKE_NTFY_LOG"
+    grep -q "not finished" "$FAKE_NTFY_LOG"
+}
+
+@test "pending: a young run under way and no completed one is silent, exit 0" {
+    scenario demo pending
+    run "$TOOL"
+    [ "$status" -eq 0 ]
+    [ "$(ntfy_count)" -eq 0 ]
+    grep -q "demo pending" "$(LOG)"
+}
+
+@test "unreadable: the end of the page (runs exist, the page is empty)" {
+    scenario demo pageend
+    run "$TOOL"
+    [ "$status" -eq 1 ]
+    grep -q "UNREADABLE" "$FAKE_NTFY_LOG"
+    grep -q "page is empty" "$FAKE_NTFY_LOG"
+}
+
+@test "unreadable: no workflow (HTTP 404)" {
+    scenario demo wf404
+    run "$TOOL"
+    [ "$status" -eq 1 ]
+    grep -q "UNREADABLE" "$FAKE_NTFY_LOG"
+    grep -q "HTTP 404" "$FAKE_NTFY_LOG"
+}
+
+@test "unreadable: a missing field, a missing conclusion, a bad time" {
+    for scene in nofield noconclusion badtime; do
+        rm -f "$FAKE_NTFY_LOG" "$(STATE)"
+        scenario demo "$scene"
+        run "$TOOL"
+        [ "$status" -eq 1 ]
+        [ "$(ntfy_count)" -eq 1 ]
+        grep -q "UNREADABLE" "$FAKE_NTFY_LOG"
+    done
+}
+
+@test "unreadable: the registry cannot be read" {
+    printf 'projects: [unclosed\n' > "$BASE/projects.yaml"
+    run "$TOOL"
+    [ "$status" -eq 1 ]
+    grep -q "UNREADABLE" "$FAKE_NTFY_LOG"
+    grep -q "registry cannot be read" "$FAKE_NTFY_LOG"
+}
+
+@test "unreadable: a product without a github remote" {
+    printf 'projects:\n  - id: demo\n    factory: true\n    remote: "git@example.com:x/y.git"\n' > "$BASE/projects.yaml"
+    run "$TOOL"
+    [ "$status" -eq 1 ]
+    grep -q "UNREADABLE" "$FAKE_NTFY_LOG"
+}
+
+@test "repeat: the same red on the same day is told once" {
+    scenario demo red:failure
+    run "$TOOL"
+    [ "$status" -eq 1 ]
+    run "$TOOL"
+    [ "$status" -eq 1 ]
+    [ "$(ntfy_count)" -eq 1 ]
+    [[ "$output" == *"told today already"* ]]
+}
+
+@test "repeat: the same red the next day is told again as day 2" {
+    scenario demo red:failure
+    run "$TOOL"
+    [ "$(ntfy_count)" -eq 1 ]
+    [ "$(grep -c "day " "$FAKE_NTFY_LOG")" -eq 0 ]
+    SHOGUN_SCHEDULE_WATCH_NOW="2026-12-07T12:00:00Z" run "$TOOL"
+    [ "$status" -eq 1 ]
+    [ "$(ntfy_count)" -eq 2 ]
+    tail -1 "$FAKE_NTFY_LOG" | grep -q "(day 2)"
+    SHOGUN_SCHEDULE_WATCH_NOW="2026-12-08T12:00:00Z" run "$TOOL"
+    tail -1 "$FAKE_NTFY_LOG" | grep -q "(day 3)"
+}
+
+@test "repeat: a different red run is told at once on the same day" {
+    scenario demo red:failure
+    run "$TOOL"
+    [ "$(ntfy_count)" -eq 1 ]
+    python3 - "$FAKE_GHF_DATA" <<'PY'
+import json, sys
+path = sys.argv[1]
+data = json.load(open(path))
+key = "repos/example-owner/demo-app/actions/workflows/security.yml/runs"
+data["demo"][key]["workflow_runs"][0]["id"] = 299
+data["demo"][key]["workflow_runs"][0]["html_url"] = "https://github.com/example-owner/demo-app/actions/runs/299"
+json.dump(data, open(path, "w"))
+PY
+    run "$TOOL"
+    [ "$(ntfy_count)" -eq 2 ]
+    tail -1 "$FAKE_NTFY_LOG" | grep -q "runs/299"
+    [ "$(tail -1 "$FAKE_NTFY_LOG" | grep -c "(day ")" -eq 0 ]
+}
+
+@test "repeat: a green run forgets the red, so the next red is fresh" {
+    scenario demo red:failure
+    run "$TOOL"
+    [ "$(ntfy_count)" -eq 1 ]
+    scenario demo green
+    SHOGUN_SCHEDULE_WATCH_NOW="2026-12-06T13:00:00Z" run "$TOOL"
+    [ "$status" -eq 0 ]
+    run ! grep -q '"key"' "$(STATE)"
+    scenario demo red:failure
+    SHOGUN_SCHEDULE_WATCH_NOW="2026-12-06T14:00:00Z" run "$TOOL"
+    [ "$(ntfy_count)" -eq 2 ]
+    [ "$(tail -1 "$FAKE_NTFY_LOG" | grep -c "(day ")" -eq 0 ]
+}
+
+@test "ntfy failure: exit 3, the state is not updated, the next run tells again" {
+    scenario demo red:failure
+    FAKE_NTFY_FAIL=1 run "$TOOL"
+    [ "$status" -eq 3 ]
+    [ ! -e "$(STATE)" ] || [ "$(grep -c '"demo"' "$(STATE)")" -eq 0 ]
+    run "$TOOL"
+    [ "$status" -eq 1 ]
+    [ "$(ntfy_count)" -eq 2 ]
+}
+
+@test "dry-run: prints what would be sent, sends nothing, keeps no state" {
+    scenario demo red:failure
+    run "$TOOL" --dry-run
+    [ "$status" -eq 1 ]
+    [ "$(ntfy_count)" -eq 0 ]
+    [[ "$output" == *"DRY-RUN would send: [RED] demo"* ]]
+    [ ! -e "$(STATE)" ]
+    run "$TOOL"
+    [ "$(ntfy_count)" -eq 1 ]
+}
+
+@test "--project reads only that product" {
+    add_second_product
+    scenario demo green
+    scenario second red:failure
+    run "$TOOL" --project demo
+    [ "$status" -eq 0 ]
+    [ "$(ntfy_count)" -eq 0 ]
+    run ! grep -q '"second"' "$FAKE_GHF_LOG"
+    run "$TOOL"
+    [ "$status" -eq 1 ]
+    [ "$(ntfy_count)" -eq 1 ]
+    grep -q "second" "$FAKE_NTFY_LOG"
+}
+
+@test "a product that is not factory:true is not read" {
+    scenario demo green
+    run "$TOOL"
+    run ! grep -q '"other"' "$FAKE_GHF_LOG"
+    run "$TOOL" --project other
+    [ "$status" -eq 2 ]
+}
+
+@test "one unreadable product does not hide the others" {
+    add_second_product
+    scenario demo wf404
+    scenario second red:failure
+    run "$TOOL"
+    [ "$status" -eq 1 ]
+    [ "$(ntfy_count)" -eq 2 ]
+    grep -q "UNREADABLE" "$FAKE_NTFY_LOG"
+    grep -q "RED" "$FAKE_NTFY_LOG"
+}
+
+@test "usage: a wrong option, a bad workflow name and a bad age end with 2" {
+    run "$TOOL" --nonsense
+    [ "$status" -eq 2 ]
+    run "$TOOL" --workflow '../x'
+    [ "$status" -eq 2 ]
+    run "$TOOL" --max-age-hours 0
+    [ "$status" -eq 2 ]
+}
+
+@test "a schedule_workflow of the registry changes the workflow that is read" {
+    printf 'projects:\n  - id: demo\n    factory: true\n    remote: "https://github.com/example-owner/demo-app.git"\n    schedule_workflow: nightly.yml\n' > "$BASE/projects.yaml"
+    scenario demo green
+    run "$TOOL"
+    [ "$status" -eq 1 ]
+    grep -q "workflows/nightly.yml" "$FAKE_GHF_LOG"
+    grep -q "HTTP 404" "$FAKE_NTFY_LOG"
+}
+
+@test "only GET requests are made (the fake refuses anything else)" {
+    scenario demo red:failure
+    run "$TOOL"
+    [ -s "$FAKE_GHF_LOG" ]
+    run python3 - "$FAKE_GHF_LOG" <<'PY'
+import json, sys
+for line in open(sys.argv[1]):
+    a = json.loads(line)
+    assert a[1:4] == ["api", "--method", "GET"], a
+PY
+    [ "$status" -eq 0 ]
+}
+
+@test "secrets: no topic, token or failed-request text in output, log, state or message" {
+    scenario demo runsfail
+    run "$TOOL"
+    [ "$status" -eq 1 ]
+    all="$output$(cat "$(LOG)" "$FAKE_NTFY_LOG" "$(STATE)")"
+    [[ "$all" != *SECRET_TOPIC_VALUE_xyz* ]]
+    [[ "$all" != *ghs_SECRETTOKENVALUE* ]]
+    [[ "$all" != *ghs_FAKETOKEN0123456789* ]]
+    grep -q "HTTP 502" "$FAKE_NTFY_LOG"
+}
+
+@test "the state and the log are in git-ignored places of the real tree" {
+    run git -C "$REPO" check-ignore -q .work/schedule-watch/state.json
+    [ "$status" -eq 0 ]
+    run git -C "$REPO" check-ignore -q logs/schedule-watch.log
+    [ "$status" -eq 0 ]
+}

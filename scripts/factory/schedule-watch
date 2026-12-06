@@ -1,0 +1,342 @@
+#!/usr/bin/env python3
+"""schedule-watch: read the daily (schedule) run of each factory product and tell the owner when it is not green.
+
+Usage: schedule-watch [--dry-run] [--project ID] [--max-age-hours N] [--workflow FILE]
+
+Why: the daily run of a product's security workflow is not a required check of any pull request, so a red run
+reaches nobody. This script is run by a timer of the base (set up apart from this file). For each product
+of config/projects.yaml with `factory: true` it reads, through scripts/factory/gh-factory and with GET requests
+only, the workflow and its latest runs of event=schedule, and judges:
+
+  green       the latest completed schedule run is `success` and the newest run is younger than --max-age-hours
+              (default 26) -> silent (one line in logs/schedule-watch.log)
+  red         the latest completed schedule run ended in anything but `success` (failure, cancelled, timed_out,
+              startup_failure, ...)                                                     -> ntfy
+  no run      no schedule run younger than --max-age-hours, none at all, the newest run has not finished for
+              6 hours, or the workflow is not `active` (GitHub stops the schedule of a repository that has been
+              quiet for 60 days: state `disabled_inactivity`)                           -> ntfy
+  unreadable  the API failed, a field is missing, a page is empty although runs exist, the workflow is not there,
+              or the registry cannot be read                                            -> ntfy (the closed side)
+  pending     a run is under way and there is no completed one yet                      -> silent (log only)
+
+Which workflow: `schedule_workflow` of the product in the registry, else security.yml (the name of the template
+templates/factory-product/repo/.github/workflows/security.yml; --workflow overrides both). The age limit is a flat
+26 hours (a daily cron plus the delay GitHub may add); a product that runs its schedule less often than daily
+must raise it with --max-age-hours.
+
+Repeats (the decision): a condition is told once on the morning it is first seen. While the SAME condition goes
+on (same red run id; no run since the same newest run; same kind of unreadable) it is told again at most once
+per calendar day, as "day N", so a red nobody answers does not fall silent. A new red run is told at once. A
+green run forgets the state, so the next red is a fresh one. Nothing is sent twice on one day for one condition
+(running the script twice a day is safe). If ntfy fails the state is not updated, so the next run tells again.
+State: .work/schedule-watch/state.json, log: logs/schedule-watch.log (both git-ignored).
+
+Messages and logs carry the product id, the kind, the conclusion, an age and a public GitHub URL. They never carry a
+token, the ntfy topic or the text a failed request printed (only a short reason class).
+
+--dry-run prints what would be sent and sends nothing, and changes no state.
+--project ID  reads only that product (it must be a `factory: true` one).
+
+Exit status: 0 = every product is green (or pending) / 1 = at least one product is not green (told, kept quiet
+because it was told today, or printed by --dry-run) / 2 = wrong usage / 3 = ntfy failed for at least one product.
+
+Overrides for tests: SHOGUN_SCHEDULE_WATCH_ROOT (root of .work/ and logs/), SHOGUN_SCHEDULE_WATCH_GH (the
+gh-factory), SHOGUN_SCHEDULE_WATCH_NTFY (the ntfy script), SHOGUN_SCHEDULE_WATCH_NOW (ISO time, with Z),
+SHOGUN_FACTORY_REGISTRY (the registry; same variable as worktree.sh and stage7-metrics).
+"""
+import argparse
+import datetime
+import json
+import os
+import re
+import subprocess
+import sys
+
+import yaml
+
+SCRIPT_DIR = os.path.dirname(os.path.realpath(__file__))
+REPO_ROOT = os.path.realpath(os.path.join(SCRIPT_DIR, "..", ".."))
+ROOT = os.environ.get("SHOGUN_SCHEDULE_WATCH_ROOT") or REPO_ROOT
+GH_FACTORY = os.environ.get("SHOGUN_SCHEDULE_WATCH_GH") or os.path.join(SCRIPT_DIR, "gh-factory")
+NTFY = os.environ.get("SHOGUN_SCHEDULE_WATCH_NTFY") or os.path.join(REPO_ROOT, "scripts", "ntfy.sh")
+REGISTRY = os.environ.get("SHOGUN_FACTORY_REGISTRY") or os.path.join(REPO_ROOT, "config", "projects.yaml")
+STATE_FILE = os.path.join(ROOT, ".work", "schedule-watch", "state.json")
+LOG_FILE = os.path.join(ROOT, "logs", "schedule-watch.log")
+
+DEFAULT_WORKFLOW = "security.yml"
+DEFAULT_MAX_AGE_HOURS = 26.0
+STUCK_HOURS = 6.0  # a run that has not finished after this long is stuck
+PER_PAGE = 30
+GH_TIMEOUT = 60
+
+
+class Unreadable(Exception):
+    """A record could not be read. The text is a short reason class, never raw output of a request."""
+
+
+def now_utc():
+    override = os.environ.get("SHOGUN_SCHEDULE_WATCH_NOW")
+    if override:
+        return parse_time(override)
+    return datetime.datetime.now(datetime.timezone.utc)
+
+
+def parse_time(text):
+    if not isinstance(text, str):
+        raise Unreadable("time field is not a string")
+    try:
+        return datetime.datetime.strptime(text, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=datetime.timezone.utc)
+    except ValueError:
+        raise Unreadable("time field has an unexpected form")
+
+
+def log(line):
+    os.makedirs(os.path.dirname(LOG_FILE), exist_ok=True)
+    stamp = datetime.datetime.now().strftime("%Y-%m-%dT%H:%M:%S")
+    with open(LOG_FILE, "a", encoding="utf-8") as handle:
+        handle.write("[%s] %s\n" % (stamp, line))
+
+
+def load_products(only):
+    try:
+        with open(REGISTRY, encoding="utf-8") as handle:
+            data = yaml.safe_load(handle)
+        projects = data["projects"]
+        if not isinstance(projects, list):
+            raise ValueError("projects is not a list")
+    except Exception:
+        raise Unreadable("registry cannot be read")
+    products = []
+    for entry in projects:
+        if isinstance(entry, dict) and entry.get("factory") is True:
+            products.append(entry)
+    if only is not None:
+        products = [p for p in products if p.get("id") == only]
+    return products
+
+
+def repo_of(entry):
+    match = re.fullmatch(r"https://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+?)(?:\.git)?",
+                         str(entry.get("remote", "")))
+    if not match:
+        raise Unreadable("registry has no https://github.com remote for the product")
+    return match.group(1)
+
+
+def gh_get(project, path):
+    """GET one API path through gh-factory. Returns the parsed JSON. The text of a failure is not kept."""
+    command = [GH_FACTORY, project, "api", "--method", "GET", path]
+    try:
+        result = subprocess.run(command, capture_output=True, text=True, timeout=GH_TIMEOUT, cwd=ROOT)
+    except subprocess.TimeoutExpired:
+        raise Unreadable("request timed out")
+    except OSError:
+        raise Unreadable("gh-factory cannot be run")
+    if result.returncode != 0:
+        # Only a short class from the printed text: the text itself may hold anything.
+        http = re.search(r"HTTP (\d{3})", result.stderr + result.stdout)
+        if http:
+            raise Unreadable("request failed (HTTP %s)" % http.group(1))
+        raise Unreadable("request failed (exit %d)" % result.returncode)
+    try:
+        return json.loads(result.stdout)
+    except ValueError:
+        raise Unreadable("answer is not JSON")
+
+
+def judge(entry, workflow, max_age_hours, now):
+    """Returns (kind, key, text). kind: green | red | norun | unreadable | pending. text: the part after the product."""
+    project = entry["id"]
+    repo = repo_of(entry)
+    base = "repos/%s/actions/workflows/%s" % (repo, workflow)
+    page_url = "https://github.com/%s/actions/workflows/%s" % (repo, workflow)
+
+    info = gh_get(project, base)
+    if not isinstance(info, dict) or "state" not in info:
+        raise Unreadable("workflow answer has no state")
+    if info["state"] != "active":
+        state = str(info["state"])[:40]
+        return ("norun", "norun:workflow-%s" % state,
+                "the workflow is not active (state %s); GitHub may have stopped its schedule %s" % (state, page_url))
+
+    query = "?event=schedule&per_page=%d" % PER_PAGE
+    branch = entry.get("default_branch")
+    if isinstance(branch, str) and re.fullmatch(r"[A-Za-z0-9._/-]+", branch):
+        query += "&branch=" + branch
+    answer = gh_get(project, base + "/runs" + query)
+    if not isinstance(answer, dict) or not isinstance(answer.get("workflow_runs"), list):
+        raise Unreadable("runs answer has no workflow_runs")
+    total = answer.get("total_count")
+    if not isinstance(total, int):
+        raise Unreadable("runs answer has no total_count")
+    runs = [r for r in answer["workflow_runs"] if isinstance(r, dict) and r.get("event") == "schedule"]
+    if total > 0 and not runs:
+        raise Unreadable("page is empty although %d runs exist" % total)
+    if total == 0 and not runs:
+        return ("norun", "norun:none",
+                "no schedule run has happened yet; GitHub may not have started the schedule %s" % page_url)
+
+    for run in runs:
+        for field in ("id", "status", "created_at", "html_url"):
+            if field not in run:
+                raise Unreadable("a run has no %s" % field)
+        if not isinstance(run["id"], int) or not isinstance(run["html_url"], str):
+            raise Unreadable("a run has a field of the wrong type")
+        run["_created"] = parse_time(run["created_at"])
+    runs.sort(key=lambda r: r["_created"], reverse=True)
+    newest = runs[0]
+    newest_age = (now - newest["_created"]).total_seconds() / 3600.0
+
+    completed = [r for r in runs if r["status"] == "completed"]
+    if completed:
+        latest = completed[0]
+        if "conclusion" not in latest or not isinstance(latest["conclusion"], str):
+            raise Unreadable("a completed run has no conclusion")
+        if latest["conclusion"] != "success":
+            return ("red", "red:%d" % latest["id"],
+                    "the daily run ended %s %s" % (latest["conclusion"], latest["html_url"]))
+
+    if newest["status"] != "completed" and newest_age > STUCK_HOURS:
+        return ("norun", "norun:stuck-%d" % newest["id"],
+                "the newest daily run has not finished for %d hours %s" % (int(newest_age), newest["html_url"]))
+    if newest_age > max_age_hours:
+        return ("norun", "norun:%d" % newest["id"],
+                "no daily run for %d hours (limit %d); the last one is %s" %
+                (int(newest_age), int(max_age_hours), newest["html_url"]))
+    if not completed:
+        return ("pending", "", "a daily run is under way %s" % newest["html_url"])
+    return ("green", "", "the daily run is green %s (%d hours ago)" % (completed[0]["html_url"], int(newest_age)))
+
+
+def load_state():
+    try:
+        with open(STATE_FILE, encoding="utf-8") as handle:
+            data = json.load(handle)
+        if isinstance(data, dict) and isinstance(data.get("projects"), dict):
+            return data
+    except FileNotFoundError:
+        pass
+    except Exception:
+        log("state file unreadable; starting from empty")
+    return {"projects": {}}
+
+
+def save_state(state):
+    os.makedirs(os.path.dirname(STATE_FILE), exist_ok=True)
+    temp = STATE_FILE + ".tmp"
+    with open(temp, "w", encoding="utf-8") as handle:
+        json.dump(state, handle, indent=1, sort_keys=True)
+        handle.write("\n")
+    os.replace(temp, STATE_FILE)
+
+
+def send(message):
+    result = subprocess.run([NTFY, message], capture_output=True, text=True, cwd=REPO_ROOT, timeout=60)
+    return result.returncode == 0
+
+
+def main():
+    parser = argparse.ArgumentParser(prog="schedule-watch", add_help=True)
+    parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument("--project")
+    parser.add_argument("--max-age-hours", type=float, default=DEFAULT_MAX_AGE_HOURS)
+    parser.add_argument("--workflow")
+    args = parser.parse_args()  # a wrong option ends with 2
+    if args.max_age_hours <= 0:
+        print("schedule-watch: --max-age-hours must be positive", file=sys.stderr)
+        return 2
+    if args.workflow is not None and not re.fullmatch(r"[A-Za-z0-9._-]+\.ya?ml", args.workflow):
+        print("schedule-watch: --workflow must be a workflow file name", file=sys.stderr)
+        return 2
+
+    now = now_utc()
+    today = now.astimezone().date()
+    state = load_state()
+    outcomes = []  # (kind, project, message or None, sent_flag)
+    any_not_green = False
+    any_send_failed = False
+
+    try:
+        products = load_products(args.project)
+    except Unreadable as problem:
+        products = None
+        registry_problem = str(problem)
+
+    if products is None:
+        work = [({"id": "(registry)"}, ("unreadable", "unreadable:registry", registry_problem))]
+    else:
+        if args.project is not None and not products:
+            print("schedule-watch: %r is not a factory product of the registry" % args.project, file=sys.stderr)
+            return 2
+        if not products:
+            log("no factory product in the registry")
+            print("no factory product in the registry")
+            return 0
+        work = []
+        for entry in products:
+            if not isinstance(entry.get("id"), str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", entry["id"]):
+                work.append(({"id": "(bad id)"}, ("unreadable", "unreadable:registry", "a product has no valid id")))
+                continue
+            workflow = args.workflow or entry.get("schedule_workflow") or DEFAULT_WORKFLOW
+            try:
+                if not re.fullmatch(r"[A-Za-z0-9._-]+\.ya?ml", str(workflow)):
+                    raise Unreadable("schedule_workflow of the registry is not a file name")
+                verdict = judge(entry, str(workflow), args.max_age_hours, now)
+            except Unreadable as problem:
+                verdict = ("unreadable", "unreadable:%s" % re.sub(r"[^A-Za-z0-9 ()-]", "", str(problem))[:60],
+                           str(problem))
+            work.append((entry, verdict))
+
+    for entry, (kind, key, text) in work:
+        project = entry["id"]
+        if kind in ("green", "pending"):
+            log("%s %s: %s" % (project, kind, text))
+            print("%s: %s" % (project, kind))
+            if kind == "green" and not args.dry_run:
+                state["projects"].pop(project, None)
+            continue
+
+        any_not_green = True
+        previous = state["projects"].get(project)
+        same = isinstance(previous, dict) and previous.get("key") == key
+        since = previous.get("since") if same else today.isoformat()
+        try:
+            since_date = datetime.date.fromisoformat(since)
+        except (TypeError, ValueError):
+            since_date = today
+            since = today.isoformat()
+        day_number = (today - since_date).days + 1
+        already_today = same and previous.get("last_sent") == today.isoformat()
+
+        label = {"red": "RED", "norun": "NO RUN", "unreadable": "UNREADABLE"}[kind]
+        message = "[%s] %s daily run: %s" % (label, project, text)
+        if day_number > 1:
+            message += " (day %d)" % day_number
+        message = message[:380]
+
+        if already_today:
+            log("%s %s: %s (told today already; kept quiet)" % (project, kind, text))
+            print("%s: %s (told today already; kept quiet)" % (project, kind))
+            continue
+        if args.dry_run:
+            log("%s %s: dry-run, would send: %s" % (project, kind, message))
+            print("DRY-RUN would send: %s" % message)
+            continue
+        if send(message):
+            state["projects"][project] = {"key": key, "since": since, "last_sent": today.isoformat()}
+            log("%s %s: sent: %s" % (project, kind, message))
+            print("sent: %s" % message)
+        else:
+            any_send_failed = True
+            log("%s %s: ntfy FAILED (state not updated): %s" % (project, kind, message))
+            print("ntfy failed for %s (state not updated)" % project, file=sys.stderr)
+
+    if not args.dry_run:
+        save_state(state)
+    if any_send_failed:
+        return 3
+    return 1 if any_not_green else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
