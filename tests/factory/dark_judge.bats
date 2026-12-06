@@ -166,7 +166,7 @@ judge() {
 }
 
 # expect <exact|has> <overall result|not_ok> [ID=result ...]
-#   exact: every condition not named is ok, except S2 which is unreadable
+#   exact: every condition not named is ok
 #   has:   only the named conditions are looked at
 expect() {
     python3 - "$status" "$output" "$@" <<'EOF'
@@ -180,7 +180,6 @@ ids = "G1 G2 G3 P1 P2 P3 C1 C2 N1 C3 C4 F1 F1b F1c F1d F1e F2 S1 S2 S3 S4 S5 S6 
 assert [c["id"] for c in out["checks"]] == ids, "ids or order differ"
 if mode == "exact":
     full = {i: "ok" for i in ids}
-    full["S2"] = "unreadable"
     full.update(wanted)
     wanted = full
 wrong = {i: (got[i], w) for i, w in wanted.items() if got[i] != w}
@@ -214,9 +213,9 @@ value() {
 
 # ---------------------------------------------------------------- the base case
 
-@test "all conditions but S2 are ok: unreadable, exit 1, every field filled" {
+@test "all conditions are ok: dark, exit 0, every field filled" {
     judge
-    expect exact unreadable
+    expect exact dark
     [ -z "$stderr" ]
     [ "$(value version)" = 1 ]
     [ "$(value tool)" = '"dark-judge"' ]
@@ -229,13 +228,12 @@ value() {
     [ "$(value rules_commit)" = "\"$(git -C "$ROOT" rev-parse HEAD)\"" ]
     [[ "$(value judged_at)" =~ ^\"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\+09:00\"$ ]]
     python3 -c 'import json,sys; assert len(json.loads(sys.argv[1])) == 13' "$output"
-    [[ "$output" == *'"note":"S2 is not defined yet"'* ]]
 }
 
 @test "reads only: every call is a GET or the one fixed query, and nothing local is written" {
     before="$(git -C "$ROOT" status --porcelain --untracked-files=all | grep -v ' fake/')"
     judge
-    expect exact unreadable
+    expect exact dark
     python3 - "$ROOT/fake/calls.log" <<'EOF'
 import json, sys
 calls = [json.loads(line) for line in open(sys.argv[1])]
@@ -532,7 +530,7 @@ rules_refused() {
     reset_github
     mut 'b(PR)["body"] = "Closes #7\n\nA prefix #3 and the suffixes #4 are not closing words.\n"'
     judge
-    expect exact unreadable
+    expect exact dark
 }
 
 @test "N1 and C1: the title and the commit messages close nothing" {
@@ -559,7 +557,7 @@ rules_refused() {
     reset_github
     mut 'b(PR)["title"] = "fix: correct the prefix of #7"; b(COMMITS)[0]["commit"]["message"] = "fix: the usage line\n\nSee #7."'
     judge
-    expect exact unreadable
+    expect exact dark
 }
 
 @test "C3: every criterion is verified by a test or a command" {
@@ -581,7 +579,7 @@ rules_refused() {
     reset_github
     mut 'b(QUERY)["data"]["repository"]["issue"]["lastEditedAt"] = None; b(NOTES).append({"id": 1, "created_at": "2026-01-01T00:00:03Z"})'
     judge
-    expect exact unreadable
+    expect exact dark
 }
 
 # ----------------------------------------------------------------------- files
@@ -642,7 +640,7 @@ rules_refused() {
     reset_github
     mut 'r[OWNERS]["text"] = "/test @a\nusage.md/ @a\n/Unit @a\ndocs/usage @a\n/src/*.md @a\r\n"'
     judge
-    expect exact unreadable
+    expect exact dark
 }
 
 @test "F1d: an unknown way of writing, or no CODEOWNERS, is unreadable" {
@@ -671,7 +669,7 @@ rules_refused() {
     reset_github
     mut 'contract("  deny:\n    - src/**\n", "  deny: []\n"); contract("- tests/**", "- \"**/Unit/*.php\"")'
     judge
-    expect exact unreadable
+    expect exact dark
 }
 
 # -------------------------------------------------------------- base and checks
@@ -695,6 +693,93 @@ rules_refused() {
     breaks unreadable S1 'b(RUNS)["total_count"] = 3'
     breaks unreadable S1 'r[RUNS]["endless"] = True'
     breaks unreadable S1 'r[RUNS] = {"exit": 1}'
+}
+
+# --------------------------------------------------- S2, the attestation of the CI
+
+@test "S2: dark with the attestation success of the reviewer on the head, read from the one status list" {
+    judge
+    expect exact dark
+    [ "$(grep -c "commits/$HEAD_SHA/statuses" "$ROOT/fake/calls.log")" -eq 1 ]
+    # the attestation is only read: the runs are not matched again and nothing is asked for
+    run ! grep -qE 'actions/|attest' "$ROOT/fake/calls.log"
+    # more successes of the reviewer and statuses of other contexts change nothing
+    reset_github
+    mut 'b(STATUSES).append(dict(b(STATUSES)[1], id=52, created_at="2026-01-01T00:03:00Z")); b(STATUSES).append({"id": 60, "context": "other", "state": "failure"})'
+    judge
+    expect exact dark
+    # on a later page as well
+    reset_github
+    mut 'r[STATUSES.replace("&page=1", "&page=2")] = {"body": [b(STATUSES).pop(1)]}; r[STATUSES]["next"] = True'
+    judge
+    expect exact dark
+    grep -q "commits/$HEAD_SHA/statuses?per_page=100&page=2" "$ROOT/fake/calls.log"
+}
+
+@test "S2: a head without an attestation is ng, and nothing else is" {
+    mut 'b(STATUSES).pop(1)'
+    judge
+    expect exact not_dark S2=ng
+    [[ "$output" == *'"note":"the head has no CI attestation"'* ]]
+    [ "$(value reviewed_sha)" = "\"$HEAD_SHA\"" ]
+}
+
+@test "S2: another context is not the attestation" {
+    breaks ng S2 'b(STATUSES)[1]["context"] = "ci-attested"'
+    breaks ng S2 'b(STATUSES)[1]["context"] = "ci/attest"'
+    breaks ng S2 'b(STATUSES)[1]["context"] = "ci"'
+    breaks ng S2 'b(STATUSES)[1]["context"] = "ci-attest "'
+    breaks ng S2 'b(STATUSES)[1]["context"] = "CI-Attest"'
+}
+
+@test "S2: an attestation of another commit does not count for the head" {
+    older='old = "5" * 40; b(PR)["commits"] = 2; b(COMMITS).insert(0, {"sha": old, "commit": {"message": "test: first"}}); moved = b(STATUSES).pop(1); moved["url"] = moved["url"].replace(H, old); r[P + "commits/" + old + "/statuses?" + page] = {"body": [moved]}'
+    breaks ng S2 "$older"
+    # listed under the head but naming another commit or another repository
+    breaks unreadable S2 'b(STATUSES)[1]["url"] = b(STATUSES)[1]["url"].replace(H, "5" * 40)'
+    breaks unreadable S2 'b(STATUSES)[1]["url"] = b(STATUSES)[1]["url"].replace("demo-app", "other-app")'
+    breaks unreadable S2 'b(STATUSES)[1]["url"] += "/x"'
+}
+
+@test "S2: an attestation that the reviewer did not write is ng, even beside one that it wrote" {
+    breaks ng S2 'b(STATUSES)[1]["creator"]["login"] = "example-bot[bot]"'
+    breaks ng S2 'b(STATUSES)[1]["creator"]["id"] = 112'
+    breaks ng S2 'b(STATUSES)[1]["creator"]["type"] = "User"'
+    breaks ng S2 'b(STATUSES)[1]["creator"] = {"login": "example-bot[bot]", "id": 10, "type": "Bot"}'
+    other='extra = copy.deepcopy(b(STATUSES)[1]); extra["id"] = 52; extra["creator"] = {"login": "example-bot[bot]", "id": 10, "type": "Bot"}'
+    breaks ng S2 "$other; b(STATUSES).append(extra)"
+    breaks ng S2 "$other; extra['context'] = 'CI-ATTEST'; b(STATUSES).insert(0, extra); b(STATUSES).insert(0, b(STATUSES).pop(1))"
+    breaks ng S2 "$other; r[STATUSES.replace('&page=1', '&page=2')] = {'body': [extra]}; r[STATUSES]['next'] = True"
+}
+
+@test "S2: a state other than success is ng, also before or after a success" {
+    breaks ng S2 'b(STATUSES)[1]["state"] = "failure"'
+    breaks ng S2 'b(STATUSES)[1]["state"] = "pending"'
+    breaks ng S2 'b(STATUSES)[1]["state"] = "error"'
+    breaks ng S2 'b(STATUSES)[1]["state"] = "Success"'
+    breaks ng S2 'b(STATUSES).append(dict(b(STATUSES)[1], id=52, state="failure", created_at="2026-01-01T00:03:00Z"))'
+    breaks ng S2 'b(STATUSES).append(dict(b(STATUSES)[1], id=50, state="failure", created_at="2026-01-01T00:02:10Z"))'
+}
+
+@test "S2: an attestation that cannot be read is unreadable" {
+    breaks unreadable S2,S3,S4 'r[STATUSES] = {"exit": 1}'
+    breaks unreadable S2,S3 'r[STATUSES]["status"] = "403 Forbidden"'
+    breaks unreadable S2,S3 'r[STATUSES] = {"raw": "oops"}'
+    breaks unreadable S2,S3 'r[STATUSES]["body"] = {"message": "x"}'
+    breaks unreadable S2,S3 'r[STATUSES]["next"] = True'
+    breaks unreadable S2,S3 'r[STATUSES]["endless"] = True'
+    breaks unreadable S2,S3 'del b(STATUSES)[1]["context"]'
+    breaks unreadable S2 'del b(STATUSES)[1]["url"]'
+    breaks unreadable S2 'b(STATUSES)[1]["url"] = None'
+    breaks unreadable S2 'del b(STATUSES)[1]["state"]'
+    breaks unreadable S2 'del b(STATUSES)[1]["creator"]'
+    breaks unreadable S2 'b(STATUSES)[1]["creator"] = None'
+    breaks unreadable S2 'del b(STATUSES)[1]["creator"]["id"]'
+    breaks unreadable S2 'b(STATUSES)[1]["creator"]["id"] = "111"'
+    reset_github
+    mut 'del b(STATUSES)[1]["state"]'
+    judge
+    expect exact unreadable S2=unreadable
 }
 
 @test "S3: the review status of the head" {
@@ -730,7 +815,7 @@ rules_refused() {
     reset_github
     mut "$older; r[P + 'commits/' + old + '/statuses?' + page] = {'body': [bad, bad]}"
     judge
-    expect exact unreadable
+    expect exact dark
 }
 
 @test "S6: the mergeable state" {
@@ -743,7 +828,7 @@ rules_refused() {
     reset_github
     mut 'unknown = copy.deepcopy(r[PR]); unknown["body"]["mergeable_state"] = "unknown"; r[PR] = {"sequence": [unknown, r[PR]]}'
     judge
-    expect exact unreadable
+    expect exact dark
     reset_github
     mut 'b(PR)["mergeable_state"] = "unknown"'
     started=$SECONDS
@@ -785,10 +870,10 @@ EOF
     expect exact not_dark L1=ng
     ledger 4 0
     judge
-    expect exact unreadable
+    expect exact dark
     ledger 5 1
     judge
-    expect exact unreadable
+    expect exact dark
 }
 
 @test "L1: a pull request already in the ledger is ng, and a limit of 0 is ng" {
@@ -797,7 +882,7 @@ EOF
     expect exact not_dark L1=ng
     ledger 1 3 other 5
     judge
-    expect exact unreadable
+    expect exact dark
     sed -i 's/^daily_merge_limit: 5/daily_merge_limit: 0/' "$RULES"
     commit_rules
     judge
@@ -814,7 +899,7 @@ adopted() {
 @test "L1: an entry adopted after the fact is read and counted; any other form of it is unreadable" {
     adopted 1 3 other 5
     judge
-    expect exact unreadable
+    expect exact dark
     adopted 1 3 demo 5
     judge
     expect exact not_dark L1=ng
@@ -873,7 +958,7 @@ ledger_refused() {
     judge
     expect exact unreadable G3=unreadable P1=unreadable P2=unreadable P3=unreadable C1=unreadable \
         C2=unreadable C3=unreadable C4=unreadable N1=unreadable F1=unreadable F1b=unreadable \
-        F1c=unreadable F1d=unreadable F1e=unreadable F2=unreadable S1=unreadable S3=unreadable \
+        F1c=unreadable F1d=unreadable F1e=unreadable F2=unreadable S1=unreadable S2=unreadable S3=unreadable \
         S4=unreadable S5=unreadable S6=unreadable
     [ "$(value head_sha)" = null ]
     [ "$(value issue)" = null ]
