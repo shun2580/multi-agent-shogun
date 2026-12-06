@@ -1,25 +1,18 @@
 task:
-  task_id: subtask_395ab
-  parent_cmd: cmd_395
-  type: analysis
+  task_id: subtask_cmdsweep_a
+  parent_cmd: factory85_sweep  # 殿の命 factory85 の 3・4 つ目(cmd は立てず家老が直に回す)
+  type: evaluation
   bloom_level: L5
-  seat_reason: "L5・照らしの条件の当否と直し方の判じゆえ軍師"
-  status: done
-  completed_at: '2026-12-06T12:12:33+09:00'
+  project: multi-agent-shogun
   description: |
-    ■ 目的
-    殿の 2 度目の sudo の後、家老が attest_check(cmd395_sudo_lines_2.md の手)を閉じた PR #16 に打った。結果 queue/reports/attest_peak-sim_pr16_check.yaml は outcome: refused・forged: true(P1 ng・P5 pending・M2 ng・他は ok・unread 0)。
-    家老の読み: #16 はマージ済み(closed・merged true)で merge_commit_sha=5932381d…(main の本物の squash の commit)。その commit には main への push の本物の ci・security の check run が在る(家老の GET で ci success・security success ほか)。ゆえに M2(試しの merge commit に ci・security・ci-attest が無い)が ng になり、§9-6 の「M2 が ng なら forged」で偽りの緑の疑いが立った=誤報と読む。
-    手の書きの合格の印「conditions に unread が無い」は満たした。無認証の枠は呼びの前後とも used 5/60(12:04:13 前 2 度・12:04:26 後)=照らしの読みは無認証に落ちなんだと読む。
-
-    ■ 判じてほしい物
-    1. 家老の読み(マージ済みの PR では merge_commit_sha が本物の commit ゆえ M2 が ng になる=誤報)は正しいか。scripts/factory/review-gh の M2 と forged の作り(file:line)と docs/factory/reviewer-interface.md §9-5・9-6 で。
-    2. 本番で当たりうる形: open の PR で、審の終わりから照らしまでの間にマージされた・閉じられた時(P1 ng)に、同じ誤報が急ぎの異変として上がるか。他に M2 が本物の run を拾う形はあるか(例: base の枝への push の run が試しの merge commit に付くか)。
-    3. 直し方の推し(例: M2 は P1 が ok の時だけ判じ、P1 が ng なら M2 を pending/na にして forged に効かせぬ・あるいは merged の時だけ外す)。守りを弱めぬか(偽りの緑の検めの芯=C1・M1 は残るか)。直しは review-gh の据え付け=殿の sudo が要るゆえ、3 度目の sudo(issue-token 395c3・Workflows の権の後)に束ねてよいか、急ぐべきか。
-    4. それまでの家老の扱い: karo.md 項 24 の (a)(forged は急ぎで将軍へ)を、P1 が ng の時の forged にも当てるか(当てる側が閉じた側)。attest_check の的は閉じた PR でよいか、open の PR(書き 0 の --check)を選ぶべきだったか。
-
-    ■ 縛り
-    - 読みと判じだけ。書き 0・sudo 0・GitHub への書き 0(GET は gh-factory で可)。`scripts/factory/request-review`・`request-attest`・`dark-merge`・`dark-sample` を呼ばぬ(家老は今 #18 に request-attest を走らせておる)。
-    - 資格情報のファイル(~/.ssh/・~/.config/gh/・秘匿値の置き場・~/.gitconfig・App の鍵)の中身に触れるな(読まぬ・コマンドを当てぬ・件数も数えぬ)。
-    - 報告は queue/reports/gunshi_report_395ab.yaml(report_skeleton.sh から)。時刻は date で。足軽の QC が届けば QC を先にしてよい。
-  timestamp: "2026-12-06T12:05:33"
+    ■ 目的(殿の命 factory85 の 3 つ目の ■・shogun の inbox の msg_20261206_2316_factory85 を原文で読め): queue/shogun_to_karo.yaml の commands に、7〜10 月の閉じた cmd が 14 本残っておる(cmd_140・129・128・071・072・074・147・154・190・192・194・197・198 の done_with_caveat / superseded_* と、cmd_236 の cancelled_by_lord)。家老がこれらを archive へ移す前に、caveat(残し事・持ち越し・後で要る旗)が今も生きておる物を拾う。
+    ■ やること: 14 本それぞれの本文(caveat・note・next_step の類の欄)を読み、残し事を挙げ、今も生きておるかを今の木で確かめる(例: cmd_140 の stall 検知の旗=今の config・scripts に旗が在るか、既に別の cmd で片付いたか)。確かめは読みだけ(grep・git log・ls)。
+    ■ 出す物: queue/reports/cmd_sweep_caveats.md。
+      - 14 本の表: cmd・status・残し事の要(1 行)・生きておるか(生きる/済み/取って代わられた)・拠り所(file:line か commit)
+      - 生きておる物だけ、「1 行の残り物」の字の案(何が・どこに・何をすれば閉じるか)。家老がそのまま mandate/open_caveats.md に写せる形で
+      - superseded・cancelled の物は、取って代わった先の cmd が閉じておるかも 1 列で
+    ■ 縛り: 読みだけ(書くのは上の md と gunshi_report.yaml だけ)。queue/shogun_to_karo.yaml に触れぬ(移すのは家老)。GitHub への書き 0。資格情報のファイル(~/.ssh/・~/.config/gh/・秘匿値の置き場・~/.gitconfig 等)の中身に触れるな(読まぬ・コマンドを当てぬ・件数も数えぬ)。
+    ■ 報告: queue/reports/gunshi_report.yaml を書き、家老へ inbox_write karo report_received gunshi。足軽5 の 397x の QC が届けば、そちらを先に済ませてよい。
+  status: done
+  completed_at: '2026-12-06T23:19:48+09:00'
+  timestamp: "2026-12-06T23:16:28"
