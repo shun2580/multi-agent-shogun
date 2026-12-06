@@ -51,7 +51,7 @@ bash scripts/factory/schedule-daily --stop
 bash scripts/factory/schedule-daily --resume   # 止めの印を戻す(終わった待ち手は戻らぬ。出陣か上の nohup で起こし直す)
 ```
 
-陣仕舞い(全停止)では待ち手は WSL ごと落ちるか、`--stop` で止める。次の出陣の `start_schedule_daily_if_missing` が起こし直し、その日の分を追い走る。
+陣仕舞いでは待ち手を止めぬ(既定。tmux の外で走り、毎朝の赤を知らせ続ける)。WSL ごと落ちれば止まる。止める時だけ `--stop`。次の出陣の `start_schedule_daily_if_missing` が起こし直し、その日の分を追い走る。
 
 ## WSL の再起動の後
 
