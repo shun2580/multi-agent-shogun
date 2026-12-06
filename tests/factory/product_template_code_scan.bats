@@ -619,3 +619,408 @@ leak_scan_tree() {
     grep -q -- '--x-ignore-semgrepignore-files' "$readme"
     grep -q 'timeout' "$readme"
 }
+
+# ---- 殿の命 factory67(subtask_399f): 既知の負債(訳が書けぬ指摘を別の file で持つ) ----
+
+# 試験用の負債の文書を書く。引数: 写し、替える python の式(e=entry, d=文書。省略で替えぬ)。
+# 基は limit 1・entry 1 つ(src/a.php の 2 行目の exec)・timestamp は今から 1 日前。
+write_debt() {
+    python3 - "$1" "${2:-pass}" <<'PY'
+import datetime
+import json
+import sys
+
+work, change = sys.argv[1:3]
+now = datetime.datetime.now(datetime.timezone.utc)
+
+
+def ago(days):
+    return (now - datetime.timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+e = {
+    "rule": "rules.php.lang.security.exec-use",
+    "path": "src/a.php",
+    "code": "exec('git -C ' . escapeshellarg($path) . ' rev-parse HEAD', $out);",
+}
+d = {"version": 1, "limit": 1, "timestamp": ago(1), "debts": [e]}
+exec(change)
+with open(work + "/.github/code-scan-debt.json", "w", encoding="utf-8") as handle:
+    json.dump(d, handle, indent=2)
+PY
+}
+
+# 使い捨ての repo の全 file を 1 commit にして、その hash を出す(試験の repo の中だけ)
+commit_all() {
+    GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 git -C "$1" add -A -f
+    GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 git -C "$1" -c user.name=tester -c user.email=tester@example.invalid \
+        -c commit.gpgsign=false -c core.hooksPath=/dev/null commit -q -m "$2"
+    git -C "$1" rev-parse HEAD
+}
+
+# 負債だけが finding を覆う木(例外は空)。引数: 写し、write_run の式、write_debt の式
+debt_product() {
+    write_exceptions "$1" "d['exceptions'] = []"
+    write_run "$1" "${2:-pass}"
+    write_debt "$1" "${3:-pass}"
+}
+
+@test "d1) 雛形に負債の文書が在り、limit 0・空で、検査を通り、黙らせた件数の一行を出す" {
+    [ -s "$PRODUCT/.github/code-scan-debt.json" ]
+    python3 - "$PRODUCT/.github/code-scan-debt.json" <<'PY'
+import json
+import sys
+
+d = json.load(open(sys.argv[1]))
+assert d["limit"] == 0 and d["debts"] == [] and d["version"] == 1, d
+PY
+    local work
+    work="$(make_product)"
+    run run_check "$work" check-code-exceptions.sh
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"0 valid exception(s)"* ]]
+    [[ "$output" == *"silenced: excepted with a reason 0 (none); known debt 0 (limit 0)"* ]]
+}
+
+@test "d2) 上限ちょうどの負債は finding を覆って通る(whole と diff)・件数と期限の一行" {
+    local work mode
+    for mode in whole diff; do
+        work="$(make_product)"
+        debt_product "$work"
+        run run_check "$work" check-code-exceptions.sh --results="$work/semgrep.json" --mode=$mode
+        echo "$mode -> $status"
+        echo "$output"
+        [ "$status" -eq 0 ]
+        [[ "$output" == *"known debt (debt 1): src/a.php:2 rules.php.lang.security.exec-use"* ]]
+        [[ "$output" == *"1 finding(s), all settled (excepted 0, known debt 1)"* ]]
+        [[ "$output" == *"known debt 1 (limit 1, until 20"* ]]
+    done
+}
+
+@test "d3) 負債の数が上限を超えれば落ち、下回っても落ちる(上限は常に実の数と同じ)" {
+    local work
+    work="$(make_product)"
+    write_debt "$work" "d['debts'] = [e, dict(e, code='exec(\$x);')]"
+    run run_check "$work" check-code-exceptions.sh
+    echo "$output"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"the debt lists 2 finding(s) but the limit is 1"* ]]
+    write_debt "$work" "d['limit'] = 2"
+    run run_check "$work" check-code-exceptions.sh
+    echo "$output"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"the limit is 2 but the debt lists 1 finding(s): lower the limit to 1"* ]]
+    write_debt "$work" "d['limit'] = 0; d['debts'] = []"
+    run run_check "$work" check-code-exceptions.sh
+    [ "$status" -eq 0 ]
+    # 上限 0 に負債が 1 つ
+    write_debt "$work" "d['limit'] = 0"
+    run run_check "$work" check-code-exceptions.sh
+    [ "$status" -eq 1 ]
+}
+
+@test "d4) 負債の束の期限は 90 日: 89 日は通り・91 日と未来は落ち・14 日以内は警告・空の束は切れぬ" {
+    local work days
+    for days in 0 1 60 89; do
+        work="$(make_product)"
+        write_debt "$work" "d['timestamp'] = '$(ago_day "$days")'"
+        run run_check "$work" check-code-exceptions.sh
+        echo "-$days -> $status"
+        [ "$status" -eq 0 ]
+    done
+    work="$(make_product)"
+    write_debt "$work" "d['timestamp'] = '$(ago_day 80)'"
+    run run_check "$work" check-code-exceptions.sh
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"::warning"*"the debt expires on"* ]]
+    write_debt "$work" "d['timestamp'] = '$(ago_day 91)'"
+    run run_check "$work" check-code-exceptions.sh
+    echo "$output"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"the debt is older than 90 days"* ]]
+    write_debt "$work" "d['timestamp'] = '2999-01-01T00:00:00Z'"
+    run run_check "$work" check-code-exceptions.sh
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"timestamp lies in the future"* ]]
+    for stamp in 2026-12-01T00:00:00 2026-12-01 5; do
+        write_debt "$work" "d['timestamp'] = '$stamp'"
+        run run_check "$work" check-code-exceptions.sh
+        echo "$stamp -> $status"
+        [ "$status" -eq 1 ]
+    done
+    # 空の束(limit 0)は古い timestamp でも切れぬ
+    write_debt "$work" "d['limit'] = 0; d['debts'] = []; d['timestamp'] = '$(ago_day 400)'"
+    run run_check "$work" check-code-exceptions.sh
+    echo "$output"
+    [ "$status" -eq 0 ]
+}
+
+@test "d5) 同じ rule の新しい場所は負債に数えず落ちる(字が違う・同じ字の 2 つ目)" {
+    local work
+    work="$(make_product)"
+    # 字の違う場所の finding(負債は元の 1 件だけ): 新しい指摘として落ち、負債は未使用
+    debt_product "$work" "t[1] = '    exec(\$other);'"
+    run run_check "$work" check-code-exceptions.sh --results="$work/semgrep.json" --mode=diff
+    echo "$output"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"no exception covers the finding of rules.php.lang.security.exec-use at line 2"* ]]
+    [[ "$output" == *"the debt takes no new finding"* ]]
+    # 同じ字が 2 か所で負債は 1 件: 2 つ目は落ちる
+    debt_product "$work" "t.insert(2, t[1]); f.append(dict(f[0], start={'line': 3, 'col': 5, 'offset': 80}, end={'line': 3, 'col': 60, 'offset': 140}))"
+    run run_check "$work" check-code-exceptions.sh --results="$work/semgrep.json" --mode=whole
+    echo "$output"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"at line 3"* ]]
+    [[ "$output" != *"at line 2"* ]]
+    # 別の file・別の rule の負債は効かぬ
+    local change
+    for change in "e['path'] = 'src/b.php'" "e['rule'] = 'rules.php.lang.security.unlink-use'"; do
+        debt_product "$work" pass "$change"
+        run run_check "$work" check-code-exceptions.sh --results="$work/semgrep.json" --mode=diff
+        echo "$change -> $status"
+        [ "$status" -eq 1 ]
+        [[ "$output" == *"no exception covers"* ]]
+    done
+}
+
+@test "d6) 訳つきの例外と負債に同じ指摘が重なれば落ちる。別の指摘なら両方持てる" {
+    local work
+    work="$(make_product)"
+    write_exceptions "$work"
+    write_debt "$work"
+    write_run "$work"
+    run run_check "$work" check-code-exceptions.sh --results="$work/semgrep.json" --mode=whole
+    echo "$output"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"is in the exceptions and in the debt"* ]]
+    # 重なりは finding が無くても(file だけでも)落ちる
+    run run_check "$work" check-code-exceptions.sh
+    [ "$status" -eq 1 ]
+    # 別の指摘(字が違う): 例外が元の 1 件・負債が別の 1 件。2 つの finding をそれぞれが覆う
+    write_run "$work" "t.insert(2, 'exec(\$x);'); f.append(dict(f[0], start={'line': 3, 'col': 5, 'offset': 80}, end={'line': 3, 'col': 12, 'offset': 90}))"
+    write_debt "$work" "e['code'] = 'exec(\$x);'"
+    run run_check "$work" check-code-exceptions.sh --results="$work/semgrep.json" --mode=whole
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"2 finding(s), all settled (excepted 1, known debt 1)"* ]]
+    [[ "$output" == *"excepted with a reason 1 (inline_mitigations_already_exist 1); known debt 1 (limit 1"* ]]
+}
+
+@test "d7) 壊れた負債の文書は落ちる(読めぬ・鍵・型・形・負債に訳を書く)" {
+    local work label change
+    while IFS='|' read -r label change; do
+        work="$(make_product)"
+        write_debt "$work" "$change"
+        run run_check "$work" check-code-exceptions.sh
+        echo "$label -> $status"
+        echo "$output"
+        [ "$status" -eq 1 ]
+    done <<EOF
+負債に訳(impact_statement)|e['impact_statement'] = 'safe'
+負債に justification|e['justification'] = 'inline_mitigations_already_exist'
+負債に timestamp|e['timestamp'] = '2026-12-01T00:00:00Z'
+鍵が足りぬ|del e['code']
+rule が glob|e['rule'] = 'rules.php.*'
+rule に空白|e['rule'] = 'rules.php exec-use'
+path が glob|e['path'] = 'src/*.php'
+path が絶対|e['path'] = '/src/a.php'
+path に ..|e['path'] = 'src/../src/a.php'
+code が空|e['code'] = ''
+code の頭に空白|e['code'] = '  exec(\$x);'
+code に二重の空白|e['code'] = 'exec(\$x,  \$y);'
+負債が object でない|d['debts'] = ['x']; 
+debts が list でない|d['debts'] = {}
+limit が文字|d['limit'] = '1'
+limit が真偽|d['limit'] = True
+limit が負|d['limit'] = -1
+limit が小数|d['limit'] = 1.5
+limit が無い|del d['limit']
+timestamp が無い|del d['timestamp']
+version が 2|d['version'] = 2
+文書に余分な鍵|d['note'] = 'x'
+文書が list|d = []
+EOF
+}
+
+@test "d7b) 負債の文書が読めぬ・JSON でない・鍵の重なり・UTF-8 でない・無い、は落ちる" {
+    local work body
+    for body in '{"version": 1, "limit": 0, "timestamp": "2026-12-01T00:00:00Z", "debts": [' \
+        '{"version": 1, "limit": 0, "limit": 0, "timestamp": "2026-12-01T00:00:00Z", "debts": []}' '[]' ''; do
+        work="$(make_product)"
+        printf '%s' "$body" > "$work/.github/code-scan-debt.json"
+        run run_check "$work" check-code-exceptions.sh
+        echo "$body -> $status"
+        echo "$output"
+        [ "$status" -eq 1 ]
+    done
+    work="$(make_product)"
+    printf '\377\376' > "$work/.github/code-scan-debt.json"
+    run run_check "$work" check-code-exceptions.sh
+    [ "$status" -eq 1 ]
+    work="$(make_product)"
+    rm "$work/.github/code-scan-debt.json"
+    run run_check "$work" check-code-exceptions.sh
+    echo "$output"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"code-scan-debt.json cannot be read"* ]]
+    # entry の中の鍵の重なり
+    work="$(make_product)"
+    cat > "$work/.github/code-scan-debt.json" <<'EOF'
+{"version": 1, "limit": 1, "timestamp": "2026-12-05T00:00:00Z", "debts": [{"rule": "rules.a", "rule": "rules.b", "path": "x", "code": "y"}]}
+EOF
+    run run_check "$work" check-code-exceptions.sh
+    echo "$output"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"twice"* ]]
+}
+
+@test "d8) 何にも当たらぬ負債は、whole なら落ち(消して上限も下げよ)、diff なら数えるだけ" {
+    local work
+    work="$(make_product)"
+    debt_product "$work" "f.clear()"
+    run run_check "$work" check-code-exceptions.sh --results="$work/semgrep.json" --mode=whole
+    echo "$output"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"debt 1 (rules.php.lang.security.exec-use src/a.php) covers no finding"*"lower the limit"* ]]
+    run run_check "$work" check-code-exceptions.sh --results="$work/semgrep.json" --mode=diff
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"0 finding(s), all excepted (0); 0 exception(s) not used in this run (diff)"* ]]
+}
+
+@test "d9) 期限切れの負債は finding を覆っていても落ちる" {
+    local work
+    work="$(make_product)"
+    debt_product "$work" pass "d['timestamp'] = '$(ago_day 120)'"
+    run run_check "$work" check-code-exceptions.sh --results="$work/semgrep.json" --mode=diff
+    echo "$output"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"the debt is older than 90 days"* ]]
+}
+
+@test "d10) 黙らせた件数と訳の内訳(語ごと)・負債の件数と上限と期限の一行" {
+    local work
+    work="$(make_product)"
+    write_exceptions "$work" "d['exceptions'] = [e, dict(e, justification='vulnerable_code_not_in_execute_path', code='exec(\$x);'), dict(e, code='exec(\$y);')]"
+    write_debt "$work" "d['limit'] = 2; d['debts'] = [dict(e, code='exec(\$p);'), dict(e, code='exec(\$q);')]"
+    run run_check "$work" check-code-exceptions.sh
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"silenced: excepted with a reason 3 (vulnerable_code_not_in_execute_path 1, inline_mitigations_already_exist 2); known debt 2 (limit 2, until 20"* ]]
+}
+
+@test "d11) --base: 同じ file・上限を下げて負債を減らす・新しい file は通る" {
+    local work base
+    work="$(make_product)"
+    write_debt "$work" "d['limit'] = 2; d['timestamp'] = '$(ago_day 5)'; d['debts'] = [e, dict(e, code='exec(\$x);')]"
+    base="$(commit_all "$work" base)"
+    run run_check "$work" check-code-exceptions.sh --base="$base"
+    echo "$output"
+    [ "$status" -eq 0 ]
+    # 1 件払い、上限を 1 に下げ、timestamp を新しくする(払った分が時を買う)
+    write_debt "$work" "d['limit'] = 1; d['debts'] = [e]"
+    run run_check "$work" check-code-exceptions.sh --base="$base"
+    echo "$output"
+    [ "$status" -eq 0 ]
+    # 負債が無かった commit の上では、文書は新しく、比べぬ
+    local empty
+    empty="$(make_product)"
+    rm "$empty/.github/code-scan-debt.json"
+    base="$(commit_all "$empty" without)"
+    cp "$work/.github/code-scan-debt.json" "$empty/.github/code-scan-debt.json"
+    run run_check "$empty" check-code-exceptions.sh --base="$base"
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"the document is new and is not compared"* ]]
+}
+
+@test "d12) --base: 上限が上がる・負債が増える(入れ替え)・払わずに timestamp を新しくする、は落ちる" {
+    local work base
+    work="$(make_product)"
+    write_debt "$work" "d['limit'] = 2; d['timestamp'] = '$(ago_day 5)'; d['debts'] = [e, dict(e, code='exec(\$x);')]"
+    base="$(commit_all "$work" base)"
+    # 上限を上げて負債を足す
+    write_debt "$work" "d['limit'] = 3; d['timestamp'] = '$(ago_day 5)'; d['debts'] = [e, dict(e, code='exec(\$x);'), dict(e, code='exec(\$z);')]"
+    run run_check "$work" check-code-exceptions.sh --base="$base"
+    echo "$output"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"the limit rose from 2 to 3"* ]]
+    [[ "$output" == *"a new finding is not added to the debt"* ]]
+    # 件数は同じで 1 件を入れ替える(払って新しい指摘を足す)
+    write_debt "$work" "d['limit'] = 2; d['timestamp'] = '$(ago_day 5)'; d['debts'] = [e, dict(e, code='exec(\$new);')]"
+    run run_check "$work" check-code-exceptions.sh --base="$base"
+    echo "$output"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"lists a finding that the debt of the base commit did not"* ]]
+    # 同じ負債を 2 回に増やす(同じ字の重なり)
+    write_debt "$work" "d['limit'] = 2; d['timestamp'] = '$(ago_day 5)'; d['debts'] = [e, dict(e)]"
+    run run_check "$work" check-code-exceptions.sh --base="$base"
+    echo "$output"
+    [ "$status" -eq 1 ]
+    # 何も払わずに timestamp だけ新しくする
+    write_debt "$work" "d['limit'] = 2; d['debts'] = [e, dict(e, code='exec(\$x);')]"
+    run run_check "$work" check-code-exceptions.sh --base="$base"
+    echo "$output"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"the timestamp was renewed without lowering the limit (2)"* ]]
+    # 古い timestamp への書き戻し(期限を縮める)は通る
+    write_debt "$work" "d['limit'] = 2; d['timestamp'] = '$(ago_day 6)'; d['debts'] = [e, dict(e, code='exec(\$x);')]"
+    run run_check "$work" check-code-exceptions.sh --base="$base"
+    [ "$status" -eq 0 ]
+}
+
+@test "d13) --base: commit でない・base の負債の文書が読めぬ、は落ちる" {
+    local work base
+    work="$(make_product)"
+    run run_check "$work" check-code-exceptions.sh --base=0000000000000000000000000000000000000000
+    echo "$output"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"--base is not a commit"* ]]
+    printf '{"version": 1' > "$work/.github/code-scan-debt.json"
+    base="$(commit_all "$work" broken)"
+    cp "$PRODUCT/.github/code-scan-debt.json" "$work/.github/code-scan-debt.json"
+    run run_check "$work" check-code-exceptions.sh --base="$base"
+    echo "$output"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"the debt document of the base commit cannot be read"* ]]
+}
+
+@test "d14) scan-code.sh は有効な --base を検査へ渡し、上限が上がれば rules を取りに行く前に落ちる" {
+    local work base
+    work="$(make_product)"
+    sed -i 's|^RULE_DIRS=()|RULE_DIRS=(php/lang)|' "$work/scripts/ci/scan-code.sh"
+    mkdir "$work/fakebin"
+    printf '#!/bin/sh\nfor a in "$@"; do [ "$a" = fetch ] && { echo fetch >> "%s/git-called"; exit 1; }; done\nexec /usr/bin/git "$@"\n' \
+        "$BATS_TEST_TMPDIR" > "$work/fakebin/git"
+    chmod +x "$work/fakebin/git"
+    base="$(commit_all "$work" base)"
+    write_debt "$work" "d['timestamp'] = '$(ago_day 0)'"
+    rm -f "$BATS_TEST_TMPDIR/git-called"
+    run env PATH="$work/fakebin:$PATH" TMPDIR="$BATS_TEST_TMPDIR" bash "$work/scripts/ci/scan-code.sh" --base="$base"
+    echo "$output"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"the limit rose from 0 to 1"* ]]
+    [[ "$output" == *"the exceptions of the code scan did not pass"* ]]
+    [ ! -e "$BATS_TEST_TMPDIR/git-called" ] || { cat "$BATS_TEST_TMPDIR/git-called"; false; }
+    # base が無い(空)走りは比べぬ: 同じ負債の文書は、上限が合っているので次の関門(rules の取得)へ進む
+    run env PATH="$work/fakebin:$PATH" TMPDIR="$BATS_TEST_TMPDIR" bash "$work/scripts/ci/scan-code.sh" --base=
+    echo "$output"
+    [ "$status" -eq 1 ]
+    [ -e "$BATS_TEST_TMPDIR/git-called" ]
+}
+
+@test "d15) 文書は、負債・上限・90 日・減らす契約・黙らせた件数を言う(README・ADD-PRODUCT・観点表・security.yml)" {
+    local readme="$WORKFLOWS/README.md" add="$TPL/ADD-PRODUCT.md"
+    grep -q 'code-scan-debt.json' "$readme"
+    grep -q 'known debt' "$readme"
+    grep -q 'limit' "$readme"
+    grep -q 'contract' "$readme"
+    grep -q 'silenced' "$readme"
+    grep -q 'code-scan-debt.json' "$add"
+    grep -q 'code-scan-debt.json' "$PRODUCT/docs/review-checklist.md"
+    grep -q 'code-scan-debt.json' "$WORKFLOWS/security.yml"
+    # 負債は例外ではない: 訳を書く欄を持たず、別の file
+    ! grep -q 'justification' "$PRODUCT/.github/code-scan-debt.json"
+}

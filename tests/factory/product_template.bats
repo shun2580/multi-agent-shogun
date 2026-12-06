@@ -122,6 +122,7 @@ PY
         repo/.github/dependabot.yml \
         repo/.github/image-scan.openvex.json \
         repo/.github/code-scan-exceptions.json \
+        repo/.github/code-scan-debt.json \
         repo/.github/CODEOWNERS \
         repo/.github/pull_request_template.md \
         repo/docs/review-checklist.md; do

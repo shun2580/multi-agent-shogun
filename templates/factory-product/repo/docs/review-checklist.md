@@ -93,4 +93,4 @@ For each category, write where to look in this product and any extra rule. If a 
 
 ### Dependencies in this product
 
-TODO(product): say what CI checks here (which code the static scan reads and which findings an exception in `.github/code-scan-exceptions.json` covers, which lock files are audited, which images are scanned, whether the output before and after an upgrade is compared and where its summary appears), and name the dependency definitions it does not cover.
+TODO(product): say what CI checks here (which code the static scan reads and which findings an exception in `.github/code-scan-exceptions.json` covers and which a known debt in `.github/code-scan-debt.json` carries (a change that raises the limit of the debt or adds a finding to it is not accepted), which lock files are audited, which images are scanned, whether the output before and after an upgrade is compared and where its summary appears), and name the dependency definitions it does not cover.

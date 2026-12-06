@@ -106,13 +106,19 @@ GitHub など外部のサービスの使い方は、業界標準のベストプ�
   - 落とす定め(修正版つきの Critical)は緩めぬ。status は `not_affected` だけを認め、`affected` や `under_investigation` で黙らせる道は作らぬ
   - 期限は「各 statement の `timestamp` から 90 日を過ぎたら CI が落ちる」で持たせる。期限切れ・欄の欠け・読めぬ文書・定めに無い値はすべて落とす
   - Grype の設定 file を木の他所に置けば落とす守りは残す。実の Grype での確かめは完了の根拠とする(字の上の確かめで済まさぬ)
-- 雛形の code の走査(Semgrep)は木の全体を tests/ も含めて読み、既知の指摘の例外は別の file に OpenVEX と同じ規律で置く(将軍の決め S-91、2026-12-06、後から殿が覆せる。journal の同日の RULE 行 S-91、出典 `queue/reports/gunshi_report_qc_397l.yaml`・`lr_20261206_124425_7774`、cmd_397・cmd_399)
+- 雛形の code の走査(Semgrep)は木の全体を tests/ も含めて読み、既知の指摘の例外は別の file に OpenVEX と同じ規律で置く(2026-12-06 足し: 訳が書けぬ指摘は別の file の「既知の負債」で持つ。次の項)(将軍の決め S-91、2026-12-06、後から殿が覆せる。journal の同日の RULE 行 S-91、出典 `queue/reports/gunshi_report_qc_397l.yaml`・`lr_20261206_124425_7774`、cmd_397・cmd_399)
   - 穴は 2 つだった: 毎日の走りは自分との差を取り、読む file が 0 のまま緑になる/既定の無視で tests/ を読まぬ。今は走査 0 件で通る=守りが無いのと同じゆえ、全体を読む向きは締める側で、殿の判断の 6 つの 3 に当たらぬ
   - ① 毎日の走り(と手動の走り)は木の全体を読み、tests/ も含める。PR の走りは今のまま差分だけ
   - ② 例外は `.github/code-scan-exceptions.json`。status は `not_affected` だけ・訳の語は code の指摘に意味を成す 3 つ(`vulnerable_code_not_in_execute_path`・`vulnerable_code_cannot_be_controlled_by_adversary`・`inline_mitigations_already_exist`)・`impact_statement` が要り・`timestamp` から 90 日で落ちる・欠けや期限切れは落とす・CODEOWNERS の `/.github/` の下。1 entry は 1 つの指摘(rule・path・指摘の行の字)を覆い、file 全体・rule 全体は書けぬ
   - ③ 毎日の走りの赤は PR の check でないので、陣が毎朝 Actions の API を GET で読み、赤なら殿へ ntfy する(雛形の字は README の Notes。読み手そのものは別の cmd)
   - 足した条件: (a) 行の中の `nosemgrep` 等の無視の字で例外を素通りする道は落とす(実の Semgrep で確かめた: nosemgrep 5 形・`.semgrepignore`・1 MB 超・読まれぬ拡張子・submodule・構文の error。tests/ を読む旗は `--x-ignore-semgrepignore-files`) (b) tests/ を読み始めて増える数は peak-sim の写しで 14 から 135(+121)、初回の entry は構文の 2 件を足して 137
   - 残る穴: Semgrep の timeout で指摘が消える道は植えられず未確認。構文の error の entry は error の行の字しか縛らぬ。旗は Semgrep の内部の旗ゆえ、image の版を上げる時は e2e(tests/ を読む・植えた素通りが落ちる)をやり直す(雛形の README に書いた)
+- 雛形の code の走査に「既知の負債」の種を足す(殿の命 factory67、2026-12-06 13:55、cmd_399・subtask_399f。後から殿が覆せる。守りを締める側で、殿の判断の 6 つに当たらぬ)。1 件ずつ実の訳が書けぬ指摘を、同じ文の訳で量産して例外に入れるのは偽りの例外になる。訳が書けぬ物は、例外(`.github/code-scan-exceptions.json`)と別の file `.github/code-scan-debt.json` で持つ。例外と負債は混ぜず、同じ指摘(rule・path・字)が両方にあれば落とす
+  - 束は `version`・`limit`・`timestamp`・`debts`。各件は `rule`・`path`・`code`(指摘の行の字。例外と同じ型)だけで、訳の欄は持たぬ。同じ rule の新しい場所・同じ字の 2 つ目は負債に数えず落とす
+  - 件数の歯止め: `limit` は常に負債の実の数と同じ(超えれば落ち・下回っても落ちる=払った分は戻せぬ)。毎日の走りでは、何にも当たらぬ負債も落とす(消して `limit` を下げる)
+  - 期限: 束に 90 日(`timestamp` から。例外と同じ規律)。残り 14 日(約 75 日目)から警告で、そこが束を読み直す時。空の束は切れぬ。PR と push では base の commit の負債と比べ、`limit` が上がる・新しい負債が入る(入れ替えを含む)・`limit` を下げずに `timestamp` を新しくする、は落とす=負債は下がる一方で、払った変更だけが時を買う。base に file が無い時は新しい束として比べぬ(初めて入れる時の 1 度だけ。持ち主が読む)
+  - 減らす契約: 負債を初めて書く時に 1 本起こし、警告のたびにまた起こして `limit` 0 まで続ける(雛形の ADD-PRODUCT.md に書いた)。足す・`limit` を上げるのは守りを緩める側(6 つの 3)
+  - 黙らせた件数と訳の内訳: `scripts/ci/check-code-exceptions.sh` が成功のたびに 1 行出す(`silenced: excepted with a reason N (訳の語ごと); known debt M (limit M, until 日付)`)。初めて走査を入れる変更の説明にこの行を貼る。peak-sim の中身の判じ(137 件のうち訳を書ける物・負債に回す物)は画面の Claude
 
 ### 対象範囲
 

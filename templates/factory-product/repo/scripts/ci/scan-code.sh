@@ -6,8 +6,10 @@
 # With a usable --base commit only the findings added since that commit are judged (a pull request, a push); without
 # one the whole tree is scanned and judged (the daily run, a run started by hand, a push that has no earlier commit).
 # A finding passes only when an entry of .github/code-scan-exceptions.json covers it; the file, its entries and the
-# match are checked by scripts/ci/check-code-exceptions.sh, which also refuses a .semgrepignore. Semgrep runs in an
-# image referenced by tag and digest, without a network.
+# match are checked by scripts/ci/check-code-exceptions.sh, which also refuses a .semgrepignore. A finding that has no
+# reason to be written passes only as a known debt of .github/code-scan-debt.json (a limit that is always the count of
+# the debts, 90 days, and only going down: the same script checks it, and in a run with --base it compares it with the
+# debt of that commit). Semgrep runs in an image referenced by tag and digest, without a network.
 #
 # The scan reads every tracked file of a language of the rules, tests included: Semgrep's own list of ignored paths
 # (tests/, test/, vendor/, node_modules/, dist/, build/) is switched off, files of any size are read, and the report
@@ -16,8 +18,8 @@
 # not read (UNREAD_CODE) fail the check, and a file that Semgrep cannot parse is a finding that needs an exception.
 #
 # Needs bash, git, python3 and Docker, and the whole history when --base is given.
-# Exit status: 0 no finding that lacks an exception; non-zero when there is one, when an exception is broken, expired or
-# (in a whole-tree run) unused, or when the scan cannot be completed; 2 usage.
+# Exit status: 0 no finding that lacks an exception or a debt; non-zero when there is one, when an exception or the debt
+# is broken, expired or (in a whole-tree run) unused, when the debt grew, or when the scan cannot be completed; 2 usage.
 set -euo pipefail
 
 NAME="scan-code"
@@ -54,11 +56,18 @@ ROOT=$(cd "$here/../.." && pwd)
 cd "$ROOT"
 
 [ ${#RULE_DIRS[@]} -gt 0 ] || fail "no rule directory is chosen; set RULE_DIRS in scripts/ci/$NAME.sh"
-# The exceptions and the override files are checked first, so that a broken file fails before anything is fetched.
+# A usable --base is known before the first check: the debt is compared with the debt of that commit.
+compare=()
+if [ -n "$base" ] && git cat-file -e "${base}^{commit}" 2>/dev/null; then
+    compare=(--base="$base")
+fi
+# The exceptions, the debt and the override files are checked first, so that a broken file fails before anything is
+# fetched.
 unread=()
 for glob in ${UNREAD_CODE[@]+"${UNREAD_CODE[@]}"}; do unread+=("--unread=$glob"); done
 for glob in ${LOWERCASE_ONLY_CODE[@]+"${LOWERCASE_ONLY_CODE[@]}"}; do unread+=("--lowercase-only=$glob"); done
-bash "$here/check-code-exceptions.sh" ${unread[@]+"${unread[@]}"} || fail "the exceptions of the code scan did not pass (see above)"
+bash "$here/check-code-exceptions.sh" ${unread[@]+"${unread[@]}"} ${compare[@]+"${compare[@]}"} ||
+    fail "the exceptions of the code scan did not pass (see above)"
 
 work=$(mktemp -d "${TMPDIR:-/tmp}/$NAME.XXXXXX") || fail "no temporary directory"
 trap 'rm -rf -- "${work:?}"' EXIT
@@ -99,5 +108,6 @@ docker run --rm --pull missing --network none --user "$(id -u):$(id -g)" --env H
     --max-target-bytes=0 --verbose --json --output /out/semgrep.json \
     "${configs[@]}" "${baseline[@]}" . || fail "the scan could not be completed"
 
-bash "$here/check-code-exceptions.sh" ${unread[@]+"${unread[@]}"} --results="$work/out/semgrep.json" --mode="$mode" ||
+bash "$here/check-code-exceptions.sh" ${unread[@]+"${unread[@]}"} ${compare[@]+"${compare[@]}"} \
+    --results="$work/out/semgrep.json" --mode="$mode" ||
     fail "the code scan did not pass (see above)"

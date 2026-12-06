@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
-# Checks the exceptions to the code scan, .github/code-scan-exceptions.json, refuses override files of the scanner,
-# and settles the findings of a Semgrep run against the exceptions.
+# Checks the exceptions to the code scan, .github/code-scan-exceptions.json, and the known debt of the code scan,
+# .github/code-scan-debt.json, refuses override files of the scanner, and settles the findings of a Semgrep run against
+# the exceptions and the debt.
 #
 #   scripts/ci/check-code-exceptions.sh [--unread=<glob>]... [--lowercase-only=<glob>]...
-#                                       [--results=<Semgrep JSON> --mode=whole|diff]
+#                                       [--base=<commit>] [--results=<Semgrep JSON> --mode=whole|diff]
 #
 # An exception says why a finding that the scan reports does not make the code unsafe. It has the shape of an OpenVEX
 # statement (the status, the justification and the impact_statement of scripts/ci/check-image-exceptions.sh), but it is
@@ -52,27 +53,52 @@
 # --mode=diff is for a run that reports only what a change adds: an unused entry is only counted, because the old
 # findings are not in that run.
 #
+# The known debt is a second document, .github/code-scan-debt.json, for a finding that has no reason to be written (so
+# it is not an exception) and is not fixed yet. It never carries a reason and is never mixed with the exceptions. It is
+# one bundle with a limit, a timestamp and a list:
+#
+#   { "version": 1, "limit": <integer>, "timestamp": "<RFC 3339 with a zone>",
+#     "debts": [ { "rule": "...", "path": "...", "code": "..." } ] }
+#
+# A debt names one finding the way an exception does (rule, path, and the text of the flagged lines in the same normal
+# form; no line number, no wildcard) and has no other key. The limit is always the number of debts: more debts than the
+# limit fails (a new finding is not added to the debt: fix it or write an exception that has a real reason), and fewer
+# debts than the limit fails too (lower the limit, so that a debt that was paid is not available again). A debt that
+# covers no finding in a whole-tree run fails (remove it and lower the limit). The same finding (rule, path, code) in the
+# exceptions and in the debt fails. A new place of a rule that the debt knows is a new finding and is not covered. The
+# bundle lives 90 days from its timestamp (14 days before that it is reported as a warning, and that is the time to read
+# the whole bundle again and pay some of it); an empty bundle does not expire. With --base=<commit> (a pull request, a push)
+# the debt is compared with the one of that commit, and the check fails when the limit is higher, when a debt is not in
+# the old list, or when the timestamp is renewed without lowering the limit: the debt only goes down, and only a change that
+# pays some of it buys time. When the commit has no debt document, the document is new and is not compared.
+#
+# Every run that passes prints one line that says how many findings are silenced and by what: the exceptions by
+# justification, and the debt with its limit and its last day. Run the script with no argument to read it.
+#
 # Needs bash, git and python3 (standard library only). Nothing is fetched.
 # Exit status: 0 passed; 1 failed; 2 usage.
 set -euo pipefail
 
 NAME="check-code-exceptions"
 FILE=".github/code-scan-exceptions.json"
+DEBT_FILE=".github/code-scan-debt.json"
 MAXIMUM_DAYS=90
 WARNING_DAYS=14
 
 usage() {
-    echo "usage: scripts/ci/$NAME.sh [--results=<Semgrep JSON> --mode=whole|diff]" >&2
+    echo "usage: scripts/ci/$NAME.sh [--base=<commit>] [--results=<Semgrep JSON> --mode=whole|diff]" >&2
 }
 
 results=""
 mode=""
+base=""
 unread=""
 for arg in "$@"; do
     case $arg in
         --unread=?*) unread="$unread${arg#--unread=}"$'\n' ;;
         --lowercase-only=?*) unread="$unread=${arg#--lowercase-only=}"$'\n' ;;
         --results=?*) results=${arg#--results=} ;;
+        --base=?*) base=${arg#--base=} ;;
         --mode=whole | --mode=diff) mode=${arg#--mode=} ;;
         -h | --help) usage; exit 0 ;;
         *) usage; echo "::error::$NAME: unknown argument: $arg" >&2; exit 2 ;;
@@ -92,7 +118,7 @@ esac
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 ROOT=$(cd "$here/../.." && pwd)
 
-exec python3 -I - "$ROOT" "$FILE" "$MAXIMUM_DAYS" "$WARNING_DAYS" "$results" "$mode" "$unread" <<'PYTHON'
+exec python3 -I - "$ROOT" "$FILE" "$MAXIMUM_DAYS" "$WARNING_DAYS" "$results" "$mode" "$unread" "$DEBT_FILE" "$base" <<'PYTHON'
 import datetime
 import fnmatch
 import json
@@ -107,6 +133,7 @@ ROOT, FILE = sys.argv[1:3]
 MAXIMUM, WARNING = int(sys.argv[3]), int(sys.argv[4])
 RESULTS, MODE = sys.argv[5:7]
 UNREAD = [glob for glob in sys.argv[7].split("\n") if glob]
+DEBT, BASE = sys.argv[8:10]
 STATUS = "not_affected"
 JUSTIFICATIONS = (
     "vulnerable_code_not_in_execute_path",
@@ -114,6 +141,8 @@ JUSTIFICATIONS = (
     "inline_mitigations_already_exist",
 )
 KEYS = ("rule", "path", "code", "status", "justification", "impact_statement", "timestamp")
+DEBT_KEYS = ("rule", "path", "code")
+DEBT_DOCUMENT_KEYS = {"version", "limit", "timestamp", "debts"}
 IGNORE_FILE = re.compile(r"(^|/)\.semgrepignore$")
 NOSEM = re.compile(r"nosem", re.IGNORECASE)
 ERROR_LINE = re.compile(r"Syntax error at line (.+?):(\d+):")
@@ -172,8 +201,26 @@ def load(path, what):
     return None
 
 
+def locate(entry, kind, number, file):
+    """Check the rule, the path and the code of an exception or of a debt. Returns its label for the messages."""
+    rule, path, code = entry["rule"], entry["path"], entry["code"]
+    where = "%s %d" % (kind, number)
+    if isinstance(rule, str) and RULE.fullmatch(rule):
+        where = "%s %d (%s)" % (kind, number, rule)
+    else:
+        problems.append((file, "%s: rule has to be one rule id, as Semgrep prints it" % where))
+    if not (isinstance(path, str) and PLAIN_PATH.fullmatch(path) and not path.startswith("/")
+            and posixpath.normpath(path) == path and ".." not in path.split("/")):
+        problems.append((file, "%s: path has to be one tracked file, written from the root, with no wildcard" % where))
+    elif not isinstance(rule, str) or RULE.fullmatch(rule):
+        where += " " + path
+    if not (isinstance(code, str) and code.strip() and code == normal(code.split("\n"))):
+        problems.append((file, "%s: code is empty or not in its normal form (trimmed lines, single spaces)" % where))
+    return where
+
+
 def read_exceptions(now):
-    """The valid entries as a list of (key, number, last day) and the number of the entries."""
+    """The valid entries as a list of (key, number, last day, justification) and the number of the entries."""
     document = load(os.path.join(ROOT, FILE), "the document " + FILE)
     valid = []
     if document is None:
@@ -202,17 +249,7 @@ def read_exceptions(now):
         if len(problems) != before:
             continue
         rule, path, code = entry["rule"], entry["path"], entry["code"]
-        if isinstance(rule, str) and RULE.fullmatch(rule):
-            where = "exception %d (%s)" % (number, rule)
-        else:
-            problems.append((FILE, "%s: rule has to be one rule id, as Semgrep prints it" % where))
-        if not (isinstance(path, str) and PLAIN_PATH.fullmatch(path) and not path.startswith("/")
-                and posixpath.normpath(path) == path and ".." not in path.split("/")):
-            problems.append((FILE, "%s: path has to be one tracked file, written from the root, with no wildcard" % where))
-        elif not isinstance(rule, str) or RULE.fullmatch(rule):
-            where += " " + path
-        if not (isinstance(code, str) and code.strip() and code == normal(code.split("\n"))):
-            problems.append((FILE, "%s: code is empty or not in its normal form (trimmed lines, single spaces)" % where))
+        where = locate(entry, "exception", number, FILE)
         if entry["status"] != STATUS:
             problems.append((FILE, "%s: status is %s; only %s is accepted"
                              % (where, json.dumps(entry["status"]), STATUS)))
@@ -235,8 +272,127 @@ def read_exceptions(now):
             elif last - now <= datetime.timedelta(days=WARNING):
                 warnings.append((FILE, "%s expires on %s" % (where, last.date().isoformat())))
         if len(problems) == before:
-            valid.append(((rule, path, code), number, last.date().isoformat()))
+            valid.append(((rule, path, code), number, last.date().isoformat(), entry["justification"]))
     return valid, len(entries)
+
+
+def whole_number(value):
+    return isinstance(value, int) and not isinstance(value, bool) and value >= 0
+
+
+def read_debt(now):
+    """The known debt: None when the document cannot be read, else a dict with the valid debts and what the
+    comparison with a base commit needs. The count of the debts against the limit and the bundle's last day are judged."""
+    document = load(os.path.join(ROOT, DEBT), "the document " + DEBT)
+    if document is None:
+        return None
+    if not isinstance(document, dict) or set(document) != DEBT_DOCUMENT_KEYS:
+        problems.append((DEBT, "the document has to be an object with the keys version, limit, timestamp and debts only"))
+        return None
+    version = document["version"]
+    if isinstance(version, bool) or version != 1:
+        problems.append((DEBT, "version of the document has to be the integer 1"))
+    entries = document["debts"]
+    if not isinstance(entries, list):
+        problems.append((DEBT, "debts has to be a list ([] when there is no debt)"))
+        return None
+    limit = document["limit"]
+    if not whole_number(limit):
+        problems.append((DEBT, "limit has to be a whole number, 0 or more"))
+    written = moment(document["timestamp"])
+    last = None
+    if written is None:
+        problems.append((DEBT, "timestamp is not a date and time with a zone (RFC 3339)"))
+    elif written > now:
+        problems.append((DEBT, "timestamp lies in the future"))
+    elif entries:
+        last = (written + datetime.timedelta(days=MAXIMUM)).astimezone(datetime.timezone.utc)
+        if last < now:
+            problems.append((DEBT, "the debt is older than %d days (its timestamp is %s): pay some of it, lower the "
+                             "limit and write a new timestamp" % (MAXIMUM, document["timestamp"])))
+        elif last - now <= datetime.timedelta(days=WARNING):
+            warnings.append((DEBT, "the debt expires on %s: read it again and pay some of it" % last.date().isoformat()))
+    valid = []
+    named = []
+    for number, entry in enumerate(entries, 1):
+        where = "debt %d" % number
+        if not isinstance(entry, dict):
+            problems.append((DEBT, "%s is not an object" % where))
+            continue
+        before = len(problems)
+        for key in sorted(set(entry) - set(DEBT_KEYS)):
+            problems.append((DEBT, "%s has the key %s, which is not listed (a debt carries no reason)" % (where, key)))
+        for key in DEBT_KEYS:
+            if key not in entry:
+                problems.append((DEBT, "%s lacks %s" % (where, key)))
+        if len(problems) != before:
+            continue
+        if all(isinstance(entry[key], str) for key in DEBT_KEYS):
+            named.append((entry["rule"], entry["path"], entry["code"]))
+        locate(entry, "debt", number, DEBT)
+        if len(problems) == before:
+            valid.append(((entry["rule"], entry["path"], entry["code"]), number))
+    if whole_number(limit):
+        if len(entries) > limit:
+            problems.append((DEBT, "the debt lists %d finding(s) but the limit is %d: a new finding is not added to the "
+                             "debt; fix it, or write an exception that has a real reason" % (len(entries), limit)))
+        elif len(entries) < limit:
+            problems.append((DEBT, "the limit is %d but the debt lists %d finding(s): lower the limit to %d, so that a "
+                             "debt that was paid cannot be used again" % (limit, len(entries), len(entries))))
+    return {"valid": valid, "limit": limit if whole_number(limit) else None, "count": len(entries),
+            "written": written, "last": last, "named": named}
+
+
+def read_old_debt():
+    """The debt document of the base commit as (limit, written, named entries); None when that commit has no such
+    document; False (with a problem) when it has one that cannot be read."""
+    if subprocess.run(["git", "-C", ROOT, "cat-file", "-e", BASE + "^{commit}"], capture_output=True).returncode:
+        problems.append((DEBT, "--base is not a commit of this repository"))
+        return False
+    listed = subprocess.run(["git", "-C", ROOT, "ls-tree", "--name-only", BASE, "--", DEBT],
+                            capture_output=True, check=True).stdout
+    if not listed.strip():
+        return None
+    shown = subprocess.run(["git", "-C", ROOT, "show", "%s:%s" % (BASE, DEBT)], capture_output=True)
+    try:
+        if shown.returncode:
+            raise ValueError
+        document = json.loads(shown.stdout.decode("utf-8"), object_pairs_hook=no_repeats)
+        written = moment(document["timestamp"])
+        named = [(entry["rule"], entry["path"], entry["code"]) for entry in document["debts"]]
+        if not (whole_number(document["limit"]) and written and all(
+                isinstance(part, str) for item in named for part in item)):
+            raise ValueError
+    except (ValueError, KeyError, TypeError, UnicodeError):
+        problems.append((DEBT, "the debt document of the base commit cannot be read, so the debt cannot be compared"))
+        return False
+    return document["limit"], written, named
+
+
+def compare_debt(debt):
+    """The debt only goes down: against the document of the base commit (a pull request, a push)."""
+    if not BASE or debt is None:
+        return
+    old = read_old_debt()
+    if old is None:
+        print("%s: the base commit has no %s: the document is new and is not compared" % (NAME, DEBT))
+        return
+    if old is False:
+        return
+    old_limit, old_written, old_named = old
+    if debt["limit"] is not None and debt["limit"] > old_limit:
+        problems.append((DEBT, "the limit rose from %d to %d: the debt only goes down" % (old_limit, debt["limit"])))
+    left = list(old_named)
+    for number, key in enumerate(debt["named"], 1):
+        if key in left:
+            left.remove(key)
+        else:
+            problems.append((DEBT, "the debt lists a finding that the debt of the base commit did not (%s %s): "
+                             "a new finding is not added to the debt" % (key[0], key[1])))
+    if (debt["written"] is not None and debt["written"] > old_written and debt["limit"] is not None
+            and debt["limit"] >= old_limit and debt["limit"] > 0):
+        problems.append((DEBT, "the timestamp was renewed without lowering the limit (%d): only a change that pays "
+                         "some of the debt buys time" % debt["limit"]))
 
 
 def narrowing():
@@ -281,8 +437,8 @@ def flagged(path, first, last):
     return normal(lines[first - 1:last])
 
 
-def settle(valid, now):
-    """Match the findings of a Semgrep run with the valid entries. Returns the counts."""
+def settle(valid, debts):
+    """Match the findings of a Semgrep run with the valid exceptions and then with the valid debts. Returns the counts."""
     document = load(RESULTS, "the Semgrep output")
     if document is None:
         return None
@@ -338,7 +494,10 @@ def settle(valid, now):
     pool = {}
     for key, number, last in valid:
         pool.setdefault(key, []).append((number, last))
-    covered = uncovered = 0
+    owed = {}
+    for key, number in debts:
+        owed.setdefault(key, []).append(number)
+    covered = uncovered = known = 0
     judged = []
     for finding in document["results"]:
         try:
@@ -355,24 +514,52 @@ def settle(valid, now):
             number, until = spent.pop(0)
             covered += 1
             print("excepted until %s (exception %d): %s:%d %s" % (until, number, path, first, rule))
+        elif code is not None and owed.get((rule, path, code)):
+            number = owed[(rule, path, code)].pop(0)
+            known += 1
+            print("known debt (debt %d): %s:%d %s" % (number, path, first, rule))
         else:
             uncovered += 1
             shown = json.dumps(code) if code is not None else "(the lines cannot be read)"
             problems.append((path, "no exception covers the finding of %s at line %d; to except it, an entry needs "
-                             "rule %s, path %s and code %s" % (rule, first, json.dumps(rule), json.dumps(path), shown)))
+                             "rule %s, path %s and code %s (the debt takes no new finding)"
+                             % (rule, first, json.dumps(rule), json.dumps(path), shown)))
     unused = [(key, number) for key, items in pool.items() for number, _ in items]
+    unpaid = [(key, number) for key, numbers in owed.items() for number in numbers]
     if MODE == "whole":
         for (rule, path, _), number in sorted(unused, key=lambda item: item[1]):
             problems.append((FILE, "exception %d (%s %s) covers no finding: the code is fixed or changed, remove it"
                              % (number, rule, path)))
-    return len(judged), covered, uncovered, len(unused)
+        for (rule, path, _), number in sorted(unpaid, key=lambda item: item[1]):
+            problems.append((DEBT, "debt %d (%s %s) covers no finding: the code is fixed or changed, remove it and "
+                             "lower the limit" % (number, rule, path)))
+    return len(judged), covered, uncovered, len(unused), known, len(unpaid)
+
+
+def silenced(valid, debt):
+    """The line that says how many findings the documents silence, and by what."""
+    words = [(word, sum(1 for key, number, last, why in valid if why == word)) for word in JUSTIFICATIONS]
+    reasons = ", ".join("%s %d" % item for item in words if item[1]) or "none"
+    if debt is None or debt["limit"] is None:
+        owed = "unknown"
+    else:
+        owed = "%d (limit %d%s)" % (debt["count"], debt["limit"],
+                                    ", until " + debt["last"].date().isoformat() if debt["last"] else "")
+    return "%s: silenced: excepted with a reason %d (%s); known debt %s" % (NAME, len(valid), reasons, owed)
 
 
 def main():
     now = datetime.datetime.now(datetime.timezone.utc)
     refused = narrowing()
     valid, total = read_exceptions(now)
-    counts = settle(valid, now) if RESULTS else None
+    debt = read_debt(now)
+    if debt is not None:
+        both = {key for key, _, _, _ in valid} & {key for key, _ in debt["valid"]}
+        for rule, path, _ in sorted(both):
+            problems.append((DEBT, "the finding of %s in %s is in the exceptions and in the debt: a finding is one or "
+                             "the other" % (rule, path)))
+    compare_debt(debt)
+    counts = settle([item[:3] for item in valid], debt["valid"] if debt else []) if RESULTS else None
 
     for path, message in warnings:
         print("::warning file=%s::%s: %s" % (path or FILE, NAME, message))
@@ -387,9 +574,14 @@ def main():
     if counts is None:
         print("%s: %d valid exception(s)" % (NAME, len(valid)))
     else:
-        found, covered, _, unused = counts
-        print("%s: %d finding(s), all excepted (%d); %d exception(s) not used in this run (%s)"
-              % (NAME, found, covered, unused, MODE))
+        found, covered, _, unused, known, unpaid = counts
+        if known:
+            print("%s: %d finding(s), all settled (excepted %d, known debt %d); %d exception(s) and %d debt(s) not used "
+                  "in this run (%s)" % (NAME, found, covered, known, unused, unpaid, MODE))
+        else:
+            print("%s: %d finding(s), all excepted (%d); %d exception(s) not used in this run (%s)"
+                  % (NAME, found, covered, unused, MODE))
+    print(silenced(valid, debt))
     return 0
 
 

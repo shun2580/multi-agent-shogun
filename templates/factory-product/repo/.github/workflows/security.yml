@@ -56,7 +56,8 @@ jobs:
         env:
           # A pull request or a push is judged on the findings that the change adds. A run with no earlier commit (the
           # daily run, a run by hand) judges the whole tree. Either way a finding passes only with an exception of
-          # .github/code-scan-exceptions.json.
+          # .github/code-scan-exceptions.json or is carried by the known debt of .github/code-scan-debt.json (a debt only
+          # goes down: see README.md in this directory).
           BASE_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
         run: bash scripts/ci/scan-code.sh --base="$BASE_SHA"
 
