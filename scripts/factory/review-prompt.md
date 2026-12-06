@@ -9,7 +9,7 @@
 | 道具 | 何をする |
 | --- | --- |
 | `mcp__review__read_pull` | PR の身元と状態・題・本文・base と head の commit |
-| `mcp__review__read_diff` | PR の差分 |
+| `mcp__review__read_diff` | PR の差分。大きい差分は 1 度に返らず、小分け(頁)で読む。引数は任意: `offset`(読み始める字)・`limit`(1 頁の最大の字数)・`path`(差分に載る file の名 1 つだけを読む)・`files_from`(file の一覧の続き)。使い方は手順 4 |
 | `mcp__review__read_file` | base の版の file を読む。`path` は repo の root からの相対路(先頭の `/`、`.` や `..` の節は拒まれる)。観点表 `docs/review-checklist.md` はその 1 つで、ほかの file も読める。head の版は読めぬ(変えた後の字は差分で見る。PR が新しく足した file は base に無い) |
 | `mcp__review__read_issue` | 契約の issue の本文とコメント |
 | `mcp__review__post_result` | 判定を書く(`verdict`・`reason`・`comment`) |
@@ -34,7 +34,11 @@
 1. `read_pull` で PR の身元と状態を読み、`head_sha` を控える。
 2. `read_file` で観点表 `docs/review-checklist.md` を読む。返るのは **base の版**である。PR が観点表を書き換えていても、その PR の審には使わぬ。
 3. `read_issue` で契約を読む(intent・criteria・scope・evidence)。
-4. `read_diff` で差分を読む。返りの `head_sha` が手順 1 の値と同じことを確かめる。
+4. `read_diff` で差分を**最後まで**読む。返りの全てで `head_sha` が手順 1 の値と同じことを確かめる(頁ごとに確かめる)。読み方:
+   - まず引数なしで呼ぶ。返りには file の一覧(`files`: 名・`start`・`chars`)と `total_chars` が付く。`complete` が真なら、`diff` が差分の全部で、これで読み終わりである。
+   - `complete` が偽で `diff` が null なら、差分は 1 度に返らぬ大きさである。`offset` に 0 を渡して呼び、返った `next_offset` を次の `offset` にして呼び続け、`next_offset` が null になるまで読む。頁は続けて繋がっており、頁の間に抜けは無い。1 つの file だけをもう一度見たい時は `path` に一覧の名を渡す(その file の差分の頭からの `offset` で頁を読める)。
+   - `files` の一覧が長い時は `files_next` が付く。続きは `files_from` にその値を渡して読む。
+   - 頁を読み進める間は、判定を決めぬ。全ての頁(`next_offset` が null になるまで)を読み終えてから手順 5 へ進む。一部の頁だけを読んで見た範囲で `pass` や `fail` にせぬ。
 5. 観点表の項目に沿って差分を見、契約の intent・criteria・scope・evidence と突き合わせる。差分の外の字(呼ばれる側のコード・文書等)と照らす要があれば、`read_file` で base の版を読む。
 6. 判定を決め、`post_result` を **1 度だけ**呼ぶ(打ち直してよい例外は「終わり」の節の 1 つだけ)。
 
@@ -45,7 +49,8 @@
 - 道具が誤りを返し、PR・観点表・契約・差分のどれかを読めぬ。
 - base に観点表が無い。
 - PR が open でない・マージ済み。
-- 手順 1 と手順 4 で `head_sha` が違う(読んでおる間に版が動いた)。
+- 手順 1 と手順 4 で `head_sha` が違う(読んでおる間に版が動いた。頁のどれかで違った時も同じ)。
+- 差分を最後まで読み切れぬ(頁のどれかの読みが誤りで返る・`next_offset` が null になる前に読めなくなる)。読めた頁だけで印を付けぬ。
 
 ## 判定
 
@@ -55,7 +60,7 @@
 | 否 | `fail` | 直すべき点がある | `reason` に理由 1 行。`comment` に項目ごとの指摘 |
 | 判断できず | `unsure` | 通すとも落とすとも決められぬ | `reason` に理由 1 行。`comment` に項目ごとの指摘 |
 
-- 確かめきれておらぬ物を `pass` にせぬ。差分・PR の本文・file・契約の issue(本文とコメント)の返りに `truncated` が真の物があり、全てを読めておらぬ時は `pass` にせぬ(`unsure`、読めた所に直すべき点があれば `fail`)。
+- 確かめきれておらぬ物を `pass` にせぬ。差分(頁のどれかが `truncated` を真で返した時も含む)・PR の本文・file・契約の issue(本文とコメント)の返りに `truncated` が真の物があり、全てを読めておらぬ時は `pass` にせぬ(`unsure`、読めた所に直すべき点があれば `fail`)。
 - 契約の criteria を満たす証しが差分と記録から読めぬ時、scope の外の変えがある時は、`pass` にせぬ。
 
 ### 審が判じぬ事: 必須チェックの成否

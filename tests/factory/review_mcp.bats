@@ -203,9 +203,13 @@ for t in tools.values():
     s = t["inputSchema"]
     assert s["type"] == "object" and s["additionalProperties"] is False and t["description"]
 args = {n: sorted(t["inputSchema"]["properties"]) for n, t in tools.items()}
-assert args == {"read_pull": [], "read_diff": [], "read_file": ["path"], "read_issue": [],
+assert args == {"read_pull": [], "read_diff": ["files_from", "limit", "offset", "path"],
+                "read_file": ["path"], "read_issue": [],
                 "post_result": ["comment", "reason", "verdict"]}
 assert tools["read_file"]["inputSchema"]["required"] == ["path"]
+assert "required" not in tools["read_diff"]["inputSchema"]
+dp = tools["read_diff"]["inputSchema"]["properties"]
+assert [dp[n]["type"] for n in ("path", "offset", "limit", "files_from")] == ["string", "integer", "integer", "integer"]
 assert tools["post_result"]["inputSchema"]["required"] == ["verdict", "comment"]
 assert tools["post_result"]["inputSchema"]["properties"]["verdict"]["enum"] == ["pass", "fail", "unsure"]
 assert r[1]["result"] == res
@@ -227,16 +231,16 @@ assert calls == []'
 
 # --- each tool, there and back ------------------------------------------------
 
-@test "read_pull, read_diff, read_issue: op and ticket go in, data comes back" {
+@test "read_pull, read_issue: op and ticket go in, data comes back" {
     reply_ok '{"number": 12, "title": "t", "truncated": false, "body": "line1\nline2 日本"}'
-    send "$(call 1 read_pull)" "$(call 2 read_diff)" \
-         '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"read_issue","_meta":{"progressToken":3}}}'
+    send "$(call 1 read_pull)" \
+         '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"read_issue","_meta":{"progressToken":3}}}'
     [ "$status" -eq 0 ]
     [ ! -s "$BASE/err" ]
     check '
-assert [m["id"] for m in r] == [1, 2, 3]
-assert [sent(i) for i in range(3)] == [{"op": op, "ticket": T} for op in ("read_pull", "read_diff", "read_issue")]
-for i in range(3):
+assert [m["id"] for m in r] == [1, 2]
+assert [sent(i) for i in range(2)] == [{"op": op, "ticket": T} for op in ("read_pull", "read_issue")]
+for i in range(2):
     assert text(i) == {"number": 12, "title": "t", "truncated": False, "body": "line1\nline2 日本"}
 for c in calls:
     assert c["argv"] == ["-n", "-u", "ghapp-review", "/usr/local/lib/shogun-factory/review-gh"], c["argv"]
@@ -271,14 +275,297 @@ assert [(sent(i)["verdict"], sent(i)["reason"]) for i in range(3)] == [
     ("fail", "tests missing"), ("unsure", "cannot tell"), ("pass", None)]'
 }
 
-@test "a 60000 character comment and a 1 MiB diff go through whole" {
+@test "a 60000 character comment goes through whole" {
     python3 -I -c 'import json,sys; b=sys.argv[1]
-json.dump({"stdout": json.dumps({"ok": True, "data": {"diff": "+\"x\"\n" * (1 << 18)}}), "rc": 0}, open(b+"/reply.json","w"))
+json.dump({"stdout": json.dumps({"ok": True, "data": {"comment_url": "u"}}), "rc": 0}, open(b+"/reply.json","w"))
 open(b+"/in","w").write(json.dumps({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"post_result","arguments":{"verdict":"pass","comment":"あ"*60000}}})+"\n")' "$BASE"
     feed
     check '
 assert sent()["comment"] == "あ" * 60000
-assert text()["diff"] == "+\"x\"\n" * (1 << 18)'
+assert text() == {"comment_url": "u"}'
+}
+
+# --- read_diff in pages ---------------------------------------------------------
+#
+# The reviewer's client refuses one tool result above its token limit (a real
+# review stopped on a 136,176 character answer). `drive` is a small MCP client
+# that starts the copy and runs the python given to it:
+#   ask(tool, args) -> (data, is_error, size of the result text in bytes)
+#   serve(diff, truncated=False) -> the fake review tool answers read_diff with it
+#   refuse(error, message) -> the fake review tool refuses
+#   calls() -> what the fake review tool was asked, in order
+#   section(name, body) -> one file of a diff
+#   exact(parts, size) -> the diff of the parts, padded to exactly size characters
+#   read_pages(args) -> (the text of all pages, the answers), from offset 0 to the end
+#   PAGE_LIMIT -> the biggest answer allowed (25,000 tokens at one byte each)
+drive() {
+    python3 -I - "$COPY" "$BASE" <<EOF
+import json, subprocess, sys
+copy, base = sys.argv[1:3]
+T = "$TICKET"
+HEAD = "47fa63f2e0695593f8fb9cac7b55dd1efb65cfac"
+PAGE_LIMIT = 25000
+proc = subprocess.Popen([copy], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+count = [0]
+def ask(tool, args=None):
+    count[0] += 1
+    msg = {"jsonrpc": "2.0", "id": count[0], "method": "tools/call",
+           "params": {"name": tool, "arguments": args or {}}}
+    proc.stdin.write((json.dumps(msg) + "\n").encode())
+    proc.stdin.flush()
+    res = json.loads(proc.stdout.readline())["result"]
+    raw = res["content"][0]["text"]
+    return json.loads(raw), res["isError"], len(raw.encode("utf-8"))
+def reply(stdout, rc):
+    json.dump({"stdout": json.dumps(stdout), "rc": rc}, open(base + "/reply.json", "w"))
+def serve(diff, truncated=False):
+    reply({"ok": True, "data": {"head_sha": HEAD, "diff": diff, "truncated": truncated}}, 0)
+def refuse(error, message):
+    reply({"ok": False, "error": error, "message": message}, 1)
+def calls():
+    try:
+        return [json.loads(json.loads(l)["stdin"]) for l in open(base + "/calls.jsonl")]
+    except FileNotFoundError:
+        return []
+NL = chr(10)
+def section(name, body):
+    return ("diff --git a/%s b/%s" + NL + "index 1234567..89abcde 100644" + NL + "--- a/%s" + NL
+            + "+++ b/%s" + NL + "@@ -1 +1 @@" + NL + "%s") % (name, name, name, name, body)
+def exact(parts, size):
+    head = "".join(parts)
+    pad = size - len(head)
+    assert pad >= 3, pad
+    return head + "+" + "p" * (pad - 2) + NL
+def read_pages(args=None):
+    args = dict(args or {})
+    args["offset"] = args.get("offset", 0)
+    pieces, answers = [], []
+    while True:
+        data, is_error, size = ask("read_diff", args)
+        assert not is_error, data
+        assert size <= PAGE_LIMIT, size
+        assert data["head_sha"] == HEAD
+        pieces.append(data["diff"])
+        answers.append(data)
+        if data["next_offset"] is None:
+            return "".join(pieces), answers
+        assert data["next_offset"] == data["offset"] + len(data["diff"]), data
+        args["offset"] = data["next_offset"]
+$1
+proc.stdin.close()
+proc.wait()
+EOF
+}
+
+@test "read_diff: a small diff comes whole in the first call, with the list of its files" {
+    drive '
+one = section("a.txt", "+one" + NL)
+two = section("dir/b c.txt", "+two" + NL)
+diff = one + two
+serve(diff)
+data, is_error, size = ask("read_diff")
+assert not is_error and size <= PAGE_LIMIT
+assert data["diff"] == diff and data["complete"] is True and data["next_offset"] is None
+assert data["head_sha"] == HEAD and data["truncated"] is False
+assert data["total_chars"] == len(diff) and data["file_count"] == 2
+assert data["files"] == [{"path": "a.txt", "start": 0, "chars": len(one)},
+                         {"path": "dir/b c.txt", "start": len(one), "chars": len(two)}], data["files"]
+assert data["files_next"] is None
+assert calls() == [{"op": "read_diff", "ticket": T}]'
+}
+
+@test "read_diff: a 136,176 character diff is not returned whole and is read to the end in pages" {
+    drive '
+parts = [section("src/a.py", "".join("+line %d with \"quotes\"" % i + NL for i in range(1500))),
+         section("docs/b.md", "".join("+text of the second file %d" % i + NL for i in range(1500))),
+         section("tests/c.py", "".join("+assert %d == %d" % (i, i) + NL for i in range(1500)))]
+diff = exact(parts, 136176)
+assert len(diff) == 136176
+serve(diff)
+first, is_error, size = ask("read_diff")
+assert not is_error and size <= PAGE_LIMIT
+assert first["diff"] is None and first["complete"] is False and first["next_offset"] == 0
+assert first["total_chars"] == 136176 and first["file_count"] == 3
+assert [f["path"] for f in first["files"]] == ["src/a.py", "docs/b.md", "tests/c.py"]
+assert sum(f["chars"] for f in first["files"]) == 136176
+assert "offset 0" in first["note"] and first["head_sha"] == HEAD
+text, answers = read_pages()
+assert text == diff
+assert len(answers) >= 7 and all(a["truncated"] is False for a in answers)
+assert answers[0]["offset"] == 0 and answers[-1]["next_offset"] is None
+assert all(a["next_offset"] is not None for a in answers[:-1])
+# every call asked the review tool for the whole diff and told it nothing else
+assert calls() == [{"op": "read_diff", "ticket": T}] * (1 + len(answers))'
+}
+
+@test "read_diff: a file bigger than a page is read alone with path; the offset counts from the file" {
+    drive '
+big = section("big.txt", "".join("+row %d" % i + NL for i in range(12000)))
+small = section("small.txt", "+s" + NL)
+last = section("z.txt", "+z" + NL)
+diff = small + big + last
+assert len(big) > 90000
+serve(diff)
+first, _, _ = ask("read_diff")
+assert [f["path"] for f in first["files"]] == ["small.txt", "big.txt", "z.txt"]
+text, answers = read_pages({"path": "big.txt"})
+assert text == big and len(answers) >= 5
+assert all(a["path"] == "big.txt" for a in answers)
+assert answers[0]["offset"] == 0 and answers[0]["diff"].startswith("diff --git a/big.txt b/big.txt")
+one, _, _ = ask("read_diff", {"path": "small.txt"})
+assert one["diff"] == small and one["next_offset"] is None
+data, is_error, _ = ask("read_diff", {"path": "z.txt", "offset": 3})
+assert not is_error and data["diff"] == last[3:]'
+}
+
+@test "read_diff: the 1 MiB diff of the review tool is read whole in pages and the cut is passed on" {
+    drive '
+rows = "".join("+" + ("%06d" % i) * 8 + NL for i in range(30000))
+diff = section("huge.txt", rows)[:1 << 20]
+assert len(diff) == 1 << 20
+serve(diff, truncated=True)
+first, _, _ = ask("read_diff")
+assert first["truncated"] is True and first["total_chars"] == 1 << 20
+text, answers = read_pages()
+assert text == diff and all(a["truncated"] is True for a in answers)
+assert len(answers) >= 50'
+}
+
+@test "read_diff: every page fits for text with many escapes, many bytes per character and no line breaks" {
+    drive '
+quotes = section("q.txt", "+" + chr(34) * 30000 + NL)
+japanese = section("jp.md", "".join("+" + "日本語のテキスト" * 6 + NL for i in range(900)))
+long_line = section("one-line.min.js", "+" + "x" * 50000)
+for name, diff in (("quotes", quotes), ("japanese", japanese), ("one line", long_line),
+                   ("all", quotes + japanese + long_line)):
+    serve(diff)
+    text, answers = read_pages()
+    assert text == diff, name
+    assert len(answers) >= 2, name
+    for a in answers:
+        assert a["diff"], name'
+}
+
+@test "read_diff: limit makes smaller pages; the pages end at a line when they can" {
+    drive '
+diff = section("a.txt", "".join("+line number %03d" % i + NL for i in range(300)))
+serve(diff)
+text, answers = read_pages({"limit": 1000})
+assert text == diff
+assert all(len(a["diff"]) <= 1000 for a in answers) and len(answers) >= len(diff) // 1000
+assert all(a["diff"].endswith(NL) for a in answers[:-1])
+data, _, _ = ask("read_diff", {"offset": 0, "limit": 10})
+assert data["diff"] == diff[:10] and data["next_offset"] == 10'
+}
+
+@test "read_diff: a long list of files is continued with files_from" {
+    drive '
+parts = [section("dir/file-%04d.txt" % i, "+x" + NL) for i in range(450)]
+diff = "".join(parts)
+serve(diff)
+names, sizes, starts, frm, rounds = [], [], [], 0, 0
+while frm is not None:
+    data, is_error, size = ask("read_diff", {"files_from": frm} if frm else {})
+    assert not is_error and size <= PAGE_LIMIT
+    assert data["files_from"] == frm and data["file_count"] == 450
+    names += [f["path"] for f in data["files"]]
+    starts += [f["start"] for f in data["files"]]
+    sizes += [f["chars"] for f in data["files"]]
+    assert frm == 0 or data["diff"] is None
+    frm = data["files_next"]
+    rounds += 1
+assert rounds >= 5
+assert names == ["dir/file-%04d.txt" % i for i in range(450)]
+assert sizes == [len(p) for p in parts] and starts[1] == sizes[0]
+data, is_error, _ = ask("read_diff", {"files_from": 450})
+assert is_error and data["error"] == "bad_request"'
+}
+
+@test "read_diff: renamed, spaced and repeated file names are listed so that each can be read" {
+    drive '
+rename = ("diff --git a/old name.txt b/new name.txt" + NL + "similarity index 90%" + NL
+          + "rename from old name.txt" + NL + "rename to new name.txt" + NL + "+r" + NL)
+same1 = section("dup.txt", "+first" + NL)
+same2 = section("dup.txt", "+second" + NL)
+plain = section("sp ace/x y.txt", "+p" + NL)
+serve(rename + same1 + same2 + plain)
+first, _, _ = ask("read_diff")
+names = [f["path"] for f in first["files"]]
+assert names == ["a/old name.txt b/new name.txt", "dup.txt", "dup.txt (2)", "sp ace/x y.txt"], names
+for name, want in zip(names, (rename, same1, same2, plain)):
+    data, is_error, _ = ask("read_diff", {"path": name})
+    assert not is_error and data["diff"] == want, name'
+}
+
+@test "read_diff: a name that is not in the list, an offset past the end, or files_from with path is refused" {
+    drive '
+diff = section("a.txt", "+one" + NL)
+serve(diff)
+for args in ({"path": "b.txt"}, {"path": "A.TXT"}, {"path": ""}, {"offset": len(diff)}, {"offset": len(diff) + 5},
+             {"path": "a.txt", "offset": len(diff)}, {"path": "a.txt", "files_from": 0}):
+    data, is_error, _ = ask("read_diff", args)
+    assert is_error and data["error"] == "bad_request" and data["message"], (args, data)
+data, is_error, _ = ask("read_diff", {"offset": len(diff) - 1})
+assert not is_error and data["diff"] == diff[-1:] and data["next_offset"] is None'
+}
+
+@test "read_diff: arguments of the wrong kind are refused before anything is run" {
+    drive '
+for args in ({"offset": -1}, {"offset": "0"}, {"offset": 1.5}, {"offset": True}, {"limit": -1}, {"limit": "5"},
+             {"files_from": "1"}, {"files_from": False}, {"path": 5}, {"path": ["a"]}, {"ticket": "x"},
+             {"pr": 3}, {"ref": "main"}):
+    data, is_error, _ = ask("read_diff", args)
+    assert is_error and data["error"] == "bad_request", (args, data)
+assert calls() == []'
+}
+
+@test "read_diff: a limit of 0 is refused and null arguments mean not given" {
+    drive '
+diff = section("a.txt", "+one" + NL)
+serve(diff)
+data, is_error, _ = ask("read_diff", {"offset": 0, "limit": 0})
+assert is_error and data["error"] == "bad_request" and "limit" in data["message"], data
+assert calls() == []
+data, is_error, _ = ask("read_diff", {"path": None, "offset": None, "limit": None, "files_from": None})
+assert not is_error and data["diff"] == diff and data["complete"] is True
+assert calls() == [{"op": "read_diff", "ticket": T}]'
+}
+
+@test "read_diff: an empty diff comes back complete; an answer without a diff or a head is unusable" {
+    drive '
+serve("")
+data, is_error, _ = ask("read_diff")
+assert not is_error and data["diff"] == "" and data["complete"] is True and data["file_count"] == 0
+assert data["files"] == [] and data["next_offset"] is None
+data, is_error, _ = ask("read_diff", {"offset": 0})
+assert not is_error and data["diff"] == "" and data["next_offset"] is None
+reply({"ok": True, "data": {"number": 12}}, 0)
+data, is_error, _ = ask("read_diff")
+assert is_error and data["error"] == "internal" and "no usable answer" in data["message"]
+reply({"ok": True, "data": {"head_sha": 5, "diff": "x"}}, 0)
+data, is_error, _ = ask("read_diff")
+assert is_error and data["error"] == "internal"'
+}
+
+@test "read_diff: a refusal of the review tool (the head moved) is passed on for a page as for the first call" {
+    drive '
+serve(section("a.txt", "".join("+row %d" % i + NL for i in range(5000))))
+data, is_error, _ = ask("read_diff", {"offset": 0})
+assert not is_error and data["next_offset"] is not None
+want = {"error": "head_moved", "message": "the head of the pull request moved while the diff was read"}
+refuse(want["error"], want["message"])
+for args in ({}, {"offset": data["next_offset"]}, {"path": "a.txt"}):
+    err, is_error, _ = ask("read_diff", args)
+    assert is_error and err == want, args'
+}
+
+@test "read_diff: the paging arguments never reach the review tool" {
+    drive '
+serve(section("a.txt", "+one" + NL) + section("b.txt", "+two" + NL))
+ask("read_diff", {"path": "a.txt", "offset": 1, "limit": 20})
+ask("read_diff", {"files_from": 1})
+ask("read_diff", {"offset": 2})
+assert calls() == [{"op": "read_diff", "ticket": T}] * 3'
 }
 
 # --- the shape of errors ------------------------------------------------------

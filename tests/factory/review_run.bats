@@ -906,6 +906,28 @@ assert "識別子や関数の名を並べぬ" in prompt
 PY
 }
 
+@test "review-prompt.md: the diff is read to its last page before any verdict, as the tool pages it" {
+  local p="$REPO/scripts/factory/review-prompt.md" m="$REPO/scripts/factory/review-mcp"
+  # the arguments the prompt names are exactly the ones the tool takes
+  python3 -I - "$p" "$m" <<'PY'
+import runpy, sys
+prompt = open(sys.argv[1], encoding="utf-8").read()
+tool = runpy.run_path(sys.argv[2], run_name="review_mcp_read_only")
+props = tool["TOOLS"]["read_diff"][2]["properties"]
+assert sorted(props) == ["files_from", "limit", "offset", "path"]
+for name in props:
+    assert "`%s`" % name in prompt, name
+for field in ("next_offset", "complete", "files_next", "head_sha", "total_chars"):
+    assert "`%s`" % field in prompt, field
+PY
+  grep -qF '`next_offset` が null になるまで' "$p"
+  grep -qF '頁ごとに確かめる' "$p"
+  grep -qF '判定を決めぬ' "$p"
+  grep -qF '差分を最後まで読み切れぬ' "$p"
+  grep -qF '読めた頁だけで印を付けぬ' "$p"
+  grep -qF '頁のどれかが `truncated` を真で返した時も含む' "$p"
+}
+
 @test "review-prompt.md: one retry for bad_request only, never for gate_leak" {
   local p="$REPO/scripts/factory/review-prompt.md"
   grep -qF '返った `error` が `bad_request`(書く前の断り)の時だけ' "$p"

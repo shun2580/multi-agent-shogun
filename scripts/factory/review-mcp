@@ -8,6 +8,14 @@ post_result - and does nothing but pass each call to the review tool of the
 key-holding user (JSON on stdin, JSON on stdout) and wrap the answer as a tool
 result. The interface is docs/factory/reviewer-interface.md.
 
+One exception to "passes the answer as it is": read_diff. The client of the
+reviewer (Claude Code) refuses a tool result above its token limit and the diff
+of a real pull request is often larger, so read_diff hands the diff over in
+pages (see page_diff). The review tool is still asked for the whole diff on
+every call, so each page carries a fresh head check; nothing new is trusted or
+cached here, and the arguments that choose the page never reach the review
+tool.
+
 Trust boundary:
   Installed root-owned and started by the reviewer's `claude`. The job ticket
   is read once, at start-up, from one fixed file written by the caller of
@@ -49,6 +57,16 @@ MAX_REQUEST = 1 << 20  # one request to the review tool (its own limit)
 MAX_ANSWER = 16 << 20  # one answer; a 1 MiB diff grows when JSON-escaped
 MAX_JOB = 4096
 
+# read_diff pages. The limit that stopped a review (a 136,176 character answer)
+# is the client's own cap on one tool result (25,000 tokens by default), not a
+# limit of this server. A page is measured as the JSON text it becomes (quotes
+# and escapes included), because that is what the client counts; 20,000 bytes
+# stays inside the cap even at 1.25 bytes per token, and the other fields of an
+# answer are kept small (FILES_BUDGET, FILES_MAX) for the same reason.
+PAGE_BYTES = 20000
+FILES_BUDGET = 12000
+FILES_MAX = 100
+
 TICKET_RE = re.compile(r"\A[0-9a-f]{64}\Z")
 ERROR_CODE_RE = re.compile(r"\A[a-z_]{1,32}\Z")
 
@@ -79,8 +97,21 @@ TOOLS = {
     ),
     "read_diff": (
         "read_diff",
-        "Read the diff of the pull request under review.",
-        _schema(),
+        "Read the diff of the pull request under review. Without arguments it returns the list of "
+        "changed files with their sizes, and the whole diff when it fits in one answer. A larger diff "
+        "is read in pages: call again with offset 0, then with each next_offset, until next_offset is "
+        "null. path (a name from the list) reads one file of the diff instead; limit is the most "
+        "characters of one page; files_from continues a long list of files.",
+        _schema({
+            "path": {"type": "string",
+                     "description": "A file name from the list of files: read the diff of that file only."},
+            "offset": {"type": "integer", "minimum": 0,
+                       "description": "Character to start from, in the whole diff or in the file named by path."},
+            "limit": {"type": "integer", "minimum": 1,
+                      "description": "Most characters of one page (a page is also cut to fit the size of an answer)."},
+            "files_from": {"type": "integer", "minimum": 0,
+                           "description": "Number of the first file to list, to continue a list that was cut."},
+        }),
     ),
     "read_file": (
         "read_file",
@@ -171,8 +202,9 @@ def read_ticket():
 
 
 def check_arguments(schema, arguments):
-    """Only the declared arguments, each a string. What the values mean is
-    judged by the review tool."""
+    """Only the declared arguments, each a string (or, where the schema says
+    so, a whole number). What the values mean is judged by the review tool (for
+    read_diff: by page_diff)."""
     properties = schema["properties"]
     if set(arguments) - set(properties):
         allowed = ", ".join(properties) or "none"
@@ -181,10 +213,17 @@ def check_arguments(schema, arguments):
         if name not in arguments:
             raise ToolError("bad_request", "missing argument: %s" % name)
     for name, value in arguments.items():
-        if isinstance(value, str):
+        kind = properties[name].get("type")
+        if kind == "integer":
+            if isinstance(value, int) and not isinstance(value, bool) and value >= properties[name]["minimum"]:
+                continue
+        elif isinstance(value, str):
             continue
         if value is None and name not in schema.get("required", ()):
             continue
+        if kind == "integer":
+            raise ToolError("bad_request", "argument must be a whole number, %d or more: %s"
+                            % (properties[name]["minimum"], name))
         raise ToolError("bad_request", "argument must be a string: %s" % name)
 
 
@@ -233,6 +272,132 @@ def call_review_tool(op, ticket, fields):
     raise ToolError("internal", "the review tool gave no usable answer (exit %d)%s" % (done.returncode, unknown))
 
 
+def json_size(text):
+    """Bytes of `text` as the string it becomes in a tool result."""
+    return len(json.dumps(text, ensure_ascii=False).encode("utf-8"))
+
+
+def diff_files(diff):
+    """[(name, start, end)] of the files of a diff, in order; the sections are
+    cut at the `diff --git` lines. A name is the path of the file; a rename or
+    a name that cannot be split keeps the whole of the header after
+    `diff --git`. A name that comes twice gets ` (2)`, ` (3)`... so each can be
+    asked for."""
+    starts = []
+    pos = 0
+    while pos <= len(diff):
+        if diff.startswith("diff --git ", pos):
+            end = diff.find("\n", pos)
+            starts.append((pos, diff[pos + 11:end if end >= 0 else len(diff)]))
+        nxt = diff.find("\ndiff --git ", pos)
+        if nxt < 0:
+            break
+        pos = nxt + 1
+    files = []
+    seen = {}
+    for i, (start, rest) in enumerate(starts):
+        n = len(rest)
+        half = (n - 1) // 2
+        if n % 2 == 1 and rest[half] == " " and rest.startswith("a/") and rest[half + 1:].startswith("b/") \
+                and rest[2:half] == rest[half + 3:]:
+            name = rest[2:half]
+        else:
+            name = rest
+        seen[name] = seen.get(name, 0) + 1
+        if seen[name] > 1:
+            name = "%s (%d)" % (name, seen[name])
+        files.append((name, start, starts[i + 1][0] if i + 1 < len(starts) else len(diff)))
+    return files
+
+
+def take_page(text, offset, limit):
+    """The longest piece of text[offset:] of at most `limit` characters that
+    fits in PAGE_BYTES as JSON; cut at the end of a line when that loses less
+    than half of the piece."""
+    top = min(limit, len(text) - offset, PAGE_BYTES)  # a character is at least a byte
+    lo, hi = 0, top  # the most characters that fit
+    while lo < hi:
+        mid = (lo + hi + 1) // 2
+        if json_size(text[offset:offset + mid]) <= PAGE_BYTES:
+            lo = mid
+        else:
+            hi = mid - 1
+    size = max(lo, min(1, top))  # one character always fits
+    end = offset + size
+    if end < len(text) and size > 1:
+        nl = text.rfind("\n", offset, end)
+        if nl >= 0 and nl + 1 - offset > size // 2:
+            end = nl + 1
+    return end
+
+
+def page_diff(data, paging):
+    """Turn the answer of the review tool's read_diff (the whole diff, up to
+    1 MiB) into one answer that fits the client: the files with their sizes
+    and, according to `paging`, a page of the diff.
+
+      no path, no offset  the files (from files_from) and, when the whole diff
+                          fits in one answer, the diff (complete: true)
+      offset              a page of the whole diff from that character
+      path                a page of that one file's diff (offset counts from
+                          the start of the file's diff)
+
+    next_offset is null on the last page. head_sha and truncated (the review
+    tool cut the diff at 1 MiB) are always those of the review tool."""
+    diff, head_sha = data.get("diff"), data.get("head_sha")
+    if not isinstance(diff, str) or not isinstance(head_sha, str):
+        raise ToolError("internal", "the review tool gave no usable answer for the diff")
+    files = diff_files(diff)
+    path, offset, limit = paging.get("path"), paging.get("offset"), paging.get("limit")
+    files_from = paging.get("files_from")
+    out = {"head_sha": head_sha, "truncated": data.get("truncated") is True,
+           "total_chars": len(diff), "file_count": len(files)}
+    if path is not None and files_from is not None:
+        raise ToolError("bad_request", "files_from cannot be used together with path")
+    if path is not None:
+        found = [f for f in files if f[0] == path]
+        if not found:
+            raise ToolError("bad_request", "path is not a file of the diff; use a name from the list of files "
+                                           "(call read_diff without arguments)")
+        _, base, stop = found[0]
+        text = diff[base:stop]
+        out["path"] = path
+    else:
+        text = diff
+    if offset is not None and offset > len(text) or (offset is not None and offset == len(text) and text):
+        raise ToolError("bad_request", "offset is at or past the end (%d characters)" % len(text))
+    overview = path is None and offset is None
+    if overview:
+        first = files_from or 0
+        if first > len(files) or (first == len(files) and files):
+            raise ToolError("bad_request", "files_from is past the end of the list (%d files)" % len(files))
+        listed = []
+        used = 0
+        for name, start, stop in files[first:first + FILES_MAX]:
+            entry = {"path": name, "start": start, "chars": stop - start}
+            used += json_size(entry) + 1
+            if listed and used > FILES_BUDGET:
+                break
+            listed.append(entry)
+        out["files_from"] = first
+        out["files_next"] = first + len(listed) if first + len(listed) < len(files) else None
+        out["files"] = listed
+        if first == 0 and json_size(diff) <= PAGE_BYTES:
+            out.update({"offset": 0, "next_offset": None, "complete": True, "diff": diff})
+        else:
+            out.update({"offset": None, "next_offset": 0, "complete": False, "diff": None,
+                        "note": "The diff does not fit in one answer (%d characters in %d files). Read it in "
+                                "pages: call read_diff with offset 0, then with each next_offset, until "
+                                "next_offset is null. A file can also be read alone with path." %
+                                (len(diff), len(files))})
+        return out
+    start = offset or 0
+    end = take_page(text, start, limit if limit is not None else len(text))
+    out.update({"offset": start, "next_offset": end if end < len(text) else None,
+                "complete": False, "diff": text[start:end]})
+    return out
+
+
 def tool_result(value, ticket, is_error):
     text = json.dumps(value, ensure_ascii=False)
     if ticket:
@@ -259,7 +424,13 @@ def call_tool(params, ticket):
         fields = dict(arguments)
         if op == "post":
             fields.setdefault("reason", None)
+        paging = None
+        if op == "read_diff":  # these choose the page; the review tool is asked for the whole diff
+            paging = {k: fields.pop(k) for k in ("path", "offset", "limit", "files_from") if k in fields}
+            paging = {k: v for k, v in paging.items() if v is not None}
         data = call_review_tool(op, ticket, fields)
+        if paging is not None:
+            data = page_diff(data, paging)
     except ToolError as e:
         code = e.error if ERROR_CODE_RE.match(e.error) else "unrecognised"
         log("tool=%s error=%s" % (name, code))
