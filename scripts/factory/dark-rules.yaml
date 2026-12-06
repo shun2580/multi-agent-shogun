@@ -13,6 +13,7 @@ required_checks:          # what the ruleset of the default branch must require
   - {context: ci, integration_id: 15368}
   - {context: security, integration_id: 15368}
   - {context: ai-review, integration_id: 6052903}
+  - {context: ci-attest, integration_id: 6052903}
 products:
   peak-sim:
     allow:
