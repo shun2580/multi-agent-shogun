@@ -10,7 +10,7 @@
 #
 #   {
 #     "vulnerability": {"name": "CVE-0000-00000"},
-#     "products": [{"@id": "<the image, in the form the scan matches: see .github/workflows/README.md>"}],
+#     "products": [{"@id": "pkg:oci/<name>@sha256:<digest of the image>?repository_url=<registry>/<path>"}],
 #     "status": "not_affected",
 #     "justification": "vulnerable_code_not_present",
 #     "impact_statement": "<why the vulnerable code cannot run here>",
@@ -19,6 +19,11 @@
 #
 # The check fails when the document cannot be read, is not an OpenVEX document or repeats a key; when a statement's
 # status is anything but "not_affected" (affected, under_investigation and fixed do not silence the scan); when the
+# the products are not exactly pkg:oci/<name>@sha256:<64 hex digits>, with repository_url as the only qualifier (a
+# purl without a digest silences every image of that name, and a tag, a plain reference or a digest alone does not
+# match the image Grype scans), or a product has a key other than @id (Grype also reads identifiers and hashes); when a
+# statement has subcomponents (Grype does not read them, so they would not narrow the exception to a package) or
+# aliases (Grype also silences the vulnerabilities they name); when the
 # justification is missing or not one of the five of the OpenVEX specification (component_not_present,
 # vulnerable_code_not_present, vulnerable_code_not_in_execute_path,
 # vulnerable_code_cannot_be_controlled_by_adversary, inline_mitigations_already_exist); when impact_statement is
@@ -30,7 +35,8 @@
 # A Grype or Syft configuration file anywhere in the repository (.grype.yaml, .grype.yml, .grype/, .syft.yaml,
 # .syft.yml, .syft/) fails the check: it would change what the scan reports.
 #
-# --out writes the vulnerability of each valid statement to <file>, one "<id> TAB <last day, UTC>" per line.
+# --out writes one line "<id> TAB <image digest> TAB <last day, UTC>" to <file> for each vulnerability and each image of
+# every valid statement.
 #
 # Needs bash, git and python3 (standard library only). Nothing is fetched.
 # Exit status: 0 passed; 1 failed; 2 usage.
@@ -70,6 +76,8 @@ import subprocess
 import sys
 
 NAME = "check-image-exceptions"
+NO_SUBCOMPONENTS = ("subcomponents are not accepted: Grype does not read them, so they would not narrow the "
+                    "exception to a package; name the package in impact_statement")
 ROOT, FILE = sys.argv[1:3]
 MAXIMUM, WARNING = int(sys.argv[3]), int(sys.argv[4])
 OUT = sys.argv[5]
@@ -81,6 +89,7 @@ JUSTIFICATIONS = (
     "inline_mitigations_already_exist",
 )
 OVERRIDES = re.compile(r"(^|/)\.(grype|syft)(\.ya?ml$|/|$)")
+PRODUCT = re.compile(r"pkg:oci/[a-z0-9][a-z0-9._-]*@(sha256:[0-9a-f]{64})(\?repository_url=[a-z0-9][a-z0-9._:/-]*)?")
 MOMENT = re.compile(r"\d{4}-\d{2}-\d{2}[Tt]\d{2}:\d{2}:\d{2}(\.\d+)?([Zz]|[+-]\d{2}:\d{2})")
 
 problems = []  # (path, message)
@@ -138,7 +147,7 @@ def main():
     scanner_files = sorted(overrides)
 
     now = datetime.datetime.now(datetime.timezone.utc)
-    valid, warnings = [], []
+    valid, warnings, statements_ok = [], [], 0
     document = read_document()
     if document is not None:
         if not isinstance(document, dict):
@@ -174,6 +183,7 @@ def main():
                     problems.append("%s lacks vulnerability.name" % where)
                 else:
                     where = "statement %d (%s)" % (number, name)
+                digests = []
                 products = statement.get("products")
                 if not isinstance(products, list) or not products:
                     problems.append("%s lists no product" % where)
@@ -181,11 +191,26 @@ def main():
                     for product in products:
                         if not isinstance(product, dict) or not text(product.get("@id")):
                             problems.append("%s: a product lacks @id" % where)
-                        elif "subcomponents" in product and (
-                                not isinstance(product["subcomponents"], list)
-                                or not all(isinstance(s, dict) and text(s.get("@id"))
-                                           for s in product["subcomponents"])):
-                            problems.append("%s: a subcomponent lacks @id" % where)
+                            continue
+                        for key in sorted(k for k in product if k != "@id"):
+                            if key == "subcomponents":
+                                problems.append("%s: a product has subcomponents; %s" % (where, NO_SUBCOMPONENTS))
+                            else:
+                                problems.append("%s: a product has the key %s; only @id is accepted (Grype also reads "
+                                                "identifiers and hashes of a product)" % (where, key))
+                        found = PRODUCT.fullmatch(product["@id"])
+                        if found is None:
+                            problems.append("%s: the product %s is not of the form pkg:oci/<name>@sha256:<64 hex digits>"
+                                            "[?repository_url=<registry>/<path>]; a purl without a digest silences "
+                                            "every image of that name, and a tag, a plain reference or a digest alone "
+                                            "does not match the scanned image" % (where, json.dumps(product["@id"])))
+                        else:
+                            digests.append(found.group(1))
+                if "subcomponents" in statement:
+                    problems.append("%s: %s" % (where, NO_SUBCOMPONENTS))
+                if "aliases" in statement or (isinstance(vulnerability, dict) and "aliases" in vulnerability):
+                    problems.append("%s: aliases are not accepted: Grype also silences the vulnerabilities they name; "
+                                    "write one statement for each id" % where)
                 status = statement.get("status")
                 if status != "not_affected":
                     problems.append("%s: status is %s; only not_affected is accepted"
@@ -210,7 +235,8 @@ def main():
                     elif last - now <= datetime.timedelta(days=WARNING):
                         warnings.append("%s expires on %s" % (where, last.date().isoformat()))
                 if len(problems) == before:
-                    valid.append((name, last.date().isoformat()))
+                    statements_ok += 1
+                    valid.extend((name, digest, last.date().isoformat()) for digest in sorted(set(digests)))
 
     for message in warnings:
         print("::warning file=%s::%s: %s" % (FILE, NAME, message))
@@ -227,7 +253,7 @@ def main():
         with open(OUT, "w", encoding="utf-8") as handle:
             for row in valid:
                 handle.write("\t".join(row) + "\n")
-    print("%s: %d valid exception(s)" % (NAME, len(valid)))
+    print("%s: %d valid exception(s)" % (NAME, statements_ok))
     return 0
 
 

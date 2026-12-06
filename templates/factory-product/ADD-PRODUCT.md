@@ -171,7 +171,7 @@ comm -23 <( { git ls-files | grep -E "$DEF"; git grep -l '^services:' -- '*.yml'
 - `# product:` の注記を一覧にして順に埋める: `git grep -n '# product:' -- .github scripts/ci`
 - 各 job と script の役と、埋め方は `.github/workflows/README.md`
 - `.github/dependabot.yml` は、使う ecosystem の version updates を入れる(compose の file を持つ製品は `docker` と別に `docker-compose` の塊)。定義の file がルート以外にある時は `directory` を直す
-- `.github/image-scan.openvex.json`(OpenVEX の文書)は **statement 0 のまま**写す(`author` の `OWNER` は持ち主に替える)。足すのは後の契約で、例外の追加は 6 つの 3。statement は `not_affected` だけを認め、`justification` と `impact_statement` が要り、`timestamp` から 90 日で CI が落ちる(書き方は `.github/workflows/README.md`)
+- `.github/image-scan.openvex.json`(OpenVEX の文書)は **statement 0 のまま**写す(`author` の `OWNER` は持ち主に替える)。足すのは後の契約で、例外の追加は 6 つの 3。statement は `not_affected` だけを認め、`justification` と `impact_statement` が要り、`timestamp` から 90 日で CI が落ちる。`products` の `@id` は `pkg:oci/<名>@sha256:<64 桁の digest>`(`?repository_url=<registry>/<path>` は付けてよい)だけで、image の digest を名指す(版なし・tag・素の字は落ちる)。`subcomponents`・`aliases` は書けず(Grype が見ぬ・効く範囲は image の全 package)、`BUILDS` の image は digest が無いゆえ例外にできぬ(書き方は `.github/workflows/README.md`)
 - lock file は追跡する。image は `name:tag@sha256:<digest>` で固定する
 - 雛形に監査の無い言語の定義を置くと、依存の監査は落ちる作り。監査を `scripts/ci/` に足してから入れる
 - workflow の `secrets.` の参照を足さぬ(repository secrets は 0)

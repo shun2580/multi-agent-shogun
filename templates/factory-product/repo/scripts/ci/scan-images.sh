@@ -10,8 +10,12 @@
 #
 # The exceptions, the OpenVEX document .github/image-scan.openvex.json, are checked first
 # (scripts/ci/check-image-exceptions.sh) and then given to Grype with --vex. A statement of status not_affected that
-# matches a finding takes it out of the failure; the finding is still listed, marked as excepted. A statement matches
-# by what Grype reads as the product: see .github/workflows/README.md.
+# matches a finding takes it out of the failure; the finding is still listed, marked as excepted. A statement names the
+# image by its digest (pkg:oci/<name>@sha256:<digest>, which the exceptions check enforces), and a finding is excepted
+# only when the digest of the image that was scanned is one the statement names: whatever Grype itself matched, a
+# statement does not cover another image. An image the scan builds (BUILDS) has no digest to name, so nothing excepts
+# its findings. With no --image, a statement that names the digest of no scanned image fails the scan: it would
+# except nothing.
 #
 # Grype is the release archive of the version below, checked against its sha256; it needs no account. Its
 # vulnerability database is downloaded anew by every run (it has to be current, so it has no fixed digest). The images
@@ -26,7 +30,8 @@
 # Needs bash, git, curl, tar, sha256sum, python3 and Docker on a linux x86_64 host, and several GB of free disk space
 # in TMPDIR for the database.
 # Exit status: 0 the scan completed and found no vulnerability of severity Critical for which a fixed version is
-# published, exceptions aside; 1 it found one, or the exceptions document did not pass; 2 usage, or the scan could not be
+# published, exceptions aside; 1 it found one, the exceptions document did not pass, or a statement names no scanned
+# image; 2 usage, or the scan could not be
 # completed (the Grype archive or the database cannot be downloaded, the archive does not match its sha256, an image
 # cannot be pulled, built or scanned).
 set -euo pipefail
@@ -135,6 +140,7 @@ echo "$NAME: Grype $SCANNER_VERSION, vulnerability database built $built"
 : >"$work/findings.tsv"
 : >"$work/scanned.tsv"
 : >"$work/used.tsv"
+: >"$work/digests.txt"
 incomplete=()
 
 not_done() {
@@ -142,38 +148,46 @@ not_done() {
     echo "::error::$NAME: $1"
 }
 
-# scan <reference in the local Docker> <name in the output and in the exceptions>
+# scan <reference in the local Docker> <name in the output> [<the digest the reference is pinned to>]
 scan() {
-    local reference=$1 label=$2
+    local reference=$1 label=$2 digest=${3:-}
+    [ -z "$digest" ] || printf '%s\n' "$digest" >>"$work/digests.txt"
     if ! grype "docker:$reference" --vex "$work/vex.json" -o json --file "$work/result.json" >"$work/scan.log" 2>&1; then
         tail -n 30 "$work/scan.log" >&2
         not_done "the image could not be scanned: $label"
         return 0
     fi
-    if python3 -I - "$work/result.json" "$label" "$work" <<'PYTHON'
+    if python3 -I - "$work/result.json" "$label" "$work" "$digest" <<'PYTHON'
 import json
 import sys
 
-result, label, work = sys.argv[1:4]
+result, label, work, digest = sys.argv[1:5]
 with open(result, encoding="utf-8") as handle:
     document = json.load(handle)
 expires = {}
 with open(work + "/exceptions.tsv", encoding="utf-8") as handle:
     for line in handle:
-        identifier, last = line.rstrip("\n").split("\t")
-        expires[identifier] = min(last, expires.get(identifier, last))
+        identifier, named, last = line.rstrip("\n").split("\t")
+        expires[identifier, named] = min(last, expires.get((identifier, named), last))
+
+
+def set_aside_by_statement(match):
+    """Grype set the match aside by a statement of the exceptions document; it names that in a rule of its own."""
+    return any(rule.get("vex-status") == "not_affected" for rule in match.get("appliedIgnoreRules") or [])
 
 
 def by_statement(match):
-    """The statement of the exceptions document that set the match aside; Grype names it in a rule of its own."""
-    return any(rule.get("vex-status") == "not_affected" and match["vulnerability"]["id"] in expires
-               for rule in match.get("appliedIgnoreRules") or [])
+    """The same, and a statement names the digest of this image for this vulnerability. An image without a digest
+    (a built one) is never covered."""
+    return set_aside_by_statement(match) and (match["vulnerability"]["id"], digest) in expires
 
 
 matches = [(match, "", False) for match in document["matches"]]
 for match in document.get("ignoredMatches") or []:
     if by_statement(match):
-        matches.append((match, " (excepted until %s)" % expires[match["vulnerability"]["id"]], True))
+        matches.append((match, " (excepted until %s)" % expires[match["vulnerability"]["id"], digest], True))
+    elif set_aside_by_statement(match):
+        matches.append((match, " (set aside by a statement that does not name this image)", False))
     else:
         matches.append((match, " (set aside by a default rule of Grype)", False))
 excepted = {match["vulnerability"]["id"] for match, _, covered in matches if covered}
@@ -199,7 +213,7 @@ with open(work + "/scanned.tsv", "a", encoding="utf-8") as handle:
     handle.write("%s\t%d\t%d\t%d\n" % (label, len(rows) - critical, critical, blocking))
 with open(work + "/used.tsv", "a", encoding="utf-8") as handle:
     for identifier in sorted(excepted):
-        handle.write("%s\t%s\n" % (identifier, label))
+        handle.write("%s\t%s\n" % (identifier, digest))
 print("scan-images: scanned %s: High %d, Critical %d (blocking: %d)" % (label, len(rows) - critical, critical, blocking))
 PYTHON
     then :; else not_done "the result of the scan could not be read: $label"; fi
@@ -208,7 +222,9 @@ PYTHON
 for reference in "${refs[@]}"; do
     echo "$NAME: pulling $reference"
     if docker pull --quiet "$reference" >"$work/pull.log" 2>&1; then
-        scan "$reference" "$reference"
+        digest=""
+        [[ $reference =~ @(sha256:[0-9a-f]{64})$ ]] && digest=${BASH_REMATCH[1]}
+        scan "$reference" "$reference" "$digest"
     else
         tail -n 10 "$work/pull.log" >&2
         not_done "the image could not be pulled: $reference"
@@ -273,11 +289,17 @@ with open(work + "/summary.md", "w", encoding="utf-8") as handle:
     handle.write("```\n")
 PYTHON
 
-# A statement that matches no finding can be removed.
+# A statement for an image that was not scanned excepts nothing: it fails the scan. A statement that matches no finding
+# can be removed.
+unnamed=0
 if [ -z "$only" ] && [ ${#incomplete[@]} -eq 0 ]; then
-    while IFS=$'\t' read -r identifier _; do
-        cut -f1 "$work/used.tsv" | grep -qxF -- "$identifier" ||
-            echo "::warning::$NAME: the statement for $identifier matches no finding"
+    while IFS=$'\t' read -r identifier named _; do
+        if ! grep -qxF -- "$named" "$work/digests.txt"; then
+            echo "::error file=$VEX_FILE::$NAME: the statement for $identifier names the image $named, which no scanned image has; remove it, or write the digest the repository now uses (an image of BUILDS has no digest to name)"
+            unnamed=$((unnamed + 1))
+        elif ! grep -qxF -- "$identifier"$'\t'"$named" "$work/used.tsv"; then
+            echo "::warning::$NAME: the statement for $identifier and the image $named matches no finding"
+        fi
     done <"$work/exceptions.tsv"
 fi
 
@@ -298,6 +320,9 @@ if [ ${#incomplete[@]} -gt 0 ]; then
 fi
 if [ "$blocking" -gt 0 ]; then
     echo "::error::$NAME: vulnerabilities of severity Critical with a published fix: $blocking (see the list above)"
-    exit 1
 fi
+if [ "$unnamed" -gt 0 ]; then
+    echo "::error::$NAME: $unnamed statement(s) name no scanned image (see above)"
+fi
+[ "$blocking" -eq 0 ] && [ "$unnamed" -eq 0 ] || exit 1
 echo "$NAME: no vulnerability of severity Critical with a published fix, exceptions aside"

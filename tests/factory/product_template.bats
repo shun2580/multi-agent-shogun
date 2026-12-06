@@ -16,6 +16,9 @@ setup() {
     PRODUCT="$TPL/repo"
     WORKFLOWS="$PRODUCT/.github/workflows"
     GATE="$REPO/scripts/githooks/common/leak_gate.py"
+    # 試験の image の digest(64 桁の 16 進)。A は statement が名指す物、B は別の image の物
+    DIGEST_A="sha256:$(printf 'a%.0s' $(seq 64))"
+    DIGEST_B="sha256:$(printf 'b%.0s' $(seq 64))"
 }
 
 # workflow の守りの形を見る。引数: workflow の dir。違反を 1 行ずつ出し、違反があれば 1。
@@ -395,12 +398,12 @@ run_check() {
 # 試験用の OpenVEX の文書を書く。引数: 写し、statement の欄を替える python の式(s=statement, d=文書。省略で替えぬ)。
 # 基の statement は有効で、timestamp は今から 1 日前。
 write_vex() {
-    python3 - "$1" "${2:-pass}" <<'PY'
+    python3 - "$1" "${2:-pass}" "$DIGEST_A" "$DIGEST_B" <<'PY'
 import datetime
 import json
 import sys
 
-work, change = sys.argv[1:3]
+work, change, DIGEST_A, DIGEST_B = sys.argv[1:5]
 now = datetime.datetime.now(datetime.timezone.utc)
 
 
@@ -410,7 +413,7 @@ def ago(days):
 
 s = {
     "vulnerability": {"name": "CVE-0000-00000"},
-    "products": [{"@id": "pkg:oci/app", "subcomponents": [{"@id": "pkg:deb/debian/zlib1g"}]}],
+    "products": [{"@id": "pkg:oci/app@" + DIGEST_A}],
     "status": "not_affected",
     "justification": "vulnerable_code_not_present",
     "impact_statement": "The affected function is not compiled into this build.",
@@ -511,6 +514,20 @@ PY
     [[ "$output" == *"5 valid exception(s)"* ]]
 }
 
+@test "7b2) digest つきの purl は通る(repository_url は付けても付けなくてもよく、1 つの statement に複数の image も)" {
+    local work
+    work="$(make_product)"
+    write_vex "$work" "s['products'] = [{'@id': 'pkg:oci/app@' + DIGEST_A + '?repository_url=docker.io/library/app'}, {'@id': 'pkg:oci/tool@' + DIGEST_B}]"
+    run run_check "$work" check-image-exceptions.sh --out="$BATS_TEST_TMPDIR/rows.tsv"
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"1 valid exception(s)"* ]]
+    # 脆弱性 × image ごとに 1 行: id・digest・最後の日
+    [ "$(wc -l <"$BATS_TEST_TMPDIR/rows.tsv")" -eq 2 ]
+    cut -f1,2 "$BATS_TEST_TMPDIR/rows.tsv" | grep -qxF "$(printf 'CVE-0000-00000\t%s' "$DIGEST_A")"
+    cut -f1,2 "$BATS_TEST_TMPDIR/rows.tsv" | grep -qxF "$(printf 'CVE-0000-00000\t%s' "$DIGEST_B")"
+}
+
 @test "7c) 期限(timestamp から 90 日)の近い statement は警告、過ぎた statement は落ちる(検査と走査の両方)" {
     local work
     work="$(make_product)"
@@ -570,7 +587,22 @@ vulnerability without a name|s['vulnerability'] = {}|lacks vulnerability.name
 products missing|del s['products']|lists no product
 products empty|s['products'] = []|lists no product
 product without @id|s['products'] = [{}]|a product lacks @id
-subcomponent without @id|s['products'] = [{'@id': 'pkg:oci/app', 'subcomponents': [{}]}]|a subcomponent lacks @id
+product with subcomponents|s['products'] = [{'@id': 'pkg:oci/app@' + DIGEST_A, 'subcomponents': [{'@id': 'pkg:deb/debian/zlib1g'}]}]|a product has subcomponents
+product with identifiers|s['products'] = [{'@id': 'pkg:oci/app@' + DIGEST_A, 'identifiers': {'purl': 'pkg:oci/app'}}]|a product has the key identifiers
+product with hashes|s['products'] = [{'@id': 'pkg:oci/app@' + DIGEST_A, 'hashes': {'sha-256': 'x'}}]|a product has the key hashes
+statement with subcomponents|s['subcomponents'] = [{'@id': 'pkg:deb/debian/zlib1g'}]|subcomponents are not accepted
+statement with aliases|s['aliases'] = ['CVE-0000-00001']|aliases are not accepted
+vulnerability with aliases|s['vulnerability']['aliases'] = ['CVE-0000-00001']|aliases are not accepted
+product without a version|s['products'] = [{'@id': 'pkg:oci/app'}]|is not of the form pkg:oci/<name>@sha256:
+product with a tag|s['products'] = [{'@id': 'pkg:oci/app@1.2.3'}]|is not of the form pkg:oci/<name>@sha256:
+product with a tag and a repository|s['products'] = [{'@id': 'pkg:oci/app@1.2.3?repository_url=docker.io/library/app'}]|is not of the form pkg:oci/<name>@sha256:
+product as a plain reference|s['products'] = [{'@id': 'docker.io/library/app@' + DIGEST_A}]|is not of the form pkg:oci/<name>@sha256:
+product as a digest alone|s['products'] = [{'@id': DIGEST_A}]|is not of the form pkg:oci/<name>@sha256:
+product with a short digest|s['products'] = [{'@id': 'pkg:oci/app@sha256:' + 'a' * 63}]|is not of the form pkg:oci/<name>@sha256:
+product with a capital letter in the digest|s['products'] = [{'@id': 'pkg:oci/app@sha256:' + 'A' * 64}]|is not of the form pkg:oci/<name>@sha256:
+product with another qualifier|s['products'] = [{'@id': 'pkg:oci/app@' + DIGEST_A + '?tag=1'}]|is not of the form pkg:oci/<name>@sha256:
+product with a trailing space|s['products'] = [{'@id': 'pkg:oci/app@' + DIGEST_A + ' '}]|is not of the form pkg:oci/<name>@sha256:
+one bad product among good ones|s['products'] = [{'@id': 'pkg:oci/app@' + DIGEST_A}, {'@id': 'pkg:oci/app'}]|is not of the form pkg:oci/<name>@sha256:
 statement not an object|d['statements'] = ['CVE-0000-00000']|is not an object
 statements not a list|d['statements'] = {}|statements has to be a list
 statements missing|del d['statements']|statements has to be a list
@@ -621,8 +653,8 @@ CASES
 
 # 偽の道具で scan-images.sh を --image つきで走らせる。引数: 写し、Grype の結果の fixture。
 # curl・sha256sum・uname・docker を偽にし、偽の grype が引数と --vex の文書を STUB_LOG に残す。網も Docker も使わぬ。
-run_scan() {
-    local work="$1" result="$2" stubs="$BATS_TEST_TMPDIR/stubs"
+make_stubs() {
+    local stubs="$BATS_TEST_TMPDIR/stubs"
     mkdir -p "$stubs/pack"
     cat > "$stubs/pack/grype" <<'SH'
 #!/usr/bin/env bash
@@ -655,8 +687,20 @@ SH
     chmod +x "$stubs/curl" "$stubs/sha256sum" "$stubs/docker" "$stubs/uname"
     : > "$BATS_TEST_TMPDIR/grype.log"
     rm -f "$BATS_TEST_TMPDIR/grype.log.vex"
+}
+
+# 引数: 写し、Grype の結果の fixture、scan-images.sh への引数(省略で --image=<digest A の参照>、--full で引数なしの全体の走査)
+run_scan() {
+    local work="$1" result="$2" stubs="$BATS_TEST_TMPDIR/stubs"
+    shift 2
+    if [ "${1:-}" = "--full" ]; then
+        set --
+    elif [ $# -eq 0 ]; then
+        set -- --image="${SCAN_REF:-registry.example/app:1@$DIGEST_A}"
+    fi
+    make_stubs
     PATH="$stubs:$PATH" STUB_PACK="$stubs/pack" STUB_LOG="$BATS_TEST_TMPDIR/grype.log" STUB_RESULT="$result" \
-        run_check "$work" scan-images.sh --image=registry.example/app:1
+        run_check "$work" scan-images.sh "$@"
 }
 
 # Grype の結果の fixture を書く。引数: file、matches と ignoredMatches の中身(python の式 2 つ)
@@ -747,6 +791,84 @@ PY
     [ "$status" -eq 1 ]
     [[ "$output" == *"only not_affected is accepted"* ]]
     [ ! -s "$BATS_TEST_TMPDIR/grype.log" ]
+}
+
+@test "7i) 走査: statement が名指す digest と走査した image の digest が合わねば、Grype が黙らせても数えて落とす" {
+    local work
+    work="$(make_product)"
+    write_vex "$work"
+    write_result "$BATS_TEST_TMPDIR/silenced.json" "[]" "[finding('CVE-0000-00000', 'Critical', True, vex)]"
+    # 別の image(digest B)を走査: statement は digest A を名指す
+    SCAN_REF="registry.example/app:1@$DIGEST_B" run run_scan "$work" "$BATS_TEST_TMPDIR/silenced.json"
+    echo "$output"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"set aside by a statement that does not name this image"* ]]
+    [[ "$output" == *"(blocking: 1)"* ]]
+    # digest の無い参照(tag だけ)も同じ
+    SCAN_REF="registry.example/app:1" run run_scan "$work" "$BATS_TEST_TMPDIR/silenced.json"
+    echo "$output"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"(blocking: 1)"* ]]
+    # 別の脆弱性の statement は、同じ image の他の脆弱性を黙らせぬ
+    write_result "$BATS_TEST_TMPDIR/other.json" "[]" "[finding('CVE-0000-00009', 'Critical', True, vex)]"
+    run run_scan "$work" "$BATS_TEST_TMPDIR/other.json"
+    echo "$output"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"(blocking: 1)"* ]]
+    # 合えば通る
+    run run_scan "$work" "$BATS_TEST_TMPDIR/silenced.json"
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"excepted until"* ]]
+}
+
+# 全体の走査(--image なし)を偽の道具で走らせる。引数: 写し、Grype の結果の fixture、compose の image の行。
+run_full_scan() {
+    local work="$1" result="$2" image="$3"
+    printf 'services:\n  app:\n    image: %s\n' "$image" > "$work/compose.yaml"
+    GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 git -C "$work" add -f compose.yaml
+    run_scan "$work" "$result" --full
+}
+
+@test "7j) 走査(全体): どの走査した image の digest とも合わぬ statement は落ちる。合えば通る" {
+    local work ref="registry.example/app:1@$DIGEST_A"
+    work="$(make_product)"
+    write_vex "$work"
+    write_result "$BATS_TEST_TMPDIR/silenced.json" "[]" "[finding('CVE-0000-00000', 'Critical', True, vex)]"
+    # 走査する image は digest B、statement は digest A: 効かぬ例外を残さず落とす
+    run run_full_scan "$work" "$BATS_TEST_TMPDIR/silenced.json" "registry.example/app:1@$DIGEST_B"
+    echo "$output"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"the statement for CVE-0000-00000 names the image $DIGEST_A, which no scanned image has"* ]]
+    # 合う image: 通る
+    run run_full_scan "$work" "$BATS_TEST_TMPDIR/silenced.json" "$ref"
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"excepted until"* ]]
+    # 合う image だが当たる発見が無い: 通り、警告
+    write_result "$BATS_TEST_TMPDIR/none.json" "[]" "[]"
+    run run_full_scan "$work" "$BATS_TEST_TMPDIR/none.json" "$ref"
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"::warning::scan-images: the statement for CVE-0000-00000 and the image $DIGEST_A matches no finding"* ]]
+}
+
+@test "7k) 走査(全体): BUILDS の image には digest が無く、statement で例外にできぬ" {
+    local work
+    work="$(make_product)"
+    sed -i 's/^BUILDS=()/BUILDS=("app . Dockerfile")/' "$work/scripts/ci/scan-images.sh"
+    printf 'FROM scratch\n' > "$work/Dockerfile"
+    GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 git -C "$work" add -f Dockerfile
+    write_vex "$work"
+    # Grype が(例えば built image の RepoDigest で)黙らせても、数えて落とす
+    write_result "$BATS_TEST_TMPDIR/silenced.json" "[]" "[finding('CVE-0000-00000', 'Critical', True, vex)]"
+    run run_scan "$work" "$BATS_TEST_TMPDIR/silenced.json" --full
+    echo "$output"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"set aside by a statement that does not name this image"* ]]
+    [[ "$output" == *"(blocking: 1)"* ]]
+    [[ "$output" == *"names the image $DIGEST_A, which no scanned image has"* ]]
+    [[ "$output" == *"an image of BUILDS has no digest to name"* ]]
 }
 
 # repo/ の写しだけを持つ使い捨ての repo を作り、共通の関門の scan にかける。引数: 写す元の dir、語の一覧。
