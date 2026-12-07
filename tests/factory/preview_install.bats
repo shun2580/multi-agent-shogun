@@ -114,13 +114,82 @@ PY
   [[ "$output" == *"y-prompts: 2"* ]]
 }
 
-@test "an old token script that still reads the entry is not swapped" {
+@test "an old token script that still reads the entry is not swapped by --add-project: the re-copy line takes it" {
   fresh_root
   sed -i '/schedule_expected/d' "$R/etc/shogun-factory/projects.yaml"
   printf '# an older but working copy\n' >>"$R/usr/local/lib/shogun-factory/issue-token"
   run_tool
   [[ "$output" != *"the token script is swapped"* ]]
-  [[ "$output" == *"diffs: 1  files: projects.yaml"* ]]
+  [[ "$output" == *"diffs: 2  files: projects.yaml, issue-token  scripts: setup-key-boundary.sh  y-prompts: 1"* ]]
+}
+
+# ---- the boundary re-copy route (the token script)
+
+# the installed token script is older than the canonical one but reads the registry
+older_token() { printf '# an older but working copy\n' >>"$R/usr/local/lib/shogun-factory/issue-token"; }
+
+@test "the token script differing alone: listed, with the re-copy line and its y" {
+  fresh_root
+  older_token
+  run_tool --diff
+  [[ "$output" == *"DIFFERS    issue-token              [token]"* ]]
+  [[ "$output" == *"flow: first setup-key-boundary.sh '<.pem path that does not exist>'"*"asks 1 y"*"setup-reviewer.sh has nothing to copy: not needed"* ]]
+  [[ "$output" == *"--- diff: issue-token (DIFFERS)"* ]]
+  [[ "$output" == *"-# an older but working copy"* ]]
+  [[ "$output" == *"diffs: 1  files: issue-token  scripts: setup-key-boundary.sh  y-prompts: 1"* ]]
+}
+
+@test "token, registry and a reviewer file differing: the boundary line first, then the reviewer line, two y" {
+  fresh_root
+  older_token
+  printf '# old line\n' >>"$R/usr/local/lib/shogun-factory/review-gh"
+  sed -i '/schedule_expected/d' "$R/etc/shogun-factory/projects.yaml"
+  run_tool
+  [[ "$output" == *"flow: first setup-key-boundary.sh"*"then setup-reviewer.sh asks 1 y"* ]]
+  [[ "$output" != *"--add-project"* ]]
+  [[ "$output" == *"diffs: 3  files: review-gh, projects.yaml, issue-token  scripts: setup-key-boundary.sh, setup-reviewer.sh  y-prompts: 2"* ]]
+}
+
+@test "the token script the same: no token row and no re-copy line" {
+  fresh_root
+  run_tool --diff
+  [[ "$output" != *"issue-token"* ]]
+  [[ "$output" != *"flow: first"* ]]
+  [[ "$output" == *"diffs: 0  files: -  scripts: -  y-prompts: 0"* ]]
+  printf 'x\n' >>"$R/usr/local/lib/shogun-factory/review-run"
+  sed -i '/schedule_expected/d' "$R/etc/shogun-factory/projects.yaml"
+  run_tool
+  [[ "$output" != *"issue-token"* ]]
+  [[ "$output" != *"flow: first"* ]]
+  [[ "$output" == *"diffs: 2  files: review-run, projects.yaml  scripts: setup-reviewer.sh, setup-key-boundary.sh  y-prompts: 2"* ]]
+}
+
+@test "the re-copy line writes a missing issuer config, and leaves an existing one alone" {
+  fresh_root
+  older_token
+  printf 'APP_ID=123\n' >>"$R/etc/shogun-factory/issue-token.conf"
+  run_tool
+  [[ "$output" == *"diffs: 1  files: issue-token  scripts"* ]]
+  rm -- "$R/etc/shogun-factory/issue-token.conf"
+  run_tool
+  [[ "$output" == *"new        issue-token.conf         [boundary]"* ]]
+  [[ "$output" == *"diffs: 2  files: issue-token, issue-token.conf  scripts: setup-key-boundary.sh  y-prompts: 1"* ]]
+}
+
+@test "an unreadable token script stops the run" {
+  fresh_root
+  chmod 000 "$R/usr/local/lib/shogun-factory/issue-token"
+  run -3 "$TOOL" --root "$R" --agent-user alice --host box1
+  chmod 755 "$R/usr/local/lib/shogun-factory/issue-token"
+  [[ "$output" == *"STOP: cannot read (permission)"* ]]
+  [[ "$output" != *"diffs:"* ]]
+}
+
+@test "the token script missing: the boundary is not installed, stop" {
+  fresh_root
+  rm -- "$R/usr/local/lib/shogun-factory/issue-token"
+  run -2 "$TOOL" --root "$R" --agent-user alice --host box1
+  [[ "$output" == *"the key boundary is not installed (no token script)"* ]]
 }
 
 @test "an unreadable file stops the run (nothing is taken as equal)" {
@@ -228,4 +297,21 @@ fixture_repo() {
   [[ "$output" == *"same       review-gh.conf"* ]]
   [[ "$output" == *"same       review-run.conf"* ]]
   [[ "$output" == *"same       projects.yaml"* || "$output" == *"registry copy is the same"* ]]
+}
+
+@test "a second confirm in the boundary script's main is counted on the re-copy line" {
+  fresh_root
+  fixture_repo
+  older_token
+  sed -i '/^main() {/,/^}/ s/^    confirm$/    confirm\n    confirm/' "$F/scripts/factory/setup-key-boundary.sh"
+  run -0 "$TOOL" --repo "$F" --root "$R" --agent-user alice --host box1
+  [[ "$output" == *"scripts: setup-key-boundary.sh  y-prompts: 2"* ]]
+}
+
+@test "a file the boundary script newly copies is refused, not left out of the foretelling" {
+  fresh_root
+  fixture_repo
+  sed -i '/^apply_files() {/,/^}/ s/^    say "OK 5 \$REG"$/    install -m 0644 -o root -g root "$TMP\/extra" "$EXTRA"\n&/' "$F/scripts/factory/setup-key-boundary.sh"
+  run -2 "$TOOL" --repo "$F" --root "$R" --agent-user alice --host box1
+  [[ "$output" == *"copies something else than this tool compares: extra -> EXTRA"* ]]
 }

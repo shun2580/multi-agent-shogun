@@ -10,11 +10,19 @@ the canonical tree, not by the commit log. This tool does the same comparison
 read-only, so the person who types the sudo line knows beforehand which files
 will differ, which script will be called and how many `y` prompts come.
 
+Two routes are compared. The reviewer line (setup-reviewer.sh) copies its own
+files and, when the registry copy differs, calls the boundary script with
+--add-project, which swaps the token script only if the installed one cannot
+read the project's entry. A token script that differs in any other way is put
+in place only by the boundary re-copy line (setup-key-boundary.sh <.pem path>),
+so that line is then foretold too, to be typed first.
+
 What is derived from the scripts (no hand-kept list): the files copied
-(LIB_FILES), the two generated config files (their heredocs and the
-assignments they use), the registry copy and its source, the project id the
-registry copy is installed for, the check that decides whether the token
-script is swapped too, and the number of `confirm` calls.
+(LIB_FILES), the generated config files (their heredocs and the assignments
+they use), the registry copy and its source, the project id the registry copy
+is installed for, the check that decides whether the token script is swapped,
+and the number of `confirm` calls. The files the re-copy line puts in place are
+read from its apply_files; a file this tool does not know there stops the run.
 
 What is never read: the leak-words file (a values file) and any key. Only its
 name is listed, as "cannot be foretold". sudoers files are generated and root
@@ -126,6 +134,23 @@ def single_quoted_var(text, name):
     return m.group(1)
 
 
+def recopy_targets(text):
+    """(draft name, target variable) of every file apply_files of the boundary script copies."""
+    body = func_body(text, "apply_files").replace("\\\n", " ")
+    out = set()
+    for line in body.splitlines():
+        words = line.split()
+        if not words or words[0] not in ("install", "cp", "mv", "ln", "tee"):
+            continue
+        if words[:2] == ["install", "-d"]:
+            continue
+        m = re.fullmatch(r'\s*install -m \d+ -o root -g root "\$TMP/([^"]+)" "\$([A-Z_]+)"', line)
+        if not m:
+            raise Stop("a copy line in apply_files is not understood: %s" % line.strip())
+        out.add((m.group(1), m.group(2)))
+    return out
+
+
 def count_confirms(text, fname):
     n = len(re.findall(r"^\s+confirm\s*$", func_body(text, fname), re.M))
     return n
@@ -200,8 +225,22 @@ def main(argv):
         raise Stop("setup-reviewer.sh no longer calls the boundary script on a registry difference")
     y_reviewer = count_confirms(sr, "main")
     y_boundary = count_confirms(kb, "run_add_project")
-    if y_reviewer < 1 or y_boundary < 1:
-        raise Stop("could not count the confirm prompts (reviewer %d, boundary %d)" % (y_reviewer, y_boundary))
+    y_recopy = count_confirms(kb, "main")
+    if y_reviewer < 1 or y_boundary < 1 or y_recopy < 1:
+        raise Stop("could not count the confirm prompts (reviewer %d, add-project %d, re-copy %d)"
+                   % (y_reviewer, y_boundary, y_recopy))
+    if not re.search(r"^\s+apply_files\s*$", func_body(kb, "main"), re.M):
+        raise Stop("setup-key-boundary.sh main no longer calls apply_files")
+    known = {("issue-token", "TOKEN_BIN"), ("issue-token.conf", "CONF"), ("projects.yaml", "REG")}
+    copied = recopy_targets(kb)
+    if copied != known:
+        raise Stop("setup-key-boundary.sh apply_files copies something else than this tool compares: %s"
+                   % ", ".join(sorted("%s -> %s" % c for c in copied ^ known)))
+    conf_name = re.search(r'^\s*CONF="\$ETC_DIR/([^"]+)"', kb, re.M)
+    if not conf_name:
+        raise Stop("CONF not found in setup-key-boundary.sh")
+    conf_inst = "%s/%s" % (os.path.dirname(reg_inst), conf_name.group(1))
+    conf_new = expand(heredoc(kb, "conf_template"), kenv).encode()
 
     # ---- generated config files
     try:
@@ -246,14 +285,18 @@ def main(argv):
     if tok_new is None:
         raise Stop("canonical token script missing: %s" % tok_src)
 
+    reg_entry = (reg_label, root + reg_inst, reg_new, "registry")
+    tok_entry = (os.path.basename(tok_inst), root + tok_inst, tok_new, "token")
+    conf_entry = (conf_name.group(1), root + conf_inst, conf_new, "boundary")
+
     if emit is not None:
-        for _label, path, b, _kind in entries + [(reg_label, root + reg_inst, reg_new, "registry"),
-                                                  (os.path.basename(tok_inst), root + tok_inst, tok_new, "token")]:
+        built = entries + [reg_entry, tok_entry, conf_entry]
+        for _label, path, b, _kind in built:
             dst = emit + path[len(root):]
             os.makedirs(os.path.dirname(dst), exist_ok=True)
             with open(dst, "wb") as f:
                 f.write(b)
-        print("emitted %d files under %s" % (len(entries) + 2, emit))
+        print("emitted %d files under %s" % (len(built), emit))
         return 0
 
     reg_old = read_bytes(root + reg_inst)
@@ -261,26 +304,33 @@ def main(argv):
         raise Stop("the key boundary is not installed (no registry copy): %s" % (root + reg_inst))
     reg_differs = reg_old != reg_new
     if reg_differs:
-        entries.append((reg_label, root + reg_inst, reg_new, "registry"))
+        entries.append(reg_entry)
 
-    # the token script is swapped only when the installed one cannot read the project's entry
-    scripts = [os.path.basename(sr_path)]
-    token_swapped = False
-    if reg_differs:
-        scripts.append(os.path.basename(kb_path))
+    # the token script. The reviewer line swaps it only through --add-project, and only
+    # when the installed one cannot read the project's entry. Any other difference stays
+    # unless the boundary re-copy line is typed as well.
+    token_swapped = recopy = False
+    try:
         tok_old = read_bytes(root + tok_inst)
+    except Stop:
+        entries.append(tok_entry)  # the compare below reports it as unreadable
+    else:
         if tok_old is None:
             raise Stop("the key boundary is not installed (no token script): %s" % (root + tok_inst))
         if tok_old != tok_new:
-            reader = single_quoted_var(kb, "REGISTRY_PY")
-            with tempfile.NamedTemporaryFile("wb") as tf:
-                tf.write(reg_new)
-                tf.flush()
-                r = subprocess.run([sys.executable, "-I", "-c", reader, root + tok_inst, tf.name, project],
-                                   stdin=subprocess.DEVNULL, capture_output=True, text=True)
-            if r.returncode != 0:
-                token_swapped = True
-                entries.append((os.path.basename(tok_inst), root + tok_inst, tok_new, "token"))
+            entries.append(tok_entry)
+            if reg_differs:
+                reader = single_quoted_var(kb, "REGISTRY_PY")
+                with tempfile.NamedTemporaryFile("wb") as tf:
+                    tf.write(reg_new)
+                    tf.flush()
+                    r = subprocess.run([sys.executable, "-I", "-c", reader, root + tok_inst, tf.name, project],
+                                       stdin=subprocess.DEVNULL, capture_output=True, text=True)
+                token_swapped = r.returncode != 0
+            recopy = not token_swapped
+    # the re-copy line writes the issuer config only when there is none
+    if recopy and not os.path.lexists(root + conf_inst):
+        entries.append(conf_entry)
 
     # ---- compare
     diffs, rows, unreadable = [], [], []
@@ -301,12 +351,26 @@ def main(argv):
             diffs.append((label, state, old, new, kind))
         rows.append((label, state, sha(old) if old is not None else None, sha(new), kind))
 
+    reviewer_differs = any(d[4] in ("file", "generated") for d in diffs)
+    sr_name, kb_name = os.path.basename(sr_path), os.path.basename(kb_path)
     print("preview-install  repo=%s  root=%s" % (repo, root or "(real paths)"))
-    print("flow: %s asks %d y; %s%s" % (
-        scripts[0], y_reviewer,
-        ("%s --add-project %s asks %d more y (registry copy differs)" % (scripts[1], project, y_boundary)) if reg_differs
-        else "registry copy is the same: the boundary script is not called",
-        ("; the token script is swapped too (the installed one cannot read the %s entry)" % project) if token_swapped else ""))
+    if recopy:
+        scripts = [kb_name] + ([sr_name] if reviewer_differs else [])
+        ys = y_recopy + (y_reviewer if reviewer_differs else 0)
+        print("flow: first %s '<.pem path that does not exist>' (the installed key is kept) asks %d y "
+              "(the token script differs and the reviewer line would not copy it); %s" % (
+                  kb_name, y_recopy,
+                  ("then %s asks %d y (the registry copy is the same by then: the boundary script is not called from it)"
+                   % (sr_name, y_reviewer)) if reviewer_differs
+                  else "%s has nothing to copy: not needed" % sr_name))
+    else:
+        scripts = [sr_name] + ([kb_name] if reg_differs else [])
+        ys = y_reviewer + (y_boundary if reg_differs else 0)
+        print("flow: %s asks %d y; %s%s" % (
+            sr_name, y_reviewer,
+            ("%s --add-project %s asks %d more y (registry copy differs)" % (kb_name, project, y_boundary)) if reg_differs
+            else "registry copy is the same: the boundary script is not called",
+            ("; the token script is swapped too (the installed one cannot read the %s entry)" % project) if token_swapped else ""))
     for label, state, so, sn, kind in rows:
         print("  %-10s %-24s %s" % (state, label, "[%s]" % kind if kind != "file" else ""))
     print("  not compared: %s (the values file: never opened, name only; whether it differs cannot be foretold; no y depends on it)"
@@ -333,7 +397,6 @@ def main(argv):
                 continue
             sys.stdout.writelines(difflib.unified_diff(a, b, "installed", "canonical", n=2))
 
-    ys = y_reviewer + (y_boundary if reg_differs else 0)
     names = [d[0] for d in diffs]
     print("")
     if not diffs:

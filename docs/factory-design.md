@@ -710,7 +710,7 @@ V1〜V5 が殿の決めの 3 つの既定の確かめで、V6〜V9 は陣の足�
 | 段階 6(AI レビュー): 済 2026-12-04(殿の手 3 つ済=試験の契約 #4 に `approved`・観点表の PR #6 はマージ済で試験の PR #7・#8 も出た・main の必須チェックは `ci`・`security`・`ai-review`。詳しくは「段階と受け入れ条件」の節の段階 6) | —(済) |
 | 観点表(`docs/review-checklist.md`)の共通の部分(Verdict・Contract・Security・Dependencies)と製品ごとの節(peak-sim なら What peak-sim promises)を分け、製品を足す時の雛形に共通の部分を置くかを、段階 9 の前に決める(殿の差し戻し 2026-12-04 で観点表を OWASP Top 10 の 2025 年版に組み直した時に挙がった)。 | 陣(陣で決める。製品の観点表を変える PR は CODEOWNERS ゆえ殿の承認) |
 | 契約 #10 と修正版つき Critical 63 件の版上げは、基盤を整えた後に peak-sim の修正として流す(走査の結果 `queue/reports/cmd387_scan63.md`・材料 `queue/reports/cmd385_*.md`。版上げの契約の下書きは起票せず手元) (2026-12-06 済: 版上げは契約 #15(PR #16)、走査は契約 #10(PR #36)でマージした) | —(済) |
-| `scripts/factory/preview-install` は、鍵の境界の写し直し(`setup-key-boundary.sh`)で入る `issue-token` の差を予告に並べぬ(審の道だけを見る。2026-12-07 は手の比べで添えた)。直す作り: 鍵の境界の写し直しの道も比べ、`issue-token` の差と `y` の数を予告に並べる。次に鍵の境界の写し直しを殿へ渡す前に足す(cmd_395・qc_395ao、`mandate/open_caveats.md`、殿の命 factory96) | 陣 |
+| `scripts/factory/preview-install` は、鍵の境界の写し直し(`setup-key-boundary.sh`)で入る `issue-token` の差を予告に並べぬ(審の道だけを見る。2026-12-07 は手の比べで添えた)。直す作り: 鍵の境界の写し直しの道も比べ、`issue-token` の差と `y` の数を予告に並べる。次に鍵の境界の写し直しを殿へ渡す前に足す(cmd_395・qc_395ao、`mandate/open_caveats.md`、殿の命 factory96) (2026-12-08 済: cmd_414。`issue-token` に審の行で入らぬ差がある時は、差の行と、先に打つ鍵の境界の写し直しの行・その `y` の数を予告に並べ、終わりの 1 行にも数える) | —(済) |
 
 ### 戻し方
 

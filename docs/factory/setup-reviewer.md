@@ -47,7 +47,7 @@ CI の照らし(`ci-attest`)を足す打ち直しと必須は、この表の後�
    cd ~/projects/multi-agent-shogun && scripts/factory/preview-install
    ```
 
-   出るのは、差が出る file(正本の路 → 据え付け先の路)・呼ばれる script・`y` の問いの数、そして終わりの 1 行の要約(`diffs: N  files: …  scripts: …  y-prompts: N`)。差の中身も見たい時は `--diff` を付ける。**出力を、渡す行の file にそのまま貼る。**
+   出るのは、差が出る file(正本の路 → 据え付け先の路)・呼ばれる script・`y` の問いの数、そして終わりの 1 行の要約(`diffs: N  files: …  scripts: …  y-prompts: N`)。`flow:` の行が `first setup-key-boundary.sh …` の時は、鍵の境界の写し直しの行を先に渡す([setup-key-boundary.md](setup-key-boundary.md) の「打つ行を作る時の予告」)。差の中身も見たい時は `--diff` を付ける。**出力を、渡す行の file にそのまま貼る。**
 2. **予告はその出力だけに拠る。** 正本の commit の差・前の行の写し・記憶から足し引きしない。「差が出るのは A と B だけ」と数え上げる文は、出力の file の並びと同じ時だけ書く。
 3. 止める印は「**予告に無い差が出た・予告より多い `y` の問いが出たら、`y` を打たず止めて陣に知らせる**」の形で書く。印に従えば止まる所を、殿が打たされることがないようにする。
 4. `STOP:` の行が出たら(権限などで読めぬ file があれば)、その旨を打つ行にそのまま書き、殿の判じを仰ぐ。権限で読めぬ file は `STOP:` の行と `unreadable: N  -> cannot foretell` が出て終了コード 3 で止まる(同じと見なさぬ)ので、予告は出ぬ。鍵や値の file(内部語の一覧)は中身を読まず、出力の `not compared:` の行に名だけが出る(差の有無は予告できぬ。`y` の数には響かぬ)。予告できぬ file を「同じ」と書かない。
