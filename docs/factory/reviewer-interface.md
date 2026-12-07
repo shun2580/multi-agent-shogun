@@ -74,7 +74,7 @@ PR のレビューを、陣と別の Linux の利用者で、PR ごとに 1 度�
 | `LEAK_IDENTITIES` | 内部語の関門に足す名(`,` 区切り)。S4 が据え付けの時に、sudo を打った利用者の名と host の名を入れる。`leak_gate.runtime_identities()` は `review-gh` の身元(`ghapp-review`)の名しか返さぬため |
 | `STATE_DIR` | `/home/ghapp-review/state` |
 | `READ_PATHS` | 観点表の路(`,` 区切り)。初めは `docs/review-checklist.md` だけ。`read_file` で読める範囲はこの欄で絞らぬ(§3-3 の `read_file`) |
-| `POSTS_PER_HEAD` | `2` |
+| `POSTS_PER_CONTRACT` | `4`(契約 1 件への `post` の数。否 3 回+可 1 回。head を動かしても戻らぬ) |
 | `POSTS_PER_DAY` | `20` |
 | `JOB_TTL_SEC` | `2400` |
 | `APP_BOT_LOGIN` | 審の App の bot の login(`shun2580-factory-reviewer[bot]`)。`ci-attest` の出し手の見分けに使う |
@@ -204,7 +204,7 @@ factory-review ALL = (ghapp-review) NOPASSWD: FACTORY_REVIEW_GH
 | 1 | 拒んだ・GitHub が誤りを返した(`ok: false`) |
 | 2 | 頼みの形の誤り(`error: bad_request`) |
 
-`error` の字: `bad_request`・`bad_ticket`(札が無い・切れた・違う)・`not_allowed`(製品・PR・路の条件に当たらぬ)・`head_moved`・`pr_state`(open でない・マージ済み・fork・作者が違う・base の枝が既定の枝でない・base の枝を一度でも替えた・PR の issue の events が多すぎて終わりまで読めぬ・書き手の App の PR の head の枝が頼みの契約の枝でない)・`gate_leak`(内部語・名・秘密の形)・`limit_head`・`limit_day`・`github_error`・`internal`。`message` に GitHub の返りの本文・鍵・token・照らした字を写さぬ。
+`error` の字: `bad_request`・`bad_ticket`(札が無い・切れた・違う)・`not_allowed`(製品・PR・路の条件に当たらぬ)・`head_moved`・`pr_state`(open でない・マージ済み・fork・作者が違う・base の枝が既定の枝でない・base の枝を一度でも替えた・PR の issue の events が多すぎて終わりまで読めぬ・書き手の App の PR の head の枝が頼みの契約の枝でない)・`gate_leak`(内部語・名・秘密の形)・`limit_contract`(同じ契約への `post` が `POSTS_PER_CONTRACT` に達した)・`limit_head`(照らしの成功の数が head ごとの上限に達した。§9)・`limit_day`・`github_error`・`internal`。`message` に GitHub の返りの本文・鍵・token・照らした字を写さぬ。
 
 ## 3. `review-gh` の op
 
@@ -244,7 +244,7 @@ base の替えの跡(`begin` と `post` の両方で読む。作者を問わぬ)
 3. `comment` は 1〜60000 字。
 4. 内部語の関門: `review_leak_gate.build_rules(LEAK_WORDS_PATH, LEAK_IDENTITIES)` の規則(語・名・秘密の形)が `comment` にも `description` にも当たらぬ。当たった字は返りにも log にも出さぬ。規則を読めぬ時は止まる。
 5. PR を読み直す: open・未マージ・同じ repo・作者の条件・base の枝・書き手の App の PR の枝の番号(札の `issue`)が今も保たれ(§3-1 の `begin` と同じ)、head が札の `head_sha` と同じ(違えば `head_moved`)、issue の events に base の替えの跡が無い(§3-1。読めぬ時も書かぬ。札は使い切らぬ)。
-6. 回数: 同じ `project`・`pr`・`head_sha` への `post` が `POSTS_PER_HEAD` 未満で、その日(JST の暦の日)の `post` が `POSTS_PER_DAY` 未満。**数えるのは書く前**(書きが途中で落ちても 1 回に数える=止まる側に倒す)。`counts.lock` を flock で取って読み書きする。
+6. 回数: 同じ契約への `post` が `POSTS_PER_CONTRACT` 未満で、その日(JST の暦の日)の `post` が `POSTS_PER_DAY` 未満。契約の鍵は、書き手の App の PR では `<project>#issue#<札の issue>`(PR の head の枝 `ctr-<N>-…` が札の `issue` に結ばれておる)、Dependabot の PR では issue に結ばれぬゆえ `<project>#pr#<pr>`。head を動かしても、本文を替えても、PR を閉じて同じ契約の別の枝で開き直しても、同じ契約の数は戻らぬ。上限に達した時は `limit_contract`。照らし(§9)の数えは別の帳(`attest_counts.json`)で、head ごとのまま `limit_head` を返す。`counts.json` の形は同じで、`heads` の欄に契約の鍵が並ぶ(前の形の head ごとの行が残っても当たらぬ)。**数えるのは書く前**(書きが途中で落ちても 1 回に数える=止まる側に倒す)。`counts.lock` を flock で取って読み書きする。
 7. 書く: PR のコメント(`POST /repos/<owner>/<repo>/issues/<pr>/comments`)→ `ai-review` の status(`POST /repos/<owner>/<repo>/statuses/<head_sha>`・`context` は `ai-review`)。消す前の `ai-review` の書きの道と同じ順(今の `ai-review` は予行だけで書かぬ)。札の `posted` を真にする。
 
 ### 3-4. 発行

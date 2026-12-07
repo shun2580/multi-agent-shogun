@@ -289,6 +289,7 @@ S7 が通った後(先に外すと、戻しの時に今の App で `ai-review` �
 - 一覧で見る所:
   - 3 番: 差分が出るのは正本を直した file(少なくとも `review-gh` と `review-run`)。見込みは `preview-install` の出力に拠り、そこに無い差分があれば `y` を打たない。`request-attest` は陣の側の包みで、root 持ちの置き場へは写らない。
   - 4 番: `review-gh.conf` に `APP_BOT_LOGIN=shun2580-factory-reviewer[bot]`・`ATTEST_POSTS_PER_HEAD=4`・`ATTEST_POSTS_PER_DAY=100` の 3 行、`review-run.conf` に `ATTEST_RUNS_PER_DAY=200` の 1 行が増える。
+  - 4 番: `review-gh.conf` の `POSTS_PER_HEAD=2` の行が `POSTS_PER_CONTRACT=4` に替わる(契約 1 件への書きの数。前の鍵が残る conf を新しい `review-gh` は読まず止まる=conf と `review-gh` は同じ打ち直しで入れる)。
   - 7 番: sudoers の 2 行は据え付け済みと同じ。
 - 合格の印: 最後の行が `RESULT: PASS`。照らしの形の誤りの頼みに `review-run` が `attest_result` の `bad_request` を返す `PASS` の行が出る(古い `review-run` が残っていれば `FAIL`)。済んだら `sudo -k`。
 
