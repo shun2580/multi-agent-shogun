@@ -173,10 +173,13 @@ PY
 
 @test "--diff prints the changed lines of the files that differ" {
   old_state
+  # the line old_state removed, as the real registry has it now (its value changes over time)
+  line="$(grep -m1 'schedule_expected:' "$REPO/config/projects.yaml")"
+  [ -n "$line" ]
   run_tool --diff
   [[ "$output" == *"--- diff: review-mcp (DIFFERS)"* ]]
   [[ "$output" == *"-# old line"* ]]
-  [[ "$output" == *"+    schedule_expected: false"* ]]
+  [[ "$output" == *"+$line"* ]]
 }
 
 # ---- the tool must follow the scripts, not a list of its own
@@ -185,7 +188,8 @@ PY
 fixture_repo() {
   F="$BASE/repo.$BATS_TEST_NUMBER"
   mkdir -p "$F/scripts/factory" "$F/scripts/githooks/common" "$F/config"
-  cp "$REPO"/scripts/factory/* "$F/scripts/factory/"
+  # files only: a stray __pycache__ directory next to the scripts must not break the copy
+  find "$REPO/scripts/factory" -maxdepth 1 -type f -exec cp -t "$F/scripts/factory/" {} +
   cp "$REPO/scripts/githooks/common/leak_gate.py" "$F/scripts/githooks/common/"
   cp "$REPO/config/projects.yaml" "$REPO/config/settings.yaml" "$F/config/"
 }
