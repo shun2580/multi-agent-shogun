@@ -363,10 +363,16 @@ rules_refused() {
     rules_refused "symlink"
 }
 
-@test "the shipped rules file reads, and its flag is off" {
+@test "the shipped rules file reads, and its flag is on" {
     sed 's/^  peak-sim:/  demo:/' "$REPO/scripts/factory/dark-rules.yaml" > "$RULES"
-    grep -Eq '^enabled: false( |$)' "$REPO/scripts/factory/dark-rules.yaml"
+    grep -Eq '^enabled: true( |$)' "$REPO/scripts/factory/dark-rules.yaml"
     commit_rules
+    judge
+    expect has not_dark G1=ok G2=ok L1=ok
+    # the same file with the flag turned off
+    sed -i 's/^enabled: true/enabled: false/' "$RULES"
+    commit_rules
+    reset_github
     judge
     expect has not_dark G1=ng G2=ok L1=ok
     [[ "$output" == *'"note":"the flag is off"'* ]]

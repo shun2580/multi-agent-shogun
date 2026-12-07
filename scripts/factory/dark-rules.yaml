@@ -1,7 +1,7 @@
 # Rules of the unattended ("dark") merge. Read by the dark-* tools in this directory.
 # Changed only by a commit made by hand; the tools never write this file.
 version: 1
-enabled: false            # the default. Only the plain word true turns it on, after an explicit approval
+enabled: true             # off by default; only the plain word true turns it on, after an explicit approval
 audit_since: ""           # merges after this time are audited; "" means all of them
 daily_merge_limit: 5      # per day (UTC+9), all products together; a first value, not measured
 reviewer:                 # the bot of the review app
