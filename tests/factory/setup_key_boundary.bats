@@ -1471,3 +1471,61 @@ REVIEW_RUN=/usr/local/lib/shogun-factory/review-run
   [ "$status" -eq 1 ]
   [[ "$output" == *"FAIL  発行の呼びのパスワードなしの許可が無い"* ]]
 }
+
+# --- the foretelling (scripts/factory/preview-install --add-project) --------
+
+# the files preview-install reads beside the two this test already copied
+preview_tree() {
+  mkdir -p "$FR/scripts/githooks/common"
+  find "$REPO/scripts/factory" -maxdepth 1 -type f ! -name setup-key-boundary.sh ! -name issue-token \
+    -exec cp -t "$FR/scripts/factory/" {} +
+  cp "$REPO/scripts/githooks/common/leak_gate.py" "$FR/scripts/githooks/common/"
+  printf 'cli:\n  agents:\n    gunshi:\n      model: some-model\n      effort: high\n' > "$FR/config/settings.yaml"
+}
+
+foretell() { # id
+  run /usr/bin/python3 -I "$REPO/scripts/factory/preview-install" --repo "$FR" --root "$R" \
+    --agent-user tester --host box1 --add-project "$1"
+  echo "$output"
+}
+
+@test "preview-install --add-project foretells what --add-project then shows and writes" {
+  two_products
+  preview_tree
+  local before changed told_sha allowed
+  before="$(snapshot | grep -v '^/run ')"
+  foretell new-tool
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"diffs: 2  files: projects.yaml, sudoers  scripts: setup-key-boundary.sh, setup-reviewer.sh  y-prompts: 1"* ]]
+  [ "$(snapshot | grep -v '^/run ')" = "$before" ]
+  told_sha="$(sed -n 's/^  canonical sha256 \([0-9a-f]*\)  projects.yaml$/\1/p' <<< "$output")"
+  allowed="$(sed -n 's/^      + allow: //p' <<< "$output" | sort)"
+  sudoers > "$T/before"
+
+  add new-tool
+  echo "$output"
+  [ "$status" -eq 0 ]
+  [ "$(grep -o 'y で進む' <<< "$output" | wc -l)" -eq 1 ]
+  [[ "$output" == *"正本 sha256: $told_sha"* ]]
+  # the calls added to sudoers are the foretold ones
+  sudoers > "$T/after"
+  [ "$(comm -13 <(grep "^    $TOKEN " "$T/before" | sed 's/^ *//; s/, \\$//' | sort) \
+                <(grep "^    $TOKEN " "$T/after" | sed 's/^ *//; s/, \\$//' | sort))" = "$allowed" ]
+  # and the two foretold files are the only installed files that changed
+  changed="$(diff <(printf '%s\n' "$before") <(snapshot | grep -v '^/run ') | sed -n 's/^> \([^ ]*\) .*/\1/p' | sort | tr '\n' ' ')"
+  [ "$changed" = "/etc/shogun-factory/projects.yaml /etc/sudoers.d/shogun-factory " ]
+}
+
+@test "preview-install --add-project stops where --add-project stops before asking" {
+  two_products
+  preview_tree
+  foretell nowhere
+  [ "$status" -eq 2 ]
+  [[ "$output" == *"STOP: "* ]]
+  add_refused nowhere "nowhere"
+  register stray-tool true "https://github.com/fake-owner/stray.git"
+  foretell new-tool
+  [ "$status" -eq 2 ]
+  [[ "$output" == *"STOP: "*"stray-tool"* ]]
+  add_refused new-tool "stray-tool"
+}

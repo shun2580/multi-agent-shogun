@@ -315,3 +315,185 @@ fixture_repo() {
   run -2 "$TOOL" --repo "$F" --root "$R" --agent-user alice --host box1
   [[ "$output" == *"copies something else than this tool compares: extra -> EXTRA"* ]]
 }
+
+# ---- --add-project: the line that adds a product, and the two --check lines
+#
+# A registry of its own (the real one changes over time) in a copy of the tree,
+# and an installed root built from it before the new product is written in.
+
+add_fixture() {
+  fixture_repo
+  cat >"$F/config/projects.yaml" <<'YAML'
+projects:
+  - id: peak-sim
+    factory: true
+    remote: "https://github.com/fake-owner/fake-repo.git"
+  - id: plain-site
+YAML
+  R="$BASE/root.$BATS_TEST_NUMBER"
+  "$TOOL" --repo "$F" --root "$BASE/none.$BATS_TEST_NUMBER" --emit "$R" --agent-user alice --host box1 >/dev/null
+}
+
+register() { # id
+  printf '  - id: %s\n    factory: true\n    remote: "https://github.com/fake-owner/%s.git"\n' "$1" "$1" >>"$F/config/projects.yaml"
+}
+
+add_tool() { # expected exit status, id, more arguments
+  local rc="$1"
+  shift
+  run "-$rc" "$TOOL" --repo "$F" --root "$R" --agent-user alice --host box1 --add-project "$@"
+}
+
+TOK=/usr/local/lib/shogun-factory/issue-token
+
+@test "--add-project: the registry copy and the sudoers lines, both scripts of the sitting, one y" {
+  add_fixture
+  register new-tool
+  add_tool 0 new-tool
+  echo "$output"
+  [[ "$output" == *"flow: setup-key-boundary.sh --add-project new-tool asks 1 y; then setup-key-boundary.sh --check asks 0 y and setup-reviewer.sh --check asks 0 y"* ]]
+  [[ "$output" == *"DIFFERS    projects.yaml            [registry]"* ]]
+  [[ "$output" == *"DIFFERS    sudoers                  [foretold from the registry copy"* ]]
+  [[ "$output" == *"+ allow: $TOK new-tool git"* ]]
+  [[ "$output" == *"+ allow: $TOK new-tool gh"* ]]
+  [[ "$output" != *"no longer allowed"* ]]
+  [[ "$output" == *"canonical sha256 $(sha256sum <"$F/config/projects.yaml" | cut -d' ' -f1)  projects.yaml"* ]]
+  [[ "$output" != *"note:"* ]]
+  [[ "$output" == *"diffs: 2  files: projects.yaml, sudoers  scripts: setup-key-boundary.sh, setup-reviewer.sh  y-prompts: 1"* ]]
+}
+
+@test "--add-project: an id that is not in the registry stops, with nothing foretold" {
+  add_fixture
+  add_tool 2 new-tool
+  [[ "$output" == *"STOP: setup-key-boundary.sh --add-project new-tool would stop before its y: config/projects.yaml: project 'new-tool' is not in the registry"* ]]
+  [[ "$output" == *"there is no line to hand over"* ]]
+  [[ "$output" != *"diffs:"* ]]
+  [[ "$output" != *"flow:"* ]]
+}
+
+@test "--add-project: an entry that cannot be issued for stops the same way" {
+  add_fixture
+  add_tool 2 plain-site
+  [[ "$output" == *"STOP: "*"project 'plain-site' is not a factory project"* ]]
+  [[ "$output" != *"diffs:"* ]]
+  printf '  - id: no-remote\n    factory: true\n' >>"$F/config/projects.yaml"
+  add_tool 2 no-remote
+  [[ "$output" == *"STOP: "*"no-remote"* ]]
+  [[ "$output" != *"diffs:"* ]]
+}
+
+@test "--add-project: another product that would be allowed too stops before the y" {
+  add_fixture
+  register new-tool
+  register stray-tool
+  add_tool 2 new-tool
+  [[ "$output" == *"STOP: "*"would newly allow more than new-tool: stray-tool:git, stray-tool:gh"* ]]
+  [[ "$output" != *"diffs:"* ]]
+}
+
+@test "--add-project: nothing differs, no extra rows" {
+  add_fixture
+  add_tool 0 peak-sim
+  echo "$output"
+  [[ "$output" == *"same       projects.yaml            [registry]"* ]]
+  [[ "$output" != *"DIFFERS"* ]]
+  [[ "$output" != *"sudoers                  "* ]]
+  [[ "$output" != *"allow:"* ]]
+  [[ "$output" != *"note:"* ]]
+  [[ "$output" != *"STOP:"* ]]
+  [[ "$output" == *"diffs: 0  files: -  scripts: -  y-prompts: 0"* ]]
+}
+
+@test "--add-project: a registry difference that changes no call leaves sudoers out" {
+  add_fixture
+  printf '    name: "a plain site"\n' >>"$F/config/projects.yaml"
+  add_tool 0 peak-sim
+  [[ "$output" != *"sudoers                  "* ]]
+  [[ "$output" == *"diffs: 1  files: projects.yaml  scripts: setup-key-boundary.sh, setup-reviewer.sh  y-prompts: 1"* ]]
+}
+
+@test "--add-project: a product taken out of the registry is foretold as no longer allowed" {
+  add_fixture
+  register new-tool
+  "$TOOL" --repo "$F" --root "$BASE/none.$BATS_TEST_NUMBER" --emit "$R" --agent-user alice --host box1 >/dev/null
+  sed -i '/^  - id: new-tool$/,$d' "$F/config/projects.yaml"
+  add_tool 0 peak-sim
+  [[ "$output" == *"- no longer allowed: $TOK new-tool git"* ]]
+  [[ "$output" == *"diffs: 2  files: projects.yaml, sudoers"* ]]
+}
+
+@test "--add-project: an installed token script that cannot read the new entry is swapped by the same line" {
+  add_fixture
+  register new-tool
+  cat >>"$R$TOK" <<'PY'
+
+_find_project = find_project
+def find_project(projects, project_id, profile=None):
+    if project_id == "new-tool":
+        fail("an old script cannot read this entry")
+    return _find_project(projects, project_id, profile)
+PY
+  add_tool 0 new-tool --diff
+  echo "$output"
+  [[ "$output" == *"the token script is swapped too (the installed one cannot read the new-tool entry)"* ]]
+  [[ "$output" == *"DIFFERS    issue-token              [token]"* ]]
+  [[ "$output" == *"--- diff: issue-token (DIFFERS)"* ]]
+  [[ "$output" == *"--- diff: projects.yaml (DIFFERS)"* ]]
+  [[ "$output" == *"diffs: 3  files: issue-token, projects.yaml, sudoers  scripts: setup-key-boundary.sh, setup-reviewer.sh  y-prompts: 1"* ]]
+}
+
+@test "--add-project: a token script this line leaves in place, and a reviewer file its --check will fail on, are named" {
+  add_fixture
+  register new-tool
+  older_token
+  printf '# old line\n' >>"$R/usr/local/lib/shogun-factory/review-gh"
+  add_tool 0 new-tool
+  echo "$output"
+  [[ "$output" == *"note: issue-token differs from the canonical one and this line does not replace it"* ]]
+  [[ "$output" == *"note: setup-reviewer.sh --check will FAIL, these lines do not copy: review-gh ("* ]]
+  [[ "$output" == *"diffs: 2  files: projects.yaml, sudoers  scripts"* ]]
+}
+
+@test "--add-project: an unreadable file or a missing boundary stops the run" {
+  add_fixture
+  register new-tool
+  chmod 000 "$R/usr/local/lib/shogun-factory/review-gh"
+  add_tool 3 new-tool
+  chmod 755 "$R/usr/local/lib/shogun-factory/review-gh"
+  [[ "$output" == *"STOP: cannot read (permission)"* ]]
+  [[ "$output" != *"diffs:"* ]]
+  chmod 000 "$R$TOK"
+  add_tool 3 new-tool
+  chmod 755 "$R$TOK"
+  [[ "$output" == *"STOP: cannot read (permission)"* ]]
+  rm -- "$R/etc/shogun-factory/issue-token.conf"
+  add_tool 2 new-tool
+  [[ "$output" == *"STOP: the key boundary is not installed"* ]]
+  [[ "$output" != *"diffs:"* ]]
+}
+
+@test "--add-project follows the script: a second confirm is counted, a new copy line is refused" {
+  add_fixture
+  register new-tool
+  sed -i '/^run_add_project() {/,/^}/ s/^    confirm$/    confirm\n    confirm/' "$F/scripts/factory/setup-key-boundary.sh"
+  add_tool 0 new-tool
+  [[ "$output" == *"y-prompts: 2"* ]]
+  sed -i '/^apply_registry_add() {/,/^}/ s/^    say "OK \$1 \$REG"$/    install -m 0644 -o root -g root "$TMP\/extra" "$EXTRA"\n&/' "$F/scripts/factory/setup-key-boundary.sh"
+  add_tool 2 new-tool
+  [[ "$output" == *"--add-project copies something else than this tool compares: extra -> EXTRA"* ]]
+}
+
+@test "--add-project writes nothing under the installed root or the tree, and does not go with --emit" {
+  add_fixture
+  register new-tool
+  find "$R" "$F" -type f -exec sha256sum {} + | sort >"$BASE/before.$BATS_TEST_NUMBER"
+  find "$R" "$F" | sort >"$BASE/tree_before.$BATS_TEST_NUMBER"
+  add_tool 0 new-tool --diff
+  find "$R" "$F" -type f -exec sha256sum {} + | sort >"$BASE/after.$BATS_TEST_NUMBER"
+  find "$R" "$F" | sort >"$BASE/tree_after.$BATS_TEST_NUMBER"
+  cmp "$BASE/before.$BATS_TEST_NUMBER" "$BASE/after.$BATS_TEST_NUMBER"
+  cmp "$BASE/tree_before.$BATS_TEST_NUMBER" "$BASE/tree_after.$BATS_TEST_NUMBER"
+  add_tool 2 new-tool --emit "$BASE/emit.$BATS_TEST_NUMBER"
+  [[ "$output" == *"cannot be used together"* ]]
+  [ ! -e "$BASE/emit.$BATS_TEST_NUMBER" ]
+}

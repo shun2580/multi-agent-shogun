@@ -43,6 +43,10 @@ sudo-rs と元の sudo では、`sudo -l` の出力の字面などが少し違�
   cd /home/nishikawa/projects/multi-agent-shogun && scripts/factory/preview-install
   ```
 
+- **製品を足す行の予告は `--add-project <id>` を付けて打つ**(`scripts/factory/preview-install --add-project <id>`)。対象は、足す行と、その後の `--check` の 2 本(`setup-key-boundary.sh`・`setup-reviewer.sh`)。
+  - 差に数えるのは、足す行が替える物: 登録簿の写し・sudoers(据え付け済みの sudoers は読まず、登録簿の写しの比べから推す。足される呼びは `+ allow:` の行)・読めぬ版の時の `issue-token`。
+  - `STOP:` と終了コード 2 は、script が `y` の前に止まる形(登録簿に `<id>` が無い・発行に使えぬ項・`<id>` のほかにも新しく許す)か、境界が据わっておらぬ形。予告は出ず、渡す行も無い。陣が直して打ち直す(殿の判じには掛けぬ)。
+  - `note:` の行(この行で入らぬ `issue-token` の差・`setup-reviewer.sh --check` が `FAIL` になる審の file)が出たら、そのまま行を渡さず、打つ順を先に決める。
 - 予告はその出力だけに拠る。止める印は「予告に無い差が出た・予告より多い `y` の問いが出たら、`y` を打たず止める」と書く。
 - 殿の判じに掛けるのは `STOP:` の行(読めぬ・終了コード 3 で止まり予告は出ぬ)だけ。その旨を行に書いて殿の判じを仰ぐ。`not compared:` の行(鍵・sudoers・内部語の一覧など値の file)は毎回出るゆえ、打つ行に名を書くだけで殿の判じには掛けぬ(差の有無は予告できぬ旨と、`y` の数には響かぬ旨を添える)。
 - 予告を作ってから殿が打つまでの間に本陣の main が動いたら、打つ前に道具を打ち直す。

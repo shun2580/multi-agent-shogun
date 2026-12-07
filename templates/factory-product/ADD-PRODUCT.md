@@ -381,6 +381,13 @@ sha256sum scripts/factory/setup-key-boundary.sh config/projects.yaml    # 将軍
 - `config/projects.yaml` は git で追っていない。`git status` では変わりが見えないため、**sha256 と、次の一覧に出る差分で見る**
 - 1 つでも違えば打たない
 
+打つ行を殿へ渡す前に、将軍の側で予告を作り(`sudo` なし)、出力を行の file に貼る(`docs/factory/setup-key-boundary.md` の「打つ行を作る時の予告」)。この節の行と 4-1 の `--check` 2 本が対象。`STOP:` が出たら行を渡さない。
+
+```bash
+cd "$HOME/projects/multi-agent-shogun"
+scripts/factory/preview-install --add-project my-product     # 実の id に替える
+```
+
 ### 打つ
 
 ```bash

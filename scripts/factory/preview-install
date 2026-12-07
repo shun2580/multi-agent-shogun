@@ -3,6 +3,7 @@
 
 Usage:  preview-install [--diff] [--repo DIR] [--root DIR]
                         [--agent-user NAME] [--host NAME] [--emit DIR]
+                        [--add-project ID]
 
 The two install scripts (setup-reviewer.sh, setup-key-boundary.sh) show a plan
 and ask `y`. What they show is decided by comparing the installed files with
@@ -24,16 +25,29 @@ is installed for, the check that decides whether the token script is swapped,
 and the number of `confirm` calls. The files the re-copy line puts in place are
 read from its apply_files; a file this tool does not know there stops the run.
 
+--add-project ID foretells another sitting: the line that adds a product
+(setup-key-boundary.sh --add-project ID) and the two --check lines the procedure
+types after it. It follows the script's own preflight with the script's own
+readers, and counts the sudoers file from the registry copy (the installed
+sudoers is never read). If the script would stop before its y (the id is not in
+config/projects.yaml, its entry cannot be issued for, or another product would be
+allowed too), a STOP: line is printed with exit 2 and nothing is foretold: there
+is no line to hand over until the registry is fixed. The reviewer's files are
+not copied by these lines; the ones that differ are named, because
+setup-reviewer.sh --check fails on them.
+
 What is never read: the leak-words file (a values file) and any key. Only its
 name is listed, as "cannot be foretold". sudoers files are generated and root
 0440; they do not decide a `y` and are listed as not compared.
 
 A file that cannot be read stops the run (exit 3): it is never taken as equal.
-Exit 0 = foretold, 2 = the scripts could not be read the expected way,
-3 = something could not be read.
+Exit 0 = foretold, 2 = the scripts could not be read the expected way (or, with
+--add-project, the line would stop before its y, or the boundary is not
+installed), 3 = something could not be read.
 
 --root DIR   prefix for the installed paths (tests; default empty = the real ones)
 --repo DIR   the canonical tree (default: the tree this tool sits in)
+--add-project ID  foretell the add-a-product line and the two --check lines
 --diff       also print unified diffs of the files that differ (not the opaque ones)
 --emit DIR   write what the scripts would install now (the files it compares, never the
              values file) under DIR, at their installed paths. For building a test root.
@@ -151,6 +165,24 @@ def recopy_targets(text):
     return out
 
 
+def add_targets(text):
+    """(draft name, target variable) of every file the --add-project route copies."""
+    called = re.findall(r"^\s+(apply_[a-z_]+)\b", func_body(text, "run_add_project"), re.M)
+    out = set()
+    for fname in called:
+        for line in func_body(text, fname).replace("\\\n", " ").splitlines():
+            words = line.split()
+            if not words or words[0] not in ("install", "cp", "mv", "ln", "tee"):
+                continue
+            if words[:2] == ["install", "-d"]:
+                continue
+            m = re.fullmatch(r'\s*install -m \d+ -o root -g root "\$TMP/([^"]+)" "\$([A-Z_]+)"(?:\s+\|\|.*)?', line)
+            if not m:
+                raise Stop("a copy line in %s is not understood: %s" % (fname, line.strip()))
+            out.add((m.group(1), m.group(2)))
+    return out
+
+
 def count_confirms(text, fname):
     n = len(re.findall(r"^\s+confirm\s*$", func_body(text, fname), re.M))
     return n
@@ -158,9 +190,171 @@ def count_confirms(text, fname):
 
 # ---------------------------------------------------------------- the preview
 
+def print_diffs(diffs):
+    for label, state, old, new, kind in diffs:
+        print("\n--- diff: %s (%s)" % (label, state))
+        if old is None:
+            print("(new file, %d bytes)" % len(new))
+            continue
+        try:
+            a, b = old.decode("utf-8").splitlines(True), new.decode("utf-8").splitlines(True)
+        except UnicodeDecodeError:
+            print("(binary: sha256 %s -> %s)" % (sha(old), sha(new)))
+            continue
+        sys.stdout.writelines(difflib.unified_diff(a, b, "installed", "canonical", n=2))
+
+
+def run_reader(code, *args):
+    """Run one of the script's embedded readers: (exit status, stdout, last stderr line)."""
+    r = subprocess.run([sys.executable, "-I", "-c", code] + list(args),
+                       stdin=subprocess.DEVNULL, capture_output=True, text=True)
+    return r.returncode, r.stdout, (r.stderr.strip().splitlines() or [""])[-1]
+
+
+def foretell_add(add_id, c):
+    """The sitting that adds one product: --add-project ID, then the two --check lines."""
+    kb, sr, root = c["kb"], c["sr"], c["root"]
+    kb_name, sr_name = c["kb_name"], c["sr_name"]
+
+    known = {("issue-token", "TOKEN_BIN"), ("projects.yaml", "REG"), ("shogun-factory.sudoers", "SUDOERS")}
+    copied = add_targets(kb)
+    if copied != known:
+        raise Stop("setup-key-boundary.sh --add-project copies something else than this tool compares: %s"
+                   % ", ".join(sorted("%s -> %s" % x for x in copied ^ known)))
+    y_add = count_confirms(kb, "run_add_project")
+    y_check_kb = count_confirms(kb, "run_check")
+    y_check_sr = count_confirms(sr, "run_check")
+    reader_py = single_quoted_var(kb, "REGISTRY_PY")
+    list_py = single_quoted_var(kb, "LIST_PY")
+    first = assignments(kb).get("PROJECT")
+    if not first:
+        raise Stop("PROJECT not found in setup-key-boundary.sh")
+
+    def stop(msg, code=2):
+        print("preview-install  repo=%s  root=%s  add-project=%s" % (c["repo"], root or "(real paths)", add_id))
+        print("STOP: %s" % msg)
+        return code
+
+    # ---- what the script requires to be installed, and what it will read
+    old = {}
+    for key in ("reg", "tok", "conf"):
+        path = root + c[key + "_inst"]
+        try:
+            old[key] = read_bytes(path) if key != "conf" else (b"" if os.path.isfile(path) else None)
+        except Stop as e:
+            return stop("%s (cannot foretell; nothing was taken as equal)" % e, e.code)
+        if old[key] is None:
+            return stop("the key boundary is not installed: %s" % path)
+
+    # ---- preflight_add: the installed token script reads the entry, or the canonical one replaces it
+    tok_path = root + c["tok_inst"]
+    replace = False
+    reader = tok_path
+    rc, _out, why = run_reader(reader_py, tok_path, c["reg_path"], add_id)
+    if rc != 0:
+        if old["tok"] != c["tok_new"]:
+            rc, _out, why = run_reader(reader_py, c["tok_path"], c["reg_path"], add_id)
+        if rc != 0:
+            return stop("%s --add-project %s would stop before its y: config/projects.yaml: %s. "
+                        "Fix the registry first (the entry needs factory: true or push_via_app: true, and an "
+                        "https remote); there is no line to hand over." % (kb_name, add_id, why))
+        replace, reader = True, c["tok_path"]
+
+    def calls(token_script, registry):
+        rc, out, why = run_reader(list_py, token_script, registry, first)
+        if rc != 0:
+            return None, why
+        got = []
+        for line in out.splitlines():
+            words = line.split()
+            if words[:1] == ["token"]:
+                got += [(words[1], p) for p in words[2:]]
+        return got, ""
+
+    new_calls, why = calls(reader, c["reg_path"])
+    if new_calls is None:
+        return stop("%s --add-project %s would stop before its y: config/projects.yaml: %s" % (kb_name, add_id, why))
+    old_calls, why = calls(tok_path, root + c["reg_inst"])
+    if old_calls is None:
+        return stop("the installed registry copy cannot be listed, so the sudoers change cannot be foretold: %s" % why)
+    added = [x for x in new_calls if x not in old_calls]
+    removed = [x for x in old_calls if x not in new_calls]
+    others = ["%s:%s" % x for x in added if x[0] != add_id]
+    if others:
+        return stop("%s --add-project %s would stop before its y: config/projects.yaml would newly allow "
+                    "more than %s: %s" % (kb_name, add_id, add_id, ", ".join(others)))
+
+    # ---- the files this line writes
+    rows, diffs = [], []
+    reg_label = os.path.basename(c["reg_inst"])
+    if replace:
+        label = os.path.basename(c["tok_inst"])
+        rows.append(("DIFFERS", label, "token"))
+        diffs.append((label, "DIFFERS", old["tok"], c["tok_new"], "token"))
+    reg_state = "same" if old["reg"] == c["reg_new"] else "DIFFERS"
+    rows.append((reg_state, reg_label, "registry"))
+    if reg_state != "same":
+        diffs.append((reg_label, reg_state, old["reg"], c["reg_new"], "registry"))
+    sudoers_changes = new_calls != old_calls
+
+    # ---- the reviewer's files: not copied here, but its --check compares them
+    check_fails = []
+    for label, path, new, _kind in c["reviewer"]:
+        try:
+            b = read_bytes(path)
+        except Stop as e:
+            return stop("%s (cannot foretell; nothing was taken as equal)" % e, e.code)
+        if b != new:
+            check_fails.append(label)
+
+    print("preview-install  repo=%s  root=%s  add-project=%s" % (c["repo"], root or "(real paths)", add_id))
+    print("flow: %s --add-project %s asks %d y%s; then %s --check asks %d y and %s --check asks %d y "
+          "(the two --check lines copy nothing)" % (
+              kb_name, add_id, y_add,
+              "; the token script is swapped too (the installed one cannot read the %s entry)" % add_id if replace else "",
+              kb_name, y_check_kb, sr_name, y_check_sr))
+    for state, label, kind in rows:
+        print("  %-10s %-24s [%s]" % (state, label, kind))
+    if sudoers_changes:
+        print("  %-10s %-24s [foretold from the registry copy; the installed sudoers is not read]"
+              % ("DIFFERS", "sudoers"))
+        for pid, profile in added:
+            print("      + allow: %s %s %s" % (c["tok_inst"], pid, profile))
+        for pid, profile in removed:
+            print("      - no longer allowed: %s %s %s" % (c["tok_inst"], pid, profile))
+    if replace:
+        print("  canonical sha256 %s  %s" % (sha(c["tok_new"]), os.path.basename(c["tok_inst"])))
+    print("  canonical sha256 %s  %s" % (sha(c["reg_new"]), reg_label))
+    if not replace and old["tok"] != c["tok_new"]:
+        print("  note: %s differs from the canonical one and this line does not replace it (the installed one "
+              "reads the %s entry): after this line, run preview-install without --add-project for the re-copy line"
+              % (os.path.basename(c["tok_inst"]), add_id))
+    if check_fails:
+        print("  note: %s --check will FAIL, these lines do not copy: %s (after this line, run preview-install "
+              "without --add-project for the reviewer line)" % (sr_name, ", ".join(check_fails)))
+    print("  not compared: the key file, the issuer ids, the values file %s and the reviewer's Claude Code "
+          "(no y depends on them)" % c["words"])
+    print("  not foretold: whether the --check parts end in PASS for what lives outside these files "
+          "(the App installed on the repository, the token issue, the sudo list)")
+
+    if c["show_diff"]:
+        print_diffs(diffs)
+
+    names = [d[0] for d in diffs] + (["sudoers"] if sudoers_changes else [])
+    print("")
+    ys = y_add + y_check_kb + y_check_sr
+    if not names:
+        print("nothing differs: no install line is needed (typing it anyway would ask %d y)" % ys)
+        print("diffs: 0  files: -  scripts: -  y-prompts: 0")
+        return 0
+    print("diffs: %d  files: %s  scripts: %s  y-prompts: %d" % (
+        len(names), ", ".join(names), ", ".join([kb_name, sr_name]), ys))
+    return 0
+
 def main(argv):
     show_diff = False
     emit = None
+    add_id = None
     repo = os.path.realpath(os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", ".."))
     root = ""
     agent_user = os.environ.get("SUDO_USER") or getpass.getuser()
@@ -169,7 +363,7 @@ def main(argv):
     for a in it:
         if a == "--diff":
             show_diff = True
-        elif a in ("--repo", "--root", "--agent-user", "--host", "--emit"):
+        elif a in ("--repo", "--root", "--agent-user", "--host", "--emit", "--add-project"):
             try:
                 v = next(it)
             except StopIteration:
@@ -182,10 +376,15 @@ def main(argv):
                 emit = v.rstrip("/")
             elif a == "--agent-user":
                 agent_user = v
+            elif a == "--add-project":
+                add_id = v
             else:
                 host = v
         else:
-            raise Stop("usage: preview-install [--diff] [--repo DIR] [--root DIR] [--agent-user NAME] [--host NAME] [--emit DIR]")
+            raise Stop("usage: preview-install [--diff] [--repo DIR] [--root DIR] [--agent-user NAME] [--host NAME] [--emit DIR] [--add-project ID]")
+
+    if emit is not None and add_id is not None:
+        raise Stop("--emit and --add-project cannot be used together")
 
     sr_path = os.path.join(repo, "scripts/factory/setup-reviewer.sh")
     kb_path = os.path.join(repo, "scripts/factory/setup-key-boundary.sh")
@@ -299,6 +498,15 @@ def main(argv):
         print("emitted %d files under %s" % (len(built), emit))
         return 0
 
+    if add_id is not None:
+        return foretell_add(add_id, {
+            "repo": repo, "root": root, "kb": kb, "sr": sr, "show_diff": show_diff,
+            "kb_name": os.path.basename(kb_path), "sr_name": os.path.basename(sr_path),
+            "reg_inst": reg_inst, "reg_new": reg_new, "reg_path": os.path.join(repo, reg_src),
+            "tok_inst": tok_inst, "tok_new": tok_new, "tok_path": os.path.join(repo, tok_src),
+            "conf_inst": conf_inst, "reviewer": entries, "words": words.group(1),
+        })
+
     reg_old = read_bytes(root + reg_inst)
     if reg_old is None:
         raise Stop("the key boundary is not installed (no registry copy): %s" % (root + reg_inst))
@@ -385,17 +593,7 @@ def main(argv):
         return 3
 
     if show_diff:
-        for label, state, old, new, kind in diffs:
-            print("\n--- diff: %s (%s)" % (label, state))
-            if old is None:
-                print("(new file, %d bytes)" % len(new))
-                continue
-            try:
-                a, b = old.decode("utf-8").splitlines(True), new.decode("utf-8").splitlines(True)
-            except UnicodeDecodeError:
-                print("(binary: sha256 %s -> %s)" % (sha(old), sha(new)))
-                continue
-            sys.stdout.writelines(difflib.unified_diff(a, b, "installed", "canonical", n=2))
+        print_diffs(diffs)
 
     names = [d[0] for d in diffs]
     print("")
