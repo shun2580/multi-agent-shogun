@@ -697,6 +697,24 @@ V1〜V5 が殿の決めの 3 つの既定の確かめで、V6〜V9 は陣の足�
    - 判じの条件 S2 は、PR の head の `ci-attest`(出し手は審の App の bot。`docs/factory/reviewer-interface.md` の §9)の success を `scripts/factory/dark-judge` が読んで照らす。無い・出し手が違う・success でない物が混じる・読めぬ時はダークにせぬ
    - `scripts/factory/dark-rules.yaml` の `required_checks` に `ci-attest` を足すのは、製品の main の必須に `ci-attest` を足す画面の手の後(逆の順は G3 が ng)(2026-12-06 済: main の必須に足し(factory66)、`required_checks` にも足した)
 9. ほかの製品へ広げる
+   - 状態(2026-12-08 時点): 2 つ目は portforio-v2。扱いは下の「段階 9 の 2 つ目の製品」の項。作りと据え付けは未
+
+### 段階 9 の 2 つ目の製品: portforio-v2 と Vercel(2026-12-08、cmd_417)
+
+殿の決め(2026-12-08): 2 つ目の製品は portforio-v2。契約の `approved` と中身の当否は画面の Claude が判じ、本名・勤め先・社内の事が分かる字(6 つの 4)は殿へ上げる(factory99)。ブランチは main と契約の枝だけで、ダークにせず、全ての PR は殿の承認(code owner)で main へ(factory101)。手順(時の順・誰の手・止める印)は `queue/reports/cmd417_stage9_decision.md`(陣の手元の file)。
+
+- **本番の出方**: main への反映で Vercel の Production に出る。確かめた物は、GitHub の deployments の記録(13 件が全て `Production`、出し手は `vercel[bot]`。2026-12-08 の読み)と公式の頁(https://vercel.com/docs/deployments/environments )。確かめられぬ物は、Vercel の画面の Production Branch の値(画面の Claude が読むだけ)。契約の枝や PR が Preview に出ることは公式の字だけで、実の記録は無い(読んだ時の PR は 0 本)
+- **ダークにならぬ**: `scripts/factory/dark-rules.yaml` の `products` に足さず、`product_traits`(欄と規則は段階 8 の側の定め。cmd_418)にも書かぬ。無い製品は否。書くとしても `deploy_on_merge: true` で否(`required_checks_run_tests` は false。必須の `ci` は lint と build の案で、自動の試験は無い)
+- **全 PR を殿の承認で**: 雛形のルールセットは承認の数 0 と code owner 必須の組ゆえ、持ち主の無い file だけの PR は承認なしでマージできる。この製品は CODEOWNERS の最初の規則の行に `*  @shun2580` を足す(推し。ルールセットの JSON は変えぬ。締める側)。効くのは base の枝の版ゆえ、雛形を入れる最初の PR には効かぬ(画面の手で殿の承認を取る)。殿の account の迂回は残り、殿が main へ直に push した直しもそのまま本番に出る
+- **Vercel の物と関門**(code の読みと公開の記録による。この repo の PR での実走は 0): Vercel が出すのは commit status `Vercel`・deployment・PR のコメント(公式の既定。形は未確認)。main の head の check run は 0 件。Netlify の App の check suite もある(何をするかは未確認)
+  - 必須チェックは `ci`・`security`・`ai-review`・`ci-attest` のまま。`Vercel` は混ぜぬ。ゆえに Vercel の build の失敗はマージを止めぬので、承認の前に Preview を見る
+  - 審は PR のコメントを読まぬ(読むのは PR の状態・差分・file と、契約の issue)。照らし(`ci-attest`)が check と status で拒むのは `ci`・`security`・`ci-attest` の名に当たる物。どちらにも Vercel の物は当たらぬ
+  - `instructions/karo.md` の項 24 の見張り(C1)が止めるのは、審の App の覚えの無い status・コメントと、他の出し手の `ai-review`。`vercel[bot]` のコメントは一覧に並ぶが、止める物ではない
+  - `dark-judge` は審のほかのコメントがある PR を否にする(条件 P3)。この製品はもともとダークにせぬので害は無い。後でダークを考える時は先にここが当たる(Vercel の bot を許すのは守りを緩める側=6 つの 3)
+- **費用**: Hobby の枠の配備は 100 回/日(https://vercel.com/docs/limits )。契約の枝の push の Preview も同じ枠に数えると推す(別枠の字は読んだ頁に無い)。届かぬと推す(陣の 1 日の push の数は測っておらぬ)。Hobby の商用の縛りは確かめられず(利用規約は未読)
+- **Vercel の設定は触らぬ**: 環境変数も画面の切り替えも、陣も画面の Claude も変えぬ。触る要が出うるのは、PR のコメントを止める時、契約の枝の Preview を止める時(どちらも画面の設定か repo の `vercel.json`)、画面の Require Verified Commits が入っていて署名の無い commit の配備が打ち切られる時(今の値は未確認)。出たら推しと共に上げる
+- **観点表との食い違い**: 共通の C6(振る舞いの変えに試験を求める)・R2(personal data を否)と、自動の試験の無いポートフォリオがぶつかる。扱いは未決(「未決事項」)
+- **`resume.md`**: 公開の repo で追われている(見たのは file の名だけで、中身は読んでおらぬ)。6 つの 4 に当たりうるので扱いは殿の決めを待つ。決まるまで陣の契約の `scope.deny` に入れる(推し)
 
 ### 残務(2026-12-03)
 
@@ -763,6 +781,7 @@ V1〜V5 が殿の決めの 3 つの既定の確かめで、V6〜V9 は陣の足�
 
 ## 未決事項
 
+- [ ] 観点表の共通の C6・R2 と、自動の試験の無いポートフォリオ(portforio-v2)の食い違い(2026-12-08、cmd_417)。推しは、共通の節を変えず契約の形で避ける(振る舞いを変える契約は試験を添える。経歴や連絡先の字の直しは陣の契約にせぬ)。共通の節を製品ごとに外すのは守りを緩める側(6 つの 3)。作りの前に殿の決めを仰ぐ
 - [x] 抜き取りの目的のうち「殿がコードを把握できている状態(理解負債をためない)の維持」の扱い(読み手を画面の Claude に替えた後。2026-12-07 の決め factory89 ②): 目的から外した。抜き取りの目的は、人(画面の Claude)の目で審と照らしの見落としを測ること(「抜き取り」の節)(2026-12-08、画面の Claude の判じ。後から殿が覆せる。殿の命 factory97 の三)
 - [x] 書き手が自ら「可」を書ける穴(殿の決め C1、2026-12-03): `ai-review` は commit status で出し手を問わず、App の token は陣のどの役も出せる。段階 6〜7 は字の止めと GitHub の記録での見張りで進め、段階 8 の前に必ず決める。候補: C2=レビューを GitHub Actions で走らせ、必須チェックの出し手を GitHub Actions に縛る(API の鍵と費用=「殿の判断を仰ぐ 6 つ」の 2。commit status でも縛れるかは未確認)/C3=軍師だけが使う別の App などを足し、軍師を別の Linux ユーザーで動かす(6 つの 2・3)/C4=外のレビューのアプリ(例: CodeRabbit)の結果を必須チェックにする(外のサービスのアカウント=6 つの 2。無料の枠の条件と、必須チェックにできる形かは未確認。段階 7 で軍師と並べて試すかを次回殿が決める)(2026-12-04 改め: 「`ai-review` は commit status で出し手を問わず」は古い。peak-sim のルールセットは `ai-review` の出し手を App に固定している(subtask_384a の読み)。穴が残るのは、その App の token を陣のどの役も出せる所。C2 は費用ゆえ外した(殿の決め(二))。推しは C3(軍師も同意)で、殿の判断の 6 つの 2・3・6 に当たる。C4 は関門に足りぬ(CodeRabbit は star 10 未満の公開リポジトリでは起こしが手動で App から起こせるとの公式の記述が見つからず、Sourcery は上限で飛ばした時に必須チェックを止めぬ)。殿の判断待ち(lord_reports `lr_20261204_115153_5108`)。詳細は下書き `queue/reports/cmd387_c_options.md`)(2026-12-04 改め: 「殿の判断待ち」は済。殿の決め 12:59 で C3 を採った(「決定済み」の項)。次の手は、陣が試しの段取りを作って殿へ上げる→殿の試し(新しい App を `ai-review` の出し手に縛れるか)→結果を受け、通れば軍師を別の Linux ユーザーで動かす作りの設計と殿の手の一覧、通らねば止めて設計の見直し。穴は作りが入るまで残る)(2026-12-04 改め: 試しは通り、作りは案丙を採った(S-85)。穴は L5(出し手の差し替え)が済むまで残る)(2026-12-05 改め: 済。L5(出し手を審の App 6052903 に替える)は 00:48、L6(書き手の App の Commit statuses を No access)は 17:08。書き手の token の `ai-review` の POST は 403 で書けぬことを確かめた(journal の 2026-12-05 の行)。2026-12-07 に書き手の App へ Workflows の権限を足したが、Commit statuses は足しておらず、必須の `ai-review` の出し手の固定も変えておらぬ)
 - [x] 製品ごとの security 検査の道具の選定(言語の確認を含む): peak-sim(PHP)の分は将軍の決め(2026-12-03。後から殿が覆せる)で決まり、「決定済み」へ移した。ほかの製品の分は、載せる時に同じく将軍が決めて記す
