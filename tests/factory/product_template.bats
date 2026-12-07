@@ -116,6 +116,7 @@ PY
         README.md \
         ADD-PRODUCT.md \
         ruleset-main.json \
+        ruleset-tag.json \
         repo/.github/workflows/ci.yml \
         repo/.github/workflows/security.yml \
         repo/.github/workflows/README.md \
