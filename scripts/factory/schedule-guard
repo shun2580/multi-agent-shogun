@@ -16,9 +16,11 @@
 #   --check     one look. Problems found (each is told at most once per day):
 #                 loop-down     schedule-daily's loop has no live process, or its stop file says stop
 #                 loop-hung     the loop's heartbeat is older than SCHEDULE_GUARD_HUNG_SEC
-#                 no-run-today  the set time + SCHEDULE_GUARD_GRACE_MIN has passed and today has no run mark
+#                 no-run-today  a product's reading time + SCHEDULE_GUARD_GRACE_MIN has passed and today has no
+#                               run mark of that product (the kind reads no-run-today:<id>; with no
+#                               registry to go by, no-run-today and the set time of the time-keeper)
 #                 run-failed    today's run ended with an exit code other than 0/1 (3 = its notice
-#                               could not be sent either)
+#                               could not be sent either); per product, as run-failed:<id>
 #               When nothing is wrong the ALERT file is removed and nothing is sent.
 #               If the notice itself cannot be sent, the problem stays in the ALERT file, the
 #               failure is logged, and the send is retried after SCHEDULE_GUARD_RETRY_MIN minutes.
@@ -32,7 +34,10 @@
 #
 # Environment (all optional; the tests use them):
 #   SCHEDULE_DAILY_STATE      state directory shared with schedule-daily   (default <repo>/logs/schedule_daily)
-#   SCHEDULE_DAILY_TIME       the time-keeper's set time HH:MM             (default 07:30)
+#   SCHEDULE_DAILY_TIME       the time-keeper's default time HH:MM         (default 07:30; the time of a product
+#                             with no schedule_read_at in the registry)
+#   SCHEDULE_DAILY_TIMES      command that prints "<id> <HH:MM or ->" per product with --times
+#                             (default scripts/factory/schedule-watch; the registry is SHOGUN_FACTORY_REGISTRY)
 #   SCHEDULE_DAILY_TZ         time zone                                    (default Asia/Tokyo)
 #   SCHEDULE_DAILY_NOW        fake clock "YYYY-MM-DD HH:MM" (tests only)
 #   SCHEDULE_GUARD_GRACE_MIN  minutes past the set time before "no run today" (default 120)
@@ -52,6 +57,7 @@ set -u
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 TIME="${SCHEDULE_DAILY_TIME:-07:30}"
 TZ_NAME="${SCHEDULE_DAILY_TZ:-Asia/Tokyo}"
+TIMES_CMD="${SCHEDULE_DAILY_TIMES:-$ROOT/scripts/factory/schedule-watch}"
 STATE="${SCHEDULE_DAILY_STATE:-$ROOT/logs/schedule_daily}"
 GRACE_MIN="${SCHEDULE_GUARD_GRACE_MIN:-120}"
 HUNG_SEC="${SCHEDULE_GUARD_HUNG_SEC:-1200}"
@@ -67,6 +73,7 @@ case "$GRACE_MIN$HUNG_SEC$INTERVAL$RETRY_MIN" in
     ''|*[!0-9]*) echo "schedule-guard: grace, hung, interval and retry must be whole numbers" >&2; exit 2 ;;
 esac
 TARGET=$((10#${TIME%:*} * 60 + 10#${TIME#*:}))   # minutes since midnight
+minutes_of() { printf '%s\n' "$((10#${1%:*} * 60 + 10#${1#*:}))"; }
 
 mkdir -p "$STATE"
 
@@ -99,9 +106,26 @@ alive_pid() {
     [ -r "/proc/$pid/cmdline" ] && tr '\0' ' ' < "/proc/$pid/cmdline" | grep -q -- "$2"
 }
 
+# The products to look at, one "<id> <HH:MM>" line each (the same list schedule-daily reads); "-" as the id
+# means no registry to go by: the whole run at the default time (the old way).
+product_lines() {
+    local out id at
+    if out="$(timeout 30 "$TIMES_CMD" --times 2>/dev/null)" && [ -n "$out" ]; then
+        while read -r id at; do
+            [ -n "$id" ] || continue
+            case "$id" in [A-Za-z0-9]*) ;; *) continue ;; esac
+            case "$id" in *[!A-Za-z0-9._-]*) continue ;; esac
+            case "$at" in [0-2][0-9]:[0-5][0-9]) ;; *) at="$TIME" ;; esac
+            printf '%s %s\n' "$id" "$at"
+        done <<< "$out"
+    else
+        printf -- '- %s\n' "$TIME"
+    fi
+}
+
 # problems found by one look: one "kind|text" line each
 look() {
-    local today min last rc age
+    local today min last rc age line pid at suffix datefile rcfile what lines=()
     today="$(now_date)"; min="$(now_min)"
     if [ "$(cat "$STATE/stop" 2>/dev/null || true)" = "stop" ]; then
         echo "loop-down|the time-keeper (schedule-daily) is stopped (its stop file says stop), so the products' scheduled runs are not being read"
@@ -114,19 +138,28 @@ look() {
             echo "loop-hung|the time-keeper (schedule-daily) is alive but has not ticked for ${age:-an unknown time}s (limit ${HUNG_SEC}s)"
         fi
     fi
-    last="$(cat "$STATE/last_run_date" 2>/dev/null || true)"
-    if [ "$last" != "$today" ]; then
-        if [ "$min" -ge $((TARGET + GRACE_MIN)) ]; then
-            echo "no-run-today|no run of the morning reader today ($today); the last was ${last:-never}; it was due at $TIME and ${GRACE_MIN} minutes of grace have passed"
+    mapfile -t lines < <(product_lines)
+    for line in "${lines[@]}"; do
+        pid="${line%% *}"; at="${line#* }"
+        if [ "$pid" = "-" ]; then
+            suffix=""; what="the morning reader"; datefile="$STATE/last_run_date"; rcfile="$STATE/last_run_rc"
+        else
+            suffix=":$pid"; what="the reader for $pid"; datefile="$STATE/last_run_date.$pid"; rcfile="$STATE/last_run_rc.$pid"
         fi
-    else
-        rc="$(cat "$STATE/last_run_rc" 2>/dev/null || echo 0)"
-        case "$rc" in
-            0|1) ;;
-            3) echo "run-failed|today's run of the morning reader failed (exit 3: its own notice could not be sent). See logs/schedule_daily/schedule_daily.log" ;;
-            *) echo "run-failed|today's run of the morning reader failed (exit $rc). See logs/schedule_daily/schedule_daily.log" ;;
-        esac
-    fi
+        last="$(cat "$datefile" 2>/dev/null || true)"
+        if [ "$last" != "$today" ]; then
+            if [ "$min" -ge $(( $(minutes_of "$at") + GRACE_MIN )) ]; then
+                echo "no-run-today$suffix|no run of $what today ($today); the last was ${last:-never}; it was due at $at and ${GRACE_MIN} minutes of grace have passed"
+            fi
+        else
+            rc="$(cat "$rcfile" 2>/dev/null || echo 0)"
+            case "$rc" in
+                0|1) ;;
+                3) echo "run-failed$suffix|today's run of $what failed (exit 3: its own notice could not be sent). See logs/schedule_daily/schedule_daily.log" ;;
+                *) echo "run-failed$suffix|today's run of $what failed (exit $rc). See logs/schedule_daily/schedule_daily.log" ;;
+            esac
+        fi
+    done
 }
 
 already_sent() { grep -qxF -- "$1 $2" "$STATE/guard_sent" 2>/dev/null; }
@@ -230,6 +263,6 @@ case "${1:---loop}" in
             sleep "$INTERVAL"
         done
         ;;
-    -h|--help) sed -n '2,46p' "${BASH_SOURCE[0]}" ;;
+    -h|--help) sed -n '2,54p' "${BASH_SOURCE[0]}" ;;
     *) echo "usage: schedule-guard [--loop|--check|--at-start|--status|--start|--stop]" >&2; exit 2 ;;
 esac

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# schedule-daily: wake the morning reader of the products' scheduled runs, once a day.
+# schedule-daily: wake the reader of the products' scheduled runs, once a day for each product.
 #
 # Why this exists: this WSL has no systemd and its cron daemon is not running (starting it
 # needs root). So the time-keeper is a small loop that runs as the user, like
@@ -9,20 +9,30 @@
 # Usage: schedule-daily [--loop | --tick | --force | --status | --stop | --resume]
 #   --loop    (default) run forever: every SCHEDULE_DAILY_INTERVAL seconds do one --tick.
 #             One loop at a time (flock on daemon.lock); a second one exits 0 at once.
-#   --tick    one check: if today's run has not been made and the clock is at or past the
-#             set time, run the reader once. This is also the catch-up: a loop that starts
-#             after the set time (a late start, a restart of WSL, a re-launch of the camp)
+#   --tick    one check, for each product: if today's run of that product has not been made and
+#             the clock is at or past the product's reading time, run the reader once for it
+#             (schedule-watch --project <id>). This is also the catch-up: a loop that starts
+#             after the time (a late start, a restart of WSL, a re-launch of the camp)
 #             runs it on its first tick. Days missed while nothing ran are not replayed one
 #             by one: the reader reads the latest state from GitHub, so one run is enough.
-#   --force   run the reader now whatever the stamp says (and set today's stamp).
+#   --force   run the reader now for every product whatever the stamps say (and set today's stamps).
 #   --status  print the state files (read only).
 #   --stop    ask the loop to end by writing 'stop' into the stop file (no kill; the loop sees it
 #             within one interval). --resume writes 'run'. A new loop starts with 'run'.
 #
+# The reading time of a product: `schedule_read_at: "HH:MM"` (JST) of the product in the registry
+# config/projects.yaml, read through `schedule-watch --times`. A product without it is read at
+# SCHEDULE_DAILY_TIME (default 07:30). A product's run is read AFTER the product's own cron
+# (peak-sim: cron 12:23 JST, read at 13:30), and schedule-watch tells the owner when the two disagree.
+# When the registry cannot be read, or has no factory product, the reader is run once with no
+# --project at SCHEDULE_DAILY_TIME (it then reports the registry problem itself).
+#
 # Environment (all optional; the tests use them):
-#   SCHEDULE_DAILY_TIME      HH:MM, local time of SCHEDULE_DAILY_TZ     (default 07:30)
+#   SCHEDULE_DAILY_TIME      HH:MM, local time of SCHEDULE_DAILY_TZ     (default 07:30; the time of a product with no schedule_read_at)
 #   SCHEDULE_DAILY_TZ        time zone                                  (default Asia/Tokyo)
 #   SCHEDULE_DAILY_READER    command that reads the runs                (default scripts/factory/schedule-watch)
+#   SCHEDULE_DAILY_TIMES     command that prints "<id> <HH:MM or ->" per product when called with --times
+#                            (default scripts/factory/schedule-watch; the registry is SHOGUN_FACTORY_REGISTRY)
 #   SCHEDULE_DAILY_STATE     state directory (untracked)                (default <repo>/logs/schedule_daily)
 #   SCHEDULE_DAILY_INTERVAL  seconds between ticks of the loop          (default 60)
 #   SCHEDULE_DAILY_TIMEOUT   seconds the reader may run                 (default 300)
@@ -36,8 +46,9 @@
 # job: this script then sends ONE notice of its own, because nobody else would. A reader that
 # does not exist yet is only logged (once a day), never stamped.
 #
-# State (SCHEDULE_DAILY_STATE): last_run_date (YYYY-MM-DD of the last run), last_run_rc,
-# last_run_at (time of the last run), runs.log (one line per run: time, date, exit code, result),
+# State (SCHEDULE_DAILY_STATE): last_run_date (YYYY-MM-DD of the last run of any product), last_run_rc,
+# last_run_at (time of the last run), last_run_date.<id> and last_run_rc.<id> (the same, per product),
+# runs.log (one line per run: time, date, exit code, result, and product=<id> when a product was read),
 # run.lock (one reader at a time), daemon.lock (one loop), loop.pid and heartbeat (written by the
 # loop, read by scripts/factory/schedule-guard), stop (end request), schedule_daily.log.
 # No secret value is ever written here: the log has times and exit codes only.
@@ -52,6 +63,7 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 TIME="${SCHEDULE_DAILY_TIME:-07:30}"
 TZ_NAME="${SCHEDULE_DAILY_TZ:-Asia/Tokyo}"
 READER="${SCHEDULE_DAILY_READER:-$ROOT/scripts/factory/schedule-watch}"
+TIMES_CMD="${SCHEDULE_DAILY_TIMES:-$ROOT/scripts/factory/schedule-watch}"
 STATE="${SCHEDULE_DAILY_STATE:-$ROOT/logs/schedule_daily}"
 INTERVAL="${SCHEDULE_DAILY_INTERVAL:-60}"
 RTIMEOUT="${SCHEDULE_DAILY_TIMEOUT:-300}"
@@ -65,6 +77,7 @@ case "$INTERVAL$RTIMEOUT" in
     *[!0-9]*) echo "schedule-daily: interval and timeout must be whole seconds" >&2; exit 2 ;;
 esac
 TARGET=$((10#${TIME%:*} * 100 + 10#${TIME#*:}))
+hhmm() { printf '%s\n' "$((10#${1%:*} * 100 + 10#${1#*:}))"; }
 
 mkdir -p "$STATE"
 
@@ -90,31 +103,63 @@ notify() {
     fi
 }
 
+# The products to read, one "<id> <HH:MM>" line each. "-" as the id means: no registry to go by, run the
+# reader once with no --project at the default time (the old way).
+product_lines() {
+    local out id at
+    if out="$(timeout 30 "$TIMES_CMD" --times 2>/dev/null)" && [ -n "$out" ]; then
+        while read -r id at; do
+            [ -n "$id" ] || continue
+            case "$id" in [A-Za-z0-9]*) ;; *) continue ;; esac
+            case "$id" in *[!A-Za-z0-9._-]*) continue ;; esac
+            case "$at" in [0-2][0-9]:[0-5][0-9]) ;; *) at="$TIME" ;; esac
+            printf '%s %s\n' "$id" "$at"
+        done <<< "$out"
+    else
+        printf -- '- %s\n' "$TIME"
+    fi
+}
+
+# per-product marks: the id "-" is the whole run (the old files only)
+last_date_of() {
+    if [ "$1" = "-" ]; then cat "$STATE/last_run_date" 2>/dev/null || true
+    else cat "$STATE/last_run_date.$1" 2>/dev/null || true; fi
+}
 last_date() { cat "$STATE/last_run_date" 2>/dev/null || true; }
 
 run_reader() {
+    # $1 = the product id ("-" = no --project), $2 = its reading time (for the log).
     # One reader at a time. fd 8 is the run lock and is not handed on to the reader (8>&-).
+    local pid="${1:--}" at="${2:-$TIME}" today rc label=""
     exec 8>"$STATE/run.lock"
     if ! flock -n 8; then log "reader already running; skipped"; return 0; fi
-    local today rc
     today="$(now_date)"
-    log "run: $READER (set time $TIME $TZ_NAME)"
-    timeout "$RTIMEOUT" "$READER" 8>&- 9>&- >> "$LOG" 2>&1
+    [ "$pid" = "-" ] || label=" product=$pid"
+    log "run: $READER${label:+ --project $pid} (reading time $at $TZ_NAME)"
+    if [ "$pid" = "-" ]; then
+        timeout "$RTIMEOUT" "$READER" 8>&- 9>&- < /dev/null >> "$LOG" 2>&1
+    else
+        timeout "$RTIMEOUT" "$READER" --project "$pid" 8>&- 9>&- < /dev/null >> "$LOG" 2>&1
+    fi
     rc=$?
     printf '%s\n' "$today" > "$STATE/last_run_date"
     printf '%s\n' "$rc" > "$STATE/last_run_rc"
     printf '%s\n' "$(stamp_time)" > "$STATE/last_run_at"
+    if [ "$pid" != "-" ]; then
+        printf '%s\n' "$today" > "$STATE/last_run_date.$pid"
+        printf '%s\n' "$rc" > "$STATE/last_run_rc.$pid"
+    fi
     case "$rc" in
         0) result=green ;;
         1) result=not-green ;;
         *) result=failed ;;
     esac
-    printf '%s date=%s rc=%s result=%s\n' "$(stamp_time)" "$today" "$rc" "$result" >> "$STATE/runs.log"
+    printf '%s date=%s rc=%s result=%s%s\n' "$(stamp_time)" "$today" "$rc" "$result" "$label" >> "$STATE/runs.log"
     case "$rc" in
-        0|1) log "reader finished rc=$rc" ;;
+        0|1) log "reader finished rc=$rc$label" ;;
         *)
-            log "reader did not do its job rc=$rc"
-            notify "schedule-daily: the morning reader of the products' scheduled runs failed to run (exit $rc). Look at logs/schedule_daily/schedule_daily.log." || log "notice could not be sent"
+            log "reader did not do its job rc=$rc$label"
+            notify "schedule-daily: the reader of the products' scheduled runs failed to run${label:+ for $pid} (exit $rc). Look at logs/schedule_daily/schedule_daily.log." || log "notice could not be sent"
             ;;
     esac
     flock -u 8 2>/dev/null || true
@@ -142,32 +187,42 @@ check_guard() {
 }
 
 tick() {
-    local today hm
+    local today hm line pid at lines=()
     today="$(now_date)"
     hm="$(now_hm)"
     check_guard "$today" "$hm"
-    if [ "$(last_date)" = "$today" ]; then return 0; fi
-    if [ "$hm" -lt "$TARGET" ]; then return 0; fi
-    if [ ! -x "$READER" ]; then
-        # not made yet: say so once a day, do not stamp, try again on a later tick
-        if [ "$(cat "$STATE/missing_logged" 2>/dev/null || true)" != "$today" ]; then
-            log "reader not found or not executable: $READER"
-            printf '%s\n' "$today" > "$STATE/missing_logged"
+    mapfile -t lines < <(product_lines)
+    for line in "${lines[@]}"; do
+        pid="${line%% *}"; at="${line#* }"
+        if [ "$(last_date_of "$pid")" = "$today" ]; then continue; fi
+        if [ "$hm" -lt "$(hhmm "$at")" ]; then continue; fi
+        if [ ! -x "$READER" ]; then
+            # not made yet: say so once a day, do not stamp, try again on a later tick
+            if [ "$(cat "$STATE/missing_logged" 2>/dev/null || true)" != "$today" ]; then
+                log "reader not found or not executable: $READER"
+                printf '%s\n' "$today" > "$STATE/missing_logged"
+            fi
+            return 0
         fi
-        return 0
-    fi
-    run_reader
+        run_reader "$pid" "$at"
+    done
 }
 
 case "${1:---loop}" in
     --tick) tick ;;
     --force)
         if [ ! -x "$READER" ]; then echo "schedule-daily: reader not executable: $READER" >&2; exit 2; fi
-        run_reader
+        mapfile -t lines < <(product_lines)
+        for line in "${lines[@]}"; do run_reader "${line%% *}" "${line#* }"; done
         ;;
     --status)
         echo "time=$TIME tz=$TZ_NAME reader=$READER state=$STATE"
         echo "today=$(now_date) now=$(now_hm) last_run_date=$(last_date) last_run_rc=$(cat "$STATE/last_run_rc" 2>/dev/null || echo -)"
+        mapfile -t lines < <(product_lines)
+        for line in "${lines[@]}"; do
+            [ "${line%% *}" = "-" ] && continue
+            echo "product ${line%% *}: reading_time=${line#* } last_run_date=$(last_date_of "${line%% *}") last_run_rc=$(cat "$STATE/last_run_rc.${line%% *}" 2>/dev/null || echo -)"
+        done
         echo "stop file: $(cat "$STATE/stop" 2>/dev/null || echo absent) last_run_at=$(cat "$STATE/last_run_at" 2>/dev/null || echo -)"
         ;;
     --stop) printf 'stop\n' > "$STATE/stop"; log "stop requested"; echo "stop file written; the loop ends within ${INTERVAL}s" ;;
@@ -177,7 +232,7 @@ case "${1:---loop}" in
         if ! flock -n 9; then exit 0; fi
         printf 'run\n' > "$STATE/stop"   # starting a loop is the wish to run: clear an old stop request
         printf '%s\n' "$$" > "$STATE/loop.pid"
-        log "loop started pid=$$ set_time=$TIME interval=${INTERVAL}s"
+        log "loop started pid=$$ default_time=$TIME interval=${INTERVAL}s"
         while true; do
             if [ "$(cat "$STATE/stop" 2>/dev/null || true)" = "stop" ]; then log "stop file seen; loop ends"; exit 0; fi
             date +%s > "$STATE/heartbeat"
@@ -185,6 +240,6 @@ case "${1:---loop}" in
             sleep "$INTERVAL"
         done
         ;;
-    -h|--help) sed -n '2,47p' "${BASH_SOURCE[0]}" ;;
+    -h|--help) sed -n '2,59p' "${BASH_SOURCE[0]}" ;;
     *) echo "usage: schedule-daily [--loop|--tick|--force|--status|--stop|--resume]" >&2; exit 2 ;;
 esac
