@@ -76,7 +76,7 @@ GitHub など外部のサービスの使い方は、業界標準のベストプ�
   - 任せるのは製品(登録簿 `config/projects.yaml` で `factory: true` のリポジトリ。今は peak-sim)の契約の枝(ctr)の push だけ。旗 `git_push_factory_allow` を on にする
   - 訳: 殿は中身を見ずに打つだけで、殿の push は関門として働いていなかった(本陣の push を任せた項と同じ理)。peak-sim の真の守りは、pre-push の秘匿値・内部語の関門、ルールセット(PR 必須・App は迂回できぬ)、CODEOWNERS の殿の承認であり、push の打ち手によらず効く
   - 通すのは案Q の形だけ(worktree の ctr の枝を、登録簿の HTTPS へ、App の身元で)。main・force・殿の鍵の道は止め続ける
-  - 例外: `.github/workflows/` を変える枝は、App に Workflows の権限が無く push できぬ。今後も殿の push
+  - `.github/workflows/` を変える枝は、発行の script の `workflows` の頼み(a95a221)が据わって `setup-key-boundary.sh --check` が PASS の後は、同じ案Q の形で押してよい。据わる前は押さぬ。拒まれたら別の道で押さず上げる。この枝の PR は code owner の承認までマージできぬ(2026-12-07 改め: 殿の決め factory89 ①。前の決めは「例外: App に Workflows の権限が無く push できぬ。今後も殿の push」)
   - 押すのは家老が配る足軽。他のリポジトリの push・公開の扱い(F007)は変えない
 - peak-sim の修正(契約 #10・修正版つき Critical 63 件の版上げ)は今は止める。基盤を整えてから流す(殿の決め、cmd_387、2026-12-04 11:35)。今の目的は開発基盤(将軍環境)のソフトウェアファクトリー化で、peak-sim は検証の場にすぎぬ。#10 の issue は approved のまま開けておく
 - 製品・費用・段階 7 の目安・Workflows の権限(殿の決め、cmd_387、2026-12-04 11:40)
@@ -249,7 +249,7 @@ stop_when で止まった契約は、将軍が原因を分ける。契約の不�
 | Issues | 読み書き | 契約の起票・更新 |
 | Pull requests | 読み書き | PR作成・レビューコメント |
 | Commit statuses | 付与しない | AIレビューの結果のステータスは審の App が返す(C3 の案丙)。この App からは L6 で外す(`docs/factory/setup-reviewer.md` の「8. L6」) |
-| Workflows | 付与しない | CIの定義をエージェントが書き換えられないようにする。段階 6 でも付けぬ(殿の決め B1、2026-12-03) |
+| Workflows | Read and write(殿の決め 2026-12-07 factory89 ①・付与 15:51 JST・発行の script が頼むのは据え付けの後) | `.github/workflows/` を変える製品の契約の枝を案Q の形で押す。その PR は code owner の承認までマージできぬ(経緯: 前は「付与しない」=CIの定義をエージェントが書き換えられないようにする。段階 6 でも付けぬ=殿の決め B1、2026-12-03) |
 | Administration | 付与しない | ルールセットを外せないようにする |
 
 製品の PR を開く・本文を直すのは `scripts/factory/pr-write`(open・edit-body)を通し、送る前に題と本文へ内部語の関門(`scripts/githooks/common/leak_gate.py`)を当てる。`gh-factory` の api を直に使って書かない。閉じるのは `pr-write <id> close <PR番号> <訳の file>`(訳は本文の末尾に足して関門を通す。コメントにせぬ)。陣は PR のコメントと `ai-review` の status を書かない。どちらも書くのは審の App だけとする(L5 から。家老が `scripts/factory/request-review` で起こす審が書く。`docs/factory/reviewer-interface.md`)。`pr-write comment` は今の手順では使わず、要る時は将軍の決めを経る(2026-12-04)。

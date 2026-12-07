@@ -127,7 +127,7 @@ sudo bash scripts/factory/setup-key-boundary.sh --add-project multi-agent-shogun
 - `y` の後: `PASS  sudo -n -u ghapp issue-token multi-agent-shogun git: …発行に成功`・`PASS  拒まれる: push だけの project: multi-agent-shogun gh`・`PASS  パスワードなしの許可は発行の 3 呼びだけ`(許す製品が peak-sim と本陣の時。審の起こしが据わった後は `…発行の 3 呼びと審の起こし 1 呼びだけ`)・最後の行が `RESULT: PASS`
 - App を本陣に入れる前に打つと、本陣の `git` の発行の行だけが `FAIL` になる。入れてから `sudo bash scripts/factory/setup-key-boundary.sh --check` を打つ
 
-App の token は `workflows` の権を持たない。`.github/workflows/` を変える commit を含む push は GitHub に拒まれる。
+発行の script の a95a221 の版が据わった後は、`factory: true` の製品の `git` の発行が `workflows` の権を頼む(殿の決め 2026-12-07 factory89 ①。`.github/workflows/` を変える製品の契約の枝を押すため)。`gh` の発行と本陣の発行は頼まないので、その token は `workflows` の権を持たず、本陣で `.github/workflows/` を変える commit を含む push は GitHub に拒まれる。据わる前の版の token はどれも `workflows` の権を持たず、製品でも同じく拒まれる。
 
 ## 0. 始める前の確認
 

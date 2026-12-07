@@ -1093,7 +1093,7 @@ External PRs are reinforcements. Treat with respect.
         - (マージ済み・閉じた PR に呼ばぬ 1 文の出典: 軍師の判じ 395ab・2026-12-06)
 25. **製品の契約の枝(ctr)の push は足軽へ配る(殿の決め 2026-12-04・守りを緩める変更)**: 製品(登録簿 `config/projects.yaml` で `factory: true` の repo)の契約の枝の push は、家老が task で足軽に配る(9。家老は自ら押さぬ)。経緯は `docs/factory-design.md` の「決定済み」。
     - **押してよいのは案Q の形だけ**: worktree の ctr の枝を、登録簿の HTTPS へ、App の身元で。1 回の呼びに `git -C <worktree の絶対路> push -u origin ctr-<N>-<名>` の 1 文だけを字で打つ。main・force・ctr でない枝・殿の鍵の道はせぬ。
-    - **例外**: `.github/workflows/` を変える枝は App に Workflows の権限が無く push できぬゆえ、今後も殿の push。
+    - **`.github/workflows/` を変える枝**: 書き手の App に Workflows の権が付き(殿の決め factory89 ①)、`issue-token` の `workflows: write` の頼み(a95a221)が据わって `setup-key-boundary.sh --check` が PASS の後は、同じ案Q の形で押してよい(初の確かめは契約 peak-sim #44)。据わる前は押さぬ(token に `workflows` が無く拒まれる)。拒まれたら別の道で押さず、出力の訳を確かめて将軍へ上げる。CODEOWNERS により、この枝の PR は code owner の承認までマージできぬ。
     - **止められた時**: 別の形で押し直さぬ。出力の訳を確かめる。
     - **範囲**: この形だけ。他の repo の push・公開は今までどおり殿の承認を要する(8)。
     - **殿へ渡す push の行を作る時(殿の命 2026-12-06・座り B ②)**: どの checkout から・どの remote で・実の push 先(`git -C <checkout> remote get-url --push --all <remote>` の出力)と鍵(殿の鍵か App か)を、行を作る時に確かめ、確かめた字を行に添える。worktree の `config.worktree` が pushurl を替える形(`worktree.sh` が登録簿の HTTPS を pushurl に入れる=その worktree の `origin` は App で出る)を見落とさぬ。殿の鍵で押す行は、remote の名でなく殿の鍵の道の URL を名指しし、checkout は本体(worktree でない)から押す。雛形の字は `templates/factory-product/ADD-PRODUCT.md` の「殿へ渡す push の行を作る時の定め」。確かめられぬ時は行を渡さず将軍へ知らせる。送り先が URL の push でも、内部語の関門(`leak_gate.py`)は URL に合う remote の追跡の枝で公開済みを除き、読む commit は 200 本まで(超えれば止めて知らせる)。
@@ -1102,6 +1102,7 @@ External PRs are reinforcements. Treat with respect.
       - 本文で証しを足した後、審を呼ぶ前に、軍師が本文の証しを照らす(審の `reason` の指した欠けと、契約の各判定基準の打った字・出力・一覧・数が head の走りで揃うか)。回 1 の前にも同じ照らしをかける。
       - 空の commit で head を動かすのは、次の 4 条件を全て満たす時だけの例外: ①その head の審の書き 2 回がどちらも `posted` で、否が本文の証しの欠けだけ ②審を呼ぶのは、空の commit の後に全ての証しを新しい head で打ち直して本文を差し替え、軍師が上の照らしで PASS を出した後(順は 空の commit→打ち直し→照らし PASS→CI の走り終わりの後に審) ③PR 1 件に 1 度(その後の否は項 24 の数えのまま) ④書き手は、新しい head の tree が前の head と同じこと(`git rev-parse <新>^{tree}` と `<前>^{tree}`)と `git diff --stat <前> <新>` の空を、報告と PR の本文に貼る。この例外の外で、枠を逃れるために head を動かす commit は作らぬ。
       - 出典 S-94(2026-12-07・将軍の決め・軍師 407a。改め 2026-12-07 01:19(軍師 407b): 条件②の芯は「審を呼ぶのは軍師の PASS の後」)。枠を PR 1 件 4 回へ替える案 (a') を採れば、この例外は消す(`mandate/open_caveats.md`)。
+    - **審の後でしか打てぬ証し(将軍の決めを経て・軍師 395ar)**: 契約の基準か evidence が時を「審の status の後」「承認の前・後」「マージの後」と定める物は、PR の本文に足さず、陣の報告と lord_reports に置く(`pr-write edit-body` は open の PR だけ。マージの前に足せば項 27 (iv) で審の呼び直しが要る)。審の前の本文には、その基準ごとに「時を定める契約の字・何を・いつ・誰の身元で打ち・どこへ渡すか」の節を置く。承認の前の読み(例: `mergeable_state`)は書き手の App の身元で打ち、打った刻と head の `ai-review`・`ci-attest` の statuses を同じ走りで添え、lord_reports の承認の願いに載せる。審がその欠けだけで否・unsure を返したら、書き手へ差し戻さず将軍へ上げる(契約の字を直す道)。
 26. **ダークの判じとマージ(段階 8・cmd_396)**: ダーク(テストの足しと一部の文書だけの PR)は、条件が全部通る時だけ陣の script がマージする。判じるのは script(`scripts/factory/dark-judge` を `dark-merge` が内から呼ぶ)で、家老も LLM も判じを覆さぬ。これは手順で、境界でない。
     - **いつから効くか**: 段階 8 を入れる殿の一言の後、旗 on(`scripts/factory/dark-rules.yaml` の `enabled: true` の commit)を `mandate/decisions_journal.md` に記した時から。それまで本番の呼びはせぬ(入れる前の試しは入れる task に書く `--dry-run` だけ。旗 off の `--dry-run` は条件 G1 が `ng` で `not_dark` になるゆえ、他の条件が `ok` かを `judge.checks` で見る)。旗を再び on にするのも、いつも殿の一言の後。家老の判断で on にせぬ・止めの file を外さぬ。
     - **旗を on にする前と、段階 8 の初の本物のダークで確かめる物**(下の 2 つは今は未走。確かめたら出力を残す):
