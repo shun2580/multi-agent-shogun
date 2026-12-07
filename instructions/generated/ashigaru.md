@@ -608,7 +608,10 @@ git diff --exit-code instructions/generated/
 > 登録簿（`config/projects.yaml`）で `factory: true` の repo。押してよいのは案Q の形だけ:
 > worktree の ctr の枝を、登録簿の HTTPS へ、App の身元で（1 回の呼びに
 > `git [-C <worktree>] push [-u] origin ctr-<N>-<名>` の 1 文）。押すのは家老が配る足軽。
-> `.github/workflows/` を変える枝は App に Workflows の権限が無いゆえ、今後も殿の push。
+> `.github/workflows/` を変える枝は、発行の script の `workflows` の頼みが据わって
+> `setup-key-boundary.sh --check` が PASS の後は同じ案Q の形で押してよい。据わる前は押さぬ。
+> 拒まれたら別の道で押さず上げる。この枝の PR は code owner の承認までマージできぬ
+> （殿の決め 2026-12-07 factory89 ①）。
 >
 > **それ以外は変わらない。** 他の repo の push・公開と、force・main への push（上の本陣の形を
 > 除く）は、殿が手元の端末で殿の鍵（パスフレーズ付き）で行う。
