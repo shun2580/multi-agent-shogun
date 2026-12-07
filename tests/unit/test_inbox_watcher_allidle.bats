@@ -20,10 +20,12 @@
 # T-AI-M*  文面            T-AI-L*  ログ(fail-loud) T-AI-G*  家老の見張り役だけが評価する
 # T-AI-O*  足軽ごとの条件(cmd_252)との重なり        T-AI-S*  settings の鍵と既定値
 # T-AI-W*  配線(新しい常駐物が無い)               T-AI-P*  本物のペイン探し
+# T-AI-SL* 無音の知らせ(cmd_410 P1・旗 features.silence_notify_enabled・既定 off)
 # T-AI-B*  status=blocked の cmd は進行中に数えない(cmd_256 / 殿裁定『殿の裁定待ちの cmd は進行中に数えない』)
 
 SCRIPT_DIR="$(cd "$(dirname "$BATS_TEST_FILENAME")/../.." && pwd)"
-WATCHER="$SCRIPT_DIR/scripts/inbox_watcher.sh"
+# 試験の対象。WATCHER_UNDER_TEST で別名の版(差し替え前の .new 等)に当てられる(既定は本番の路)
+WATCHER="${WATCHER_UNDER_TEST:-$SCRIPT_DIR/scripts/inbox_watcher.sh}"
 BASE=1800000000
 ALL_AGENTS="karo gunshi ashigaru1 ashigaru2 ashigaru3 ashigaru4 ashigaru5 ashigaru6 ashigaru7"
 
@@ -793,5 +795,191 @@ EOF
     ai_run "$(steps 1860 60 3059)" AI_CMDS="cmd_400=in_progress" AI_KEEP=1
     [ "$(ai_msgs)" -eq 0 ]
     ai_run "$(steps 3060 60 3060)" AI_CMDS="cmd_400=in_progress" AI_KEEP=1
+    [ "$(ai_msgs)" -eq 1 ]
+}
+
+# ═══════════════════════════════════════════════════════════════
+# SL. 無音の知らせ(cmd_410 P1)
+#   非終端の cmd が 1 つ以上 かつ queue/lord_reports.yaml の最後の created_at から N 時間(既定 3) かつ JST 07:00〜23:00 の時、
+#   殿へ ntfy 1 通(待つ cmd の id・status・waiting_on / blocked_on の頭 60 字)。同じ最後の lord_report には M 時間(既定 6)に 1 度まで。
+#   旗 features.silence_notify_enabled が off(既定)なら一切入らぬ。lord_reports は読むだけ。ntfy は BUSYGUARD_NOTIFY_CMD の写し(本物は鳴らさぬ)。
+#   BASE=1800000000 は JST 2027-01-15 17:00:00。
+# ═══════════════════════════════════════════════════════════════
+
+# sil_flag <on|off|none> — 試験の settings の features: 節の silence_notify_enabled を置き直す(none=鍵を消す)
+sil_flag() {
+    sed -i '/^  silence_notify_enabled:/d' "$WORK/config/settings.yaml"
+    [ "$1" = none ] || sed -i "/^features:/a\\  silence_notify_enabled: $1" "$WORK/config/settings.yaml"
+}
+
+# sil_lr <BASE から何秒前に最後の報告があったか>... — 台帳を作る(最後=最大の created_at。JST 表記)
+sil_lr() {
+    local age ts i=0
+    {
+        echo "reports:"
+        for age in "$@"; do
+            i=$((i + 1))
+            ts=$(TZ=Asia/Tokyo date -d "@$((BASE - age))" +%Y-%m-%dT%H:%M:%S+09:00)
+            printf -- "- id: lr_t%s\n  cmd: cmd_x\n  kind: result\n  status: told\n  created_at: '%s'\n  told_at: ''\n  body: |\n    x\n" "$i" "$ts"
+        done
+    } > "$WORK/queue/lord_reports.yaml"
+}
+
+# 無音の知らせの件数(ntfy の写し)
+sil_count() { grep -c "lord_reports 無し" "$WORK/notify.out" || true; }
+
+WAIT_EXTRA='  waiting_on: V5 の走りの完了\n'
+
+@test "T-AI-SL1: 旗 on・非終端の cmd(waiting)・最後の lord_report が 4 時間前 → 殿へ ntfy が 1 通。文面に時間・cmd id・status・waiting_on の字。lord_reports には書かぬ" {
+    sil_flag on; sil_lr 14400
+    ai_run "0 60 120" AI_CMDS="cmd_395=waiting" AI_CMD_EXTRA="$WAIT_EXTRA"
+    echo "--- notify ---"; cat "$WORK/notify.out"; grep "SILENCE" "$WORK/driver.log" | head -3
+    [ "$(sil_count)" -eq 1 ]
+    grep -q "4 時間" "$WORK/notify.out"
+    grep -q "cmd_395(waiting: V5 の走りの完了)" "$WORK/notify.out"
+    # 進行中(in_progress)の cmd だけでも、無音なら知らせる(閉じた側)・blocked_on_lord は blocked_on の字
+    ai_run "0 60" AI_CMDS="cmd_410=in_progress"
+    [ "$(sil_count)" -eq 1 ]
+    grep -q "cmd_410(in_progress)" "$WORK/notify.out"
+    ai_run "0" AI_CMDS="cmd_400=blocked_on_lord" AI_CMD_EXTRA='  blocked_on: 殿の裁定待ち\n'
+    grep -q "cmd_400(blocked_on_lord: 殿の裁定待ち)" "$WORK/notify.out"
+    # 状態は busy_guard の状態ファイルに(ai_sil_*)
+    grep -q "^ai_sil_sent=" "$WORK/logs/watcher_busy/karo.state"
+    grep -q "^ai_sil_lr=" "$WORK/logs/watcher_busy/karo.state"
+}
+
+@test "T-AI-SL2: 最後の lord_report が新しければ出ぬ — 2 時間前なら 0 通・3 時間に達した所(+1 時間)で 1 通。複数あれば最大の created_at を取る" {
+    sil_flag on; sil_lr 7200
+    ai_run "0 600 3500" AI_CMDS="cmd_395=waiting" AI_CMD_EXTRA="$WAIT_EXTRA"
+    [ "$(sil_count)" -eq 0 ]
+    ai_run "0 600 3500 3600" AI_CMDS="cmd_395=waiting" AI_CMD_EXTRA="$WAIT_EXTRA"
+    [ "$(sil_count)" -eq 1 ]
+    # 古い報告がいくつあっても、最後(最大)が新しければ出ぬ
+    sil_lr 90000 100 80000
+    ai_run "0 600 7000" AI_CMDS="cmd_395=waiting" AI_CMD_EXTRA="$WAIT_EXTRA"
+    [ "$(sil_count)" -eq 0 ]
+}
+
+@test "T-AI-SL3: 夜間は出ぬ — JST 23:00 以降・07:00 前は 0 通。22:59 と 07:00 ちょうどは 1 通(env の時間帯は既定 7〜23)" {
+    sil_flag on; sil_lr 72000
+    # 23:30(BASE+6.5h)・23:00(BASE+6h) は出ぬ
+    ai_run "23400 21600" AI_CMDS="cmd_395=waiting" AI_CMD_EXTRA="$WAIT_EXTRA"
+    [ "$(sil_count)" -eq 0 ]
+    # 22:59
+    ai_run "21540" AI_CMDS="cmd_395=waiting" AI_CMD_EXTRA="$WAIT_EXTRA"
+    [ "$(sil_count)" -eq 1 ]
+    # 翌 06:59(BASE+13h59m) は出ぬ・07:00(BASE+14h) は出る
+    ai_run "50340" AI_CMDS="cmd_395=waiting" AI_CMD_EXTRA="$WAIT_EXTRA"
+    [ "$(sil_count)" -eq 0 ]
+    ai_run "50340 50400" AI_CMDS="cmd_395=waiting" AI_CMD_EXTRA="$WAIT_EXTRA"
+    [ "$(sil_count)" -eq 1 ]
+}
+
+@test "T-AI-SL4: 同じ最後の lord_report には M 時間(既定 6)に 1 度まで — 6 時間たてば再び 1 通。新しい lord_report が出た後は別の件(数え直し)" {
+    sil_flag on; sil_lr 14400
+    ai_run "0 600 21599" AI_CMDS="cmd_395=waiting" AI_CMD_EXTRA="$WAIT_EXTRA" SILENCE_NOTIFY_TO_HOUR=24
+    [ "$(sil_count)" -eq 1 ]
+    ai_run "0 600 21599 21600" AI_CMDS="cmd_395=waiting" AI_CMD_EXTRA="$WAIT_EXTRA" SILENCE_NOTIFY_TO_HOUR=24
+    [ "$(sil_count)" -eq 2 ]
+    # 最後の報告が替わった(BASE+1h に新しい 1 件)→ 前の知らせから 6 時間たたずとも、その報告から 3 時間(BASE+4h)で別の件として 1 通
+    ai_run "0" AI_CMDS="cmd_395=waiting" AI_CMD_EXTRA="$WAIT_EXTRA" SILENCE_NOTIFY_TO_HOUR=24
+    [ "$(sil_count)" -eq 1 ]
+    sil_lr 14400 -3600
+    ai_run "3600 14399" AI_CMDS="cmd_395=waiting" AI_CMD_EXTRA="$WAIT_EXTRA" SILENCE_NOTIFY_TO_HOUR=24 AI_KEEP=1
+    [ "$(sil_count)" -eq 1 ]
+    ai_run "3600 14399 14400" AI_CMDS="cmd_395=waiting" AI_CMD_EXTRA="$WAIT_EXTRA" SILENCE_NOTIFY_TO_HOUR=24 AI_KEEP=1
+    [ "$(sil_count)" -eq 2 ]
+}
+
+@test "T-AI-SL5: 全 cmd が終端(done / cancelled_* / 空 / cmd ファイル無し)なら出ぬ" {
+    sil_flag on; sil_lr 72000
+    ai_run "0 60" AI_CMDS="cmd_1=done cmd_2=cancelled_by_lord cmd_3=superseded cmd_4=failed_x cmd_5=done_with_caveat"
+    [ "$(sil_count)" -eq 0 ]
+    ai_run "0 60" AI_CMDS=""
+    [ "$(sil_count)" -eq 0 ]
+    ai_run "0 60" AI_NOCMDFILE=1
+    [ "$(sil_count)" -eq 0 ]
+    # 終端と非終端が混ざれば、非終端の cmd だけが文面に載る
+    ai_run "0" AI_CMDS="cmd_1=done cmd_395=waiting"
+    [ "$(sil_count)" -eq 1 ]
+    grep -q "cmd_395(waiting)" "$WORK/notify.out"
+    not grep -q "cmd_1(" "$WORK/notify.out"
+}
+
+@test "T-AI-SL6: lord_reports.yaml を書き換えぬ(内容・mtime とも)・inbox にも何も足さぬ" {
+    sil_flag on; sil_lr 14400 20000
+    touch -d '2027-01-01 00:00:00' "$WORK/queue/lord_reports.yaml"
+    local before after m1 m2
+    before=$(sha256sum "$WORK/queue/lord_reports.yaml" | cut -d' ' -f1); m1=$(stat -c %Y "$WORK/queue/lord_reports.yaml")
+    ai_run "0 60 3600" AI_CMDS="cmd_395=waiting" AI_CMD_EXTRA="$WAIT_EXTRA"
+    [ "$(sil_count)" -eq 1 ]
+    after=$(sha256sum "$WORK/queue/lord_reports.yaml" | cut -d' ' -f1); m2=$(stat -c %Y "$WORK/queue/lord_reports.yaml")
+    [ "$before" = "$after" ]
+    [ "$m1" = "$m2" ]
+    [ ! -e "$WORK/queue/lord_reports.yaml.lock" ]
+    [ "$(ai_msgs)" -eq 0 ]
+}
+
+@test "T-AI-SL7: 旗 off の時は(SL1 と同じ条件でも)一切入らず ntfy 0 — 旗が off・鍵が無い・on 以外の字・別の節の鍵。状態にも何も書かぬ" {
+    sil_lr 14400
+    local v
+    for v in off none maybe "'on'x"; do
+        if [ "$v" = none ]; then sil_flag none; else sil_flag "$v"; fi
+        ai_run "0 60 3600 7200" AI_CMDS="cmd_395=waiting" AI_CMD_EXTRA="$WAIT_EXTRA"
+        echo "flag=$v count=$(sil_count)"
+        [ "$(sil_count)" -eq 0 ]
+        [ ! -s "$WORK/notify.out" ]
+        not grep -q "SILENCE" "$WORK/driver.log"
+        not grep -q "ai_sil" "$WORK/logs/watcher_busy/karo.state"
+    done
+    # features: 以外の節の同名の鍵は旗にならぬ
+    sil_flag none
+    printf 'other:\n  silence_notify_enabled: on\n' >> "$WORK/config/settings.yaml"
+    ai_run "0 60 3600" AI_CMDS="cmd_395=waiting" AI_CMD_EXTRA="$WAIT_EXTRA"
+    [ "$(sil_count)" -eq 0 ]
+    # 追跡の example も既定 off
+    grep -q "^  silence_notify_enabled: off" "$SCRIPT_DIR/config/settings.yaml.example"
+}
+
+@test "T-AI-SL8: lord_reports.yaml が無い・空・読めぬなら出ぬ(黙って無音と決めつけぬ)・旗 on でも ALL-IDLE の既存の動き(all_blocked)は変わらぬ" {
+    sil_flag on
+    rm -f -- "$WORK/queue/lord_reports.yaml"
+    ai_run "0 60 3600" AI_CMDS="cmd_395=waiting" AI_CMD_EXTRA="$WAIT_EXTRA"
+    [ "$(sil_count)" -eq 0 ]
+    printf 'reports: []\n' > "$WORK/queue/lord_reports.yaml"
+    ai_run "0 60 3600" AI_CMDS="cmd_395=waiting" AI_CMD_EXTRA="$WAIT_EXTRA"
+    [ "$(sil_count)" -eq 0 ]
+    printf 'reports: [\n  :::\n' > "$WORK/queue/lord_reports.yaml"
+    ai_run "0 60 3600" AI_CMDS="cmd_395=waiting" AI_CMD_EXTRA="$WAIT_EXTRA"
+    [ "$(sil_count)" -eq 0 ]
+    grep -q "reason=all_blocked" "$WORK/driver.log"
+    [ "$(ai_msgs)" -eq 0 ]
+}
+
+@test "T-AI-SL9: 文面 — waiting_on は頭 60 字・4 件目からは『ほかN件』・全員待機の文面(全員が)とは別。N 時間・M 時間は env で替わる" {
+    sil_flag on; sil_lr 4000
+    local long
+    long=$(printf 'あ%.0s' $(seq 1 80))
+    ai_run "0" AI_CMDS="cmd_1=waiting cmd_2=waiting cmd_3=blocked_on_lord cmd_4=in_progress cmd_5=pending" AI_CMD_EXTRA="  waiting_on: ${long}\n" SILENCE_NOTIFY_AFTER_HOURS=1
+    echo "--- notify ---"; cat "$WORK/notify.out"
+    [ "$(sil_count)" -eq 1 ]
+    grep -q "あ\{60\})" "$WORK/notify.out"
+    not grep -q "あ\{61\}" "$WORK/notify.out"
+    grep -q "ほか2件" "$WORK/notify.out"
+    grep -q "1 時間" "$WORK/notify.out"
+    [ "$(ai_notify_count)" -eq 0 ]
+    # N=1 なら 4000s(66 分)で出る・既定の 3 時間なら出ぬ
+    ai_run "0" AI_CMDS="cmd_1=waiting" AI_CMD_EXTRA="$WAIT_EXTRA"
+    [ "$(sil_count)" -eq 0 ]
+}
+
+@test "T-AI-SL10: 旗 on でも all_blocked の既存の動きは変わらぬ — 無音でない間は ntfy 0・1段目 0。進行中の cmd との併存では全員待機の 1 段目(20分)と無音の知らせが両方出る" {
+    sil_flag on; sil_lr 60
+    ai_run "$(steps 0 60 7200)" AI_CMDS="cmd_395=waiting" AI_CMD_EXTRA="$WAIT_EXTRA"
+    [ "$(sil_count)" -eq 0 ]
+    [ "$(ai_msgs)" -eq 0 ]
+    sil_lr 14400
+    ai_run "$(steps 0 60 1200)" AI_CMDS="cmd_395=waiting $CMD_ACTIVE" AI_CMD_EXTRA="$WAIT_EXTRA"
+    [ "$(sil_count)" -eq 1 ]
     [ "$(ai_msgs)" -eq 1 ]
 }
