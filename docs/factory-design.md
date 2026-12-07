@@ -285,7 +285,7 @@ stop_when で止まった契約は、将軍が原因を分ける。契約の不�
 - git の credential helper と gh のラッパーが、このスクリプトを呼ぶ。常駐プロセスは置かない
 - エージェントが直接 `sudo` を打つことは今の deny のまま禁止。トークン発行だけが sudoers で許された細い通り道になる
 - root 権限が要る設定(ユーザー作成・sudoers・鍵の配置)は殿が手で行う。スクリプトと手順書は将軍が用意する
-- 殿へ渡す据え付けの打つ行は、`scripts/factory/preview-install`(sudo なし。据え付け済みの物と正本を比べ、差の file・呼ばれる script・`y` の数を出す)の出力に拠り、予告に無い差か予告より多い `y` が出たら打たずに止める(殿の命 factory77、cmd_405、2026-12-06)。殿の判じに掛けるのは `STOP:`(読めぬ。終了コード 3)だけで、`not compared:`(鍵・sudoers・内部語の一覧など)は打つ行に名を書くだけ(家老の決め)。鍵の境界の写し直しで入る `issue-token` の差は今の道具では並ばぬ(「残務」)
+- 殿へ渡す据え付けの打つ行は、`scripts/factory/preview-install`(sudo なし。据え付け済みの物と正本を比べ、差の file・呼ばれる script・`y` の数を出す)の出力に拠り、予告に無い差か予告より多い `y` が出たら打たずに止める(殿の命 factory77、cmd_405、2026-12-06)。殿の判じに掛けるのは `STOP:`(読めぬ。終了コード 3)だけで、`not compared:`(鍵・sudoers・内部語の一覧など)は打つ行に名を書くだけ(家老の決め)。鍵の境界の写し直しで入る `issue-token` の差も並ぶ。`flow:` の行が `first setup-key-boundary.sh …` の時は、写し直しの行を先に渡す(2026-12-08 改め: cmd_414。`docs/factory/setup-key-boundary.md` の「打つ行を作る時の予告」)
 - 殿の push の鍵(`~/.ssh/id_ed25519_lord`)は対象外。対話で使う鍵なのでパスフレーズが守りになる
 
 ### mainの保護(ルールセット)
@@ -710,7 +710,7 @@ V1〜V5 が殿の決めの 3 つの既定の確かめで、V6〜V9 は陣の足�
 | 段階 6(AI レビュー): 済 2026-12-04(殿の手 3 つ済=試験の契約 #4 に `approved`・観点表の PR #6 はマージ済で試験の PR #7・#8 も出た・main の必須チェックは `ci`・`security`・`ai-review`。詳しくは「段階と受け入れ条件」の節の段階 6) | —(済) |
 | 観点表(`docs/review-checklist.md`)の共通の部分(Verdict・Contract・Security・Dependencies)と製品ごとの節(peak-sim なら What peak-sim promises)を分け、製品を足す時の雛形に共通の部分を置くかを、段階 9 の前に決める(殿の差し戻し 2026-12-04 で観点表を OWASP Top 10 の 2025 年版に組み直した時に挙がった)。 | 陣(陣で決める。製品の観点表を変える PR は CODEOWNERS ゆえ殿の承認) |
 | 契約 #10 と修正版つき Critical 63 件の版上げは、基盤を整えた後に peak-sim の修正として流す(走査の結果 `queue/reports/cmd387_scan63.md`・材料 `queue/reports/cmd385_*.md`。版上げの契約の下書きは起票せず手元) (2026-12-06 済: 版上げは契約 #15(PR #16)、走査は契約 #10(PR #36)でマージした) | —(済) |
-| `scripts/factory/preview-install` は、鍵の境界の写し直し(`setup-key-boundary.sh`)で入る `issue-token` の差を予告に並べぬ(審の道だけを見る。2026-12-07 は手の比べで添えた)。直す作り: 鍵の境界の写し直しの道も比べ、`issue-token` の差と `y` の数を予告に並べる。次に鍵の境界の写し直しを殿へ渡す前に足す(cmd_395・qc_395ao、`mandate/open_caveats.md`、殿の命 factory96) (2026-12-08 済: cmd_414。`issue-token` に審の行で入らぬ差がある時は、差の行と、先に打つ鍵の境界の写し直しの行・その `y` の数を予告に並べ、終わりの 1 行にも数える) | —(済) |
+| `scripts/factory/preview-install` は、鍵の境界の写し直し(`setup-key-boundary.sh`)で入る `issue-token` の差を予告に並べぬ(審の道だけを見る。2026-12-07 は手の比べで添えた)。直す作り: 鍵の境界の写し直しの道も比べ、`issue-token` の差と `y` の数を予告に並べる。次に鍵の境界の写し直しを殿へ渡す前に足す(cmd_395・qc_395ao、`mandate/open_caveats.md`、殿の命 factory96)(2026-12-08 済: cmd_414。`issue-token` に審の行で入らぬ差がある時は、差の行と、先に打つ鍵の境界の写し直しの行・その `y` の数を予告に並べ、終わりの 1 行にも数える) | —(済) |
 
 ### 戻し方
 
