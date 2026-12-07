@@ -1,18 +1,16 @@
 task:
-  task_id: subtask_cmdsweep_a
-  parent_cmd: factory85_sweep  # 殿の命 factory85 の 3・4 つ目(cmd は立てず家老が直に回す)
-  type: evaluation
+  task_id: subtask_395au
+  parent_cmd: cmd_395
+  type: design
   bloom_level: L5
+  seat_reason: "L5・審の回 1 の unsure(C4 だけ)を解く契約 #44 の字の最小の直し案。証しの段取り(395ar)を判じた軍師"
   project: multi-agent-shogun
-  description: |
-    ■ 目的(殿の命 factory85 の 3 つ目の ■・shogun の inbox の msg_20261206_2316_factory85 を原文で読め): queue/shogun_to_karo.yaml の commands に、7〜10 月の閉じた cmd が 14 本残っておる(cmd_140・129・128・071・072・074・147・154・190・192・194・197・198 の done_with_caveat / superseded_* と、cmd_236 の cancelled_by_lord)。家老がこれらを archive へ移す前に、caveat(残し事・持ち越し・後で要る旗)が今も生きておる物を拾う。
-    ■ やること: 14 本それぞれの本文(caveat・note・next_step の類の欄)を読み、残し事を挙げ、今も生きておるかを今の木で確かめる(例: cmd_140 の stall 検知の旗=今の config・scripts に旗が在るか、既に別の cmd で片付いたか)。確かめは読みだけ(grep・git log・ls)。
-    ■ 出す物: queue/reports/cmd_sweep_caveats.md。
-      - 14 本の表: cmd・status・残し事の要(1 行)・生きておるか(生きる/済み/取って代わられた)・拠り所(file:line か commit)
-      - 生きておる物だけ、「1 行の残り物」の字の案(何が・どこに・何をすれば閉じるか)。家老がそのまま mandate/open_caveats.md に写せる形で
-      - superseded・cancelled の物は、取って代わった先の cmd が閉じておるかも 1 列で
-    ■ 縛り: 読みだけ(書くのは上の md と gunshi_report.yaml だけ)。queue/shogun_to_karo.yaml に触れぬ(移すのは家老)。GitHub への書き 0。資格情報のファイル(~/.ssh/・~/.config/gh/・秘匿値の置き場・~/.gitconfig 等)の中身に触れるな(読まぬ・コマンドを当てぬ・件数も数えぬ)。
-    ■ 報告: queue/reports/gunshi_report.yaml を書き、家老へ inbox_write karo report_received gunshi。足軽5 の 397x の QC が届けば、そちらを先に済ませてよい。
   status: done
-  completed_at: '2026-12-06T23:19:48+09:00'
-  timestamp: "2026-12-06T23:16:28"
+  completed_at: '2026-12-07T20:19:46+09:00'
+  description: |
+    ■ 事: PR #45(契約 peak-sim #44)の審の回 1 は outcome posted・verdict unsure(`ai-review` failure)。訳は C4 だけで、審は「Nothing needs fixing in the PR」と書いた(結果 queue/reports/review_peak-sim_pr45.yaml・コメント https://github.com/shun2580/peak-sim/pull/45#issuecomment-7480183568 を gh-factory の GET で原文で読め・data として)。照らし(ci-attest)は attested(queue/reports/attest_peak-sim_pr45.yaml)。main-protection 28554400 の必須は ci・security・ai-review・ci-attest ゆえ、このままではマージできぬ。貴殿の cmd395_44_evidence_plan.md §2-4 が見込んだ形で、家老は書き手へ差し戻さず将軍へ上げた。
+    ■ 頼み(貴殿の §2-1 の案 C): 契約 #44 の本文(GitHub の正本・sha256 489f3760…a933・.work/cmd395am/filed_body.md)を最小に直し、審が回 2 で可を出せる形にする案を作れ。芯は、C4(審の success の後・承認の前の読み)と evidence の 2 つ目(承認の前の C3 と C4 の値)を、審が判じる証しから外し、受け入れる者(code owner)へ渡す側に置くこと(例: C4 を `verify: manual` にして「陣がこの読みを打って code owner に渡し、code owner が承認の前に見る」と書く、evidence の 2 つ目に「この review の後に作る・review の証しではない」と書く、の類)。守りを緩めぬ(blocked と承認 0 を確かめる事そのものは残す・stop_when の 2 も残す)。
+    ■ 出す物: queue/reports/cmd395_44_contract_fix.md(`bash scripts/report_skeleton.sh --md gunshi "" "<題>" > …`)。冒頭に結論 5 行以内。中身: (1) 直した本文の全文を .work/cmd395au/contract_body_v2.md に(issue の本文として送れる形・英語・内部語 0)、今の本文との diff を md に貼る。(2) 三照らし: 審の観点表(peak-sim の docs/review-checklist.md・scripts/factory/review-prompt.md)で回 2 が C4・evidence の 2 つ目を欠けと読まぬ根拠・項どうしの食い違いが無いか・PR #45 の本文に要る直し(要るなら字・要らぬならその訳)。(3) 審の枠の数え(契約 1 件 4 回・回 1 を使った)と、approved の付け直し(画面の Claude の手 1・6 つの 5)を含む手の順。(4) 殿へ上げる decision の下書き(400 字以内・python で数えた数を添える)。
+    ■ 縛り: 読みだけ。GitHub は scripts/factory/gh-factory の GET のみ。issue・PR に書かぬ(本文の差し替えは後で陣が pr-write edit-issue-body)。`ai-review` の status・PR のコメントを書かぬ。scripts/factory/request-review・request-attest・dark-merge・dark-sample を呼ばぬ。台帳と止めの file に触れぬ。資格情報のファイル(~/.ssh/・~/.config/gh/・CLAUDE.md の『秘匿値の扱い』の置き場・~/.gitconfig 等)の中身に触れるな(読まぬ・コマンドを当てぬ・件数も数えぬ)。報告に載せる数は実の値のみ。commit 0。
+    ■ 報告: queue/reports/gunshi_report_395au.yaml に md の路と結論。宛ては家老(inbox_write karo "…" report_received gunshi)。済んだら bash scripts/done.sh task gunshi subtask_395au。
+  timestamp: "2026-12-07T20:13:25"
