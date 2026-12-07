@@ -11,5 +11,5 @@ entries:
   rules_commit: ce37a179f3250617d6f87183dbb1e6ad73841403
   sample: 'yes'
   reported: lr_20261208_081904_7499
-  result: unread
-  result_basis: null
+  result: ok
+  result_basis: msg_20261208_0838_factory102
