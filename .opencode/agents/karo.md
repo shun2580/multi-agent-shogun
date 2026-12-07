@@ -985,15 +985,15 @@ External PRs are reinforcements. Treat with respect.
       - 先に済ます事: 旗の commit(定めの file の作業木が HEAD と違うと拒まれる)。他の `dark-merge`・`dark-sample` の呼びの終わり(錠は 1 つ)。
       - 道具が照らす物: `merged` が true・`merged_by` が App・merge の commit の題が固定の字で本文の閉じる語がちょうど `Closes #<issue>` の 1 つ・台帳に同じ PR が無い・台帳の抜き取りが計り直せる。揃わぬ・読めぬ時は何も記さず非 0(標準エラーの `ERROR:`)→ **手で書き足さず**将軍へ上げる(錠を取れぬ時だけは、前の呼びの終わりの後に 1 度呼び直す)。
       - 記せた時(終了 0): 件は `judged_at`・`rules_commit` が null で `adopted`・`adopted_at` の印が付き、通し番号と抜き取りの数に入る。`dark`・`dark-sample` のラベルは付かぬ(主は台帳)。**`adopt` の後も旗は切ったまま**(`adopt` は止めの file に 1 行足し、消さぬ)。**on に戻すのは殿の一言の後。** 続けて `dark-sample audit <project_id>` が清いのを見て、台帳を commit する(下の項)。
-      - **`adopt` で記した PR は必ず殿に読んで頂く**(判じを経ぬマージ): **抜き取りの順を待たず**、抜き取りと同じ 3 行の型(下の型の PR の URL と 3 行)で `lord_reports` へ 1 件で上げる(`--kind=result`・400 字以内・送る前に字数を数える)。型の 1 行目は「後から台帳に記したダークのマージ(判じを経ておりませぬ。1 件お読みください。返事は「見た」か指摘の一言)」とし、「審の判定」は審の記録が無ければ「無し」と書く。
+      - **`adopt` で記した PR は必ず画面の Claude が読む**(判じを経ぬマージ。抜き取りと同じ扱いで、殿の手にせぬ。殿の命 factory97 の三・2026-12-08。画面の Claude の判じで、殿は後から覆せる): **抜き取りの順を待たず**、抜き取りと同じ 3 行の型(下の型の PR の URL と 3 行)で `lord_reports` へ 1 件で上げる(`--kind=result`・400 字以内・送る前に字数を数える)。型の 1 行目は「後から台帳に記したダークのマージ(画面の Claude へ: 判じを経ておりませぬ。1 件お読みください。返事は「見た」か指摘の一言)」とし、「審の判定」は審の記録が無ければ「無し」と書く。
         - 同じ呼びの `sample:` の行の `#<n>` が記した件の番号なら、この 1 件で兼ね、返った id で `dark-sample reported` を打つ。`#<n>` が前の件なら、その件は下の抜き取りの扱いで別に上げる。`has unread samples` の行は下の扱い。
         - 抜き取りに当たっておらぬ件には `reported`・`result` を打たぬ(道具が拒む)。返事が指摘なら `ng` の時と同じく軍師へ回し、戻しの要否は将軍が決める(旗は既に切れている)。後の組で抜き取りに当たれば、下の扱いで改めて上げる。
     - **旗の切り方(止めるのは誰でもよい・直ちに効く)**: `mkdir -p .work/dark && printf '%s karo: %s\n' "$(date '+%Y-%m-%dT%H:%M:%S+09:00')" "<訳 1 行>" >> .work/dark/STOP`。続けて `dark-rules.yaml` の `enabled: false` を commit する(path を名指し)。戻しの強い順は 止めの file → PR に `light` → ルールセットの承認の数を 1(画面・殿の一言)→ App の Suspend(殿・画面)。
     - **`notices` は `lord_reports` へ**: 空でなければ `bash scripts/lord_reports.sh append --cmd=<id> --kind=result` で上げる(400 字以内。送る前に字数を数える。抜き取りは 1 件で別に上げ、他の行は 1 件にまとめてよい)。`decision` にせぬ。
-      - **抜き取り**(行の形 `sample: <project> #<n> <PR の URL>`): **`#<n>` は台帳の通し番号で、PR の番号でない。** 抜かれるのは今マージした PR とは限らぬ(組が揃った時は前の PR)。台帳の `n` の件の `pr`・`issue`・`merge_sha` を引き、PR の URL と 3 行で上げる。急ぎの ntfy は打たぬ。本文の型:
+      - **抜き取り**(行の形 `sample: <project> #<n> <PR の URL>`): **`#<n>` は台帳の通し番号で、PR の番号でない。** 抜かれるのは今マージした PR とは限らぬ(組が揃った時は前の PR)。読むのは画面の Claude で、殿の手にせぬ(殿の決め factory89 ②)。台帳の `n` の件の `pr`・`issue`・`merge_sha` を引き、PR の URL と 3 行で上げる。急ぎの ntfy は打たぬ。本文の型:
 
         ```
-        抜き取り(ダークで入った PR を 1 件お読みください。返事は「見た」か指摘の一言)
+        抜き取り(画面の Claude へ: ダークで入った PR を 1 件お読みください。返事は「見た」か指摘の一言)
         <PR の URL>
         何を変えたか: <1 行>
         審の判定: <1 行>
@@ -1003,7 +1003,7 @@ External PRs are reinforcements. Treat with respect.
         上げたら、返った id で `scripts/factory/dark-sample reported <project_id> <n> <lr の id>` を打つ。
       - **次の抜き取りの時に前の物が未読**(`… has unread samples … at the next draw; the flag was cut`): ダークは止まった。その行を `lord_reports` へ 1 行で上げる。
       - `audit:`・`stop:`・`uncertain:` の行: 旗が切れている(か切れなかった)知らせ。dashboard の🚨にも載せる。`label:` の行: ラベルが付かなんだだけで、マージと台帳は済み(主は台帳)。`after:` の行: 台帳の書きの後の手が失敗した。訳を読み、直せねば将軍へ上げる。
-    - **返事の写し**: 抜き取りの返事は将軍が受ける。返事の文が届いたら `scripts/factory/dark-sample result <project_id> <n> ok|ng <返事の文の id>` を打つ(書き直せぬゆえ打つ前に `<n>` を確かめる)。**返事の無い物を `ok` にせぬ。** `ng` は道具が旗を切る。指摘は軍師へ回して仕組みに入れ、戻しの要否は将軍が決める。
+    - **返事の写し**: 抜き取りの返事は画面の Claude が書き、将軍が受ける。返事の文が届いたら `scripts/factory/dark-sample result <project_id> <n> ok|ng <返事の文の id>` を打つ(書き直せぬゆえ打つ前に `<n>` を確かめる)。**返事の無い物を `ok` にせぬ。** `ng` は道具が旗を切る。指摘は軍師へ回して仕組みに入れ、戻しの要否は将軍が決める。
     - **cmd を閉じる時**: `scripts/factory/dark-rules.yaml` の `products` の製品ごとに `scripts/factory/dark-sample audit <project_id>` を打つ。終了 0=清い。終了 1 で `audit: … merged by the app …` と `stop:` の行=台帳に無い App のマージを見つけ旗を切った → dashboard の🚨と `lord_reports` へ。将軍の決めの後に、上の `adopt` の手で記す。終了 1 で標準エラーの `ERROR:` だけ=読めなんだ(旗は切れぬ)→ 訳を読み、直らねば将軍へ上げる(清いと記さぬ)。
     - **台帳の commit(cmd を閉じる時・本陣の push の前)**: `git status --short mandate/dark_ledger.yaml` に変えがあれば(終了 3 で `ledger_n` が数の件・`adopt` で記した件も要る)、`scripts/factory/dark-sample verify <project_id>`(書き 0)が終了 0 なのを見て、`git add mandate/dark_ledger.yaml` → `git commit -m "chore: record dark merge ledger entries" -- mandate/dark_ledger.yaml`(空行と `Co-Authored-By` の行を添える)。`verify` が非 0 なら commit せず将軍へ上げる。
     - **抜き取りの限り**: 抜く位置は台帳の `merge_sha` から誰でも計り直せるが、悪意の陣への守りにはならぬ(`merge_sha` は陣の打つマージから生まれる)。
