@@ -21,7 +21,7 @@ features:
   git_push_fail_mode: closed  # open|closed。closed = hook の内側の失敗(時間切れを含む)や旗の読み違いで、git push に見える呼びだけを止める
   git_push_factory_allow: off  # off|on。on = 登録されたファクトリーの作業場所からの ctr-* ブランチの push を、条件がすべて揃う時だけ通す
   pr_merge_block_enabled: enforce  # off|observe|enforce. scripts/pretooluse_merge_block.sh: deny direct pull request merge calls from the shell (anything but an explicit off or observe means enforce)
-  silence_notify_enabled: off  # off|on(既定 off)。非終端の cmd があるのに lord_reports が 3 時間無音なら、見張り役が殿へ ntfy 1 通(JST 07〜23 時・同じ件は 6 時間に 1 度)。on にする前に殿の決め
+  silence_notify_enabled: off  # off|on(既定 off)。非終端の cmd があるのに lord_reports が 3 時間無音なら、見張り役が殿へ ntfy 1 通(JST 07〜23 時・同じ件は 6 時間に 1 度)。on にするのは別の task(家老)
 auto_heal:
   silent_heal_enabled: <true|false>
   escalation_window_minutes: <integer>

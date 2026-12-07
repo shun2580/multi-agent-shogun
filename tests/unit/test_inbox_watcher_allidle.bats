@@ -983,3 +983,28 @@ WAIT_EXTRA='  waiting_on: V5 の走りの完了\n'
     [ "$(sil_count)" -eq 1 ]
     [ "$(ai_msgs)" -eq 1 ]
 }
+
+@test "T-AI-SL11: 家老の画面が working・他の者が busy・peer が unknown の各場合でも、無音 N 時間+非終端の cmd ありなら ntfy 1 通。ALL-IDLE の skip のログは旗 off の時と同じ" {
+    sil_lr 14400
+    local sched reason off_n on_n
+    for sched in "karo=0:0|self_not_idle" "ashigaru3=0:0|peer_not_idle" "ashigaru6=0:3|peer_unknown"; do
+        reason="${sched#*|}"; sched="${sched%%|*}"
+        # 旗 off: 知らせ 0・全員待機の skip のログを数える
+        sil_flag off
+        ai_run "0 60 120" AI_CMDS="cmd_395=in_progress" AI_CMD_EXTRA="$WAIT_EXTRA" AI_SCHED="$sched"
+        [ "$(sil_count)" -eq 0 ]
+        grep -q "\[ALL-IDLE\].*skip.*reason=${reason}" "$WORK/driver.log"
+        off_n=$(grep -c "\[ALL-IDLE\]" "$WORK/driver.log" || true)
+        # 旗 on: 同じ画面でも知らせ 1 通・全員待機の起こしは 0・skip のログは旗 off と同じ件数
+        sil_flag on
+        ai_run "0 60 120" AI_CMDS="cmd_395=in_progress" AI_CMD_EXTRA="$WAIT_EXTRA" AI_SCHED="$sched"
+        echo "--- sched=$sched reason=$reason ---"; cat "$WORK/notify.out"
+        [ "$(sil_count)" -eq 1 ]
+        grep -q "cmd_395(in_progress" "$WORK/notify.out"
+        [ "$(ai_msgs)" -eq 0 ]
+        [ "$(ai_notify_count)" -eq 0 ]
+        grep -q "\[ALL-IDLE\].*skip.*reason=${reason}" "$WORK/driver.log"
+        on_n=$(grep -c "\[ALL-IDLE\]" "$WORK/driver.log" || true)
+        [ "$on_n" -eq "$off_n" ]
+    done
+}
