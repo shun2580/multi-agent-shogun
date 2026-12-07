@@ -5,6 +5,7 @@
 | `ci` | Tests, type check, format check and build of this product | `ci.yml` |
 | `security` | Secrets, static analysis of the code, lock files and dependency advisories, image digests and known vulnerabilities of the images, the workflows themselves | `security.yml`, also run every day and by hand |
 | `ai-review` | Result of the AI review (pass / fail / cannot judge) | A commit status posted by the AI reviewer, not a workflow |
+| `ci-attest` | That the successful `ci` and `security` results of the head commit come from real GitHub Actions runs | A commit status posted by a fixed script of the reviewer's GitHub App, not a workflow |
 
 `ci` and `security` are jobs that collect the other jobs of their workflow: they fail unless every one of them succeeded, so a failed or skipped job cannot pass the required check.
 
@@ -85,4 +86,4 @@ The language of a product is not chosen by the template: `dependencies` and `ima
 - A check can be made required in the ruleset only after it has run once.
 - A new check is made required only after a test pull request with a deliberate defect has shown that it fails.
 - The scheduled run happens on the default branch only, and GitHub disables it in a public repository after 60 days without activity.
-- The GitHub App used by the agents has no "Workflows" permission, so files in this directory are pushed by the maintainer.
+- The GitHub App used by the agents has the "Workflows" permission (not "Administration"), and only the token for `git push` asks for it, so a branch that changes this directory is pushed like any other contract branch. Its pull request needs the code owner's approval to be merged. The approval keeps the change off the default branch; it does not stop a pushed workflow from running on its branch, which is one more reason to keep no repository secrets.

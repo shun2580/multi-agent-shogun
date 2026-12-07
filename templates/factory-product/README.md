@@ -10,6 +10,7 @@
 | `ADD-PRODUCT.md` | 写らぬ | 製品を足す手順書(正本) |
 | `ruleset-main.json` | 写らぬ。画面(か API)で製品の repo に読み込む | main のルールセット。必須の status は `ci`・`security`・`ai-review`・`ci-attest` |
 | `ruleset-ctr.json` | 写らぬ。画面(か API)で製品の repo に読み込む | 契約の枝 `ctr-*` の force を禁じるルールセット `ctr-no-force`(削除は禁じず・迂回なし) |
+| `ruleset-tag.json` | 写らぬ。画面(か API)で製品の repo に読み込む | tag `v*` の作成・更新・削除を禁じるルールセット `tag-protection`(迂回は Repository admin) |
 | `repo/` | **この下の全部を、そのまま製品の repo の根へ写す** | |
 | `repo/.github/workflows/ci.yml` | 写る | 試験の job と集約の `ci` |
 | `repo/.github/workflows/security.yml` | 写る | 秘匿値・code・依存・image・workflow の検査と集約の `security`。毎日も走る |
@@ -30,5 +31,5 @@
 - `repo/` の下は公開の製品へそのまま写る。**英語で書き、本陣の内部の語を入れぬ。**
 - 観点表の「Common rules」は、この雛形が正。製品の写しは字を変えぬ。ずれは ADD-PRODUCT.md の 1-4 の `diff` で見る(自動で見る道具は未作成)
 - 守りを緩める向きの直し(CODEOWNERS の行を減らす・ルールセットの規則や必須の status を減らす・迂回を足す・観点表の項目を外す・検査の落とし方を緩める・workflow の権限を広げる)は、殿の判断の 6 つの 3
-- 雛形を直しても、既に写した製品は変わらぬ。製品へ入れるのは製品の側の PR(workflow を含む push は殿の手)
+- 雛形を直しても、既に写した製品は変わらぬ。製品へ入れるのは製品の側の PR(workflow を含む契約の枝も、陣が案Q の形で押す=殿の決め 2026-12-07。その PR は code owner の承認までマージできぬ)
 - 形の試験: `bats tests/factory/product_template.bats`(SKIP は 0)
