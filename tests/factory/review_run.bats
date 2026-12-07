@@ -180,6 +180,8 @@ if request["op"] in ("attest", "attest_check"):
 if request["op"] == "begin":
     if mode == "begin_refused":
         answer({"ok": False, "error": "pr_state", "message": "the pull request is not open"}, 1)
+    if mode == "begin_limit_contract":
+        answer({"ok": False, "error": "limit_contract", "message": "this contract has reached its number of posts"}, 1)
     if mode == "begin_garbage":
         print("sudo: a password is required", file=sys.stderr); sys.exit(1)
     head = "nothex" if mode == "begin_bad_head" else "c" * 40
@@ -662,6 +664,16 @@ assert c=={"date":t,"count":1}, c' "$T/state/runs.json"
   [ ! -e "$T/state/runs.json" ]
   [ "${#lines[@]}" -eq 1 ]
   result 'r["outcome"]=="stopped" and "pr_state" in r["error"] and r["head_sha"] is None'
+}
+
+@test "begin refused with limit_contract of review-gh: the code is kept in the line, and it is stopped like any refusal" {
+  ghmode begin_limit_contract
+  go "$REQ"
+  [ "$status" -eq 1 ]
+  [ ! -e "$T/bin/claude_seen.json" ]
+  [ "$(ops)" = "begin" ]
+  [ "${#lines[@]}" -eq 1 ]
+  result 'r["outcome"]=="stopped" and "limit_contract" in r["error"] and r["head_sha"] is None'
 }
 
 @test "begin that gives no usable answer (sudo refuses) is stopped" {

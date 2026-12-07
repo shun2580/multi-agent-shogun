@@ -145,7 +145,7 @@ LEAK_WORDS_PATH=$WORK/words.txt
 LEAK_IDENTITIES=zzarmyuser,zzarmyhost
 STATE_DIR=$STATE
 READ_PATHS=docs/review-checklist.md
-POSTS_PER_HEAD=2
+POSTS_PER_CONTRACT=4
 POSTS_PER_DAY=20
 JOB_TTL_SEC=2400
 ATTEST_POSTS_PER_HEAD=4
@@ -1295,19 +1295,99 @@ round_of() {
   post pass ok
 }
 
-@test "gate 6: two posts to the same head, then limit_head; a new head starts again" {
+# the contract's posts are counted under one key, whatever the head commit is
+@test "gate 6: four posts to one contract across three heads, then limit_contract" {
+  local head
   round_of; succeeded; end_job
+  world "w['pulls']['12']['head']['sha'] = '$HEAD_B'"
   round_of; succeeded; end_job
+  world "w['pulls']['12']['head']['sha'] = '$HEAD_A'"
+  round_of; succeeded; end_job
+  head="$(printf 'c%.0s' $(seq 40))"
+  world "w['pulls']['12']['head']['sha'] = '$head'"
+  round_of; succeeded; end_job
+  [ "$(counts "c['heads']['fx-ok#issue#10']")" -eq 4 ]
   begin
   : > "$SRV/requests.jsonl"
   post pass ok
-  refused limit_head
+  refused limit_contract
   no_writes
   end_job
-  round_of fx-ok 13; succeeded; end_job
+  # a head that has not been posted to does not start again
   world "w['pulls']['12']['head']['sha'] = '$HEAD_B'"
-  round_of; succeeded
+  begin
+  post pass ok
+  refused limit_contract
   [ "$(counts "c['day_posts']")" -eq 4 ]
+}
+
+@test "gate 6: the third and the fourth post to the same head commit pass; the fifth is limit_contract" {
+  local i
+  for i in 1 2 3 4; do
+    round_of; succeeded; end_job
+  done
+  begin
+  post pass ok
+  refused limit_contract
+  [[ "$output" == *"this contract"* ]]
+}
+
+@test "gate 6: another pull request of the same contract shares the count" {
+  round_of fx-ok 12; succeeded; end_job
+  round_of fx-ok 12; succeeded; end_job
+  round_of fx-ok 13; succeeded; end_job
+  round_of fx-ok 13; succeeded; end_job
+  [ "$(counts "c['heads']['fx-ok#issue#10']")" -eq 4 ]
+  begin fx-ok 12
+  post pass ok
+  refused limit_contract
+  end_job
+  begin fx-ok 13
+  post pass ok
+  refused limit_contract
+}
+
+@test "gate 6: the count is the contract of the project; another project or another contract starts again" {
+  local i
+  for i in 1 2 3 4; do
+    round_of fx-ok 12; succeeded; end_job
+  done
+  # the same issue number in another project
+  round_of fx-two 14; succeeded; end_job
+  [ "$(counts "c['heads']['fx-two#issue#10']")" -eq 1 ]
+  # another contract of the same project: the branch names it
+  world "w['pulls']['13']['head']['ref'] = 'ctr-11-thing-13'; w['issues']['11'] = {'number': 11, 'title': 'another contract', 'body': 'do the other thing', 'state': 'open'}"
+  begin fx-ok 13 11
+  post pass ok
+  succeeded
+  [ "$(counts "c['heads']['fx-ok#issue#11']")" -eq 1 ]
+}
+
+@test "gate 6: a pull request of dependabot is counted by itself, not by the issue given to begin" {
+  local i
+  as_dependabot
+  world "w['pulls']['13']['user'] = {'login': 'dependabot[bot]', 'type': 'Bot'}; w['pulls']['13']['head']['ref'] = 'dependabot/composer/other-2.0.0'"
+  for i in 1 2 3 4; do
+    round_of fx-ok 12; succeeded; end_job
+  done
+  [ "$(counts "c['heads']['fx-ok#pr#12']")" -eq 4 ]
+  begin fx-ok 12
+  post pass ok
+  refused limit_contract
+  end_job
+  # another pull request of dependabot, with the same issue number, has its own count
+  round_of fx-ok 13; succeeded
+  [ "$(counts "c['heads']['fx-ok#pr#13']")" -eq 1 ]
+  [ "$(counts "'fx-ok#issue#10' in c['heads']")" = False ]
+}
+
+@test "gate 6: a counts file of the old shape (one row per head commit) is read and does not count" {
+  printf '{"day": "%s", "day_posts": 5, "heads": {"fx-ok#12#%s": 2}}\n' "$(TZ=Asia/Tokyo date +%F)" "$HEAD_A" > "$STATE/counts.json"
+  chmod 600 "$STATE/counts.json"
+  round_of; succeeded
+  [ "$(counts "c['heads']['fx-ok#issue#10']")" -eq 1 ]
+  [ "$(counts "c['heads']['fx-ok#12#$HEAD_A']")" -eq 2 ]
+  [ "$(counts "c['day_posts']")" -eq 6 ]
 }
 
 @test "gate 6: POSTS_PER_DAY bounds the day (JST); the next day starts again" {
@@ -1355,9 +1435,10 @@ round_of() {
     : > "$SRV/mode"
   done
   [ "$(counts "c['day_posts']")" -eq 2 ]
+  set_conf POSTS_PER_CONTRACT 2
   begin
   post pass ok
-  refused limit_head
+  refused limit_contract
 }
 
 @test "gate 7: a status that fails says the comment was posted" {
@@ -1462,7 +1543,7 @@ EOF
 @test "every key of the config is required; unknown, double and junk lines stop" {
   local k
   for k in APP_ID INSTALLATION_ID KEY_PATH API_BASE REGISTRY_PATH LEAK_WORDS_PATH LEAK_IDENTITIES \
-           STATE_DIR READ_PATHS POSTS_PER_HEAD POSTS_PER_DAY JOB_TTL_SEC \
+           STATE_DIR READ_PATHS POSTS_PER_CONTRACT POSTS_PER_DAY JOB_TTL_SEC \
            APP_BOT_LOGIN ATTEST_POSTS_PER_HEAD ATTEST_POSTS_PER_DAY; do
     write_conf
     sed -i "/^$k=/d" "$WORK/live.conf"
@@ -1480,11 +1561,37 @@ EOF
   [ "$(nreq)" -eq 0 ]
 }
 
+@test "the old key POSTS_PER_HEAD in the config stops, and POSTS_PER_CONTRACT is a number from 0 to 10000" {
+  write_conf
+  echo "POSTS_PER_HEAD=2" >> "$WORK/live.conf"
+  gh "$(req op begin project fx-ok pr =12 issue =10 round =1)"
+  refused internal
+  write_conf
+  set_conf POSTS_PER_CONTRACT 2
+  sed -i 's/^POSTS_PER_CONTRACT=2$/POSTS_PER_HEAD=2/' "$WORK/live.conf"
+  gh "$(req op begin project fx-ok pr =12 issue =10 round =1)"
+  refused internal
+  [ "$(nreq)" -eq 0 ]
+  local v
+  for v in 0 4 10000; do
+    write_conf
+    set_conf POSTS_PER_CONTRACT "$v"
+    begin
+    end_job
+  done
+  for v in -1 10001 four 4.5 ""; do
+    write_conf
+    set_conf POSTS_PER_CONTRACT "$v"
+    gh "$(req op begin project fx-ok pr =12 issue =10 round =1)"
+    refused internal
+  done
+}
+
 @test "malformed values in the config stop" {
   local pair
   for pair in "API_BASE http://example.com" "KEY_PATH key.pem" "STATE_DIR state" "LEAK_WORDS_PATH w" \
               "READ_PATHS /etc/passwd" "READ_PATHS docs/../x" "READ_PATHS a,,b" "LEAK_IDENTITIES a,," \
-              "JOB_TTL_SEC 0" "JOB_TTL_SEC ten" "POSTS_PER_HEAD -1" "POSTS_PER_DAY 99999999" \
+              "JOB_TTL_SEC 0" "JOB_TTL_SEC ten" "POSTS_PER_CONTRACT -1" "POSTS_PER_CONTRACT 10001" "POSTS_PER_DAY 99999999" \
               "INSTALLATION_ID abc" "STATE_DIR $WORK/no-such-dir" "APP_BOT_LOGIN fake-reviewer" \
               "APP_BOT_LOGIN [bot]" "ATTEST_POSTS_PER_HEAD -1" "ATTEST_POSTS_PER_DAY ten"; do
     write_conf

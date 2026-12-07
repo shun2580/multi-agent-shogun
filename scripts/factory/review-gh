@@ -94,7 +94,7 @@ MAX_SUITES = 100  # check suites of one commit that attest can judge
 CONF_KEYS = (
     "APP_ID", "INSTALLATION_ID", "KEY_PATH", "API_BASE", "REGISTRY_PATH",
     "LEAK_WORDS_PATH", "LEAK_IDENTITIES", "STATE_DIR", "READ_PATHS",
-    "POSTS_PER_HEAD", "POSTS_PER_DAY", "JOB_TTL_SEC",
+    "POSTS_PER_CONTRACT", "POSTS_PER_DAY", "JOB_TTL_SEC",
     "APP_BOT_LOGIN", "ATTEST_POSTS_PER_HEAD", "ATTEST_POSTS_PER_DAY",
 )
 
@@ -315,7 +315,7 @@ def load_conf():
     for path in conf["READ_PATHS"]:
         if not is_plain_path(path):
             broken("READ_PATHS in the config file has a path that is not a plain relative path")
-    for key, low, high in (("POSTS_PER_HEAD", 0, 10000), ("POSTS_PER_DAY", 0, 10000),
+    for key, low, high in (("POSTS_PER_CONTRACT", 0, 10000), ("POSTS_PER_DAY", 0, 10000),
                            ("JOB_TTL_SEC", 1, 86400), ("ATTEST_POSTS_PER_HEAD", 0, 10000),
                            ("ATTEST_POSTS_PER_DAY", 0, 10000)):
         if not re.match(r"\A[0-9]{1,6}\Z", conf[key]) or not low <= int(conf[key]) <= high:
@@ -484,9 +484,18 @@ def check_no_open_job(conf, project, pr):
             refuse("not_allowed", "a review of this pull request is already open")
 
 
-def count_write(path, head, per_head, per_day):
-    """Count one write for a head commit and for the day (JST) in the file `path`,
-    or refuse. Call with counts.lock held, before writing."""
+# what a count key stands for, by the error code a full count refuses with
+COUNT_WHAT = {
+    "limit_contract": ("this contract has reached its number of posts"),
+    "limit_head": ("this head commit has reached its number of posts"),
+}
+
+
+def count_write(path, key, per_key, per_day, code):
+    """Count one write for `key` (a contract, or a head commit) and for the day
+    (JST) in the file `path`, or refuse with `code` when the key is full. Call
+    with counts.lock held, before writing. The "heads" field holds the keys of
+    either kind; a row of an older key shape is never matched and does no harm."""
     today = now_jst().date().isoformat()
     counts = {"day": today, "day_posts": 0, "heads": {}}
     if path.exists():
@@ -500,24 +509,24 @@ def count_write(path, head, per_head, per_day):
             broken("the counts file is damaged")
     if counts["day"] != today:
         counts["day"], counts["day_posts"] = today, 0
-    if counts["heads"].get(head, 0) >= per_head:
-        refuse("limit_head", "this head commit has reached its number of posts")
+    if counts["heads"].get(key, 0) >= per_key:
+        refuse(code, COUNT_WHAT[code])
     if counts["day_posts"] >= per_day:
         refuse("limit_day", "the number of posts of this day is used up")
-    counts["heads"][head] = counts["heads"].get(head, 0) + 1
+    counts["heads"][key] = counts["heads"].get(key, 0) + 1
     counts["day_posts"] += 1
     write_state(path, counts)
 
 
-def take_post(conf, ticket, job):
-    """Count one post and use up the ticket. Call before the first write."""
+def take_post(conf, ticket, job, key):
+    """Count one post against the contract `key` and use up the ticket. Call
+    before the first write."""
     with state_lock(conf):
         current = live_job(conf, ticket)
         if current["posted"]:
             refuse("bad_ticket", "the ticket has already been used to post")
-        count_write(Path(conf["STATE_DIR"]) / "counts.json",
-                    "%s#%d#%s" % (job["project"], job["pr"], job["head_sha"]),
-                    conf["POSTS_PER_HEAD"], conf["POSTS_PER_DAY"])
+        count_write(Path(conf["STATE_DIR"]) / "counts.json", key,
+                    conf["POSTS_PER_CONTRACT"], conf["POSTS_PER_DAY"], "limit_contract")
         current["posted"] = True
         del current["expires"]
         write_state(job_path(conf, ticket), current)
@@ -529,7 +538,7 @@ def take_attestation(conf, project, head_sha):
     with state_lock(conf):
         count_write(Path(conf["STATE_DIR"]) / "attest_counts.json",
                     "%s#%s" % (project, head_sha),
-                    conf["ATTEST_POSTS_PER_HEAD"], conf["ATTEST_POSTS_PER_DAY"])
+                    conf["ATTEST_POSTS_PER_HEAD"], conf["ATTEST_POSTS_PER_DAY"], "limit_head")
 
 
 # ------------------------------------------------------------------- JWT
@@ -1039,8 +1048,15 @@ def op_post(conf, req):
     head_sha, _ = judge_pull(pull, owner, repo, app_login, default_branch, job["issue"])
     check_head(pull, job)
     check_base_history(conf, token, owner, repo, job["pr"])
-    # 6. the counts, taken before writing: a write that fails half way still counts
-    take_post(conf, req["ticket"], job)
+    # 6. the counts, taken before writing: a write that fails half way still counts.
+    # The count is per contract, not per head commit: moving the head does not give
+    # new posts. A pull request of the writer App is bound to its contract issue by
+    # its branch name; one of Dependabot is not bound to an issue, so it counts alone.
+    if login_of(pull) == DEPENDABOT_LOGIN:
+        count_key = "%s#pr#%d" % (job["project"], job["pr"])
+    else:
+        count_key = "%s#issue#%d" % (job["project"], job["issue"])
+    take_post(conf, req["ticket"], job, count_key)
     # 7. the writes: the comment first, so that no status is left without its explanation
     state = VERDICTS[req["verdict"]][0]
     try:
