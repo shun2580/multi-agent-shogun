@@ -13,8 +13,9 @@ bats_require_minimum_version 1.5.0
 
 setup() {
     REPO="$(cd "$BATS_TEST_DIRNAME/../.." && pwd)"
-    DAILY="$REPO/scripts/factory/schedule-daily"
-    GUARD="$REPO/scripts/factory/schedule-guard"
+    # SCHEDULE_*_UNDER_TEST name other files to test (the next versions before they replace the live ones)
+    DAILY="${SCHEDULE_DAILY_UNDER_TEST:-$REPO/scripts/factory/schedule-daily}"
+    GUARD="${SCHEDULE_GUARD_UNDER_TEST:-$REPO/scripts/factory/schedule-guard}"
 
     mkdir -p "$REPO/.work/cmd400"
     BASE="$(mktemp -d "$REPO/.work/cmd400/schedule_guard_test.XXXXXX")"
@@ -26,6 +27,8 @@ setup() {
     export SCHEDULE_GUARD_NTFY="$BASE/ntfy"
     export SCHEDULE_DAILY_TIME="07:30"
     export SCHEDULE_DAILY_INTERVAL=1
+    # no registry by default (the whole run is watched at the default time); registry_of writes one
+    export SHOGUN_FACTORY_REGISTRY="$BASE/projects.yaml"
     export SCHEDULE_GUARD_WAIT_SEC=0
     export SCHEDULE_GUARD_FIRST_DELAY=0
     export SCHEDULE_GUARD_INTERVAL=1
@@ -317,4 +320,81 @@ end_loop() {
     run start_schedule_guard_if_missing "$BASE/camp" "$BASE/camp/out.log"
     [[ "$output" == *"二重起動せず"* ]]
     [ "$(wc -l < "$BASE/started" | tr -d ' ')" = "1" ]
+}
+
+
+# registry_of "<id>:<HH:MM or ->" ...: a registry whose factory products have these reading times ("-" = no field)
+registry_of() {
+    {
+        printf 'projects:\n'
+        local spec id at
+        for spec in "$@"; do
+            id="${spec%%:*}"; at="${spec#*:}"
+            printf '  - id: %s\n    factory: true\n    remote: "https://github.com/example-owner/%s.git"\n' "$id" "$id"
+            [ "$at" = "-" ] || printf '    schedule_read_at: "%s"\n' "$at"
+        done
+    } > "$SHOGUN_FACTORY_REGISTRY"
+}
+
+@test "products: no run of a product is told only after ITS time + grace, naming the product" {
+    registry_of peak:13:30 plain:-
+    healthy_loop 2026-12-06      # a live loop; its own run is yesterday's, so today has no mark
+    SCHEDULE_DAILY_NOW="2026-12-07 09:29" "$GUARD" --check
+    [ "$(notices)" = "0" ]
+    SCHEDULE_DAILY_NOW="2026-12-07 09:30" "$GUARD" --check     # plain (07:30 + 120) is late; peak (13:30) is not due
+    [ "$(notices)" = "1" ]
+    grep -q 'no run of the reader for plain today (2026-12-07)' "$BASE/notices"
+    run ! grep -q 'for peak' "$BASE/notices"
+    SCHEDULE_DAILY_NOW="2026-12-07 15:29" "$GUARD" --check
+    [ "$(notices)" = "1" ]
+    SCHEDULE_DAILY_NOW="2026-12-07 15:30" "$GUARD" --check     # peak 13:30 + 120
+    [ "$(notices)" = "2" ]
+    grep -q 'no run of the reader for peak today (2026-12-07); the last was never; it was due at 13:30' "$BASE/notices"
+    grep -q '^no-run-today:peak since=' "$SCHEDULE_DAILY_STATE/ALERT"
+    SCHEDULE_DAILY_NOW="2026-12-07 16:00" "$GUARD" --check     # told once a day per kind
+    [ "$(notices)" = "2" ]
+    end_loop
+}
+
+@test "products: a product with a field is not called missing at the default time + grace" {
+    registry_of peak:13:30
+    healthy_loop 2026-12-06
+    SCHEDULE_DAILY_NOW="2026-12-07 09:30" "$GUARD" --check
+    SCHEDULE_DAILY_NOW="2026-12-07 12:00" "$GUARD" --check
+    [ "$(notices)" = "0" ]
+    [ ! -e "$SCHEDULE_DAILY_STATE/ALERT" ]
+    end_loop
+}
+
+@test "products: when each product's mark is today the guard is silent" {
+    registry_of peak:13:30 plain:-
+    healthy_loop 2026-12-06
+    SCHEDULE_DAILY_NOW="2026-12-07 13:30" "$DAILY" --tick
+    SCHEDULE_DAILY_NOW="2026-12-07 15:30" "$GUARD" --check
+    [ "$(notices)" = "0" ]
+    [ ! -e "$SCHEDULE_DAILY_STATE/ALERT" ]
+    end_loop
+}
+
+@test "products: a failed run of one product is told with its name; the other stays quiet" {
+    registry_of aaa:08:00 bbb:08:00
+    printf '#!/usr/bin/env bash\n[ "$2" = aaa ] && exit 2\nexit 0\n' > "$BASE/reader"
+    touch "$BASE/ntfy_fail"          # the time-keeper's own notice of the failed run is not sent: only the guard's is counted
+    healthy_loop
+    rm -f "$BASE/ntfy_fail"
+    SCHEDULE_DAILY_NOW="2026-12-07 08:05" "$GUARD" --check
+    [ "$(notices)" = "1" ]
+    grep -q "today's run of the reader for aaa failed (exit 2)" "$BASE/notices"
+    run ! grep -q 'for bbb' "$BASE/notices"
+    grep -q '^run-failed:aaa since=' "$SCHEDULE_DAILY_STATE/ALERT"
+    end_loop
+}
+
+@test "products: a registry that cannot be read leaves the old whole-run watch at the default time" {
+    printf 'not: [valid\n' > "$SHOGUN_FACTORY_REGISTRY"
+    healthy_loop 2026-12-06
+    SCHEDULE_DAILY_NOW="2026-12-07 09:30" "$GUARD" --check
+    [ "$(notices)" = "1" ]
+    grep -q 'no run of the morning reader today (2026-12-07)' "$BASE/notices"
+    end_loop
 }

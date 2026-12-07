@@ -10,7 +10,8 @@ bats_require_minimum_version 1.5.0
 
 setup() {
     REPO="$(cd "$BATS_TEST_DIRNAME/../.." && pwd)"
-    TOOL="$REPO/scripts/factory/schedule-daily"
+    # SCHEDULE_DAILY_UNDER_TEST names another file to test (the next version before it replaces the live one)
+    TOOL="${SCHEDULE_DAILY_UNDER_TEST:-$REPO/scripts/factory/schedule-daily}"
 
     mkdir -p "$REPO/.work/cmd400"
     BASE="$(mktemp -d "$REPO/.work/cmd400/schedule_daily_test.XXXXXX")"
@@ -21,11 +22,14 @@ setup() {
     export SCHEDULE_DAILY_NTFY="$BASE/ntfy"
     export SCHEDULE_DAILY_TIME="07:30"
     export SCHEDULE_DAILY_INTERVAL=1
+    # the registry of the products: none by default (the reader is then run once, with no --project);
+    # a test that wants products writes $SHOGUN_FACTORY_REGISTRY with registry_of
+    export SHOGUN_FACTORY_REGISTRY="$BASE/projects.yaml"
 
     # fake reader: appends one line per run, exits with the code in $BASE/reader_rc (default 0)
     cat > "$BASE/reader" <<EOF
 #!/usr/bin/env bash
-echo run >> "$BASE/runs"
+echo "run \$*" >> "$BASE/runs"
 exit \$(cat "$BASE/reader_rc" 2>/dev/null || echo 0)
 EOF
     chmod +x "$BASE/reader"
@@ -189,4 +193,116 @@ notices() { if [ -f "$BASE/notices" ]; then wc -l < "$BASE/notices" | tr -d ' ';
     run start_schedule_daily_if_missing "$BASE/camp" "$BASE/camp/out.log"
     [[ "$output" == *"二重起動せず"* ]]
     [ "$(wc -l < "$BASE/started" | tr -d ' ')" = "1" ]
+}
+
+
+# registry_of "<id>:<HH:MM or ->" ...: a registry whose factory products have these reading times ("-" = no field)
+registry_of() {
+    {
+        printf 'projects:\n'
+        local spec id at
+        for spec in "$@"; do
+            id="${spec%%:*}"; at="${spec#*:}"
+            printf '  - id: %s\n    factory: true\n    remote: "https://github.com/example-owner/%s.git"\n' "$id" "$id"
+            [ "$at" = "-" ] || printf '    schedule_read_at: "%s"\n' "$at"
+        done
+        printf '  - id: not-a-product\n    status: active\n'
+    } > "$SHOGUN_FACTORY_REGISTRY"
+}
+ran() { cat "$BASE/runs" 2>/dev/null | tr '\n' ';'; }
+
+@test "products: each is read at its own time, with --project, and stamped on its own" {
+    registry_of peak:13:30 plain:-
+    SCHEDULE_DAILY_NOW="2026-12-07 07:29" "$TOOL" --tick
+    [ "$(runs)" = "0" ]
+    SCHEDULE_DAILY_NOW="2026-12-07 07:30" "$TOOL" --tick       # only the product with no field is due
+    [ "$(ran)" = "run --project plain;" ]
+    SCHEDULE_DAILY_NOW="2026-12-07 13:29" "$TOOL" --tick       # peak is not due yet
+    [ "$(ran)" = "run --project plain;" ]
+    SCHEDULE_DAILY_NOW="2026-12-07 13:30" "$TOOL" --tick
+    [ "$(ran)" = "run --project plain;run --project peak;" ]
+    [ "$(cat "$SCHEDULE_DAILY_STATE/last_run_date.plain")" = "2026-12-07" ]
+    [ "$(cat "$SCHEDULE_DAILY_STATE/last_run_date.peak")" = "2026-12-07" ]
+    [ "$(cat "$SCHEDULE_DAILY_STATE/last_run_rc.peak")" = "0" ]
+    SCHEDULE_DAILY_NOW="2026-12-07 23:59" "$TOOL" --tick       # nothing again the same day
+    [ "$(runs)" = "2" ]
+    grep -q ' date=2026-12-07 rc=0 result=green product=peak$' "$SCHEDULE_DAILY_STATE/runs.log"
+}
+
+@test "products: a product with a field is not read at the default time (07:30 does not read peak)" {
+    registry_of peak:13:30
+    SCHEDULE_DAILY_NOW="2026-12-07 07:30" "$TOOL" --tick
+    SCHEDULE_DAILY_NOW="2026-12-07 12:59" "$TOOL" --tick
+    [ "$(runs)" = "0" ]
+    [ ! -e "$SCHEDULE_DAILY_STATE/last_run_date" ]
+}
+
+@test "products: the field is the time, not the default: SCHEDULE_DAILY_TIME later than the field does not hold it back" {
+    registry_of early:06:00
+    SCHEDULE_DAILY_NOW="2026-12-07 06:00" "$TOOL" --tick
+    [ "$(ran)" = "run --project early;" ]
+}
+
+@test "products: the next day each is read again at its time" {
+    registry_of peak:13:30
+    SCHEDULE_DAILY_NOW="2026-12-07 13:30" "$TOOL" --tick
+    SCHEDULE_DAILY_NOW="2026-12-08 13:29" "$TOOL" --tick
+    [ "$(runs)" = "1" ]
+    SCHEDULE_DAILY_NOW="2026-12-08 13:30" "$TOOL" --tick
+    [ "$(runs)" = "2" ]
+}
+
+@test "products: a catch-up after the time runs it on the first tick" {
+    registry_of peak:13:30
+    SCHEDULE_DAILY_NOW="2026-12-07 18:00" "$TOOL" --tick
+    [ "$(ran)" = "run --project peak;" ]
+}
+
+@test "products: a field that is not HH:MM (unquoted number) falls back to the default time" {
+    {
+        printf 'projects:\n  - id: odd\n    factory: true\n    remote: "https://github.com/example-owner/odd.git"\n'
+        printf '    schedule_read_at: 13:30\n'
+    } > "$SHOGUN_FACTORY_REGISTRY"
+    SCHEDULE_DAILY_NOW="2026-12-07 07:29" "$TOOL" --tick
+    [ "$(runs)" = "0" ]
+    SCHEDULE_DAILY_NOW="2026-12-07 07:30" "$TOOL" --tick
+    [ "$(ran)" = "run --project odd;" ]
+}
+
+@test "products: a failing reader for one product is noticed with its name and does not stop the other" {
+    registry_of aaa:08:00 bbb:08:00
+    printf '#!/usr/bin/env bash\necho "run $*" >> "%s/runs"\n[ "$2" = aaa ] && exit 2\nexit 0\n' "$BASE" > "$BASE/reader"
+    SCHEDULE_DAILY_NOW="2026-12-07 08:00" "$TOOL" --tick
+    SCHEDULE_DAILY_NOW="2026-12-07 08:01" "$TOOL" --tick
+    [ "$(ran)" = "run --project aaa;run --project bbb;" ]
+    [ "$(notices)" = "1" ]
+    grep -q "for aaa (exit 2)" "$BASE/notices"
+    [ "$(cat "$SCHEDULE_DAILY_STATE/last_run_rc.aaa")" = "2" ]
+    [ "$(cat "$SCHEDULE_DAILY_STATE/last_run_rc.bbb")" = "0" ]
+}
+
+@test "products: the registry cannot be read: the reader is run once with no --project at the default time" {
+    printf 'not: [valid\n' > "$SHOGUN_FACTORY_REGISTRY"
+    SCHEDULE_DAILY_NOW="2026-12-07 07:29" "$TOOL" --tick
+    [ "$(runs)" = "0" ]
+    SCHEDULE_DAILY_NOW="2026-12-07 07:30" "$TOOL" --tick
+    [ "$(ran)" = "run ;" ]
+    [ "$(cat "$SCHEDULE_DAILY_STATE/last_run_date")" = "2026-12-07" ]
+}
+
+@test "products: --force reads every product now; --status lists each with its time and last run" {
+    registry_of peak:13:30 plain:-
+    SCHEDULE_DAILY_NOW="2026-12-07 03:00" run "$TOOL" --force
+    [ "$(ran)" = "run --project peak;run --project plain;" ]
+    SCHEDULE_DAILY_NOW="2026-12-07 03:01" run "$TOOL" --status
+    [[ "$output" == *"product peak: reading_time=13:30 last_run_date=2026-12-07 last_run_rc=0"* ]]
+    [[ "$output" == *"product plain: reading_time=07:30 last_run_date=2026-12-07 last_run_rc=0"* ]]
+}
+
+@test "products: the log holds times and exit codes only (no registry text, no secret)" {
+    export NTFY_TOPIC="topic-should-never-appear"
+    registry_of peak:13:30
+    SCHEDULE_DAILY_NOW="2026-12-07 13:30" "$TOOL" --tick
+    ! grep -rq "topic-should-never-appear" "$SCHEDULE_DAILY_STATE"
+    ! grep -rq "example-owner" "$SCHEDULE_DAILY_STATE"
 }
