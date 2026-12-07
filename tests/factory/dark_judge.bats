@@ -81,6 +81,8 @@ required_checks:
   - {context: ci, integration_id: 333}
   - {context: security, integration_id: 333}
   - {context: ai-review, integration_id: 222}
+product_traits:
+  demo: {deploy_on_merge: false, required_checks_run_tests: true}
 products:
   demo:
     allow:
@@ -176,7 +178,7 @@ wanted = dict(item.split("=") for item in sys.argv[5:])
 assert text.count("\n") == 0 and text, "not exactly one line"
 out = json.loads(text)
 got = {c["id"]: c["result"] for c in out["checks"]}
-ids = "G1 G2 G3 P1 P2 P3 C1 C2 N1 C3 C4 F1 F1b F1c F1d F1e F2 S1 S2 S3 S4 S5 S6 L1".split()
+ids = "G1 G2 G3 G4 P1 P2 P3 C1 C2 N1 C3 C4 F1 F1b F1c F1d F1e F2 S1 S2 S3 S4 S5 S6 L1".split()
 assert [c["id"] for c in out["checks"]] == ids, "ids or order differ"
 if mode == "exact":
     full = {i: "ok" for i in ids}
@@ -332,7 +334,7 @@ rules_refused() {
     commit_rules
     reset_github
     judge
-    expect has not_ok G1=unreadable G2=unreadable G3=unreadable F1=unreadable F1c=unreadable \
+    expect has not_ok G1=unreadable G2=unreadable G3=unreadable G4=unreadable F1=unreadable F1c=unreadable \
         S1=unreadable S3=unreadable L1=unreadable
 }
 
@@ -368,7 +370,7 @@ rules_refused() {
     grep -Eq '^enabled: true( |$)' "$REPO/scripts/factory/dark-rules.yaml"
     commit_rules
     judge
-    expect has not_dark G1=ok G2=ok L1=ok
+    expect has not_dark G1=ok G2=ok G4=ok L1=ok
     # the same file with the flag turned off
     sed -i 's/^enabled: true/enabled: false/' "$RULES"
     commit_rules
@@ -413,6 +415,95 @@ rules_refused() {
     breaks ng G3 'del b(RULES)[3]["parameters"]["required_status_checks"][0]["integration_id"]'
     breaks unreadable G3 'del b(RULES)[2]["parameters"]["require_code_owner_review"]'
     breaks unreadable G3 'r[RULES]["body"] = {"message": "x"}'
+}
+
+# -------------------------------------------------------------------------- G4
+
+# traits <value> — the rules with this value as the traits line of the product
+traits() {
+    write_rules
+    sed -i "s/^  demo: {.*}$/  demo: $1/" "$RULES"
+    grep -qxF "  demo: $1" "$RULES"
+}
+
+@test "G4: only a product that a merge does not deploy and whose required checks run tests is dark" {
+    local deploy tests wanted
+    while read -r deploy tests wanted; do
+        echo "--- deploy_on_merge=$deploy required_checks_run_tests=$tests must be $wanted"
+        traits "{deploy_on_merge: $deploy, required_checks_run_tests: $tests}"
+        commit_rules
+        reset_github
+        judge
+        if [ "$wanted" = ok ]; then
+            expect exact dark
+        else
+            expect exact not_dark G4=ng
+        fi
+    done <<'EOF'
+false true ok
+true true ng
+true false ng
+false false ng
+EOF
+}
+
+@test "G4: the note says which trait stops the product" {
+    traits "{deploy_on_merge: true, required_checks_run_tests: true}"
+    commit_rules
+    judge
+    [[ "$output" == *'"id":"G4","result":"ng","note":"a merge of the product goes to production"'* ]]
+    traits "{deploy_on_merge: false, required_checks_run_tests: false}"
+    commit_rules
+    judge
+    [[ "$output" == *'"id":"G4","result":"ng","note":"the required checks of the product run no automatic test"'* ]]
+}
+
+@test "G4: a product without a traits line is ng, and nothing else is" {
+    sed -i 's/^  demo: {/  elsewhere: {/' "$RULES"
+    commit_rules
+    judge
+    expect exact not_dark G4=ng
+    [[ "$output" == *'"note":"the rules give no traits of the product"'* ]]
+    write_rules
+    sed -i -e 's/^product_traits:$/product_traits: {}/' -e '/^  demo: {/d' "$RULES"
+    commit_rules
+    reset_github
+    judge
+    expect exact not_dark G4=ng
+}
+
+@test "G4: a missing field, a value that is not true or false, or no product_traits is unreadable" {
+    local value
+    while IFS= read -r value; do
+        traits "$value"
+        rules_refused "$value"
+        expect has unreadable G4=unreadable
+    done <<'EOF'
+{required_checks_run_tests: true}
+{deploy_on_merge: false}
+{}
+{deploy_on_merge: yes, required_checks_run_tests: true}
+{deploy_on_merge: false, required_checks_run_tests: yes}
+{deploy_on_merge: False, required_checks_run_tests: true}
+{deploy_on_merge: "false", required_checks_run_tests: true}
+{deploy_on_merge: false, required_checks_run_tests: "true"}
+{deploy_on_merge: false, required_checks_run_tests: "yes"}
+{deploy_on_merge: 0, required_checks_run_tests: true}
+{deploy_on_merge: false, required_checks_run_tests: 1}
+{deploy_on_merge: null, required_checks_run_tests: true}
+{deploy_on_merge: false, required_checks_run_tests: true, extra: true}
+[false, true]
+true
+null
+EOF
+    write_rules; sed -i '/^product_traits:$/,/^  demo: {/d' "$RULES"; rules_refused "no product_traits"
+    expect has unreadable G4=unreadable
+    write_rules; sed -i '/^  demo: {/d' "$RULES"; rules_refused "product_traits without a value"
+    expect has unreadable G4=unreadable
+    # a broken line of another product stops this one too
+    write_rules; sed -i 's/^product_traits:$/product_traits:\n  other: {deploy_on_merge: false}/' "$RULES"
+    rules_refused "broken line of another product"
+    expect has unreadable G4=unreadable
 }
 
 # ------------------------------------------------------------------ P1, P2, P3

@@ -44,7 +44,7 @@ JUDGE_TIMEOUT_SECONDS = 600
 SCRIPT_DIR = os.path.dirname(os.path.realpath(__file__))
 JUDGE = os.path.join(SCRIPT_DIR, "dark-judge")
 LIBRARY = os.path.join(SCRIPT_DIR, "dark-sample")
-CHECK_IDS = ("G1", "G2", "G3", "P1", "P2", "P3", "C1", "C2", "N1", "C3", "C4", "F1",
+CHECK_IDS = ("G1", "G2", "G3", "G4", "P1", "P2", "P3", "C1", "C2", "N1", "C3", "C4", "F1",
              "F1b", "F1c", "F1d", "F1e", "F2", "S1", "S2", "S3", "S4", "S5", "S6", "L1")
 EXIT_CODES = {"merged": 0, "would_merge": 0, "not_dark": 1, "unreadable": 1,
               "stopped": 1, "rejected": 1, "uncertain": 3}

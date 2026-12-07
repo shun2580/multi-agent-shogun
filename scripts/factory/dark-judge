@@ -3,12 +3,15 @@
 
 Usage: dark-judge <project_id> <pull request number>
 
-24 conditions are judged, all of them every time. The pull request is "dark"
+25 conditions are judged, all of them every time. The pull request is "dark"
 only when every one of them is ok. A condition that cannot be read, that reads
-two ways or that has an unknown shape is 'unreadable', never ok. S2 does not
-match the check runs with the workflow runs itself: it reads the 'ci-attest'
-status that the reviewer app writes on a head after that match
-(docs/factory/reviewer-interface.md, section 9).
+two ways or that has an unknown shape is 'unreadable', never ok. G4 judges what
+the product is ('product_traits' of the rules): a product is never dark when its
+required checks run no automatic test, when a merge goes to production or when
+the rules say nothing about it. S2 does not match the check runs with the
+workflow runs itself: it reads the 'ci-attest' status that the reviewer app
+writes on a head after that match (docs/factory/reviewer-interface.md,
+section 9).
 
 Standard output is exactly one line of JSON. Exit status: 0 = dark / 1 = not
 dark or unreadable (unexpected failures included) / 2 = wrong usage (nothing on
@@ -39,9 +42,10 @@ import time
 import yaml
 
 NAME = "dark-judge"
-CHECK_IDS = ("G1", "G2", "G3", "P1", "P2", "P3", "C1", "C2", "N1", "C3", "C4",
+CHECK_IDS = ("G1", "G2", "G3", "G4", "P1", "P2", "P3", "C1", "C2", "N1", "C3", "C4",
              "F1", "F1b", "F1c", "F1d", "F1e", "F2",
              "S1", "S2", "S3", "S4", "S5", "S6", "L1")
+TRAIT_KEYS = {"deploy_on_merge", "required_checks_run_tests"}
 
 SCRIPT_DIR = os.path.dirname(os.path.realpath(__file__))
 ROOT = os.path.dirname(os.path.dirname(SCRIPT_DIR))
@@ -242,7 +246,7 @@ def check_rules(doc):
         raise Unread("the rules file has an unexpected %s" % what)
 
     top = {"version", "enabled", "audit_since", "daily_merge_limit", "reviewer", "ci_app_id",
-           "required_checks", "products"}
+           "required_checks", "product_traits", "products"}
     if type(doc) is not dict or set(doc) != top:
         wrong("set of top keys")
     if type(doc["version"]) is not int or doc["version"] != 1:
@@ -272,6 +276,14 @@ def check_rules(doc):
             and type(c["context"]) is str and c["context"] and type(c["integration_id"]) is int
             for c in checks):
         wrong("required_checks")
+    traits = doc["product_traits"]
+    if type(traits) is not dict:
+        wrong("product_traits")
+    for entry in traits.values():
+        # a half-written line stops every product: the file is changed by hand only
+        if type(entry) is not dict or set(entry) != TRAIT_KEYS \
+                or not all(type(value) is bool for value in entry.values()):
+            wrong("product traits entry")
     if type(doc["products"]) is not dict:
         wrong("products")
     for product in doc["products"].values():
@@ -824,6 +836,15 @@ class Judge:
             raise Ng("the pull request rule does not require code owners and dismiss stale reviews")
         if not wanted <= present:
             raise Ng("a required status check of the rules file is not required on the branch")
+
+    def check_G4(self):
+        traits = self.rules()["product_traits"].get(self.project)
+        if traits is None:
+            raise Ng("the rules give no traits of the product")
+        if traits["required_checks_run_tests"] is not True:
+            raise Ng("the required checks of the product run no automatic test")
+        if traits["deploy_on_merge"] is not False:
+            raise Ng("a merge of the product goes to production")
 
     def check_P1(self):
         pull = self.pull()

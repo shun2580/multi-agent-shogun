@@ -118,6 +118,8 @@ reviewer:
 ci_app_id: 3
 required_checks:
   - {context: ci, integration_id: 3}
+product_traits:
+  demo: {deploy_on_merge: false, required_checks_run_tests: true}
 products:
   demo:
     allow:
@@ -518,6 +520,10 @@ nested duplicate key|t = t.replace('  user_id: 1\n', '  user_id: 1\n  user_id: 1
 yes|t = t.replace('enabled: true', 'enabled: yes')
 on|t = t.replace('enabled: true', 'enabled: on')
 True|t = t.replace('enabled: true', 'enabled: True')
+no product_traits|t = t.replace('product_traits:\n  demo: {deploy_on_merge: false, required_checks_run_tests: true}\n', '')
+a trait missing|t = t.replace('deploy_on_merge: false, ', '')
+a trait as text|t = t.replace('deploy_on_merge: false', 'deploy_on_merge: "false"')
+a trait as a number|t = t.replace('required_checks_run_tests: true', 'required_checks_run_tests: 1')
 anchor|t = t.replace('ci_app_id: 3', 'ci_app_id: &c 3')
 alias|t = t.replace('ci_app_id: 3', 'ci_app_id: &c 3').replace('user_id: 1', 'user_id: *c')
 merge key|t = t.replace('  user_id: 1\n', '  <<: {user_id: 1}\n')
@@ -792,6 +798,28 @@ read fails|cannot be read|s['merge']['fail_after'] = ['^git/commits/']
 another sha served|cannot be read|s['commit'] = {'sha': '4' * 40}
 no message|cannot be read|s['commit'] = {'message': None}
 EOF
+}
+
+@test "conditions and rules: dark-merge waits for the ids of dark-judge, and both readers take the shipped rules" {
+    /usr/bin/python3 -I -c '
+import importlib.machinery, importlib.util, sys
+sys.dont_write_bytecode = True
+def load(name, path):
+    loader = importlib.machinery.SourceFileLoader(name, path)
+    module = importlib.util.module_from_spec(importlib.util.spec_from_loader(name, loader))
+    loader.exec_module(module)
+    return module
+judge = load("dark_judge", sys.argv[1])
+merge = load("dark_merge", sys.argv[2])
+sample = load("dark_sample", sys.argv[3])
+assert judge.CHECK_IDS == merge.CHECK_IDS, (judge.CHECK_IDS, merge.CHECK_IDS)
+assert judge.TRAIT_KEYS == sample.TRAIT_KEYS
+rules = judge.strict_yaml(open(sys.argv[4], encoding="utf-8").read())
+judge.check_rules(rules)
+sample.check_rules(rules)
+assert rules["product_traits"]["peak-sim"] == {"deploy_on_merge": False, "required_checks_run_tests": True}
+' "$REPO/scripts/factory/dark-judge" "$REPO/scripts/factory/dark-merge" "$REPO/scripts/factory/dark-sample" \
+        "$REPO/scripts/factory/dark-rules.yaml"
 }
 
 @test "closing words: dark-judge and dark-sample hold one pattern and read the same forms" {

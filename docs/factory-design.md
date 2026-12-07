@@ -696,6 +696,15 @@ V1〜V5 が殿の決めの 3 つの既定の確かめで、V6〜V9 は陣の足�
    - 止めの file は本陣の `.work/dark/STOP`(1 行足せば次の判じから止まる)。最初の 1 件と 10 件に 1 件の抜き取りは画面の Claude が読む。呼び方と戻し方は `instructions/karo.md` の項 26
    - 判じの条件 S2 は、PR の head の `ci-attest`(出し手は審の App の bot。`docs/factory/reviewer-interface.md` の §9)の success を `scripts/factory/dark-judge` が読んで照らす。無い・出し手が違う・success でない物が混じる・読めぬ時はダークにせぬ
    - `scripts/factory/dark-rules.yaml` の `required_checks` に `ci-attest` を足すのは、製品の main の必須に `ci-attest` を足す画面の手の後(逆の順は G3 が ng)(2026-12-06 済: main の必須に足し(factory66)、`required_checks` にも足した)
+   - 製品の性質でダークの可否を決める(条件 G4。殿の決め factory101、2026-12-08、cmd_418)。`scripts/factory/dark-rules.yaml` の `product_traits` に、製品の id ごとに 2 つの欄を `true`/`false` の字で書く
+     - `deploy_on_merge`: default branch へのマージが、そのまま本番に出るか
+     - `required_checks_run_tests`: 必須チェックの中で自動の試験が走るか
+     - ダークになれるのは `deploy_on_merge: false` かつ `required_checks_run_tests: true` の組だけ(他の条件も全て ok の時)
+     - 閉じた側: 製品の行が無ければ G4 が ng。欄の欠け・余り、`true`/`false` でない値、`product_traits` の欠けは、規則の file ごと読めぬ扱い(どの製品もダークにならぬ。手で書く file の書き損じを、一部の製品だけ通す形にせぬ)
+     - `deploy_on_merge: true` は試験が在っても否。無人のマージがそのまま公開になると取り返しがつかず(6 つの 1)、試験は見た目や本名の混じり(6 つの 4)を見ぬ。「本番に出ぬ path だけなら可」は製品ごとの手の特例になるゆえ採らぬ
+     - 置き場が登録簿(`config/projects.yaml`)でない訳(家老の決め。殿は後から覆せる): 殿の決めの字は「登録簿の欄」だが、登録簿は git で追っておらず(commit・差の点検・HEAD との照らしに乗らぬ)、欄を足すと据え付けの写しと違って `setup-reviewer.sh --check` が FAIL になり、写し直しに殿の sudo が要る。規則の file は `dark-judge` が HEAD と照らす
+     - 欄の値は、製品の workflow と配り先を人が読んで書く(`dark-judge` は割り出さぬ)。それらを変えたら読み直して直す。peak-sim は `false` / `true`(2026-12-08 の読み)
+     - portforio-v2 はこの規則でダークにならぬ最初の製品(自動の試験が無く、main への反映が Vercel の Production に出る。読みは下の「段階 9 の 2 つ目の製品」の項)。行を書かぬゆえ G4 が ng
 9. ほかの製品へ広げる
    - 状態(2026-12-08 時点): 2 つ目は portforio-v2。扱いは下の「段階 9 の 2 つ目の製品」の項。作りと据え付けは未
 

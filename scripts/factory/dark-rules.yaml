@@ -14,6 +14,10 @@ required_checks:          # what the ruleset of the default branch must require
   - {context: security, integration_id: 15368}
   - {context: ai-review, integration_id: 6052903}
   - {context: ci-attest, integration_id: 6052903}
+product_traits:           # what each product is (G4): dark only with deploy_on_merge false and the tests true
+  # peak-sim, read 2026-12-08 at main 8d8aaab6: a push to main runs only ci.yml and security.yml (no deploy,
+  # release or pages workflow); the required check 'ci' fails unless its job that runs phpunit succeeds
+  peak-sim: {deploy_on_merge: false, required_checks_run_tests: true}
 products:
   peak-sim:
     allow:

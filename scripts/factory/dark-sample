@@ -79,8 +79,10 @@ OFFSET_TIME_RE = re.compile(
 )
 
 RULES_KEYS = {"version", "enabled", "audit_since", "daily_merge_limit", "reviewer",
-              "ci_app_id", "required_checks", "products"}
+              "ci_app_id", "required_checks", "product_traits", "products"}
 PRODUCT_KEYS = {"allow", "deny_paths", "deny_names", "deny_dirs"}
+# judged by dark-judge (G4); read here only so that both readers refuse the same files
+TRAIT_KEYS = {"deploy_on_merge", "required_checks_run_tests"}
 ENTRY_KEYS = ("n", "project", "pr", "issue", "head_sha", "merge_sha", "merged_at",
               "judged_at", "rules_commit", "sample", "reported", "result", "result_basis")
 # only on an entry recorded after the fact ('adopt'): nothing judged that merge
@@ -233,6 +235,11 @@ def check_rules(rules):
         need(isinstance(check, dict) and set(check) == {"context", "integration_id"}, "required check")
         need(isinstance(check["context"], str) and check["context"], "required check context")
         need(type(check["integration_id"]) is int, "required check integration_id")
+    traits = rules["product_traits"]
+    need(isinstance(traits, dict), "product_traits")
+    for entry in traits.values():
+        need(isinstance(entry, dict) and set(entry) == TRAIT_KEYS
+             and all(type(value) is bool for value in entry.values()), "product traits entry")
     products = rules["products"]
     need(isinstance(products, dict), "products")
     for product in products.values():
