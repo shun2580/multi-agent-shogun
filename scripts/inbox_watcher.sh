@@ -335,6 +335,15 @@ BUSYGUARD_ALLIDLE_MIN=$(_bg_posint "${BUSYGUARD_ALLIDLE_MIN:-$(_read_busy_guard_
 BUSYGUARD_ALLIDLE_REPEAT_MIN=$(_bg_posint "${BUSYGUARD_ALLIDLE_REPEAT_MIN:-$(_read_busy_guard_setting all_idle_repeat_minutes 30)}" 30)
 BUSYGUARD_ALLIDLE_NTFY_AFTER_MIN=$(_bg_posint "${BUSYGUARD_ALLIDLE_NTFY_AFTER_MIN:-$(_read_busy_guard_setting all_idle_ntfy_after_minutes 20)}" 20)
 BUSYGUARD_ALLIDLE_AGENTS=${BUSYGUARD_ALLIDLE_AGENTS:-"karo gunshi ashigaru1 ashigaru2 ashigaru3 ashigaru4 ashigaru5 ashigaru6 ashigaru7"}
+# ─── Silence notify config (cmd_410 P1) ───
+# 陣が待ちに入ったまま殿へ何も上がらぬ時、殿へ 1 通知らせる(_ai_silence_notify。_ai_tick の not_karo の return の直後から呼ばれる)。
+# 旗: config/settings.yaml の features.silence_notify_enabled(off|on・既定 off。節も鍵も無ければ off=一切入らぬ)。
+# 試験用の口(env。既定は括弧の値): SILENCE_NOTIFY_AFTER_HOURS(3) 無音の時間 / SILENCE_NOTIFY_REPEAT_HOURS(6) 同じ最後の lord_report への再送の最短間隔 /
+#   SILENCE_NOTIFY_FROM_HOUR(7)・SILENCE_NOTIFY_TO_HOUR(23) 知らせてよい JST の時(FROM 以上 TO 未満) / SILENCE_NOTIFY_LORD_REPORTS_FILE 読む台帳
+SILENCE_NOTIFY_AFTER_HOURS=$(_bg_posint "${SILENCE_NOTIFY_AFTER_HOURS:-3}" 3)
+SILENCE_NOTIFY_REPEAT_HOURS=$(_bg_posint "${SILENCE_NOTIFY_REPEAT_HOURS:-6}" 6)
+SILENCE_NOTIFY_FROM_HOUR=$(_bg_nonneg "${SILENCE_NOTIFY_FROM_HOUR:-7}" 7)
+SILENCE_NOTIFY_TO_HOUR=$(_bg_nonneg "${SILENCE_NOTIFY_TO_HOUR:-23}" 23)
 WK_PROMPT_WINDOW=${WK_PROMPT_WINDOW:-7}      # 入力欄を探す範囲(末尾から数えた空行を除く行数)
 WK_PENDING_WINDOW=${WK_PENDING_WINDOW:-10}   # 文字を打ちかけの入力欄(折り返しで下へ伸びる)を探す範囲
 WK_ABOVE_LINES=${WK_ABOVE_LINES:-4}          # 入力欄の上で作業中の目印を探す行数
@@ -2612,6 +2621,7 @@ _bg_load() {
     BG_ST_NTFY_SENT=0; BG_ST_ATTEMPT=0; BG_ST_NTFY_ATTEMPT=0; BG_ST_STATE=0
     BG_AI_SINCE=0; BG_AI_SENT=0; BG_AI_SENT_SIG=0; BG_AI_RUN_FIRST=0
     BG_AI_NTFY_SENT=0; BG_AI_ATTEMPT=0; BG_AI_NTFY_ATTEMPT=0; BG_AI_STATE=0
+    BG_AI_SIL_SENT=0; BG_AI_SIL_LR=0   # cmd_410: 無音の知らせ(P1)。最後に知らせた時刻・その時の最後の lord_report の時刻
     BG_UNREAD_KARO=0; BG_UNREAD_KARO_ATTEMPT=0
     BG_LR_WOKE=(); BG_LR_NTFY=(); BG_LR_NTFY_ATTEMPT=0
     BG_SI_SEEN=(); BG_SI_RECHECK=0; BG_SI_NOTIFIED=0; BG_SI_EP_FIRST=0; BG_SI_ATTEMPT=0
@@ -2651,6 +2661,8 @@ _bg_load() {
             ai_attempt) BG_AI_ATTEMPT=$v ;;
             ai_ntfy_attempt) BG_AI_NTFY_ATTEMPT=$v ;;
             ai_state) BG_AI_STATE=$v ;;
+            ai_sil_sent) BG_AI_SIL_SENT=$v ;;
+            ai_sil_lr) BG_AI_SIL_LR=$v ;;
             unread_karo) BG_UNREAD_KARO=$v ;;
             unread_karo_attempt) BG_UNREAD_KARO_ATTEMPT=$v ;;
             lr_ntfy_attempt) BG_LR_NTFY_ATTEMPT=$v ;;
@@ -2710,6 +2722,9 @@ _bg_save() {
         echo "ai_attempt=$BG_AI_ATTEMPT"
         echo "ai_ntfy_attempt=$BG_AI_NTFY_ATTEMPT"
         echo "ai_state=$BG_AI_STATE"
+        # cmd_410: 無音の知らせ。0 の鍵は書かぬ(旗 off の間は状態ファイルの中身が変わらぬ)
+        if [ "${BG_AI_SIL_SENT:-0}" != 0 ]; then echo "ai_sil_sent=$BG_AI_SIL_SENT"; fi
+        if [ "${BG_AI_SIL_LR:-0}" != 0 ]; then echo "ai_sil_lr=$BG_AI_SIL_LR"; fi
         echo "unread_karo=$BG_UNREAD_KARO"
         echo "unread_karo_attempt=$BG_UNREAD_KARO_ATTEMPT"
         # cmd_274: 殿への報告(lord_reports)の合図済み・ntfy 済みの id(将軍の state だけが持つ。空なら1行も出さぬ)
@@ -3578,6 +3593,131 @@ except Exception:
     return 0
 }
 
+# ─── 無音の知らせ (cmd_410 P1) ───
+# 陣が待ち(waiting / blocked_on_lord 等)に入ったまま殿へ何も上がらぬ時、殿へ ntfy を 1 通。_ai_tick の not_karo の return の直後(全員待機の関門の前)から呼ぶ。
+# 条件(すべて): 旗 features.silence_notify_enabled が on / JST の FROM 時以上 TO 時未満 / 非終端の cmd が 1 つ以上 /
+#   queue/lord_reports.yaml の最後の created_at から N 時間(既定 3)以上 / 同じ最後の lord_report には M 時間(既定 6)に 1 度まで。
+# lord_reports には書かぬ(読むだけ)。state は busy_guard の状態ファイル(ai_sil_sent / ai_sil_lr)。旗 off の時は何も読まず何も書かず即 return。
+# 呼ばれる道は _ai_tick の既存の分岐だけ(新しい呼びの道は作らぬ)。
+
+# _silence_flag_on — 0=旗が on。settings.yaml の features: 節の silence_notify_enabled が on / true の時だけ(無い・読めぬ・誤記は off)
+_silence_flag_on() {
+    local f="${SCRIPT_DIR}/config/settings.yaml"
+    [ -f "$f" ] || return 1
+    awk '
+        /^features:/ { inf = 1; next }
+        inf && /^[^ #\t]/ { inf = 0 }
+        inf && /^[ \t]+silence_notify_enabled:[ \t]*(on|true)[ \t]*(#.*)?$/ { found = 1 }
+        END { exit(found ? 0 : 1) }
+    ' "$f" 2>/dev/null
+}
+
+# _silence_last_lr — 台帳の最後の created_at(最大)の epoch を SIL_LR_EPOCH に。読めた=0 / 台帳が無い・空・読めぬ=1(その時は知らせぬ)
+# 台帳の mtime-size で覚え、変わらぬ間は読み直さぬ。epoch の取り方は scripts/lord_reports.sh の epoch() と同じ(時差なしはローカル時刻)。
+_silence_last_lr() {
+    local f="${SILENCE_NOTIFY_LORD_REPORTS_FILE:-${SCRIPT_DIR}/queue/lord_reports.yaml}" msig out
+    SIL_LR_EPOCH=0
+    [ -f "$f" ] || return 1
+    msig=$(stat -c '%Y-%s' "$f" 2>/dev/null || echo "")
+    if [ -n "$msig" ] && [ "${SIL_LR_SIG:-}" = "$msig" ]; then
+        SIL_LR_EPOCH=${SIL_LR_CACHE:-0}
+        [ "$SIL_LR_EPOCH" -gt 0 ] && return 0 || return 1
+    fi
+    out=$("$SCRIPT_DIR/.venv/bin/python3" -c "
+import sys, yaml, datetime
+try:
+    with open(sys.argv[1], encoding='utf-8') as f:
+        d = yaml.safe_load(f) or {}
+    best = 0
+    for r in (d.get('reports') or []):
+        c = r.get('created_at')
+        try:
+            dt = c if isinstance(c, datetime.datetime) else datetime.datetime.fromisoformat(str(c))
+            if dt.tzinfo is None:
+                dt = dt.astimezone()
+            best = max(best, int(dt.timestamp()))
+        except Exception:
+            pass
+    print(best)
+except Exception:
+    print(0)
+" "$f" 2>/dev/null) || out=0
+    case "$out" in ''|*[!0-9]*) out=0 ;; esac
+    SIL_LR_SIG=$msig; SIL_LR_CACHE=$out; SIL_LR_EPOCH=$out
+    [ "$out" -gt 0 ]
+}
+
+# _silence_waiting_lines — 非終端の cmd を『<id>\t<status>\t<待ちの text の頭 60 字>』で 1 行ずつ(読めぬ時は何も出さず 1)
+# text は waiting_on、無ければ blocked_on(どちらも文字列・リスト・辞書を字にして空白をつぶす)。終端の定義は _ai_read_cmds と同じ。
+_silence_waiting_lines() {
+    "$SCRIPT_DIR/.venv/bin/python3" -c "
+import re, sys, yaml
+TERM = {'done', 'done_with_caveat', 'superseded', 'cancelled', 'failed'}
+PREF = ('superseded_', 'cancelled_', 'failed_')
+def clean(v, n):
+    t = re.sub(r'[\x00-\x1f\x7f]+', ' ', str(v)).strip()
+    t = re.sub(r'\s+', ' ', t)
+    return t[:n]
+try:
+    loader = getattr(yaml, 'CSafeLoader', yaml.SafeLoader)
+    with open(sys.argv[1], encoding='utf-8') as f:
+        d = yaml.load(f, Loader=loader)
+    out = []
+    for e in d['commands']:
+        i = re.sub(r'[^A-Za-z0-9_.-]', '', str(e['id']))[:64]
+        s = re.sub(r'[^A-Za-z0-9_.-]', '', str(e.get('status', '')))[:64]
+        if s in TERM or s.startswith(PREF):
+            continue
+        w = e.get('waiting_on')
+        if w in (None, '', [], {}):
+            w = e.get('blocked_on')
+        out.append(i + '\t' + (s or 'none') + '\t' + (clean(w, 60) if w not in (None, '', [], {}) else ''))
+    print('\n'.join(out))
+except Exception:
+    sys.exit(1)
+" "${SCRIPT_DIR}/queue/shogun_to_karo.yaml" 2>/dev/null
+}
+
+# _ai_silence_notify <いま(epoch秒)> — 戻り値は常に 0。送ったら ai_sil_sent / ai_sil_lr を記録する(状態の保存は busy_guard_tick の _bg_save)
+_ai_silence_notify() {
+    local now="$1" hour last_lr silent_sec hours lines n=0 extra=0 id st tx part="" msg
+    _silence_flag_on || return 0
+    # JST の時刻(env の時間帯。FROM 以上 TO 未満)
+    hour=$(TZ=Asia/Tokyo date -d "@${now}" +%H 2>/dev/null) || return 0
+    hour=$((10#${hour:-0}))
+    if [ "$hour" -lt "$SILENCE_NOTIFY_FROM_HOUR" ] || [ "$hour" -ge "$SILENCE_NOTIFY_TO_HOUR" ]; then return 0; fi
+    _silence_last_lr || return 0
+    last_lr=$SIL_LR_EPOCH
+    silent_sec=$((now - last_lr))
+    if [ "$silent_sec" -lt "$((SILENCE_NOTIFY_AFTER_HOURS * 3600))" ]; then return 0; fi
+    # 同じ最後の lord_report には M 時間に 1 度まで。失敗の再試行は BUSYGUARD_RETRY_SEC 間隔
+    if [ "${BG_AI_SIL_SENT:-0}" -gt 0 ] && [ "${BG_AI_SIL_LR:-0}" = "$last_lr" ] \
+       && [ "$((now - BG_AI_SIL_SENT))" -lt "$((SILENCE_NOTIFY_REPEAT_HOURS * 3600))" ]; then
+        return 0
+    fi
+    if [ "${BG_AI_SIL_ATTEMPT:-0}" -gt 0 ] && [ "$((now - BG_AI_SIL_ATTEMPT))" -lt "$BUSYGUARD_RETRY_SEC" ]; then return 0; fi
+    lines=$(_silence_waiting_lines) || return 0
+    [ -n "$lines" ] || return 0   # 非終端の cmd が無い
+    while IFS=$'\t' read -r id st tx; do
+        [ -n "$id" ] || continue
+        n=$((n + 1))
+        if [ "$n" -le 3 ]; then
+            part="${part:+${part}、}${id}(${st}${tx:+: ${tx}})"
+        else
+            extra=$((extra + 1))
+        fi
+    done <<< "$lines"
+    [ "$extra" -gt 0 ] && part="${part}、ほか${extra}件"
+    hours=$((silent_sec / 3600))
+    msg="🔇 陣は ${hours} 時間 lord_reports 無し。待ち=${part}"
+    BG_AI_SIL_ATTEMPT=$now
+    echo "[$(date)] [SILENCE] agent=$AGENT_ID silent=${hours}h cmds=${n} — 殿へ ntfy する(lord_reports へは書かぬ)" >&2
+    if _bg_notify silence "$msg"; then
+        BG_AI_SIL_SENT=$now; BG_AI_SIL_LR=$last_lr
+    fi
+    return 0
+}
+
 # _ai_tick <画面の分類> <いま(epoch秒)> — busy_guard_tick から1サイクルに1回(家老の見張り役だけが評価する)
 _ai_tick() {
     local cls="$1" now="$2"
@@ -3589,6 +3729,10 @@ _ai_tick() {
         fi
         return 0
     fi
+
+    # cmd_410 P1: 待ちに入ったまま殿へ何も上がらぬ無音の知らせ(旗 off なら即 return)。
+    # 全員待機の関門(家老の画面・idle フラグ・peer・cmds の読み)の前に置く: 誰かが working・busy・unknown でも無音なら知らせる。
+    _ai_silence_notify "$now" || true
 
     # ①自分(家老)が待機か。画面を取れなかったときは時計を始めも止めもしない(保持)
     case "$cls" in
