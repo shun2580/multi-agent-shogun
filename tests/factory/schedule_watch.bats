@@ -645,3 +645,48 @@ set_expected() {
     [ "$status" -eq 1 ]
     [ ! -s "$FAKE_GHF_LOG" ]
 }
+
+# The real scripts/ntfy.sh has no execute bit, so the reader must run the ntfy script through bash.
+@test "ntfy without the execute bit: sent through bash, the mark is left, exit 1" {
+    scenario demo red:failure
+    printf '%s\n' '#!/bin/sh' 'printf "%s\n" "$1" >> "$FAKE_NTFY_LOG"' > "$BASE/plain-ntfy"
+    chmod 644 "$BASE/plain-ntfy"
+    [ ! -x "$BASE/plain-ntfy" ]
+    SHOGUN_SCHEDULE_WATCH_NTFY="$BASE/plain-ntfy" run "$TOOL"
+    [ "$status" -eq 1 ]
+    [ "$(ntfy_count)" -eq 1 ]
+    grep -q "RED" "$FAKE_NTFY_LOG"
+    grep -q "demo" "$FAKE_NTFY_LOG"
+    grep -q " sent: " "$(LOG)"
+}
+
+@test "ntfy that ends non-zero without the execute bit: exit 3, no traceback, state not updated" {
+    scenario demo red:failure
+    printf '%s\n' '#!/bin/sh' 'printf "%s\n" "$1" >> "$FAKE_NTFY_LOG"' 'exit 7' > "$BASE/failing-ntfy"
+    chmod 644 "$BASE/failing-ntfy"
+    SHOGUN_SCHEDULE_WATCH_NTFY="$BASE/failing-ntfy" run --separate-stderr "$TOOL"
+    [ "$status" -eq 3 ]
+    [ "$(ntfy_count)" -eq 1 ]
+    [[ "$stderr" != *Traceback* ]]
+    [ ! -e "$(STATE)" ] || [ "$(grep -c '"demo"' "$(STATE)")" -eq 0 ]
+    grep -q "ntfy FAILED" "$(LOG)"
+}
+
+@test "ntfy path that does not exist: exit 3, no traceback, state not updated" {
+    scenario demo red:failure
+    SHOGUN_SCHEDULE_WATCH_NTFY="$BASE/no-such-ntfy" run --separate-stderr "$TOOL"
+    [ "$status" -eq 3 ]
+    [ "$(ntfy_count)" -eq 0 ]
+    [[ "$stderr" != *Traceback* ]]
+    [ ! -e "$(STATE)" ] || [ "$(grep -c '"demo"' "$(STATE)")" -eq 0 ]
+    grep -q "ntfy FAILED" "$(LOG)"
+}
+
+@test "ntfy that cannot be started (a directory): exit 3, no traceback" {
+    scenario demo red:failure
+    mkdir "$BASE/dir-ntfy"
+    SHOGUN_SCHEDULE_WATCH_NTFY="$BASE/dir-ntfy" run --separate-stderr "$TOOL"
+    [ "$status" -eq 3 ]
+    [[ "$stderr" != *Traceback* ]]
+    grep -q "ntfy FAILED" "$(LOG)"
+}

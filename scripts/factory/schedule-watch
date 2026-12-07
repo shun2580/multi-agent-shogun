@@ -308,7 +308,13 @@ def save_state(state):
 
 
 def send(message):
-    result = subprocess.run([NTFY, message], capture_output=True, text=True, cwd=REPO_ROOT, timeout=60)
+    # Run the script through bash: scripts/ntfy.sh carries no execute bit. A start failure or a timeout is a
+    # failed send (the caller turns it into exit 3), never an exception out of main().
+    try:
+        result = subprocess.run(["bash", NTFY, message], capture_output=True, text=True, cwd=REPO_ROOT, timeout=60)
+    except (OSError, subprocess.SubprocessError) as error:
+        log("ntfy could not be run: %s" % type(error).__name__)
+        return False
     return result.returncode == 0
 
 
