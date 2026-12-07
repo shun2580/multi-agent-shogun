@@ -33,6 +33,20 @@ B を採る理由: sudo 0 で今すぐ動く・陣の型と同じ・追い走り
 - 読み手がまだ無い・実行できぬ時は log に 1 日 1 行だけ書き、印は付けず(読み手が現れれば同じ日に走る)、ntfy も打たぬ。
 - log には刻と終了コードしか書かぬ。ntfy の topic・token の値は扱わぬ(送りは `scripts/ntfy.sh` 任せ)。
 
+## 製品ごとの読む刻(`schedule_read_at`・cmd_410)
+
+製品の走り(cron)の**後**に読む。登録簿 `config/projects.yaml` の製品に、引用符つきの `schedule_read_at: "HH:MM"`(日本時間)を持たせる。
+
+```yaml
+    schedule_read_at: "13:30"   # peak-sim: cron 03:23 UTC = 12:23 JST + 遅れ + 余裕
+```
+
+- 欄が無い製品は今までの `SCHEDULE_DAILY_TIME`(既定 07:30)。引用符を付けぬ `13:30` は YAML が数に読むゆえ不正で、`schedule-watch` が `unreadable` で知らせ、起こし手は既定の刻で読む。
+- 起こし手は `schedule-watch --times`(登録簿だけを読む)で製品と刻を得て、tick ごとに「刻を過ぎ・今日まだ読んでおらぬ」製品に `schedule-watch --project <id>` を走らせる。印は製品ごと(`last_run_date.<id>`・`last_run_rc.<id>`。`last_run_date` と `last_run_rc` は「最後の走り(どの製品でも)」として残る)。
+- 見張りの `no-run-today` と `run-failed` も製品ごと(種類は `no-run-today:<id>`・`run-failed:<id>`)。製品の刻 + 猶予(既定 120 分)を過ぎても今日の印が無ければ知らせる。
+- **一致の検査**: 欄を持つ製品は、`schedule-watch` が workflow の cron(既に GET で読む file)を日本時間にし、`schedule_read_at` が「cron の刻 + 60 分」より前なら `unreadable` で殿へ知らせる。1 つの刻に決まらぬ cron(`*/15`・列・範囲)は検査できず、同じく知らせる。日本時間の一日の終わり近い cron(23:00 以後)は同じ日に読める刻が無く、同じく知らせる。
+- 登録簿が読めぬ・工場の製品が 0 の時は、今までの形(`--project` 無しで 1 度・既定の刻)に戻る。
+
 ## 起こし方と止め方
 
 ```bash
@@ -82,8 +96,9 @@ bash scripts/factory/schedule-daily --resume   # 止めの印を戻す(終わっ
 
 | file | 中身 | 誰が読むか |
 |------|------|-----------|
-| `last_run_date` / `last_run_rc` / `last_run_at` | 最後に走った日・終了コード・刻 | 見張り |
-| `runs.log` | 1 走り 1 行(刻・日・終了コード・`green`/`not-green`/`failed`) | 殿・見張りの調べ |
+| `last_run_date` / `last_run_rc` / `last_run_at` | 最後に走った日・終了コード・刻(どの製品でも) | 見張り(登録簿が読めぬ時) |
+| `last_run_date.<id>` / `last_run_rc.<id>` | 製品ごとの最後の走りの日・終了コード | 見張り |
+| `runs.log` | 1 走り 1 行(刻・日・終了コード・`green`/`not-green`/`failed`・製品を読んだ時は `product=<id>`) | 殿・見張りの調べ |
 | `loop.pid` / `heartbeat` | 待ち手の pid と最後に周った刻(epoch) | 見張り |
 | `stop` | `stop` なら待ち手は終わる。`run` なら動く | 見張り |
 
@@ -93,8 +108,8 @@ bash scripts/factory/schedule-daily --resume   # 止めの印を戻す(終わっ
 |------|---------|
 | `loop-down` | 待ち手の process が居ない(pid が古い)・`stop` が `stop` |
 | `loop-hung` | 待ち手は居るが heartbeat が 20 分(`SCHEDULE_GUARD_HUNG_SEC`)より古い |
-| `no-run-today` | 07:30 + 猶予 2 時間(`SCHEDULE_GUARD_GRACE_MIN`・既定 120)を過ぎても今日の印が無い |
-| `run-failed` | 今日の走りの終了コードが 0・1 以外。**3 = 読み手が自分の ntfy を送れなんだ**ことも名指しで知らせる |
+| `no-run-today:<id>` | その製品の読む刻(欄の刻か 07:30)+ 猶予 2 時間(`SCHEDULE_GUARD_GRACE_MIN`・既定 120)を過ぎても、その製品の今日の印が無い(登録簿が読めぬ時は `no-run-today`・07:30) |
+| `run-failed:<id>` | その製品の今日の走りの終了コードが 0・1 以外。**3 = 読み手が自分の ntfy を送れなんだ**ことも名指しで知らせる |
 
 - 知らせが送れなんだ時は欠けを `ALERT` に残し、30 分後(`SCHEDULE_GUARD_RETRY_MIN`)に再び送る。欠けが直れば `ALERT` は消える。
 - `ALERT` の中身は欠けの種類・初めて見た刻・字だけ。秘匿値は書かぬ。

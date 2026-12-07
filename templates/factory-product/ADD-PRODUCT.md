@@ -104,12 +104,14 @@ git -C "$HOME/projects/$REPO" config --get core.hooksPath     # 全リポジト�
     default_branch: main
     approver: "shun2580"                       # 契約の approved が有効になるログイン名(殿)
     app_login: "shun2580-factory-bot[bot]"     # 書き手の App のログイン名。審と ai-review が PR の作成者と照らす
+    schedule_read_at: "13:30"                  # 任意。毎日の走り(security.yml の cron)を読む刻(日本時間・引用符つき)
 ```
 
 - `factory: true` は引用符なしで書く。字下げは例のとおり(発行の script と審の道具は決まった形だけを読む)
 - `remote` は `https://github.com/<owner>/<repo>.git` の形。`.git` まで書き、1-2 の `origin` と一字一句そろえる
 - `path` の末尾の名は repo の名と同じ
 - `approver` が無いと `assign-contract` が、`app_login` が無いと審の起こしが止まる
+- `schedule_read_at` は毎日の走りを読む刻(日本時間の `"HH:MM"`・**引用符を付ける**。付けぬと YAML が数に読む)。**cron の刻(日本時間)+ 60 分より後**に置く(雛形の cron `23 3 * * *` は 12:23 JST ゆえ `"13:30"` など)。欄が無ければ毎朝 07:30 に読む。cron と食い違うと `schedule-watch` が殿へ `unreadable` で知らせる。詳細は `docs/factory/schedule-daily.md`
 
 足した後、鍵を持つ側と同じ読み方で確かめる(何も変えない。鍵もトークンも使わない)。
 
