@@ -123,6 +123,10 @@ class H(BaseHTTPRequestHandler):
             return self.send(201, {"token": {"x": MARKER}})
         if m == "widepermissions":
             perms["workflows"] = "write"
+        if m == "adminpermissions":
+            perms["administration"] = "write"
+        if m == "statuspermissions":
+            perms["statuses"] = "write"
         if m == "otherrepo":
             repos = repos + ["some-other-repo"]
         token = FAKE_TOKEN

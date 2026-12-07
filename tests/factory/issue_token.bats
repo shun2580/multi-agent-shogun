@@ -122,6 +122,10 @@ projects:
   - id: fx-push-ssh
     push_via_app: true
     remote: git@github.com:fake-owner/push-ssh-repo.git
+  - id: fx-push-factory-quoted
+    factory: "true"
+    push_via_app: true
+    remote: https://github.com/fake-owner/push-fq-repo.git
 
 current_project: fx-ok
 YAML
@@ -218,15 +222,16 @@ assert r["accept"] == "application/vnd.github+json"
 PY
 }
 
-@test "git profile asks for one repository and only contents:write" {
+@test "git profile of a factory project asks for one repository, contents:write and workflows:write" {
   run --separate-stderr "$TOK" fx-ok git
   [ "$status" -eq 0 ]
+  [ "$output" = "$FAKE_TOKEN" ]
   python3 - "$A/requests.jsonl" <<'PY'
 import json, sys
 r = json.loads(open(sys.argv[1]).readline())
 assert sorted(r["body"]) == ["permissions", "repositories"], r["body"]
 assert r["body"]["repositories"] == ["fake-repo"], r["body"]
-assert r["body"]["permissions"] == {"contents": "write"}, r["body"]
+assert r["body"]["permissions"] == {"contents": "write", "workflows": "write"}, r["body"]
 PY
 }
 
@@ -268,6 +273,59 @@ assert r["body"]["permissions"] == {"contents": "write"}, r["body"]
 PY
 }
 
+@test "an entry that is not a factory product (quoted true) with push_via_app never asks for workflows" {
+  run --separate-stderr "$TOK" fx-push-factory-quoted git
+  [ "$status" -eq 0 ]
+  python3 - "$A/requests.jsonl" <<'PY'
+import json, sys
+r = json.loads(open(sys.argv[1]).readline())
+assert r["body"]["permissions"] == {"contents": "write"}, r["body"]
+PY
+  run --separate-stderr "$TOK" fx-push-factory-quoted gh
+  assert_clean_failure
+  [ "$(nreq "$A")" -eq 1 ]
+}
+
+@test "in the real registry the home repository asks no workflows (git) and gets no gh; the product asks them on git only" {
+  local conf copy
+  conf="$(mkconf real_wf.conf "s#^REGISTRY_PATH=.*#REGISTRY_PATH=$REPO/config/projects.yaml#")"
+  copy="$(mkcopy "$conf")"
+  run --separate-stderr "$copy" multi-agent-shogun gh
+  assert_clean_failure
+  [ "$(nreq "$A")" -eq 0 ]
+  run --separate-stderr "$copy" multi-agent-shogun git
+  [ "$status" -eq 0 ]
+  run --separate-stderr "$copy" peak-sim git
+  [ "$status" -eq 0 ]
+  run --separate-stderr "$copy" peak-sim gh
+  [ "$status" -eq 0 ]
+  python3 - "$A/requests.jsonl" <<'PY'
+import json, sys
+got = [(r["body"]["repositories"], r["body"]["permissions"])
+       for r in map(json.loads, open(sys.argv[1]))]
+assert got == [
+    (["multi-agent-shogun"], {"contents": "write"}),
+    (["peak-sim"], {"contents": "write", "workflows": "write"}),
+    (["peak-sim"], {"contents": "write", "issues": "write", "pull_requests": "write"}),
+], got
+PY
+}
+
+@test "a token that comes with administration or statuses is refused, for every kind of issue" {
+  local m name args
+  for m in adminpermissions statuspermissions; do
+    name=administration
+    [ "$m" = statuspermissions ] && name=statuses
+    for args in "fx-ok git" "fx-ok gh" "fx-push git"; do
+      echo "$m" > "$A/mode"
+      # shellcheck disable=SC2086  # the two words are meant to split
+      run --separate-stderr "$TOK" $args
+      assert_clean_failure
+      [[ "$stderr" == *"not requested ($name)"* ]]
+    done
+  done
+}
+
 @test "a push_via_app project never gets the gh profile, and nothing is called" {
   run --separate-stderr "$TOK" fx-push gh
   assert_clean_failure
@@ -294,6 +352,38 @@ PY
   run --separate-stderr "$TOK" fx-must-not-be-a-project git
   assert_clean_failure
   [[ "$stderr" == *"not in the registry"* ]]
+  [ "$(nreq "$A")" -eq 0 ]
+}
+
+# --- the contract with callers outside the script ----------------------
+
+@test "find_project returns two values, so the add-product guide's check prints OK <owner>/<repo>" {
+  # run the python block exactly as the guide has it, against the fixture
+  local block="$WORK/add_product_check.py"
+  awk '/^PY$/ { on = 0 } on { print }
+       /^python3 -I - scripts\/factory\/issue-token .*<<.PY.$/ { on = 1 }' \
+    "$REPO/templates/factory-product/ADD-PRODUCT.md" > "$block"
+  grep -q 'find_project(' "$block"
+  run --separate-stderr python3 -I - "$SCRIPT" "$WORK/projects.yaml" fx-ok < "$block"
+  [ "$status" -eq 0 ]
+  [ "$output" = "OK fake-owner/fake-repo" ]
+  [ -z "$stderr" ]
+  run --separate-stderr python3 -I - "$SCRIPT" "$WORK/projects.yaml" fx-off < "$block"
+  [ "$status" -ne 0 ]
+  [[ "$stderr" == "NG "*"not a factory project"* ]]
+  # and the pair itself, with and without a profile
+  python3 -I - "$SCRIPT" "$WORK/projects.yaml" <<'PY'
+import importlib.util, sys
+from importlib.machinery import SourceFileLoader
+sys.dont_write_bytecode = True
+loader = SourceFileLoader("issue_token", sys.argv[1])
+m = importlib.util.module_from_spec(importlib.util.spec_from_loader("issue_token", loader))
+loader.exec_module(m)
+projects = m.load_registry(sys.argv[2])
+for args in ((), ("git",), ("gh",)):
+    got = m.find_project(projects, "fx-ok", *args)
+    assert got == ("fake-owner", "fake-repo"), got
+PY
   [ "$(nreq "$A")" -eq 0 ]
 }
 
@@ -368,7 +458,8 @@ PY
   local m
   for m in http500 http403 http200 badjson notoken wrongtype widepermissions otherrepo; do
     echo "$m" > "$A/mode"
-    run --separate-stderr "$TOK" fx-ok git
+    # gh: it does not ask for workflows, so widepermissions is wider here
+    run --separate-stderr "$TOK" fx-ok gh
     assert_clean_failure
   done
 }
@@ -407,10 +498,14 @@ PY
 }
 
 @test "a token wider than requested (workflows, extra repository) is refused" {
-  echo widepermissions > "$A/mode"
-  run --separate-stderr "$TOK" fx-ok git
-  assert_clean_failure
-  [[ "$stderr" == *"not requested"* ]]
+  local args
+  for args in "fx-ok gh" "fx-push git"; do
+    echo widepermissions > "$A/mode"
+    # shellcheck disable=SC2086  # the two words are meant to split
+    run --separate-stderr "$TOK" $args
+    assert_clean_failure
+    [[ "$stderr" == *"not requested (workflows)"* ]]
+  done
   echo otherrepo > "$A/mode"
   run --separate-stderr "$TOK" fx-ok git
   assert_clean_failure

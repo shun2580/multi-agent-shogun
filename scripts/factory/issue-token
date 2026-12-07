@@ -5,9 +5,10 @@ Usage:  issue-token <project_id> <profile>
 
   project_id  an id in the project registry whose entry has `factory: true`
               or `push_via_app: true`
-  profile     git  - permissions needed to push (contents: write)
-              gh   - git + issues / pull requests (no commit statuses)
-                     (`factory: true` entries only)
+  profile     git  - permissions needed to push (contents: write; plus
+                     workflows: write for a `factory: true` entry)
+              gh   - contents / issues / pull requests (no commit statuses,
+                     no workflows) (`factory: true` entries only)
 
 Contract (shared with the credential helper and the gh wrapper):
   success: exactly one line (the token) on stdout, exit 0
@@ -47,7 +48,8 @@ HTTP_TIMEOUT = 15
 MAX_BODY = 1 << 20  # never read more than 1 MiB of a response or a file
 
 # Permissions per profile. Keep within the permission table of the factory
-# design document. `workflows` and `administration` are never requested.
+# design document. `administration` is never requested; `workflows` only for
+# the git profile of a factory product (see permissions_for).
 PROFILES = {
     "git": {"contents": "write"},
     "gh": {
@@ -56,7 +58,7 @@ PROFILES = {
         "pull_requests": "write",
     },
 }
-NEVER_GRANT = ("workflows", "administration")
+NEVER_GRANT = ("administration",)
 
 REQUIRED_CONF = ("APP_ID", "INSTALLATION_ID", "KEY_PATH", "API_BASE", "REGISTRY_PATH")
 REMOTE_RE = re.compile(
@@ -202,7 +204,29 @@ def allowed_profiles(entry):
     return ()
 
 
+def permissions_for(entry, profile):
+    """What to ask for, for one registry entry and profile.
+
+    The git profile of a factory product (unquoted literal `true`) also asks
+    for workflows: write, so that a branch touching .github/workflows/ can be
+    pushed. Nothing else asks for it: not gh, not a `push_via_app` entry.
+    """
+    permissions = dict(PROFILES[profile])
+    if profile == "git" and entry.get("factory") == ("true", False):
+        permissions["workflows"] = "write"
+    return permissions
+
+
 def find_project(projects, project_id, profile=None):
+    """Return (owner, repo) of a project that may be issued for.
+
+    Callers outside this file print or discard this pair; keep its shape.
+    """
+    return _find_entry(projects, project_id, profile)[:2]
+
+
+def _find_entry(projects, project_id, profile=None):
+    """find_project plus the registry entry: (owner, repo, entry)."""
     hits = [p for p in projects if p.get("id", ("", False))[0] == project_id]
     if not hits:
         fail("project %r is not in the registry" % project_id)
@@ -220,7 +244,7 @@ def find_project(projects, project_id, profile=None):
     m = REMOTE_RE.match(remote)
     if not m:
         fail("project %r has no usable remote (https://github.com/<owner>/<repo>.git)" % project_id)
-    return m.group(1), m.group(2)
+    return m.group(1), m.group(2), p
 
 
 # ------------------------------------------------------------------- JWT
@@ -350,9 +374,9 @@ def main(argv):
         fail("unknown profile (known: %s)" % ", ".join(sorted(PROFILES)))
     conf = load_conf()
     projects = load_registry(conf["REGISTRY_PATH"])
-    _owner, repo = find_project(projects, project_id, profile)
+    _owner, repo, entry = _find_entry(projects, project_id, profile)
     jwt = make_jwt(conf["APP_ID"], conf["KEY_PATH"])
-    token = request_token(conf, jwt, repo, dict(PROFILES[profile]))
+    token = request_token(conf, jwt, repo, permissions_for(entry, profile))
     sys.stdout.write(token + "\n")
     sys.stdout.flush()
     return 0
