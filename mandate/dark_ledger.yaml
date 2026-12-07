@@ -1,2 +1,15 @@
 version: 1
-entries: []
+entries:
+- n: 1
+  project: peak-sim
+  pr: 47
+  issue: 46
+  head_sha: 1367fa036f429314c07a1e2bb6c476ba23c5ec8f
+  merge_sha: 8d8aaab662502620914b148cf3418f97b7142136
+  merged_at: '2026-12-07T23:18:13Z'
+  judged_at: '2026-12-08T08:18:08+09:00'
+  rules_commit: ce37a179f3250617d6f87183dbb1e6ad73841403
+  sample: 'yes'
+  reported: lr_20261208_081904_7499
+  result: unread
+  result_basis: null
