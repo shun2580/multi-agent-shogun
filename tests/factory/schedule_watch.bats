@@ -690,3 +690,149 @@ set_expected() {
     [[ "$stderr" != *Traceback* ]]
     grep -q "ntfy FAILED" "$(LOG)"
 }
+
+# ---- schedule_read_at: the reading time of the registry against the cron of the workflow ----
+
+CRON_1223=$'on:\n  schedule:\n    - cron: "23 3 * * *"\n'   # 03:23 UTC = 12:23 JST
+
+@test "read_at 13:30 against cron 12:23 JST: consistent, the runs are read, exit 0" {
+    scenario demo green
+    set_workflow_file "$CRON_1223"
+    set_expected 'schedule_read_at: "13:30"'
+    run "$TOOL"
+    [ "$status" -eq 0 ]
+    [ "$(ntfy_count)" -eq 0 ]
+    grep -q '/runs' "$FAKE_GHF_LOG"
+}
+
+@test "read_at exactly cron + 60 minutes (13:23) is consistent" {
+    scenario demo green
+    set_workflow_file "$CRON_1223"
+    set_expected 'schedule_read_at: "13:23"'
+    run "$TOOL"
+    [ "$status" -eq 0 ]
+    [ "$(ntfy_count)" -eq 0 ]
+}
+
+@test "read_at one minute before cron + 60 (13:22): UNREADABLE is told, naming both times, no runs request" {
+    scenario demo green
+    set_workflow_file "$CRON_1223"
+    set_expected 'schedule_read_at: "13:22"'
+    run "$TOOL"
+    [ "$status" -eq 1 ]
+    [ "$(ntfy_count)" -eq 1 ]
+    grep -q "UNREADABLE" "$FAKE_NTFY_LOG"
+    grep -q "schedule_read_at 13:22 is earlier than the cron 12:23 JST plus 60 minutes" "$FAKE_NTFY_LOG"
+    run ! grep -q '/runs' "$FAKE_GHF_LOG"
+}
+
+@test "read_at 07:30 against cron 12:23 JST (the morning reading before the run): UNREADABLE" {
+    scenario demo green
+    set_workflow_file "$CRON_1223"
+    set_expected 'schedule_read_at: "07:30"'
+    run "$TOOL"
+    [ "$status" -eq 1 ]
+    grep -q "UNREADABLE" "$FAKE_NTFY_LOG"
+}
+
+@test "no read_at: the cron is not compared (the default time is the time-keeper's), runs are read as before" {
+    scenario demo green
+    set_workflow_file "$CRON_1223"
+    set_expected ''
+    run "$TOOL"
+    [ "$status" -eq 0 ]
+    [ "$(ntfy_count)" -eq 0 ]
+    grep -q '/runs' "$FAKE_GHF_LOG"
+}
+
+@test "two crons: the later one decides" {
+    scenario demo green
+    set_workflow_file $'on:\n  schedule:\n    - cron: "23 3 * * *"\n    - cron: "0 9 * * *"\n'   # 12:23 and 18:00 JST
+    set_expected 'schedule_read_at: "13:30"'
+    run "$TOOL"
+    [ "$status" -eq 1 ]
+    grep -q "plus 60 minutes" "$FAKE_NTFY_LOG"
+    grep -q "18:00 JST" "$FAKE_NTFY_LOG"
+}
+
+@test "a cron that is not one fixed time of day cannot be checked: UNREADABLE (closed side)" {
+    for cron in '*/15 * * * *' '0 3,15 * * *' '0 * * * *' '30 3-5 * * *'; do
+        rm -f "$FAKE_NTFY_LOG" "$(STATE)"
+        scenario demo green
+        set_workflow_file $'on:\n  schedule:\n    - cron: "'"$cron"$'"\n'
+        set_expected 'schedule_read_at: "13:30"'
+        run "$TOOL"
+        [ "$status" -eq 1 ]
+        grep -q "not one fixed time of day" "$FAKE_NTFY_LOG"
+    done
+}
+
+@test "a cron near the end of the JST day leaves no valid read_at the same day: UNREADABLE" {
+    scenario demo green
+    set_workflow_file $'on:\n  schedule:\n    - cron: "30 14 * * *"\n'   # 23:30 JST
+    set_expected 'schedule_read_at: "23:59"'
+    run "$TOOL"
+    [ "$status" -eq 1 ]
+    grep -q "plus 60 minutes" "$FAKE_NTFY_LOG"
+}
+
+@test "a broken read_at (unquoted, number, word, 25:00, 7:30, empty) is told as UNREADABLE with no GitHub request" {
+    for mark in 'schedule_read_at: 13:30' 'schedule_read_at: 810' 'schedule_read_at: noon' \
+                'schedule_read_at: "25:00"' 'schedule_read_at: "7:30"' 'schedule_read_at:' 'schedule_read_at: ["13:30"]'; do
+        rm -f "$FAKE_NTFY_LOG" "$(STATE)" "$FAKE_GHF_LOG"
+        scenario demo green
+        set_workflow_file "$CRON_1223"
+        set_expected "$mark"
+        run "$TOOL"
+        [ "$status" -eq 1 ]
+        [ "$(ntfy_count)" -eq 1 ]
+        grep -q "schedule_read_at of the registry is not a quoted HH:MM" "$FAKE_NTFY_LOG"
+        [ ! -s "$FAKE_GHF_LOG" ]
+    done
+}
+
+@test "read_at set and the file has no schedule: skipped as before (nothing to compare)" {
+    scenario demo none
+    set_workflow_file $'on: push\n'
+    set_expected 'schedule_read_at: "13:30"'
+    run "$TOOL"
+    [ "$status" -eq 0 ]
+    [ "$(ntfy_count)" -eq 0 ]
+    [[ "$output" == *"; skipped"* ]]
+}
+
+@test "--times: one line per factory product, the time or a dash; no request, no log, no state" {
+    cat > "$BASE/projects.yaml" <<'YAML'
+projects:
+  - id: demo
+    factory: true
+    remote: "https://github.com/example-owner/demo-app.git"
+    schedule_read_at: "13:30"
+  - id: second
+    factory: true
+    remote: "https://github.com/example-owner/second-app.git"
+  - id: third
+    factory: true
+    remote: "https://github.com/example-owner/third-app.git"
+    schedule_read_at: 13:30
+  - id: other
+    status: active
+YAML
+    run "$TOOL" --times
+    [ "$status" -eq 0 ]
+    [ "$output" = $'demo 13:30\nsecond -\nthird -' ]
+    [ ! -e "$FAKE_GHF_LOG" ]
+    [ ! -e "$(LOG)" ]
+    [ ! -e "$(STATE)" ]
+}
+
+@test "--times --project: only that product; a registry that cannot be read ends with 4" {
+    set_expected 'schedule_read_at: "13:30"'
+    run "$TOOL" --times --project demo
+    [ "$status" -eq 0 ]
+    [ "$output" = "demo 13:30" ]
+    printf 'not: [valid\n' > "$BASE/projects.yaml"
+    run --separate-stderr "$TOOL" --times
+    [ "$status" -eq 4 ]
+    [ -z "$output" ]
+}

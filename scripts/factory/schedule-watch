@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """schedule-watch: read the daily (schedule) run of each factory product and tell the owner when it is not green.
 
-Usage: schedule-watch [--dry-run] [--project ID] [--max-age-hours N] [--workflow FILE]
+Usage: schedule-watch [--dry-run] [--project ID] [--max-age-hours N] [--workflow FILE] [--times]
 
 Why: the daily run of a product's security workflow is not a required check of any pull request, so a red run
 reaches nobody. This script is run by a timer of the base (set up apart from this file). For each product
@@ -31,6 +31,18 @@ only, the workflow and its latest runs of event=schedule, and judges:
 no schedule is skipped). Any other value (a string, a number, an empty value) is `unreadable` (told) as a typing
 error of the registry, whatever the workflow file holds. WHEN a product's main gets its schedule (peak-sim: when
 the pull request of #10 is merged), set `schedule_expected: true` for it in config/projects.yaml.
+
+`schedule_read_at` of the product in the registry: the time of day (JST, a QUOTED "HH:MM") at which the product's
+schedule run is read (scripts/factory/schedule-daily reads each product at its own time; absent = the time-keeper's
+default, 07:30). When it is set, this script reads the cron of the workflow (the file it already reads), turns it into
+JST and tells the owner (`unreadable`) when `schedule_read_at` is earlier than the cron time + 60 minutes: the registry
+and the workflow disagree, and the reading would look at yesterday's run. A cron that is not one fixed time of day
+(`*/15`, a list, a range) cannot be checked and is told the same way. A value that is not a quoted HH:MM (YAML reads an
+unquoted 13:30 as a number) is `unreadable` too.
+
+--times  prints one line per factory product, `<id> <HH:MM or ->` (`-` = no valid schedule_read_at), and exits 0
+(4 when the registry cannot be read). It reads the registry only: no request, no log, no state. The time-keeper
+(schedule-daily) and its guard (schedule-guard) use it so that the registry is read in one place.
 
 Which workflow: `schedule_workflow` of the product in the registry, else security.yml (the name of the template
 templates/factory-product/repo/.github/workflows/security.yml; --workflow overrides both). The age limit is a flat
@@ -172,8 +184,8 @@ def declares_schedule(on_value):
     raise Unreadable("workflow `on` is of an unknown form")
 
 
-def workflow_declares_schedule(project, repo, workflow, branch):
-    """Reads the workflow file (GET only) and returns whether its `on` has a schedule. Raises Unreadable otherwise."""
+def workflow_on_value(project, repo, workflow, branch):
+    """Reads the workflow file (GET only) and returns the value of its `on` key. Raises Unreadable otherwise."""
     path = "repos/%s/contents/.github/workflows/%s" % (repo, workflow)
     if branch:
         path += "?ref=" + branch
@@ -195,7 +207,50 @@ def workflow_declares_schedule(project, repo, workflow, branch):
     found = [document[key] for key in (True, "on") if key in document]
     if len(found) != 1:
         raise Unreadable("workflow file has no single `on` key")
-    return declares_schedule(found[0])
+    return found[0]
+
+
+def workflow_declares_schedule(project, repo, workflow, branch):
+    """Whether the `on` of the workflow file has a schedule. Raises Unreadable otherwise."""
+    return declares_schedule(workflow_on_value(project, repo, workflow, branch))
+
+
+READ_AT_RE = re.compile(r"([01][0-9]|2[0-3]):([0-5][0-9])")
+CRON_MARGIN_MIN = 60  # the reading must come this long after the cron time (GitHub's delay plus room)
+JST_OFFSET_MIN = 9 * 60
+
+
+def schedule_read_at(entry):
+    """The `schedule_read_at` of a product: a quoted "HH:MM" (JST), or None when absent. Any other value is a typing
+    error of the registry and raises Unreadable (the closed side)."""
+    if "schedule_read_at" not in entry:
+        return None
+    value = entry["schedule_read_at"]
+    if isinstance(value, str) and READ_AT_RE.fullmatch(value):
+        return value
+    raise Unreadable("schedule_read_at of the registry is not a quoted HH:MM")
+
+
+def check_read_time(on_value, read_at):
+    """The reading time of the registry must come CRON_MARGIN_MIN minutes after every cron time of the workflow
+    (compared as the time of day in JST). Raises Unreadable when it does not, or when a cron cannot be checked."""
+    schedule = on_value.get("schedule") if isinstance(on_value, dict) else None
+    if not isinstance(schedule, list) or not schedule:
+        raise Unreadable("workflow schedule has no cron list to check schedule_read_at against")
+    hour, minute = READ_AT_RE.fullmatch(read_at).groups()
+    read_min = int(hour) * 60 + int(minute)
+    for item in schedule:
+        cron = item.get("cron") if isinstance(item, dict) else None
+        if not isinstance(cron, str):
+            raise Unreadable("a schedule entry of the workflow has no cron string")
+        fields = cron.split()
+        if (len(fields) != 5 or not (fields[0].isdigit() and fields[1].isdigit())
+                or int(fields[0]) > 59 or int(fields[1]) > 23):
+            raise Unreadable("cron of the workflow is not one fixed time of day; schedule_read_at cannot be checked")
+        cron_jst = (int(fields[1]) * 60 + int(fields[0]) + JST_OFFSET_MIN) % (24 * 60)
+        if read_min < cron_jst + CRON_MARGIN_MIN:
+            raise Unreadable("schedule_read_at %s is earlier than the cron %02d:%02d JST plus %d minutes" %
+                             (read_at, cron_jst // 60, cron_jst % 60, CRON_MARGIN_MIN))
 
 
 def schedule_expected(entry):
@@ -214,6 +269,7 @@ def judge(entry, workflow, max_age_hours, now):
     text: the part after the product."""
     project = entry["id"]
     expected = schedule_expected(entry)
+    read_at = schedule_read_at(entry)
     repo = repo_of(entry)
     base = "repos/%s/actions/workflows/%s" % (repo, workflow)
     page_url = "https://github.com/%s/actions/workflows/%s" % (repo, workflow)
@@ -229,7 +285,11 @@ def judge(entry, workflow, max_age_hours, now):
     branch = entry.get("default_branch")
     if not (isinstance(branch, str) and re.fullmatch(r"[A-Za-z0-9._/-]+", branch)):
         branch = None
-    if not workflow_declares_schedule(project, repo, workflow, branch):
+    on_value = workflow_on_value(project, repo, workflow, branch)
+    declares = declares_schedule(on_value)
+    if declares and read_at is not None:
+        check_read_time(on_value, read_at)
+    if not declares:
         if expected:
             return ("noschedule", "noschedule:expected",
                     "%s on %s has no schedule, but the registry says it should have one (schedule_expected) %s" %
@@ -318,9 +378,28 @@ def send(message):
     return result.returncode == 0
 
 
+def print_times(only):
+    """--times: one `<id> <HH:MM or ->` line per factory product. Reads the registry only."""
+    try:
+        products = load_products(only)
+    except Unreadable as problem:
+        print("schedule-watch: %s" % problem, file=sys.stderr)
+        return 4
+    for entry in products:
+        if not isinstance(entry.get("id"), str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", entry["id"]):
+            continue
+        try:
+            read_at = schedule_read_at(entry)
+        except Unreadable:
+            read_at = None
+        print("%s %s" % (entry["id"], read_at or "-"))
+    return 0
+
+
 def main():
     parser = argparse.ArgumentParser(prog="schedule-watch", add_help=True)
     parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument("--times", action="store_true")
     parser.add_argument("--project")
     parser.add_argument("--max-age-hours", type=float, default=DEFAULT_MAX_AGE_HOURS)
     parser.add_argument("--workflow")
@@ -331,6 +410,9 @@ def main():
     if args.workflow is not None and not re.fullmatch(r"[A-Za-z0-9._-]+\.ya?ml", args.workflow):
         print("schedule-watch: --workflow must be a workflow file name", file=sys.stderr)
         return 2
+
+    if args.times:
+        return print_times(args.project)
 
     now = now_utc()
     today = now.astimezone().date()
