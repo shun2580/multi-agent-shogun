@@ -136,6 +136,8 @@ validate_name() {
 
 # ── worktree だけの push の設定(App の身元で登録簿の HTTPS へ) ───────────────────
 # git-credential-shogun-factory の冒頭の『worktree ごとの設定の雛形』に、push 先(remote.origin.pushurl)を足した物。
+# pushurl も credential.helper と同じく、空値で前の並びを消してから登録簿の remote だけを足す。repo の共通の設定が
+# pushurl を持っていても、その worktree の push 先は 1 つになる(空値で並びが消えぬ git では、下の確かめが止める)。
 # repo の共通の設定に書くのは extensions.worktreeConfig=true だけ。ほかはすべて --worktree(その worktree の
 # config.worktree)に書く。元の作業場所の remote・helper と、利用者の global の設定は変えぬ。
 # 戻り値: 0=入れた、または対象でない(理由を標準エラーへ) / 1=入れ切れなかった
@@ -168,7 +170,9 @@ configure_worktree_credentials() {
     git -C "$worktree" config --worktree --add credential.helper "$helper" || return 1
     git -C "$worktree" config --worktree credential.useHttpPath true || return 1
     git -C "$worktree" config --worktree core.askPass '' || return 1
-    git -C "$worktree" config --worktree remote.origin.pushurl "$REMOTE" || return 1
+    # push 先の並びも同じ(repo の側の pushurl は空値で消える。repo の側の設定は書き換えぬ)
+    git -C "$worktree" config --worktree --add remote.origin.pushurl '' || return 1
+    git -C "$worktree" config --worktree --add remote.origin.pushurl "$REMOTE" || return 1
 
     urls="$(git -C "$worktree" remote get-url --push --all origin)" || return 1
     if [ "$urls" != "$REMOTE" ]; then

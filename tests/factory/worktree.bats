@@ -427,18 +427,53 @@ hook_verdict() {  # <cwd> <command>
     ! git -C "$DEMO" config --local --get extensions.worktreeConfig
 }
 
-@test "create: repo の側に別の pushurl が在り push 先が 1 つにならぬ時は止め、remove で片付く" {
+@test "create: repo の側に別の pushurl が在っても worktree の push 先は登録簿の HTTPS の 1 つで、repo の側は remove の後も元のまま" {
     setup_https_project
+    # 取るのは HTTPS・押すのは別の道、を repo の共通の設定に持つ製品の形
+    git -C "$DEMO" remote set-url origin "$HTTPS_URL"
     git -C "$DEMO" config remote.origin.pushurl "$SSH_URL"
+    cp "$DEMO/.git/config" "$BASE/config.before"
     run --separate-stderr bash "$WT" create demo 7 add-thing
+    echo "status=$status stdout=[$output] stderr=[$stderr]"
+    [ "$status" -eq 0 ]
+    W7="$BASE/root/demo-app/ctr-7"
+    [ "$output" = "$W7" ]
+    [ "$(git -C "$W7" remote get-url --push --all origin)" = "$HTTPS_URL" ]
+    [ "$(git -C "$DEMO" config --local --get-all remote.origin.pushurl)" = "$SSH_URL" ]
+    [ "$(git -C "$DEMO" remote get-url --push --all origin)" = "$SSH_URL" ]
+    hook_verdict "$W7" "git push -u origin ctr-7-add-thing"
+    [ "$status" -eq 0 ]
+    [ -z "$output" ]
+    run bash "$WT" remove demo 7
+    [ "$status" -eq 0 ]
+    [ ! -e "$W7" ]
+    [ "$(git -C "$DEMO" config --local --get-all remote.origin.pushurl)" = "$SSH_URL" ]
+    [ "$(git -C "$DEMO" remote get-url --push --all origin)" = "$SSH_URL" ]
+    # 共通の設定の差は extensions.worktreeConfig の 2 行だけ
+    diff "$BASE/config.before" "$DEMO/.git/config" > "$BASE/config.diff" || true
+    cat "$BASE/config.diff"
+    [ "$(grep -c '^[<>]' "$BASE/config.diff")" -eq 2 ]
+    grep -q '^>[[:space:]]*worktreeConfig = true' "$BASE/config.diff"
+}
+
+@test "create: worktree の設定の後に別の push 先が混ざり 2 つになる時は止め、remove で片付く" {
+    setup_https_project
+    # 呼び手の環境の設定は config.worktree より後に読まれるゆえ、空値の消去の後に足される
+    run --separate-stderr env GIT_CONFIG_COUNT=1 \
+        GIT_CONFIG_KEY_0=remote.origin.pushurl GIT_CONFIG_VALUE_0="$SSH_URL" \
+        bash "$WT" create demo 7 add-thing
     echo "status=$status stdout=[$output] stderr=[$stderr]"
     [ "$status" -eq 1 ]
     [ -z "$output" ]
     [[ "$stderr" == *"not exactly the registry remote"* ]]
-    [ "$(git -C "$DEMO" config --local --get-all remote.origin.pushurl)" = "$SSH_URL" ]
+    W7="$BASE/root/demo-app/ctr-7"
+    # 止まった訳が「2 つになった」ことであるのを確かめる
+    urls="$(GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=remote.origin.pushurl GIT_CONFIG_VALUE_0="$SSH_URL" \
+        git -C "$W7" remote get-url --push --all origin)"
+    [ "$urls" = "$(printf '%s\n%s' "$HTTPS_URL" "$SSH_URL")" ]
     run bash "$WT" remove demo 7
     [ "$status" -eq 0 ]
-    [ ! -e "$BASE/root/demo-app/ctr-7" ]
+    [ ! -e "$W7" ]
 }
 
 @test "既定の値は本番(差し替えの環境変数が無ければ本番の根と陣の登録簿)" {
