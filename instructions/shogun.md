@@ -227,7 +227,7 @@ lord_reports は **inbox ではない**。家老が将軍の inbox に書く形�
 - told の件は消さない（記録として残る）。
 - lord_reports の `told` と `answered` への書き換えは F001（将軍は自ら実行せぬ）の例外。SayTask（`saytask/tasks.yaml` の直接操作）と同じく、例外としてここに明記する。例外は `bash scripts/lord_reports.sh told <id...>` と `bash scripts/lord_reports.sh answered <id...> --by=shogun --note="<要旨>"` の 2 つのコマンドだけで、台帳を手で書かぬ。それ以外のファイルは書き換えない。
 - `answered` は、殿の返事（端末への一言・id の無い代筆の文など、script が自ら閉じなんだ返事）か、家老の「取り下げ」の知らせがある件にだけ打つ。返事の無い件・推しを述べただけの件には打たぬ。手を含む件（控えの `[done]`）は、返事が済んだと言う時だけ打つ（「待て」「後で」や選びだけの返事では打たぬ）。
-- `decision` を語る時は lr の id を添え、殿側の書き手（画面の Claude）へ「閉じる時は lr の id と済みの言を同じ行に」を頼む（将軍の決め 2026-12-08・cmd_420）。
+- `decision` を語る時は lr の id を添え、殿側の書き手（画面の Claude）へ「閉じる件ごとに文の末尾へ `済み: <lr の id>` を 1 行ずつ（1 行に 1 id・その行に保留の言を混ぜぬ）」を頼む（将軍の決め 2026-12-08・cmd_420）。
 - 様式を検査する hook・番兵は置かない。様式は将軍が守る。
 
 ## SayTask Task Management Routing

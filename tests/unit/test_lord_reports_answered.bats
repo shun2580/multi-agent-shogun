@@ -327,6 +327,41 @@ EOF
 付けた。")" = open ]
 }
 
+@test "done: 否定と引用の形では閉じぬ" {
+  for t in "$A: 済みではない" "$A: 打ったら「打った」と言え" "$A: 「済み」と書け"; do
+    rm -f "$LORD_REPORTS_FILE" "$INBOX"
+    mk "$A" decision done
+    say msg_1 "$t"
+    cp "$LORD_REPORTS_FILE" "$BATS_TEST_TMPDIR/orig"
+    run lr sweep
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"⚠ 閉じず(済みの言なし): $A / 文 msg_1"* ]] || { echo "$t: $output"; false; }
+    cmp "$LORD_REPORTS_FILE" "$BATS_TEST_TMPDIR/orig" || { echo "$t"; false; }
+    [ "$(open_ids)" = "$A " ] || { echo "$t"; false; }
+  done
+}
+
+@test "done: 済み: <id> の 1 行は、他の行に保留の言や他の id があっても、その id だけを閉じる" {
+  mk "$A" decision done
+  mk "$B" decision done
+  say msg_1 "$A・$B への返事。
+$B は帰宅の後。待て。
+済み: $A"
+  lr sweep
+  [ "$(field "$A" answered_by)" = lord_inbox ]
+  [ "$(field "$A" answer_source)" = msg_1 ]
+  [ "$(open_ids)" = "$B " ]
+}
+
+@test "done: 一覧に無い『した』の形では閉じぬ(一覧を広げぬ決めの固め)" {
+  mk "$A" decision done
+  say msg_1 "$A: Squash and merge した"
+  run lr sweep
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"⚠ 閉じず(済みの言なし): $A / 文 msg_1"* ]]
+  [ "$(open_ids)" = "$A " ]
+}
+
 # ------------------------------------------------------------ answered
 
 @test "answered --by=shogun は answer も done も閉じ、note と by が残る" {
