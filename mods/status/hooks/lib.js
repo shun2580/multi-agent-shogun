@@ -110,7 +110,71 @@ export function parseCommands(text) {
   return { ok: true, active, waits }
 }
 
-// ② dashboard.md '## 🚨 要対応' -> number of items that are neither ✅ nor struck through
+// The value of an `answered_at:` line: '' = not answered, the timestamp = answered, null = neither.
+// scalar() turns an empty string into null, so the empty forms are told apart here first.
+function answeredAt(raw) {
+  const v = raw.replace(/(^|\s)#.*$/, '').trim()
+  if (v === '' || v === "''" || v === '""') return ''
+  const s = scalar(v)
+  return s !== null && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})?$/.test(s) ? s : null
+}
+
+// ② queue/lord_reports.yaml -> number of questions to the Lord that have no answer yet (the band's 🚨).
+// An entry stays open while its `answered_at:` is empty or absent. Only 2-space lines are fields:
+// the text of a block value is indented 4 or more, so nothing written in a report body is read.
+export function parseLedger(text) {
+  const ls = lines(text)
+  if (!ls) return { ok: false, reason: 'not-text' }
+  let sawRoot = false
+  let empty = false
+  const entries = []
+  for (const line of ls) {
+    if (line.trim() === '' || /^ {0,2}#/.test(line)) continue
+    if (!sawRoot) {
+      if (/^reports:\s*(#.*)?$/.test(line)) { sawRoot = true; continue }
+      if (/^reports:\s*\[\s*\]\s*(#.*)?$/.test(line)) { sawRoot = true; empty = true; continue }
+      return { ok: false, reason: 'no-reports-key' }
+    }
+    if (empty) return { ok: false, reason: 'entries-after-empty-list' }
+    if (line[0] !== ' ') {
+      const m = line.match(/^- id:\s*(.*)$/)
+      if (!m) return { ok: false, reason: 'unexpected-top-level-line' }
+      const id = scalar(m[1])
+      if (id === null || !/^lr_\w+$/.test(id)) return { ok: false, reason: 'bad-id' }
+      entries.push({ id, kind: undefined, answeredAt: undefined })
+      continue
+    }
+    if (entries.length === 0) return { ok: false, reason: 'indented-before-first-entry' }
+    if (/^ {4}/.test(line)) continue // inside a block value
+    const field = line.match(/^ {2}([A-Za-z_]\w*):(?:\s+(.*))?$/)
+    if (!field) return { ok: false, reason: 'unexpected-field-line' }
+    const [, key, raw = ''] = field
+    const cur = entries[entries.length - 1]
+    if (key === 'kind') {
+      if (cur.kind !== undefined) return { ok: false, reason: 'duplicate-kind:' + cur.id }
+      const kind = scalar(raw)
+      if (kind === null) return { ok: false, reason: 'bad-kind:' + cur.id }
+      cur.kind = kind
+    } else if (key === 'answered_at') {
+      if (cur.answeredAt !== undefined) return { ok: false, reason: 'duplicate-answered-at:' + cur.id }
+      const at = answeredAt(raw)
+      if (at === null) return { ok: false, reason: 'bad-answered-at:' + cur.id }
+      cur.answeredAt = at
+    }
+  }
+  if (!sawRoot) return { ok: false, reason: 'no-reports-key' }
+  if (!empty && entries.length === 0) return { ok: false, reason: 'no-entries' }
+  let count = 0
+  for (const e of entries) {
+    const asksTheLord = e.kind === 'decision'
+    if (!asksTheLord && e.kind !== 'result') return { ok: false, reason: 'unexpected-kind:' + e.id }
+    if (asksTheLord && !e.answeredAt) count += 1
+  }
+  return { ok: true, count }
+}
+
+// dashboard.md '## 🚨 要対応' -> number of items that are neither ✅ nor struck through.
+// The band no longer draws this. tests/unit/test_slim_yaml.bats still loads it to check the item slim_yaml.py writes.
 export function parseAlerts(text) {
   const ls = lines(text)
   if (!ls) return { ok: false, reason: 'not-text' }

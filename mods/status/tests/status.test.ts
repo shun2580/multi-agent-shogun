@@ -1,5 +1,5 @@
 import { expect, mock, test } from 'claude-code/testing'
-import { AGENTS, formatLine, parseAlerts, parseCommands, parseTaskState, parseUnread, unknownView } from '../hooks/lib.js'
+import { AGENTS, formatLine, parseAlerts, parseCommands, parseLedger, parseTaskState, parseUnread, unknownView } from '../hooks/lib.js'
 
 // ---- fixtures: the shapes the real files have ----------------------------------------------
 
@@ -39,6 +39,24 @@ const DASH = `# dashboard
 ## 🙅 対応しない
 - not counted
 `
+
+// queue/lord_reports.yaml as scripts/lord_reports.sh writes it: fields at 2 spaces, a block body at 4,
+// a body with a trailing space on one quoted line. `answered` is the answered_at line, or nothing.
+const report = (n: number, kind: string, answered?: string, body = '  body: |\n    text\n') =>
+  `- id: lr_20260101_000000_000${n}\n  cmd: cmd_000\n  kind: ${kind}\n  status: told\n` +
+  `  created_at: '2026-01-01T00:00:00+09:00'\n  told_at: ''\n` +
+  (answered === undefined ? '' : `  answered_at: ${answered}\n`) +
+  body
+const ledger = (...entries: string[]) => 'reports:\n' + entries.join('')
+const CLOSED = "'2026-01-01T01:00:00+09:00'"
+
+// open 2 (one with answered_at: '', one without the field), closed 1, result 1
+const LEDGER = ledger(
+  report(1, 'decision', "''", "  close_on: done\n  body: |\n    line\n\n    kind: result\n    answered_at: '2026-01-01T00:00:00+09:00'\n    - id: lr_in_a_body\n    # not a comment\n"),
+  report(2, 'decision', undefined, '  body: "trailing space \\nsecond\\n"\n'),
+  report(3, 'decision', CLOSED, "  answered_by: lord_inbox\n  answer_source: msg_x\n  answer_note: ''\n  body: |\n    text\n"),
+  report(4, 'result'),
+)
 
 const task = (s: string) => `task:\n  task_id: x\n  status: ${s}\n  description: |\n    status: ignored\n`
 const inbox = (...reads: string[]) =>
@@ -117,7 +135,73 @@ test('cmds: every unreadable shape is ?, never 0', async () => {
   expect(formatLine({ ...unknownView(), cmds: parseCommands('') })).toMatch(/^進行cmd \? /)
 })
 
-// ---- ② alerts -------------------------------------------------------------------------------
+// ---- ② alerts: the report ledger ------------------------------------------------------------
+
+test('ledger: counts open questions only (open 2, closed 1, result 1)', async () => {
+  expect(parseLedger(LEDGER)).toEqual({ ok: true, count: 2 })
+  expect(parseLedger(LEDGER.replace(/\n/g, '\r\n'))).toEqual({ ok: true, count: 2 })
+  expect(formatLine({ ...unknownView(), alerts: parseLedger(LEDGER) })).toContain('🚨2')
+})
+
+test('ledger: an empty or absent answered_at is open, a timestamp closes', async () => {
+  for (const open of [undefined, "''", '""', '', "''   # not yet"]) {
+    expect(parseLedger(ledger(report(1, 'decision', open)))).toEqual({ ok: true, count: 1 })
+  }
+  for (const closed of [CLOSED, '"2026-01-01T01:00:00+09:00"', '2026-01-01T01:00:00Z', CLOSED + ' # done']) {
+    expect(parseLedger(ledger(report(1, 'decision', closed)))).toEqual({ ok: true, count: 0 })
+  }
+})
+
+test('ledger: the other fields never change the count', async () => {
+  const extra = (lines: string) => ledger(report(1, 'decision', "''", lines + '  body: |\n    text\n'))
+  for (const lines of ['  close_on: answer\n', '  close_on: done\n', '  answered_by: shogun\n', "  answer_note: ''\n", '']) {
+    expect(parseLedger(extra(lines))).toEqual({ ok: true, count: 1 })
+  }
+  expect(parseLedger(ledger(report(1, 'decision').replace('status: told', 'status: unread')))).toEqual({ ok: true, count: 1 })
+})
+
+test('ledger: an empty list and a ledger of results are a real 0', async () => {
+  expect(parseLedger('reports: []\n')).toEqual({ ok: true, count: 0 })
+  expect(parseLedger(ledger(report(1, 'result'), report(2, 'result')))).toEqual({ ok: true, count: 0 })
+})
+
+test('ledger: every unreadable shape is ?, never 0', async () => {
+  const one = report(1, 'decision', "''")
+  const bad = [
+    '', // empty file
+    'garbage: [',
+    'messages:\n- id: lr_1\n  kind: result\n', // wrong root key
+    'reports:\n', // no entries and not an explicit empty list
+    'reports: []\n' + one, // entries after an empty list
+    ledger(report(1, 'question')), // unknown kind
+    ledger(report(1, '')), // kind with no value
+    ledger(report(1, 'decision').replace('  kind: decision\n', '')), // kind missing
+    ledger(report(1, 'decision').replace('  kind: decision\n', '  kind: decision\n  kind: result\n')),
+    ledger(report(1, 'decision', 'yes')), // answered_at: neither empty nor a time
+    ledger(report(1, 'decision', "'2026-01-01'")), // a date is not a time
+    ledger(report(1, 'decision', 'null')),
+    ledger(report(1, 'decision', "'")), // unclosed quote
+    ledger(report(1, 'decision', '|')),
+    ledger(report(1, 'result', 'yes')),
+    ledger(report(1, 'decision', "''", "  answered_at: ''\n")), // duplicate
+    ledger(one.replace('- id: lr_', '- id: xx_')), // id is not lr_*
+    'reports:\n  - id: lr_1\n    kind: result\n', // indented list: not the shape we read
+    ledger(one, '<<<<<<< HEAD\n'), // stray top-level line
+    ledger(one, '  not a field\n'),
+    ledger(one, ' x: 1\n'), // 1-space indent
+    ledger(one, '   x: 1\n'), // 3-space indent
+    ledger(one, '\tkind: result\n'),
+    ledger(one, '- id: lr_20260101_000000_0009\n'), // cut off after the id
+    'reports:\n  kind: result\n', // field before the first entry
+  ]
+  for (const text of bad) {
+    expect([text, parseLedger(text).ok]).toEqual([text, false])
+  }
+  expect(parseLedger(undefined as unknown as string).ok).toBe(false)
+  expect(formatLine({ ...unknownView(), alerts: parseLedger('') })).toContain('🚨?')
+})
+
+// ---- the dashboard section: no longer drawn by the band, still loaded by test_slim_yaml.bats ---
 
 test('alerts: counts items under the 🚨 heading that are neither ✅ nor struck through', async () => {
   expect(parseAlerts(DASH)).toEqual({ ok: true, count: 3 })
@@ -132,7 +216,6 @@ test('alerts: no heading or an unrecognised line is ?, never 0', async () => {
   expect(parseAlerts('').ok).toBe(false)
   expect(parseAlerts('## 🚨 要対応\nsome free paragraph\n').ok).toBe(false)
   expect(parseAlerts('## 🚨 要対応\n| a | b |\n').ok).toBe(false)
-  expect(formatLine({ ...unknownView(), alerts: parseAlerts('') })).toContain('🚨?')
 })
 
 // ---- ③ agents -------------------------------------------------------------------------------
@@ -207,7 +290,8 @@ async function load($: any, on: any, files: Files) {
 
 const FULL: Files = {
   'queue/shogun_to_karo.yaml': CMDS_ACTIVE,
-  'dashboard.md': DASH,
+  'queue/lord_reports.yaml': LEDGER,
+  'dashboard.md': DASH, // 3 open items there: the band must not look at them
   ...Object.fromEntries(AGENTS.flatMap((a) => [[`queue/tasks/${a.name}.yaml`, task('done')], [`queue/inbox/${a.name}.yaml`, inbox('true')]])),
 }
 
@@ -215,7 +299,8 @@ test('the band shows cmds, alerts and every agent from the files', async ($, on)
   const files = { ...FULL, 'queue/tasks/ashigaru2.yaml': task('assigned'), 'queue/inbox/karo.yaml': inbox('false', 'false') }
   const r = await load($, on, files)
   expect(r.text).toContain('進行cmd 2 [cmd_002 cmd_007]')
-  expect(r.text).toContain('🚨3')
+  expect(r.text).toContain('🚨2')
+  expect(r.reads.some((p) => p.endsWith('/dashboard.md'))).toBe(false)
   expect(r.text).toContain('将/0 家/2 軍済/0')
   expect(r.text).toContain('足2稼/0')
   expect(r.text).not.toContain('?')
@@ -226,14 +311,14 @@ test('only the ten named agents are read: test_* in queue/ is never counted', as
   const r = await load($, on, files)
   expect(r.reads.some((p) => p.includes('test_'))).toBe(false)
   // cmd_221: shogun and karo read their inbox only, the other eight read inbox + task.
-  // 2 (cmds, dashboard) + 2 (shogun/karo inbox) + 8 x 2 = 20 (was 2 + 10 x 2 = 22 before cmd_221).
+  // 2 (cmds, ledger) + 2 (shogun/karo inbox) + 8 x 2 = 20 (was 2 + 10 x 2 = 22 before cmd_221).
   expect(r.reads.length).toBe(2 + 2 + (AGENTS.length - 2) * 2)
 })
 
 test('a missing file shows ? for that item only', async ($, on) => {
-  const files: Files = { ...FULL, 'queue/tasks/ashigaru1.yaml': undefined, 'dashboard.md': undefined }
+  const files: Files = { ...FULL }
   delete files['queue/tasks/ashigaru1.yaml']
-  delete files['dashboard.md']
+  delete files['queue/lord_reports.yaml']
   const r = await load($, on, files)
   expect(r.text).toContain('🚨?')
   expect(r.text).toContain('足1?/0')
@@ -335,9 +420,18 @@ test('the band follows the files after the timer fires', async ($, on) => {
   on('ui.render', () => ({ type: 'Text', props: {}, children: ['drawn by Claude Code'] }))
   await $.session.start({ surface: 'terminal', isInteractive: true, cwd: '/work' })
   files['queue/inbox/gunshi.yaml'] = inbox('false')
+  files['queue/lord_reports.yaml'] = ledger(report(1, 'decision', CLOSED), report(2, 'decision', "''"))
   await clock.advance(5000)
   const ui = await $.ui.mount({ ...AB, surface: 'terminal' })
   expect(await ui.find({ type: 'Text', text: /軍済\/1/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /🚨1 / })).toBeDefined()
+})
+
+test('a broken ledger shows ? in the band and not 0', async ($, on) => {
+  const r = await load($, on, { ...FULL, 'queue/lord_reports.yaml': ledger(report(1, 'question')) })
+  expect(r.text).toContain('🚨?')
+  expect(r.text).not.toContain('🚨0')
+  expect(r.text).toContain('進行cmd 2')
 })
 
 // ---- cmd_223: session.start fired again must not add a second refresh timer ----------------

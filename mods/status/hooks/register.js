@@ -1,7 +1,7 @@
 // shogun-status: observe-only status band for the shogun's claude.
-// Reads queue/ and dashboard.md on a timer, keeps the result in `view`, and draws it above the prompt.
+// Reads queue/ on a timer, keeps the result in `view`, and draws it above the prompt.
 // It never answers, rewrites or denies an event, and never writes a file.
-import { AGENTS, parseCommands, parseAlerts, parseTaskState, parseUnread, unknownView, formatLine } from './lib.js'
+import { AGENTS, parseCommands, parseLedger, parseTaskState, parseUnread, unknownView, formatLine } from './lib.js'
 
 const REFRESH_MS = 5000
 
@@ -9,7 +9,7 @@ const REFRESH_MS = 5000
 let view = unknownView()
 let drawn = ''
 
-// Where queue/ and dashboard.md live. SHOGUN_STATUS_ROOT lets a test point the mod at a dummy queue.
+// Where queue/ lives. SHOGUN_STATUS_ROOT lets a test point the mod at a dummy queue.
 async function rootDir($) {
   const override = await $.env.get('SHOGUN_STATUS_ROOT')
   if (override) return override.replace(/\/+$/, '')
@@ -30,8 +30,8 @@ async function collect($) {
   const next = unknownView()
   const cmds = await readText($, root + '/queue/shogun_to_karo.yaml')
   next.cmds = cmds === null ? { ok: false, reason: 'unreadable' } : parseCommands(cmds)
-  const dash = await readText($, root + '/dashboard.md')
-  next.alerts = dash === null ? { ok: false, reason: 'unreadable' } : parseAlerts(dash)
+  const ledger = await readText($, root + '/queue/lord_reports.yaml')
+  next.alerts = ledger === null ? { ok: false, reason: 'unreadable' } : parseLedger(ledger)
   for (let i = 0; i < AGENTS.length; i++) {
     // shogun and karo have no task file: not read, no state shown
     if (AGENTS[i].task !== false) {
