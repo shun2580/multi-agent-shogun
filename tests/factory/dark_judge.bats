@@ -472,6 +472,24 @@ EOF
     expect exact not_dark G4=ng
 }
 
+@test "G4: the shipped traits line of portforio-v2 keeps it out of the dark merge" {
+    cp "$REPO/scripts/factory/dark-rules.yaml" "$RULES"
+    commit_rules
+    sed -i 's/^  - id: demo$/  - id: portforio-v2/' "$ROOT/config/projects.yaml"
+    judge portforio-v2
+    # the GitHub answers are made up, so only the conditions about the product are looked at
+    expect has not_dark G2=ng G4=ng
+    [[ "$output" == *'"id":"G4","result":"ng","note":"the required checks of the product run no automatic test"'* ]]
+    # with the tests said to run, the same line is still refused: a merge goes to production
+    sed -i '/^  portforio-v2: {/s/required_checks_run_tests: false/required_checks_run_tests: true/' "$RULES"
+    grep -qxF '  portforio-v2: {deploy_on_merge: true, required_checks_run_tests: true}' "$RULES"
+    commit_rules
+    reset_github
+    judge portforio-v2
+    expect has not_dark G4=ng
+    [[ "$output" == *'"id":"G4","result":"ng","note":"a merge of the product goes to production"'* ]]
+}
+
 @test "G4: a missing field, a value that is not true or false, or no product_traits is unreadable" {
     local value
     while IFS= read -r value; do

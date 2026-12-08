@@ -18,6 +18,9 @@ product_traits:           # what each product is (G4): dark only with deploy_on_
   # peak-sim, read 2026-12-08 at main 8d8aaab6: a push to main runs only ci.yml and security.yml (no deploy,
   # release or pages workflow); the required check 'ci' fails unless its job that runs phpunit succeeds
   peak-sim: {deploy_on_merge: false, required_checks_run_tests: true}
+  # portforio-v2, read 2026-12-08 at main 1c4186cd: no .github/ (no workflow, so no check runs a test) and no
+  # test script in package.json; the deployment records of the repository show main going to Production (Vercel)
+  portforio-v2: {deploy_on_merge: true, required_checks_run_tests: false}
 products:
   peak-sim:
     allow:
