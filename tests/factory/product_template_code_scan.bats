@@ -552,14 +552,44 @@ leak_scan_tree() {
     [ "$status" -eq 0 ]
 }
 
-@test "c11b) 走査の呼びは --disable-nosem・--x-ignore-semgrepignore-files・--max-target-bytes=0・--verbose を持ち、--error を持たぬ" {
-    local call
-    call="$(sed -n '/docker run/,/semgrep.json/p' "$PRODUCT/scripts/ci/scan-code.sh" | tr -d '\\\n')"
-    echo "$call"
-    for flag in --disable-nosem --x-ignore-semgrepignore-files --max-target-bytes=0 --verbose --metrics=off "--network none"; do
-        [[ "$call" == *"$flag"* ]] || { echo "missing: $flag"; false; }
+@test "c11b) 走査は semgrep へ --disable-nosem・--x-ignore-semgrepignore-files・--max-target-bytes=0・--verbose を渡し、--error を渡さぬ" {
+    # scan-code.sh を丸ごと打ち、偽の docker と semgrep が実に受けた引数を読む(字の在りは見ぬ)。
+    # 規則の repo は手元の使い捨てに差し替える(網も Docker も使わぬ)
+    local work rules sha bin="$BATS_TEST_TMPDIR/bin" flag
+    work="$(make_product)"
+    rules="$(mktemp -d "$BATS_TEST_TMPDIR/rules.XXXXXX")"
+    mkdir -p "$rules/lang" "$bin"
+    printf 'rules: []\n' > "$rules/lang/rule.yaml"
+    GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 git init -q -b main "$rules"
+    sha="$(commit_all "$rules" rules)"
+    sed -i -e "s|^RULES_REPOSITORY=.*|RULES_REPOSITORY=\"$rules\"|" -e "s|^RULES_COMMIT=.*|RULES_COMMIT=\"$sha\"|" \
+        -e 's|^RULE_DIRS=()|RULE_DIRS=(lang)|' "$work/scripts/ci/scan-code.sh"
+    cat > "$bin/docker" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$@" > "$FAKE_DIR/docker.args"
+while [ $# -gt 0 ] && [ "$1" != semgrep ]; do
+    case $1 in *:/out) export FAKE_OUT=${1%:/out} ;; esac
+    shift
+done
+exec "$@"
+SH
+    cat > "$bin/semgrep" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$@" > "$FAKE_DIR/semgrep.args"
+printf '{"results": [], "errors": [], "paths": {"scanned": ["scripts/ci/scan-code.sh"], "skipped": []}}\n' \
+    > "$FAKE_OUT/semgrep.json"
+SH
+    chmod +x "$bin/docker" "$bin/semgrep"
+    export FAKE_DIR="$BATS_TEST_TMPDIR" PATH="$bin:$PATH"
+    run run_check "$work" scan-code.sh
+    echo "$output"
+    [ "$status" -eq 0 ]
+    cat "$FAKE_DIR/semgrep.args"
+    for flag in --disable-nosem --x-ignore-semgrepignore-files --max-target-bytes=0 --verbose --metrics=off; do
+        grep -qxF -e "$flag" "$FAKE_DIR/semgrep.args" || { echo "missing: $flag"; false; }
     done
-    [[ "$call" != *" --error"* ]]
+    [ "$(grep -c -e '^--error' "$FAKE_DIR/semgrep.args")" -eq 0 ]
+    [ "$(grep -A1 -xF -e --network "$FAKE_DIR/docker.args" | tail -n 1)" = none ]
 }
 
 @test "c12) submodule(gitlink)は落ちる" {
@@ -746,7 +776,8 @@ leak_scan_tree() {
 @test "c16) 文書(README)は、全て読む・nosemgrep を落とす・構文の error・毎朝の読みを言う" {
     local readme="$WORKFLOWS/README.md"
     grep -q 'tests included' "$readme"
-    grep -q 'nosemgrep' "$readme"
+    grep -q 'a scanned file has an inline Semgrep suppression comment' "$readme"
+    grep -q 'inline Semgrep suppression comment is ignored and fails the check' "$readme"
     grep -q 'semgrep.syntax-error' "$readme"
     grep -q 'every morning' "$readme"
     # 訳の語は code に意味を成す 3 つ(OpenVEX の他の 2 つは code の finding に当たらぬ)

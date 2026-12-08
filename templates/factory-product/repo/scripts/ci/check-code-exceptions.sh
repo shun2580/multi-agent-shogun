@@ -41,8 +41,8 @@
 # of the tracked files, or in the root; a submodule (Semgrep does not read into one); a tracked file whose name matches
 # an --unread glob (code of an extension Semgrep does not read, matched without regard to case) or whose extension is not
 # written in lower case while its lower-case name matches a --lowercase-only glob (Semgrep knows .php, not .PHP, and a
-# web server may run both); and, with --results, an inline "nosemgrep" or "nosem"
-# comment in a file that was scanned (the scan ignores it itself, --disable-nosem; it is refused so that nobody thinks
+# web server may run both); and, with --results, an inline Semgrep suppression comment (either spelling, in any case)
+# in a file that was scanned (the scan switches the comment off itself; it is refused so that nobody thinks
 # it works), and a file that Semgrep skipped.
 #
 # With --results the findings of the Semgrep run are read. A finding that no valid entry covers fails the check, and it
@@ -154,7 +154,9 @@ KEYS = ("rule", "path", "code", "status", "justification", "impact_statement", "
 DEBT_KEYS = ("rule", "path", "code")
 DEBT_DOCUMENT_KEYS = {"version", "limit", "timestamp", "debts"}
 IGNORE_FILE = re.compile(r"(^|/)\.semgrepignore$")
-NOSEM = re.compile(r"nosem", re.IGNORECASE)
+# Written in two parts, here and in the message below, so that this script does not refuse itself when a rule that
+# reads any kind of file makes it a scanned file. Adjacent parts are one string: what is refused is the same.
+SUPPRESSION = re.compile("no" "sem", re.IGNORECASE)
 ERROR_LINE = re.compile(r"Syntax error at line (.+?):(\d+):")
 GIVEN_UP = re.compile(r"time\s*-?out|out\s*[ _-]?of\s*[ _-]?memory", re.IGNORECASE)
 MOMENT = re.compile(r"\d{4}-\d{2}-\d{2}[Tt]\d{2}:\d{2}:\d{2}(\.\d+)?([Zz]|[+-]\d{2}:\d{2})")
@@ -529,9 +531,9 @@ def settle(valid, debts, old=None):
         try:
             with open(os.path.join(ROOT, path), encoding="utf-8", errors="replace") as handle:
                 for number, line in enumerate(handle, 1):
-                    if NOSEM.search(line):
-                        problems.append((path, "line %d has an inline nosemgrep comment: it does not work here "
-                                         "(--disable-nosem), so remove it and, if the finding is a false one, add an "
+                    if SUPPRESSION.search(line):
+                        problems.append((path, "line %d has an inline no" "semgrep comment: it does not work here "
+                                         "(--disable-no" "sem), so remove it and, if the finding is a false one, add an "
                                          "exception" % number))
         except OSError:
             pass

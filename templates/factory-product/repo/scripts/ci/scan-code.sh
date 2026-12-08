@@ -15,8 +15,8 @@
 #
 # The scan reads every tracked file of a language of the rules, tests included: Semgrep's own list of ignored paths
 # (tests/, test/, vendor/, node_modules/, dist/, build/) is switched off, files of any size are read, and the report
-# lists every file Semgrep skipped. Nothing in the repository can narrow the scan: an inline "nosemgrep" comment is
-# ignored by the run and refused by the check, a .semgrepignore, a submodule and a file of an extension Semgrep does
+# lists every file Semgrep skipped. Nothing in the repository can narrow the scan: an inline Semgrep suppression comment
+# is ignored by the run and refused by the check, a .semgrepignore, a submodule and a file of an extension Semgrep does
 # not read (UNREAD_CODE) fail the check, and a file that Semgrep cannot parse is a finding that needs an exception.
 #
 # Needs bash, git, python3 and Docker, and the whole history when --base is given.
@@ -98,7 +98,9 @@ fi
 
 mkdir "$work/out"
 # No --error: Semgrep reports the findings in the JSON, and check-code-exceptions.sh judges them. A non-zero status
-# of Semgrep itself means the scan did not complete. --disable-nosem: an inline comment cannot hide a finding.
+# of Semgrep itself means the scan did not complete. The flag after --disable-version-check switches the inline
+# suppression comment off, so a comment cannot hide a finding. Its last word is written in two quoted parts: the check
+# refuses that word in every scanned file, and a rule that reads any kind of file makes this script a scanned file.
 # --x-ignore-semgrepignore-files: no .semgrepignore, and so not Semgrep's default list either, narrows the scan (the
 # flag is internal to Semgrep; the image is pinned, so a new version is a change of this file, and a version without the
 # flag stops the scan with a usage error). --max-target-bytes=0: no file is skipped for its size. --verbose: the JSON
@@ -106,7 +108,7 @@ mkdir "$work/out"
 docker run --rm --pull missing --network none --user "$(id -u):$(id -g)" --env HOME=/tmp \
     --volume "$ROOT:/src" --volume "$work/rules:/rules:ro" --volume "$work/out:/out" --workdir /src \
     "$SEMGREP_IMAGE" \
-    semgrep scan --metrics=off --disable-version-check --disable-nosem --x-ignore-semgrepignore-files \
+    semgrep scan --metrics=off --disable-version-check --disable-no""sem --x-ignore-semgrepignore-files \
     --max-target-bytes=0 --verbose --json --output /out/semgrep.json \
     "${configs[@]}" "${baseline[@]}" . || fail "the scan could not be completed"
 
