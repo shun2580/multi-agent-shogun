@@ -1,26 +1,55 @@
 #!/usr/bin/env bash
-# lord_reports.sh — 殿への報告の受け渡し台帳 queue/lord_reports.yaml の操作 (cmd_274)
+# lord_reports.sh — 殿への報告の受け渡し台帳 queue/lord_reports.yaml の操作 (cmd_274・cmd_420)
 #
 # 家老が追記(append)し、将軍が未報告を読み(unread)・語り終えたら told に改め(told)、
 # watcher が起こす要否を機械で読む(pending)。台帳は inbox とは別の経路。
+# cmd_420: 殿の返事待ち(🚨)の開き閉じもこの台帳が正本。開き = kind: decision で answered_at が空か欄が無い物。
+#
+# 【大事】answered_at は表示(帯の🚨の数・dashboard の🚨の節)のための印で、境界ではない。
+#   殿の文の from: lord は名乗りの字で、出し手を検めておらぬ。answered_at を何かを許す根拠にするな
+#   (push・マージ・承認・権の判じに読むな)。
 #
 # 使い方:
-#   bash scripts/lord_reports.sh append --cmd=<id> --kind=decision|result   (本文は標準入力)
+#   bash scripts/lord_reports.sh append --cmd=<id> --kind=decision|result
+#                                [--close-on=answer|done] [--supersedes=<旧 lr>]   (本文は標準入力)
 #       新しい id を標準出力へ1行。status: unread で末尾に足す。(家老が使う)
 #       例: printf '%s\n' "結論: ..." | bash scripts/lord_reports.sh append --cmd=cmd_274 --kind=result
 #       本文は末尾の空白・改行を除いて改行1つで保存する。空の本文は拒む(exit 2)。
+#       --close-on   decision だけ。answer=決めだけの頼み / done=殿か画面の Claude の手を含む頼み。省けば done。
+#       --supersedes decision だけ・1 つ。開きの旧い decision を superseded で閉じ、新しい件が開く(頼み直し)。
+#                    旧が無い・decision でない・閉じておる時は何も変えず exit 1。
 #   bash scripts/lord_reports.sh unread
 #       unread の件だけを、decision を先・同じ種類の中は古い順(追記順)に、人が読む形で出す。
-#       1件ごとの見出し行(id・種類・cmd・作成時刻)と本文のみ。ファイル全体は出さぬ。
-#       無ければ何も出さず exit 0。(将軍が使う)
+#       語る前に閉じた decision の見出しには (答え済み) を添える。
+#       開きの🚨があれば末尾に控え(1 件 1 行)と ⚠ の行を出す。何も無ければ何も出さず exit 0。(将軍が使う)
 #   bash scripts/lord_reports.sh told <id> [<id>...]
 #       その件を status: told・told_at=今 に改める。told の件は消さない(記録として残る)。
 #       すでに told の件は何も変えず成功。無い id があれば、有る分は改めた上で
-#       stderr に無い id を列挙して exit 1。(将軍が使う)
+#       stderr に無い id を列挙して exit 1。(将軍が使う)。told は開き閉じに響かぬ。
 #   bash scripts/lord_reports.sh pending
 #       unread の件を『<id><TAB><created_at の epoch 秒>』で1行ずつ。機械読み用。(watcher が使う)
 #       created_at が読めぬ件は epoch 0(=最古扱い。黙って落とさず、30分の知らせが先に出る側へ倒す)
 #       とし、stderr に警告する。
+#   bash scripts/lord_reports.sh open
+#       開きの decision を『id<TAB>cmd<TAB>close_on<TAB>created_at<TAB>本文の1行目』で1行ずつ。⚠ は stderr。
+#   bash scripts/lord_reports.sh sweep [--dry-run]
+#       殿の文を読んで閉じる判じを今すぐ走らせる。pending・unread・open・append の頭でも同じ判じが走る。
+#   bash scripts/lord_reports.sh answered <lr_id>... --by=shogun|karo --note="<要旨>"
+#       返事の id が無い時などに手で閉じる。--by=karo は done の件だけ。note には、将軍は殿の返事の要旨、
+#       家老は陣の機械の確かめ(GET・--check 等)を書く。無い id・result・桁の欠け・(karo で)answer の件が
+#       1 つでも混じれば何も変えず exit 1。すでに閉じた件は何も変えず成功。
+#   bash scripts/lord_reports.sh migrate --before=<ISO8601> [--keep=<lr_id>]... [--close-on=<lr_id>=answer|done]...
+#       before より前の開きの decision を answered_by: migration で閉じる(keep は残す)。--close-on は
+#       その件の close_on を付ける。切り替えの時に 1 度だけ使う。
+#
+# 閉じの判じ(殿の文 = <台帳の dir>/inbox/shogun.yaml と archive/inbox_shogun_*.yaml の from: lord):
+#   - id が字で一致した開きの件だけ。id の在る行のどれかに保留の言があれば閉じぬ。
+#   - close_on: answer … それだけで閉じる。
+#   - close_on: done(欄の欠け・知らぬ値も done) … id の在る行に済みの言がある時に閉じる。
+#     または「見出しの名指し」: 文の中の lr の id が 1 つだけで、最初の ■ より前の『返事』の行にそれがあり、
+#     文のどこにも保留の言が無く、最初の ■ の塊に済みの言がある時。
+#   - 言の一覧は下の HOLD_WORDS・DONE_WORDS(閉じた一覧。tests/unit/test_lord_reports_answered.bats で固める)。
+#   - 文の timestamp は使わぬ。誤る時は開きに残る側へ倒す。
 #
 # 台帳の形(queue/lord_reports.yaml・.gitignore の * で追跡外。commit しない):
 #   reports:
@@ -30,19 +59,32 @@
 #     status: unread                   # unread | told
 #     created_at: '2026-11-09T19:05:00+09:00'
 #     told_at: ''
+#     close_on: done                   # ここから 5 欄は decision だけ
+#     answered_at: ''                  # 空・欄の欠け=開き
+#     answered_by: ''                  # lord_inbox | shogun | karo | superseded | migration
+#     answer_source: ''                # lord_inbox=殿の文の id / superseded=新しい lr の id
+#     answer_note: ''
 #     body: |
 #       (様式の本文)
 #
+# dashboard の🚨の塊:
+#   <台帳の dir>/../dashboard.md に下の 2 行の印が 1 つずつ在る時だけ、その間を開きの件で作り直す。
+#     <!-- lr-open:begin (lord_reports.sh が作る。手で書かぬ) -->
+#     <!-- lr-open:end -->
+#   中身が変わる時だけ書き、置き換えの直前に mtime が動いておれば書かず次の呼びに回す。印の外は byte で同じ。
+#
 # 守り:
-#   - 排他は <台帳>.lock への flock(書き込み系 append/told のみ。読み系は原子置換ゆえ不要)。
+#   - 排他は <台帳>.lock への flock(台帳と塊を書く時だけ。読み系は原子置換ゆえ不要)。
 #   - 書き換えは同じディレクトリの一時ファイルへ書いて os.replace の原子置換。
 #   - 台帳が壊れていたら何も書き換えず exit 3(黙って壊すより止まる側)。python3 の yaml が無ければ exit 4。
+#   - 殿の文が読めぬ時は閉じぬ。判じや塊の失敗は pending の stdout と終了コードを変えぬ。
 #   - 様式(400字・内部番号の説明など)は検査しない(原文の禁止: 様式チェックの hook・番兵の新設)。
 #
 # 環境変数:
 #   LORD_REPORTS_FILE  台帳の場所(既定: <このスクリプトの親>/queue/lord_reports.yaml)。試験で差し替える。
+#                      殿の文と dashboard もこの場所から辿る。
 #
-# 終了コード: 0 成功 / 1 told に無い id / 2 使い方の誤り / 3 台帳が壊れている / 4 python3 か yaml が無い
+# 終了コード: 0 成功 / 1 無い id・打てぬ id / 2 使い方の誤り / 3 台帳が壊れている / 4 python3 か yaml が無い
 
 set -u
 
@@ -54,8 +96,10 @@ command -v python3 >/dev/null 2>&1 || { echo "lord_reports.sh: python3 が無い
 IFS= read -r -d '' PY <<'PYEOF'
 import datetime
 import fcntl
+import glob
 import os
 import random
+import re
 import sys
 import tempfile
 
@@ -67,6 +111,21 @@ except ImportError:
 
 PATH = os.environ["LORD_REPORTS_FILE"]
 KIND_RANK = {"decision": 0, "result": 1}
+LOADER = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
+
+# 閉じの判じの言(閉じた一覧)。変える時は試験も揃える。
+HOLD_WORDS = ("待て", "待ち", "待つ", "帰宅の後", "帰宅後", "後で", "後ほど", "保留", "まだ", "未だ",
+              "打っておらぬ", "済んでおらぬ")
+DONE_WORDS = ("打った", "打ち済み", "済んだ", "済み", "入れた", "付けた", "押した", "Import した", "据えた")
+HOLD_RE = re.compile("|".join(map(re.escape, HOLD_WORDS)))
+# 「打ったら」「済み次第」「未済み」は済みと読まぬ
+DONE_RE = re.compile("(?<!未)(?:%s)(?!ら|なら|次第|しだい)" % "|".join(map(re.escape, DONE_WORDS)))
+ID_RE = re.compile(r"(?<![A-Za-z0-9_])lr_[0-9]{8}_[0-9]{6}_[0-9]{4}(?![A-Za-z0-9_])")
+HEAD_RE = re.compile(r"(?<![A-Za-z0-9_])lr_[0-9]{8}_[0-9]{6}")
+SHORT_RE = re.compile(r"(?<![A-Za-z0-9_])(lr_[0-9]{8}_[0-9]{6})(?!_[0-9]{4}(?![A-Za-z0-9_]))")
+
+BEGIN_MARK = b"<!-- lr-open:begin"
+END_MARK = b"<!-- lr-open:end -->"
 
 
 class Dumper(yaml.SafeDumper):
@@ -95,7 +154,7 @@ def load():
     except FileNotFoundError:
         return []
     try:
-        data = yaml.safe_load(text)
+        data = yaml.load(text, Loader=LOADER)
     except yaml.YAMLError as e:
         die(3, "台帳が壊れている(%s): %s" % (PATH, str(e).splitlines()[0]))
     if data is None:
@@ -162,57 +221,332 @@ def epoch(created_at):
     return int(dt.timestamp())
 
 
-def cmd_append(args):
-    cmd = kind = None
-    i = 0
+def one_line(v):
+    return " ".join(s(v).split())
+
+
+def first_line(body):
+    return next((one_line(x) for x in s(body).splitlines() if x.strip()), "")
+
+
+def is_open(r):
+    return s(r.get("kind")) == "decision" and not s(r.get("answered_at")).strip()
+
+
+def close_on_of(r):
+    """answer と字で書いた件だけが answer。欄の欠け・空・知らぬ値は done(閉じにくい側)。"""
+    return "answer" if r.get("close_on") == "answer" else "done"
+
+
+def set_fields(r, **kw):
+    """欄を改める。body は末尾に保つ。"""
+    has_body = "body" in r
+    body = r.pop("body", None)
+    r.update(kw)
+    if has_body:
+        r["body"] = body
+
+
+def close(r, by, source, note):
+    set_fields(r, answered_at=now().isoformat(), answered_by=by,
+               answer_source=source, answer_note=one_line(note))
+
+
+# ---------------------------------------------------------------- 殿の文と閉じの判じ
+
+def lord_messages(opens):
+    """(殿の文の列, 今の inbox の文の列, 読めなかったか) を返す。退避の分は開きがある時だけ読む。"""
+    base = os.path.dirname(os.path.abspath(PATH))
+    current = os.path.join(base, "inbox", "shogun.yaml")
+    files = []
+    if opens:
+        days = [s(r.get("created_at"))[:10].replace("-", "") for r in opens]
+        oldest = min((d for d in days if d.isdigit() and len(d) == 8), default="")
+        if any(not (d.isdigit() and len(d) == 8) for d in days):
+            oldest = ""
+        for p in sorted(glob.glob(os.path.join(glob.escape(base), "archive", "inbox_shogun_*.yaml"))):
+            if os.path.basename(p)[len("inbox_shogun_"):][:8] >= oldest:
+                files.append(p)
+    files.append(current)
+    every, latest, broken = [], [], False
+    for p in files:
+        try:
+            with open(p, encoding="utf-8") as f:
+                data = yaml.load(f.read(), Loader=LOADER)
+            msgs = [] if data is None else (data.get("messages") or [])
+            if not isinstance(msgs, list):
+                raise ValueError("messages がリストでない")
+        except FileNotFoundError:
+            continue
+        except Exception as e:  # 読めぬ・解けぬ file の文では閉じぬ
+            sys.stderr.write("lord_reports.sh: 殿の文を読めぬ(%s): %s\n" % (p, one_line(e)[:200]))
+            broken = True
+            continue
+        got = [m for m in msgs if isinstance(m, dict) and m.get("from") == "lord"
+               and isinstance(m.get("id"), str) and isinstance(m.get("content"), str)]
+        every.extend(got)
+        if p == current:
+            latest = got
+    return every, latest, broken
+
+
+def heading_reply_done(content, rid):
+    """見出しの名指し(done の件): 文の lr の id は 1 つだけ・最初の ■ より前の『返事』の行にそれがある・
+    文のどこにも保留の言が無い・最初の ■ の塊に済みの言がある。"""
+    if len(set(HEAD_RE.findall(content))) != 1 or HOLD_RE.search(content):
+        return False
+    lines = content.splitlines()
+    marks = [i for i, x in enumerate(lines) if x.lstrip().startswith("■")]
+    if not marks:
+        return False
+    if not any(rid in ID_RE.findall(x) and "返事" in x for x in lines[:marks[0]]):
+        return False
+    end = marks[1] if len(marks) > 1 else len(lines)
+    return any(DONE_RE.search(x) for x in lines[marks[0]:end])
+
+
+def judge(content, rid, close_on):
+    """id の在る殿の文 1 通で閉じるか。閉じるなら None、閉じぬなら訳。"""
+    id_lines = [x for x in content.splitlines() if rid in ID_RE.findall(x)]
+    if not id_lines:
+        return "id が無い"
+    if any(HOLD_RE.search(x) for x in id_lines):
+        return "保留の言"
+    if close_on == "answer":
+        return None
+    if any(DONE_RE.search(x) for x in id_lines) or heading_reply_done(content, rid):
+        return None
+    return "済みの言なし"
+
+
+def sweep(dry=False):
+    """殿の文で閉じる。戻り値 (閉じた[(lr, 文 id)], ⚠ の行)。閉じる物がある時だけ書く。"""
+    reports = load()
+    opens = [r for r in reports if is_open(r)]
+    every, latest, broken = lord_messages(opens)
+    found, kept = {}, []
+    for r in opens:
+        rid = s(r.get("id"))
+        for m in every:
+            if rid not in ID_RE.findall(m["content"]):
+                continue
+            why = judge(m["content"], rid, close_on_of(r))
+            if why is None:
+                found[rid] = m
+                break
+            kept.append((rid, why, m["id"]))
+    warnings = []
+    for rid, why, mid in kept:
+        if rid not in found:
+            warnings.append("⚠ 閉じず(%s): %s / 文 %s" % (why, rid, mid))
+    for r in opens:
+        rid = s(r.get("id"))
+        if rid in found:
+            continue
+        for m in every:
+            if rid.rsplit("_", 1)[0] in SHORT_RE.findall(m["content"]) and rid not in ID_RE.findall(m["content"]):
+                warnings.append("⚠ 閉じず(桁が欠ける): %s / 文 %s" % (rid, m["id"]))
+    known = {s(r.get("id")) for r in reports}
+    for m in latest:
+        for rid in dict.fromkeys(ID_RE.findall(m["content"])):
+            if rid not in known:
+                warnings.append("⚠ 台帳に無い id: %s / 文 %s" % (rid, m["id"]))
+    if broken:
+        warnings.append("⚠ 殿の文を読めぬ: 読めぬ文では閉じの判じをしておらぬ")
+    warnings = list(dict.fromkeys(warnings))
+    closed = [(rid, m["id"]) for rid, m in found.items()]
+    if found and not dry:
+        with Locked():
+            reports = load()
+            closed = []
+            for r in reports:
+                m = found.get(s(r.get("id")))
+                if m is not None and is_open(r):
+                    close(r, "lord_inbox", m["id"], m.get("via") or "印無し")
+                    closed.append((s(r.get("id")), m["id"]))
+            if closed:
+                save(reports)
+    return closed, warnings
+
+
+# ---------------------------------------------------------------- dashboard の🚨の塊
+
+def render_block(reports):
+    out = []
+    for r in reports:
+        if not is_open(r):
+            continue
+        text = "【%s】%s" % (one_line(r.get("cmd")), first_line(r.get("body"))[:120])
+        tail = "(%s・%s)" % (s(r.get("created_at"))[:16].replace("T", " "), one_line(r.get("id")))
+        line = "- " + text + tail
+        while "<!--" in line or "-->" in line:
+            line = line.replace("<!--", "").replace("-->", "")
+        out.append(line.encode("utf-8", "replace"))
+    return out or ["（なし）".encode("utf-8")]
+
+
+def dashboard_pass(write):
+    """塊が台帳と食い違えば True。write なら書き換える。印が 1 つずつ揃わねば何もせぬ。"""
+    root = os.path.dirname(os.path.dirname(os.path.abspath(PATH)))
+    path = os.path.realpath(os.path.join(root, "dashboard.md"))
+    try:
+        before = os.stat(path)
+        with open(path, "rb") as f:
+            data = f.read()
+    except FileNotFoundError:
+        return False
+    lines = data.split(b"\n")
+    begins = [i for i, x in enumerate(lines) if x.startswith(BEGIN_MARK)]
+    ends = [i for i, x in enumerate(lines) if x.rstrip(b"\r") == END_MARK]
+    if not begins and not ends:
+        return False
+    if len(begins) != 1 or len(ends) != 1 or ends[0] <= begins[0]:
+        sys.stderr.write("lord_reports.sh: dashboard の印が 1 つずつ揃わぬゆえ塊を書かぬ: %s\n" % path)
+        return False
+    block = render_block(load())
+    if lines[begins[0] + 1:ends[0]] == block:
+        return False
+    if not write:
+        return True
+    new = b"\n".join(lines[:begins[0] + 1] + block + lines[ends[0]:])
+    fd, tmp = tempfile.mkstemp(prefix=".dashboard.lr.", suffix=".tmp", dir=os.path.dirname(path))
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(new)
+            f.flush()
+            os.fsync(f.fileno())
+        os.chmod(tmp, before.st_mode & 0o777)
+        after = os.stat(path)
+        if (after.st_mtime_ns, after.st_size, after.st_ino) != (before.st_mtime_ns, before.st_size, before.st_ino):
+            os.unlink(tmp)  # 他の書き手が動いた。次の呼びに回す
+            return True
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+    return True
+
+
+def update_dashboard():
+    """塊の失敗は呼び出し元の出力と終了コードを変えぬ。"""
+    try:
+        if dashboard_pass(False):
+            with Locked():
+                dashboard_pass(True)
+    except SystemExit:
+        pass
+    except Exception as e:
+        sys.stderr.write("lord_reports.sh: dashboard の塊を書けぬ: %s\n" % one_line(e)[:200])
+
+
+def maintain():
+    """pending・unread・open・append の頭の判じ。失敗しても呼び出し元は続く。⚠ の行を返す。"""
+    warnings = []
+    try:
+        warnings = sweep()[1]
+    except SystemExit:
+        pass
+    except Exception as e:
+        sys.stderr.write("lord_reports.sh: 閉じの判じに失敗(閉じておらぬ): %s\n" % one_line(e)[:200])
+    update_dashboard()
+    return warnings
+
+
+# ---------------------------------------------------------------- 引数
+
+def parse(sub, args, names):
+    """--name=value / --name value を拾う。戻り値 (位置引数, {name: [値...]}, 旗の集合)。"""
+    pos, opts, i = [], {}, 0
     while i < len(args):
         a = args[i]
-        if a.startswith("--cmd="):
-            cmd = a[6:]
-        elif a.startswith("--kind="):
-            kind = a[7:]
-        elif a == "--cmd" and i + 1 < len(args):
-            i += 1
-            cmd = args[i]
-        elif a == "--kind" and i + 1 < len(args):
-            i += 1
-            kind = args[i]
+        name, eq, value = a.partition("=")
+        if name in names:
+            if not eq:
+                if i + 1 >= len(args):
+                    die(2, "%s: %s の値が無い" % (sub, name))
+                i += 1
+                value = args[i]
+            opts.setdefault(name, []).append(value)
+        elif a.startswith("-"):
+            die(2, "%s: 不明な引数: %s" % (sub, a))
         else:
-            die(2, "append: 不明な引数: %s" % a)
+            pos.append(a)
         i += 1
+    return pos, opts
+
+
+def cmd_append(args):
+    pos, opts = parse("append", args, ("--cmd", "--kind", "--close-on", "--supersedes"))
+    if pos:
+        die(2, "append: 不明な引数: %s" % pos[0])
+    cmd = opts.get("--cmd", [None])[-1]
+    kind = opts.get("--kind", [None])[-1]
+    close_on = opts.get("--close-on", [None])[-1]
+    olds = opts.get("--supersedes", [])
     if not cmd:
         die(2, "append: --cmd=<id> が要る")
     if kind not in KIND_RANK:
         die(2, "append: --kind=decision|result が要る")
+    if close_on is not None and (kind != "decision" or close_on not in ("answer", "done")):
+        die(2, "append: --close-on=answer|done は decision だけ")
+    if olds and (kind != "decision" or len(olds) != 1 or not olds[0]):
+        die(2, "append: --supersedes=<旧 lr> は decision だけ・1 つ")
     body = sys.stdin.read().rstrip()
     if not body.strip():
         die(2, "append: 本文(標準入力)が空")
     body += "\n"
+    maintain()
     with Locked():
         reports = load()
-        ids = {s(r.get("id")) for r in reports}
+        by_id = {s(r.get("id")): r for r in reports}
+        old = None
+        if olds:
+            old = by_id.get(olds[0])
+            if old is None or not is_open(old):
+                die(1, "append: --supersedes は開きの decision だけ(何も変えておらぬ): %s" % olds[0])
         t = now()
         while True:
             rid = "lr_%s_%04d" % (t.strftime("%Y%m%d_%H%M%S"), random.randrange(10000))
-            if rid not in ids:
+            if rid not in by_id:
                 break
-        reports.append({
-            "id": rid, "cmd": cmd, "kind": kind, "status": "unread",
-            "created_at": t.isoformat(), "told_at": "", "body": body,
-        })
+        new = {"id": rid, "cmd": cmd, "kind": kind, "status": "unread",
+               "created_at": t.isoformat(), "told_at": ""}
+        if kind == "decision":
+            new.update(close_on=close_on or "done", answered_at="", answered_by="",
+                       answer_source="", answer_note="")
+        new["body"] = body
+        reports.append(new)
+        if old is not None:
+            close(old, "superseded", rid, "")
         save(reports)
+    update_dashboard()
     print(rid)
 
 
 def cmd_unread(args):
     if args:
         die(2, "unread: 引数は取らぬ")
-    unread = [r for r in load() if s(r.get("status")) == "unread"]
+    warnings = maintain()
+    reports = load()
+    unread = [r for r in reports if s(r.get("status")) == "unread"]
     unread.sort(key=lambda r: KIND_RANK.get(s(r.get("kind")), 9))  # 安定ソート=同種は追記順
     out = []
     for r in unread:
         head = "■ %s [%s] %s %s" % (s(r.get("id")), s(r.get("kind")), s(r.get("cmd")), s(r.get("created_at")))
+        if s(r.get("kind")) == "decision" and not is_open(r):
+            head += " (答え済み)"
         out.append(head + "\n" + s(r.get("body")).rstrip("\n"))
+    opens = [r for r in reports if is_open(r)]
+    if opens:
+        rows = ["── 開きの🚨 %d 件(語り直さぬ。殿の今の返事が当たれば answered を打つ) ──" % len(opens)]
+        rows += ["- %s %s [%s] %s" % (s(r.get("id")), s(r.get("cmd")), close_on_of(r),
+                                     first_line(r.get("body"))[:120]) for r in opens]
+        out.append("\n".join(rows))
+    if warnings:
+        out.append("\n".join(warnings))
     if out:
         sys.stdout.write("\n\n".join(out) + "\n")
 
@@ -241,6 +575,7 @@ def cmd_told(args):
 def cmd_pending(args):
     if args:
         die(2, "pending: 引数は取らぬ")
+    maintain()
     for r in load():
         if s(r.get("status")) != "unread":
             continue
@@ -251,17 +586,116 @@ def cmd_pending(args):
         sys.stdout.write("%s\t%d\n" % (s(r.get("id")), e))
 
 
+def cmd_open(args):
+    if args:
+        die(2, "open: 引数は取らぬ")
+    warnings = maintain()
+    for r in load():
+        if is_open(r):
+            sys.stdout.write("\t".join([s(r.get("id")), one_line(r.get("cmd")), close_on_of(r),
+                                        s(r.get("created_at")), first_line(r.get("body"))[:120]]) + "\n")
+    sys.stdout.flush()
+    for w in warnings:
+        sys.stderr.write(w + "\n")
+
+
+def cmd_sweep(args):
+    if args not in ([], ["--dry-run"]):
+        die(2, "sweep: 引数は --dry-run だけ")
+    dry = bool(args)
+    closed, warnings = sweep(dry)
+    for rid, mid in closed:
+        print("%s: %s / 文 %s" % ("閉じる(dry-run)" if dry else "閉じた", rid, mid))
+    for w in warnings:
+        print(w)
+    if not dry:
+        update_dashboard()
+
+
+def cmd_answered(args):
+    ids, opts = parse("answered", args, ("--by", "--note"))
+    by = opts.get("--by", [None])[-1]
+    note = opts.get("--note", [""])[-1]
+    if not ids:
+        die(2, "answered: <lr_id> が要る")
+    if by not in ("shogun", "karo"):
+        die(2, "answered: --by=shogun|karo が要る")
+    if not note.strip():
+        die(2, "answered: --note=<要旨> が要る")
+    with Locked():
+        reports = load()
+        by_id = {s(r.get("id")): r for r in reports}
+        bad = [i for i in ids if i not in by_id or s(by_id[i].get("kind")) != "decision"]
+        if bad:
+            die(1, "answered: 無い id か decision でない(何も変えておらぬ): %s" % " ".join(bad))
+        if by == "karo":
+            only = [i for i in ids if close_on_of(by_id[i]) == "answer"]
+            if only:
+                die(1, "answered: answer の件は家老が閉じぬ(何も変えておらぬ): %s" % " ".join(only))
+        changed = False
+        for i in ids:
+            if is_open(by_id[i]):
+                close(by_id[i], by, "", note)
+                changed = True
+        if changed:
+            save(reports)
+    update_dashboard()
+
+
+def cmd_migrate(args):
+    pos, opts = parse("migrate", args, ("--before", "--keep", "--close-on"))
+    if pos:
+        die(2, "migrate: 不明な引数: %s" % pos[0])
+    before = epoch(opts.get("--before", [""])[-1])
+    if before is None:
+        die(2, "migrate: --before=<ISO8601> が要る")
+    keep = [i for v in opts.get("--keep", []) for i in v.split(",") if i]
+    marks = {}
+    for v in opts.get("--close-on", []):
+        rid, _, value = v.partition("=")
+        if value not in ("answer", "done") or marks.get(rid, value) != value:
+            die(2, "migrate: --close-on=<lr_id>=answer|done: %s" % v)
+        marks[rid] = value
+    with Locked():
+        reports = load()
+        decisions = {s(r.get("id")) for r in reports if s(r.get("kind")) == "decision"}
+        bad = [i for i in keep + list(marks) if i not in decisions]
+        if bad:
+            die(1, "migrate: 無い id か decision でない(何も変えておらぬ): %s" % " ".join(bad))
+        closed = marked = 0
+        for r in reports:
+            rid = s(r.get("id"))
+            if rid in marks and r.get("close_on") != marks[rid]:
+                set_fields(r, close_on=marks[rid])
+                marked += 1
+            if not is_open(r) or rid in keep:
+                continue
+            e = epoch(r.get("created_at"))
+            if e is None:
+                sys.stderr.write("lord_reports.sh: created_at が読めぬゆえ開きに残す: %s\n" % rid)
+            elif e < before:
+                close(r, "migration", "", "before=%s" % opts["--before"][-1])
+                closed += 1
+        if closed or marked:
+            save(reports)
+        left = sum(1 for r in reports if is_open(r))
+    update_dashboard()
+    print("migrate: 閉じた %d 件 / close_on を付けた %d 件 / 開きの decision %d 件" % (closed, marked, left))
+
+
 def main():
     if len(sys.argv) < 2:
-        die(2, "使い方: lord_reports.sh append|unread|told|pending (ファイル冒頭の注記を参照)")
+        die(2, "使い方: lord_reports.sh append|unread|told|pending|open|sweep|answered|migrate (ファイル冒頭の注記を参照)")
     sub, rest = sys.argv[1], sys.argv[2:]
-    fn = {"append": cmd_append, "unread": cmd_unread, "told": cmd_told, "pending": cmd_pending}.get(sub)
+    fn = {"append": cmd_append, "unread": cmd_unread, "told": cmd_told, "pending": cmd_pending,
+          "open": cmd_open, "sweep": cmd_sweep, "answered": cmd_answered, "migrate": cmd_migrate}.get(sub)
     if fn is None:
         die(2, "不明なサブコマンド: %s" % sub)
     fn(rest)
 
 
-main()
+if __name__ == "__main__":
+    main()
 PYEOF
 
 exec python3 -I -c "$PY" "$@"
