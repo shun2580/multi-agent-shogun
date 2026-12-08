@@ -5,7 +5,7 @@
 | 用語 | 意味 | 層 | 具体例 |
 |---|---|---|---|
 | **nudge強度**（インフラ層） | inbox監視daemonが未応答エージェントを起こす際の介入の強さの段階 | システム内部の配送メカニズム | `inbox_watcher.sh`の0-2分=通常nudge/2-4分=Escape×2/4分+=`/clear`強制 |
-| **判断エスカレーション**（人間判断層） | エージェントが自律判断を止め、殿の意思決定を仰ぐこと | 人間とのインターフェース | dashboard.md 🚨要対応記載・`ntfy.sh`通知・Tier2 STOP-AND-REPORT |
+| **判断エスカレーション**（人間判断層） | エージェントが自律判断を止め、殿の意思決定を仰ぐこと | 人間とのインターフェース | `queue/lord_reports.yaml` の `decision`（dashboard.md の🚨要対応の節は台帳から作る）・`ntfy.sh`通知・Tier2 STOP-AND-REPORT |
 
 この2層は独立した概念であり、「nudge強度が上がる」ことと「殿へ判断エスカレーションする」
 ことは連動する場合もあれば（例: auto_heal閾値到達時のntfy）、しない場合もある（例:
@@ -35,7 +35,7 @@ Forbidden Actions / Destructive Operation Safety / Action Required Rule との�
 | 9 | タスクの人/AI振り分けが曖昧 | 「Ask Lord」 | `shogun.md:212`, `shogun.md:284` | テキスト規約 |
 | 10 | バッチ処理①-⑥のbatch1 QCゲート | 「Shogun QC」——殿本人への相談かエージェント内判断か不明記 | CLAUDE.md Batch Processing Protocol | **曖昧**（誰が最終判断者か未定義） |
 | 11 | モデル自動更新の適用 | 自動適用はしない（コード自体が存在しない）。適用の判断は 6 つに当たれば殿、当たらねば将軍が決めて記す | `scripts/model_update_check.py:12,197-215` | コード強制（適用経路が物理的に存在しない） |
-| 12 | dashboard 🚨要対応の一般カテゴリ | 殿の判断を仰ぐ 6 つに当たる事象 | CLAUDE.md #7 + `karo.md:646-652`のチェックリスト | テキスト規約。**該当基準がCLAUDE.md(抽象的)とkaro.md(具体列挙)とshogun.md(別の具体例)で三重に分散** |
+| 12 | dashboard 🚨要対応の一般カテゴリ | 殿の判断を仰ぐ 6 つに当たる事象を `lord_reports` の `decision` に出す（開き閉じは台帳の `answered_at` が決め、🚨の塊は script が作る。手で項や✅を書かぬ） | CLAUDE.md #7 + `karo.md` の Local additions 14・20 | テキスト規約。**該当基準がCLAUDE.md(抽象的)とkaro.md(具体列挙)とshogun.md(別の具体例)で三重に分散** |
 | 13 | Northstar違反の疑い | 軍師が"⚠️ North Star violation"として報告に明記 | `instructions/gunshi.md:155` | テキスト規約（軍師の自己申告のみ） |
 
 ## 参照

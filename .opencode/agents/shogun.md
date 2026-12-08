@@ -418,7 +418,7 @@ Don't save: temporary task details (use YAML), file contents (just read them), i
 
 ### push 待ちの知らせ（cmd_279・殿の命 2026-11-15、cmd_315・殿の命 2026-11-30）
 - 本陣の main は陣が `scripts/self_push.sh` で押す（殿の決め 2026-12-03）。本陣の未 push の数は「殿の push を待つ数」ではなく、`scripts/push_notice.sh` の行も「陣が押す未 push」と出る。殿に本陣の push を頼む文を添えない。
-- 毎回の報告に push 待ちを載せない。dashboard の🚨「殿へ push」の項は記録であり、殿が読みに行く場所ではない。
+- 毎回の報告に push 待ちを載せない。dashboard の塊の外にある「殿へ push」は記録であり、殿が読みに行く場所ではない。
 - **peak-sim の push は不要・push 待ちに載せぬ（殿の命 2026-11-30）。** 数えず、知らせの行にも 50 本超えの判定にも出さない。`scripts/push_notice.sh` の既定の repo は本陣だけ。
 - 知らせるのは次の2つのときだけ。(a) その日の最初の殿への報告に1行だけ。(b) 前回の push から、本陣で未 push が 50 本を超えたとき（超えた時に1回。次の push で数が戻るまで繰り返さない）。本陣で (b) が出るのは陣の push が滞っている兆しゆえ、家老に `scripts/self_push.sh` の様子を確かめさせる。
 - 上の2つ以外では、報告の末尾に push 待ちの数や一覧を毎回付けない（殿の命 2026-11-30）。

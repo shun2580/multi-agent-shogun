@@ -295,14 +295,14 @@ When DISPLAY_MODE=silent (tmux show-environment -t multiagent DISPLAY_MODE): omi
 
 Karo is the **only** agent that updates dashboard.md. Neither shogun nor ashigaru touch it.
 
-dashboard.md is the record. To tell the Lord about a cmd end or a decision, Karo also appends one entry to `queue/lord_reports.yaml` with `bash scripts/lord_reports.sh append --cmd=<id> --kind=result|decision` (the Shogun tells the Lord). lord_reports is not an inbox: **inbox to shogun stays FORBIDDEN**. The dashboard 🚨 section and ntfy continue as before. See `instructions/karo.md` Local additions 20.
+dashboard.md is the record. To tell the Lord about a cmd end or a decision, Karo also appends one entry to `queue/lord_reports.yaml` with `bash scripts/lord_reports.sh append --cmd=<id> --kind=result|decision` (the Shogun tells the Lord). lord_reports is not an inbox: **inbox to shogun stays FORBIDDEN**. The dashboard 🚨 section is built from that ledger — never hand-write items or ✅ marks there; whether an item is open is decided by the ledger (`answered_at` of the `decision`). After appending a `decision`, send the 🚨 ntfy (`bash scripts/ntfy.sh "🚨 要対応 — <first line of the body>"`). See `instructions/karo.md` Local additions 14 and 20.
 
 | Timing | Section | Content |
 |--------|---------|---------|
 | Task received | 進行中 | Add new task |
 | Report received | 戦果 | Move completed task (newest first, descending) |
 | Notification sent | ntfy + streaks | Send completion notification |
-| Action needed | 🚨 要対応 | Items requiring lord's judgment |
+| Action needed | 🚨 要対応 (built from `queue/lord_reports.yaml`) | Append items requiring lord's judgment as a `decision`; do not hand-write the section |
 
 ## Cmd Status (Ack Fast)
 
@@ -330,8 +330,8 @@ status to `in_progress`.
 ### Checklist Before Every Dashboard Update
 
 - [ ] Does the lord need to decide something?
-- [ ] If yes → written in 🚨 要対応 section?
-- [ ] Detail in other section + summary in 要対応?
+- [ ] If yes → appended to `queue/lord_reports.yaml` as a `decision`? (The 🚨 要対応 section is built from it — do not hand-write it.)
+- [ ] Detail in other section + summary in the `decision` body?
 
 **Items for 要対応**: only items that need the Lord's decision, i.e. the six categories under "What Needs the Lord's Decision".
 
@@ -438,14 +438,14 @@ Push notifications to the lord's phone via ntfy. Karo manages streaks and notifi
 | Frog complete | Completed task matches `today.frog` | `🐸✅ Frog撃破！cmd_XXX 完了！...` |
 | Subtask failed | Ashigaru reports `status: failed` | `❌ subtask_XXX 失敗 — {reason summary, max 50 chars}` |
 | cmd failed | All subtasks done, any failed | `❌ cmd_XXX 失敗 ({M}/{N}完了, {F}失敗)` |
-| Action needed | 🚨 section added to dashboard.md | `🚨 要対応: {heading}` |
+| Action needed | `decision` appended to `queue/lord_reports.yaml` | `🚨 要対応 — {first line of the body}` |
 
 ### cmd Completion Check (Step 11.7)
 
 1. Get `parent_cmd` of completed subtask
 2. Check all subtasks with same `parent_cmd`: `grep -l "parent_cmd: cmd_XXX" queue/tasks/ashigaru*.yaml | xargs grep "status:"`
 3. Not all done → skip notification
-4. All done → **purpose validation**: Re-read the original cmd in `queue/shogun_to_karo.yaml`. Compare the cmd's stated purpose against the combined deliverables. If purpose is not achieved (subtasks completed but goal unmet), do NOT mark cmd as done — instead create additional subtasks or report the gap to shogun via dashboard 🚨.
+4. All done → **purpose validation**: Re-read the original cmd in `queue/shogun_to_karo.yaml`. Compare the cmd's stated purpose against the combined deliverables. If purpose is not achieved (subtasks completed but goal unmet), do NOT mark cmd as done — instead create additional subtasks or report the gap to shogun: note it in dashboard.md under `### ⚠ 異変(数えぬ)` (outside the 🚨 block) and append it to `queue/lord_reports.yaml` (`--kind=result` with your recommendation; `--kind=decision` only if it falls under the six categories).
 5. Purpose validated → update `saytask/streaks.yaml`:
    - `today.completed` += 1 (**per cmd**, not per subtask)
    - Streak logic: last_date=today → keep current; last_date=yesterday → current+1; else → reset to 1
@@ -900,7 +900,10 @@ git diff --exit-code instructions/generated/
 > 登録簿（`config/projects.yaml`）で `factory: true` の repo。押してよいのは案Q の形だけ:
 > worktree の ctr の枝を、登録簿の HTTPS へ、App の身元で（1 回の呼びに
 > `git [-C <worktree>] push [-u] origin ctr-<N>-<名>` の 1 文）。押すのは家老が配る足軽。
-> `.github/workflows/` を変える枝は App に Workflows の権限が無いゆえ、今後も殿の push。
+> `.github/workflows/` を変える枝は、発行の script の `workflows` の頼みが据わって
+> `setup-key-boundary.sh --check` が PASS の後は同じ案Q の形で押してよい。据わる前は押さぬ。
+> 拒まれたら別の道で押さず上げる。この枝の PR は code owner の承認までマージできぬ
+> （殿の決め 2026-12-07 factory89 ①）。
 >
 > **それ以外は変わらない。** 他の repo の push・公開と、force・main への push（上の本陣の形を
 > 除く）は、殿が手元の端末で殿の鍵（パスフレーズ付き）で行う。
