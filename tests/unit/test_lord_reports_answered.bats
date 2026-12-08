@@ -328,7 +328,8 @@ EOF
 }
 
 @test "done: 否定と引用の形では閉じぬ" {
-  for t in "$A: 済みではない" "$A: 打ったら「打った」と言え" "$A: 「済み」と書け"; do
+  for t in "$A: 済みではない" "$A: 打ったら「打った」と言え" "$A: 「済み」と書け" \
+           "$A: 『打った』と言え" "$A: 「打った。」と言え" "$A: 済んだわけではない"; do
     rm -f "$LORD_REPORTS_FILE" "$INBOX"
     mk "$A" decision done
     say msg_1 "$t"
