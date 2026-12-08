@@ -50,7 +50,8 @@ setup_file() {
     cd "$MOD_DIR/hooks"
     run grep -nE "on\(\s*'(tool\.|prompt\.|skill\.|command\.|session\.(receive|send|append|compact)|turn\.|config\.|agent\.|classic\.)" register.js lib.js
     [ "$status" -eq 1 ]
-    run grep -nE "\bdeny\b|\bdrop\b|\bconsumed\b|\bdecision\b|\bprompt\.(submit|fill)|fs\.write|process\.(run|spawn)|http\.fetch" register.js lib.js
+    # lib.js compares a ledger field with the word 'decision': drop that one expression, check everything else
+    run grep -nE "\bdeny\b|\bdrop\b|\bconsumed\b|\bdecision\b|\bprompt\.(submit|fill)|fs\.write|process\.(run|spawn)|http\.fetch" register.js <(sed "s/e\.kind === 'decision'//" lib.js)
     [ "$status" -eq 1 ]
 }
 
