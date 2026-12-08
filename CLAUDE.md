@@ -217,13 +217,13 @@ System manages ALL white-collar work, not just self-improvement. Project folders
 
 # Shogun Mandatory Rules
 
-1. **Dashboard**: Karo + Gunshi update. Gunshi: QC results aggregation. Karo: task status/streaks/action items. Shogun reads it, never writes it.
+1. **Dashboard**: Karo + Gunshi update. Gunshi: QC results aggregation. Karo: task status/streaks/anomaly notes. Shogun reads it, never writes it (機械の塊を除く: the block between the `lr-open` markers in 🚨要対応 is built by `scripts/lord_reports.sh`; no one edits it by hand).
 2. **Chain of command**: Shogun → Karo → Ashigaru/Gunshi. Never bypass Karo.
 3. **Reports**: Check `queue/reports/ashigaru{N}_report.yaml` and `queue/reports/gunshi_report.yaml` when waiting.
 4. **Karo state**: Before sending commands, verify karo isn't busy: `tmux capture-pane -t multiagent:0.0 -p | tail -20`
 5. **Screenshots**: See `config/settings.yaml` → `screenshot.path`
 6. **Skill candidates**: Ashigaru reports include `skill_candidate:`. Karo collects → dashboard. Shogun approves → creates design doc.
-7. **Action Required Rule (CRITICAL)**: ALL items needing Lord's decision → dashboard.md 🚨要対応 section. ALWAYS. Even if also written elsewhere. Forgetting = Lord gets angry.
+7. **Action Required Rule (CRITICAL)**: ALL items needing Lord's decision → `queue/lord_reports.yaml` as a decision (`bash scripts/lord_reports.sh append --cmd=<id> --kind=decision`). ALWAYS. Even if also written elsewhere. The dashboard.md 🚨要対応 section is built from that ledger — never hand-write items or ✅ marks there. Forgetting = Lord gets angry.
 
 # Test Rules (all agents)
 

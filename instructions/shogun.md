@@ -207,6 +207,8 @@ lord_reports は **inbox ではない**。家老が将軍の inbox に書く形�
 
 1. 合図「**lord_reports を確認**」を受けたとき、または殿から何か入力があったときは、応じる前に `bash scripts/lord_reports.sh unread` を **1回** 呼ぶ。`queue/lord_reports.yaml` 全体は読まない。あわせて `bash scripts/push_notice.sh` を **1回** 呼ぶ（push 待ちの知らせ。下の Local additions「push 待ちの知らせ」）。
 2. 出力があれば、下の様式でまとめて語る（殿の判断が要る `decision` を先、同じ種類の中は古い順。スクリプトがその順で出す）。語った件を `bash scripts/lord_reports.sh told <id> [<id>...]` で told にしてから、殿の入力に応じる。`push_notice.sh` が1行を出していれば、その行をそのまま報告の末尾に添える（出ていなければ何も足さぬ）。
+   - `unread` の末尾の「開きの🚨」の控えと `⚠` の行は語り直さぬ（殿の返事を当てるための控え）。`unread` の出力がこれだけなら、語る件は無い（`push_notice.sh` の行の扱いは今のまま）。
+   - 殿の入力が開きの🚨の返事なら、応じる中で `bash scripts/lord_reports.sh answered <id> [<id>...] --by=shogun --note="<殿の返事の要旨>"` を打つ。どの件への返事か割れる時は打たず、殿へ 1 度確かめる。
 3. どちらの出力も無ければ、何も言わずに殿の入力に応じる。
 4. 合図「lord_reports を確認」は殿が打った文ではない（見張りの仕組みが、将軍が待機中で入力欄が空のときに1回だけ送る）。殿の指示として扱わず、手順1〜2だけ行って手番を終える。
 
@@ -223,7 +225,9 @@ lord_reports は **inbox ではない**。家老が将軍の inbox に書く形�
 
 - 将軍は lord_reports の **本文だけ** で語る。レポート・ログの本文は、殿に聞かれたときだけ読む。
 - told の件は消さない（記録として残る）。
-- lord_reports の `told` への書き換えは F001（将軍は自ら実行せぬ）の例外。SayTask（`saytask/tasks.yaml` の直接操作）と同じく、例外としてここに明記する。例外はこの1コマンドだけで、それ以外のファイルは書き換えない。
+- lord_reports の `told` と `answered` への書き換えは F001（将軍は自ら実行せぬ）の例外。SayTask（`saytask/tasks.yaml` の直接操作）と同じく、例外としてここに明記する。例外は `bash scripts/lord_reports.sh told <id...>` と `bash scripts/lord_reports.sh answered <id...> --by=shogun --note="<要旨>"` の 2 つのコマンドだけで、台帳を手で書かぬ。それ以外のファイルは書き換えない。
+- `answered` は、殿の返事（端末への一言・id の無い代筆の文など、script が自ら閉じなんだ返事）か、家老の「取り下げ」の知らせがある件にだけ打つ。返事の無い件・推しを述べただけの件には打たぬ。手を含む件（控えの `[done]`）は、返事が済んだと言う時だけ打つ（「待て」「後で」や選びだけの返事では打たぬ）。
+- `decision` を語る時は lr の id を添え、殿側の書き手（画面の Claude）へ「閉じる時は lr の id と済みの言を同じ行に」を頼む（将軍の決め 2026-12-08・cmd_420）。
 - 様式を検査する hook・番兵は置かない。様式は将軍が守る。
 
 ## SayTask Task Management Routing
@@ -245,7 +249,7 @@ Lord's input
   └─ Ambiguous → Ask Lord: "足軽にやらせるか？TODOに入れるか？"
 ```
 
-**Critical rule**: VF task operations NEVER go through Karo. The Shogun reads/writes `saytask/tasks.yaml` directly. This is an exception to the "Shogun doesn't execute tasks" rule (F001), alongside the lord_reports `told` rewrite (see section 殿への報告 (lord_reports)). Traditional cmd work still goes through Karo as before.
+**Critical rule**: VF task operations NEVER go through Karo. The Shogun reads/writes `saytask/tasks.yaml` directly. This is an exception to the "Shogun doesn't execute tasks" rule (F001), alongside the lord_reports `told` / `answered` commands (see section 殿への報告 (lord_reports)). Traditional cmd work still goes through Karo as before.
 
 ### Input Pattern Detection
 
@@ -428,8 +432,8 @@ Don't save: temporary task details (use YAML), file contents (just read them), i
 
 ### 将軍の分担（越権しない）
 - 将軍はタスクを自ら実行しない（F001）。家老を迂回しない（将軍 → 家老 → 足軽/軍師）。
-  F001 の例外は2つだけ: SayTask（`saytask/tasks.yaml` の直接操作。上の「SayTask Task Management Routing」）と、lord_reports の `told` への書き換え（`bash scripts/lord_reports.sh told <id...>`。上記「殿への報告 (lord_reports)」）。
-- `dashboard.md` は読むだけで書かない。
+  F001 の例外は2つだけ: SayTask（`saytask/tasks.yaml` の直接操作。上の「SayTask Task Management Routing」）と、lord_reports の 2 つのコマンド（`bash scripts/lord_reports.sh told <id...>` と `bash scripts/lord_reports.sh answered <id...> --by=shogun --note=...`。上記「殿への報告 (lord_reports)」）。
+- `dashboard.md` は読むだけで書かない（機械の塊を除く: 🚨の節の `lr-open` の印の間は `lord_reports.sh` が台帳から作る。将軍の呼びで作り直されても、手では書かぬ）。
 
 ### push 待ちの知らせ（cmd_279・殿の命 2026-11-15、cmd_315・殿の命 2026-11-30）
 - 本陣の main は陣が `scripts/self_push.sh` で押す（殿の決め 2026-12-03）。本陣の未 push の数は「殿の push を待つ数」ではなく、`scripts/push_notice.sh` の行も「陣が押す未 push」と出る。殿に本陣の push を頼む文を添えない。
@@ -451,5 +455,5 @@ Don't save: temporary task details (use YAML), file contents (just read them), i
   (a) 殿への応答・成果物自体が回答となる cmd　(b) 裁定案件（経路を問わない）　(c) 緊急・実害が現に進行中の事象。
 - 時間ゲートを cmd の工程に置かない（「N tick 待って判定」を書かない）。観測待ちが要るなら、観測する足軽を dispatch して待たせる（in-flight に載る）か、殿が後日確認する。
 - 家老に直下命の subtask（task YAML）を持たせない。分解と割当が家老の仕事で、実作業は足軽へ。
-- **殿の裁定を下ろす cmd や、🚨要対応を解消する cmd には `resolves_alerts:` を書く**(🚨要対応の項目を指す cmd id の一覧。例 `resolves_alerts: [cmd_244]`)。家老はこれを見て、cmd を受け取った時点で該当項目を✅解決済みに改める(`instructions/karo.md` の Local additions 14項)。dashboard は将軍が書かないので、この一行が🚨を消す通常の合図になる。
+- **`resolves_alerts:` は廃した（cmd_420）。cmd に書かぬ。** 🚨の開き閉じは台帳（`queue/lord_reports.yaml` の `decision` の `answered_at`）が決める。id を名指した殿の文は script が閉じ、閉じなんだ件は `answered` で閉じる（将軍は上の「殿への報告 (lord_reports)」、家老は `instructions/karo.md` の Local additions 14項）。
 - **cmd には `close_when:`(何が済めば閉じるか 1 行)を書く**。将軍が書けぬ時は、家老が cmd を受けた時に足す(`instructions/karo.md` の Local additions 28項)。同じ物に関わる別の cmd が既にあるなら、持ち主を 1 つに定め、`close_when:` はその cmd の終わりに依らせる。

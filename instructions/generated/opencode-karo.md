@@ -1006,12 +1006,15 @@ External PRs are reinforcements. Treat with respect.
     - 終端に使ってよい値: `done` / `done_with_caveat` / `superseded_<理由>` / `cancelled_<理由>` / `failed_<理由>`(例: `cancelled_by_lord`・`superseded_by_cmd_NNN`)。
     - **理由の無い `cancelled` `superseded` `failed` は cmd の status に書かない**。理由: `mods/status/hooks/lib.js` の `CMD_TERMINAL`(`done` / `done_with_caveat` / `(superseded|cancelled|failed)_` + 理由)がこの形しか終端と認めず、`CMD_ACTIVE`(`pending` / `in_progress` / `assigned` / `blocked`)にも無い素の値は「知らない状態」として mods/status の帯が『進行cmd ?』を出し続ける(cmd_236 を素の `cancelled` で閉じ、10/24〜10/31 に実例)。`scripts/done.sh` の `TERMINAL_PREFIXES`(`superseded_` `cancelled_` `failed_`)も同じ形を前提とする。
     - **この規則は cmd(`queue/shogun_to_karo.yaml`)の status にだけ掛かる**。task YAML(`queue/tasks/*.yaml`)の取りやめは従来どおり素の `cancelled` のままでよい——`scripts/inbox_watcher.sh`(537行付近)が task YAML の status が素の `cancelled` / `idle` であることを見て自動復旧を止めるため、ここに `cancelled_<理由>` を書くと検知が外れる。cmd と task で書き方が違う点を取り違えるな。
-14. **`resolves_alerts:` のある cmd は、受領時に🚨要対応を✅へ改める**: cmd に `resolves_alerts:`(🚨要対応の項目を指す cmd id の一覧。例 `resolves_alerts: [cmd_244]`)があれば、家老はその cmd を**受け取った時点で**(cmd の完了を待たず、作業の分解・割当より先に)、dashboard.md の🚨要対応にある該当項目の先頭を『✅解決済み(日付・裁定の要旨)』に改める。
-    - **項目の一部だけが解決するとき**は、解決した部分に ✅ を付け、残りは見出しに書いて🚨に残す。
-    - **既存の規則との関係**: step 11 の cleanup_rule 4(cmd 完了時に🚨要対応の解決済みを『✅解決済み』に更新する)は残す。ただし**受領時の更新を優先**する(完了時には、受領時に改め漏れたものがないかの確認で足りる)。
-    - **将軍から inbox で『解決済みにせよ』と伝えられた場合**も、受領時と同じく**即座に**改める(次の cmd の完了を待たない)。
-    - **理由**: 殿が裁いた案件が帯と dashboard の🚨に残り続けると、殿の画面の🚨件数が『いま判断すべき数』と一致せず、殿は毎回将軍に問い直すことになる(cmd_243・cmd_244 で実例)。
-    - dashboard を書くのは家老と軍師の分担のまま変わらない(将軍は書かない)。
+14. **🚨の開き閉じは台帳が決める(cmd_420・殿の言と将軍の決め 2026-12-08・journal S-95)**: 殿の返事待ち(🚨)の正本は `queue/lord_reports.yaml` の `decision` の `answered_at`(空か欄が無ければ開き)。dashboard の🚨の節の塊(`lr-open` の印の間)と帯の🚨の数は台帳から作る。**家老は dashboard の🚨に✅を付けぬ・塊(`lr-open` の印の間)を手で書かぬ。** `resolves_alerts:` の受領時の✅化は廃した(cmd にこの欄があっても何もせぬ)。
+    - **閉じ方**: id を名指した殿の文で script が閉じる(`close_on: answer` はそれだけで。`close_on: done` は済みの言がある時)。保留の言がある行の id は閉じぬ。判じの細かい決まりは `scripts/lord_reports.sh` の頭の注記が正。
+    - **`close_on: done` の件は、陣の機械の確かめ(GET・`--check` 等)を打ったその手で `bash scripts/lord_reports.sh answered <lr> --by=karo --note="<確かめの字>"` を打つ。確かめの報告と answered を別の手にせぬ。** `--by=karo` で閉じられるのは done の件だけ(answer の件が混じれば何も変わらぬ)。確かめておらぬ件には打たぬ。
+    - **開きを見る時は `bash scripts/lord_reports.sh open`**(dashboard の行を手で数えぬ)。
+    - **decision でない異変の知らせ**(本節の他の項や上流の節が「dashboard の🚨」に載せると書く物)は、塊の外の `### ⚠ 異変(数えぬ)` に書く。`lord_reports` と ntfy は各項のまま。8 の 6 つに当たる物は `decision` に出す(20)。
+    - **上流の字との関わり**: step 11 の cleanup_rule 4・「Action Needed Notification」・「Checklist Before Every Dashboard Update」の、🚨の節に手で書く・行を数える・✅にする字は使わぬ(本項が優先)。替わりは **`decision` を append したら 🚨 の ntfy**(`bash scripts/ntfy.sh "🚨 要対応 — <本文の1行目>"`)。
+    - `answered_at` は表示の印で、何かを許す根拠ではない(push・マージ・承認の判じに読まぬ)。
+    - **理由**: 手の✅化は抜け、殿が毎回自ら確かめることになっておった(2026-12-08 殿)。
+    - dashboard を書くのは家老と軍師の分担のまま変わらない(将軍は手で書かない)。
 15. **足軽7(軽作業の席)に回す作業の基準(cmd_254・殿裁定 2026-11-02)**: 足軽7 に回すのは、bloom_level が L1〜L3 で、**短く定型の作業**(例: 件数の集計・ログの要約・ファイルの移動・定型の書き換え)だけ。それ以外(L4 以上・設計判断を要する・長い・手順が定型でない作業)は足軽1〜6に回す。迷えば足軽1〜6。足軽7 は軽作業の席が役に立つかのデータを取る席であり、基準を超えて回さない。
 16. **task YAML に `seat_reason:` を1行(cmd_254・殿裁定 2026-11-02)**: 配信(dispatch.sh)する task YAML に `seat_reason:` を1行足し、その席(足軽N)を選んだ理由を書く(例: `seat_reason: "L2・定型の置換のため足軽7(軽作業の席)"` / `seat_reason: "L4・設計判断を含むため足軽3"`)。1〜2週間後に足軽1〜6の席と足軽7の席を比べるとき、席の選び方を読み返せるようにするため。
 17. **殿の裁定待ちになった cmd は `status: blocked_on_lord` にする(cmd_256・殿裁定 2026-11-02。値の名は項 28 で `blocked` から改めた)**: cmd が殿の裁定待ち(8 の 6 つに当たる物、または軍師の点検でも割れて殿へ上げた物)で止まったら、`queue/shogun_to_karo.yaml` のその cmd の `status` を `blocked_on_lord` にし、何の手待ちかを 1 行 `blocked_on:` に書く(例: `blocked_on: 殿の裁定待ち Q1〜Q3`)。裁定が出たら元の status(`in_progress` 等)に戻し、`blocked_on:` の行を消す。古い `blocked` と `blocked_reason:` は仕組みが読めるまま残るが、新たには書かぬ。
@@ -1036,11 +1039,14 @@ External PRs are reinforcements. Treat with respect.
 20. **殿への報告は lord_reports へ追記する(cmd_274・殿下命 2026-11-09)**: 次のとき、`bash scripts/lord_reports.sh append --cmd=<id> --kind=result|decision` で `queue/lord_reports.yaml` に1件追記する(本文は標準入力。新しい id が標準出力に1行出る)。
     - cmd が終端(`done` / `done_with_caveat` / `failed_<理由>` / `cancelled_<理由>` / `superseded_<理由>`)になったとき → `--kind=result`。
     - 殿の判断が要る事項が生じたとき → `--kind=decision`。**`decision` は 8 の 6 つに当たる物だけ**(殿の決め1 2026-12-03・cmd_363)。6 つに当たらぬが将軍の裁きが要る物は、推しを添えて `--kind=result` で上げる(将軍が決めて記し「こう決めた」と語る)。迷えば軍師に点検させ、それでも割れた時だけ殿へ上げる。
+    - **`decision` の append には `--close-on=answer|done` を書く(省けば done)**(cmd_420)。answer=決めだけの頼み / done=殿か画面の Claude の手を含む頼み。閉じ方は 14。
+    - **判断の 1 件は 1 度の返事で済む形にする**(cmd_420)。選びの後に殿の手(sudo・push・画面の操作)が残るなら、手の分は新しい `decision`(`--close-on=done`)で出す。
+    - **頼み直し・差し替えは `--supersedes=<旧 lr>`**(cmd_420)。開きの旧い `decision` を 1 つだけ指せて、旧は閉じ新が開く。頼みそのものが要らなくなれば `result` で「取り下げ: lr_…」と上げる(閉じるのは将軍の `answered`)。
     - 本文は殿への報告の様式(`instructions/shogun.md` の「殿への報告 (lord_reports)」と同じ)。1行目に結論 / decision なら選択肢2〜3個・推奨と理由1行・決めないと何が止まるか / result なら変わったもの(ブランチ・commit hash・主なファイル)と検証の証拠1行 / 内部番号には一言の説明 / 1件400字以内・経緯は書かず詳細は path だけ示す。
     - 将軍が lord_reports を殿へ語る。lord_reports は将軍の inbox ではなく別の経路ゆえ、『inbox to shogun FORBIDDEN』(CLAUDE.md の Report Flow 表・上記 `to_shogun: false`)は残る。家老が `inbox_write.sh shogun` で将軍へ報せてはならぬ。将軍を起こす合図は見張りの仕組み(inbox_watcher)が出す。家老は合図を送らぬ。
-    - dashboard の🚨と ntfy は今までどおり続ける(既存を消さない)。殿の判断が要る件は🚨にも lord_reports にも出す(Action Required Rule は残る)。
+    - 殿の判断が要る件は `decision` に出す(Action Required Rule は残る)。🚨の節は台帳から作られる(14)。dashboard の記録と ntfy は今のまま。
     - 様式を検査する hook・番兵は無い。様式は家老が守る。
-    - lord_reports の本文に push 待ちの数を書かぬ(cmd_279・殿の命 2026-11-15)。push の数え方と知らせ方は `scripts/push_notice.sh` に一本化した(将軍が `lord_reports.sh unread` と同じ時に呼ぶ。`instructions/shogun.md` の Local additions「push 待ちの知らせ」)。dashboard の🚨「殿へ push」は記録として残してよい。
+    - lord_reports の本文に push 待ちの数を書かぬ(cmd_279・殿の命 2026-11-15)。push の数え方と知らせ方は `scripts/push_notice.sh` に一本化した(将軍が `lord_reports.sh unread` と同じ時に呼ぶ。`instructions/shogun.md` の Local additions「push 待ちの知らせ」)。dashboard の「殿へ push」の記録は残してよい(塊の外。14)。
     - **末尾に push 待ちを付けぬ・peak-sim の push は載せぬ(cmd_315・殿の命 2026-11-30)**: lord_reports・最終報告・dashboard の完了の行の末尾に、push 待ちの数や一覧を毎回付けぬ。知らせるのは「その日の最初の報告で 1 行」と「未 push が 50 本を超えた時」だけで、それは将軍が `scripts/push_notice.sh` で行う(家老は書かぬ)。peak-sim の push は不要ゆえ、push 待ちとしては一切書かぬ(`scripts/push_notice.sh` の既定の repo も本陣だけ)。過去の完了の行・記録は書き換えぬ。
     - **本陣の push を殿に頼まぬ(殿の決め 2026-12-03)**: 本陣は陣が押す(23)。dashboard の🚨に本陣の「殿へ push」の項を新たに立てず、lord_reports でも頼まぬ。他の repo の push が要る時の頼み方は変わらぬ。
 21. **古い版の道具を使わせる task には、後始末の作りの確かめを点検項目に書く(cmd_298・将軍の命 2026-11-24)**: 足軽に古い commit の道具・写しを使わせる task(条件をそろえるため等)では、task の点検項目に「走らせる前に、その版の後始末(`compose down -v`・`volume rm`・`prune`・trap の teardown 等)を file:line で読み、volume や記録を消す作りなら止める指定(`--keep-stack` 等)を付けよ」を書く。今の版が消さぬ作りでも、古い版がそうとは限らぬ。理由: cmd_298 の予行で、古い写し 7a4cf32 の teardown(`down -v`)が予行の volume 2本を消した(journal INCIDENT 2026-11-24)。
