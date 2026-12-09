@@ -1278,7 +1278,7 @@ add_issue(d, 20, "Contract: revert the change of pull request #6 (contract #5)",
     dark_ledger 2 "$(dark_entry 6)"
     measure 5
     [ "$status" -eq 0 ]
-    [[ "$output" == *"- PR #6 merged 2026-01-05T11:00:00+09:00 by demo-factory-bot[bot]: auto; rules 不明; reverts: 1; fixes: 1"* ]]
+    [[ "$output" == *"- PR #6 merged 2026-01-05T11:00:00+09:00 by demo-factory-bot[bot]: auto; rules 不明; category 不明; reverts: 1; fixes: 1"* ]]
     [[ "$output" == *"- revert of PR #6: kind revert_contract, issue 20, at 2026-01-09T12:00:00+09:00"* ]]
     [[ "$output" == *"- fix of PR #6: contract #21 filed 2026-01-08T12:00:00+09:00"* ]]
     grep -q 'issues?state=all&labels=contract' "$FAKE_GH_LOG"
@@ -1433,7 +1433,7 @@ rc_field() {
     at="$(rules_commit "$C_AT" two)"
     push_main
     measure --rules-repo "$BASE/rules_repo" 5
-    [[ "$output" == *"- PR #6 merged 2026-01-05T11:00:00+09:00 by demo-owner: human; rules ${at:0:12}; reverts: 0; fixes: 0"* ]]
+    [[ "$output" == *"- PR #6 merged 2026-01-05T11:00:00+09:00 by demo-owner: human; rules ${at:0:12}; category 不明; reverts: 0; fixes: 0"* ]]
     edit_gh 'd[R+"pulls/6"]["merged_by"]["login"] = "demo-factory-bot[bot]"'
     dark_ledger 1 "$(dark_entry 6)"
     measure --rules-repo "$BASE/rules_repo" --json 5
@@ -1452,6 +1452,240 @@ rc_field() {
     measure --rules-repo "$BASE/rules_repo" --json 5
     [ "$status" -eq 0 ]
     [ "$(cksum < "$BASE/root/mandate/dark_ledger.yaml")" = "$before_ledger" ]
+    [ "$(git -C "$BASE/rules_repo" for-each-ref | cksum)" = "$before_head" ]
+    [ "$(git -C "$BASE/rules_repo" status --porcelain | cksum)" = "$before_status" ]
+}
+
+# ----------------------------- the category of a merged pull request, by the rules of the time of the merge
+
+# the rules of a made-up product: the categories are those of the text, read from the commit of the merge's time
+rules_a() {
+    cat <<'EOF'
+products:
+  demo:
+    allow:
+      - {kind: test, dir: tests, recursive: true, extensions: [php]}
+      - {kind: doc, dir: docs, recursive: false, extensions: [md]}
+    deny_paths: []
+    deny_names: [CLAUDE.md]
+    deny_dirs: []
+categories:
+  - {name: tests_only, dark: true, kinds: [test]}
+  - {name: docs_only, dark: true, kinds: [doc]}
+EOF
+}
+
+# the same rules with one more category, a candidate made of a kind that only 'candidate_paths' gives
+rules_b() {
+    rules_a | sed 's|^    deny_paths: \[\]|    candidate_paths:\n      - {kind: settings, dir: config, recursive: false, extensions: [json]}\n    deny_paths: []|'
+    printf '%s\n' '  - {name: settings_only, dark: false, kinds: [settings]}'
+}
+
+# the rules of a product other than the measured one
+rules_other() {
+    rules_a | sed 's|^  demo:|  another:|'
+}
+
+# files_of <filename>...: the changed files of pull request 6
+files_of() {
+    local list='' name
+    for name in "$@"; do list="$list{\"filename\": \"$name\", \"status\": \"modified\"},"; done
+    edit_gh 'd[R+"pulls/6/files"] = ['"${list%,}"']'
+}
+
+cat_field() {
+    mp '["category"]'"$1"
+}
+
+@test "category: a merge by the owner is named by the rules of the time of the merge, with the commit and the mark" {
+    local at
+    rules_commit "$C_OLD" "$(rules_a)" > /dev/null
+    at="$(rules_commit "$C_AT" "$(rules_a)"$'\n# a comment makes it another commit')"
+    push_main
+    measure --rules-repo "$BASE/rules_repo" --json 5
+    [ "$status" -eq 0 ]
+    [ "$(mp '["merge_method"]["value"]')" = "human" ]
+    [ "$(cat_field '["value"]')" = "tests_only" ]
+    [ "$(cat_field '["use"]')" = "dark" ]
+    [ "$(cat_field '["source"]')" = "rules" ]
+    [ "$(cat_field '["rules_commit"]')" = "$at" ]
+    [ "$(cat_field '["rules_commit"]')" = "$(rc_field '["value"]')" ]
+    [ "$(field '"why" in d["contracts"][0]["merged_pulls"][0]["category"]')" = "False" ]
+    files_of docs/guide.md
+    measure --rules-repo "$BASE/rules_repo" --json 5
+    [ "$(cat_field '["value"]')" = "docs_only" ]
+    # the table shows the name and the mark
+    measure --rules-repo "$BASE/rules_repo" 5
+    [[ "$output" == *"human; rules ${at:0:12}; category docs_only (dark); reverts: 0; fixes: 0"* ]]
+}
+
+@test "category: a category the rules add later gives nothing to a merge before it, and the earlier value does not change" {
+    local a b first
+    a="$(rules_commit "$C_OLD" "$(rules_a)")"
+    push_main
+    files_of config/app.json
+    measure --rules-repo "$BASE/rules_repo" --json 5
+    [ "$(cat_field '["value"]')" = "outside_categories" ]
+    [ "$(cat_field '["rules_commit"]')" = "$a" ]
+    first="$(cat_field '')"
+    # the rules gain a candidate category after the merge, and main moves on
+    b="$(rules_commit "$C_NEW" "$(rules_b)")"
+    push_main
+    measure --rules-repo "$BASE/rules_repo" --json 5
+    [ "$(cat_field '')" = "$first" ]
+    [ "$(cat_field '["rules_commit"]')" = "$a" ]
+    [ "$(cat_field '["use"]')" = "None" ]
+    # a merge after that commit sees it, and the new category is a candidate
+    edit_gh 'd[R+"pulls/6"]["merged_at"] = "2026-01-20T12:00:00Z"
+d[R+"pulls/6/files"] = [{"filename": "config/app.json", "status": "modified"}]'
+    measure --rules-repo "$BASE/rules_repo" --json 5
+    [ "$(cat_field '["value"]')" = "settings_only" ]
+    [ "$(cat_field '["use"]')" = "candidate" ]
+    [ "$(cat_field '["rules_commit"]')" = "$b" ]
+    measure --rules-repo "$BASE/rules_repo" 5
+    [[ "$output" == *"category settings_only (candidate);"* ]]
+}
+
+@test "category: a change that fits no category and a product the rules do not list get the fixed marks of the library" {
+    rules_commit "$C_AT" "$(rules_a)" > /dev/null
+    push_main
+    files_of tests/ListTest.php docs/guide.md
+    measure --rules-repo "$BASE/rules_repo" --json 5
+    [ "$(cat_field '["value"]')" = "outside_categories" ]
+    [ "$(cat_field '["use"]')" = "None" ]
+    files_of src/app.php
+    measure --rules-repo "$BASE/rules_repo" --json 5
+    [ "$(cat_field '["value"]')" = "outside_categories" ]
+    # a denied name, and a rename whose old path was denied
+    files_of CLAUDE.md
+    measure --rules-repo "$BASE/rules_repo" --json 5
+    [ "$(cat_field '["value"]')" = "outside_categories" ]
+    edit_gh 'd[R+"pulls/6/files"] = [{"filename": "tests/A.php", "status": "renamed", "previous_filename": "CLAUDE.md"}]'
+    measure --rules-repo "$BASE/rules_repo" --json 5
+    [ "$(cat_field '["value"]')" = "outside_categories" ]
+    # the rules of that time do not list the product
+    rules_commit "2026-01-05T10:30:00+09:00" "$(rules_other)" > /dev/null
+    push_main
+    files_of tests/ListTest.php
+    measure --rules-repo "$BASE/rules_repo" --json 5
+    [ "$(cat_field '["value"]')" = "product_not_in_rules" ]
+    [ "$(cat_field '["use"]')" = "None" ]
+    [ "$(cat_field '["source"]')" = "rules" ]
+}
+
+@test "category: rules of a time without categories, no rules history, unreadable files and a wrong count are the unknown word with the reason" {
+    # rules from before the categories were defined: read as 'no category defined', not read by today's rules
+    rules_commit "$C_AT" "$(rules_a | sed '/^categories:/,$d')" > /dev/null
+    push_main
+    measure --rules-repo "$BASE/rules_repo" --json 5
+    [ "$(cat_field '["value"]')" = "不明" ]
+    [ "$(cat_field '["use"]')" = "None" ]
+    [[ "$(cat_field '["why"]')" == *"define no categories"* ]]
+    [ "$(mp '["merge_method"]["value"]')" = "human" ]
+    # rules that are not YAML
+    rules_commit "2026-01-05T10:30:00+09:00" "a: [b" > /dev/null
+    push_main
+    measure --rules-repo "$BASE/rules_repo" --json 5
+    [ "$(cat_field '["value"]')" = "不明" ]
+    [[ "$(cat_field '["why"]')" == *"is not YAML"* ]]
+    # no history of the rules at all
+    measure --json 5
+    [ "$(cat_field '["value"]')" = "不明" ]
+    [[ "$(cat_field '["why"]')" == *"rules of the moment of the merge are not known"* ]]
+    # the files cannot be read
+    rules_commit "2026-01-05T10:40:00+09:00" "$(rules_a)" > /dev/null
+    push_main
+    edit_gh 'del d[R+"pulls/6/files"]'
+    measure --rules-repo "$BASE/rules_repo" --json 5
+    [ "$status" -eq 0 ]
+    [ "$(cat_field '["value"]')" = "不明" ]
+    [[ "$(cat_field '["why"]')" == *"changed files cannot be read"* ]]
+    # the list does not match the count the pull request gives
+    edit_gh 'd[R+"pulls/6"]["changed_files"] = 3'
+    measure --rules-repo "$BASE/rules_repo" --json 5
+    [ "$(cat_field '["value"]')" = "不明" ]
+    [[ "$(cat_field '["why"]')" == *"has 1 files and the pull request says 3"* ]]
+    # the reasons are in the table
+    measure --rules-repo "$BASE/rules_repo" 5
+    [[ "$output" == *"category 不明;"* ]]
+    [[ "$output" == *"- ? merged PR #6: the changed files cannot be read"* ]]
+    # the rest of the measurement stays
+    measure --rules-repo "$BASE/rules_repo" --json 5
+    [ "$(mp '["merge_method"]["value"]')" = "human" ]
+}
+
+@test "category: a merge by the App takes the category and the commit from the ledger, and reads no files" {
+    local at later
+    at="$(rules_commit "$C_AT" "$(rules_a)")"
+    push_main
+    edit_gh 'd[R+"pulls/6"]["merged_by"]["login"] = "demo-factory-bot[bot]"
+d[R+"pulls/6/files"] = [{"filename": "docs/guide.md", "status": "modified"}]'
+    # the ledger and the files disagree: the ledger is what is shown
+    dark_ledger 2 "- {n: 1, project: demo, pr: 6, issue: 5, merge_sha: abc, merged_at: '2026-01-05T02:00:00Z', record_version: 2, category: tests_only, category_rules_commit: $at}"
+    measure --rules-repo "$BASE/rules_repo" --json 5
+    [ "$(mp '["merge_method"]["value"]')" = "auto" ]
+    [ "$(cat_field '["value"]')" = "tests_only" ]
+    [ "$(cat_field '["use"]')" = "dark" ]
+    [ "$(cat_field '["source"]')" = "ledger" ]
+    [ "$(cat_field '["rules_commit"]')" = "$at" ]
+    ! grep -q 'pulls/6/files' "$FAKE_GH_LOG"
+    # the commit of the ledger is shown, not the commit of the time of the merge
+    later="$(rules_commit "2026-01-05T10:50:00+09:00" "$(rules_b)")"
+    push_main
+    measure --rules-repo "$BASE/rules_repo" --json 5
+    [ "$(rc_field '["value"]')" = "$later" ]
+    [ "$(cat_field '["rules_commit"]')" = "$at" ]
+    # a record made before the category was kept
+    dark_ledger 1 "$(dark_entry 6)"
+    measure --rules-repo "$BASE/rules_repo" --json 5
+    [ "$(cat_field '["value"]')" = "不明" ]
+    [[ "$(cat_field '["why"]')" == *"has no category"* ]]
+    # a category that the rules of its commit do not list: the name is shown, the mark is not read
+    dark_ledger 2 "- {n: 1, project: demo, pr: 6, issue: 5, merge_sha: abc, merged_at: '2026-01-05T02:00:00Z', record_version: 2, category: settings_only, category_rules_commit: $at}"
+    measure --rules-repo "$BASE/rules_repo" --json 5
+    [ "$(cat_field '["value"]')" = "settings_only" ]
+    [ "$(cat_field '["use"]')" = "None" ]
+    [[ "$(cat_field '["why"]')" == *"do not list the category"* ]]
+    # the commit of a candidate category: the mark is read from the rules of that commit
+    dark_ledger 2 "- {n: 1, project: demo, pr: 6, issue: 5, merge_sha: abc, merged_at: '2026-01-05T02:00:00Z', record_version: 2, category: settings_only, category_rules_commit: $later}"
+    measure --rules-repo "$BASE/rules_repo" --json 5
+    [ "$(cat_field '["use"]')" = "candidate" ]
+    # a ledger commit of a form that cannot be a commit
+    dark_ledger 2 "- {n: 1, project: demo, pr: 6, issue: 5, merge_sha: abc, merged_at: '2026-01-05T02:00:00Z', record_version: 2, category: tests_only, category_rules_commit: nothing}"
+    measure --rules-repo "$BASE/rules_repo" --json 5
+    [ "$(cat_field '["value"]')" = "不明" ]
+}
+
+@test "category: a merge by an unknown hand is the unknown word, and the files of a pull request are asked for with GET only" {
+    rules_commit "$C_AT" "$(rules_a)" > /dev/null
+    push_main
+    edit_gh 'd[R+"pulls/6"]["merged_by"]["login"] = "someone-else"'
+    measure --rules-repo "$BASE/rules_repo" --json 5
+    [ "$(mp '["merge_method"]["value"]')" = "不明" ]
+    [ "$(cat_field '["value"]')" = "不明" ]
+    [[ "$(cat_field '["why"]')" == *"merge method is not known"* ]]
+    edit_gh 'd[R+"pulls/6"]["merged_by"]["login"] = "demo-owner"'
+    measure --rules-repo "$BASE/rules_repo" --json 5
+    [ "$(cat_field '["value"]')" = "tests_only" ]
+    grep -q 'pulls/6/files' "$FAKE_GH_LOG"
+    run python3 - "$FAKE_GH_LOG" <<'PY'
+import json, sys
+for line in open(sys.argv[1]):
+    assert json.loads(line)[:3] == ["api", "--method", "GET"], line
+PY
+    [ "$status" -eq 0 ]
+}
+
+@test "category: no name of a category is written in the tool, and the tool writes nothing" {
+    run grep -nE 'tests_only|docs_only|tests_and_docs|settings_only' "$TOOL"
+    [ "$status" -eq 1 ]
+    rules_commit "$C_AT" "$(rules_a)" > /dev/null
+    push_main
+    local before_head before_status
+    before_head="$(git -C "$BASE/rules_repo" for-each-ref | cksum)"
+    before_status="$(git -C "$BASE/rules_repo" status --porcelain | cksum)"
+    measure --rules-repo "$BASE/rules_repo" --json 5
+    [ "$(cat_field '["value"]')" = "tests_only" ]
     [ "$(git -C "$BASE/rules_repo" for-each-ref | cksum)" = "$before_head" ]
     [ "$(git -C "$BASE/rules_repo" status --porcelain | cksum)" = "$before_status" ]
 }

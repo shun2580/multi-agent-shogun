@@ -34,7 +34,9 @@ they are not hands).
 Items per contract (version 3): 'merged_pulls', one row for each merged pull request of
 the contract with how it was merged ('merge_method': auto, human or 不明), the commit of the
 rules of the automatic merge that stood in main when it was merged ('rules_commit'), the
-reverts of it ('reverts': a contract that reverts it by its 'fixes_pr' field, or a pull
+kind of change it was ('category': the name the rules of that moment give, whether the rules use
+it for the automatic merge or only list it as a candidate, and the commit of the rules that
+named it; no category name is written in this tool), the reverts of it ('reverts': a contract that reverts it by its 'fixes_pr' field, or a pull
 request made by the Revert button of GitHub) and the later contracts that point at it by
 'fixes_pr' ('fixes'). Only times are given: the window in which a later record counts is
 applied by the reader.
@@ -91,7 +93,8 @@ queue/reports/review_<project>_pr<N>*.yaml, logs/review/,
 queue/factory_starts/<project>/<issue>/*.yaml (the start records),
 queue/metrics/ai_operations.yaml (the AI operations file) and
 mandate/dark_ledger.yaml (the ledger of the automatic merges, --dark-ledger) and the
-history of scripts/factory/dark-rules.yaml in the git repository of this tool (--rules-repo).
+history of scripts/factory/dark-rules.yaml in the git repository of this tool (--rules-repo),
+and, for a merge by the owner, the changed files of the pull request (GET pulls/<n>/files).
 
 Overrides for tests: SHOGUN_STAGE7_ROOT (root of queue/ and logs/),
 SHOGUN_FACTORY_REGISTRY (same variable as worktree.sh).
@@ -103,6 +106,8 @@ import argparse
 import datetime
 import glob
 import hashlib
+import importlib.machinery
+import importlib.util
 import json
 import os
 import re
@@ -111,8 +116,20 @@ import sys
 
 import yaml
 
+
+
+def load_category_library(path):
+    """Load dark_category.py by its path; the search path is never used."""
+    sys.dont_write_bytecode = True
+    loader = importlib.machinery.SourceFileLoader("dark_category", path)
+    module = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+    loader.exec_module(module)
+    return module
+
+
 NAME = "stage7-metrics"
 SCRIPT_DIR = os.path.dirname(os.path.realpath(__file__))
+dark_category = load_category_library(os.path.join(SCRIPT_DIR, "dark_category.py"))
 BASE_ROOT = os.path.dirname(os.path.dirname(SCRIPT_DIR))
 GH_FACTORY = os.path.join(SCRIPT_DIR, "gh-factory")
 JST = datetime.timezone(datetime.timedelta(hours=9))
@@ -1092,6 +1109,121 @@ def rules_commit_of(pull, history, state):
             "why": "no commit of %s on %s was made at or before the merge" % (RULES_PATH, state["ref"])}
 
 
+class RulesAt:
+    """The rules file as it stood in a commit of the repository of this tool, read with
+    'git show' (no network, nothing written). One read for each commit."""
+
+    def __init__(self, repo):
+        self.repo = repo
+        self.seen = {}
+
+    def read(self, commit):
+        """(the rules, None) or (None, why they cannot be read)."""
+        if commit not in self.seen:
+            self.seen[commit] = self.load(commit)
+        return self.seen[commit]
+
+    def load(self, commit):
+        if not COMMIT_RE.fullmatch(commit):
+            return None, "%s is not a commit" % commit[:80]
+        if not os.path.exists(os.path.join(self.repo, ".git")):
+            return None, "the place of the rules history is not a git repository"
+        command = ["git", "-C", self.repo, "--no-pager", "show", "%s:%s" % (commit, RULES_PATH)]
+        try:
+            done = subprocess.run(command, capture_output=True, timeout=GIT_TIMEOUT_SECONDS)
+        except (OSError, subprocess.TimeoutExpired) as error:
+            return None, "git did not run: %s" % type(error).__name__
+        if done.returncode != 0:
+            return None, "git cannot read %s in commit %s" % (RULES_PATH, commit[:12])
+        try:
+            return yaml.safe_load(done.stdout.decode("utf-8")), None
+        except (yaml.YAMLError, UnicodeDecodeError):
+            return None, "%s in commit %s is not YAML" % (RULES_PATH, commit[:12])
+
+
+def changed_files_of(github, pull):
+    """The changed files of a pull request as dark_category.categorize reads them: ([{'filename': ...}], None)
+    or (None, why). A renamed file counts under both of its names (the old path was changed too)."""
+    try:
+        items = github.get("pulls/%d/files?per_page=100" % pull["number"])
+    except Stop as error:
+        return None, str(error)
+    files = []
+    for item in items:
+        old = item.get("previous_filename") if isinstance(item, dict) else None
+        if not isinstance(item, dict) or type(item.get("filename")) is not str or (old is not None and type(old) is not str):
+            return None, "the list of changed files of the pull request is not in a readable form"
+        files.append({"filename": item["filename"]})
+        if old is not None:
+            files.append({"filename": old})
+    count = pull.get("changed_files")
+    if type(count) is int and count != len(items):
+        return None, "the list of changed files has %d files and the pull request says %d" % (len(items), count)
+    return files, None
+
+
+def category_unknown(why):
+    return {"value": UNKNOWN_START, "use": None, "source": None, "rules_commit": None, "why": why}
+
+
+def category_of_ledger(entry, rules_at):
+    """The category an automatic merge was recorded with, and the commit of the rules that named it. The
+    mark ('dark' or 'candidate') is read from the categories of the rules of that commit."""
+    if "category" not in entry or "category_rules_commit" not in entry:
+        return category_unknown("the ledger record has no category (a record made before it was kept)")
+    name, commit = entry["category"], entry["category_rules_commit"]
+    if not dark_category.is_category_name(name) or type(commit) is not str or not COMMIT_RE.fullmatch(commit):
+        return category_unknown("the category of the ledger record is not in a readable form")
+    row = {"value": name, "use": None, "source": "ledger", "rules_commit": commit}
+    rules, why = rules_at.read(commit)
+    if rules is not None:
+        try:
+            dark_category.check_categories(rules)
+            marks = [c["dark"] for c in rules["categories"] if c["name"] == name]
+        except ValueError as error:
+            marks, why = [], "the categories of the rules of that commit cannot be read (%s)" % str(error)[:200]
+        else:
+            if not marks:
+                why = "the rules of that commit do not list the category"
+    if rules is None or why:
+        row["why"] = "the mark of the category was not read: %s" % why
+    elif marks:
+        row["use"] = "dark" if marks[0] else "candidate"
+    return row
+
+
+def category_value(pull, method, commit, by_pr, github, project, rules_at):
+    """The category of a merged pull request, by the rules that stood at its merge:
+    {'value', 'use', 'source', 'rules_commit'} (and 'why' when a part cannot be read).
+    An automatic merge is read from the ledger of the automatic merges. A merge by the owner is
+    decided here, from its changed files and the rules of the commit that 'rules_commit' names,
+    by dark_category.categorize (the one reading the automatic merge uses). The names of the
+    categories are the rules' own; the two marks for a change that fits none (and a product the
+    rules do not list) are the fixed ones of dark_category.py. Whatever cannot be read is 不明."""
+    if method["value"] == MERGE_AUTO:
+        return category_of_ledger(by_pr[pull["number"]][0], rules_at)
+    if method["value"] != MERGE_HUMAN:
+        return category_unknown("the merge method is not known, so it is not known who names the category")
+    if commit["value"] == UNKNOWN_START:
+        return category_unknown("the rules of the moment of the merge are not known: %s" % commit["why"])
+    rules, why = rules_at.read(commit["value"])
+    if rules is None:
+        return category_unknown("the rules of the moment of the merge cannot be read: %s" % why)
+    try:  # the rules of a commit from before the categories are read as 'no category defined'
+        dark_category.check_categories(rules)
+    except ValueError as error:
+        return category_unknown("the rules of the moment of the merge define no categories this tool can read (%s)"
+                                % str(error)[:200])
+    files, why = changed_files_of(github, pull)
+    if files is None:
+        return category_unknown("the changed files cannot be read: %s" % why)
+    try:
+        name, use = dark_category.categorize(rules, project, files)
+    except ValueError as error:
+        return category_unknown("the changed files cannot be put in a category: %s" % str(error)[:200])
+    return {"value": name, "use": use, "source": "rules", "rules_commit": commit["value"]}
+
+
 def parse_fixes_pr(body):
     """The 'fixes_pr' of the yaml block of a contract issue: ('ok', [pull request numbers]) or
     ('unknown', why). The block is the one ```yaml fence of the body; a body with none or
@@ -1204,7 +1336,8 @@ def later_records_of(pull, config, all_pulls, issues, issues_why):
                                                                       unreadable_contracts=unreadable)}
 
 
-def merged_pulls_value(found, config, all_pulls, by_pr, ledger, issues, issues_why, rules_history):
+def merged_pulls_value(found, config, all_pulls, by_pr, ledger, issues, issues_why, rules_history, github,
+                       project, rules_at):
     """One row for each merged pull request of the contract (a pull request that is not merged has
     no merge method and nothing to be reverted)."""
     rows = []
@@ -1212,9 +1345,11 @@ def merged_pulls_value(found, config, all_pulls, by_pr, ledger, issues, issues_w
         if not pull.get("merged_at"):
             continue
         method = merge_method_of(pull, config, by_pr, ledger)
+        commit = rules_commit_of(pull, *rules_history)
         row = {"pr": pull["number"], "merged_at": stamp(parse_time(pull["merged_at"])),
                "merged_by": login(pull, "merged_by") or UNKNOWN_START,
-               "merge_method": method, "rules_commit": rules_commit_of(pull, *rules_history)}
+               "merge_method": method, "rules_commit": commit,
+               "category": category_value(pull, method, commit, by_pr, github, project, rules_at)}
         row.update(later_records_of(pull, config, all_pulls, issues, issues_why))
         rows.append(row)
     return rows
@@ -1256,6 +1391,7 @@ def measure(args):
     operations, operations_present = read_ai_operations(args.ai_operations or os.path.join(root, AI_OPERATIONS_PATH))
     dark_by_pr, dark_state = read_dark_ledger(args.dark_ledger or os.path.join(root, DARK_LEDGER_PATH), args.project)
     rules_history = read_rules_history(args.rules_repo or root, args.rules_ref or RULES_REF)
+    rules_at = RulesAt(args.rules_repo or root)
     issues, issues_why = read_contract_issues(github)
     contracts = []
     for number in args.issues:
@@ -1278,7 +1414,7 @@ def measure(args):
             "launches": launches_value(found, root, args.project),
             "start": start_value(root, args.project, number),
             "merged_pulls": merged_pulls_value(found, config, pulls, dark_by_pr, dark_state, issues, issues_why,
-                                               rules_history),
+                                               rules_history, github, args.project, rules_at),
             "notes": notes,
         })
     used = sum(len(c["hands"]["excluded_as_ai"]) for c in contracts)
@@ -1369,13 +1505,16 @@ def render(result):
         out.append("- duration: %s, issue created %s, end %s" % (d["state"], d["issue_created"], d["end"]))
         for m in c["merged_pulls"]:
             rules = m["rules_commit"]["value"]
-            out.append("- PR #%d merged %s by %s: %s; rules %s; reverts: %s; fixes: %s" % (
+            category = m["category"]
+            out.append("- PR #%d merged %s by %s: %s; rules %s; category %s%s; reverts: %s; fixes: %s" % (
                 m["pr"], m["merged_at"], m["merged_by"], m["merge_method"]["value"],
                 rules if rules == UNKNOWN_START else rules[:12],
+                category["value"], " (%s)" % category["use"] if category["use"] else "",
                 m["reverts"]["value"] if m["reverts"]["value"] == UNKNOWN_START else len(m["reverts"]["value"]),
                 m["fixes"]["value"] if m["fixes"]["value"] == UNKNOWN_START else len(m["fixes"]["value"])))
             for why in ([m["merge_method"]["why"]] if "why" in m["merge_method"] else []) + (
-                    [m["rules_commit"]["why"]] if "why" in m["rules_commit"] else []) + m["reverts"]["missing"]:
+                    [m["rules_commit"]["why"]] if "why" in m["rules_commit"] else []) + (
+                    [m["category"]["why"]] if "why" in m["category"] else []) + m["reverts"]["missing"]:
                 out.append("- ? merged PR #%d: %s" % (m["pr"], why))
             for x in m["reverts"]["found"]:
                 out.append("- revert of PR #%d: %s" % (m["pr"], ", ".join("%s %s" % (k, v) for k, v in x.items()

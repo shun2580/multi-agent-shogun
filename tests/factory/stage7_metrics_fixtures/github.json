@@ -19,6 +19,9 @@
   "repos/example-owner/demo-app/pulls/6/reviews": [
     {"state": "APPROVED", "user": {"login": "demo-owner"}, "submitted_at": "2026-01-05T01:59:40Z"}
   ],
+  "repos/example-owner/demo-app/pulls/6/files": [
+    {"filename": "tests/ListTest.php", "status": "added"}
+  ],
   "repos/example-owner/demo-app/pulls/6/commits": [
     {"sha": "aaaa000000000000000000000000000000000001"}
   ],

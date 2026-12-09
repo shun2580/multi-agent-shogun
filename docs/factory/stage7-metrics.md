@@ -169,6 +169,7 @@ PR の head だった各 commit について、main のルールセットで必�
 | `merged_by` | 文字 | PR が記す `merged_by` の login。無ければ `"不明"`。 |
 | `merge_method` | 塊 | マージの方法。`value` は `auto`・`human`・`"不明"` のいずれか。`"不明"` の時だけ `why`。下の決め方。 |
 | `rules_commit` | 塊 | マージの時点の規則の commit(下)。`value` は commit(40 桁か 64 桁の 16 進)か `"不明"`。commit の時は `committed_at`(その commit の刻)・`"不明"` の時は `why`。マージの方法に依らず、マージされた PR の全部に出す。 |
+| `category` | 塊 | マージの時点の規則が付ける区分(下)。`value`(区分の名・規則の字そのまま・`"outside_categories"`・`"product_not_in_rules"`・`"不明"`)・`use`(`"dark"`=その時の規則で自動マージが使う区分・`"candidate"`=候補・それ以外は `null`)・`source`(`ledger`・`rules`・`null`)・`rules_commit`(区分を決めた規則の commit・`"不明"` の時は `null`)。読めぬ所があれば `why`。マージされた PR の全部に出す。 |
 | `reverts` | 塊 | この PR を戻した記録(下)。`value`(列・`"不明"`)・`found`(見えた物の列)・`missing`(`"不明"` の訳)。 |
 | `fixes` | 塊 | この PR を指した修正の契約(下)。`value`(列・`"不明"`)・`found`(見えた物の列)・`unreadable_contracts`(`fixes_pr` が読めなんだ後の契約の issue 番号)・`missing`。 |
 
@@ -182,12 +183,25 @@ PR の head だった各 commit について、main のルールセットで必�
 
 login の大文字小文字は問わぬ。台帳は文書の版 1 と 2 を読み(それ以外の版は読めぬ物として `"不明"`。今の台帳の文書の版は 1)、読むだけで書かぬ(`--dark-ledger <file>` で替えられる)。
 
-**マージの時点の規則の commit(`rules_commit`)**: PR をマージした刻の時点で、自動マージの規則(`scripts/factory/dark-rules.yaml`)がどの commit だったかを出す。区分(試験だけ・文書だけ等)は規則が定める物なので、この出力は区分の値を持たず、区分を決める側がこの commit の規則を読んで決める(規則が後で変わっても、過去の PR は当時の規則で読める)。
+**マージの時点の規則の commit(`rules_commit`)**: PR をマージした刻の時点で、自動マージの規則(`scripts/factory/dark-rules.yaml`)がどの commit だったかを出す。区分(試験だけ・文書だけ等)は規則が定める物で、下の `category` がこの commit の規則を読んで決める(規則が後で変わっても、過去の PR は当時の規則で読める)。
 
 - 決め方: 本陣の main(**push した main**=ref `refs/remotes/origin/main`・`--rules-ref` で替えられる)の first-parent の履歴(`git log --first-parent`)のうち、規則の file を変えた commit を新しい順に見て、**コミットの刻がマージの刻以下**の最初の commit。マージの刻と同じ秒の commit は数える(以下)・1 秒でも後の commit は数えぬ。
 - 手元の枝の未 push の commit は数えぬ: 履歴は push した main の ref から辿り、手元の `main` の枝(まだ push せぬ commit を持ちうる)は見ぬ。push のたびにこの ref が進む(push の道具が更新する)ので、main が進んでも過去の刻の commit は変わらず、何度出しても同じ値になる。
 - 履歴の置き場: `--rules-repo <dir>`(既定は `queue/` の根=本陣の repository)。`.git` が無い・ref が無い・git が読めぬ・規則の file を変えた commit がマージの刻以前に 1 つも無い、のいずれでも run は止めず `"不明"` と `why`(頭の `rules_history.why`)を出す。履歴は git の読みだけで、書かず、網にも出ぬ。
 - コミットの刻は、後から付け替えた(rebase 等)commit では実際の入った時と食い違いうる。本陣は main の履歴を書き換えぬ決めなので、この読みはその決めを前提にする。
+
+**区分(`category`)**: その PR が何の変えか(試験だけ・文書だけ・…)を、**マージの時点の規則**で出す。区分の名と、どの区分を自動マージが使うか(`dark: true`)・候補に置くだけか(`dark: false`)は、規則の file(`scripts/factory/dark-rules.yaml` の `categories`)が定める。この道具のコードは区分の名を持たず、規則の字をそのまま出す。区分を決める読みは `scripts/factory/dark_category.py` の `categorize`(自動マージの側と同じ 1 つ)。
+
+- 出所と決める者:
+  - **自動マージ**(`merge_method` が `auto`): 自動マージの台帳(`mandate/dark_ledger.yaml`)の記録の `category` と `category_rules_commit` をそのまま出す(`source: ledger`)。この道具は決めぬ。`use` は、台帳が記す commit の規則の `categories` からその名を探して読む(規則が読めぬか、その名が無ければ `use` は `null` で `why` に訳)。区分の欄が台帳に無い古い記録は `"不明"`(後から補わぬ)。
+  - **人のマージ**(`human`): この道具が決める(`source: rules`)。PR の変えた file(GET `pulls/<n>/files`)と、上の `rules_commit` の commit の規則(`git show <commit>:scripts/factory/dark-rules.yaml`)を `categorize` に渡す。区分を決めた commit は `rules_commit` と同じ物。名を変えた file は古い名も変えた物として渡す(古い名が拒む路でも見逃さぬため)。
+  - **方法が `"不明"` の物**: 台帳が決めるのか規則が決めるのかが分からぬので、`"不明"`。
+- 値:
+  - 規則の区分の名と `use` の印(`dark` か `candidate`)。
+  - 区分に当たらぬ変え(拒む路・種類の無い路・種類の組が合う区分が無い)は `"outside_categories"`、規則がその製品を載せておらねば `"product_not_in_rules"`。この 2 つは `dark_category.py` が持つ固定の字で、`use` は `null`。
+  - **`"不明"`**: その時の規則が読めぬ(`rules_commit` が `"不明"`・commit の規則が読めぬ・YAML でない)・その時の規則に区分の定めが無い(区分を定める前の版の規則。今の規則で読み替えず「定めなし=不明」と読む)・変えた file が読めぬ(GET の失敗・件数が PR の `changed_files` と合わぬ)。`0` や空で埋めず、`why` に訳を書く(run は止めぬ)。
+- 規則が後で区分を増やしても、増える前にマージされた PR の値は変わらぬ(その時の規則の commit で読むため)。新しい区分が出るのは、規則を変えた commit の後にマージされた PR だけ。
+- 区分は表の出力の PR の行にも出す(`category <名> (dark|candidate)`)。
 
 **戻した記録(`reverts[]`・`found` の各行)**: 次の 2 種。
 
@@ -330,7 +344,7 @@ GitHub の記録だけでは、所有者の口座の操作が所有者自身の�
 |----|------|
 | 1 | 最初の版。出力の頭に `schema_version` を入れ、契約の塊に `start`(着手の記録)を足した。 |
 | 2 | 次の 2 つは項目の意味・型を変えるので版を上げた。(1) `hands.hands[].at` を、`message` の手でも受け箱の指示の刻にし、読めねば `null` でなく字 `"不明"` にした(型が「文字か null」から「文字」に)。(2) 一意の ID の元の値を決めた(IDの付く出来事・形・作り方)。加えて、版を上げずに足せる物も同じ版で足した: `rules_version`・`ci`・各回の `id`・`hands.hands[].event_ids`・`hands.excluded_as_ai`・`ai_operations`(AI 操作の記録の読み。`--ai-operations`)・`--count-hands` の `rules_version`。 |
-| 3 | マージ後の修正の指標の材料を足した(契約の塊の `merged_pulls`、頭の `dark_ledger`・`rules_history`・`later_records`、`--dark-ledger`・`--rules-repo`・`--rules-ref`)。項目の消去・意味の変更・型の変更は無い。上の「版を上げぬ時」の定めでは項目を足すだけなら版は上がらぬが、集計の道具が「この出力はマージ後の修正の材料を持つ」と版で言い切れるように、命じられて 3 に上げた。版 2 の読み手は、知らぬ項目を無視すれば版 3 の出力を読める。登録簿の `app_login`(任意の欄・既にある物)を読むようになった。 |
+| 3 | マージ後の修正の指標の材料を足した(契約の塊の `merged_pulls`、頭の `dark_ledger`・`rules_history`・`later_records`、`--dark-ledger`・`--rules-repo`・`--rules-ref`)。項目の消去・意味の変更・型の変更は無い。上の「版を上げぬ時」の定めでは項目を足すだけなら版は上がらぬが、集計の道具が「この出力はマージ後の修正の材料を持つ」と版で言い切れるように、命じられて 3 に上げた。版 2 の読み手は、知らぬ項目を無視すれば版 3 の出力を読める。登録簿の `app_login`(任意の欄・既にある物)を読むようになった。 同じ版 3 に、マージの時点の規則が付ける区分 `merged_pulls[].category` を足した(出所は台帳か規則・commit・ダークの印。項目を足すだけで、消去・意味の変更・型の変更が無いので、上の「版を上げぬ時」の定めにより 3 のまま。読み手は知らぬ項目を無視できる)。 |
 
 ## 規則の版の履歴
 
