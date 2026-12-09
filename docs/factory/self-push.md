@@ -179,7 +179,7 @@ bash scripts/self_push.sh --dry-run --cmd=<cmd の id> --purpose="<日本語の�
 
 殿は押さない。
 
-1. 家老: 手元の main の未 push の commit が、軍師の点検を通った区切りであることを確かめる。点検の済んでいない commit があれば、点検を済ませてから進む
+1. 家老: 手元の main の未 push の commit(`git rev-list origin/main..main` の 1 本ずつ)が、軍師の点検が PASS した task の commit であることを、軍師の報告(`queue/reports/gunshi_report_*.yaml`)と照らして確かめる。他の cmd が動いておっても、その cmd の commit が範囲に無ければ押してよい。点検の済んでいない・FAIL の commit が 1 本でもあれば、点検を済ませてから進む(手順は `instructions/karo.md` の Local additions 23)
 2. 家老: (b) の `--dry-run` で一覧の数と判定を見る。数は `git rev-list --count origin/main..main` と合うこと
 3. 家老: `bash scripts/self_push.sh --cmd=<cmd の id> --purpose="<日本語の目的 1 行>"`(守りの file の当たりがあれば `--lord-decision="<殿の決め>"` も)
 4. 見る物: 終了コード 0、終わりの `self_push: pushed N commits`、殿の端末に届く ntfy の知らせ 1 通(反映の行と比べの頁の URL。当たりがあれば ⚠ と殿の決めの行も)、`git rev-list --count origin/main..main` が 0(押した後に増えた commit があればその数)

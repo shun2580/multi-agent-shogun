@@ -56,7 +56,7 @@ GitHub など外部のサービスの使い方は、業界標準のベストプ�
 - pane の止まりは見張り役が拾う。契約の止まりは `escalated` のラベルを付け、将軍が PR のリンクを添えて殿へ上げる。CI の失敗と `ai-review` の否は足軽へ戻す。ntfy は急ぎの時だけ(殿の裁定、cmd_358、2026-12-02)(2026-12-03 改め: `escalated` の契約は将軍が受けて推しの道で決め、殿へ上げるのは「殿の判断を仰ぐ 6 つ」の項に当たる時と割れた時だけ)
 - 本陣の push を陣に任せる(殿の決め、cmd_362、2026-12-03)。これは**守りを緩める変更**で、2026-12-01 の「殿の push の流れのまま」を改める。訳: 殿は中身を見ずに押すだけになっていて、殿の push は関門として働いていなかった
   - 任せるのは本陣(将軍環境リポジトリ multi-agent-shogun)の main への fast-forward の push だけ。身元は GitHub App `shun2580-factory-bot`。他のリポジトリの push・公開の扱いは変えない。force push などの禁(D003)も変えない
-  - push するのは軍師の点検が通った区切りだけ。cmd を閉じる時、軍師の QC がすべて PASS の後に、家老が `scripts/self_push.sh` を呼ぶ
+  - push するのは軍師の点検が通った区切りだけ。cmd を閉じる時、軍師の QC がすべて PASS の後に、家老が `scripts/self_push.sh` を呼ぶ。区切りの見方は 2026-12-10 に cmd ごとへ改めた(殿の命 factory133 の ■3、cmd_433): 押す範囲(`--dry-run` の一覧 = `origin/main..main`)の commit が 1 本残らず軍師の PASS した task の commit である時に押し、他の cmd が動いておっても、その cmd の commit が範囲に無ければ押してよい。PASS の済まぬ・FAIL の commit が範囲に 1 本でもあれば押さぬ(守りは緩めぬ)。同じ file を触る cmd が並び、まとめて押さざるを得ぬ時は、その訳を `lord_reports` に 1 行書く。機械の検め(`self_push.sh`)は足さず、運びと家老の確かめに置く(`self_push.sh` は区切りを読まず、範囲の commit が点検済みかは家老が軍師の報告と照らす)
   - push のたびに、押した commit の一覧(hash と題)を ntfy で殿へ知らせる(2026-12-04 改め: 知らせは 1 通にし、反映した cmd と目的・守りの file に当たる時の ⚠ と殿の決め・GitHub の比べの頁の URL を載せ、commit の題の一覧は外す。殿の命、cmd_379)
   - 本陣はファクトリーの製品ではない。契約・PR・AI レビューに載せない。登録簿(`config/projects.yaml`)の印は `push_via_app: true` と `leak_scan: true` で、`factory` は付けない。内部語の関門は本陣の push にも効かせる
   - 内部語の関門には本陣だけの例外を置く(殿の決め S-60、2026-12-03。**守りを緩める変更**)。家の路・利用者名・host の名の当たりでは止めず、試験の偽の token 2 件の追加行だけを路と指紋(sha256)の組で通す。語の一覧と、ほかの本物の形の token の検査は効く。他のリポジトリの扱いは変わらない
@@ -134,7 +134,7 @@ GitHub など外部のサービスの使い方は、業界標準のベストプ�
   - 雛形の既定へ写した: `templates/factory-product/ruleset-ctr.json` と ADD-PRODUCT.md の 2-5。新しい製品も `ruleset-main.json` と並べて作る
   - 殿が契約の枝を force したい時の手順: 画面の Rulesets で `ctr-no-force` を一時に Disabled にする → force する → すぐ Active に戻す → 戻したかを `GET {r}/rulesets` で照らす(Active と `include` が `refs/heads/ctr-*`)。Disabled の間は App の身元の force も通るゆえ、短く済ませる
 - peak-sim の契約は基盤の確かめに要る時だけ起こす(殿の命 factory84、2026-12-06 23:15、journal の同日の RULE 行、cmd_397)。殿の一番の目的は基盤(将軍のソフトウェアファクトリー化)で、peak-sim は検証の場。測りのための契約は小さくし、基盤の確かめの試しの契約は本文の頭に「何の基盤の確かめか」を書く
-- 本陣の push の関門の上限(未 push 200 本)は変えず、溜めぬ運びで済ます(将軍の決め S-93、2026-12-06、後から殿が覆せる。cmd_401)。200 本を超えると関門で止まり、抜けるのに殿の手が要る。家老は軍師の QC が PASS した cmd ごとに `scripts/self_push.sh` を回し、50 本超えの知らせが出たら滞りを確かめる
+- 本陣の push の関門の上限(未 push 200 本)は変えず、溜めぬ運びで済ます(将軍の決め S-93、2026-12-06、後から殿が覆せる。cmd_401)。200 本を超えると関門で止まり、抜けるのに殿の手が要る。家老は軍師の QC が PASS した cmd ごとに `scripts/self_push.sh` を回し(他の cmd が動いておっても、範囲が全て PASS の commit なら押す。2026-12-10 の改め・cmd_433)、50 本超えの知らせが出たら滞りを確かめる
 - 殿の決め factory89(2026-12-07 14:05、「①可 ②可 ③A」、`lr_20261207_125430_4247` への返事、journal の同日の DECISION 行、cmd_395・cmd_396・cmd_409。「殿の判断を仰ぐ 6 つ」の 3・6)
   - ① 書き手の App `shun2580-factory-bot` に Workflows を Read and write で付ける(Administration は付けぬ)。済 2026-12-07: 画面の Claude が付与と導入先の承認(factory90)、陣の GET で `workflows: write` あり・`administration` 無し、殿の sudo 1 度で発行の script(`issue-token`)と ③ を据え付け(19:55〜19:56、家老が実の file で照らし)。確かめは「App に Workflows の権限を付ける前の確かめ」の節
   - ② 段階 8 の旗を on にしてよい。順は ① と ③ の据え付けの後。最初の 1 件と 10 件に 1 件の抜き取りは画面の Claude が読む(殿の手にせぬ)。状態は「段階と受け入れ条件」の 8
