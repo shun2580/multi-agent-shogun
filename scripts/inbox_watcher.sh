@@ -640,11 +640,19 @@ try:
     # Persona re-establishment on /clear is handled by SessionStart hook
     # (scripts/session_start_hook.sh, matcher=clear). Auto-recovery message only
     # ensures task resumption after the /clear inbox nudge is consumed.
-    msg = {
-        "content": (
+    # The coordinator has no task file (queue/tasks/karo.yaml does not exist): point it at its state file instead.
+    if agent_id == "karo":
+        recovery_text = (
+            "[auto-recovery] /clear 後の再着手通知。"
+            "queue/karo_state.yaml と queue/inbox/karo.yaml を再読し、動いている cmd を再開せよ。"
+        )
+    else:
+        recovery_text = (
             f"[auto-recovery] /clear 後の再着手通知。"
             f"queue/tasks/{agent_id}.yaml を再読し、assigned タスクを即時再開せよ。"
-        ),
+        )
+    msg = {
+        "content": recovery_text,
         "from": "inbox_watcher",
         "id": f"msg_auto_recovery_{now.strftime('%Y%m%d_%H%M%S')}_{uuid.uuid4().hex[:8]}",
         "read": False,
@@ -1264,12 +1272,21 @@ _wk_startup_prompt_text() {
         t=$(get_startup_prompt "$AGENT_ID" 2>/dev/null || true)
     fi
     if [[ -z "$t" ]]; then
-        # cmd_317 C1(K317-3): 短い文。旧い 330 字の文は 52 桁の pane で 8 行に折り返して `↑ 1 more` に畳まれ、入力欄の頭の ❯ が画面から消えて
-        #   口上の Enter を控え(KEY-WITHHELD screen=undetermined)、末尾の `Keep working` が lib/agent_status.sh の働き中の目印(Working)に
-        #   合って /clear も見送られていた。ゆえに (1) 52 桁で折り返しても WK_PROMPT_WINDOW(7 行)に収まる長さ (2) 働き中の目印の語
-        #   (Working・Thinking・Planning・Sending 等)を含まぬ字、に保つ。手順の詳細は CLAUDE.md が自動で読まれるのでそこにある
-        #   (lib/cli_adapter.sh の get_startup_prompt の注)。get_startup_prompt が別の字を返す CLI(codex)はそちらのまま。
-        t="Session Start: identify yourself (tmux @agent_id), read queue/tasks/${AGENT_ID}.yaml and queue/inbox/${AGENT_ID}.yaml (mark read:true), then do the task to completion."
+        # The prompt stays a short sentence that only says "read your own task file". Self-identification, the inbox steps and the
+        # persona come from CLAUDE.md and the SessionStart hook. Why short: an older 330-character sentence wrapped to 8 rows in a
+        # 52-column pane and folded into `↑ 1 more`, so the input box's leading ❯ vanished from the screen (KEY-WITHHELD
+        # screen=undetermined); its tail `Keep working` also matched the busy marker in lib/agent_status.sh (Working) and the
+        # /clear was withheld. The narrowest pane now is 49 columns (45 is the figure to design for). Wrapped at 39 columns (45 minus
+        # 2 for the leading "❯ " and 4 of slack), the prompt must stay within 3 rows: input rows + the bottom rule + up to 3 status
+        # rows then fit WK_PROMPT_WINDOW (7 rows). Test T-KG-C1e wraps every agent's sentence at 39 columns to show it.
+        # Keep (1) a length that fits 3 rows of 39 columns, (2) no busy-marker words (Working, Thinking, Planning, Sending ...).
+        # A CLI whose get_startup_prompt returns its own sentence (codex) keeps that one (also within 3 rows).
+        # A seat with no task file (karo, shogun) must not point at a missing file: read the state file / own inbox instead.
+        case "$AGENT_ID" in
+            karo)   t="Session Start: read queue/karo_state.yaml and queue/inbox/karo.yaml." ;;
+            shogun) t="Session Start: read queue/inbox/${AGENT_ID}.yaml." ;;
+            *)      t="Session Start: read queue/tasks/${AGENT_ID}.yaml and do the task." ;;
+        esac
     fi
     printf '%s' "$t"
 }

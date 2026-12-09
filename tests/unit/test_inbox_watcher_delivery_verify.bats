@@ -37,7 +37,7 @@ NEW_WATCHER="${DV_WATCHER_UNDER_TEST:-$SCRIPT_DIR/scripts/inbox_watcher.sh}"   #
 #   get_startup_prompt をこの文へ差し替えて(write_preamble の KG_LONG_PROMPT)走らせる。実画面の写し(足軽3・6)にも残っている字。
 SP9="Session Start — do ALL of this in one turn, do NOT stop early: 1) tmux display-message to identify yourself. 2) Read queue/tasks/ashigaru9.yaml. 3) Read queue/inbox/ashigaru9.yaml, mark read:true. 4) Read context_files. 5) Execute the assigned task to completion — edit files, run commands, write reports. Keep working until done."
 # cmd_317 C1 で短くした今の既定の文(足軽9用)。T-DV-B1 が、差し替え無しの新版が実際に打つ文と一致することを確かめる
-SP9_NEW="Session Start: identify yourself (tmux @agent_id), read queue/tasks/ashigaru9.yaml and queue/inbox/ashigaru9.yaml (mark read:true), then do the task to completion."
+SP9_NEW="Session Start: read queue/tasks/ashigaru9.yaml and do the task."
 
 setup() {
     WORK="$BATS_TEST_TMPDIR/w"
@@ -515,7 +515,7 @@ recover_line() { grep '\[DELIVERY-RECOVER\]' "$1" | tail -1; }
     [[ "$sent" == *"$seen"* ]]
 }
 
-@test "T-DV-B1b: cmd_317 C1 — 差し替え無しの新版が打つ口上は短い既定の文 SP9_NEW と一致し、折り返さぬ幅 200 の画面でも 52 桁でも入力欄の字として読める" {
+@test "T-DV-B1b: 差し替え無しの新版が打つ口上は短い既定の文 SP9_NEW(自分の task の file を読め、とだけ言う)と一致し、折り返さぬ幅 200 の画面でも読める" {
     install_watcher "$NEW_WATCHER"
     FB_W=200 start_box
     write_port_driver

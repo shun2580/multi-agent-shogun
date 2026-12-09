@@ -70,6 +70,9 @@ pgrep() { return 1; }
 sleep() { :; }
 export -f tmux timeout pgrep sleep
 source "$FZ_WATCHER"
+# The fixture is a capture taken while an earlier, longer startup sentence sat on the input line. The screen-reading
+# logic is what is under test, so the sentence the watcher compares against is the one that was on that screen.
+_wk_startup_prompt_text() { printf '%s' "Session Start: identify yourself (tmux @agent_id), read queue/tasks/${AGENT_ID}.yaml and queue/inbox/${AGENT_ID}.yaml (mark read:true), then do the task to completion."; }
 set -euo pipefail
 EOF
     screen_frozen

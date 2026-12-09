@@ -1083,7 +1083,7 @@ prompt_screen() {
     start_pane fxfile claude "$WORK/prompt_screen.txt"
     run_snippet '_wk_classify empty; echo "PROMPT=${WK_PROMPT_TEXT:0:20}"; echo "CLASS=$WK_CLASS_RESULT"'
     echo "$output"
-    [[ "$output" == *"PROMPT=Session Start: ident"* ]]
+    [[ "$output" == *"PROMPT=Session Start: read"* ]]
     stop_pane
     # 旧い文: 同じ幅で折り返すと ❯ が窓の外へ出て、入力欄が見えぬ(PROMPT 空)
     prompt_screen "$oldt" 46
@@ -1093,7 +1093,7 @@ prompt_screen() {
     [[ "$output" == *"PROMPT=[]"* ]]
 }
 
-@test "T-KG-C1b: 回復の文は働き中の目印(lib/agent_status.sh の字による目印)を含まず、手順の中身(自己識別・task YAML・inbox・最後まで)を落とさぬ" {
+@test "T-KG-C1b: 回復の文は働き中の目印(lib/agent_status.sh の字による目印)を含まず、自分の task の file を読めと言う" {
     install_watcher "$NEW_WATCHER"
     start_pane idle
     run_snippet 'printf "%s" "$(_wk_startup_prompt_text)"'
@@ -1108,13 +1108,76 @@ prompt_screen() {
     run bash -c 'source "'"$WORK"'/lib/agent_status.sh"; export TMUX_TMPDIR="'"$WORK"'/tmux"; unset TMUX TMUX_PANE; agent_is_busy_check bgt:0.0 claude; echo "rc=$?"'
     echo "$output"
     [[ "$output" == *"rc=1"* ]]
-    # 中身: 自己識別・自分の task YAML・inbox・最後まで
-    [[ "$t" == *"Session Start"* ]]
-    [[ "$t" == *"@agent_id"* ]]
-    [[ "$t" == *"queue/tasks/ashigaru9.yaml"* ]]
-    [[ "$t" == *"queue/inbox/ashigaru9.yaml"* ]]
-    [[ "$t" == *"mark read:true"* ]]
-    [[ "$t" == *"to completion"* ]]
+    # 中身: 自分の task の file を読めとだけ言う(自己識別・inbox の手順は CLAUDE.md と SessionStart hook が持つ)
+    [[ "$t" == "Session Start: read queue/tasks/ashigaru9.yaml and do the task." ]]
+}
+
+# T-KG-C1e: 最も狭い pane(設計の幅 45 桁。実測は 49 桁の列がある・窓の幅で変わる)でも、全ての席の口上が入力欄の見える行に収まる。
+#   入力欄の 1 行目の「❯ 」の 2 桁と余白 4 桁を引いた 39 桁で折り返し、(1) 3 行以内 (2) 下の罫線と状態行 3 行を足しても WK_PROMPT_WINDOW(7)の中に
+#   入力欄の頭の ❯ が残る (3) 枠で読む wk_input_box が ours と読み・`↑ N more` に畳まれぬ (4) 働き中の目印の語を含まぬ、を示す。
+#   席は karo・ashigaru1〜7・gunshi・shogun の全て。既定の字と、別の字を返す CLI(codex)の字の両方。
+NARROW_FOLD=39
+ALL_SEATS="karo ashigaru1 ashigaru2 ashigaru3 ashigaru4 ashigaru5 ashigaru6 ashigaru7 gunshi shogun"
+
+prompt_screen3() {   # prompt_screen3 <文> <幅> — 状態行 3 行(許す上限)の入力欄の画面
+    local text="$1" width="$2" first=1 line
+    local RULE='────────────────────────────────────────────────────'
+    {
+        printf '%s\n' "$RULE"
+        while IFS= read -r line; do
+            if [ "$first" = 1 ]; then printf '❯ %s\n' "$line"; first=0; else printf '  %s\n' "$line"; fi
+        done < <(printf '%s' "$text" | fold -s -w "$width")
+        printf '%s\n  ⏵⏵ bypass permissions on (shift+tab to cycle)\n  Context: 0%% used\n  Session: 0%% used\n' "$RULE"
+    } > "$WORK/prompt_screen.txt"
+}
+
+@test "T-KG-C1e: 全ての席の口上は最も狭い pane(39 桁で折る)で 3 行以内・入力欄の頭の ❯ が窓に残り・枠で ours と読め・働き中の目印を含まぬ(既定の字と codex の字)" {
+    install_watcher "$NEW_WATCHER"
+    start_pane idle
+    local seat variant text rows
+    local -a TEXTS=()
+    for variant in default codex; do
+        for seat in $ALL_SEATS; do
+            if [ "$variant" = codex ]; then
+                run_snippet 'get_cli_type() { echo codex; }; AGENT_ID='"$seat"'; printf "%s" "$(_wk_startup_prompt_text)"'
+            else
+                run_snippet 'AGENT_ID='"$seat"'; printf "%s" "$(_wk_startup_prompt_text)"'
+            fi
+            text="$output"
+            [ -n "$text" ]
+            rows=$(printf '%s' "$text" | fold -s -w "$NARROW_FOLD" | grep -c '')
+            echo "$variant $seat: ${#text} 字・${rows} 行: $text"
+            [ "$rows" -le 3 ]
+            # 働き中の目印の語を含まぬ
+            if printf '%s' "$text" | grep -qiE '(Working|Thinking|Planning|Sending|task is in progress|Compacting conversation|thought for|思考中|考え中|計画中|送信中|処理中|実行中)'; then false; fi
+            if printf '%s' "$text" | grep -qiE 'esc to|background terminal running'; then false; fi
+            TEXTS+=("$variant|$seat|$text")
+        done
+    done
+    stop_pane
+    # task の file が無い席は、無い file を指さぬ
+    local t
+    for t in "${TEXTS[@]}"; do
+        case "$t" in
+            default\|karo\|*) [[ "$t" != *"queue/tasks/karo.yaml"* ]]; [[ "$t" == *"queue/karo_state.yaml"* ]] ;;
+        esac
+        case "$t" in
+            default\|shogun\|*) [[ "$t" != *"queue/tasks/shogun.yaml"* ]] ;;
+        esac
+    done
+    # 画面で読む: 全文を 39 桁で折って入力欄に置いた画面を、窓の読み(_wk_classify)と枠の読み(wk_input_box)の両方で読む
+    local v s body
+    for t in "${TEXTS[@]}"; do
+        v="${t%%|*}"; s="${t#*|}"; s="${s%%|*}"; body="${t#*|*|}"
+        prompt_screen3 "$body" "$NARROW_FOLD"
+        start_pane fxfile claude "$WORK/prompt_screen.txt"
+        run_snippet '_wk_classify empty; echo "PROMPT=[${WK_PROMPT_TEXT:0:16}]"; _wk_classify pending; echo "PENDING_PROMPT=[${WK_PROMPT_TEXT:0:16}]"; wk_input_box "$(printf "%s" "'"$body"'")" >/dev/null; echo "BOX=$WK_BOX_CLASS scrolled=$WK_BOX_SCROLLED rows=$WK_BOX_ROWS why=$WK_BOX_WHY"'
+        echo "$v $s: $output"
+        [[ "$output" == *"PROMPT=[Session Start: "* ]]
+        [[ "$output" == *"PENDING_PROMPT=[Session Start: "* ]]
+        [[ "$output" == *"BOX=ours scrolled=0 "* ]]
+        stop_pane
+    done
 }
 
 @test "T-KG-C1c: 別の字を返す CLI(codex)の口上は変えぬ — get_startup_prompt の字がそのまま使われる" {

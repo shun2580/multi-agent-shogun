@@ -642,7 +642,7 @@ get_model_display_name() {
 
 # get_startup_prompt(agent_id)
 # CLIが初回起動時に自動実行すべき初期プロンプトを返す
-# Codex CLI: [PROMPT]引数として渡す（サジェストUI停止問題の根本対策）
+# Codex CLI: [PROMPT]引数として渡す（サジェストUI停止問題の根本対策）。字は最も狭い pane(39桁で折って3行以内)に収める
 # Claude Code: 空（CLAUDE.md自動読込でSession Start手順が起動）
 # Copilot/Kimi: 空（今後対応）
 # OpenCode: 空（.opencode/agents/が自動読込）
@@ -653,7 +653,7 @@ get_startup_prompt() {
 
     case "$cli_type" in
         codex)
-            echo "Session Start — do ALL of this in one turn, do NOT stop early: 1) tmux display-message -t \"\$TMUX_PANE\" -p '#{@agent_id}' to identify yourself. 2) Read queue/tasks/${agent_id}.yaml. 3) Read queue/inbox/${agent_id}.yaml, mark read:true. 4) Read files listed in context_files. 5) Execute the assigned task to completion — edit files, run commands, write reports. Keep working until the task is done."
+            echo "Session Start: identify yourself (tmux @agent_id), then read queue/tasks/${agent_id}.yaml."
             ;;
         *)
             echo ""
