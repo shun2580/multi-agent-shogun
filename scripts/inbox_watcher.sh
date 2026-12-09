@@ -278,7 +278,7 @@ HELD_RESENDING=0    # 1 = a pending command is being resent (its failure is repo
 #                                   ※ 実機未確認: 既定値は模擬画面(偽ペイン)で確かめたもの。実 Claude Code の確認画面の文言は未確認。
 #   confirm_repeat_notify_minutes   同じ確認画面が続く間の再通知間隔(既定30分)。確認画面と判じたときは待たず即時に1回知らせる。
 # 画面の窓: WK_PROMPT_WINDOW 行(空行除く)の中の最後の入力欄を『入力欄』とみなす。
-_BUSYGUARD_CONFIRM_RE_DEFAULT='Esc to cancel|Do you want to |\(y/n\)|\[Y/n\]|\[y/N\]|[0-9]+\.[[:space:]]+(Yes|No)([[:space:]]|,|$)|Press Enter to|Enter to confirm'
+_BUSYGUARD_CONFIRM_RE_DEFAULT='Esc to cancel|Do you want to |\(y/n\)|\[Y/n\]|\[y/N\]|^[[:space:]]*((❯|›|>|│|┃|\|)[[:space:]]*)*[0-9]+\.[[:space:]]+(Yes|No)([[:space:]]|,|$)|Press Enter to|Enter to confirm'
 _read_busy_guard_regex() {
     # 文字列値をそのまま(YAMLのパース結果として)出す。空・誤記・読めぬときは何も出さない(呼び側で既定へ)。
     "$SCRIPT_DIR/.venv/bin/python3" -c "

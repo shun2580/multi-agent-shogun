@@ -101,6 +101,12 @@ case "$mode" in
   custom)     printf 'Proceed with deletion? [Ok/Cancel]\n' ;;
   quote)      printf 'the agent quoted: Do you want to proceed?\n ❯ 1. Yes\n   2. No\n  Esc to cancel\n(end of quote)\n✻ Working… (3s)\n  ⏵⏵ bypass permissions on · esc to interrupt\n' ;;
   idle_quote) printf 'the agent quoted: Do you want to proceed?\n 1. Yes\n 2. No\nEsc to cancel\n(end of quote)\nあとは報告を書くだけである。\n報告は queue/reports に置いた。\n\n%s\n❯ \n%s\n  ⏵⏵ bypass permissions on (shift+tab to cycle)\n' "$RULE" "$RULE" ;;
+  prose_no)   printf '⏺ 報告を処理した。approve #8. No messages are unread.\n\n%s\n❯ \n%s\n  ⏵⏵ bypass permissions on (shift+tab to cycle)\n' "$RULE" "$RULE" ;;
+  prose_yes)  printf '⏺ 確認した。see item 3. Yes means done, 4. No means redo.\n\n%s\n❯ \n%s\n  ⏵⏵ bypass permissions on (shift+tab to cycle)\n' "$RULE" "$RULE" ;;
+  prose_noprompt) printf '⏺ approve #8. No messages are unread.\n' ;;
+  choices_bare) printf ' 1. Yes\n 2. No\n' ;;
+  choices_marked) printf ' ❯ 1. Yes\n   2. No, and tell Claude what to do differently\n' ;;
+  choices_box) printf '╭──────────────────────╮\n│ ❯ 1. Yes            │\n│   2. No             │\n╰──────────────────────╯\n' ;;
   suggest)    printf '%s\n❯ Try "fix lint errors"\n%s\n  ⏵⏵ bypass permissions on (shift+tab to cycle)\n' "$RULE" "$RULE" ;;
   typing)     printf '%s\n❯ hello wor\n%s\n  ⏵⏵ bypass permissions on (shift+tab to cycle)\n' "$RULE" "$RULE" ;;
   typed_long) printf '%s\n❯ Session Start — do ALL of this in one turn, do NOT stop early: 1) tmux display-message to\n  identify yourself. 2) Read queue/tasks/ashigaru9.yaml. 3) Read queue/inbox/ashigaru9.yaml.\n  4) Read context_files. 5) Execute the assigned task to completion.\n%s\n  ⏵⏵ bypass permissions on (shift+tab to cycle)\n' "$RULE" "$RULE" ;;
@@ -280,6 +286,44 @@ keys_enter() { grep -c -P '^KEY\t1\t' "$KEYLOG" || true; }
     rm -f "$WORK/flags/shogun_idle_ashigaru9"
     run_snippet 'wk_pane_ready empty && echo READY || echo "NOT_READY($WK_LAST_CLASS)"'
     echo "flag=なし idle: $output"
+    echo "$output" | grep -qx "READY"
+}
+
+@test "T-KG-C8: 文の中の「数字. No / 数字. Yes」(例『approve #8. No messages…』)は確認画面と判じず、行の頭の選択肢(1. Yes / 2. No・❯ 印つき・枠内)は今どおり confirm" {
+    # 文の中の数字つき No/Yes + 待機の入力欄 → idle(送ってよい)。入力欄が見えぬ画面でも confirm にならぬ
+    [ "$(class_of prose_no)" = idle ]
+    [ "$(class_of prose_yes)" = idle ]
+    [ "$(class_of prose_noprompt)" = undetermined ]
+    # 行の頭の選択肢は、確認の文言(Do you want to / Esc to cancel)が無くても confirm のまま
+    [ "$(class_of choices_bare)" = confirm ]
+    [ "$(class_of choices_marked)" = confirm ]
+    [ "$(class_of choices_box)" = confirm ]
+    # 実機型の確認画面(❯ 1. Yes / 2. No + Esc to cancel)も今どおり
+    [ "$(class_of confirm)" = confirm ]
+    [ "$(class_of confirm2)" = confirm ]
+}
+
+@test "T-KG-C8b: 直す前の式(行の頭に限らぬ)は文の中の「8. No」を confirm と取り違える — 直した式との違いを同じ画面で示す" {
+    old_re='Esc to cancel|Do you want to |\(y/n\)|\[Y/n\]|\[y/N\]|[0-9]+\.[[:space:]]+(Yes|No)([[:space:]]|,|$)|Press Enter to|Enter to confirm'
+    new_re=$(grep -m1 '^_BUSYGUARD_CONFIRM_RE_DEFAULT=' "$NEW_WATCHER" | sed "s/^_BUSYGUARD_CONFIRM_RE_DEFAULT='//; s/'\$//")
+    [ -n "$new_re" ]
+    line='⏺ 報告を処理した。approve #8. No messages are unread.'
+    printf '%s\n' "$line" | grep -qiE -- "$old_re"
+    ! printf '%s\n' "$line" | grep -qiE -- "$new_re"
+    # C ロケールでも同じ(多バイトの印を括弧式に入れず、選び合わせで書いてあるため)
+    ! printf '%s\n' "$line" | LC_ALL=C grep -qiE -- "$new_re"
+    for sel in ' ❯ 1. Yes' '   2. No' '   3. No, and tell Claude' '│ ❯ 1. Yes │' '> 1. Yes' '1. Yes'; do
+        printf '%s\n' "$sel" | LC_ALL=C grep -qiE -- "$new_re"
+        printf '%s\n' "$sel" | LC_ALL=C.UTF-8 grep -qiE -- "$new_re"
+    done
+}
+
+@test "T-KG-C8c: 文の中の「数字. No」が見えていても、待機の画面には起こしの合図を送る(止まらぬ)" {
+    install_watcher "$NEW_WATCHER"
+    start_pane prose_no
+    run_snippet 'wk_pane_ready empty && echo READY || echo "NOT_READY($WK_LAST_CLASS)"'
+    echo "$output"
+    stop_pane
     echo "$output" | grep -qx "READY"
 }
 
