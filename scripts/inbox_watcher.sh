@@ -1527,7 +1527,7 @@ _dv_report() {
     fi
     local sent=0 karo_msg lord_msg
     karo_msg="見張り役より: ${AGENT_ID}への送りが入力欄に残ったまま直らぬ(${result}・C-u ${cu}回)。キーはこれ以上送らぬ。画面を読み(読むだけ)、S-53 で人の手を入れてよい。journal 用の 1 行: ${jl}"
-    lord_msg="🚨 ${AGENT_ID}の入力欄に送りが残ったまま直らぬ(${WK_PORT:-?}・${result}・残り「${head}」)。家老へ inbox で知らせた"
+    lord_msg="🚨 ${AGENT_ID}の入力欄に送りが残ったまま直りません(${WK_PORT:-?}・${result}・残り「${head}」)。家老へ inbox で知らせました"
     if _dv_karo_inbox "$karo_msg"; then sent=1; fi
     if _dv_lord_ntfy "$result" "$lord_msg"; then sent=1; fi
     if [ "$sent" -eq 1 ]; then _dv_stamp_cfg; BG_DV_IMM=$now; _bg_save; fi
@@ -1838,7 +1838,7 @@ _dv_tick() {
         fi
     fi
     if [ "$do_lord" -eq 1 ]; then
-        if _dv_lord_ntfy foreign "⏳ ${AGENT_ID}の入力欄に送られぬ字が${mins}分残っている(${label}・未読${unread}件・残り「${head}」)。キーは送っていない"; then
+        if _dv_lord_ntfy foreign "⏳ ${AGENT_ID}の入力欄に送られていない字が${mins}分残っています(${label}・未読${unread}件・残り「${head}」)。キーは送っていません"; then
             _bg_load; BG_DV_LORD_SENT=$now; _bg_save
         fi
     fi
@@ -2950,7 +2950,7 @@ lord_reports_tick() {
             _wk_classify empty
             WK_ALLOW_LR_NUDGE=0
             if [ "$WK_CLASS_RESULT" = idle ]; then
-                if _bg_notify lord_reports "🚨 将軍への報告が${mins}分読まれておらぬ(${#aged[@]}件)"; then
+                if _bg_notify lord_reports "🚨 将軍への報告が${mins}分読まれていません(${#aged[@]}件)"; then
                     for id in "${aged[@]}"; do BG_LR_NTFY[$id]=$now; done
                     BG_LR_NTFY_ATTEMPT=0
                 else
@@ -3149,7 +3149,7 @@ shogun_inbox_guard_tick() {
             if [ "$due" -eq 1 ] && { [ "$BG_SI_ATTEMPT" -eq 0 ] || [ $((now - BG_SI_ATTEMPT)) -ge "$BUSYGUARD_RETRY_SEC" ]; }; then
                 local amins=$((age / 60))
                 echo "[$(date)] [SHOGUN-GUARD] notify unread=${SI_UNREAD} oldest_for=${amins}m" >&2
-                if _bg_notify shogun_inbox "🚨 将軍の受信箱の未読が${amins}分残っておる(${SI_UNREAD}件)"; then
+                if _bg_notify shogun_inbox "🚨 将軍の受信箱の未読が${amins}分残っています(${SI_UNREAD}件)"; then
                     [ "$BG_SI_EP_FIRST" -eq 0 ] && BG_SI_EP_FIRST=$oldest
                     BG_SI_NOTIFIED=$now; BG_SI_ATTEMPT=0
                 else
@@ -3367,7 +3367,7 @@ _st_tick() {
             BG_ST_RUN_FIRST=0; BG_ST_NTFY_SENT=0; BG_ST_NTFY_ATTEMPT=0
         elif { [ "$BG_ST_NTFY_SENT" -eq 0 ] || [ "$((now - BG_ST_NTFY_SENT))" -ge "$((BUSYGUARD_REPEAT_MIN * 60))" ]; } \
              && { [ "$BG_ST_NTFY_ATTEMPT" -eq 0 ] || [ "$((now - BG_ST_NTFY_ATTEMPT))" -ge "$BUSYGUARD_RETRY_SEC" ]; }; then
-            msg="💤 ${AGENT_ID}が task ${tid} 未完了のまま待機している(${mins}分。本人へ送った inbox が未読のまま動かぬ)。裏の処理の状態を確かめてほしい"
+            msg="💤 ${AGENT_ID}が task ${tid} 未完了のまま待機しています(${mins}分。本人へ送った inbox が未読のまま動きません)。裏の処理の状態を確かめてください"
             echo "[$(date)] [STALLED-TASK] stage2 agent=$AGENT_ID task=$tid stalled_for=${mins}m stage1=$s1 — 殿へ ntfy する" >&2
             BG_ST_NTFY_ATTEMPT=$now
             if _bg_notify stalled "$msg"; then BG_ST_NTFY_SENT=$now; fi
@@ -3709,7 +3709,7 @@ _ai_silence_notify() {
     done <<< "$lines"
     [ "$extra" -gt 0 ] && part="${part}、ほか${extra}件"
     hours=$((silent_sec / 3600))
-    msg="🔇 陣は ${hours} 時間 lord_reports 無し。待ち=${part}"
+    msg="🔇 ${hours} 時間、殿への報告が出ていません。待っている物: ${part}"
     BG_AI_SIL_ATTEMPT=$now
     echo "[$(date)] [SILENCE] agent=$AGENT_ID silent=${hours}h cmds=${n} — 殿へ ntfy する(lord_reports へは書かぬ)" >&2
     if _bg_notify silence "$msg"; then
@@ -3829,7 +3829,7 @@ _ai_tick() {
             BG_AI_RUN_FIRST=0; BG_AI_NTFY_SENT=0; BG_AI_NTFY_ATTEMPT=0
         elif { [ "$BG_AI_NTFY_SENT" -eq 0 ] || [ "$((now - BG_AI_NTFY_SENT))" -ge "$((BUSYGUARD_REPEAT_MIN * 60))" ]; } \
              && { [ "$BG_AI_NTFY_ATTEMPT" -eq 0 ] || [ "$((now - BG_AI_NTFY_ATTEMPT))" -ge "$BUSYGUARD_RETRY_SEC" ]; }; then
-            msg="💤 ${disp} が進行中なのに、全員が${mins}分待機している(家老へ送った inbox が未読のまま動かぬ)。止まっている所を確かめてほしい"
+            msg="💤 ${disp} が進行中なのに、全員が${mins}分待機しています(家老へ送った inbox が未読のまま動きません)。止まっている所を確かめてください"
             echo "[$(date)] [ALL-IDLE] stage2 agent=$AGENT_ID cmds=$disp idle_for=${mins}m stage1=$s1 — 殿へ ntfy する" >&2
             BG_AI_NTFY_ATTEMPT=$now
             if _bg_notify allidle "$msg"; then BG_AI_NTFY_SENT=$now; fi
@@ -3921,7 +3921,7 @@ _bg_unread_stage() {
        && { [ "$BG_UNREAD_ATTEMPT" -eq 0 ] || [ "$((now - BG_UNREAD_ATTEMPT))" -ge "$BUSYGUARD_RETRY_SEC" ]; }; then
         msg="⏳ ${AGENT_ID}が${what}まま未読${unread:-?}件が${mins}分残っている(task=${task_id}、待機でない状態${busy_mins}分)。キーは送っていない"
         if [ "$BG_UNREAD_KARO" -gt 0 ]; then
-            msg="${msg}。家老へ inbox で知らせて$(( (now - BG_UNREAD_KARO) / 60 ))分たっても解けぬ"
+            msg="${msg}。家老へ inbox で知らせて$(( (now - BG_UNREAD_KARO) / 60 ))分たっても解けません"
         fi
         echo "[$(date)] [BUSY-GUARD] notify(unread) agent=$AGENT_ID screen=$cls unread_for=${mins}m busy_for=${busy_mins}m task=$task_id karo_notified=$([ "$BG_UNREAD_KARO" -gt 0 ] && echo yes || echo no)" >&2
         BG_UNREAD_ATTEMPT=$now
@@ -4310,7 +4310,7 @@ _ib_unreadable() {
     read -r _ reason line <<< "$verdict"
     where="$reason"
     if [ "${line:-0}" -gt 0 ] 2>/dev/null; then where="${reason}・${line}行目"; fi
-    text="queue/inbox/${AGENT_ID}.yaml が YAML として読めぬ(${where})。直るまで中の文は数えられず、起こしの合図も出ぬ。文を消さずに形を直せ(空の一覧は messages: の 1 行だけ)"
+    text="queue/inbox/${AGENT_ID}.yaml が YAML として読めません(${where})。直るまで中の文は数えられず、起こしの合図も出ません。文を消さずに形を直してください(空の一覧は messages: の 1 行だけ)"
 
     if [ "$AGENT_ID" != "shogun" ] && [ "$AGENT_ID" != "karo" ]; then
         timeout 20 bash "${SCRIPT_DIR}/scripts/inbox_write.sh" karo "見張り役より: ${text}。この通知は既読にしてよい。" info inbox_watcher \

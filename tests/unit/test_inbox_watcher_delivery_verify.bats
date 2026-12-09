@@ -733,6 +733,8 @@ EOF
         cp "$WORK/snippet.log" "$WORK/out/tick_$who.log"
         stop_pane
     done
+    # cmd_422: 殿への ntfy の古風な字(解けぬ)を平易にした。固定した古い版の字だけをそろえて比べる
+    sed -i 's/たっても解けぬ$/たっても解けません/' "$WORK/out/tick_old.notify"
     echo "--- notify(今の版) ---"; cat "$WORK/out/tick_old.notify"
     diff "$WORK/out/tick_old.notify" "$WORK/out/tick_new.notify"
     diff "$WORK/out/tick_old.inbox" "$WORK/out/tick_new.inbox"
@@ -1140,7 +1142,7 @@ tick_run() {
         echo "[$v] 3660秒: inbox=$(icount) ntfy=$(ncount)"; cut -c1-100 "$WORK/notify.out"
         [ "$(ncount)" -eq 1 ]
         grep -q '60分' "$WORK/notify.out"
-        if grep -q '送られぬ字' "$WORK/notify.out"; then false; fi
+        if grep -q '送られていない字' "$WORK/notify.out"; then false; fi
         if grep -rq 'DELIVERY' "$WORK/snippet.log"; then false; fi
         stop_pane
     done

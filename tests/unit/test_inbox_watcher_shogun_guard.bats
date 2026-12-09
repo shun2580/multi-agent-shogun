@@ -675,13 +675,13 @@ guard_log() { grep -c -F -- "$1" "$WORK/ticks.log" || true; }
     [ "$(notify_count)" -eq 1 ]
 }
 
-@test "T-SG-D7: ntfy の本文は『将軍の受信箱の未読が30分残っておる(1件)』で、id・内容・hash・秘匿値を載せぬ" {
+@test "T-SG-D7: ntfy の本文は『将軍の受信箱の未読が30分残っています(1件)』で、id・内容・hash・秘匿値を載せぬ" {
     set_sg false true
     set_inbox msg_secret_id:lord:u
     start_pane idle
     sg_ticks "0 1800"
     run cat "$WORK/notify.out"
-    [[ "$output" == *"🚨 将軍の受信箱の未読が30分残っておる(1件)"* ]]
+    [[ "$output" == *"🚨 将軍の受信箱の未読が30分残っています(1件)"* ]]
     [[ "$output" != *msg_secret_id* ]]
     [[ "$output" != *"content of"* ]]
     [[ "$output" != *hash=* ]]

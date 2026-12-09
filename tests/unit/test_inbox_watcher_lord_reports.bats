@@ -451,7 +451,7 @@ reset_keys() { : > "$KEYLOG"; : > "$WORK/recv.log"; }
     set_lr true false
     start_pane idle
     local id
-    id=$(printf '%s\n' "試験の本文" | bash "$WORK/scripts/lord_reports.sh" append --cmd=cmd_999 --kind=result)
+    id=$(printf '%s\n' $'試験の本文\nなし' | bash "$WORK/scripts/lord_reports.sh" append --cmd=cmd_999 --kind=result)
     [[ "$id" == lr_* ]]
     lr_ticks "0" LR_REAL=1 INBOX_WATCHER_TEST_NOW=
     [ "$(keys_enter)" -eq 1 ]
@@ -481,13 +481,13 @@ reset_keys() { : > "$KEYLOG"; : > "$WORK/recv.log"; }
     [ "$(state_count lr_ntfy_lr_a=)" -eq 1 ]
 }
 
-@test "T-LR-C2: ntfy の本文は『将軍への報告が30分読まれておらぬ(1件)』で、内部の id・本文・秘匿値を載せぬ" {
+@test "T-LR-C2: ntfy の本文は『将軍への報告が30分読まれていません(1件)』で、内部の id・本文・秘匿値を載せぬ" {
     set_lr false true
     set_pending lr_a:0
     start_pane idle
     lr_ticks "1800"
     run cat "$WORK/notify.out"
-    [[ "$output" == *"🚨 将軍への報告が30分読まれておらぬ(1件)"* ]]
+    [[ "$output" == *"🚨 将軍への報告が30分読まれていません(1件)"* ]]
     [[ "$output" != *lr_a* ]]
     [[ "$output" != *cmd_* ]]
 }

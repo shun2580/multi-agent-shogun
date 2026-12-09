@@ -180,11 +180,18 @@ def save_state(state: dict) -> None:
 
 
 def build_message(new_candidates: list[dict]) -> str:
-    lines = ["🆕 新手の刃（モデル）参上！ 同ティアにて更なる強者現る（要承認・自動適用はせぬ）"]
-    for c in new_candidates:
-        lines.append(f"- {c['agent']}: {c['current']} → {c['latest']}（新手）")
-    lines.append("")
-    lines.append("御意あらば、以下にて陣替えせよ:")
+    """殿への ntfy の字。平易な現代語の 3 行(1 行目=済んだこと・2 行目=頼むこと・3 行目=急ぎか)。cmd_422。"""
+    found = "、".join(f"{c['agent']} {c['current']} → {c['latest']}" for c in new_candidates)
+    return "\n".join([
+        f"新しいモデルが見つかりました: {found}(自動では切り替えません)",
+        "切り替えるかどうかの返事をお願いします(切り替えない場合は返事は要りません)",
+        "急ぎではありません。切り替える前に、価格と互換性の変更を確認します",
+    ])
+
+
+def build_commands(new_candidates: list[dict]) -> str:
+    """家老へ渡す切り替えの手順(殿への字ではない。陣の内の語り)。"""
+    lines = ["御意あらば、以下にて陣替えせよ:"]
     for c in new_candidates:
         lines.append(
             f"  bash scripts/switch_cli.sh {c['agent']} --type claude --model {c['latest']}"
@@ -194,7 +201,7 @@ def build_message(new_candidates: list[dict]) -> str:
     return "\n".join(lines)
 
 
-def notify(message: str) -> None:
+def notify(message: str, commands: str = "") -> None:
     # 1) ntfy（殿へ即時プッシュ）
     try:
         subprocess.run(["bash", NTFY, message], check=False, timeout=30)
@@ -203,7 +210,7 @@ def notify(message: str) -> None:
     # 2) 家老へ inbox（Action Required Rule 経由で dashboard 🚨要対応 へ）
     karo_msg = (
         "新手のモデル、参上仕った（要承認）。dashboard.md 🚨要対応 に掲載し、殿の御裁可を仰がれたし。"
-        "自動適用は一切いたしておらぬ。委細以下の通り:\n" + message
+        "自動適用は一切いたしておらぬ。委細以下の通り:\n" + message + ("\n\n" + commands if commands else "")
     )
     try:
         subprocess.run(
@@ -264,7 +271,7 @@ def main() -> int:
 
     message = build_message(new_candidates)
     log(f"新規候補{len(new_candidates)}件を通知:\n{message}")
-    notify(message)
+    notify(message, build_commands(new_candidates))
 
     now = datetime.now(timezone.utc).isoformat()
     for c in new_candidates:

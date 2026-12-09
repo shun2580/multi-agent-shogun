@@ -9,8 +9,11 @@ setup() {
 }
 
 # append <cmd> <kind> <body> → id を stdout へ
+# 殿への字は 2 行目が要る(cmd_422)。本文が 1 行なら 2 行目に「なし」を足す。複数行ならそのまま渡す。
 add() {
-  printf '%s\n' "$3" | bash "$SCRIPT" append --cmd="$1" --kind="$2"
+  local body="$3"
+  [[ "$body" == *$'\n'* ]] || body+=$'\nなし'
+  printf '%s\n' "$body" | bash "$SCRIPT" append --cmd="$1" --kind="$2"
 }
 
 @test "append: ファイルが無くても作り、id を lr_<日付>_<時刻>_<乱4桁> で1行返す" {
@@ -82,7 +85,7 @@ reports = yaml.safe_load(open(sys.argv[1]))["reports"]
 r = [x for x in reports if x["id"] == sys.argv[2]][0]
 assert r["status"] == "told", r
 assert r["told_at"], r
-assert r["body"].strip() == "A", r
+assert r["body"].strip() == "A\nなし", r
 assert len(reports) == 2
 EOF
   grep -q "status: told" "$LORD_REPORTS_FILE"
@@ -125,7 +128,7 @@ EOF
 
 @test "並行の append(10本同時)で件が失われず YAML が壊れぬ" {
   for i in 1 2 3 4 5 6 7 8 9 10; do
-    ( printf '並行本文 %s\n' "$i" | bash "$SCRIPT" append --cmd="test_lr_$i" --kind=result >"$BATS_TEST_TMPDIR/id_$i" ) &
+    ( printf '並行本文 %s\nなし\n' "$i" | bash "$SCRIPT" append --cmd="test_lr_$i" --kind=result >"$BATS_TEST_TMPDIR/id_$i" ) &
   done
   wait
   python3 - "$LORD_REPORTS_FILE" <<'EOF'
@@ -136,7 +139,7 @@ assert len({r["id"] for r in reports}) == 10
 assert {r["cmd"] for r in reports} == {"test_lr_%d" % i for i in range(1, 11)}
 for r in reports:
     n = r["cmd"].split("_")[-1]
-    assert r["body"] == "並行本文 %s\n" % n, r
+    assert r["body"] == "並行本文 %s\nなし\n" % n, r
 EOF
   # 返した id と台帳の id が一致する
   cat "$BATS_TEST_TMPDIR"/id_* | sort > "$BATS_TEST_TMPDIR/returned"
@@ -151,7 +154,7 @@ EOF
 @test "並行の append と told が混ざっても件が失われぬ" {
   a="$(add test_lr_a result A)"
   for i in 1 2 3 4 5; do
-    ( printf 'X%s\n' "$i" | bash "$SCRIPT" append --cmd=test_lr_x --kind=result >/dev/null ) &
+    ( printf 'X%s\nなし\n' "$i" | bash "$SCRIPT" append --cmd=test_lr_x --kind=result >/dev/null ) &
   done
   ( bash "$SCRIPT" told "$a" ) &
   wait
@@ -164,7 +167,7 @@ EOF
 }
 
 @test "本文の複数行・コロン・引用符・記号がそのまま往復する" {
-  body=$'結論: 「決めてほしい」\n  - 案A: "quoted" と '"'"'single'"'"'\n#コメント風 key: value\n- ハイフン始まり\n\n空行の後 | パイプ > 山括弧 & 記号 {braces} [brackets]'
+  body=$'結論: 「決めてほしい」\n  - 案A: "quoted" と '"'"'single'"'"' - ハイフン\n\n#コメント風 key: value | パイプ > 山括弧 & 記号 {braces} [brackets]'
   id="$(printf '%s\n' "$body" | bash "$SCRIPT" append --cmd=test_lr_c --kind=decision)"
   python3 - "$LORD_REPORTS_FILE" "$id" "$body" <<'EOF'
 import sys, yaml
@@ -175,9 +178,8 @@ EOF
   run bash "$SCRIPT" unread
   [ "$status" -eq 0 ]
   [[ "$output" == *'結論: 「決めてほしい」'* ]]
-  [[ "$output" == *'  - 案A: "quoted" と '"'"'single'"'"* ]]
-  [[ "$output" == *'#コメント風 key: value'* ]]
-  [[ "$output" == *'空行の後 | パイプ > 山括弧 & 記号 {braces} [brackets]'* ]]
+  [[ "$output" == *'  - 案A: "quoted" と '"'"'single'"'"' - ハイフン'* ]]
+  [[ "$output" == *'#コメント風 key: value | パイプ > 山括弧 & 記号 {braces} [brackets]'* ]]
 }
 
 @test "本文が status: や reports: を含んでも台帳の構造を壊さぬ" {
@@ -227,9 +229,9 @@ EOF
 }
 
 @test "append: --kind が不正・--cmd 欠落・本文が空は exit 2 で台帳に足さぬ" {
-  run bash -c "echo x | bash '$SCRIPT' append --cmd=c --kind=bogus"
+  run bash -c "printf '済んだ。\nなし\n' | bash '$SCRIPT' append --cmd=c --kind=bogus"
   [ "$status" -eq 2 ]
-  run bash -c "echo x | bash '$SCRIPT' append --kind=result"
+  run bash -c "printf '済んだ。\nなし\n' | bash '$SCRIPT' append --kind=result"
   [ "$status" -eq 2 ]
   run bash -c "printf '  \n\n' | bash '$SCRIPT' append --cmd=c --kind=result"
   [ "$status" -eq 2 ]
@@ -240,7 +242,7 @@ EOF
   mkdir -p "$(dirname "$LORD_REPORTS_FILE")"
   printf 'reports: [unclosed\n  - : :\n' > "$LORD_REPORTS_FILE"
   cp "$LORD_REPORTS_FILE" "$BATS_TEST_TMPDIR/broken.orig"
-  run bash -c "echo x | bash '$SCRIPT' append --cmd=c --kind=result"
+  run bash -c "printf '済んだ。\nなし\n' | bash '$SCRIPT' append --cmd=c --kind=result"
   [ "$status" -eq 3 ]
   run bash "$SCRIPT" told lr_x
   [ "$status" -eq 3 ]

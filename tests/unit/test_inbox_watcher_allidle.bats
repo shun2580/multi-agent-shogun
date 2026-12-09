@@ -826,7 +826,7 @@ sil_lr() {
 }
 
 # 無音の知らせの件数(ntfy の写し)
-sil_count() { grep -c "lord_reports 無し" "$WORK/notify.out" || true; }
+sil_count() { grep -c "殿への報告が出ていません" "$WORK/notify.out" || true; }
 
 WAIT_EXTRA='  waiting_on: V5 の走りの完了\n'
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# lord_reports.sh — 殿への報告の受け渡し台帳 queue/lord_reports.yaml の操作 (cmd_274・cmd_420)
+# lord_reports.sh — 殿への報告の受け渡し台帳 queue/lord_reports.yaml の操作 (cmd_274・cmd_420・cmd_422)
 #
 # 家老が追記(append)し、将軍が未報告を読み(unread)・語り終えたら told に改め(told)、
 # watcher が起こす要否を機械で読む(pending)。台帳は inbox とは別の経路。
@@ -15,6 +15,8 @@
 #       新しい id を標準出力へ1行。status: unread で末尾に足す。(家老が使う)
 #       例: printf '%s\n' "結論: ..." | bash scripts/lord_reports.sh append --cmd=cmd_274 --kind=result
 #       本文は末尾の空白・改行を除いて改行1つで保存する。空の本文は拒む(exit 2)。
+#       本文は殿が読む字ゆえ、書く前に様式を検める(下の「殿への字の様式」)。外れれば何も書かず exit 1 と
+#       標準エラーに `ERROR: …` を 1 行(どの決まりに外れたか)。
 #       --close-on   decision だけ。answer=決めだけの頼み / done=殿か画面の Claude の手を含む頼み。省けば done。
 #       --supersedes decision だけ・1 つ。開きの旧い decision を superseded で閉じ、新しい件が開く(頼み直し)。
 #                    旧が無い・decision でない・閉じておる時は何も変えず exit 1。
@@ -41,6 +43,16 @@
 #   bash scripts/lord_reports.sh migrate --before=<ISO8601> [--keep=<lr_id>]... [--close-on=<lr_id>=answer|done]...
 #       before より前の開きの decision を answered_by: migration で閉じる(keep は残す)。--close-on は
 #       その件の close_on を付ける。切り替えの時に 1 度だけ使う。
+#
+# 殿への字の様式(cmd_422・殿の決め factory115 ②。append が本文を書く前に検める。順にみて最初の 1 つで拒む):
+#   1. 空でない行が 3 行以内。1 行目=済んだこと / 2 行目=殿に頼むこと(無ければ「なし」) / 3 行目=急ぎか・止まっている物。
+#      decision の選択肢と推しと理由は 2 行目の頼みの中に収める(例「2 行目: A か B を選んでください(おすすめは A。理由 …)」)。
+#   2. 2 行目が在る(頼みが無くても「なし」と書く)。
+#   3. 400 字以内(前後の空白を除いた本文の字数。改行も 1 字に数える)。
+#   4. 古風な言い回しが無い(下の ARCHAIC。〜ござる・〜候・文末の〜ぬ 等)。
+#   5. 陣の内の略語が無い(下の JARGON。座り・三照らし・6 つの N・段階 N・内部番号 等)。
+#      lr の id・URL・file の path・commit の hash は検める前に本文から除く(略語に数えぬ)。cmd_nnn は数えぬ。
+#   詳細は report の file へ(本文には path を示すだけ)。一覧は下の ARCHAIC・JARGON が正本(tests/unit/test_lord_reports_format.bats で固める)。
 #
 # 閉じの判じ(殿の文 = <台帳の dir>/inbox/shogun.yaml と archive/inbox_shogun_*.yaml の from: lord):
 #   - id が字で一致した開きの件だけ。id の在る行のどれかに保留の言があれば閉じぬ。
@@ -78,13 +90,13 @@
 #   - 書き換えは同じディレクトリの一時ファイルへ書いて os.replace の原子置換。
 #   - 台帳が壊れていたら何も書き換えず exit 3(黙って壊すより止まる側)。python3 の yaml が無ければ exit 4。
 #   - 殿の文が読めぬ時は閉じぬ。判じや塊の失敗は pending の stdout と終了コードを変えぬ。
-#   - 様式(400字・内部番号の説明など)は検査しない(原文の禁止: 様式チェックの hook・番兵の新設)。
+#   - 様式は append の中だけで検める(hook・番兵は置かぬ。cmd_274 の原文の禁止は守る)。既に台帳に在る件は書き換えぬ。
 #
 # 環境変数:
 #   LORD_REPORTS_FILE  台帳の場所(既定: <このスクリプトの親>/queue/lord_reports.yaml)。試験で差し替える。
 #                      殿の文と dashboard もこの場所から辿る。
 #
-# 終了コード: 0 成功 / 1 無い id・打てぬ id / 2 使い方の誤り / 3 台帳が壊れている / 4 python3 か yaml が無い
+# 終了コード: 0 成功 / 1 無い id・打てぬ id・本文が殿への字の様式に外れた(append) / 2 使い方の誤り / 3 台帳が壊れている / 4 python3 か yaml が無い
 
 set -u
 
@@ -121,6 +133,50 @@ HOLD_RE = re.compile("|".join(map(re.escape, HOLD_WORDS)))
 # 「打ったら」「済み次第」「未済み」は済みと読まぬ。『済みではない』『打った』と言う(引用)は済みと読まぬ。鉤括弧で始まる済みの言と「わけではない」も読まぬ
 DONE_RE = re.compile("(?<![未「『])(?:%s)(?!ら|なら|次第|しだい|では|でな|わけで|」|』|と言|と書)" % "|".join(map(re.escape, DONE_WORDS)))
 ID_RE = re.compile(r"(?<![A-Za-z0-9_])lr_[0-9]{8}_[0-9]{6}_[0-9]{4}(?![A-Za-z0-9_])")
+
+# 殿への字の様式(cmd_422)。append が本文を書く前に当てる閉じた一覧。変える時は試験も揃える。
+MAX_LINES = 3
+MAX_CHARS = 400
+# 文末・読点の前(「〜ぬ」「〜候」「〜たし」を文末と読点の前だけで見るための先読み)。
+_END = r"(?=$|[。、，．！？!?）)」』\s])"
+_JA = "ぁ-んァ-ヶ一-龥"
+# 古風な言い回し(殿への字には使わぬ)。(訳, 正規表現)。MULTILINE で当てる。誤って普通の字を拒まぬよう、
+# 「ぬ」「候」「たし」「べし」「申す」は文末か読点の前だけを見る。「死ぬ」「いぬ」「しぬ」「あたし」「わたし」「気候」
+# 「天候」「候補」「ぬいぐるみ」「ゆえん」は当たらぬ。
+ARCHAIC = (
+    ("ござる(ござった・ござらぬ・ござろう)", r"ござ(?:る|った|ら[ぬず]|ろう)"),
+    ("〜候(文末・読点の前の「候」)", r"(?<=[ぁ-んァ-ヶ])候(?=[えへ]|$|[。、，．！？!?）)」』\s])"),
+    ("文末・読点の前の「〜ぬ」", r"(?<=[%s])(?<![い死し])ぬ%s" % (_JA, _END)),
+    ("〜ておる・〜ておった", r"[てで]お(?:る|った)"),
+    ("〜ゆえ(に)", r"ゆえ(?!ん)|ゆゑ"),
+    ("文末・読点の前の「〜たし」", r"(?<=[ぁ-ん])(?<![あわ])たし%s" % _END),
+    ("文末・読点の前の「〜べし」", r"べし%s" % _END),
+    ("〜られよ・〜されよ", r"(?:られ|され|なされ)よ%s" % _END),
+    ("〜まする", r"まする"),
+    ("〜仕る・仕った・仕りまし(た)", r"仕(?:った|っ(?=て)|りま(?:し|す)|る%s)" % _END),
+    ("文末・読点の前の「〜申す」", r"申す%s" % _END),
+    ("あらず・あらざる", r"あらず|あらざる"),
+    ("御意・拙者・参上・かたじけな", r"御意|拙者|参上|かたじけな"),
+)
+# 陣の内の略語(殿への字では平易に言い換える)。cmd_nnn は数えぬ(「cmd_nnn(何の cmd か一言)」の形で使う)。
+JARGON = (
+    ("座り(据え付けの意の陣の語)", r"座り(?!心地|込|方|直)"),
+    ("三照らし・照らしの(確かめの意の陣の語)", r"三照らし|照らしの"),
+    ("「6 つの N」(殿の判断の 6 つの何番)", r"[6６六]\s*つの\s*[0-9０-９一二三四五六]"),
+    ("段階 N(基盤の段階の番号)", r"段階\s*[0-9０-９]"),
+    ("内部番号(S-nn・Qnn・Dnnn・Fnnn・factoryNNN)",
+     r"(?<![A-Za-z0-9_])(?:S-[0-9]+|Q[0-9]+|[DF][0-9]{3}|factory[0-9]+)(?![A-Za-z0-9_])"),
+)
+# 検める前に本文から除く物(略語・古風に数えぬ): URL・lr の id・commit の hash(数字を 1 つ含む 7〜40 桁の 16 進)・path・拡張子つきの file 名。
+EXEMPT_RES = tuple(re.compile(x) for x in (
+    r"https?://[^\s)）」』]+",
+    r"lr_[0-9]{8}_[0-9]{6}(?:_[0-9]{4})?",
+    r"(?<![A-Za-z0-9_])(?=[0-9a-f]*[0-9])[0-9a-f]{7,40}(?![A-Za-z0-9_])",
+    r"[A-Za-z0-9_.~$@-][^\s/、。，．）)」』]*(?:/[^\s/、。，．）)」』]+)+/?",
+    r"[A-Za-z0-9_.-]+\.(?:md|yaml|yml|sh|py|json|bats|txt|toml|conf)(?![A-Za-z0-9_])",
+))
+ARCHAIC_RES = tuple((why, re.compile(rx, re.M)) for why, rx in ARCHAIC)
+JARGON_RES = tuple((why, re.compile(rx, re.M)) for why, rx in JARGON)
 HEAD_RE = re.compile(r"(?<![A-Za-z0-9_])lr_[0-9]{8}_[0-9]{6}")
 SHORT_RE = re.compile(r"(?<![A-Za-z0-9_])(lr_[0-9]{8}_[0-9]{6})(?!_[0-9]{4}(?![A-Za-z0-9_]))")
 
@@ -478,6 +534,36 @@ def parse(sub, args, names):
     return pos, opts
 
 
+def shown(text, m):
+    """外れた字を、同じ行の前の 4 字まで添えて見せる。"""
+    start = max(text.rfind("\n", 0, m.start()) + 1, m.start() - 4)
+    return text[start:m.end()]
+
+
+def format_error(body):
+    """殿への字の様式(上の「殿への字の様式」)に外れたら、外れた決まりの 1 行(ERROR: 付き)を返す。通れば None。"""
+    text = body.strip()
+    lines = [x for x in text.splitlines() if x.strip()]
+    if len(lines) > MAX_LINES:
+        return "ERROR: 本文は空でない行が %d 行以内(今 %d 行)。1 行目=済んだこと・2 行目=殿に頼むこと・3 行目=急ぎか止まっている物" % (MAX_LINES, len(lines))
+    if len(lines) < 2:
+        return "ERROR: 2 行目(殿に頼むこと。頼みが無ければ「なし」)が無い"
+    if len(text) > MAX_CHARS:
+        return "ERROR: 本文は %d 字以内(今 %d 字)。詳細は report の file へ(path だけ示す)" % (MAX_CHARS, len(text))
+    plain = text
+    for rx in EXEMPT_RES:
+        plain = rx.sub(" ", plain)
+    for why, rx in ARCHAIC_RES:
+        m = rx.search(plain)
+        if m:
+            return "ERROR: 古風な言い回し「%s」が本文にある(%s)。平易な現代語で書く" % (shown(plain, m), why)
+    for why, rx in JARGON_RES:
+        m = rx.search(plain)
+        if m:
+            return "ERROR: 陣の内の略語「%s」が本文にある(%s)。平易に言い換える" % (shown(plain, m), why)
+    return None
+
+
 def cmd_append(args):
     pos, opts = parse("append", args, ("--cmd", "--kind", "--close-on", "--supersedes"))
     if pos:
@@ -497,6 +583,10 @@ def cmd_append(args):
     body = sys.stdin.read().rstrip()
     if not body.strip():
         die(2, "append: 本文(標準入力)が空")
+    bad = format_error(body)
+    if bad:
+        sys.stderr.write(bad + "\n")
+        sys.exit(1)
     body += "\n"
     maintain()
     with Locked():
