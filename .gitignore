@@ -112,6 +112,7 @@
 !config/settings.yaml.example
 !config/model_autoupdate.yaml
 !config/self_push_guards.tsv
+!config/metrics_period.yaml
 
 # config/settings.yaml contains secrets (ntfy_topic). Explicit deny (defense in
 # depth on top of the default whitelist exclusion) — cmd_149.
@@ -315,6 +316,7 @@ logs/
 !docs/factory/setup-reviewer.md
 !docs/factory/revert-contract-template.md
 !docs/factory/stage7-metrics.md
+!docs/factory/aggregation-inputs.md
 
 # Screenshots (masked — no secrets)
 !images/

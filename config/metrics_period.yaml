@@ -1,0 +1,8 @@
+# Start of the measurement period used by the aggregation tool.
+#
+# Events before this time are outside the period. Only the owner of the
+# repository decides this value; nobody else should fill it in.
+#
+# Format: ISO 8601 with a UTC offset, for example 2026-01-31T09:30:00+09:00.
+# null means "not decided yet": the aggregation tool must not assume a start.
+period_start: null
