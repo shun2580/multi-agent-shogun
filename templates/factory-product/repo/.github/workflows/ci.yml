@@ -57,19 +57,32 @@ jobs:
       applicable: ${{ steps.find.outputs.applicable }}
       contract: ${{ steps.find.outputs.contract }}
     steps:
-      - name: Check out the repository
+      - name: Check out the whole history
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 0 # the base commit has to be there, to take its contract-of-pr.sh
           persist-credentials: false
 
+      # The script that finds the contract is the one at the base commit, not the one the pull request brings: a pull
+      # request that changed it to say "nothing to check" would skip the rerun below. (The first pull request that adds it
+      # has none at the base, and a push has no base: both use the one in the checkout, the first with a notice.)
       - name: Find the approved contract of the pull request
         id: find
         env:
           GH_TOKEN: ${{ github.token }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
           out="$RUNNER_TEMP/contract-of-pr.out"
           : > "$out"
-          bash scripts/ci/contract-of-pr.sh --github-output "$out"
+          script=scripts/ci/contract-of-pr.sh
+          if [ -n "$BASE_SHA" ]; then
+            if git show "$BASE_SHA:$script" > "$RUNNER_TEMP/contract-of-pr.sh" 2> /dev/null; then
+              script="$RUNNER_TEMP/contract-of-pr.sh"
+            else
+              echo "::notice::$script is not at the base commit: using the one of the pull request"
+            fi
+          fi
+          bash "$script" --github-output "$out"
           # An environment variable holds about 128 KiB at most: a contract and a description that do not fit fail here,
           # with the reason, and not later with "Argument list too long".
           if [ "$(wc -c < "$out")" -gt 100000 ]; then
@@ -105,10 +118,19 @@ jobs:
           CONTRACT: ${{ needs.contract.outputs.contract }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
-          if [ "$APPLICABLE" != true ]; then
-            echo "::notice::this pull request has no contract to rerun, so nothing was run"
-            exit 0
-          fi
+          # Only the two words the contract job writes are read: anything else (an empty value included) fails, so that
+          # a contract job that wrote nothing cannot make this one pass.
+          case "$APPLICABLE" in
+            true) ;;
+            false)
+              echo "::notice::this pull request has no contract to rerun, so nothing was run"
+              exit 0
+              ;;
+            *)
+              echo "::error::the contract job did not say whether there is a contract to rerun (applicable is '$APPLICABLE')" >&2
+              exit 1
+              ;;
+          esac
           work=$(mktemp -d "$RUNNER_TEMP/verify.XXXXXX")
           printf '%s' "$CONTRACT" | base64 -d > "$work/contract.json"
           script=scripts/ci/rerun-verify.sh

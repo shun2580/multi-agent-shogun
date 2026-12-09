@@ -150,7 +150,7 @@ make_repo() {
     git -C "$W" commit -q -m head
 }
 
-@test "7) verify の step: 契約に当たらぬ PR(applicable が true でない)は何も打たず 0 で終わる" {
+@test "7) verify の step: 契約に当たらぬ PR(applicable が false)は何も打たず 0 で終わる" {
     make_repo 'echo BASE-COPY "$@"'
     extract_run verify "Rerun" "$BATS_TEST_TMPDIR/verify.sh"
     cd "$W"
@@ -159,10 +159,20 @@ make_repo() {
     [ "$status" -eq 0 ]
     [[ "$output" == *"::notice::"* ]]
     [[ "$output" != *"BASE-COPY"* && "$output" != *"HEAD-COPY"* ]]
-    # applicable が空(contract が落ちて出力が無い)でも、打たずに通す物ではなく、この step には来ぬ(needs で落ちる)が、
-    # 少なくとも script は打たれぬ
-    run env APPLICABLE="" CONTRACT="" BASE_SHA="$BASE" RUNNER_TEMP="$BATS_TEST_TMPDIR/runner" bash "$BATS_TEST_TMPDIR/verify.sh"
-    [[ "$output" != *"BASE-COPY"* && "$output" != *"HEAD-COPY"* ]]
+}
+
+@test "7b) verify の step: applicable が true でも false でもなければ(空・読めぬ字)、打たずに落ちる" {
+    make_repo 'echo BASE-COPY "$@"'
+    extract_run verify "Rerun" "$BATS_TEST_TMPDIR/verify.sh"
+    cd "$W"
+    local value
+    for value in "" "yes" "True" "1"; do
+        run env APPLICABLE="$value" CONTRACT="" BASE_SHA="$BASE" RUNNER_TEMP="$BATS_TEST_TMPDIR/runner" bash "$BATS_TEST_TMPDIR/verify.sh"
+        echo "applicable='$value' -> status $status: $output"
+        [ "$status" -eq 1 ]
+        [[ "$output" == *"::error::the contract job did not say"* ]]
+        [[ "$output" != *"BASE-COPY"* && "$output" != *"HEAD-COPY"* ]]
+    done
 }
 
 @test "8) verify の step: 契約のある PR は base の rerun-verify.sh を --check で打ち、その終了コードで落ちる" {
@@ -195,27 +205,17 @@ make_repo() {
 }
 
 @test "10) contract の step: 出力を GITHUB_OUTPUT へ足し、長すぎれば理由を言って落ちる" {
-    local d="$BATS_TEST_TMPDIR/c"
-    mkdir -p "$d/scripts/ci" "$BATS_TEST_TMPDIR/runner"
-    # 偽の contract-of-pr.sh: --github-output の file へ、長さを変えられる contract の行を足す
-    cat > "$d/scripts/ci/contract-of-pr.sh" <<'EOF'
-#!/usr/bin/env bash
-[ "$1" = --github-output ] || exit 2
-{
-    echo "applicable=true"
-    printf 'contract=%s\n' "$(head -c "$STUB_BYTES" /dev/zero | tr '\0' x)"
-} >> "$2"
-EOF
+    make_contract_repo stub
     extract_run contract "Find" "$BATS_TEST_TMPDIR/contract.sh"
     : > "$BATS_TEST_TMPDIR/gh_output"
-    cd "$d"
-    run env STUB_BYTES=500 GH_TOKEN=unused RUNNER_TEMP="$BATS_TEST_TMPDIR/runner" GITHUB_OUTPUT="$BATS_TEST_TMPDIR/gh_output" bash "$BATS_TEST_TMPDIR/contract.sh"
+    cd "$W"
+    run env STUB_BYTES=500 GH_TOKEN=unused BASE_SHA="$BASE" RUNNER_TEMP="$BATS_TEST_TMPDIR/runner" GITHUB_OUTPUT="$BATS_TEST_TMPDIR/gh_output" bash "$BATS_TEST_TMPDIR/contract.sh"
     echo "$output"
     [ "$status" -eq 0 ]
     run grep -c '^applicable=true$' "$BATS_TEST_TMPDIR/gh_output"
     [ "$output" = 1 ]
     : > "$BATS_TEST_TMPDIR/gh_output"
-    run env STUB_BYTES=200000 GH_TOKEN=unused RUNNER_TEMP="$BATS_TEST_TMPDIR/runner" GITHUB_OUTPUT="$BATS_TEST_TMPDIR/gh_output" bash "$BATS_TEST_TMPDIR/contract.sh"
+    run env STUB_BYTES=200000 GH_TOKEN=unused BASE_SHA="$BASE" RUNNER_TEMP="$BATS_TEST_TMPDIR/runner" GITHUB_OUTPUT="$BATS_TEST_TMPDIR/gh_output" bash "$BATS_TEST_TMPDIR/contract.sh"
     echo "${output:0:300}"
     [ "$status" -eq 1 ]
     [[ "$output" == *"too long to hand to the next job"* ]]
@@ -223,16 +223,100 @@ EOF
     [ ! -s "$BATS_TEST_TMPDIR/gh_output" ]
 }
 
+# 使い捨ての repo(contract job 用): base の commit の contract-of-pr.sh は、head の commit の物とは別の字。
+# 第 1 引数が stub なら base の物は長さを変えられる偽の script、none なら base に無い。
+make_contract_repo() {
+    W="$BATS_TEST_TMPDIR/repo"
+    mkdir -p "$W/scripts/ci" "$BATS_TEST_TMPDIR/runner"
+    git -C "$W" init -q .
+    git -C "$W" config user.email t@example.invalid
+    git -C "$W" config user.name t
+    git -C "$W" config commit.gpgsign false
+    echo base > "$W/a.txt"
+    git -C "$W" add a.txt
+    if [ "$1" = stub ]; then
+        cat > "$W/scripts/ci/contract-of-pr.sh" <<'STUB'
+#!/usr/bin/env bash
+[ "$1" = --github-output ] || exit 2
+{
+    echo "applicable=true"
+    echo "from=BASE-COPY"
+    printf 'contract=%s\n' "$(head -c "${STUB_BYTES:-10}" /dev/zero | tr '\0' x)"
+} >> "$2"
+STUB
+        git -C "$W" add scripts/ci/contract-of-pr.sh
+    fi
+    git -C "$W" commit -q -m base
+    BASE=$(git -C "$W" rev-parse HEAD)
+    # head の commit は contract-of-pr.sh を「何も照らさぬ」物に替える(照らしを飛ばそうとする PR)
+    cat > "$W/scripts/ci/contract-of-pr.sh" <<'STUB'
+#!/usr/bin/env bash
+[ "$1" = --github-output ] || exit 2
+{
+    echo "applicable=false"
+    echo "from=HEAD-COPY"
+} >> "$2"
+STUB
+    git -C "$W" add scripts/ci/contract-of-pr.sh
+    git -C "$W" commit -q -m head
+}
+
 @test "11) contract の step は GH_TOKEN に github.token を渡し、scripts/ci/contract-of-pr.sh を打つ" {
     run ci_query '[s["env"] for s in doc["jobs"]["contract"]["steps"] if s.get("id") == "find"]'
     echo "$output"
-    [ "$output" = '[{"GH_TOKEN": "${{ github.token }}"}]' ]
+    [ "$output" = '[{"GH_TOKEN": "${{ github.token }}", "BASE_SHA": "${{ github.event.pull_request.base.sha }}"}]' ]
     run ci_query '[doc["jobs"]["contract"]["outputs"], doc["jobs"]["verify"]["needs"]]'
     [ "$output" = '[{"applicable": "${{ steps.find.outputs.applicable }}", "contract": "${{ steps.find.outputs.contract }}"}, ["contract"]]' ]
     local run_file="$BATS_TEST_TMPDIR/contract.sh"
     extract_run contract "Find" "$run_file"
-    run grep -c 'bash scripts/ci/contract-of-pr.sh --github-output' "$run_file"
+    run grep -c 'bash "$script" --github-output' "$run_file"
     [ "$output" = 1 ]
+}
+
+@test "11b) contract の step: head が contract-of-pr.sh を替えても、base の物が打たれる(照らしを飛ばせぬ)" {
+    make_contract_repo stub
+    extract_run contract "Find" "$BATS_TEST_TMPDIR/contract.sh"
+    : > "$BATS_TEST_TMPDIR/gh_output"
+    cd "$W"
+    # checkout の中の scripts/ci/contract-of-pr.sh は head の物(applicable=false を出す)
+    bash scripts/ci/contract-of-pr.sh --github-output "$BATS_TEST_TMPDIR/probe"
+    grep -q '^from=HEAD-COPY$' "$BATS_TEST_TMPDIR/probe"
+    run env GH_TOKEN=unused BASE_SHA="$BASE" RUNNER_TEMP="$BATS_TEST_TMPDIR/runner" GITHUB_OUTPUT="$BATS_TEST_TMPDIR/gh_output" bash "$BATS_TEST_TMPDIR/contract.sh"
+    echo "$output"
+    [ "$status" -eq 0 ]
+    run grep -E '^(applicable|from)=' "$BATS_TEST_TMPDIR/gh_output"
+    echo "$output"
+    [[ "$output" == *"applicable=true"* && "$output" == *"from=BASE-COPY"* ]]
+    [[ "$output" != *"HEAD-COPY"* ]]
+}
+
+@test "11c) contract の step: base に contract-of-pr.sh が無ければ head の物を注記つきで、push(base 無し)は注記なしで打つ" {
+    make_contract_repo none
+    extract_run contract "Find" "$BATS_TEST_TMPDIR/contract.sh"
+    : > "$BATS_TEST_TMPDIR/gh_output"
+    cd "$W"
+    run env GH_TOKEN=unused BASE_SHA="$BASE" RUNNER_TEMP="$BATS_TEST_TMPDIR/runner" GITHUB_OUTPUT="$BATS_TEST_TMPDIR/gh_output" bash "$BATS_TEST_TMPDIR/contract.sh"
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"::notice::scripts/ci/contract-of-pr.sh is not at the base commit"* ]]
+    grep -q '^from=HEAD-COPY$' "$BATS_TEST_TMPDIR/gh_output"
+    : > "$BATS_TEST_TMPDIR/gh_output"
+    run env GH_TOKEN=unused BASE_SHA="" RUNNER_TEMP="$BATS_TEST_TMPDIR/runner" GITHUB_OUTPUT="$BATS_TEST_TMPDIR/gh_output" bash "$BATS_TEST_TMPDIR/contract.sh"
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [[ "$output" != *"::notice::"* ]]
+    grep -q '^from=HEAD-COPY$' "$BATS_TEST_TMPDIR/gh_output"
+}
+
+@test "11d) contract の checkout は fetch-depth 0・persist-credentials false で、script を取り出す git show を持つ(静的)" {
+    run ci_query '[s["with"] for s in doc["jobs"]["contract"]["steps"] if str(s.get("uses", "")).startswith("actions/checkout@")]'
+    echo "$output"
+    [ "$output" = '[{"fetch-depth": 0, "persist-credentials": false}]' ]
+    local run_file="$BATS_TEST_TMPDIR/contract.sh"
+    extract_run contract "Find" "$run_file"
+    run grep -nE 'git show "\$BASE_SHA:\$script"' "$run_file"
+    echo "$output"
+    [ "$status" -eq 0 ]
 }
 
 @test "12) 文書: workflows/README.md の節・PR の雛形の注記・観点表の C5 の 1 文" {
