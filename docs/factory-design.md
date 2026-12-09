@@ -527,6 +527,19 @@ main(保護) ← ctr-<issue番号>-<短い名前>(契約1件に1本、マージ�
   - **案 C**: 試験の無い製品はダーク(自動マージ)にせぬ。これは既に `scripts/factory/dark-judge` の G4(`required_checks_run_tests` が真でなければ否)と、`scripts/factory/dark-rules.yaml` の `product_traits` の portforio-v2 の行(`required_checks_run_tests: false`)で効いており、試験は `tests/factory/dark_judge.bats` の G4 の 2 つ。code の変えは無い。
   - **案 A は採らぬ**(製品の repo の中に免除の file を置く案): 検査の側に免除を読む道ができ、試験を持つ製品でも黙って外せる=守りを緩める変えになるため。
 
+#### 集計ツールへの入力(殿の命 factory122・factory124、2026-12-09、cmd_428)
+
+殿が別の場で作る集計ツール(新しい製品・Go)の付録として、本陣が出す入力を備えた。集計ツールが読む入力の一覧は `docs/factory/aggregation-inputs.md` が正で、ここは決めと置き場だけを書く。journal の同日の DECISION 行と同じ commit で書く(factory116 の決まり)。守りを緩めぬ変えで、殿の手は要らぬ。
+
+- **計測の版 2**(`scripts/factory/stage7-metrics`・`docs/factory/stage7-metrics.md`、commit 2dc0fc8・3ce511f): `schema_version` を 2 に上げ、次の 5 つを足した。(a) 数え方の規則の版 `rules_version`(`count_hands` の規則を変えたら上げる決まりを docs に置いた)。(b) CI の各回(PR の head の各 commit について、main のルールセットで必須の検査ごとの結果・時刻・役割。役割は CI・AI レビュー・CI 結果の検証・不明で、出し手の integration_id と名で決める)。再実行で通った回には印が付く。(c) GitHub 外の人手介入の時刻(台帳が分類した受け箱の指示の刻を hand の `at` に出す)。(d) 出来事を一意に指す ID(AI レビューの各回・CI の各回・人手介入の各回。同じ入力から同じ ID が出る)。(e) 画面の Claude の操作の除き(下)。読めぬ値は字「不明」で、0 や空で埋めぬ。試験は 66 本(合成の GitHub の答え・skip 0)。
+- **画面の Claude の操作の記録**(`queue/metrics/ai_operations.yaml`・git で追わぬ・殿の命 factory124): 所有者のアカウントの操作は GitHub の記録だけでは殿か画面の Claude か分からぬため、画面の Claude が操作(approved のラベル・PR の承認・マージ・push・review・close)のたびに直後に 1 件書く(追記のみ)。1 件の欄は `id`・`at`(時差つき)・`actor`(`claude_screen` 固定)・`repo`・`kind`・`ref`・`basis` で、`merge_sha`・`review_id` は任意。空の雛形と書式の説明は file の頭にある(commit 156d437)。
+- **突き合わせ(fail-loud)**: `stage7-metrics --ai-operations` は各件を、同じ所有者・同じ `ref`・同じ `kind`・時刻の差が 10 分以内の GitHub の出来事に**ちょうど 1 つ**当て、当たった出来事に「AI の操作」の印を付けて人手から除き、除いた物を `hands.excluded_as_ai` に別に出す。当たらぬ件・2 つ以上に当たる件・書式の崩れた件は、訳を出して止まる(黙って数えぬ)。本物の記録 1 件(op-20261209-1716-01・peak-sim #48 の approved)が GitHub の出来事に 1 つだけ当たり、人手から除かれることを軍師の QC(`queue/reports/gunshi_report_428a2.yaml`)が確かめた。
+- **書き忘れの制約**: 画面の Claude が書き忘れた操作は殿の手として数わる(人手を多めに数える側の誤り)。書き忘れは機械で見つからず、殿の受け箱の返事との照らしで目で見るしかない。docs に制約として書いた。
+- **手で分ける台帳**(`queue/metrics/manual_classification.yaml`・git で追わぬ・commit 0d0b39a): 機械で工程に割り当てられぬ出来事を、人が 1 件ずつ分類して書く。欄は `task`(`<製品 id>#<issue 番号>`)・`event_id`(計測の出力の ID)・`cause_stage`(`task_description`・`ai_review`・`ci`・`agent_implementation`)・`memo`(任意)。空の雛形を置き、`git check-ignore -v` で追われぬことを示した(内部語を含みうるため)。file が無いか `entries: []` は「未分類」で、誤りではない。
+- **計測対象期間の開始日時**(`config/metrics_period.yaml`・git で追う・内部語なし・commit 0d0b39a): 項目は `period_start` の 1 つ(時差つきの ISO 8601)。今は空(null)=未定で、決めるのは殿。集計ツールは空のとき開始を作ってはならぬ。
+- **入力の一覧**: `docs/factory/aggregation-inputs.md`(改善の記録・計測の出力・手で分ける台帳・計測対象期間の開始日時・lord_reports の decision の契約と工程の欄・画面の Claude の操作の記録の 6 つ。各々の置き場・書式・git で追うか否か)。
+- 字に無かった所の決め(機械で読める形を選んだ訳は各 docs): 画面の Claude の操作の記録の書式は、集計ツール(Go)が型をぶらさず読めるよう、`id`・`at`・`basis` と `merge_sha` を引用符つきの字で書く決めにした(引用符が無いと YAML は刻や数に読むため)。除きは数え方の規則の変えでなく入力の絞りゆえ、`rules_version` は 1 のまま。計測する契約に当たらぬ件も、書式が崩れておればどの契約か判じられぬため止める(黙って数えぬ向き)。
+
 ## セキュリティ検査
 
 セキュリティ検査は作る。ただし主な置き場は hook ではなく CI の必須チェックにし、hook は「実行される前に止めないと取り返しがつかないもの」だけに絞る。
