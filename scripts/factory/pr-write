@@ -10,13 +10,23 @@ Usage: pr-write <project_id> open <head branch> <title file> <body file> [--base
 
   open       open a pull request from the head branch into the 'default_branch'
              of the registry. Only a contract branch is accepted as the head:
-             ctr-<number>-<name> (lower case letters, digits and '-').
+             ctr-<number>-<name> (lower case letters, digits and '-'). If the body
+             has 'verify-output' blocks, each head= of them must be the commit the
+             head branch has on GitHub now; if not, nothing is opened.
              With '--base <branch>' the pull request goes into that branch
              instead; only a contract branch is accepted there too.
   retarget   change only the base of an open pull request that the GitHub App
              opened. The new base is a contract branch or the 'default_branch'
              of the registry.
   edit-body  replace the body of an open pull request that the GitHub App opened.
+             The 'verify-output' blocks of the body (the output of the contract
+             commands that scripts/ci/rerun-verify.sh --emit makes) are the proof
+             that CI reruns on a pushed head: if the new body has blocks that are
+             not the blocks of the present body and one of them names the present
+             head of the pull request (head=<sha>), the body is not written. Make
+             the new commit first, put its blocks in the body, then push it. To
+             correct a block without changing the code, push an empty commit and
+             make the blocks again.
   close      close an open pull request that the GitHub App opened. A merged one
              is not closed. Why it is closed is not written as a comment: the
              new body is the present body, '\\n\\n---\\n\\n' and the note, and one
@@ -50,7 +60,9 @@ sentence, or with the section not first is refused before anything is sent.
 The body of a contract (edit-issue-body) is also checked as scripts/factory/file-contract
 checks it: the one yaml block must have the list 'fixes_pr' (distinct positive integers,
 [] allowed) and it must name the same pull requests as the item 直す対象 of the summary;
-if not, nothing is written (the 'approved' label stays too).
+if not, nothing is written (the 'approved' label stays too). Its criteria must also
+pass 'rerun-verify.sh --lint-contract' of the product template (the same check as
+scripts/factory/file-contract); if not, nothing is written, the 'approved' label stays too.
 
 Nothing is written unless all of the following hold; anything that cannot be
 read or judged stops here (fail-closed):
@@ -126,6 +138,7 @@ BASE_ROOT = os.path.dirname(os.path.dirname(SCRIPT_DIR))
 GH_FACTORY = os.path.join(SCRIPT_DIR, "gh-factory")
 LEAK_GATE = os.path.join(BASE_ROOT, "scripts", "githooks", "common", "leak_gate.py")
 SUMMARY_GATE = os.path.join(SCRIPT_DIR, "summary_gate.py")
+RERUN_VERIFY = os.path.join(BASE_ROOT, "templates", "factory-product", "repo", "scripts", "ci", "rerun-verify.sh")
 
 PROJECT_ID_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._-]*")
 PR_NUMBER_RE = re.compile(r"[1-9][0-9]{0,8}")
@@ -135,6 +148,10 @@ REMOTE_RE = re.compile(
 )
 APP_LOGIN_RE = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})\[bot\]")
 BRANCH_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._/-]*")
+SHA_RE = re.compile(r"[0-9a-f]{40}")
+# the opening line of a fenced block, as scripts/ci/rerun-verify.sh reads it
+FENCE_OPEN_RE = re.compile(r" {0,3}(`{3,}|~{3,})(.*)$")
+BLOCK_HEAD_RE = re.compile(r"(?:^|\s)head=(\S+)")
 
 
 class Stop(Exception):
@@ -284,6 +301,77 @@ def check_fixes(body):
         raise Stop("the summary check cannot judge: %s" % type(error).__name__)
     if reason:
         raise Stop(reason)
+
+
+def check_rerun_fields(body_file):
+    """Stop unless the contract in the body file passes 'rerun-verify.sh --lint-contract'.
+
+    Run after the leak gate, so that a message of the check never quotes a text the
+    gate refuses. Anything that keeps the check from judging stops here (fail-closed).
+    """
+    env = dict(os.environ)
+    env.pop("GH_DEBUG", None)
+    env.pop("DEBUG", None)
+    try:
+        result = subprocess.run(["bash", RERUN_VERIFY, "--lint-contract", body_file], env=env,
+                                stdin=subprocess.DEVNULL, capture_output=True, timeout=API_TIMEOUT_SECONDS)
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise Stop("the check of the rerun fields cannot run: %s" % type(error).__name__)
+    if result.returncode != 0:
+        detail = one_line(result.stderr.decode("utf-8", "replace")) or "exit %d" % result.returncode
+        raise Stop("the criteria of the contract are not valid for rerun-verify: %s" % detail)
+
+
+def verify_blocks(body):
+    """Return the 'verify-output' blocks of a pull request body as a list of
+    (header line, text lines, head= word or None). Fenced blocks are found the way
+    scripts/ci/rerun-verify.sh finds them: a fence of 3 or more backticks or tildes,
+    closed by a line of the same character at least as long; the blocks of other kinds
+    are skipped over."""
+    lines = body.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    found = []
+    i = 0
+    while i < len(lines):
+        opener = FENCE_OPEN_RE.match(lines[i])
+        if not opener or (opener.group(1)[0] == "`" and "`" in opener.group(2)):
+            i += 1
+            continue
+        fence, info = opener.group(1), opener.group(2).strip()
+        closer = re.compile(" {0,3}" + re.escape(fence[0]) + "{" + str(len(fence)) + ",}[ \\t]*")
+        j = i + 1
+        while j < len(lines) and not closer.fullmatch(lines[j]):
+            j += 1
+        words = info.split()
+        if words and words[0] == "verify-output":
+            word = BLOCK_HEAD_RE.search(info)
+            found.append((info, tuple(lines[i + 1:j]), word.group(1).lower() if word else None))
+        i = j + 1
+    return found
+
+
+def check_blocks_of_edit(old_body, new_body, head_sha):
+    """Stop if the new body has verify-output blocks that differ from those of the present
+    body and one of them names the present head of the pull request."""
+    old = [(info, text) for info, text, _ in verify_blocks(old_body)]
+    new = verify_blocks(new_body)
+    if [(info, text) for info, text, _ in new] == old:
+        return
+    if not isinstance(head_sha, str) or not SHA_RE.fullmatch(head_sha):
+        raise Stop("the head commit of the pull request cannot be read, so the verify-output blocks "
+                   "of the new body cannot be judged")
+    if any(word == head_sha for _, _, word in new):
+        raise Stop("the verify-output blocks of the body would change while they name the present head of the "
+                   "pull request: CI judged that head with the present blocks. Make the blocks for a new "
+                   "commit, replace the body, then push the commit (to correct a block without changing the "
+                   "code, push an empty commit)")
+
+
+def check_blocks_of_open(body, head_sha):
+    """Stop if a verify-output block of the body names a head other than the head of the branch."""
+    for _, _, word in verify_blocks(body):
+        if word != head_sha:
+            raise Stop("a verify-output block of the body does not name the present head of the branch (%s): "
+                       "make the blocks again for it" % head_sha[:12])
 
 
 def check_leaks(texts):
@@ -442,6 +530,14 @@ def open_pull(project_id, owner, repo, default_branch, app_login, head, title_fi
     body = read_body(body_file)
     check_summary(body, "pull")
     check_leaks([("title", title), ("body", body)])
+    if verify_blocks(body):
+        ref = api_get(project_id, "repos/%s/%s/git/ref/heads/%s" % (owner, repo, head))
+        target = ref.get("object")
+        sha = target.get("sha") if isinstance(target, dict) else None
+        if not isinstance(sha, str) or not SHA_RE.fullmatch(sha):
+            raise Stop("the head commit of the branch %s cannot be read, so the verify-output blocks of the "
+                       "body cannot be judged" % head)
+        check_blocks_of_open(body, sha)
     path = "repos/%s/%s/pulls" % (owner, repo)
     try:
         pull = api_write(project_id, "POST", path, {"title": title, "head": head, "base": base, "body": body})
@@ -460,7 +556,12 @@ def edit_body(project_id, owner, repo, app_login, number, body_file):
     body = read_body(body_file)
     check_summary(body, "pull")
     check_leaks([("body", body)])
-    url = check_target(project_id, owner, repo, number, app_login)[1]
+    pull, url = check_target(project_id, owner, repo, number, app_login)
+    present = pull.get("body")
+    if not isinstance(present, (str, type(None))):
+        raise Stop("the response for pull request #%d has no usable body" % number)
+    head = pull.get("head")
+    check_blocks_of_edit(present or "", body, head.get("sha") if isinstance(head, dict) else None)
     path = "repos/%s/%s/pulls/%d" % (owner, repo, number)
     patch_pull(project_id, path, number, {"body": body})
     after_write("the body of pull request #%d was replaced (%s)" % (number, url),
@@ -586,6 +687,7 @@ def edit_issue_body(project_id, owner, repo, app_login, number, body_file):
     check_summary(body, "contract")
     check_fixes(body)
     check_leaks([("body", body)])
+    check_rerun_fields(body_file)
     url, names = check_issue(project_id, owner, repo, number, app_login)[1:]
     path = "repos/%s/%s/issues/%d" % (owner, repo, number)
     removed = APPROVED_LABEL in names

@@ -105,6 +105,12 @@ if args[:3] == ["api", "--method", "GET"] and len(args) == 4:
     fail_if("get")
     if wrote:
         fail_if("readback")
+    if args[3] == repo + "/git/ref/heads/ctr-1-thing":
+        # the head commit of the branch: $FAKE_API/ref.sha (a missing file: a 404)
+        if not os.path.exists(path_of("ref.sha")):
+            sys.stderr.write("gh: Not Found (HTTP 404)\n")
+            sys.exit(1)
+        answer({"object": {"sha": open(path_of("ref.sha")).read().strip()}})
     if args[3] != repo + "/pulls/7":
         unexpected()
     p = load("pull.json")
@@ -271,6 +277,148 @@ put_summary_only() {
     edit_it
     [ "$status" -eq 0 ]
     sent_is '{"body": body}'
+}
+
+# ── the verify-output blocks of a body ───────────────────────────────────────
+
+SHA_A=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+SHA_B=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+SHA_BASE=cccccccccccccccccccccccccccccccccccccccc
+
+# block_text <id> <head> <output line> — one verify-output block as scripts/ci/rerun-verify.sh --emit makes it
+block_text() {
+    printf '```verify-output %s head=%s base=%s exit=0\n%s\n```\n' "$1" "$2" "$SHA_BASE" "$3"
+}
+
+# put_blocks <head> [output line] — the body file: the summary, a detail section and one block C1 of that head
+put_blocks() {
+    { printf '%s' "$SUMMARY_PULL"; printf '## Result\n\n'; block_text C1 "$1" "${2:-ok}"; } > "$BASE/body.md"
+}
+
+# pull_with <present body file or text> <head sha> — the stored pull request: its body and its head commit
+pull_with() {
+    pull "p['body'] = open('$BASE/present.md', encoding='utf-8', newline='').read(); p['head'] = {'sha': '$2'}"
+}
+
+@test "blocks: edit-body refuses new blocks that name the present head" {
+    printf 'Present body without blocks.\n' > "$BASE/present.md"
+    pull_with x "$SHA_A"
+    put_blocks "$SHA_A"
+    edit_it
+    stopped "name the present head of the pull request"
+}
+
+@test "blocks: edit-body refuses a block that is changed while it names the present head" {
+    { block_text C1 "$SHA_A" ok; } > "$BASE/present.md"
+    pull_with x "$SHA_A"
+    put_blocks "$SHA_A" "changed output"
+    edit_it
+    stopped "name the present head of the pull request"
+}
+
+@test "blocks: edit-body refuses an added block of the present head next to a block that stays" {
+    { block_text C1 "$SHA_A" ok; } > "$BASE/present.md"
+    pull_with x "$SHA_A"
+    { printf '%s' "$SUMMARY_PULL"; block_text C1 "$SHA_A" ok; block_text C2 "$SHA_A" ok; } > "$BASE/body.md"
+    edit_it
+    stopped "name the present head of the pull request"
+}
+
+@test "blocks: edit-body writes blocks of a new head (made before the push)" {
+    { block_text C1 "$SHA_A" ok; } > "$BASE/present.md"
+    pull_with x "$SHA_A"
+    put_blocks "$SHA_B" "new output"
+    edit_it
+    [ "$status" -eq 0 ]
+    [ "$output" = "7 $PR_URL" ]
+    sent_is '{"body": body}'
+}
+
+@test "blocks: edit-body writes a change outside the blocks while the blocks stay as they are" {
+    { printf 'Old summary.\n\n'; block_text C1 "$SHA_A" ok; } > "$BASE/present.md"
+    pull_with x "$SHA_A"
+    put_blocks "$SHA_A" ok
+    edit_it
+    [ "$status" -eq 0 ]
+    sent_is '{"body": body}'
+}
+
+@test "blocks: edit-body writes a body without blocks over a body with blocks of the present head" {
+    { block_text C1 "$SHA_A" ok; } > "$BASE/present.md"
+    pull_with x "$SHA_A"
+    put_body '## Change\n\nNo blocks.\n'
+    edit_it
+    [ "$status" -eq 0 ]
+    sent_is '{"body": body}'
+}
+
+@test "blocks: edit-body compares the head without regard to the case of the letters" {
+    printf 'Present body without blocks.\n' > "$BASE/present.md"
+    pull_with x "$SHA_A"
+    put_blocks "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+    edit_it
+    stopped "name the present head of the pull request"
+}
+
+@test "blocks: edit-body refuses changed blocks when the head commit of the pull request cannot be read" {
+    printf 'Present body without blocks.\n' > "$BASE/present.md"
+    pull_with x "$SHA_A"
+    pull "p['body'] = 'Present body without blocks.'"
+    put_blocks "$SHA_B"
+    edit_it
+    stopped "the head commit of the pull request cannot be read"
+}
+
+@test "blocks: edit-body does not read a block that sits inside another fenced block" {
+    printf 'Present body without blocks.\n' > "$BASE/present.md"
+    pull_with x "$SHA_A"
+    { printf '%s' "$SUMMARY_PULL"; printf '````text\n'; block_text C1 "$SHA_A" ok; printf '````\n'; } > "$BASE/body.md"
+    edit_it
+    [ "$status" -eq 0 ]
+}
+
+@test "blocks: edit-body reads a block with a longer fence and with tildes" {
+    printf 'Present body without blocks.\n' > "$BASE/present.md"
+    pull_with x "$SHA_A"
+    { printf '%s' "$SUMMARY_PULL"; printf '~~~~verify-output C1 head=%s base=%s exit=0\nok\n~~~~\n' "$SHA_A" "$SHA_BASE"; } > "$BASE/body.md"
+    edit_it
+    stopped "name the present head of the pull request"
+}
+
+@test "blocks: open writes blocks that name the head of the branch" {
+    printf '%s\n' "$SHA_A" > "$FAKE_API/ref.sha"
+    put_blocks "$SHA_A"
+    open_it
+    [ "$status" -eq 0 ]
+    [ "$output" = "7 $PR_URL" ]
+    [ "$(sed -n 1p "$FAKE_API/calls.log")" = "api --method GET repos/$REPO_NAME/git/ref/heads/ctr-1-thing" ]
+    [ "$(sed -n 2p "$FAKE_API/calls.log")" = "api --method POST repos/$REPO_NAME/pulls --input -" ]
+}
+
+@test "blocks: open refuses a block that names another head than the branch has" {
+    printf '%s\n' "$SHA_A" > "$FAKE_API/ref.sha"
+    put_blocks "$SHA_B"
+    open_it
+    stopped "does not name the present head of the branch"
+}
+
+@test "blocks: open refuses a body of which one block of two names another head" {
+    printf '%s\n' "$SHA_A" > "$FAKE_API/ref.sha"
+    { printf '%s' "$SUMMARY_PULL"; block_text C1 "$SHA_A" ok; block_text C2 "$SHA_B" ok; } > "$BASE/body.md"
+    open_it
+    stopped "does not name the present head of the branch"
+}
+
+@test "blocks: open refuses blocks when the head commit of the branch cannot be read" {
+    put_blocks "$SHA_A"
+    open_it
+    stopped "Not Found"
+}
+
+@test "blocks: open without blocks does not read the branch" {
+    open_it
+    [ "$status" -eq 0 ]
+    ! grep -q 'git/ref' "$FAKE_API/calls.log"
 }
 
 # ── leak gate ────────────────────────────────────────────────────────────────

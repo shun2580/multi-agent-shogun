@@ -96,13 +96,18 @@ teardown() {
 SUMMARY_CONTRACT=$'## 判断のための要約\n\n- **何を変えるか**: 小さな機能を一つ足す。\n- **なぜ**: 使う人が増えたため。\n- **気にすべき点**: 本番には出ない。守りにも個人情報にも触れず、費用も増えない。\n- **直す対象**: なし\n\n'
 SUMMARY_LINES=7
 
+# The criteria list of a valid contract: a command criterion that carries 'run:'.
+CRITERIA_OK=$'criteria:\n  - id: C1\n    rule: The script prints ok.\n    verify: command\n    run: echo ok'
+
 # body <id line> [extra line] — write the body file: the summary section, then the contract.
-# The yaml block ends with $FIXES_LINE (default 'fixes_pr: []'; set it to an empty string to leave the key out).
+# The yaml block ends with $FIXES_LINE (default 'fixes_pr: []'; set it to an empty string to leave the key out)
+# and then $CRITERIA_TEXT (default $CRITERIA_OK; set it to something else to change the criteria).
 body() {
     { printf '%s' "$SUMMARY_CONTRACT"
       printf 'A contract.\n\n```yaml\n%s\nproduct: demo\nintent: add a thing\n%s\n' \
         "$1" "${2:-class_hint: light}"
       if [ -n "${FIXES_LINE-fixes_pr: []}" ]; then printf '%s\n' "${FIXES_LINE-fixes_pr: []}"; fi
+      printf '%s\n' "${CRITERIA_TEXT-$CRITERIA_OK}"
       printf '```\n'; } > "$BASE/body.md"
 }
 
@@ -429,4 +434,64 @@ patched = json.load(open(sys.argv[1] + "/api/PATCH.json"))["body"]
 assert patched.startswith("## 判断のための要約\n\n- **何を変えるか**"), patched[:40]
 assert '\nid: "ctr_7"' in patched
 PY
+}
+
+# ── the rerun fields of the criteria (rerun-verify.sh --lint-contract) ────────
+
+# criteria_refused <criteria text> <text expected in the message> — nothing is created
+criteria_refused() {
+    CRITERIA_TEXT="$1" body 'id: ctr_<issue number>'
+    file_it
+    nothing_sent "the criteria of the contract are not valid for rerun-verify"
+    [[ "$stderr" == *"$2"* ]]
+}
+
+@test "rerun: a command criterion with neither run nor rerun: false creates nothing" {
+    criteria_refused $'criteria:\n  - id: C1\n    rule: The script prints ok.\n    verify: command' \
+        "criterion C1: a command criterion needs exactly one of run:"
+}
+
+@test "rerun: a command criterion with both run and rerun: false creates nothing" {
+    criteria_refused $'criteria:\n  - id: C1\n    rule: x\n    verify: command\n    run: echo ok\n    rerun: false\n    rerun_reason: it cannot be rerun' \
+        "criterion C1"
+}
+
+@test "rerun: rerun: false without a reason creates nothing" {
+    criteria_refused $'criteria:\n  - id: C1\n    rule: x\n    verify: command\n    rerun: false' "criterion C1"
+}
+
+@test "rerun: a mask that hides every word creates nothing" {
+    criteria_refused $'criteria:\n  - id: C1\n    rule: x\n    verify: command\n    run: echo ok\n    mask: [\'\\S+\']' "criterion C1"
+}
+
+@test "rerun: a body without a criteria list creates nothing" {
+    criteria_refused 'intent_two: nothing' "the contract has no criteria list"
+}
+
+@test "rerun: the message of the check never shows the text of the body" {
+    criteria_refused $'criteria:\n  - id: C1\n    rule: a-distinct-rule-text\n    verify: command' "criterion C1"
+    [[ "$stderr" != *"a-distinct-rule-text"* ]]
+}
+
+@test "rerun: a command criterion with rerun: false and a reason is filed" {
+    CRITERIA_TEXT=$'criteria:\n  - id: C1\n    rule: x\n    verify: command\n    rerun: false\n    rerun_reason: it reads the CI run itself' \
+        body 'id: ctr_<issue number>'
+    file_it
+    [ "$status" -eq 0 ]
+    [ "$output" = "7 https://github.com/example-owner/demo-app/issues/7" ]
+}
+
+@test "rerun: criteria of the kinds test and manual need no run and are filed" {
+    CRITERIA_TEXT=$'criteria:\n  - id: C1\n    rule: x\n    verify: test\n  - id: C2\n    rule: y\n    verify: manual' \
+        body 'id: ctr_<issue number>'
+    file_it
+    [ "$status" -eq 0 ]
+}
+
+@test "rerun: the leak gate speaks before the check of the criteria" {
+    printf 'zebrafruit\n' > "$BASE/words.txt"
+    CRITERIA_TEXT=$'criteria:\n  - id: C1\n    rule: zebrafruit\n    verify: command' body 'id: ctr_<issue number>'
+    file_it
+    nothing_sent "the leak gate found"
+    [[ "$stderr" != *"rerun-verify"* ]]
 }

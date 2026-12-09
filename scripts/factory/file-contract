@@ -29,9 +29,12 @@ issue exists, so this takes two writes:
 
 Nothing is created unless the project is in the registry (config/projects.yaml)
 with factory: true and a https://github.com/<owner>/<repo> remote, the body has
-the placeholder line, and the title and body pass the rules of
-scripts/githooks/common/leak_gate.py. The replaced body goes through the same
-rules before the second write. A matched text is never printed.
+the placeholder line, the title and body pass the rules of
+scripts/githooks/common/leak_gate.py, and the criteria of the body pass
+'rerun-verify.sh --lint-contract' of the product template (a criterion whose
+'verify' is 'command' carries 'run:', or 'rerun: false' with a 'rerun_reason:';
+the optional 'mask' and 'timeout_minutes' are in range). The replaced body goes
+through the leak rules before the second write. A matched text is never printed.
 
 GitHub is written through scripts/factory/gh-factory (a short-lived GitHub App
 token).
@@ -66,6 +69,7 @@ BASE_ROOT = os.path.dirname(os.path.dirname(SCRIPT_DIR))
 GH_FACTORY = os.path.join(SCRIPT_DIR, "gh-factory")
 LEAK_GATE = os.path.join(BASE_ROOT, "scripts", "githooks", "common", "leak_gate.py")
 SUMMARY_GATE = os.path.join(SCRIPT_DIR, "summary_gate.py")
+RERUN_VERIFY = os.path.join(BASE_ROOT, "templates", "factory-product", "repo", "scripts", "ci", "rerun-verify.sh")
 
 PROJECT_ID_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._-]*")
 REMOTE_RE = re.compile(
@@ -178,6 +182,25 @@ def check_leaks(texts):
                    % (len(found), "; ".join(found[:20])))
 
 
+def check_rerun_fields(body_file):
+    """Stop unless the contract in the body file passes 'rerun-verify.sh --lint-contract'.
+
+    Run after the leak gate, so that a message of the check never quotes a text the
+    gate refuses. Anything that keeps the check from judging stops here (fail-closed).
+    """
+    env = dict(os.environ)
+    env.pop("GH_DEBUG", None)
+    env.pop("DEBUG", None)
+    try:
+        result = subprocess.run(["bash", RERUN_VERIFY, "--lint-contract", body_file], env=env,
+                                stdin=subprocess.DEVNULL, capture_output=True, timeout=API_TIMEOUT_SECONDS)
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise Stop("the check of the rerun fields cannot run: %s" % type(error).__name__)
+    if result.returncode != 0:
+        detail = one_line(result.stderr.decode("utf-8", "replace")) or "exit %d" % result.returncode
+        raise Stop("the criteria of the contract are not valid for rerun-verify: %s" % detail)
+
+
 def fill_id(body, number):
     """Return the body with the placeholder on the id line replaced."""
     new_body, count = ID_LINE_RE.subn(lambda m: "%sctr_%d%s" % (m.group(1), number, m.group(3)), body)
@@ -249,6 +272,7 @@ def file_contract(project_id, title_file, body_file):
     fill_id(body, 1)  # only to stop before creating if the id line is not as expected
     check_fixes(body)
     check_leaks([("title", title), ("body", body)])
+    check_rerun_fields(body_file)
 
     number, url, labels = create_issue(project_id, owner, repo, title, body)
 

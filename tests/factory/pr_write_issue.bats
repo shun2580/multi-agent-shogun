@@ -163,9 +163,12 @@ PY
 # The summary section a contract body must begin with (7 lines: heading, blank, 4 items, blank).
 SUMMARY_CONTRACT=$'## 判断のための要約\n\n- **何を変えるか**: 小さな機能を一つ足す。\n- **なぜ**: 使う人が増えたため。\n- **気にすべき点**: 本番には出ない。守りにも個人情報にも触れず、費用も増えない。\n- **直す対象**: なし\n\n'
 
+# The criteria list of a valid contract: a command criterion that carries 'run:'.
+CRITERIA_OK=$'criteria:\n  - id: C1\n    rule: The script prints ok.\n    verify: command\n    run: echo ok'
+
 # yaml_block <the value of fixes_pr> — the one yaml block a contract body has
 yaml_block() {
-    printf '\n```yaml\nid: ctr_5\nproduct: demo\nfixes_pr: %s\n```\n' "$1"
+    printf '\n```yaml\nid: ctr_5\nproduct: demo\nfixes_pr: %s\n%s\n```\n' "$1" "$CRITERIA_OK"
 }
 
 # put_body <printf format and arguments> — the body file: the summary section, the printf text, the yaml block
@@ -176,7 +179,7 @@ put_body() {
 # put_fixes <text of the item 直す対象> <yaml text after 'fixes_pr:'> — a body whose two places are as given
 put_fixes() {
     { printf '%s' "$SUMMARY_CONTRACT" | sed "s/^\(- \*\*直す対象\*\*:\).*/\1 $1/"; printf '## 詳細\n'; \
-      printf '\n```yaml\nid: ctr_5\nfixes_pr:%s\n```\n' "$2"; } > "$BASE/body.md"
+      printf '\n```yaml\nid: ctr_5\nfixes_pr:%s\n%s\n```\n' "$2" "$CRITERIA_OK"; } > "$BASE/body.md"
 }
 
 # edit_issue [number] — call the tool, keep stdout and stderr apart
@@ -598,4 +601,40 @@ fixes_refused() {
     [[ "$stderr" == *"may have been made"* ]]
     [[ "$stderr" != *"was removed before"* ]]
     [ "$(writes | grep -c PATCH)" -eq 1 ]
+}
+
+# ── the rerun fields of the criteria (rerun-verify.sh --lint-contract) ────────
+
+# criteria_refused <criteria text> <text expected in the message> — stopped before anything was sent, approved stays
+criteria_refused() {
+    { printf '%s' "$SUMMARY_CONTRACT"; printf '## 詳細\n\n```yaml\nid: ctr_5\nproduct: demo\nfixes_pr: []\n%s\n```\n' "$1"; } > "$BASE/body.md"
+    edit_issue
+    stopped "the criteria of the contract are not valid for rerun-verify"
+    [[ "$stderr" == *"$2"* ]]
+    [ ! -e "$FAKE_API/calls.log" ]
+    [ "$(stored 'len(p["labels"])')" -eq 2 ]
+}
+
+@test "rerun: a command criterion with neither run nor rerun: false is refused, nothing is written and approved stays" {
+    criteria_refused $'criteria:\n  - id: C1\n    rule: x\n    verify: command' "criterion C1: a command criterion needs exactly one of run:"
+}
+
+@test "rerun: a mask that matches the empty text is refused" {
+    criteria_refused $'criteria:\n  - id: C1\n    rule: x\n    verify: command\n    run: echo ok\n    mask: [\'x*\']' "criterion C1"
+}
+
+@test "rerun: a contract that has no criteria list is refused" {
+    criteria_refused 'note: none' "the contract has no criteria list"
+}
+
+@test "rerun: the message of the check never shows the text of the body" {
+    criteria_refused $'criteria:\n  - id: C1\n    rule: a-distinct-rule-text\n    verify: command' "criterion C1"
+    [[ "$stderr" != *"a-distinct-rule-text"* ]]
+}
+
+@test "rerun: a command criterion with rerun: false and a reason is written" {
+    { printf '%s' "$SUMMARY_CONTRACT"; printf '## 詳細\n\n```yaml\nid: ctr_5\nproduct: demo\nfixes_pr: []\ncriteria:\n  - id: C1\n    rule: x\n    verify: command\n    rerun: false\n    rerun_reason: it reads the CI run itself\n```\n'; } > "$BASE/body.md"
+    edit_issue
+    [ "$status" -eq 0 ]
+    [ "$(stored 'p["body"]')" = "$(cat "$BASE/body.md")" ]
 }
