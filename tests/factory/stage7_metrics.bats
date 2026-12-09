@@ -1010,10 +1010,9 @@ dark_ledger() {
     { printf 'version: %s\nentries:\n' "$version"; printf '%s\n' "$@"; } > "$BASE/root/mandate/dark_ledger.yaml"
 }
 
-# dark_entry <pr> [category]: one record of the ledger as dark-merge writes it (the category is optional)
+# dark_entry <pr>: one record of the ledger as dark-merge writes it
 dark_entry() {
-    printf -- "- {n: %s, project: demo, pr: %s, issue: 5, merge_sha: abc, merged_at: '2026-01-05T02:00:00Z'%s}" \
-        "$1" "$1" "${2:+, category: $2}"
+    printf -- "- {n: %s, project: demo, pr: %s, issue: 5, merge_sha: abc, merged_at: '2026-01-05T02:00:00Z'}" "$1" "$1"
 }
 
 # first merged pull request of contract 5: a field of it
@@ -1038,18 +1037,18 @@ def add_issue(d, number, title, created, block, label="contract"):
     [ "$(field 'd["dark_ledger"]["present"]')" = "False" ]
     # the App, and the ledger holds the pull request
     edit_gh 'd[R+"pulls/6"]["merged_by"]["login"] = "demo-factory-bot[bot]"'
-    dark_ledger 2 "$(dark_entry 6 tests_only)"
+    dark_ledger 1 "$(dark_entry 6)"
     measure --json 5
     [ "$(mp '["merge_method"]')" = "{'value': 'auto'}" ]
-    [ "$(field 'd["dark_ledger"]["readable"], d["dark_ledger"]["records"], d["dark_ledger"]["version"]')" = "True 1 2" ]
+    [ "$(field 'd["dark_ledger"]["readable"], d["dark_ledger"]["records"], d["dark_ledger"]["version"]')" = "True 1 1" ]
     # the App, and the ledger does not hold it: unknown, with the reason
-    dark_ledger 2 "$(dark_entry 99 tests_only)"
+    dark_ledger 2 "$(dark_entry 99)"
     measure --json 5
     [ "$(mp '["merge_method"]["value"]')" = "不明" ]
     [[ "$(mp '["merge_method"]["why"]')" == *"has no record of it"* ]]
     # merged by someone else, and with no merged_by
     edit_gh 'd[R+"pulls/6"]["merged_by"]["login"] = "someone-else"'
-    dark_ledger 2 "$(dark_entry 6 tests_only)"
+    dark_ledger 2 "$(dark_entry 6)"
     measure --json 5
     [ "$(mp '["merge_method"]["value"]')" = "不明" ]
     [[ "$(mp '["merge_method"]["why"]')" == *"neither the owner nor the App"* ]]
@@ -1061,7 +1060,7 @@ def add_issue(d, number, title, created, block, label="contract"):
 }
 
 @test "merge method: a merge by the owner is human even when the ledger holds it, and the ledger is not needed" {
-    dark_ledger 2 "$(dark_entry 6 docs_only)"
+    dark_ledger 2 "$(dark_entry 6)"
     measure --json 5
     [ "$(mp '["merge_method"]["value"]')" = "human" ]
     printf 'not: [a, ledger\n' > "$BASE/root/mandate/dark_ledger.yaml"
@@ -1090,7 +1089,7 @@ entries:
     [ "$(mp '["merge_method"]["value"]')" = "不明" ]
     [[ "$(mp '["merge_method"]["why"]')" == *"does not exist"* ]]
     # two records of one pull request cannot be told apart
-    dark_ledger 2 "$(dark_entry 6 tests_only)" "$(dark_entry 6 docs_only)"
+    dark_ledger 2 "$(dark_entry 6)" "$(dark_entry 6)"
     measure --json 5
     [ "$(mp '["merge_method"]["value"]')" = "不明" ]
     [[ "$(mp '["merge_method"]["why"]')" == *"2 records"* ]]
@@ -1099,52 +1098,20 @@ entries:
 @test "merge method: without an app_login in the registry a merge by an account that is not the owner is unknown" {
     sed -i '/app_login/d' "$BASE/projects.yaml"
     edit_gh 'd[R+"pulls/6"]["merged_by"]["login"] = "demo-factory-bot[bot]"'
-    dark_ledger 2 "$(dark_entry 6 tests_only)"
+    dark_ledger 2 "$(dark_entry 6)"
     measure --json 5
     [ "$status" -eq 0 ]
     [ "$(mp '["merge_method"]["value"]')" = "不明" ]
     [[ "$(mp '["merge_method"]["why"]')" == *"no app_login"* ]]
 }
 
-@test "category: an automatic merge carries the category of the ledger record, each of the three" {
+@test "dark ledger: --dark-ledger names another file, the default is mandate/dark_ledger.yaml under the root, and nothing is written" {
     edit_gh 'd[R+"pulls/6"]["merged_by"]["login"] = "demo-factory-bot[bot]"'
-    local category
-    for category in tests_only docs_only tests_and_docs; do
-        dark_ledger 2 "$(dark_entry 6 "$category")"
-        measure --json 5
-        [ "$status" -eq 0 ]
-        [ "$(mp '["category"]')" = "{'value': '$category'}" ] || { echo "$category: $output"; return 1; }
-    done
-}
-
-@test "category: a record without one (an older record) and one that is not known are unknown with the reason" {
-    edit_gh 'd[R+"pulls/6"]["merged_by"]["login"] = "demo-factory-bot[bot]"'
-    dark_ledger 1 "$(dark_entry 6)"
-    measure --json 5
-    [ "$(mp '["merge_method"]["value"]')" = "auto" ]
-    [ "$(mp '["category"]["value"]')" = "不明" ]
-    [[ "$(mp '["category"]["why"]')" == *"no category"* ]]
-    [ "$(field 'd["dark_ledger"]["version"]')" = "1" ]
-    dark_ledger 2 "$(dark_entry 6 source_code)"
-    measure --json 5
-    [ "$(mp '["category"]["value"]')" = "不明" ]
-    [[ "$(mp '["category"]["why"]')" == *"not one this tool knows"* ]]
-}
-
-@test "category: a merge that was not automatic has none (null), not the unknown word" {
-    dark_ledger 2 "$(dark_entry 6 tests_only)"
-    measure --json 5
-    [ "$(mp '["merge_method"]["value"]')" = "human" ]
-    [ "$(mp '["category"]')" = "{'value': None}" ]
-}
-
-@test "category: --dark-ledger names another file, the default is mandate/dark_ledger.yaml under the root, and nothing is written" {
-    edit_gh 'd[R+"pulls/6"]["merged_by"]["login"] = "demo-factory-bot[bot]"'
-    printf 'version: 2\nentries:\n%s\n' "$(dark_entry 6 docs_only)" > "$BASE/other_ledger.yaml"
+    printf 'version: 2\nentries:\n%s\n' "$(dark_entry 6)" > "$BASE/other_ledger.yaml"
     local before
     before="$(cksum < "$BASE/other_ledger.yaml")"
     measure --dark-ledger "$BASE/other_ledger.yaml" --json 5
-    [ "$(mp '["category"]["value"]')" = "docs_only" ]
+    [ "$(mp '["merge_method"]["value"]')" = "auto" ]
     [ "$(field 'd["dark_ledger"]["path"]')" = "$BASE/other_ledger.yaml" ]
     [ "$(cksum < "$BASE/other_ledger.yaml")" = "$before" ]
     measure --json 5
@@ -1304,14 +1271,14 @@ d[R+"pulls/6"]["merged_by"] = None'
     [ "$(field 'd["contracts"][0]["merged_pulls"]')" = "[]" ]
 }
 
-@test "merged pulls: only GET requests ask for the contract issues, and the table shows the merge method, the category and what was done later" {
+@test "merged pulls: only GET requests ask for the contract issues, and the table shows the merge method, the rules commit and what was done later" {
     edit_gh 'd[R+"pulls/6"]["merged_by"]["login"] = "demo-factory-bot[bot]"'"$ISSUE_PY"'
 add_issue(d, 21, "Contract: fix the list", "2026-01-08T03:00:00Z", "fixes_pr: [6]")
 add_issue(d, 20, "Contract: revert the change of pull request #6 (contract #5)", "2026-01-09T03:00:00Z", "fixes_pr: [6]")'
-    dark_ledger 2 "$(dark_entry 6 tests_and_docs)"
+    dark_ledger 2 "$(dark_entry 6)"
     measure 5
     [ "$status" -eq 0 ]
-    [[ "$output" == *"- PR #6 merged 2026-01-05T11:00:00+09:00 by demo-factory-bot[bot]: auto (tests_and_docs); reverts: 1; fixes: 1"* ]]
+    [[ "$output" == *"- PR #6 merged 2026-01-05T11:00:00+09:00 by demo-factory-bot[bot]: auto; rules 不明; reverts: 1; fixes: 1"* ]]
     [[ "$output" == *"- revert of PR #6: kind revert_contract, issue 20, at 2026-01-09T12:00:00+09:00"* ]]
     [[ "$output" == *"- fix of PR #6: contract #21 filed 2026-01-08T12:00:00+09:00"* ]]
     grep -q 'issues?state=all&labels=contract' "$FAKE_GH_LOG"
@@ -1322,4 +1289,169 @@ for line in open(sys.argv[1]):
     assert args[:3] == ["api", "--method", "GET"], args
 PY
     [ "$status" -eq 0 ]
+}
+
+# ----------------------------- the commit of the rules that stood in main at the time of the merge
+
+C_OLD="2026-01-04T00:00:00+09:00"    # before the merge of pull request 6 (2026-01-05T11:00:00+09:00)
+C_AT="2026-01-05T10:00:00+09:00"     # the newest rules commit before it
+C_NEW="2026-01-06T00:00:00+09:00"    # after it
+
+# rules_commit <time> <text>: a commit of the rules file in the made-up repository, at that time; prints its sha
+rules_commit() {
+    local repo="$BASE/rules_repo"
+    if [ ! -d "$repo/.git" ]; then
+        mkdir -p "$repo"
+        git -C "$repo" init -q -b main
+    fi
+    mkdir -p "$repo/scripts/factory"
+    printf '%s\n' "$2" > "$repo/scripts/factory/dark-rules.yaml"
+    git -C "$repo" add scripts/factory/dark-rules.yaml
+    GIT_AUTHOR_DATE="$1" GIT_COMMITTER_DATE="$1" git -C "$repo" -c user.name=tester -c user.email=tester@example.invalid \
+        commit -q -m "rules $2"
+    git -C "$repo" rev-parse HEAD
+}
+
+# push_main: the ref that stands for main as it was pushed now points at the head
+push_main() {
+    git -C "$BASE/rules_repo" update-ref refs/remotes/origin/main HEAD
+}
+
+rc_field() {
+    mp '["rules_commit"]'"$1"
+}
+
+@test "rules commit: the newest commit of the rules made at or before the merge, with its time" {
+    local old at new
+    old="$(rules_commit "$C_OLD" one)"
+    at="$(rules_commit "$C_AT" two)"
+    new="$(rules_commit "$C_NEW" three)"
+    push_main
+    measure --rules-repo "$BASE/rules_repo" --json 5
+    [ "$status" -eq 0 ]
+    [ "$(rc_field '["value"]')" = "$at" ]
+    [ "$(rc_field '["committed_at"]')" = "2026-01-05T10:00:00+09:00" ]
+    [ "$(field 'd["rules_history"]["commits"], d["rules_history"]["ref"], d["rules_history"]["why"]')" = "3 refs/remotes/origin/main None" ]
+    # a merge before the second commit sees the first, one after the third sees the third
+    edit_gh 'd[R+"pulls/6"]["merged_at"] = "2026-01-04T12:00:00Z"'
+    measure --rules-repo "$BASE/rules_repo" --json 5
+    [ "$(rc_field '["value"]')" = "$old" ]
+    edit_gh 'd[R+"pulls/6"]["merged_at"] = "2026-01-20T12:00:00Z"'
+    measure --rules-repo "$BASE/rules_repo" --json 5
+    [ "$(rc_field '["value"]')" = "$new" ]
+}
+
+@test "rules commit: a commit made at the very second of the merge counts, one a second later does not" {
+    local before at_merge
+    before="$(rules_commit "$C_OLD" one)"
+    at_merge="$(rules_commit "2026-01-05T11:00:00+09:00" two)"
+    rules_commit "2026-01-05T11:00:01+09:00" three > /dev/null
+    push_main
+    measure --rules-repo "$BASE/rules_repo" --json 5
+    [ "$(rc_field '["value"]')" = "$at_merge" ]
+    edit_gh 'd[R+"pulls/6"]["merged_at"] = "2026-01-05T01:59:59Z"'
+    measure --rules-repo "$BASE/rules_repo" --json 5
+    [ "$(rc_field '["value"]')" = "$before" ]
+}
+
+@test "rules commit: the same value every time, whatever main does later and whatever the time of the run" {
+    local at
+    rules_commit "$C_OLD" one > /dev/null
+    at="$(rules_commit "$C_AT" two)"
+    push_main
+    measure --rules-repo "$BASE/rules_repo" --json 5
+    local first="$output"
+    # main moves on: a new rules commit, and the pushed ref follows it
+    rules_commit "2026-02-01T00:00:00+09:00" four > /dev/null
+    push_main
+    NOW="2026-03-01T00:00:00+09:00"
+    measure --rules-repo "$BASE/rules_repo" --json 5
+    [ "$(rc_field '["value"]')" = "$at" ]
+    [ "$(printf '%s' "$first" | python3 -c 'import json,sys; print(json.load(sys.stdin)["contracts"][0]["merged_pulls"][0]["rules_commit"])')" \
+        = "$(mp '["rules_commit"]')" ]
+}
+
+@test "rules commit: a commit that is only in the local branch (not pushed) is not counted" {
+    local at
+    rules_commit "$C_OLD" one > /dev/null
+    at="$(rules_commit "$C_AT" two)"
+    push_main
+    # a later commit on the local main, dated before the merge, that the pushed ref does not hold
+    rules_commit "2026-01-05T10:30:00+09:00" local_only > /dev/null
+    measure --rules-repo "$BASE/rules_repo" --json 5
+    [ "$(rc_field '["value"]')" = "$at" ]
+    [ "$(field 'd["rules_history"]["commits"]')" = "2" ]
+    # the ref can be named: the local branch then shows the commit that was not pushed
+    measure --rules-repo "$BASE/rules_repo" --rules-ref refs/heads/main --json 5
+    [ "$(rc_field '["value"]')" != "$at" ]
+    [ "$(rc_field '["committed_at"]')" = "2026-01-05T10:30:00+09:00" ]
+}
+
+@test "rules commit: a history that cannot be read is the unknown word with the reason, never empty" {
+    # the default place (the root of the test) is no git repository
+    measure --json 5
+    [ "$status" -eq 0 ]
+    [ "$(rc_field '["value"]')" = "不明" ]
+    [[ "$(rc_field '["why"]')" == *"not a git repository"* ]]
+    [ "$(field 'd["rules_history"]["commits"]')" = "不明" ]
+    # a ref that does not exist
+    rules_commit "$C_AT" two > /dev/null
+    push_main
+    measure --rules-repo "$BASE/rules_repo" --rules-ref refs/remotes/origin/nothing --json 5
+    [ "$(rc_field '["value"]')" = "不明" ]
+    [[ "$(rc_field '["why"]')" == *"git cannot read the history"* ]]
+    # a name that is not a ref name
+    measure --rules-repo "$BASE/rules_repo" --rules-ref=-x --json 5
+    [ "$(rc_field '["value"]')" = "不明" ]
+    [[ "$(rc_field '["why"]')" == *"not a usable name"* ]]
+    # the rest of the measurement stays
+    [ "$(mp '["merge_method"]["value"]')" = "human" ]
+}
+
+@test "rules commit: no commit of the rules at or before the merge, and a history without the file, are unknown with the reason" {
+    rules_commit "$C_NEW" three > /dev/null
+    push_main
+    measure --rules-repo "$BASE/rules_repo" --json 5
+    [ "$(rc_field '["value"]')" = "不明" ]
+    [[ "$(rc_field '["why"]')" == *"was made at or before the merge"* ]]
+    [ "$(field 'd["rules_history"]["commits"]')" = "1" ]
+    # a repository whose main never touched the rules file
+    local other="$BASE/other_repo"
+    mkdir -p "$other"
+    git -C "$other" init -q -b main
+    printf 'x\n' > "$other/readme"
+    git -C "$other" add readme
+    GIT_AUTHOR_DATE="$C_OLD" GIT_COMMITTER_DATE="$C_OLD" git -C "$other" -c user.name=tester -c user.email=tester@example.invalid commit -q -m x
+    git -C "$other" update-ref refs/remotes/origin/main HEAD
+    measure --rules-repo "$other" --json 5
+    [ "$(rc_field '["value"]')" = "不明" ]
+    [ "$(field 'd["rules_history"]["commits"]')" = "0" ]
+}
+
+@test "rules commit: it is given for a merge by the owner and for one by the App alike, and the table shows it" {
+    local at
+    at="$(rules_commit "$C_AT" two)"
+    push_main
+    measure --rules-repo "$BASE/rules_repo" 5
+    [[ "$output" == *"- PR #6 merged 2026-01-05T11:00:00+09:00 by demo-owner: human; rules ${at:0:12}; reverts: 0; fixes: 0"* ]]
+    edit_gh 'd[R+"pulls/6"]["merged_by"]["login"] = "demo-factory-bot[bot]"'
+    dark_ledger 1 "$(dark_entry 6)"
+    measure --rules-repo "$BASE/rules_repo" --json 5
+    [ "$(mp '["merge_method"]["value"]')" = "auto" ]
+    [ "$(rc_field '["value"]')" = "$at" ]
+}
+
+@test "rules commit: the tool writes nothing, neither in the repository of the rules nor in the ledger" {
+    rules_commit "$C_AT" two > /dev/null
+    push_main
+    dark_ledger 1 "$(dark_entry 6)"
+    local before_ledger before_head before_status
+    before_ledger="$(cksum < "$BASE/root/mandate/dark_ledger.yaml")"
+    before_head="$(git -C "$BASE/rules_repo" for-each-ref | cksum)"
+    before_status="$(git -C "$BASE/rules_repo" status --porcelain | cksum)"
+    measure --rules-repo "$BASE/rules_repo" --json 5
+    [ "$status" -eq 0 ]
+    [ "$(cksum < "$BASE/root/mandate/dark_ledger.yaml")" = "$before_ledger" ]
+    [ "$(git -C "$BASE/rules_repo" for-each-ref | cksum)" = "$before_head" ]
+    [ "$(git -C "$BASE/rules_repo" status --porcelain | cksum)" = "$before_status" ]
 }

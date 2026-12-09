@@ -2,7 +2,7 @@
 
 契約(製品の issue)ごとの計測 `scripts/factory/stage7-metrics` の JSON の書式と、版の決まり、契約の着手の時に残す記録(`assign-contract` が書く)を定める。改善の前後を比べる集計の道具が、どの版の道具で測ったかを機械で読めるようにするのが目的。
 
-- 呼び方: `stage7-metrics --project <製品 id> [--ledger <file>] [--ai-operations <file>] [--dark-ledger <file>] [--json] [--now <ISO>] <issue 番号>...` / `stage7-metrics --count-hands <input.json>`
+- 呼び方: `stage7-metrics --project <製品 id> [--ledger <file>] [--ai-operations <file>] [--dark-ledger <file>] [--rules-repo <dir>] [--rules-ref <ref>] [--json] [--now <ISO>] <issue 番号>...` / `stage7-metrics --count-hands <input.json>`
 - 読むだけ(GitHub は GET のみ・ローカルの記録は読むだけ)。書くのは `assign-contract` が着手の時に残す記録だけで、置き場は git で追わぬ `queue/factory_starts/`。
 
 ## 版(`schema_version`)
@@ -60,6 +60,7 @@
 | `ledger` | 文字・null | `--ledger` に渡した file の路。渡さねば null。 |
 | `ai_operations` | 塊 | AI 操作の記録の読み(下の節)。`path`(読んだ file の路。`--ai-operations` を渡さねば `queue/metrics/ai_operations.yaml`)・`present`(file が在ったか)・`records`(読んだ件数)・`matched`(測った契約の出来事に当たった件数)・`not_of_measured_contracts`(測った契約に当たらず判じに使わなんだ件数)。file が無い・`operations:` が空なら `present` は false か true・`records` は 0(「記録 0 件」)。版 2 で足した。 |
 | `dark_ledger` | 塊 | 自動マージの台帳(`mandate/dark_ledger.yaml`)の読み。`path`(読んだ file の路。`--dark-ledger` を渡さねば `mandate/dark_ledger.yaml`)・`present`(file が在ったか)・`readable`(この道具が知る形で読めたか)・`version`(台帳の版・読めねば `"不明"`)・`records`(この製品の記録の件数)・`why`(読めぬ訳・読めれば null)。版 3 で足した。 |
+| `rules_history` | 塊 | 自動マージの規則(`scripts/factory/dark-rules.yaml`)の履歴の読み(下の「マージの時点の規則の commit」)。`ref`(履歴を辿った ref)・`path`(規則の file)・`commits`(その file を変えた commit の数・読めねば `"不明"`)・`why`(読めぬ訳・読めれば null)。版 3 で足した。 |
 | `later_records` | 塊 | マージ後の修正の探し方の読み(下の「マージ後の修正の探し方」)。`read`(契約の issue の一覧を読めたか)・`contract_issues`(読んだ契約の issue の数・読めねば `"不明"`)・`contracts_without_fixes_pr`(`fixes_pr` が読めなんだ契約の issue 番号の列・読めねば `"不明"`)・`pulls`(読んだ PR の数)・`why`(読めぬ訳・読めれば null)。版 3 で足した。 |
 | `contracts` | 列 | 契約ごとの塊(下)。issue 番号を渡した順。 |
 
@@ -159,7 +160,7 @@ PR の head だった各 commit について、main のルールセットで必�
 
 ### `merged_pulls`
 
-その契約の枝(`ctr-<issue>-*`)の PR のうち、マージされた物 1 つにつき 1 行(マージされておらぬ PR は行を持たぬ)。版 3 で足した。「マージ後の修正」(マージ済みの PR が後で revert された、または後の修正の契約で直された)の指標の材料で、**出すのは刻と番号だけ**。観測の 30 日の窓は当てぬ(窓は集計ツールが判じる)。
+その契約の枝(`ctr-<issue>-*`)の PR のうち、マージされた物 1 つにつき 1 行(マージされておらぬ PR は行を持たぬ)。版 3 で足した。「マージ後の修正」(マージ済みの PR が後で revert された、または後の修正の契約で直された)の指標の材料で、**出すのは刻と番号(と規則の commit)だけ**。観測の 30 日の窓は当てぬ(窓は集計ツールが判じる)。
 
 | 項目 | 型 | 意味 |
 |------|----|------|
@@ -167,7 +168,7 @@ PR の head だった各 commit について、main のルールセットで必�
 | `merged_at` | 文字 | マージの刻(ISO 8601・+09:00)。 |
 | `merged_by` | 文字 | PR が記す `merged_by` の login。無ければ `"不明"`。 |
 | `merge_method` | 塊 | マージの方法。`value` は `auto`・`human`・`"不明"` のいずれか。`"不明"` の時だけ `why`。下の決め方。 |
-| `category` | 塊 | 自動マージの区分。`value` は `tests_only`・`docs_only`・`tests_and_docs`・`"不明"`・`null`。`"不明"` の時だけ `why`。`null` は「自動でないので区分を持たぬ」(読めなんだ値ではない)。 |
+| `rules_commit` | 塊 | マージの時点の規則の commit(下)。`value` は commit(40 桁か 64 桁の 16 進)か `"不明"`。commit の時は `committed_at`(その commit の刻)・`"不明"` の時は `why`。マージの方法に依らず、マージされた PR の全部に出す。 |
 | `reverts` | 塊 | この PR を戻した記録(下)。`value`(列・`"不明"`)・`found`(見えた物の列)・`missing`(`"不明"` の訳)。 |
 | `fixes` | 塊 | この PR を指した修正の契約(下)。`value`(列・`"不明"`)・`found`(見えた物の列)・`unreadable_contracts`(`fixes_pr` が読めなんだ後の契約の issue 番号)・`missing`。 |
 
@@ -179,9 +180,14 @@ PR の head だった各 commit について、main のルールセットで必�
 | `human` | PR の `merged_by` が登録簿の `approver`(所有者)のアカウント。台帳に載っておっても `human`(台帳は要らぬ)。 |
 | `"不明"` | 上のどちらでもない物と、読めぬ物。`merged_by` が無い・`merged_by` が所有者でも App でもない・登録簿に `app_login` が無い・App がマージしたが台帳が読めぬ(file が無い・解けぬ・知らぬ版・形が違う)か、台帳にその PR の記録が無いか 2 件以上ある。訳は `why`。 |
 
-login の大文字小文字は問わぬ。台帳は文書の版 1 と 2 を読み(それ以外の版は読めぬ物として `"不明"`。今の台帳の文書の版は 1 で、区分を持つのは記録ごとの `record_version` が 2 の記録)、読むだけで書かぬ(`--dark-ledger <file>` で替えられる)。
+login の大文字小文字は問わぬ。台帳は文書の版 1 と 2 を読み(それ以外の版は読めぬ物として `"不明"`。今の台帳の文書の版は 1)、読むだけで書かぬ(`--dark-ledger <file>` で替えられる)。
 
-**区分(`category`)**: `auto` の時だけ、台帳の記録の `category`(記録の欄。`record_version` が 2 の記録が持つ)を出す。記録に `category` が無ければ(区分を残すようになる前の古い記録)`"不明"`・知らぬ値でも `"不明"`(推して決めぬ)。`auto` でない時は `null`。
+**マージの時点の規則の commit(`rules_commit`)**: PR をマージした刻の時点で、自動マージの規則(`scripts/factory/dark-rules.yaml`)がどの commit だったかを出す。区分(試験だけ・文書だけ等)は規則が定める物なので、この出力は区分の値を持たず、区分を決める側がこの commit の規則を読んで決める(規則が後で変わっても、過去の PR は当時の規則で読める)。
+
+- 決め方: 本陣の main(**push した main**=ref `refs/remotes/origin/main`・`--rules-ref` で替えられる)の first-parent の履歴(`git log --first-parent`)のうち、規則の file を変えた commit を新しい順に見て、**コミットの刻がマージの刻以下**の最初の commit。マージの刻と同じ秒の commit は数える(以下)・1 秒でも後の commit は数えぬ。
+- 手元の枝の未 push の commit は数えぬ: 履歴は push した main の ref から辿り、手元の `main` の枝(まだ push せぬ commit を持ちうる)は見ぬ。push のたびにこの ref が進む(push の道具が更新する)ので、main が進んでも過去の刻の commit は変わらず、何度出しても同じ値になる。
+- 履歴の置き場: `--rules-repo <dir>`(既定は `queue/` の根=本陣の repository)。`.git` が無い・ref が無い・git が読めぬ・規則の file を変えた commit がマージの刻以前に 1 つも無い、のいずれでも run は止めず `"不明"` と `why`(頭の `rules_history.why`)を出す。履歴は git の読みだけで、書かず、網にも出ぬ。
+- コミットの刻は、後から付け替えた(rebase 等)commit では実際の入った時と食い違いうる。本陣は main の履歴を書き換えぬ決めなので、この読みはその決めを前提にする。
 
 **戻した記録(`reverts[]`・`found` の各行)**: 次の 2 種。
 
@@ -324,7 +330,7 @@ GitHub の記録だけでは、所有者の口座の操作が所有者自身の�
 |----|------|
 | 1 | 最初の版。出力の頭に `schema_version` を入れ、契約の塊に `start`(着手の記録)を足した。 |
 | 2 | 次の 2 つは項目の意味・型を変えるので版を上げた。(1) `hands.hands[].at` を、`message` の手でも受け箱の指示の刻にし、読めねば `null` でなく字 `"不明"` にした(型が「文字か null」から「文字」に)。(2) 一意の ID の元の値を決めた(IDの付く出来事・形・作り方)。加えて、版を上げずに足せる物も同じ版で足した: `rules_version`・`ci`・各回の `id`・`hands.hands[].event_ids`・`hands.excluded_as_ai`・`ai_operations`(AI 操作の記録の読み。`--ai-operations`)・`--count-hands` の `rules_version`。 |
-| 3 | マージ後の修正の指標の材料を足した(契約の塊の `merged_pulls`、頭の `dark_ledger` と `later_records`、`--dark-ledger`)。項目の消去・意味の変更・型の変更は無い。上の「版を上げぬ時」の定めでは項目を足すだけなら版は上がらぬが、集計の道具が「この出力はマージ後の修正の材料を持つ」と版で言い切れるように、命じられて 3 に上げた。版 2 の読み手は、知らぬ項目を無視すれば版 3 の出力を読める。登録簿の `app_login`(任意の欄・既にある物)を読むようになった。 |
+| 3 | マージ後の修正の指標の材料を足した(契約の塊の `merged_pulls`、頭の `dark_ledger`・`rules_history`・`later_records`、`--dark-ledger`・`--rules-repo`・`--rules-ref`)。項目の消去・意味の変更・型の変更は無い。上の「版を上げぬ時」の定めでは項目を足すだけなら版は上がらぬが、集計の道具が「この出力はマージ後の修正の材料を持つ」と版で言い切れるように、命じられて 3 に上げた。版 2 の読み手は、知らぬ項目を無視すれば版 3 の出力を読める。登録簿の `app_login`(任意の欄・既にある物)を読むようになった。 |
 
 ## 規則の版の履歴
 

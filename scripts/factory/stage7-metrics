@@ -2,7 +2,7 @@
 """stage7-metrics: measure factory contracts from GitHub records and the local logs.
 
 Usage: stage7-metrics [--project ID] [--ledger FILE] [--ai-operations FILE] [--dark-ledger FILE]
-                      [--json] [--now ISO] <issue number>...
+                      [--rules-repo DIR] [--rules-ref REF] [--json] [--now ISO] <issue number>...
        stage7-metrics --count-hands <input.json>
 
 For each contract (an issue of the product) four values are printed:
@@ -32,11 +32,12 @@ record of the AI operations file says the assistant did on the owner's account;
 they are not hands).
 
 Items per contract (version 3): 'merged_pulls', one row for each merged pull request of
-the contract with how it was merged ('merge_method': auto, human or 不明), for an automatic
-merge the 'category' that the dark-merge ledger holds, the reverts of it ('reverts': a
-contract that reverts it by its 'fixes_pr' field, or a pull request made by the Revert
-button of GitHub) and the later contracts that point at it by 'fixes_pr' ('fixes'). Only
-times are given: the window in which a later record counts is applied by the reader.
+the contract with how it was merged ('merge_method': auto, human or 不明), the commit of the
+rules of the automatic merge that stood in main when it was merged ('rules_commit'), the
+reverts of it ('reverts': a contract that reverts it by its 'fixes_pr' field, or a pull
+request made by the Revert button of GitHub) and the later contracts that point at it by
+'fixes_pr' ('fixes'). Only times are given: the window in which a later record counts is
+applied by the reader.
 
 The JSON output starts with "schema_version" (an integer, 3 now), then
 "rules_version" (the version of the counting rule of count_hands). Every field,
@@ -89,7 +90,8 @@ queue/lord_reports.yaml (and queue/archive/lord_reports*.yaml),
 queue/reports/review_<project>_pr<N>*.yaml, logs/review/,
 queue/factory_starts/<project>/<issue>/*.yaml (the start records),
 queue/metrics/ai_operations.yaml (the AI operations file) and
-mandate/dark_ledger.yaml (the ledger of the automatic merges, --dark-ledger).
+mandate/dark_ledger.yaml (the ledger of the automatic merges, --dark-ledger) and the
+history of scripts/factory/dark-rules.yaml in the git repository of this tool (--rules-repo).
 
 Overrides for tests: SHOGUN_STAGE7_ROOT (root of queue/ and logs/),
 SHOGUN_FACTORY_REGISTRY (same variable as worktree.sh).
@@ -165,7 +167,10 @@ DEFAULT_BRANCH = "main"
 # Version 3: how each merged pull request was merged and what was done about it later.
 DARK_LEDGER_PATH = os.path.join("mandate", "dark_ledger.yaml")
 DARK_LEDGER_VERSIONS = (1, 2)  # versions of the ledger of dark-merge that are read here
-DARK_CATEGORIES = ("tests_only", "docs_only", "tests_and_docs")  # 'category' of a ledger record
+RULES_PATH = "scripts/factory/dark-rules.yaml"  # the rules of the automatic merge, in the repository of this tool
+RULES_REF = "refs/remotes/origin/main"  # main as it was pushed: commits that are only in the local branch are not counted
+RULES_REF_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]{0,199}")
+GIT_TIMEOUT_SECONDS = 60
 MERGE_AUTO, MERGE_HUMAN = "auto", "human"
 KIND_REVERT_CONTRACT, KIND_REVERT_PR = "revert_contract", "revert_pr"
 # the title that docs/factory/revert-contract-template.md gives a contract that reverts a pull request
@@ -1039,17 +1044,52 @@ def merge_method_of(pull, config, by_pr, ledger):
     return {"value": MERGE_AUTO}
 
 
-def category_of(method, by_pr, number):
-    """The category the ledger holds for an automatic merge; null for a merge that was not
-    automatic (it has none); 不明 (with 'why') when the record has none or one that is not known."""
-    if method["value"] != MERGE_AUTO:
-        return {"value": None}
-    given = by_pr[number][0].get("category")
-    if given is None or given == "":
-        return {"value": UNKNOWN_START, "why": "the ledger record has no category (a record made before it was kept)"}
-    if given not in DARK_CATEGORIES:
-        return {"value": UNKNOWN_START, "why": "the category of the ledger record is not one this tool knows"}
-    return {"value": given}
+def read_rules_history(repo, ref):
+    """The commits that changed the rules of the automatic merge on the first-parent chain of
+    'ref' (main as it was pushed), newest first: ([(sha, committed_at as epoch seconds)], state).
+    state: 'ref', 'path', 'commits' (how many; UNKNOWN_START when it cannot be read) and 'why'
+    (None, or why it cannot be read). Reads git history only (no network, nothing written).
+    Nothing here stops the run: a history that cannot be read makes 'rules_commit' 不明."""
+    state = {"ref": ref, "path": RULES_PATH, "commits": UNKNOWN_START, "why": None}
+
+    def fail(why):
+        state["why"] = why
+        return [], state
+
+    if not RULES_REF_RE.fullmatch(ref) or ".." in ref:
+        return fail("the ref of the rules history is not a usable name")
+    if not os.path.exists(os.path.join(repo, ".git")):
+        return fail("the place of the rules history is not a git repository")
+    command = ["git", "-C", repo, "--no-pager", "log", "--first-parent", "--format=%H %ct", ref, "--", RULES_PATH]
+    try:
+        done = subprocess.run(command, capture_output=True, text=True, timeout=GIT_TIMEOUT_SECONDS)
+    except (OSError, subprocess.TimeoutExpired) as error:
+        return fail("git did not run: %s" % type(error).__name__)
+    if done.returncode != 0:
+        return fail("git cannot read the history of %s on %s" % (RULES_PATH, ref))
+    commits = []
+    for line in done.stdout.splitlines():
+        parts = line.split()
+        if len(parts) != 2 or not COMMIT_RE.fullmatch(parts[0]) or not parts[1].isdigit():
+            return fail("the history of %s is not in a readable form" % RULES_PATH)
+        commits.append((parts[0], int(parts[1])))
+    state["commits"] = len(commits)
+    return commits, state
+
+
+def rules_commit_of(pull, history, state):
+    """The commit of the rules that stood in main when the pull request was merged: the newest
+    commit of the history that was made at or before the time of the merge. {'value': sha,
+    'committed_at': time} or {'value': 不明, 'why': ...}. Past history does not change when main
+    moves on, so the same pull request gives the same commit on every run."""
+    if state["why"]:
+        return {"value": UNKNOWN_START, "why": state["why"]}
+    merged = parse_time(pull["merged_at"]).timestamp()
+    for sha, made in history:
+        if made <= merged:
+            return {"value": sha, "committed_at": stamp(datetime.datetime.fromtimestamp(made, JST))}
+    return {"value": UNKNOWN_START,
+            "why": "no commit of %s on %s was made at or before the merge" % (RULES_PATH, state["ref"])}
 
 
 def parse_fixes_pr(body):
@@ -1164,7 +1204,7 @@ def later_records_of(pull, config, all_pulls, issues, issues_why):
                                                                       unreadable_contracts=unreadable)}
 
 
-def merged_pulls_value(found, config, all_pulls, by_pr, ledger, issues, issues_why):
+def merged_pulls_value(found, config, all_pulls, by_pr, ledger, issues, issues_why, rules_history):
     """One row for each merged pull request of the contract (a pull request that is not merged has
     no merge method and nothing to be reverted)."""
     rows = []
@@ -1174,7 +1214,7 @@ def merged_pulls_value(found, config, all_pulls, by_pr, ledger, issues, issues_w
         method = merge_method_of(pull, config, by_pr, ledger)
         row = {"pr": pull["number"], "merged_at": stamp(parse_time(pull["merged_at"])),
                "merged_by": login(pull, "merged_by") or UNKNOWN_START,
-               "merge_method": method, "category": category_of(method, by_pr, pull["number"])}
+               "merge_method": method, "rules_commit": rules_commit_of(pull, *rules_history)}
         row.update(later_records_of(pull, config, all_pulls, issues, issues_why))
         rows.append(row)
     return rows
@@ -1215,6 +1255,7 @@ def measure(args):
     operations_path_shown = args.ai_operations or AI_OPERATIONS_PATH
     operations, operations_present = read_ai_operations(args.ai_operations or os.path.join(root, AI_OPERATIONS_PATH))
     dark_by_pr, dark_state = read_dark_ledger(args.dark_ledger or os.path.join(root, DARK_LEDGER_PATH), args.project)
+    rules_history = read_rules_history(args.rules_repo or root, args.rules_ref or RULES_REF)
     issues, issues_why = read_contract_issues(github)
     contracts = []
     for number in args.issues:
@@ -1236,7 +1277,8 @@ def measure(args):
             "ci": ci_value(found, required, why_unknown, ids),
             "launches": launches_value(found, root, args.project),
             "start": start_value(root, args.project, number),
-            "merged_pulls": merged_pulls_value(found, config, pulls, dark_by_pr, dark_state, issues, issues_why),
+            "merged_pulls": merged_pulls_value(found, config, pulls, dark_by_pr, dark_state, issues, issues_why,
+                                               rules_history),
             "notes": notes,
         })
     used = sum(len(c["hands"]["excluded_as_ai"]) for c in contracts)
@@ -1247,6 +1289,7 @@ def measure(args):
                               "records": len(operations), "matched": used,
                               "not_of_measured_contracts": len(operations) - used},
             "dark_ledger": dict(dark_state, path=args.dark_ledger or DARK_LEDGER_PATH),
+            "rules_history": rules_history[1],
             "later_records": {"read": issues is not None,
                               "contract_issues": len(issues) if issues is not None else UNKNOWN_START,
                               "contracts_without_fixes_pr": (
@@ -1325,15 +1368,14 @@ def render(result):
             out.append("- boundary, not counted: %s (%s)" % (x["ref"], x["note"]))
         out.append("- duration: %s, issue created %s, end %s" % (d["state"], d["issue_created"], d["end"]))
         for m in c["merged_pulls"]:
-            how = m["merge_method"]["value"]
-            if m["category"]["value"]:
-                how += " (%s)" % m["category"]["value"]
-            out.append("- PR #%d merged %s by %s: %s; reverts: %s; fixes: %s" % (
-                m["pr"], m["merged_at"], m["merged_by"], how,
+            rules = m["rules_commit"]["value"]
+            out.append("- PR #%d merged %s by %s: %s; rules %s; reverts: %s; fixes: %s" % (
+                m["pr"], m["merged_at"], m["merged_by"], m["merge_method"]["value"],
+                rules if rules == UNKNOWN_START else rules[:12],
                 m["reverts"]["value"] if m["reverts"]["value"] == UNKNOWN_START else len(m["reverts"]["value"]),
                 m["fixes"]["value"] if m["fixes"]["value"] == UNKNOWN_START else len(m["fixes"]["value"])))
             for why in ([m["merge_method"]["why"]] if "why" in m["merge_method"] else []) + (
-                    [m["category"]["why"]] if "why" in m["category"] else []) + m["reverts"]["missing"]:
+                    [m["rules_commit"]["why"]] if "why" in m["rules_commit"] else []) + m["reverts"]["missing"]:
                 out.append("- ? merged PR #%d: %s" % (m["pr"], why))
             for x in m["reverts"]["found"]:
                 out.append("- revert of PR #%d: %s" % (m["pr"], ", ".join("%s %s" % (k, v) for k, v in x.items()
@@ -1376,6 +1418,10 @@ def main(argv):
                              "(default: %s under the root of queue/)" % AI_OPERATIONS_PATH)
     parser.add_argument("--dark-ledger", metavar="FILE",
                         help="ledger of the automatic merges (default: %s under the root of queue/)" % DARK_LEDGER_PATH)
+    parser.add_argument("--rules-repo", metavar="DIR",
+                        help="git repository that holds %s (default: the root of queue/)" % RULES_PATH)
+    parser.add_argument("--rules-ref", metavar="REF",
+                        help="the ref whose history decides the rules of a merge (default: %s)" % RULES_REF)
     parser.add_argument("--json", action="store_true", help="print JSON instead of tables")
     parser.add_argument("--now", help="time of the measurement (default: the clock)")
     parser.add_argument("--count-hands", metavar="FILE",
