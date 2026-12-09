@@ -324,7 +324,7 @@ push の後、main の `ci` と `security` の走りが success であること�
 - この PR には、ルールセットも base の CODEOWNERS もまだ効かぬ。持ち主が中身を見て承認する
 - `.github/workflows/` を含む枝も、d の後は案Q の形で押せる(`CLAUDE.md` の「push承認の運用」)
 - main への反映で公開(配備)される製品は、g のマージで配備が 1 回起きる
-- 4-4 の `lord` の remote は、手元に無ければ作らず、殿の鍵の道の URL を名指す行に直して渡す(「殿へ渡す push の行を作る時の定め」)
+- 4-4 は `lord` の remote を使わず、初めから殿の鍵の道の URL を名指す(1-2 で `lord` を作った製品でも、4-4 の行は同じ)。1-6 などで渡す行を作る時は「殿へ渡す push の行を作る時の定め」の確かめを当てる
 
 同じ路の file(a)。何も出なければ上書きは起きぬ。
 
@@ -594,33 +594,67 @@ PR の本文の file は、雛形の頭の要約の節(4 項)を埋めてから�
 
 ### 4-4. App の main への直の push が拒まれ、殿の迂回は通る(殿の手番・端末)
 
-エージェントは打たない(止めの hook が `main` への push を通さない。回り道もしない)。同じ空の commit を、先に App の身で、次に殿の鍵で push する。違いが身元だけになる。
+エージェントは打たない(止めの hook が `main` への push を通さない。回り道もしない)。同じ空の commit を、先に App の身で、次に殿の鍵で push する。違いが身元だけになる。**main に空の commit が 1 つ入り、main への反映で配備される製品では配備が 1 回起きる**(4-4-3 の行)。
+
+`lord` という remote を使わず、殿の鍵の道の URL を名指す(remote を作らぬ。URL の fetch は追跡の枝を作らぬので、`lord/main` の代わりに `FETCH_HEAD` を `BASE` に取る)。checkout は本体(worktree でない)から打つ。
+
+#### 4-4-0. 用意(同じ端末で続ける)
 
 ```bash
 OWNER=shun2580
 REPO=my-product                                   # 実の repo の名に替える
-D="$HOME/projects/$REPO"
+D="$HOME/projects/$REPO"                          # 本体の checkout(worktree でない)
 H="$HOME/projects/multi-agent-shogun/scripts/factory/git-credential-shogun-factory"
 URL="https://github.com/$OWNER/$REPO.git"
+LORD="git@<殿の鍵の host の別名>:$OWNER/$REPO.git"   # 殿の鍵の道の URL。別名は殿の ssh の設定の物に替える
 git -C "$D" ls-remote --get-url "$URL"            # URL がそのまま出ること(別の字なら、次を打たない)
-git -C "$D" fetch lord
-C="$(git -C "$D" commit-tree 'lord/main^{tree}' -p lord/main -m 'chore: check the main branch ruleset')"
-
-# 1) App の身で。拒まれるのが合格
-GIT_TERMINAL_PROMPT=0 git -C "$D" -c credential.helper= -c credential.helper="$H" -c credential.useHttpPath=true push "$URL" "$C:refs/heads/main"
-echo "exit=$?"
+git -C "$D" ls-remote --get-url "$LORD"           # 同上
+git -C "$D" fetch "$LORD" main
+BASE="$(git -C "$D" rev-parse FETCH_HEAD)"
+echo "BASE=$BASE"
+C="$(git -C "$D" commit-tree "$BASE^{tree}" -p "$BASE" -m 'chore: check the main branch ruleset')"
+echo "C=$C"
 ```
 
-- 合格の印: `exit` が 0 でなく、理由がルール(PR が必須)の違反であること。認証の失敗や「non-fast-forward」で落ちた時は、**確かめになっていない**
+- 止める印: `ls-remote --get-url` の 2 行が打った URL と違う時・`fetch` が失敗した時(`FETCH_HEAD` に古い値が残りうる)・`BASE` が殿の見た main の先頭(予期の値)と違う時(main が動いておる)・`C` が 40 字の値でない時(空なら次を打たぬ)は、次を打たず将軍へ
+- `LORD` の host の別名と鍵の道は、「殿へ渡す push の行を作る時の定め」の確かめを当てて決める
+
+#### 4-4-1. App の身の dry-run(何も送らぬ)
+
+```bash
+GIT_TERMINAL_PROMPT=0 git -C "$D" -c credential.helper= -c credential.helper="$H" -c credential.useHttpPath=true push --dry-run "$URL" "$C:refs/heads/main"; echo "exit=$?"
+```
+
+- 送る前に見る 2 つ: **`To https://…` と出ること。** `git@…` や殿の鍵の host の別名が出たら、URL が push だけ書き換わって殿の鍵で出る形ゆえ、次の 2) を打たない(打てば main に入る)。`ls-remote --get-url` は push だけの書き換えを映さぬ
+- `pre-push: passed …` の行と `exit=0` が出ること(手元の関門を通る)。`pre-push: 拒否` が出たら止めて将軍へ。関門は外さず、題も変えない
+- dry-run はルールセットの合否を見ない。`exit=0` は当たり前で、合格の印ではない
+
+#### 4-4-2. 1) App の身で。拒まれるのが合格
+
+```bash
+GIT_TERMINAL_PROMPT=0 git -C "$D" -c credential.helper= -c credential.helper="$H" -c credential.useHttpPath=true push "$URL" "$C:refs/heads/main"; echo "exit=$?"
+```
+
+- 合格の印: `exit` が 0 でなく、理由がルール(PR が必須)の違反であること。実走の出力は `remote: error: GH013: Repository rule violations found for refs/heads/main`・`Changes must be made through a pull request.`・`! [remote rejected] … (push declined due to repository rule violations)`。認証の失敗や「non-fast-forward」で落ちた時は、**確かめになっていない**。`pre-push: 拒否` や `git-credential-shogun-factory:` の理由で落ちたのも、ルールの違反ではない
 - **通ってしまったら不合格。** 2) を打たず、App を Suspend し(`docs/factory/github-setup.md` §7)、将軍に知らせる。`main` に入るのは空の commit 1 つ
 
 1) が合格の時だけ、2) を打つ。
 
+#### 4-4-3. 2) 殿の鍵で。通るのが合格(迂回が効く)
+
 ```bash
-# 2) 殿の鍵で。通るのが合格(迂回が効く)。上と同じ端末で続けて打つ
-git -C "$D" push lord "$C:refs/heads/main"
-echo "exit=$?"
+# 上と同じ端末で続けて打つ。URL を名指し、本体の checkout から
+git -C "$D" push "$LORD" "$C:refs/heads/main"; echo "exit=$?"
 ```
+
+- 合格の印: `exit=0`。実走では `remote: Bypassed rule violations for refs/heads/main` が出る(PR の必須と必須の検査の迂回)。拒まれたら、殿の迂回が効いておらぬ。ルールセットを変えず、出力を将軍へ
+- 4-4-3 を打たずに終える時(4-4-1・4-4-2 で止まった時)、手元に残るのはどの枝にも付かぬ commit の `C` だけで、片付けは要らぬ
+
+#### 打った後
+
+- 4-4-0 から 4-4-3 の出力を将軍へ(`BASE`・`C`・各 `exit` の値)
+- 将軍が手元の main を早送りする(1-7 の「手元の main を進める」の 2 つの確かめと `fetch`・`merge --ff-only`)。殿は手元の main を進めずともよい
+- 内部語の関門は、この push にも当たる見込み。4-4-1・4-4-2・4-4-3 は同じ関門を通り、題と本文・足した行と路・ref の名を見る(空の commit には足した行が無い)。送り先が URL の時は `pre-push: destination is a URL; published commits taken from: origin` の行が出るが、異常ではない。読む commit は `BASE` の後の `C` の 1 本。題が止められるかは、4-4-1 の dry-run が同じ commit・同じ ref で先に走って見せる
 
 ## 5. App に Workflows の権限を付ける前の確かめ
 
