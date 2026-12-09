@@ -409,6 +409,11 @@ tests/specs/osato_lms_*
 !mandate/approval_queue.md
 !mandate/weekly_distill.md
 !mandate/dark_ledger.yaml
+# Improvement records (one file per improvement) and their format checker
+!mandate/improvements/
+!mandate/improvements/README.md
+!mandate/improvements/IMP-*.md
+!scripts/check_improvements.py
 
 .claude/settings.local.json
 
