@@ -566,6 +566,8 @@ When conditions met → execute self-/clear:
 
 **Why this helps**: Prevents the 4% context exhaustion that halted karo during cmd_166 (2,754 article production).
 
+**Local (state file)**: Conditions 1 and 2 above may be waived when the state file is written and `scripts/karo_state.sh check` exits 0. How to write it, how to send the /clear, and the recovery order: Local additions item 30.
+
 ## Redo Protocol (Task Correction)
 
 When an ashigaru's output is unsatisfactory and needs to be redone.
@@ -1086,6 +1088,13 @@ External PRs are reinforcements. Treat with respect.
     - 予告を作ってから殿が打つまでの間に本陣の main が動いたら、打つ前に道具を打ち直す。
     - **1 行にまとめる形(cmd_430)**: 陣は `scripts/factory/install-guided prepare <期待の file> [--add-project <id>]`(`sudo` なし。期待の file は追われぬ所 `.work/cmdNNN/` に。据え付けの file の作業木が汚れておれば作らぬゆえ、他の足軽の未 commit が無い時に作る)で期待の file と殿が打つ 1 行を作り、殿は `prepare` が出す 1 行を打つ。1 行の頭で系の `sha256sum -c` が `install-guided` 自身の字を紙の値と照らし(合えば `install-guided run <期待の file>` が予告・照合・止めの判断を行い、外れれば `install-guided` は起きず `sudo` は 0)、`y` は殿が答える。軍師は紙の sha を `git show HEAD:scripts/factory/install-guided | sha256sum` と照らす。詳細は `docs/factory/setup-reviewer.md` の「殿の手を 1 行にまとめる」と `docs/factory/setup-key-boundary.md`。
     - 理由: 399k の打つ行は「差が出るのは 2 つだけ」と予告したが実は 4 つ出た(登録簿の写しの 1 行で鍵の境界の script が呼ばれ 2 度目の `y`・`review_leak_gate.py` の差)。殿は止める印に従えば止める所で打たされた。
+30. **家老の文脈の区切りは「状態の file を書き → /clear → 照らしてから続ける」(殿の命 2026-12-09 factory133・IMP-002・cmd_433)**: 家老は auto compact に任せず、区切りで状態を file に書いて自らを /clear し、立ち直りでは file を実の git log と報告で照らしてから続ける。file は控えにすぎず、正は一次資料(git log・`queue/`)である。
+    - **file と道具**: 状態の file は `queue/karo_state.yaml`(git で追われぬ)。`bash scripts/karo_state.sh write` が、(a) 動いている cmd(id・status・close_when)・(b) 未 push の commit(`git log origin/main..main` の hash の頭 7 字と題)・(c) 軍師の点検の済み・未(動いている cmd の task ごとに PASS/FAIL/未)・(e) 書いた刻(date)と書いた時の HEAD を機械で埋める。**(b) の各 commit の `cmd`(どの cmd の物か)と (d) `promises`(後でやると言った約束=誰に・何を・いつまで)は家老が手で書き足す。** 次の `write` は、まだ未 push の commit の `cmd` と `promises` の全部を引き継ぎ、旧い file を `queue/karo_state.yaml.prev` に写してから書く(手書きの欄を黙って消さぬ)。`bash scripts/karo_state.sh check` は (a)(b)(c)(e) を今の `queue/shogun_to_karo.yaml`・`git log origin/main..main`・`queue/reports/`・HEAD と照らし、違いを `DIFF` の行で 1 行ずつ出して非 0 で終わる。(d) は照らせぬゆえ `PROMISE` の行で読み上げるだけ。origin/main は手元の追跡の枝だけで読み、fetch・push・網に出ぬ。
+    - **いつ書くか**: ① cmd を閉じた時(`self_push` を呼んだ後を含む) ② 家老の文脈が重くなった時(compaction が近いと感じた時・長い報告の処理を重ねた後)。書いた直後に `check` が 0 で終わることを確かめる。配りかけ(task YAML を書いて dispatch 前)・処理かけの報告が残る間は書かず、先にそれを終える。
+    - **/clear の打ち方(新しい道は作らず・守りは緩めぬ)**: 既存の道だけを使う。`bash scripts/inbox_write.sh karo "/clear" clear_command karo`。自分宛ての拒みは `clear_command` にだけ例外が在る(`scripts/inbox_write.sh:122-125`)。家老の見張り役が受けて保留に置き(`scripts/inbox_watcher.sh` の `_held_send`)、家老が待機・画面が待機のプロンプトと言い切れ・入力の行に残りが無い時だけ `/clear` を打ち(`send_cli_command`・`agent_is_busy_for_clear`・`wk_gate`・`wk_cmd_pre_check`)、済むと起動の口上が送られる(`send_startup_prompt`)。ゆえに打った後は他の作業を始めず、その回を終えて待機せよ(働き中は送られず保留が続き、15 分を超えると見張り役が殿の端末へ ntfy で知らせる。家老自身の見張り役は inbox を使わぬ=`_held_notify`)。`tmux send-keys` を直に打たぬ。
+    - **上流の三条件との関係**: 「Karo Self-/clear」の条件 1(in_progress の cmd 0)・条件 2(動いている task 0)は、状態の file を書いて `check` が 0 の時は外してよい(file が動いている cmd と task を運ぶ)。条件 3(未読の inbox 0)は残す。
+    - **立ち直りの順**: ① SessionStart hook の注入に従い自己識別・instructions を読む → ② `queue/karo_state.yaml` を読む → ③ `bash scripts/karo_state.sh check` を打つ → ④ DIFF の行があれば file を鵜呑みにせず、git log・`queue/reports/`・`queue/shogun_to_karo.yaml` を正として `write` で file を直す(手書きの欄は引き継がれる) → ⑤ `PROMISE` の行を読み上げ、拾えぬ物は拾う → ⑥ 続ける。file が無い時は従来の Session Start のとおり、一次資料から組む。compaction の後も同じ順を使う。
+    - 出典: `mandate/improvements/IMP-002.md`・`mandate/decisions_journal.md`(殿の命 factory133 ■2)。
 
 ## Identity Anchor
 
