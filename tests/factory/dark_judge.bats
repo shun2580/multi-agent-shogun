@@ -144,6 +144,7 @@ names = {
     "EVENTS": P + "issues/7/events?" + page,
     "NOTES": P + "issues/7/comments?" + page,
     "QUERY": "graphql",
+    "PULLQUERY": "graphql_pull",
     "FILES": P + "pulls/5/files?" + page,
     "COMMIT": P + "git/commits/" + H,
     "TREE": P + "git/trees/" + T + "?recursive=1",
@@ -265,7 +266,7 @@ for call in calls:
         continue
     assert call[1:5] == ["api", "--include", "--method", "GET"] and len(call) == 6, call
     assert call[5].startswith("repos/example-owner/demo-app/"), call
-assert queries == 1, queries
+assert queries == 2, queries
 EOF
     [ "$before" = "$(git -C "$ROOT" status --porcelain --untracked-files=all | grep -v ' fake/')" ]
     [ ! -e "$ROOT/.work" ]
@@ -730,6 +731,45 @@ EOF
     mut 'b(PR)["body"] += "\n````text\n```verify-output C2 head=" + "3" * 40 + " base=" + "3" * 40 + " exit=0\n```\n````\n"'
     judge
     expect exact dark
+}
+
+@test "C3: a description changed after the last run of the CI is never dark" {
+    # the time of the last edit against the start of the last run of the CI on the head
+    breaks ng C3 'b(PULLQUERY)["data"]["repository"]["pullRequest"]["lastEditedAt"] = "2026-01-01T00:01:31Z"'
+    # the same second cannot be told apart, so it is no pass
+    breaks ng C3 'b(PULLQUERY)["data"]["repository"]["pullRequest"]["lastEditedAt"] = "2026-01-01T00:01:30Z"'
+    # a later run of the CI that read the changed description is the one that counts
+    reset_github
+    mut 'b(PULLQUERY)["data"]["repository"]["pullRequest"]["lastEditedAt"] = "2026-01-01T00:01:40Z"; b(RUNS)["check_runs"].append({"name": "ci", "status": "completed", "conclusion": "success", "started_at": "2026-01-01T00:01:50Z", "app": {"id": 333}}); b(RUNS)["total_count"] = 3'
+    judge
+    expect exact dark
+    # a run of the same name by another app does not count
+    breaks ng C3 'b(PULLQUERY)["data"]["repository"]["pullRequest"]["lastEditedAt"] = "2026-01-01T00:01:40Z"; b(RUNS)["check_runs"].append({"name": "ci", "status": "completed", "conclusion": "success", "started_at": "2026-01-01T00:01:50Z", "app": {"id": 9}}); b(RUNS)["total_count"] = 3'
+}
+
+@test "C3: a description changed before the last run of the CI is judged as before" {
+    reset_github
+    mut 'b(PULLQUERY)["data"]["repository"]["pullRequest"]["lastEditedAt"] = "2026-01-01T00:01:29Z"'
+    judge
+    expect exact dark
+    reset_github
+    mut 'b(PULLQUERY)["data"]["repository"]["pullRequest"]["lastEditedAt"] = None'
+    judge
+    expect exact dark
+    # before the run, but another condition of C3 does not hold
+    breaks ng C3 'b(PULLQUERY)["data"]["repository"]["pullRequest"]["lastEditedAt"] = "2026-01-01T00:01:29Z"; b(PR)["body"] += "\n```verify-output C2 head=" + "3" * 40 + " base=" + "3" * 40 + " exit=0\n1\n```\n"'
+}
+
+@test "C3: a time of the last edit that cannot be read is no pass" {
+    breaks unreadable C3 'r[PULLQUERY] = {"exit": 1}'
+    breaks unreadable C3 'b(PULLQUERY)["errors"] = [{"message": "x"}]'
+    breaks unreadable C3 'del b(PULLQUERY)["data"]["repository"]["pullRequest"]["lastEditedAt"]'
+    breaks unreadable C3 'b(PULLQUERY)["data"]["repository"]["pullRequest"] = None'
+    breaks unreadable C3 'b(PULLQUERY)["data"]["repository"]["pullRequest"]["lastEditedAt"] = "yesterday"'
+    # an edited description and no usable start of the run of the CI
+    breaks unreadable C3 'b(PULLQUERY)["data"]["repository"]["pullRequest"]["lastEditedAt"] = "2026-01-01T00:01:00Z"; del b(RUNS)["check_runs"][0]["started_at"]'
+    breaks unreadable C3 'b(PULLQUERY)["data"]["repository"]["pullRequest"]["lastEditedAt"] = "2026-01-01T00:01:00Z"; b(RUNS)["check_runs"][0]["started_at"] = None'
+    breaks unreadable C3 'b(PULLQUERY)["data"]["repository"]["pullRequest"]["lastEditedAt"] = "2026-01-01T00:01:00Z"; b(RUNS).update(total_count=1, check_runs=[b(RUNS)["check_runs"][1]])'
 }
 
 @test "C4: nothing changed after the approval" {

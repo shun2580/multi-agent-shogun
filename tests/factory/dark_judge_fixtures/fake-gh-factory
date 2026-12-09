@@ -17,6 +17,8 @@ import sys
 
 QUERY = ("query($owner:String!,$repo:String!,$number:Int!){repository(owner:$owner,name:$repo)"
          "{issue(number:$number){lastEditedAt}}}")
+PULL_QUERY = ("query($owner:String!,$repo:String!,$number:Int!){repository(owner:$owner,name:$repo)"
+              "{pullRequest(number:$number){lastEditedAt}}}")
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
 FAKE = os.path.join(ROOT, "fake")
 
@@ -38,6 +40,9 @@ if len(rest) == 5 and rest[:4] == ["api", "--include", "--method", "GET"]:
 elif rest[:3] == ["api", "--include", "graphql"] and rest[3:] == [
         "-f", "query=" + QUERY, "-f", "owner=example-owner", "-f", "repo=demo-app", "-F", "number=7"]:
     key = "graphql"
+elif rest[:3] == ["api", "--include", "graphql"] and rest[3:] == [
+        "-f", "query=" + PULL_QUERY, "-f", "owner=example-owner", "-f", "repo=demo-app", "-F", "number=5"]:
+    key = "graphql_pull"
 else:
     stop(64, "unexpected call")
 

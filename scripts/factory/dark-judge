@@ -96,6 +96,8 @@ FORCE_PUSH_EVENT = "head_ref_force_pushed"
 CRITERIA_VERIFIERS = ("test", "command")
 LAST_EDITED_QUERY = ("query($owner:String!,$repo:String!,$number:Int!){repository(owner:$owner,name:$repo)"
                      "{issue(number:$number){lastEditedAt}}}")
+PULL_EDITED_QUERY = ("query($owner:String!,$repo:String!,$number:Int!){repository(owner:$owner,name:$repo)"
+                     "{pullRequest(number:$number){lastEditedAt}}}")
 
 PROJECT_ID_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._-]*")
 PR_RE = re.compile(r"[1-9][0-9]{0,8}")
@@ -797,6 +799,17 @@ class Judge:
         value = need(issue, "lastEditedAt", str, NONE)
         return None if value is None else need_time(issue, "lastEditedAt")
 
+    def pull_last_edited(self):
+        owner, repo = self.repository()
+        arguments = ["api", "--include", "graphql", "-f", "query=" + PULL_EDITED_QUERY,
+                     "-f", "owner=" + owner, "-f", "repo=" + repo, "-F", "number=%d" % self.pr]
+        _, body = self.call(arguments, "the last edit of the pull request")
+        if type(body) is not dict or "errors" in body:
+            raise Unread("the query for the last edit of the pull request failed")
+        pull = need(need(need(body, "data", dict), "repository", dict), "pullRequest", dict)
+        value = need(pull, "lastEditedAt", str, NONE)
+        return None if value is None else need_time(pull, "lastEditedAt")
+
     # ------------------------------------------------------------------ files
     def files(self):
         def read():
@@ -977,6 +990,28 @@ class Judge:
         if any("rerun" in item for item in criteria):
             raise Ng("a criterion is marked as not rerun, so its output is not checked by a rerun")
         self.output_blocks_name_the_head()
+        self.description_not_edited_after_ci()
+
+    def description_not_edited_after_ci(self):
+        """The description is the one that the last run of the CI read.
+
+        The CI is not run again by a change of the description, so a change made after
+        the run, with the head kept, could put another output behind a green check. The
+        time of the last edit must be before the start of the last `ci` run of the CI app
+        on the head. A time that cannot be read, or a run without a start, is no pass.
+        """
+        edited = self.pull_last_edited()
+        if edited is None:
+            return
+        started = []
+        for run in self.check_runs(self.head_sha()):
+            if need(run, "name", str) == "ci" and need(need(run, "app", dict), "id", int) == self.rules()["ci_app_id"]:
+                started.append(need_time(run, "started_at"))
+        if not started:
+            raise Unread("the head has no start time of a run of the CI")
+        # one second is the finest time that is known, so the same second is no pass either
+        if edited >= max(started):
+            raise Ng("the description was edited after the last run of the CI started")
 
     def output_blocks_name_the_head(self):
         """Every verify-output block of the description names the head of the pull request now.
