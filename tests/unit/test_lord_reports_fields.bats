@@ -253,3 +253,69 @@ EOF
   [[ "$output" != *"peak-sim#48"* && "$output" != *agent_implementation* ]]
   [[ "${lines[0]}" == 前 && "${lines[-1]}" == 後 ]]
 }
+
+# ------------------------------------------------------------ 台帳の行の形(帯の読み手が読める 1 行の形)
+
+# 台帳のその件の contracts の行(2 空白の字下げ)をそのまま出す
+contracts_line() { awk -v id="$1" '$0 == "- id: " id {f=1; next} /^- id: /{f=0} f && /^  contracts:/ {print; exit}' "$LORD_REPORTS_FILE"; }
+
+# 台帳に 2 字下げの並びの行(`  - x`)が 1 つも無いこと
+no_dash_list_lines() { ! grep -qE '^  - ' "$LORD_REPORTS_FILE"; }
+
+# node で帯の読み手 parseLedger に台帳を掛け、{ok,count} の JSON を 1 行で出す。node が無ければ落ちる(SKIP にせぬ)
+band_reads() {
+  command -v node >/dev/null 2>&1 || { echo "node is required" >&2; return 1; }
+  node --input-type=module -e '
+    import { readFileSync } from "node:fs"
+    import { pathToFileURL } from "node:url"
+    const { parseLedger } = await import(pathToFileURL(process.argv[1]).href)
+    console.log(JSON.stringify(parseLedger(readFileSync(process.argv[2], "utf8"))))
+  ' "$BATS_TEST_DIRNAME/../../mods/status/hooks/lib.js" "$LORD_REPORTS_FILE"
+}
+
+@test "行の形: contracts のある decision は 1 行の形 [a, b] で残り、並びの行は出ぬ" {
+  put --cmd=c --kind=decision --contracts=peak-sim#48 --stage=ci
+  a="$output"
+  put --cmd=c --kind=decision --contracts=peak-sim#48,portforio-v2#3 --stage=ci
+  b="$output"
+  [ "$(contracts_line "$a")" = '  contracts: [peak-sim#48]' ]
+  [ "$(contracts_line "$b")" = '  contracts: [peak-sim#48, portforio-v2#3]' ]
+  no_dash_list_lines
+}
+
+@test "行の形: 空の並びの decision は contracts: [] の 1 行" {
+  put --cmd=c --kind=decision --contracts= --stage=other
+  [ "$(contracts_line "$output")" = '  contracts: []' ]
+  no_dash_list_lines
+}
+
+@test "行の形: answered・told・別の append で台帳が書き直された後も 1 行の形のまま" {
+  put --cmd=c --kind=decision --contracts=peak-sim#48 --stage=ci
+  a="$output"
+  put --cmd=c --kind=decision --contracts=peak-sim#1,peak-sim#2 --stage=other
+  b="$output"
+  run lr answered "$a" --by=shogun --note="確かめ"
+  [ "$status" -eq 0 ]
+  run lr told "$b"
+  [ "$status" -eq 0 ]
+  put --cmd=c --kind=decision --contracts= --stage=other
+  [ "$(contracts_line "$a")" = '  contracts: [peak-sim#48]' ]
+  [ "$(contracts_line "$b")" = '  contracts: [peak-sim#1, peak-sim#2]' ]
+  no_dash_list_lines
+  [ "$(field "$a" contracts)" = '["peak-sim#48"]' ]
+}
+
+@test "突き合わせ: 書き手が書いた台帳(contracts あり・空・answered 後)を帯の読み手 parseLedger が ok で読み、開きの数が open と同じ" {
+  put --cmd=c --kind=decision --contracts=peak-sim#48 --stage=ci
+  a="$output"
+  put --cmd=c --kind=decision --contracts=peak-sim#1,portforio-v2#2 --stage=other
+  put --cmd=c --kind=decision --contracts= --stage=other
+  put --cmd=c --kind=result
+  run lr answered "$a" --by=shogun --note="確かめ"
+  [ "$status" -eq 0 ]
+  run band_reads
+  echo "$output"
+  [ "$status" -eq 0 ]
+  [ "$output" = '{"ok":true,"count":2}' ]
+  [ "$(lr open | wc -l)" -eq 2 ]
+}

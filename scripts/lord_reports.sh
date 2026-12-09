@@ -216,6 +216,17 @@ def _str(dumper, data):
 Dumper.add_representer(str, _str)
 
 
+def _list(dumper, data):
+    # 台帳の list(contracts)は 1 行の形 [a, b] で書く。既定の並び(2 字下げの `- a`)は、帯の読み手
+    # mods/status/hooks/lib.js の parseLedger が知らぬ形として拒み、帯の🚨が「?」になる。
+    # 件を並べる reports(dict の list)は従来の並びのまま。字だけの list(contracts)だけを 1 行の形にする。
+    flow = all(isinstance(x, str) for x in data)
+    return dumper.represent_sequence("tag:yaml.org,2002:seq", data, flow_style=flow)
+
+
+Dumper.add_representer(list, _list)
+
+
 def die(code, msg):
     sys.stderr.write("lord_reports.sh: %s\n" % msg)
     sys.exit(code)

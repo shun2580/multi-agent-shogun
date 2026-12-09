@@ -160,6 +160,24 @@ test('ledger: the other fields never change the count', async () => {
   expect(parseLedger(ledger(report(1, 'decision').replace('status: told', 'status: unread')))).toEqual({ ok: true, count: 1 })
 })
 
+// The contracts field as scripts/lord_reports.sh writes it: one line `contracts: [a, b]`, `contracts: []` when empty.
+// A list written as `  - x` lines at 2 spaces is a shape this reader does not know, so it stays '?'.
+test('ledger: contracts as a one-line list (and an empty one) are read, with the right count', async () => {
+  const withFields = (contracts: string, answered?: string) =>
+    report(1, 'decision', answered, `  close_on: done\n  contracts: ${contracts}\n  stage: ci\n  body: |\n    text\n`)
+  for (const contracts of ['[peak-sim#48]', '[peak-sim#48, portforio-v2#3]', '[]']) {
+    expect(parseLedger(ledger(withFields(contracts, "''")))).toEqual({ ok: true, count: 1 })
+    expect(parseLedger(ledger(withFields(contracts, CLOSED)))).toEqual({ ok: true, count: 0 })
+  }
+  expect(parseLedger(ledger(withFields('[peak-sim#48]', "''"), withFields('[]', "''").replace('0001', '0002'), report(3, 'result')))).toEqual({ ok: true, count: 2 })
+})
+
+test('ledger: a list written as 2-space dash lines is still refused (the reader stays strict)', async () => {
+  const dashed = report(1, 'decision', "''", '  contracts:\n  - peak-sim#48\n  stage: ci\n  body: |\n    text\n')
+  expect(parseLedger(ledger(dashed))).toEqual({ ok: false, reason: 'unexpected-field-line' })
+  expect(formatLine({ ...unknownView(), alerts: parseLedger(ledger(dashed)) })).toContain('🚨?')
+})
+
 test('ledger: an empty list and a ledger of results are a real 0', async () => {
   expect(parseLedger('reports: []\n')).toEqual({ ok: true, count: 0 })
   expect(parseLedger(ledger(report(1, 'result'), report(2, 'result')))).toEqual({ ok: true, count: 0 })
