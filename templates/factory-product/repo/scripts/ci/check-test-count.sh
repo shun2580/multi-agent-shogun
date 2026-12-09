@@ -9,12 +9,17 @@
 # depth), and this script counts the <testcase> elements that have no <skipped> child. That is the number of tests
 # "executed": a test that failed counts, a skipped one does not.
 #
-# It fails when test-results/ is missing or holds no XML file, when a file cannot be read as JUnit XML (a DOCTYPE or an
-# entity declaration is refused), and when fewer than one test was executed.
+# It fails when git tracks any file under test-results/ (a result file committed by mistake would be counted in a fresh
+# clone even if no test ran; keep test-results/ in .gitignore), when git cannot be asked (not a git repository, or no git),
+# when test-results/ is missing or holds no XML file, when a file cannot be read as JUnit XML (a DOCTYPE or an entity
+# declaration is refused), and when fewer than one test was executed.
 #
 # With --base=<commit> (a pull request) it also runs scripts/ci/test.sh of that commit in a separate checkout, counts
 # what that run wrote, and fails when the head executed fewer tests than the base commit. The base count is a number of
-# this run, not a file of the repository: nothing a change edits can lower it. The base has no count (a notice, and only
+# this run, not a file of the repository: nothing a change edits can lower it. If the base commit tracks files under
+# test-results/ they are removed from the separate checkout before its tests run (a notice), so the base count is only what
+# its own scripts/ci/test.sh wrote: failing on it would block the very change that untracks them, and keeping them would
+# inflate the base count. The base has no count (a notice, and only
 # the "at least one" rule applies) when the base commit has no scripts/ci/test.sh, or its run wrote no readable result.
 # Without --base (a push to main, a run by hand) only the "at least one" rule applies. A base commit that is not in the
 # clone fails the check: check out the whole history (fetch-depth: 0).
@@ -98,6 +103,17 @@ report() { # <label> <files> <cases> <skipped> <executed>
     echo "$NAME: $1: $5 executed ($3 test cases, $4 skipped) in $2 result file(s)"
 }
 
+# The result files are written by the test run and must not be in the repository. A tracked file there is read as a result
+# in every fresh clone, so the count could be met without any test running. Anything git tracks under test-results/ fails the
+# check, and so does a repository git cannot be asked about (nothing is passed silently).
+if ! tracked=$(git -C "$ROOT" ls-files -- "$RESULTS" 2>/dev/null); then
+    fail "cannot ask git whether $RESULTS/ is tracked (this is not a git repository, or git is not installed): the check runs in a clone of the repository"
+fi
+if [ -n "$tracked" ]; then
+    tracked_count=$(printf '%s\n' "$tracked" | wc -l | tr -d ' ')
+    fail "git tracks $tracked_count file(s) under $RESULTS/ (first: $(printf '%s\n' "$tracked" | head -n 1)): result files are written by the test run and must not be committed. Remove them from the repository (git rm --cached) and add $RESULTS/ to .gitignore"
+fi
+
 if ! head_count=$(count_results "$ROOT/$RESULTS" 2>&1); then
     fail "the head has no readable test result: $head_count. scripts/ci/test.sh has to write JUnit XML into $RESULTS/ at the root of the repository"
 fi
@@ -126,6 +142,10 @@ cleanup() {
 trap cleanup EXIT
 
 git -C "$ROOT" worktree add --detach --quiet "$scratch/base" "$base" || fail "cannot check out the base commit $base"
+if [ -n "$(git -C "$ROOT" ls-tree -r --name-only "$base" -- "$RESULTS" 2>/dev/null)" ]; then
+    echo "::notice::$NAME: the base commit tracks files under $RESULTS/: they are removed from its checkout, so the base count is only what its scripts/ci/test.sh writes"
+    rm -rf -- "${scratch:?}/base/$RESULTS"
+fi
 echo "$NAME: running scripts/ci/test.sh of the base commit to count its tests"
 base_status=0
 (cd "$scratch/base" && bash scripts/ci/test.sh) || base_status=$?

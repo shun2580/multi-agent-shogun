@@ -1332,6 +1332,99 @@ count_check() {
     [[ "$output" == *"no test was executed (0 test cases, 0 skipped)"* ]]
 }
 
+@test "9s2) git が追う結果の file が 1 つでも在れば落ちる(試験が走っておらずとも件数を満たす XML でも)" {
+    local w
+    w="$(make_count_repo)"
+    mkdir -p "$w/test-results"
+    printf '<testsuites><testsuite name="s"><testcase name="a"/></testsuite></testsuites>' >"$w/test-results/out.xml"
+    commit_spec "$w" "" >/dev/null
+    [ -n "$(GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 git -C "$w" ls-files test-results)" ]
+    run run_check "$w" check-test-count.sh
+    echo "$output"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"git tracks 1 file(s) under test-results/ (first: test-results/out.xml)"* ]]
+    [[ "$output" != *"head:"* ]]
+    # XML でない file(.gitkeep 等)でも、追われておれば落ちる
+    w="$(make_count_repo)"
+    mkdir -p "$w/test-results"
+    : >"$w/test-results/.gitkeep"
+    commit_spec "$w" $'run 2\n' >/dev/null
+    run count_check "$w"
+    echo "$output"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"git tracks 1 file(s) under test-results/ (first: test-results/.gitkeep)"* ]]
+}
+
+@test "9s3) 結果が追われておらねば今のまま通る(.gitignore に入れておく形・index に足しただけの物は追われた物)" {
+    local w
+    w="$(make_count_repo)"
+    printf 'test-results/\n' >"$w/.gitignore"
+    commit_spec "$w" $'run 2\n' >/dev/null
+    run count_check "$w"
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"head: 2 executed (2 test cases, 0 skipped) in 1 result file(s)"* ]]
+    # commit せずとも index に足せば追われた物として落ちる
+    GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 git -C "$w" add -f test-results/out.xml
+    run run_check "$w" check-test-count.sh
+    echo "$output"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"git tracks 1 file(s) under test-results/"* ]]
+}
+
+@test "9s4) git の repo の外・git が無い時は、黙って通さず落ちる" {
+    local w bin
+    w="$(mktemp -d "$BATS_TEST_TMPDIR/nogit.XXXXXX")"
+    mkdir -p "$w/scripts/ci" "$w/test-results"
+    cp "$PRODUCT/scripts/ci/check-test-count.sh" "$w/scripts/ci/"
+    printf '<testsuites><testsuite name="s"><testcase name="a"/></testsuite></testsuites>' >"$w/test-results/out.xml"
+    # git の repo の外(上の repo を探させぬ)
+    run env GIT_CEILING_DIRECTORIES="$BATS_TEST_TMPDIR" GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 \
+        bash "$w/scripts/ci/check-test-count.sh"
+    echo "$output"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"cannot ask git whether test-results/ is tracked"* ]]
+    # git の無い PATH(git の repo の中でも落ちる)
+    w="$(make_count_repo)"
+    commit_spec "$w" $'run 1\n' >/dev/null
+    (cd "$w" && bash scripts/ci/test.sh)
+    bin="$BATS_TEST_TMPDIR/nogit-bin"
+    mkdir -p "$bin"
+    ln -s "$(command -v bash)" "$bin/bash"
+    ln -s "$(command -v python3)" "$bin/python3"
+    ln -s "$(command -v dirname)" "$bin/dirname"
+    run env PATH="$bin" "$(command -v bash)" "$w/scripts/ci/check-test-count.sh"
+    echo "$output"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"cannot ask git whether test-results/ is tracked"* ]]
+}
+
+@test "9s5) base の commit が結果の file を追っていても、base の件数はその test.sh が書いた物だけ(注記を出し、直す変えを塞がぬ)" {
+    local w base
+    w="$(make_count_repo)"
+    mkdir -p "$w/test-results"
+    printf '<testsuites><testsuite name="old"><testcase name="a"/><testcase name="b"/><testcase name="c"/><testcase name="d"/><testcase name="e"/></testsuite></testsuites>' \
+        >"$w/test-results/old.xml"
+    base="$(commit_spec "$w" $'run 3\n')"
+    [ -n "$(GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 git -C "$w" ls-tree -r --name-only "$base" test-results)" ]
+    # head: 追われた結果を外す(数は同じ 3)
+    rm "$w/test-results/old.xml"
+    commit_spec "$w" $'run 3\nskip 1\n' >/dev/null
+    run count_check "$w" "--base=$base"
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"the base commit tracks files under test-results/"* ]]
+    [[ "$output" == *"base: 3 executed (3 test cases, 0 skipped) in 1 result file(s)"* ]]
+    [[ "$output" == *"ok: 3 executed at the head, 3 at the base commit"* ]]
+    # base の数は水増しされぬ: head が base の test.sh の数より少なければ、やはり落ちる(commit に結果を巻き込まぬよう先に消す)
+    rm -r "$w/test-results"
+    commit_spec "$w" $'run 2\n' >/dev/null
+    run count_check "$w" "--base=$base"
+    echo "$output"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"the head executed 2 tests and the base commit 3"* ]]
+}
+
 @test "9t) ci.yml: test の job は履歴を全部取り、test.sh の後に件数の検査を走らせ、検査は飛ばせぬ" {
     run python3 - "$WORKFLOWS/ci.yml" <<'PY'
 import sys

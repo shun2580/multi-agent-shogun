@@ -169,7 +169,7 @@ git -C "$BASE" log -1 --format=%H -- templates/factory-product/repo    # どの�
 
 雛形の `ci` は、試験が実際に走ったことを機械で見る(`scripts/ci/check-test-count.sh`。詳しくは写した先の `.github/workflows/README.md` の「What the `ci` job checks about the tests」)。
 
-- `scripts/ci/test.sh` は、試験の結果を JUnit XML で `test-results/` へ書く(先に `mkdir -p test-results`)。`test-results/` は製品の `.gitignore` に入れる
+- `scripts/ci/test.sh` は、試験の結果を JUnit XML で `test-results/` へ書く(先に `mkdir -p test-results`)。`test-results/` は製品の `.gitignore` に入れる。検査は、`test-results/` の下に git が追う file が 1 つでも在れば(誤って commit した XML は新しい clone でも数えられ、試験が走らずとも件数を満たし得るゆえ)落とす
 - 検査は、skip を除いた試験の数を XML から数え、**1 件以上**を求める。PR では base の commit の `test.sh` も別の checkout で走らせて数え、head の数が base より少なければ落ちる。base に `scripts/ci/test.sh` が無い・結果を書かぬ時(初めの PR)は、1 件以上だけを求める
 - したがって、**製品の code を入れる初めの PR には、実際に走る煙試験を 1 本以上入れる**。入れずに出すと `ci` が「no test was executed」か「no result」で赤になる(検査が 0 件を機械で縛る)。煙試験は、製品の最も小さな入口(起動・主な関数の 1 呼び・設定の読み込み等)を 1 つ呼ぶ物でよい。skip した試験は数えぬ
 - 試験の道具を決めた後、その道具が JUnit XML を書く旗を `test.sh` に入れる。道具ごとの旗と、試験が 0 件の時の出力の違いは、写した先の `.github/workflows/README.md` の表
