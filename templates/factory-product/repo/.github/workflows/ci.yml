@@ -42,10 +42,87 @@ jobs:
           BASE_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || '' }}
         run: bash scripts/ci/check-test-count.sh --base="$BASE_SHA"
 
+  # Finds the contract of a pull request and says whether it can still be trusted (approved by the owner, not edited
+  # since). It reads the GitHub API only and runs nothing that it reads. A pull request that is not about a contract
+  # passes with a notice, so this job is never skipped: the "ci" job below fails on a skipped job.
+  contract:
+    name: contract
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read # check out the repository
+      issues: read # the contract issue, and the history of its labels
+      pull-requests: read # the description of the pull request
+    outputs:
+      applicable: ${{ steps.find.outputs.applicable }}
+      contract: ${{ steps.find.outputs.contract }}
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Find the approved contract of the pull request
+        id: find
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          out="$RUNNER_TEMP/contract-of-pr.out"
+          : > "$out"
+          bash scripts/ci/contract-of-pr.sh --github-output "$out"
+          # An environment variable holds about 128 KiB at most: a contract and a description that do not fit fail here,
+          # with the reason, and not later with "Argument list too long".
+          if [ "$(wc -c < "$out")" -gt 100000 ]; then
+            echo "::error::the contract and the pull request description are too long to hand to the next job (limit 100000 bytes of output); shorten the description" >&2
+            exit 1
+          fi
+          cat "$out" >> "$GITHUB_OUTPUT"
+
+  # Reruns the commands of the contract's "run:" on the head commit and compares them with what the description pasted.
+  # It has no token and no write: the commands come from an issue and run here, so this job can read the repository only.
+  # A pull request with nothing to rerun passes with a notice (the job is not skipped, for the same reason as above).
+  verify:
+    name: verify
+    needs: [contract]
+    runs-on: ubuntu-24.04
+    # Each criterion has its own time limit (30 minutes at most, 50 in all): this one is only the end.
+    timeout-minutes: 60
+    permissions:
+      contents: read # check out the repository
+    steps:
+      - name: Check out the head commit of the pull request
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0 # the merge base of the head and the base commit has to be there
+          persist-credentials: false
+
+      # The script that reruns is the one at the base commit, not the one the pull request brings: a change to it cannot
+      # make its own check easier. (The first pull request that adds it has none at the base: it uses its own, with a notice.)
+      - name: Rerun the commands of the contract
+        env:
+          APPLICABLE: ${{ needs.contract.outputs.applicable }}
+          CONTRACT: ${{ needs.contract.outputs.contract }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          if [ "$APPLICABLE" != true ]; then
+            echo "::notice::this pull request has no contract to rerun, so nothing was run"
+            exit 0
+          fi
+          work=$(mktemp -d "$RUNNER_TEMP/verify.XXXXXX")
+          printf '%s' "$CONTRACT" | base64 -d > "$work/contract.json"
+          script=scripts/ci/rerun-verify.sh
+          if git show "$BASE_SHA:$script" > "$work/rerun-verify.sh" 2> /dev/null; then
+            script="$work/rerun-verify.sh"
+          else
+            echo "::notice::$script is not at the base commit: using the one of the pull request"
+          fi
+          bash "$script" --check --contract-json "$work/contract.json"
+
   # One stable name for a required status check.
   ci:
     name: ci
-    needs: [test]
+    needs: [test, contract, verify]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5
