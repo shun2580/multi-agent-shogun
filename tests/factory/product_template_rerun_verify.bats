@@ -1,0 +1,553 @@
+#!/usr/bin/env bats
+# product_template_rerun_verify.bats — tests of templates/factory-product/repo/scripts/ci/rerun-verify.sh
+#
+# The script reruns the "run:" commands of a contract in a checkout and compares the exit code and the output with the
+# verify-output blocks pasted into a pull request body. Every test builds a throwaway git repository under
+# BATS_TEST_TMPDIR; nothing here touches the network, Docker or the real repository.
+#
+# Run: bats tests/factory/product_template_rerun_verify.bats
+
+setup() {
+    REPO="$(cd "$BATS_TEST_DIRNAME/../.." && pwd)"
+    SCRIPT="$REPO/templates/factory-product/repo/scripts/ci/rerun-verify.sh"
+    C="$BATS_TEST_TMPDIR/contract.yaml"
+    BODY="$BATS_TEST_TMPDIR/body.md"
+    BLOCKS="$BATS_TEST_TMPDIR/blocks.md"
+    JSON="$BATS_TEST_TMPDIR/contract.json"
+    export RERUN_VERIFY_SECONDS_PER_MINUTE=60
+    mkrepo
+}
+
+g() {
+    GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 git -c user.name=tester -c user.email=tester@example.invalid "$@"
+}
+
+# main has one commit; the branch ctr-1-x adds b.txt on top of it. The shell stays on the branch.
+mkrepo() {
+    R="$(cd "$BATS_TEST_TMPDIR" && pwd -P)/repo"
+    mkdir -p "$R"
+    g init -q -b main "$R"
+    echo one >"$R/a.txt"
+    g -C "$R" add a.txt
+    g -C "$R" commit -q -m one
+    MAIN="$(g -C "$R" rev-parse main)"
+    g -C "$R" checkout -q -b ctr-1-x
+    echo two >"$R/b.txt"
+    g -C "$R" add b.txt
+    g -C "$R" commit -q -m two
+    HEADSHA="$(g -C "$R" rev-parse HEAD)"
+}
+
+# rv <args>: runs the script at the root of the throwaway repository, with the caller's secrets in the environment
+rv() {
+    (cd "$R" && GITHUB_TOKEN=secret-token-value GH_TOKEN=secret-token-value bash "$SCRIPT" "$@")
+}
+
+# contract <run text>: a contract with one rerun criterion C1 (the text is indented under "run: |-") and a test criterion C2
+contract() {
+    {
+        printf 'id: ctr_1\ncriteria:\n  - id: C1\n    rule: x\n    verify: command\n'
+        [ -z "${EXTRA:-}" ] || printf '%s\n' "$EXTRA"
+        printf '    run: |-\n'
+        printf '%s\n' "$1" | sed 's/^/      /'
+        printf '  - id: C2\n    rule: y\n    verify: test\n'
+    } >"$C"
+}
+
+# emit: the blocks for the current contract into $BLOCKS
+emit() {
+    rv --emit --contract "$C" --base-ref main >"$BLOCKS"
+}
+
+# mkbody: a pull request body that holds the blocks in $BLOCKS
+mkbody() {
+    { printf '## Summary\n\nsomething\n\n## Result and evidence\n\n'; cat "$BLOCKS"; printf '\n'; } >"$BODY"
+}
+
+# mkjson [number]: the file the check form reads
+mkjson() {
+    python3 -I - "$C" "$BODY" "${1:-1}" "${JHEAD:-$HEADSHA}" "${JBASE:-$MAIN}" >"$JSON" <<'PY'
+import json
+import sys
+
+contract, body, number, head, base = sys.argv[1:6]
+print(json.dumps({
+    "contract": open(contract, encoding="utf-8").read(),
+    "pr_body": open(body, encoding="utf-8", newline="").read(),
+    "number": int(number),
+    "head": head,
+    "base": base,
+}))
+PY
+}
+
+check() {
+    mkjson "$@"
+    rv --check --contract-json "$JSON"
+}
+
+@test "1) a block made by --emit passes --check" {
+    contract 'git diff --name-status "$BASE...$HEAD"
+echo done'
+    emit
+    grep -q "^\`\`\`verify-output C1 head=$HEADSHA base=$MAIN exit=0\$" "$BLOCKS"
+    grep -q '^A	b.txt$' "$BLOCKS"
+    mkbody
+    run check
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"ok: 1 criterion(s) rerun"* ]]
+}
+
+@test "2) one changed character in the output fails and names the first differing line" {
+    contract 'echo alpha
+echo beta
+echo gamma'
+    emit
+    sed -i 's/beta/bexa/' "$BLOCKS"
+    mkbody
+    run check
+    echo "$output"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"differs from the rerun at line 2"* ]]
+    [[ "$output" == *"pasted: 'bexa'"* ]]
+    [[ "$output" == *"rerun: 'beta'"* ]]
+}
+
+@test "3) a changed exit code fails" {
+    contract 'echo x
+exit 3'
+    emit
+    grep -q 'exit=3$' "$BLOCKS"
+    sed -i 's/exit=3/exit=0/' "$BLOCKS"
+    mkbody
+    run check
+    echo "$output"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"the block says exit=0 but the rerun exited with 3"* ]]
+}
+
+@test "4) a rerun criterion without a block fails" {
+    contract 'echo x'
+    emit
+    printf '## Summary\n\nno block here\n' >"$BODY"
+    run check
+    echo "$output"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"criterion C1 has no verify-output block"* ]]
+}
+
+@test "5) a block for another head fails even with the same output" {
+    contract 'echo x'
+    emit
+    sed -i "s/head=$HEADSHA/head=$MAIN/" "$BLOCKS"
+    mkbody
+    run check
+    echo "$output"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"the block is for head"* ]]
+}
+
+@test "6) a block for another base fails" {
+    contract 'echo x'
+    emit
+    sed -i "s/base=$MAIN/base=$HEADSHA/" "$BLOCKS"
+    mkbody
+    run check
+    echo "$output"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"the block is for base"* ]]
+}
+
+@test "7a) a second block with the same id fails" {
+    contract 'echo x'
+    emit
+    { cat "$BLOCKS"; printf '\n'; cat "$BLOCKS"; } >"$BLOCKS.2"
+    mv "$BLOCKS.2" "$BLOCKS"
+    mkbody
+    run check
+    echo "$output"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"a second verify-output block for C1"* ]]
+}
+
+@test "7b) a block with an id the contract does not have fails" {
+    contract 'echo x'
+    emit
+    { cat "$BLOCKS"; printf '\n'; sed 's/verify-output C1/verify-output C9/' "$BLOCKS"; } >"$BLOCKS.2"
+    mv "$BLOCKS.2" "$BLOCKS"
+    mkbody
+    run check
+    echo "$output"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"block C9 names no criterion"* ]]
+}
+
+@test "7c) a block for a rerun: false criterion fails, and that criterion is only named" {
+    contract 'echo x'
+    cat >>"$C" <<'EOF'
+  - id: C3
+    rule: z
+    verify: command
+    rerun: false
+    rerun_reason: It reads a run of a service.
+EOF
+    emit
+    mkbody
+    run check
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"criterion C3 is not rerun"* ]]
+    { cat "$BLOCKS"; printf '\n'; sed 's/verify-output C1/verify-output C3/' "$BLOCKS"; } >"$BLOCKS.2"
+    mv "$BLOCKS.2" "$BLOCKS"
+    mkbody
+    run check
+    echo "$output"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"block C3 is for a criterion that is not rerun"* ]]
+}
+
+@test "7d) a malformed verify-output header and an unclosed block fail" {
+    contract 'echo x'
+    emit
+    sed -i "s/ exit=0/ exit=zero/" "$BLOCKS"
+    mkbody
+    run check
+    echo "$output"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"has a header that is not"* ]]
+    emit
+    head -n -1 "$BLOCKS" >"$BLOCKS.2"
+    mv "$BLOCKS.2" "$BLOCKS"
+    mkbody
+    run check
+    echo "$output"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"is not closed"* ]]
+}
+
+@test "8) a criterion must have run: or rerun: false with a reason, exactly one of them" {
+    contract 'echo x'
+    # both
+    sed -i 's/^    rule: x$/    rule: x\n    rerun: false\n    rerun_reason: because/' "$C"
+    run rv --lint-contract "$C"
+    echo "$output"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"needs exactly one of run: and rerun: false"* ]]
+    # neither
+    printf 'id: ctr_1\ncriteria:\n  - id: C1\n    rule: x\n    verify: command\n' >"$C"
+    run rv --lint-contract "$C"
+    echo "$output"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"needs exactly one of run: and rerun: false"* ]]
+    # empty reason
+    printf 'id: ctr_1\ncriteria:\n  - id: C1\n    rule: x\n    verify: command\n    rerun: false\n    rerun_reason: "  "\n' >"$C"
+    run rv --lint-contract "$C"
+    echo "$output"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"non-empty rerun_reason"* ]]
+    # rerun: true written out
+    printf 'id: ctr_1\ncriteria:\n  - id: C1\n    rule: x\n    verify: command\n    rerun: true\n    rerun_reason: because\n' >"$C"
+    run rv --lint-contract "$C"
+    echo "$output"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"rerun must be written false"* ]]
+    # a run: field on a test criterion
+    printf 'id: ctr_1\ncriteria:\n  - id: C1\n    rule: x\n    verify: test\n    run: echo x\n' >"$C"
+    run rv --lint-contract "$C"
+    echo "$output"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"only belong to a verify: command criterion"* ]]
+    # a contract that is not readable stops --check too
+    printf 'id: ctr_1\ncriteria:\n  - id: C1\n    rule: x\n    verify: command\n' >"$C"
+    printf 'x\n' >"$BODY"
+    run check
+    echo "$output"
+    [ "$status" -eq 1 ]
+}
+
+@test "8b) the lint accepts a good contract, a yaml block inside an issue body, and the placeholder id" {
+    contract 'echo x'
+    run rv --lint-contract "$C"
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"2 criteria, 1 to rerun, 0 marked rerun: false"* ]]
+    { printf 'summary line\n\n```yaml\n'; sed 's/^id: ctr_1$/id: ctr_<issue number>/' "$C"; printf '```\n\nmore text\n'; } >"$BODY"
+    run rv --lint-contract "$BODY"
+    echo "$output"
+    [ "$status" -eq 0 ]
+    # two yaml blocks, an unclosed one, a duplicate key
+    { cat "$BODY"; printf '```yaml\nid: x\n```\n'; } >"$BODY.2"
+    run rv --lint-contract "$BODY.2"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"exactly one is needed"* ]]
+    printf '```yaml\nid: ctr_1\n' >"$BODY.3"
+    run rv --lint-contract "$BODY.3"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"is not closed"* ]]
+    printf 'id: ctr_1\nid: ctr_2\ncriteria: [{id: C1, rule: x, verify: test}]\n' >"$BODY.4"
+    run rv --lint-contract "$BODY.4"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"duplicate key"* ]]
+}
+
+@test "9) CRLF, trailing blanks, colour codes and the root and scratch paths do not matter" {
+    contract 'printf "a  \r\n"
+printf "\033[31mred\033[0m\n"
+pwd
+echo "$TMPDIR"'
+    emit
+    cat "$BLOCKS"
+    grep -q '^<ROOT>$' "$BLOCKS"
+    grep -q '^<TMP>/tmp$' "$BLOCKS"
+    # a body written by hand with CRLF line ends, trailing blanks, colours and the real path of the checkout
+    {
+        printf '## Evidence\r\n\r\n'
+        printf '```verify-output C1 head=%s base=%s exit=0\r\n' "$HEADSHA" "$MAIN"
+        printf 'a   \r\n\033[1;32mred\033[0m  \r\n%s\r\n<TMP>/tmp\r\n\r\n\r\n' "$R"
+        printf '```\r\n'
+    } >"$BODY"
+    run check
+    echo "$output"
+    [ "$status" -eq 0 ]
+}
+
+@test "10a) a mask hides what changes between runs; without it the check fails" {
+    contract 'date +%N'
+    emit
+    mkbody
+    run check
+    echo "$output"
+    [ "$status" -eq 1 ]
+    EXTRA="    mask: ['[0-9]+']"
+    contract 'date +%N'
+    emit
+    grep -q '^<MASK>$' "$BLOCKS"
+    mkbody
+    run check
+    echo "$output"
+    [ "$status" -eq 0 ]
+}
+
+@test "10b) a mask that matches everything, the empty text, or is not an expression is refused" {
+    local bad
+    for bad in "'.*'" "'x*'" "'('" "'.+'" "''"; do
+        EXTRA="    mask: [$bad]"
+        contract 'echo x'
+        run rv --lint-contract "$C"
+        echo "mask $bad: $output"
+        [ "$status" -eq 1 ]
+        [[ "$output" == *"mask"* ]]
+    done
+    EXTRA="    mask: [a, b, c, d, e, f, g, h, i, j, k]"
+    contract 'echo x'
+    run rv --lint-contract "$C"
+    echo "$output"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"at most 10 patterns"* ]]
+}
+
+@test "11) a run that exceeds timeout_minutes fails (a minute is one second here)" {
+    EXTRA="    timeout_minutes: 1"
+    contract 'sleep 5'
+    export RERUN_VERIFY_SECONDS_PER_MINUTE=1
+    SECONDS=0
+    run rv --emit --contract "$C" --base-ref main
+    echo "$output"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"did not finish within 1 minute(s)"* ]]
+    [ "$SECONDS" -lt 4 ]
+}
+
+@test "11b) timeout_minutes must be 1 to 30 and the limits must add up to at most 50" {
+    local bad
+    for bad in 0 31 1.5 "'5'" true; do
+        EXTRA="    timeout_minutes: $bad"
+        contract 'echo x'
+        run rv --lint-contract "$C"
+        echo "timeout_minutes $bad: $output"
+        [ "$status" -eq 1 ]
+        [[ "$output" == *"timeout_minutes must be a whole number from 1 to 30"* ]]
+    done
+    cat >"$C" <<'EOF'
+id: ctr_1
+criteria:
+  - {id: C1, rule: x, verify: command, run: echo 1, timeout_minutes: 30}
+  - {id: C2, rule: x, verify: command, run: echo 2, timeout_minutes: 21}
+EOF
+    run rv --lint-contract "$C"
+    echo "$output"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"add up to 51 minutes"* ]]
+}
+
+@test "12) an output of 201 lines fails, 200 lines pass" {
+    contract 'seq 1 201'
+    run rv --emit --contract "$C" --base-ref main
+    echo "$output" | head -n 5
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"more than 200 lines or 16 KiB"* ]]
+    contract 'seq 1 200'
+    emit
+    mkbody
+    run check
+    echo "$output"
+    [ "$status" -eq 0 ]
+    contract 'head -c 17000 /dev/zero | tr "\0" "x"; echo'
+    run rv --emit --contract "$C" --base-ref main
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"more than 200 lines or 16 KiB"* ]]
+}
+
+@test "13) output with a run of backticks gets a longer fence and survives the round trip" {
+    contract 'printf "%s\n" "text" "\`\`\`" "\`\`\`\`" "\`\`\`verify-output C1 head=x" "end"'
+    emit
+    cat "$BLOCKS"
+    head -n 1 "$BLOCKS" | grep -q '^`````verify-output C1 '
+    [ "$(tail -n 1 "$BLOCKS")" = '`````' ]
+    mkbody
+    run check
+    echo "$output"
+    [ "$status" -eq 0 ]
+}
+
+@test "14) the run sees only the fixed variables, never the caller's token" {
+    contract 'env | sort'
+    emit
+    cat "$BLOCKS"
+    ! grep -q 'GITHUB_TOKEN\|GH_TOKEN\|secret-token-value' "$BLOCKS"
+    grep -q "^BASE=$MAIN\$" "$BLOCKS"
+    grep -q "^HEAD=$HEADSHA\$" "$BLOCKS"
+    grep -q '^HOME=<TMP>/home$' "$BLOCKS"
+    grep -q '^TMPDIR=<TMP>/tmp$' "$BLOCKS"
+    grep -q '^TZ=UTC$' "$BLOCKS"
+    grep -q '^LC_ALL=C.UTF-8$' "$BLOCKS"
+    grep -q '^NO_COLOR=1$' "$BLOCKS"
+    grep -q '^TERM=dumb$' "$BLOCKS"
+    grep -q '^PATH=' "$BLOCKS"
+    # the variables the script gets from its caller and does not list are not passed on
+    local names
+    names="$(sed -n 's/^\([A-Za-z_][A-Za-z0-9_]*\)=.*/\1/p' "$BLOCKS" | sort | tr '\n' ' ')"
+    echo "names: $names"
+    [ "$names" = "BASE GIT_CONFIG_NOSYSTEM HEAD HOME LANG LC_ALL NO_COLOR PATH PWD SHLVL TERM TMPDIR TZ _ " ]
+}
+
+@test "14b) the run reads nothing from standard input and runs at the root of the checkout" {
+    contract 'cat; pwd; ls'
+    emit
+    cat "$BLOCKS"
+    grep -q '^<ROOT>$' "$BLOCKS"
+    grep -q '^a.txt$' "$BLOCKS"
+    grep -q '^b.txt$' "$BLOCKS"
+}
+
+@test "15) a contract with no command criterion passes with a notice" {
+    printf 'id: ctr_1\ncriteria:\n  - {id: C1, rule: x, verify: test}\n  - {id: C2, rule: y, verify: manual}\n' >"$C"
+    printf '## Summary\n' >"$BODY"
+    run check
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"no criterion to rerun"* ]]
+    # a block with nothing to belong to still fails
+    printf '```verify-output C1 head=%s base=%s exit=0\nx\n```\n' "$HEADSHA" "$MAIN" >"$BODY"
+    run check
+    echo "$output"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"is for a criterion that is not rerun"* ]]
+}
+
+@test "16) BASE...HEAD is aligned to the merge base when the base branch has moved on" {
+    contract 'git diff --name-status "$BASE...$HEAD"
+git diff --name-only "$BASE" "$HEAD"'
+    emit
+    cat "$BLOCKS"
+    [ "$(grep -c '^A	b.txt$' "$BLOCKS")" -eq 1 ]
+    # main moves on after the blocks were made; the event's base commit is the new tip of main
+    g -C "$R" checkout -q main
+    echo three >"$R/c.txt"
+    g -C "$R" add c.txt
+    g -C "$R" commit -q -m three
+    NEWMAIN="$(g -C "$R" rev-parse main)"
+    g -C "$R" checkout -q ctr-1-x
+    [ "$NEWMAIN" != "$MAIN" ]
+    mkbody
+    JBASE="$NEWMAIN" run check
+    echo "$output"
+    [ "$status" -eq 0 ]
+}
+
+@test "17) the checkout must be at the pull request head, and the contract id must match the issue" {
+    contract 'echo x'
+    emit
+    mkbody
+    JHEAD="$MAIN" run check
+    echo "$output"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"check out the head commit"* ]]
+    run check 2
+    echo "$output"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"the contract says ctr_1 but the pull request closes issue #2"* ]]
+}
+
+@test "18) a fence inside another fence is not read as a block, and a tilde fence is ignored" {
+    contract 'echo x'
+    emit
+    {
+        printf '~~~\n'
+        cat "$BLOCKS"
+        printf '\n~~~\n'
+    } >"$BODY"
+    run check
+    echo "$output"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"has no verify-output block"* ]]
+}
+
+@test "19) a failing run is recorded with its exit code and its error output" {
+    contract 'echo out
+echo err >&2
+no_such_command_here
+exit 7'
+    emit
+    cat "$BLOCKS"
+    head -n 1 "$BLOCKS" | grep -q 'exit=7$'
+    grep -q '^out$' "$BLOCKS"
+    grep -q '^err$' "$BLOCKS"
+    grep -q '^<TMP>/run.sh: line 3: no_such_command_here: command not found$' "$BLOCKS"
+    mkbody
+    run check
+    echo "$output"
+    [ "$status" -eq 0 ]
+}
+
+@test "20) usage errors exit 2, and the log never carries more than the differing lines" {
+    run rv
+    [ "$status" -eq 2 ]
+    run rv --emit --contract "$C"
+    [ "$status" -eq 2 ]
+    run rv --nonsense
+    [ "$status" -eq 2 ]
+    contract 'echo "::set-output name=x::y"
+echo line2'
+    emit
+    sed -i 's/^line2$/line3/' "$BLOCKS"
+    mkbody
+    run check
+    echo "$output"
+    [ "$status" -eq 1 ]
+    # every line of the log that starts with :: is one of our own error or notice lines
+    ! printf '%s\n' "$output" | grep -E '^::' | grep -vE '^::(error|notice)::rerun-verify: '
+}
+
+@test "21) the script is executable, has no local path or secret, and the stray scratch directories are removed" {
+    [ -x "$SCRIPT" ]
+    run grep -nE "/ho""me/|$(id -un)" "$SCRIPT"
+    [ "$status" -eq 1 ]
+    contract 'echo x'
+    local before after
+    before="$(ls -d "${TMPDIR:-/tmp}"/rerun-verify.* 2>/dev/null | wc -l)"
+    emit
+    after="$(ls -d "${TMPDIR:-/tmp}"/rerun-verify.* 2>/dev/null | wc -l)"
+    [ "$after" -le "$before" ]
+}

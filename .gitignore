@@ -278,6 +278,12 @@ scripts/seo_qc.sh
 !tests/factory/preview_install.bats
 !scripts/factory/install-guided
 !tests/factory/install_guided.bats
+!templates/factory-product/repo/scripts/ci/rerun-verify.sh
+!templates/factory-product/repo/scripts/ci/contract-of-pr.sh
+!tests/factory/product_template_rerun_verify.bats
+!tests/factory/product_template_contract_of_pr.bats
+!tests/factory/product_template_verify_wiring.bats
+!tests/factory/contract_of_pr_fake_api.py
 
 
 # SayTask (sample template only, not actual data)
