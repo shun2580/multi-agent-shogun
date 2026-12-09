@@ -685,7 +685,7 @@ V1〜V5 が殿の決めの 3 つの既定の確かめで、V6〜V9 は陣の足�
    - ④ 契約の `verify:` の command を CI が head で打ち直し、貼った出力と照らす
    - 今の姿: ①②は cmd_422 で進行中(道具・雛形・書式は入り、審の観点 R1 の字は殿の端末の座りの後)。③④は段階 9 の後に別の cmd で起こす
 3. 外の GitHub App の権の見直しが 1 度済む。Vercel・Zenn Connect 等の導入先が All repositories なら、要る repo だけに絞る案を出す。絞る画面の手は画面の Claude、決めは殿(6 つの 3・6)
-   - 今の姿: 案は出た(`queue/reports/cmd423_github_apps.md` の 4 節)。殿の決め待ち(`lord_reports` の lr_20261209_130833_7926)
+   - 今の姿: 2026-12-09 14:38 済み(殿の命 factory118・画面の読みで外の App は既に要る repo だけ・絞る手は要らなんだ。残りの危うさは「段階 9 の 2 つ目の製品: portforio-v2 と Vercel」の節の「導入されている GitHub App」と「Vercel の残りの危うさ」の項)
 4. 殿が自ら日本語の要約だけを読んで `approved` とマージを行い、各製品(peak-sim・portforio-v2)で契約を 2〜3 件ずつ流す。その間、基盤の直しが要らず、殿の手が契約 1 件あたり 2 回以内に収まる。(4) が通った時、画面の Claude は代わりの承認・マージから降りる
    - `approved` とマージは殿が押す。契約の中身の当否は殿へ上げぬ(peak-sim は「peak-sim の中身は殿へ上げぬ」の項)。殿が読むのは要約だけで、コードや詳細は読まぬ
    - 契約の中身は陣が候補を出し、画面の Claude が判じる。目的は基盤の確かめで、peak-sim の改良ではない(殿の命 factory84)
@@ -782,6 +782,12 @@ V1〜V5 が殿の決めの 3 つの既定の確かめで、V6〜V9 は陣の足�
   - `instructions/karo.md` の項 24 の見張り(C1)が止めるのは、審の App の覚えの無い status・コメントと、他の出し手の `ai-review`。`vercel[bot]` のコメントは一覧に並ぶが、止める物ではない
   - `dark-judge` は審のほかのコメントがある PR を否にする(条件 P3)。この製品はもともとダークにせぬので害は無い。後でダークを考える時は先にここが当たる(Vercel の bot を許すのは守りを緩める側=6 つの 3)
 - **費用**: Hobby の枠の配備は 100 回/日(https://vercel.com/docs/limits )。契約の枝の push の Preview も同じ枠に数えると推す(別枠の字は読んだ頁に無い)。届かぬと推す(陣の 1 日の push の数は測っておらぬ)。Hobby の商用の縛りは確かめられず(利用規約は未読)
+- **導入されている GitHub App(2026-12-09 14:38 の画面の読み・殿の命 factory118・lr_20261209_130833_7926 への返事。何も変えず読んだ)**: 導入は次の 4 つだけ。
+  - Vercel(137667262)= Only select repositories・portforio-v2 のみ
+  - Zenn Connect(137648360)= Only select repositories・zenn-content のみ。権は code・metadata・pull requests の読みのみ
+  - shun2580-factory-bot(188189253)= portforio-v2・multi-agent-shogun・peak-sim
+  - shun2580-factory-reviewer(188882411)= portforio-v2・peak-sim
+- **Vercel の残りの危うさ(今は手を打たぬ)**: Vercel の権は Vercel が定める物で、portforio-v2 に対し administration・workflows・code などの書きを持つ(ルールセットを変え得る)。こちらで狭められぬ。Vercel を使う限り受け入れる残りの危うさとし、今は手を打たぬ(殿の命 factory118。完成の条件 (3) は済み)
 - **Vercel の設定は触らぬ**: 環境変数も画面の切り替えも、陣も画面の Claude も変えぬ。触る要が出うるのは、PR のコメントを止める時、契約の枝の Preview を止める時(どちらも画面の設定か repo の `vercel.json`)、画面の Require Verified Commits が入っていて署名の無い commit の配備が打ち切られる時(今の値は未確認)。出たら推しと共に上げる
 - **観点表との食い違い**: 共通の C6(振る舞いの変えに試験を求める)・R2(personal data を否)と、自動の試験の無いポートフォリオがぶつかる。扱いは未決(「未決事項」)
 - **`resume.md`**: 公開の repo で追われている(見たのは file の名だけで、中身は読んでおらぬ)。6 つの 4 に当たりうるので扱いは殿の決めを待つ。決まるまで陣の契約の `scope.deny` に入れる(推し)
