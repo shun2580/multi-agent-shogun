@@ -167,12 +167,13 @@ JARGON = (
     ("内部番号(S-nn・Qnn・Dnnn・Fnnn・factoryNNN)",
      r"(?<![A-Za-z0-9_])(?:S-[0-9]+|Q[0-9]+|[DF][0-9]{3}|factory[0-9]+)(?![A-Za-z0-9_])"),
 )
-# 検める前に本文から除く物(略語・古風に数えぬ): URL・lr の id・commit の hash(数字を 1 つ含む 7〜40 桁の 16 進)・path・拡張子つきの file 名。
+# 検める前に本文から除く物(略語・古風に数えぬ): URL・lr の id・commit の hash(数字を 1 つ含む 7〜40 桁の 16 進)・path(英数と記号だけの欄を / でつないだ物。日本語の字は、末尾の欄が拡張子つきの file 名の時だけ含む)・拡張子つきの file 名。
 EXEMPT_RES = tuple(re.compile(x) for x in (
     r"https?://[^\s)）」』]+",
     r"lr_[0-9]{8}_[0-9]{6}(?:_[0-9]{4})?",
     r"(?<![A-Za-z0-9_])(?=[0-9a-f]*[0-9])[0-9a-f]{7,40}(?![A-Za-z0-9_])",
-    r"[A-Za-z0-9_.~$@-][^\s/、。，．）)」』]*(?:/[^\s/、。，．）)」』]+)+/?",
+    r"[A-Za-z0-9_.~$@-][A-Za-z0-9_.~$@+-]*(?:/[A-Za-z0-9_.~$@+-]+)*/[^\s/、。，．）)」』]+\.(?:md|yaml|yml|sh|py|json|bats|txt|toml|conf)(?![A-Za-z0-9_])",
+    r"[A-Za-z0-9_.~$@-][A-Za-z0-9_.~$@+-]*(?:/[A-Za-z0-9_.~$@+-]+)+/?",
     r"[A-Za-z0-9_.-]+\.(?:md|yaml|yml|sh|py|json|bats|txt|toml|conf)(?![A-Za-z0-9_])",
 ))
 ARCHAIC_RES = tuple((why, re.compile(rx, re.M)) for why, rx in ARCHAIC)
