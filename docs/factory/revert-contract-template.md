@@ -1,6 +1,6 @@
 # 戻しの契約の型
 
-**日本語の説明(§1-1・1-2・1-4・1-5)と英語の型(§1-3 の題と本文)を分けて置く**。起票の題の file と本文の file に写すのは §1-3 の型だけで、日本語の説明を混ぜぬ(型の頭の要約の節だけは日本語。2026-12-09 改め・殿の決め factory115 ①)。
+**日本語の説明(§1-1・1-2・1-4・1-5)と英語の型(§1-3 の題と本文)を分けて置く**。起票の題の file と本文の file に写すのは §1-3 の型だけで、日本語の説明を混ぜぬ(型の頭の要約の節だけは日本語。2026-12-09 改め・殿の決め factory115 ①)。契約の yaml の塊の `fixes_pr` と要約の「直す対象」は全ての契約で必須(下の §1-3・§1-6)。
 
 ## 1-1. 使う時
 
@@ -16,7 +16,7 @@
 | 穴 | 値の出所 |
 | --- | --- |
 | `<merge_sha>` | 台帳 `mandate/dark_ledger.yaml` の `merge_sha`(台帳に無い物は PR の `merge_commit_sha`)。40 字 |
-| `<issue>`・`<pr>`(元の issue・元の pr) | 台帳の `issue`・`pr`(戻される側の番号) |
+| `<issue>`・`<pr>`(元の issue・元の pr) | 台帳の `issue`・`pr`(戻される側の番号)。`<pr>` は `fixes_pr` の値と要約の「直す対象」にも入る(正の整数 1 つ) |
 | `<project_id>` | 登録簿 `config/projects.yaml` のキー |
 | `<reason>`(戻す訳) | 英語の 1 行。内部語を書かぬ。番号の前に close・fix・resolve の類の語を置かぬ |
 | `<changed path>`(元の PR の変えた路) | `GET …/pulls/<元の pr>/files` の `filename` の全部。名を変えた file は `previous_filename` も。`allow` は 1 行に 1 つ・glob にせぬ |
@@ -36,7 +36,7 @@
 Contract: revert the change of pull request #<pr> (contract #<issue>)
 ````
 
-本文(この下の字を本文の file にする。**頭の要約の節は日本語**で、`file-contract` が無い・項が欠ける・空を拒む(形は設計書の「本文の頭の要約」)。要約と詳細の字は内部語を書かぬ。yaml の塊は 1 つだけ):
+本文(この下の字を本文の file にする。**頭の要約の節は日本語**で、`file-contract` が無い・項が欠ける・空を拒む(形は設計書の「本文の頭の要約」)。要約と詳細の字は内部語を書かぬ。yaml の塊は 1 つだけ。契約の要約は 4 項で、4 つ目の「直す対象」は yaml の `fixes_pr` と同じ番号を書き、違えば `file-contract` が拒む):
 
 ````markdown
 ## 判断のための要約
@@ -44,6 +44,7 @@ Contract: revert the change of pull request #<pr> (contract #<issue>)
 - **何を変えるか**: <戻す変えの 1 行。例: 元の PR #<pr> が main に入れた変えを、新しい commit で元に戻す>
 - **なぜ**: <reason の日本語の 1 行>
 - **気にすべき点**: <本番に出るか・守りに触れるか・個人情報に触れるか・費用が増えるか。戻しは `git revert` の新しい commit で、main の履歴は書き換えない>
+- **直す対象**: #<pr>
 
 ## 詳細
 
@@ -54,6 +55,7 @@ The history of main is not rewritten: the change is undone by a new commit made 
 ```yaml
 id: ctr_<issue number>
 product: <project_id>
+fixes_pr: [<pr>]
 intent: |
   Revert what pull request #<pr> (contract #<issue>) brought into main with the merge commit <merge_sha>.
   Reason: <reason>
@@ -85,6 +87,7 @@ class_hint: light
 ```
 ````
 
+- `fixes_pr: [<pr>]` は元の PR の番号 1 つを入れる(正の整数。`[]` にせぬ)。この型の戻しは commit の題を固定し、`git revert` の既定の字(`Revert "…"` と `This reverts commit …`)を残さぬので、集計の道具が「どの PR を戻したか」を commit の字から拾えぬ。戻しの契約はこの欄で拾う
 - `class_hint: light` を替えぬ。戻しは消す行を持ちうるうえ、人の目を通す(判じの条件 C2=`class_hint` が `dark` でない、でダークから外れる)
 - C1 の `--no-renames` を落とさぬ。元の PR が file の名を変えていると、無しでは 2 つの出力の片側の名が割れて C1 が成らぬ
 - 型を直したら、起票の前に内部語の関門を通ることを見る(起票の時にも `file-contract` が当て、当たれば issue を作らぬ)
@@ -103,3 +106,7 @@ class_hint: light
 ## 1-5. 急ぎの時
 
 画面の Revert は殿が開く PR になり、審が受けぬ(`begin` の作成者の条件)ので `ai-review` が付かず、殿の迂回が要る。迂回の口が今のルールセットに在るかは未確認(設計 §4-2)。陣はこの型の道を採り、急ぎの道は将軍へ上げて殿の手に委ねる。
+
+## 1-6. 直す対象の欄の限り
+
+`fixes_pr` と要約の「直す対象」の番号は、起票する人が起票の時に判断して書く。道具(`file-contract`)が見るのは形(正の整数の並び・重複なし・要約の番号と yaml の番号が一致)だけで、その番号が本当に直す相手の PR かは見ない。空の並びのまま起票された修正と、誤った PR を指した契約は、承認する人が要約の「直す対象」を読んで気づく以外に見つからない。

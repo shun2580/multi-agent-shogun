@@ -92,15 +92,18 @@ teardown() {
     fi
 }
 
-# The summary section a contract body must begin with (6 lines: heading, blank, 3 items, blank).
-SUMMARY_CONTRACT=$'## 判断のための要約\n\n- **何を変えるか**: 小さな機能を一つ足す。\n- **なぜ**: 使う人が増えたため。\n- **気にすべき点**: 本番には出ない。守りにも個人情報にも触れず、費用も増えない。\n\n'
-SUMMARY_LINES=6
+# The summary section a contract body must begin with (7 lines: heading, blank, 4 items, blank).
+SUMMARY_CONTRACT=$'## 判断のための要約\n\n- **何を変えるか**: 小さな機能を一つ足す。\n- **なぜ**: 使う人が増えたため。\n- **気にすべき点**: 本番には出ない。守りにも個人情報にも触れず、費用も増えない。\n- **直す対象**: なし\n\n'
+SUMMARY_LINES=7
 
-# body <id line> [extra line] — write the body file: the summary section, then the contract
+# body <id line> [extra line] — write the body file: the summary section, then the contract.
+# The yaml block ends with $FIXES_LINE (default 'fixes_pr: []'; set it to an empty string to leave the key out).
 body() {
     { printf '%s' "$SUMMARY_CONTRACT"
-      printf 'A contract.\n\n```yaml\n%s\nproduct: demo\nintent: add a thing\n%s\n```\n' \
-        "$1" "${2:-class_hint: light}"; } > "$BASE/body.md"
+      printf 'A contract.\n\n```yaml\n%s\nproduct: demo\nintent: add a thing\n%s\n' \
+        "$1" "${2:-class_hint: light}"
+      if [ -n "${FIXES_LINE-fixes_pr: []}" ]; then printf '%s\n' "${FIXES_LINE-fixes_pr: []}"; fi
+      printf '```\n'; } > "$BASE/body.md"
 }
 
 file_it() {
@@ -281,9 +284,9 @@ no_summary() {
     no_summary "is not the first section of the body"
 }
 
-@test "summary: each of the 3 items that is missing creates nothing" {
+@test "summary: each of the 4 items that is missing creates nothing" {
     local label
-    for label in 何を変えるか なぜ 気にすべき点; do
+    for label in 何を変えるか なぜ 気にすべき点 直す対象; do
         body 'id: ctr_<issue number>'
         { sed "/\*\*${label}\*\*/d" "$BASE/body.md"; } > "$BASE/body2.md"
         mv "$BASE/body2.md" "$BASE/body.md"
@@ -294,7 +297,7 @@ no_summary() {
 
 @test "summary: an empty item creates nothing" {
     local label
-    for label in 何を変えるか なぜ 気にすべき点; do
+    for label in 何を変えるか なぜ 気にすべき点 直す対象; do
         body 'id: ctr_<issue number>'
         sed "s/^\(- \*\*${label}\*\*:\).*/\1/" "$BASE/body.md" > "$BASE/body2.md"
         mv "$BASE/body2.md" "$BASE/body.md"
@@ -309,6 +312,105 @@ no_summary() {
     mv "$BASE/body2.md" "$BASE/body.md"
     file_it
     no_summary "exactly these, in this order, once each"
+}
+
+# ── fixes_pr (the pull requests a contract fixes) ─────────────────────────────
+
+# fixes <summary text> <yaml line> — body with the item 直す対象 and the 'fixes_pr' line as given
+fixes() {
+    FIXES_LINE="$2" body 'id: ctr_<issue number>'
+    sed "s/^\(- \*\*直す対象\*\*:\).*/\1 $1/" "$BASE/body.md" > "$BASE/body2.md"
+    mv "$BASE/body2.md" "$BASE/body.md"
+    file_it
+}
+
+@test "fixes_pr: an empty list with 'なし' is filed" {
+    fixes 'なし' 'fixes_pr: []'
+    [ "$status" -eq 0 ]
+}
+
+@test "fixes_pr: one number in both places is filed" {
+    fixes '#12' 'fixes_pr: [12]'
+    [ "$status" -eq 0 ]
+    [[ "$(sent POST body)" == *'fixes_pr: [12]'* ]]
+}
+
+@test "fixes_pr: several numbers are filed, in a block list and in any order" {
+    fixes '#15・#12' $'fixes_pr:\n  - 12\n  - 15'
+    [ "$status" -eq 0 ]
+    fixes '#12 ・ #15' 'fixes_pr: [15, 12]'
+    [ "$status" -eq 0 ]
+}
+
+@test "fixes_pr: a missing key creates nothing" {
+    fixes 'なし' ''
+    nothing_sent "the yaml block has no 'fixes_pr'"
+}
+
+@test "fixes_pr: a value that is not a list creates nothing" {
+    local value
+    for value in '12' '"12"' 'null' '' '{a: 1}'; do
+        rm -f "$FAKE_API/calls.log"
+        fixes '#12' "fixes_pr: $value"
+        nothing_sent "'fixes_pr' must be a list"
+    done
+}
+
+@test "fixes_pr: a member that is not a positive integer creates nothing" {
+    local value
+    for value in '[0]' '[-3]' '["12"]' '[1.5]' '[true]' '[null]' '[[12]]' '[12, abc]'; do
+        rm -f "$FAKE_API/calls.log"
+        fixes '#12' "fixes_pr: $value"
+        nothing_sent "'fixes_pr' must hold only positive integers"
+    done
+}
+
+@test "fixes_pr: a number twice creates nothing" {
+    fixes '#12' 'fixes_pr: [12, 12]'
+    nothing_sent "lists a number twice"
+}
+
+@test "fixes_pr: the key written twice creates nothing" {
+    fixes 'なし' $'fixes_pr: []\nfixes_pr: [12]'
+    nothing_sent "a key written twice"
+}
+
+@test "fixes_pr: a body without exactly one yaml block creates nothing" {
+    { printf '%s' "$SUMMARY_CONTRACT"; printf 'No block.\nid: ctr_<issue number>\n'; } > "$BASE/body.md"
+    file_it
+    nothing_sent "exactly one yaml block"
+}
+
+@test "fixes_pr: the summary and the yaml naming different pull requests creates nothing" {
+    local pair
+    for pair in 'なし|fixes_pr: [12]' '#12|fixes_pr: []' '#12|fixes_pr: [13]' '#12・#15|fixes_pr: [12]' '#12|fixes_pr: [12, 15]'; do
+        rm -f "$FAKE_API/calls.log"
+        fixes "${pair%%|*}" "${pair#*|}"
+        nothing_sent "name different pull requests"
+    done
+}
+
+@test "fixes_pr: a summary item that is not 'なし' or numbers creates nothing" {
+    local text
+    for text in 'ありません' '12' '#0' '#12、#15' '#12 と #15' '#12・#12' '#12・' '#12(前の直し)' '#abc'; do
+        rm -f "$FAKE_API/calls.log"
+        fixes "$text" 'fixes_pr: []'
+        nothing_sent "the item '直す対象' of the summary must be"
+    done
+}
+
+@test "fixes_pr: the old 3-item summary creates nothing" {
+    body 'id: ctr_<issue number>'
+    sed '/\*\*直す対象\*\*/d' "$BASE/body.md" > "$BASE/body2.md"
+    mv "$BASE/body2.md" "$BASE/body.md"
+    file_it
+    no_summary "the summary has no item '直す対象'"
+}
+
+@test "fixes_pr: the reasons never show the text of the body" {
+    fixes '#12' 'fixes_pr: [zzdistinctzz]'
+    nothing_sent "positive integers"
+    [[ "$stderr" != *"zzdistinctzz"* ]]
 }
 
 @test "summary: the reason never shows the text of the body" {

@@ -160,8 +160,8 @@ json.dump(p, open(path, "w"))
 PY
 }
 
-# The summary section a contract body must begin with (6 lines: heading, blank, 3 items, blank).
-SUMMARY_CONTRACT=$'## 判断のための要約\n\n- **何を変えるか**: 小さな機能を一つ足す。\n- **なぜ**: 使う人が増えたため。\n- **気にすべき点**: 本番には出ない。守りにも個人情報にも触れず、費用も増えない。\n\n'
+# The summary section a contract body must begin with (7 lines: heading, blank, 4 items, blank).
+SUMMARY_CONTRACT=$'## 判断のための要約\n\n- **何を変えるか**: 小さな機能を一つ足す。\n- **なぜ**: 使う人が増えたため。\n- **気にすべき点**: 本番には出ない。守りにも個人情報にも触れず、費用も増えない。\n- **直す対象**: なし\n\n'
 
 # put_body <printf format and arguments> — the body file: the summary section, then the printf text
 put_body() {
@@ -286,9 +286,9 @@ not_written() {
     not_written "is not the first section of the body"
 }
 
-@test "summary: each of the 3 items that is missing is refused" {
+@test "summary: each of the 4 items that is missing is refused" {
     local label
-    for label in 何を変えるか なぜ 気にすべき点; do
+    for label in 何を変えるか なぜ 気にすべき点 直す対象; do
         { printf '%s' "$SUMMARY_CONTRACT" | sed "/\*\*${label}\*\*/d"; printf '## Contract\n\nx\n'; } > "$BASE/body.md"
         edit_issue
         not_written "the summary has no item '$label'"
@@ -297,7 +297,7 @@ not_written() {
 
 @test "summary: an empty item is refused" {
     local label
-    for label in 何を変えるか なぜ 気にすべき点; do
+    for label in 何を変えるか なぜ 気にすべき点 直す対象; do
         { printf '%s' "$SUMMARY_CONTRACT" | sed "s/^\(- \*\*${label}\*\*:\).*/\1/"; printf '## Contract\n\nx\n'; } > "$BASE/body.md"
         edit_issue
         not_written "the item '$label' of the summary is empty"
@@ -308,6 +308,24 @@ not_written() {
     { printf '%s' "$SUMMARY_CONTRACT" | sed 's/^\(- \*\*気にすべき点.*\)$/\1\n- **AI レビューと確認の結果**: マージのボタンの上の ai-review と ci-attest の欄を見てください(結果はこの本文に書きません)。/'; printf '## Contract\n\nx\n'; } > "$BASE/body.md"
     edit_issue
     not_written "exactly these, in this order, once each"
+}
+
+@test "summary: the item 直す対象 in the form 'なし', '#12' or '#12・#15' is written" {
+    local text
+    for text in 'なし' '#12' '#12・#15'; do
+        { printf '%s' "$SUMMARY_CONTRACT" | sed "s/^\(- \*\*直す対象\*\*:\).*/\1 $text/"; printf '## Contract\n\nx\n'; } > "$BASE/body.md"
+        edit_issue
+        [ "$status" -eq 0 ]
+    done
+}
+
+@test "summary: an item 直す対象 in another form is refused" {
+    local text
+    for text in 'ありません' '12' '#0' '#12・#12' '#12 と #15'; do
+        { printf '%s' "$SUMMARY_CONTRACT" | sed "s/^\(- \*\*直す対象\*\*:\).*/\1 $text/"; printf '## Contract\n\nx\n'; } > "$BASE/body.md"
+        edit_issue
+        not_written "the item '直す対象' of the summary must be"
+    done
 }
 
 @test "summary: a contract with the summary, then a yaml block, is written" {

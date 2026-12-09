@@ -11,6 +11,7 @@ format; templates/factory-product/repo/.github/pull_request_template.md):
     - **何を変えるか**: what changes, in 1 or 2 lines
     - **なぜ**: why
     - **気にすべき点**: what to look at (production, protection, personal data, cost)
+    - **直す対象**: the pull requests this contract fixes (contract only): 'なし' or '#12' or '#12・#15'
     - **AI レビューと確認の結果**: the fixed pointer sentence below (pull request only)
 
     ## (the detail: criteria, commands, sha256 ... as before)
@@ -21,10 +22,15 @@ Rules (nothing else is judged; whether an item is true is the review's job):
     line that is not blank (HTML comments are not read, as GitHub does not show them)
   - the heading is written once
   - the items are exactly the ones above, in this order, each written once.
-    A contract has the first 3, a pull request the 4. An item is a line
+    A contract has the first 3 and 直す対象, a pull request the first 3 and
+    AI レビューと確認の結果 (4 each). An item is a line
     '- **<label>**: <text>' and runs to the next blank line, the next item,
     a heading or a code fence
   - no item is empty: each one holds at least one letter or digit
+  - the item 直す対象 of a contract is 'なし' (the contract fixes no pull request) or
+    one or more pull request numbers written '#<number>' (a positive integer,
+    each once) joined by '・'. The same numbers are in the list 'fixes_pr' of the
+    yaml block of the contract (scripts/factory/file-contract compares the two)
   - the fourth item of a pull request is one fixed sentence, written word for
     word (FIXED_SENTENCE): it points to the ai-review and ci-attest checks above
     the merge button. The result of the review and of the checks is never written
@@ -38,8 +44,11 @@ A reason is a short fixed text: the text of the body is never shown.
 import re
 
 HEADING = "## 判断のための要約"
-CONTRACT_ITEMS = ("何を変えるか", "なぜ", "気にすべき点")
-PULL_ITEMS = CONTRACT_ITEMS + ("AI レビューと確認の結果",)
+BASE_ITEMS = ("何を変えるか", "なぜ", "気にすべき点")
+FIXES_ITEM = "直す対象"
+FIXES_NONE = "なし"
+CONTRACT_ITEMS = BASE_ITEMS + (FIXES_ITEM,)
+PULL_ITEMS = BASE_ITEMS + ("AI レビューと確認の結果",)
 FIXED_SENTENCE = "マージのボタンの上の ai-review と ci-attest の欄を見てください(結果はこの本文に書きません)。"
 FIXED_ITEMS = {PULL_ITEMS[3]: FIXED_SENTENCE}
 
@@ -47,6 +56,8 @@ COMMENT_RE = re.compile(r"<!--.*?(?:-->|\Z)", re.DOTALL)
 ITEM_RE = re.compile(r"^-[ \t]+\*\*([^*\n]+?)\*\*[ \t]*[:：][ \t]*(.*)$")
 HEADING_LINE_RE = re.compile(r"^#{1,6}[ \t]")
 FENCE_RE = re.compile(r"^(```|~~~)")
+FIXES_NUMBER_RE = re.compile(r"#([1-9][0-9]*)")
+FIXES_SEPARATOR = "・"
 
 
 def _lines(body):
@@ -56,6 +67,60 @@ def _lines(body):
 
 def _wanted(items):
     return ", ".join(items)
+
+
+def _collect(lines, start):
+    """Return the items after the heading line `start` as [(label, [text lines])]."""
+    found = []
+    current = None
+    for line in lines[start + 1:]:
+        if HEADING_LINE_RE.match(line) or FENCE_RE.match(line):
+            break
+        if not line.strip():
+            current = None
+            continue
+        match = ITEM_RE.match(line)
+        if match:
+            current = [match.group(2)]
+            found.append((match.group(1).strip(), current))
+        elif current is not None:
+            current.append(line)
+    return found
+
+
+def parse_fixes(text):
+    """Return the sorted list of pull request numbers written in the item 直す対象, or None.
+
+    'なし' is the empty list. Otherwise each number is '#<positive integer>',
+    joined by '・' (spaces around it are allowed), each number once.
+    """
+    text = " ".join(text.split())
+    if text == FIXES_NONE:
+        return []
+    numbers = []
+    for part in text.split(FIXES_SEPARATOR):
+        match = FIXES_NUMBER_RE.fullmatch(part.strip())
+        if match is None:
+            return None
+        numbers.append(int(match.group(1)))
+    if len(set(numbers)) != len(numbers):
+        return None
+    return sorted(numbers)
+
+
+def fixes_of_summary(body):
+    """Return the sorted numbers in the item 直す対象 of the summary of a contract body, or None.
+
+    None means that the body has no such item or the item is not in the form
+    that parse_fixes accepts. Whether the summary as a whole is valid is judged
+    by problem().
+    """
+    lines = _lines(body)
+    heads = [i for i, line in enumerate(lines) if line.rstrip() == HEADING]
+    if len(heads) != 1:
+        return None
+    texts = [" ".join(text) for label, text in _collect(lines, heads[0]) if label == FIXES_ITEM]
+    return parse_fixes(texts[0]) if len(texts) == 1 else None
 
 
 def problem(body, items):
@@ -73,20 +138,7 @@ def problem(body, items):
     if len(heads) > 1:
         return "the summary section '%s' is written more than once" % HEADING
 
-    found = []  # (label, [text lines])
-    current = None
-    for line in lines[heads[0] + 1:]:
-        if HEADING_LINE_RE.match(line) or FENCE_RE.match(line):
-            break
-        if not line.strip():
-            current = None
-            continue
-        match = ITEM_RE.match(line)
-        if match:
-            current = [match.group(2)]
-            found.append((match.group(1).strip(), current))
-        elif current is not None:
-            current.append(line)
+    found = _collect(lines, heads[0])  # (label, [text lines])
 
     labels = [label for label, _ in found]
     for label in items:
@@ -101,4 +153,8 @@ def problem(body, items):
     for label, text in found:
         if label in FIXED_ITEMS and " ".join(text).strip() != FIXED_ITEMS[label]:
             return "the item '%s' of the summary is not the fixed sentence" % label
+    for label, text in found:
+        if label == FIXES_ITEM and parse_fixes(" ".join(text)) is None:
+            return ("the item '%s' of the summary must be '%s' or pull request numbers written "
+                    "'#12' or '#12%s#15' (each number once)" % (FIXES_ITEM, FIXES_NONE, FIXES_SEPARATOR))
     return None

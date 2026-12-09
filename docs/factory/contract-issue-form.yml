@@ -15,6 +15,9 @@
 # 未確認: textarea で render と placeholder を併用した時の見え方(公式に記述無し。画面で見よ)
 # 未確認: 起票後の issue 本文が、各項目をどういう形(見出し+値)で並べるか。割り振りのスクリプトが本文を読む形は、試験の issue を 1 件立てて確かめてから決める
 # 契約の id(ctr_<issue番号>)は issue 番号が決まってから付くため、フォームの入力にはせぬ(下の最初の markdown を見よ)
+# 直す対象(fixes_pr)は全ての契約で必須。正の整数の並び(例 [12] や [12, 15])で、直す PR が無い契約は空の並び [] と書く。
+#   本文の頭の要約の節にも 4 つ目の項「直す対象」を同じ番号で書く(なし / #12 / #12・#15)。違えば file-contract が起票の前に拒む
+#   限り: 番号は起票の時の判断で、道具は形と二つの一致しか見ぬ。空のまま起票された修正と誤った PR を指した契約は、承認の時に要約で気づく以外に見つからぬ
 
 name: 契約(Contract)
 description: ファクトリーに流す 1 本の仕事。判定基準は合否を機械的に判定できる条件まで書く。書けぬ物は契約にせぬ
@@ -27,6 +30,8 @@ body:
       value: |
         契約の id は **ctr_<この issue の番号>** です(起票した後に決まります。ここには書きません)。
         判定基準を書けぬ仕事は契約にしません。`approved` ラベルは殿だけが付けます。
+        本文の頭には「判断のための要約」の節(何を変えるか・なぜ・気にすべき点・直す対象の 4 項)を置きます。
+        4 つ目の「直す対象」は、下の fixes_pr と同じ番号を書きます(直す PR が無ければ「なし」)。
   - type: dropdown
     id: product
     attributes:
@@ -54,6 +59,15 @@ body:
         - id: C1
           rule: 同じルートを 2 回解析したら結果が一致する
           verify: test
+    validations:
+      required: true
+  - type: textarea
+    id: fixes_pr
+    attributes:
+      label: fixes_pr
+      description: この契約が直す PR の番号の並び(正の整数・重複なし)。直す PR が無い契約は [] のまま。戻しの契約は元の PR の番号を入れる。要約の「直す対象」と同じ番号にする
+      render: yaml
+      value: "[]"
     validations:
       required: true
   - type: textarea
