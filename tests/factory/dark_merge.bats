@@ -270,7 +270,9 @@ s['pulls']['$1'] = {'number': $1, 'merged': True, 'merged_by': {'login': '$3'}}"
     [ "$(entries 'len(e), e[0]["n"], e[0]["sample"], e[0]["result"], e[0]["pr"], e[0]["issue"]')" = "(1, 1, 'yes', 'unread', 14, 13)" ]
     [ "$(entries 'e[0]["head_sha"], e[0]["merge_sha"], e[0]["merged_at"]')" = "('$HEAD_SHA', '$MERGE_SHA', '2026-12-05T09:00:00Z')" ]
     [ "$(entries 'e[0]["judged_at"], e[0]["rules_commit"], e[0]["reported"], e[0]["result_basis"]')" = "('2026-12-05T18:00:00+09:00', '3333333333333333333333333333333333333333', None, None)" ]
-    [ "$(entries 'list(e[0])')" = "['n', 'project', 'pr', 'issue', 'head_sha', 'merge_sha', 'merged_at', 'judged_at', 'rules_commit', 'sample', 'reported', 'result', 'result_basis']" ]
+    [ "$(entries 'list(e[0])')" = "['n', 'project', 'pr', 'issue', 'head_sha', 'merge_sha', 'merged_at', 'judged_at', 'rules_commit', 'sample', 'reported', 'result', 'result_basis', 'record_version', 'category']" ]
+    [ "$(entries 'e[0]["record_version"], e[0]["category"]')" = "(2, 'tests_only')" ]
+    [ "$(field category)" = tests_only ]
     [ "$(field notices)" = '["sample: demo #1 https://github.com/example-owner/demo-app/pull/14"]' ]
 }
 
@@ -290,7 +292,8 @@ text = " ".join(put[0])
 for word in ("MARK", "#999", "#998"):
     assert word not in text, word
 order = [(c[4], c[5].replace("repos/example-owner/demo-app/", "").split("?")[0].split("...")[0]) for c in calls]
-assert order == [("GET", "pulls"), ("GET", "compare/main"), ("PUT", "pulls/14/merge"), ("GET", "pulls/14"),
+assert order == [("GET", "pulls"), ("GET", "compare/main"), ("GET", "pulls/14"), ("GET", "pulls/14/files"),
+                 ("PUT", "pulls/14/merge"), ("GET", "pulls/14"),
                  ("GET", "git/commits/" + "2" * 40),
                  ("POST", "issues/14/labels"), ("POST", "issues/14/labels")], order
 labels = [c[7] for c in calls if c[4] == "POST"]
@@ -307,6 +310,30 @@ assert labels == ["labels[]=dark", "labels[]=dark-sample"], labels
     [ ! -e "$STOP" ]
     [ "$(field dry_run)" = true ]
     [ "$(field ledger_n)" = null ]
+    [ "$(field category)" = tests_only ]
+}
+
+@test "dark-merge: the category follows the kinds of the changed paths and is recorded with the record version" {
+    local name category code
+    while IFS='|' read -r name category code; do
+        [ -n "$name" ] || continue
+        fresh
+        state "$code"
+        dm
+        expect 0 merged "$name"
+        [ "$(field category)" = "$category" ] || { show "$name"; return 1; }
+        [ "$(entries 'len(e), e[0]["record_version"], e[0]["category"]')" = "(1, 2, '$category')" ] || { show "$name"; return 1; }
+        [ "$(count PUT)" -eq 1 ] || { show "$name"; return 1; }
+        judge_reads_ledger
+        ds verify demo
+        [ "$status" -eq 0 ] || { show "$name"; return 1; }
+    done <<'EOF'
+one test file|tests_only|s['files_pages'] = [[{'filename': 'tests/Unit/NewTest.php'}]]
+two test files, one in a subdirectory|tests_only|s['pulls']['14']['changed_files'] = 2; s['files_pages'] = [[{'filename': 'tests/A.php'}, {'filename': 'tests/Unit/Deep/B.php'}]]
+the readme only|docs_only|s['files_pages'] = [[{'filename': 'README.md'}]]
+a test and the readme|tests_and_docs|s['pulls']['14']['changed_files'] = 2; s['files_pages'] = [[{'filename': 'tests/Unit/NewTest.php'}, {'filename': 'README.md'}]]
+the readme first, then a test on a second page|tests_and_docs|s['pulls']['14']['changed_files'] = 2; s['files_pages'] = [[{'filename': 'README.md'}], [{'filename': 'tests/Unit/NewTest.php'}]]
+EOF
 }
 
 # --- the flag and the stop file ----------------------------------------------
@@ -489,6 +516,26 @@ behind_by missing|unreadable|py:s["compare"] = {}
 behind_by text|unreadable|py:s["compare"] = {"behind_by": "0"}
 behind_by false|unreadable|py:s["compare"] = {"behind_by": False}
 compare fails|unreadable|py:s["fail"] = ["^compare/"]
+head moved|stopped|py:s["pulls"]["14"]["head"]["sha"] = "9" * 40
+pull read fails|unreadable|py:s["fail"] = ["^pulls/14$"]
+file outside the allowed paths|stopped|py:s["files_pages"] = [[{"filename": "src/App.php"}]]
+file of a denied name|stopped|py:s["files_pages"] = [[{"filename": "tests/CLAUDE.md"}]]
+file in a denied directory|stopped|py:s["files_pages"] = [[{"filename": "tests/.claude/NewTest.php"}]]
+one file outside among allowed|stopped|py:s["pulls"]["14"]["changed_files"] = 2; s["files_pages"] = [[{"filename": "README.md"}, {"filename": "composer.json"}]]
+no changed file|stopped|py:s["pulls"]["14"]["changed_files"] = 0; s["files_pages"] = [[]]
+too many files|stopped|py:s["pulls"]["14"]["changed_files"] = 101
+changed_files missing|stopped|py:del s["pulls"]["14"]["changed_files"]
+changed_files text|stopped|py:s["pulls"]["14"]["changed_files"] = "1"
+changed_files true|stopped|py:s["pulls"]["14"]["changed_files"] = True
+file count differs|unreadable|py:s["pulls"]["14"]["changed_files"] = 2
+same file twice|unreadable|py:s["pulls"]["14"]["changed_files"] = 2; s["files_pages"] = [[{"filename": "README.md"}, {"filename": "README.md"}]]
+path with a dot dot|unreadable|py:s["files_pages"] = [[{"filename": "tests/../NewTest.php"}]]
+path with an empty part|unreadable|py:s["files_pages"] = [[{"filename": "tests//NewTest.php"}]]
+files body not a list|unreadable|py:s["files_pages"] = [{}]
+file without a name|unreadable|py:s["files_pages"] = [[{"status": "added"}]]
+file name not text|unreadable|py:s["files_pages"] = [[{"filename": 7}]]
+files read fails|unreadable|py:s["fail"] = ["/files"]
+a page that never ends|unreadable|py:s["files_pages"] = [[{"filename": "README.md"}]] * 21; s["pulls"]["14"]["changed_files"] = 21
 EOF
 }
 
@@ -603,6 +650,20 @@ result without sample|seed:e[1]["result"] = "unread"
 sample without result|seed:e[1]["sample"] = "yes"
 ok without basis|seed:e[0]["result"] = "ok"
 basis with unread|seed:e[0]["result_basis"] = "msg_1"
+record_version without category|seed:e[1]["record_version"] = 2
+category without record_version|seed:e[1]["category"] = "tests_only"
+version 2 with an unknown category|seed:e[1].update(record_version=2, category="everything")
+category null|seed:e[1].update(record_version=2, category=None)
+category empty|seed:e[1].update(record_version=2, category="")
+category in another case|seed:e[1].update(record_version=2, category="Tests_Only")
+category a list|seed:e[1].update(record_version=2, category=["tests_only"])
+record_version 1|seed:e[1].update(record_version=1, category="tests_only")
+record_version 3|seed:e[1].update(record_version=3, category="tests_only")
+record_version true|seed:e[1].update(record_version=True, category="tests_only")
+record_version text|seed:e[1].update(record_version="2", category="tests_only")
+record_version null|seed:e[1].update(record_version=None, category="tests_only")
+an older entry after a version 2 one|seed:e[1].update(record_version=2, category="tests_only")
+the last entry of version 2 without category|seed:e[2]["record_version"] = 2
 EOF
     mv "$LEDGER" "$ROOT/fake/real-ledger"
     dm
@@ -846,6 +907,109 @@ for text in closing:
 for text in other:
     assert not judge.search(text) and not back.search(text), text
 ' "$REPO/scripts/factory/dark-judge" "$REPO/scripts/factory/dark-sample"
+}
+
+@test "ledger: a new entry needs the record version and a known category; an older entry reads as unknown and the order of versions is kept" {
+    /usr/bin/python3 -I -c '
+import importlib.machinery, importlib.util, sys
+sys.dont_write_bytecode = True
+loader = importlib.machinery.SourceFileLoader("dark_sample", sys.argv[1])
+lib = importlib.util.module_from_spec(importlib.util.spec_from_loader("dark_sample", loader))
+loader.exec_module(lib)
+fields = dict(project="demo", pr=14, issue=13, head_sha="1" * 40, merge_sha="2" * 40,
+              merged_at="2026-12-05T09:00:00Z", judged_at="2026-12-05T18:00:00+09:00", rules_commit="3" * 40)
+refused = [{}, {"record_version": 2}, {"category": "tests_only"},
+           {"record_version": 2, "category": "everything"}, {"record_version": 2, "category": None},
+           {"record_version": 2, "category": ""}, {"record_version": 2, "category": "Tests_Only"},
+           {"record_version": 1, "category": "tests_only"}, {"record_version": 3, "category": "tests_only"},
+           {"record_version": True, "category": "tests_only"}, {"record_version": "2", "category": "tests_only"}]
+for extra in refused:
+    try:
+        lib.add_entry([], dict(fields, **extra))
+    except lib.Unreadable:
+        continue
+    raise SystemExit("a new entry was accepted: %r" % (extra,))
+assert lib.CATEGORIES == ("tests_only", "docs_only", "tests_and_docs")
+for category in lib.CATEGORIES:
+    entries, entry, _, _ = lib.add_entry([], dict(fields, record_version=2, category=category))
+    assert entry["category"] == category and lib.entry_category(entry) == category
+    lib.check_ledger({"version": 1, "entries": entries})
+# the writer refuses what the reader refuses: a version 2 entry without a category
+broken = dict(entry)
+del broken["category"]
+for bad in (broken, dict(entry, category="everything")):
+    try:
+        lib.check_ledger({"version": 1, "entries": [bad]})
+    except lib.Unreadable:
+        continue
+    raise SystemExit("a bad entry was read")
+# an older entry has neither field: it reads as unknown, and is read as it is
+old = {key: value for key, value in entry.items() if key not in ("record_version", "category")}
+assert lib.entry_category(old) == "unknown"
+lib.check_ledger({"version": 1, "entries": [old]})
+# older first, then version 2: fine. Version 2 first, then an older one: refused
+newer, _, _, _ = lib.add_entry([old], dict(fields, pr=15, record_version=2, category="docs_only"))
+lib.check_ledger({"version": 1, "entries": newer})
+assert "category" not in newer[0] and newer[1]["category"] == "docs_only"
+later = dict(old, n=2, pr=15, sample="no", result=None)
+try:
+    lib.check_ledger({"version": 1, "entries": [entry, later]})
+except lib.Unreadable:
+    pass
+else:
+    raise SystemExit("an older entry after a version 2 one was read")
+' "$REPO/scripts/factory/dark-sample"
+}
+
+@test "dark-merge: a merge into a ledger of older entries appends a version 2 entry and rewrites no older one; verify, audit and dark-judge read the mixed ledger" {
+    seed 3
+    before="$(entries 'e[:3]')"
+    dm
+    expect 0 merged
+    [ "$(entries 'e[:3]')" = "$before" ]
+    [ "$(entries 'len(e), [("category" in x) for x in e], [("record_version" in x) for x in e]')" = "(4, [False, False, False, True], [False, False, False, True])" ]
+    [ "$(entries 'e[3]["n"], e[3]["record_version"], e[3]["category"]')" = "(4, 2, 'tests_only')" ]
+    ds verify demo
+    [ "$status" -eq 0 ] || { show verify; return 1; }
+    ds audit demo
+    [ "$status" -eq 0 ] || { show audit; return 1; }
+    judge_reads_ledger
+}
+
+@test "ledger record and path kinds: dark-judge and dark-sample hold the same values and read the same paths" {
+    /usr/bin/python3 -I -c '
+import importlib.machinery, importlib.util, sys
+sys.dont_write_bytecode = True
+def load(name, path):
+    loader = importlib.machinery.SourceFileLoader(name, path)
+    module = importlib.util.module_from_spec(importlib.util.spec_from_loader(name, loader))
+    loader.exec_module(module)
+    return module
+judge = load("dark_judge", sys.argv[1])
+sample = load("dark_sample", sys.argv[2])
+assert judge.RECORD_VERSION == sample.RECORD_VERSION == 2
+assert judge.CATEGORIES == sample.CATEGORIES
+assert judge.RECORD_KEYS == set(sample.RECORD_KEYS)
+rules = judge.strict_yaml(open(sys.argv[3], encoding="utf-8").read())
+judge.check_rules(rules)
+products = dict(rules["products"])
+# a path that is both a test and a doc is a test
+products["both"] = {"allow": [{"kind": "doc", "dir": "tests", "recursive": True, "extensions": ["md"]},
+                              {"kind": "test", "dir": "tests", "recursive": True, "extensions": ["md"]}],
+                    "deny_paths": [], "deny_names": [], "deny_dirs": []}
+paths = ["tests/Unit/A.php", "tests/a.json", "tests/x/y.md", "tests/x.exe", "tests/", "tests", "README.md",
+         "readme.md", "Readme.md", "docs/a.md", "docs/sub/a.md", "docs/a.txt", "docs/spec.md", "DOCS/Spec.md",
+         "docs/decisions.md", "docs/simulator-spec.md", "CLAUDE.md", "tests/CLAUDE.md", "docs/AGENTS.md",
+         ".claude/a.md", "tests/.claude/a.php", "src/a.php", "app/Models/A.php", "composer.json", ""]
+seen = set()
+for name, product in products.items():
+    for path in paths:
+        a, b = judge.path_kind(path, product), sample.path_kind(path, product)
+        assert a == b, (name, path, a, b)
+        seen.add(a)
+assert seen == {"test", "doc", None}, seen
+assert judge.path_kind("tests/x.md", products["both"]) == "test"
+' "$REPO/scripts/factory/dark-judge" "$REPO/scripts/factory/dark-sample" "$REPO/scripts/factory/dark-rules.yaml"
 }
 
 @test "merge commit: the flag is cut even when the ledger cannot be written" {
@@ -1166,6 +1330,7 @@ module.check_ledger(yaml.safe_load(open(sys.argv[2])))' "$REPO/scripts/factory/d
     [ "$(entries 'len(e), e[0]["n"], e[0]["pr"], e[0]["issue"], e[0]["sample"], e[0]["result"]')" = "(1, 1, 14, 13, 'yes', 'unread')" ]
     [ "$(entries 'e[0]["head_sha"], e[0]["merge_sha"], e[0]["merged_at"]')" = "('$HEAD_SHA', '$MERGE_SHA', '2026-12-05T09:00:00Z')" ]
     [ "$(entries 'e[0]["judged_at"], e[0]["rules_commit"], e[0]["adopted"]')" = "(None, None, True)" ]
+    [ "$(entries 'e[0]["record_version"], e[0]["category"]')" = "(2, 'tests_only')" ]
     [[ "$(entries 'e[0]["adopted_at"]')" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\+09:00$ ]]
     judge_reads_ledger
     # the earlier line stays and one is appended
@@ -1189,6 +1354,28 @@ s['judge']['object']['pr'] = 15"
     expect 1 stopped "the next merge"
     [[ "$(field reason)" == *"stop file"* ]]
     no_write
+}
+
+@test "dark-sample adopt: the category comes from the changed paths, like for any merge" {
+    local name category code
+    while IFS='|' read -r name category code; do
+        [ -n "$name" ] || continue
+        fresh
+        app_merged
+        state "$code"
+        ds adopt demo 14
+        [ "$status" -eq 0 ] || { show "$name"; return 1; }
+        [ "$(entries 'len(e), e[0]["record_version"], e[0]["category"], e[0]["adopted"]')" = "(1, 2, '$category', True)" ] || { show "$name"; return 1; }
+        judge_reads_ledger
+        ds verify demo
+        [ "$status" -eq 0 ] || { show "$name"; return 1; }
+    done <<'EOF'
+one test file|tests_only|s['files_pages'] = [[{'filename': 'tests/Unit/NewTest.php'}]]
+two test files, one in a subdirectory|tests_only|s['pulls']['14']['changed_files'] = 2; s['files_pages'] = [[{'filename': 'tests/A.php'}, {'filename': 'tests/Unit/Deep/B.php'}]]
+the readme only|docs_only|s['files_pages'] = [[{'filename': 'README.md'}]]
+a test and the readme|tests_and_docs|s['pulls']['14']['changed_files'] = 2; s['files_pages'] = [[{'filename': 'tests/Unit/NewTest.php'}, {'filename': 'README.md'}]]
+the readme first, then a test on a second page|tests_and_docs|s['pulls']['14']['changed_files'] = 2; s['files_pages'] = [[{'filename': 'README.md'}], [{'filename': 'tests/Unit/NewTest.php'}]]
+EOF
 }
 
 @test "dark-sample adopt: without a stop file it places one, so a clean audit does not leave the flag on" {
@@ -1240,6 +1427,12 @@ extra closing reference|body does not close|m(ok + '\nfixes #999')
 the closing one twice|body does not close|m(ok + '\nCloses #13')
 closes another issue|body does not close|m(t + '\n\nCloses #12')
 no closing reference|body does not close|m(t)
+a path outside the allowed ones|outside the allowed paths|s['files_pages'] = [[{'filename': 'src/App.php'}]]
+a path of a denied name|outside the allowed paths|s['files_pages'] = [[{'filename': 'tests/CLAUDE.md'}]]
+no changed file|out of range|p['changed_files'] = 0; s['files_pages'] = [[]]
+changed_files missing|out of range|del p['changed_files']
+the file list does not match|does not match|p['changed_files'] = 2
+the file list read fails|cannot read|s['fail'] = ['/files']
 EOF
 }
 

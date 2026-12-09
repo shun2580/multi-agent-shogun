@@ -13,7 +13,9 @@ Usage: dark-sample result <project> <n> ok|ng <message id>
   adopt     record after the fact a pull request that the app merged and the
             ledger lacks. Only when the pull request reads back as merged by the
             app and its merge commit has the fixed title and closes the issue of
-            that title only, once. The entry has 'judged_at' and 'rules_commit'
+            that title only, once, and the paths it changed give a category
+            (see below; a path outside the allowed ones refuses it). The entry
+            has 'judged_at' and 'rules_commit'
             null and 'adopted' / 'adopted_at'; it is numbered and sampled like
             any other. The flag is cut and stays cut: the stop file is never
             removed here. Refused unless the rules file is the tracked one in
@@ -24,7 +26,12 @@ Usage: dark-sample result <project> <n> ok|ng <message id>
   verify    recompute the sampling from the merge_sha values of the ledger and
             compare. Writes nothing.
 
-The ledger is mandate/dark_ledger.yaml. "Cutting the flag" appends one line to
+The ledger is mandate/dark_ledger.yaml. An entry of record version 2 has
+'record_version' and 'category' (tests_only, docs_only or tests_and_docs: the
+kinds of the changed paths, read by the rules of the product). An older entry has
+neither and reads as 'unknown'; it is never rewritten. After an entry of version 2
+no older one may follow, and an entry of version 2 without a known category is
+refused. "Cutting the flag" appends one line to
 the stop file .work/dark/STOP; the rules file is never rewritten. No path can
 be replaced through the environment. This file is also loaded by dark-merge,
 which sits next to it. GitHub is only read, through gh-factory next to this
@@ -87,6 +94,14 @@ ENTRY_KEYS = ("n", "project", "pr", "issue", "head_sha", "merge_sha", "merged_at
               "judged_at", "rules_commit", "sample", "reported", "result", "result_basis")
 # only on an entry recorded after the fact ('adopt'): nothing judged that merge
 ADOPTED_KEYS = ("adopted", "adopted_at")
+# an entry recorded from record version 2 on says what kind of change was merged. An older
+# entry has neither field, is never rewritten and reads as UNKNOWN_CATEGORY. Once an entry
+# of version 2 is in the ledger, every later one must be of version 2 as well
+RECORD_KEYS = ("record_version", "category")
+RECORD_VERSION = 2
+CATEGORIES = ("tests_only", "docs_only", "tests_and_docs")
+UNKNOWN_CATEGORY = "unknown"
+MAX_FILES = 100
 # a closing word followed by an issue reference, read widely (the closed side).
 # dark-judge judges with the same pattern (a test keeps them equal)
 CLOSING_RE = re.compile(
@@ -392,16 +407,114 @@ def commit_text_problem(message, issue, number):
     return None
 
 
+# --- what a merge changed ----------------------------------------------------
+
+def path_kind(path, product):
+    """'test', 'doc' or None (not allowed) for one changed path.
+
+    The same reading as dark-judge (a test keeps them equal).
+    """
+    parts = path.split("/")
+    folded = path.casefold()
+    if folded in {p.casefold() for p in product["deny_paths"]}:
+        return None
+    if parts[-1].casefold() in {n.casefold() for n in product["deny_names"]}:
+        return None
+    denied_dirs = {d.casefold() for d in product["deny_dirs"]}
+    if any(part.casefold() in denied_dirs for part in parts[:-1]):
+        return None
+    kinds = set()
+    for entry in product["allow"]:
+        if "path" in entry:
+            if path == entry["path"]:
+                kinds.add(entry["kind"])
+            continue
+        prefix = entry["dir"] + "/"
+        if not path.startswith(prefix):
+            continue
+        if not entry["recursive"] and "/" in path[len(prefix):]:
+            continue
+        if any(parts[-1].endswith("." + ext) for ext in entry["extensions"]):
+            kinds.add(entry["kind"])
+    if not kinds:
+        return None
+    return "test" if "test" in kinds else "doc"
+
+
+def category_of(paths, product):
+    """tests_only, docs_only or tests_and_docs; anything else is refused."""
+    kinds = {path_kind(path, product) for path in paths}
+    if not kinds:
+        raise Stopped("the pull request changes no file")
+    if None in kinds:
+        raise Stopped("a changed path is outside the allowed paths")
+    if kinds == {"test"}:
+        return "tests_only"
+    if kinds == {"doc"}:
+        return "docs_only"
+    return "tests_and_docs"
+
+
+def read_changed_paths(registry, number, head_sha):
+    """Every path the pull request changes at that head, read whole or not at all."""
+    path = api_path(registry, "pulls/%d" % number)
+    _, pull = api_get(registry["id"], path)
+    head = pull.get("head") if isinstance(pull, dict) else None
+    if not isinstance(pull, dict) or pull.get("number") != number:
+        raise Unreadable("cannot read %s: not that pull request" % path)
+    if not isinstance(head, dict) or head.get("sha") != head_sha:
+        raise Stopped("the head of PR #%d is not the judged one" % number)
+    count = pull.get("changed_files")
+    if type(count) is not int or not 0 < count <= MAX_FILES:
+        raise Stopped("the number of changed files of PR #%d is out of range" % number)
+    names = []
+    for page in range(1, MAX_PAGES + 1):
+        files_path = api_path(registry, "pulls/%d/files?per_page=%d&page=%d" % (number, PER_PAGE, page))
+        has_next, body = api_get(registry["id"], files_path)
+        if not isinstance(body, list) or not all(
+                isinstance(item, dict) and isinstance(item.get("filename"), str) for item in body):
+            raise Unreadable("cannot read %s: the body is not a list of files" % files_path)
+        names.extend(item["filename"] for item in body)
+        if not has_next:
+            break
+    else:
+        raise Unreadable("more than %d pages of changed files" % MAX_PAGES)
+    if len(names) != count or len(set(names)) != count \
+            or any(part in ("", ".", "..") for name in names for part in name.split("/")):
+        raise Unreadable("the file list of PR #%d does not match changed_files" % number)
+    return names
+
+
+def merge_category(registry, rules, number, head_sha):
+    """The category of the merge of that pull request, or Stopped/Unreadable."""
+    product = rules["products"].get(registry["id"])
+    if product is None:
+        raise Stopped("the rules do not list the project")
+    return category_of(read_changed_paths(registry, number, head_sha), product)
+
+
 # --- ledger ------------------------------------------------------------------
 
 def is_sha(value):
     return isinstance(value, str) and SHA_RE.fullmatch(value) is not None
 
 
+def entry_category(entry):
+    """The category of an entry; an entry of the first record version has none."""
+    return entry["category"] if "category" in entry else UNKNOWN_CATEGORY
+
+
 def check_entry(entry):
-    if not isinstance(entry, dict) or set(entry) not in (set(ENTRY_KEYS), set(ENTRY_KEYS + ADOPTED_KEYS)):
-        raise Unreadable("a ledger entry does not have exactly the %d fields (%d when adopted)"
-                         % (len(ENTRY_KEYS), len(ENTRY_KEYS + ADOPTED_KEYS)))
+    shapes = [set(ENTRY_KEYS), set(ENTRY_KEYS + ADOPTED_KEYS),
+              set(ENTRY_KEYS + RECORD_KEYS), set(ENTRY_KEYS + ADOPTED_KEYS + RECORD_KEYS)]
+    if not isinstance(entry, dict) or set(entry) not in shapes:
+        raise Unreadable("a ledger entry does not have exactly the %d fields (%d when adopted, "
+                         "%d more from record version 2)"
+                         % (len(ENTRY_KEYS), len(ENTRY_KEYS + ADOPTED_KEYS), len(RECORD_KEYS)))
+    if "record_version" in entry and (type(entry["record_version"]) is not int
+                                      or entry["record_version"] != RECORD_VERSION
+                                      or entry["category"] not in CATEGORIES):
+        raise Unreadable("a ledger entry has a bad record version or category")
     if "adopted" in entry:
         origin = (entry["adopted"] is True
                   and parse_time(entry["adopted_at"], OFFSET_TIME_RE) is not None
@@ -436,8 +549,13 @@ def check_ledger(document):
     if not isinstance(entries, list):
         raise Unreadable("the ledger 'entries' is not a list")
     numbers, pulls = {}, set()
+    versioned = False
     for entry in entries:
         check_entry(entry)
+        if "record_version" in entry:
+            versioned = True
+        elif versioned:
+            raise Unreadable("a ledger entry without a category comes after one with it")
         key = (entry["project"], entry["pr"])
         if key in pulls:
             raise Unreadable("the ledger lists a pull request twice")
@@ -608,6 +726,9 @@ def sampling_mismatches(entries, project_id):
 
 def add_entry(entries, fields):
     """Return (new entries, the new entry, newly sampled entry or None, older unread)."""
+    if type(fields.get("record_version")) is not int or fields["record_version"] != RECORD_VERSION \
+            or not isinstance(fields.get("category"), str) or fields["category"] not in CATEGORIES:
+        raise Unreadable("a new ledger entry needs record version %d and a category" % RECORD_VERSION)
     updated = [dict(e) for e in entries]
     project_id = fields["project"]
     number = sum(1 for e in updated if e["project"] == project_id) + 1
@@ -710,7 +831,7 @@ def read_merged_issue(registry, number, merge_sha):
 
 def command_adopt(project_id, number):
     registry = load_registry(project_id)
-    data, _ = load_rules()
+    data, rules = load_rules()
     require_committed_rules(data)
     with take_lock():
         entries = read_ledger()
@@ -719,9 +840,13 @@ def command_adopt(project_id, number):
         if sampling_mismatches(entries, project_id):
             raise Stopped("the ledger sampling does not recompute (see dark-sample verify)")
         fields = read_app_merge(registry, number)
+        # the kind of change is read from the files like for any merge; when it cannot be decided
+        # (a path outside the allowed ones, no file, a list that does not read) nothing is recorded
         fields.update(project=project_id, pr=number,
                       issue=read_merged_issue(registry, number, fields["merge_sha"]),
-                      judged_at=None, rules_commit=None, adopted=True, adopted_at=now_jst())
+                      judged_at=None, rules_commit=None, adopted=True, adopted_at=now_jst(),
+                      record_version=RECORD_VERSION,
+                      category=merge_category(registry, rules, number, fields["head_sha"]))
         updated, entry, drawn, older = add_entry(entries, fields)
         # the flag goes first: once the audit is clean again it must not be on by itself
         if not cut_flag("adopt: %s PR #%d was recorded after the fact" % (project_id, number)):

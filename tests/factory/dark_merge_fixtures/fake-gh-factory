@@ -49,6 +49,11 @@ if method == "GET":
         if state["endless"]:
             respond("200 OK", pages[0], [link])
         respond("200 OK", pages[page - 1], [link] if page < len(pages) else [])
+    match = re.fullmatch(r"pulls/([0-9]+)/files\?per_page=100&page=([0-9]+)", tail)
+    if match:
+        page, pages = int(match.group(2)), state["files_pages"]
+        link = 'Link: <https://api.example.invalid/x?page=0>; rel="next"'
+        respond("200 OK", pages[page - 1], [link] if page < len(pages) else [])
     match = re.fullmatch(r"pulls/([0-9]+)", tail)
     if match and match.group(1) in state["pulls"]:
         respond("200 OK", state["pulls"][match.group(1)])

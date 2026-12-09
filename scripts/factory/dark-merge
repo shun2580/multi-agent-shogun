@@ -8,9 +8,11 @@ The order, and any doubt stops before the merge call:
   1. read the registry, the rules and the ledger under the lock
   2. audit: a pull request merged by the app that the ledger lacks cuts the flag
   3. ask dark-judge (next to this script) once
-  4. read again, right before the call: 'behind_by' of the head is 0, the rules
-     file is the tracked one in HEAD with 'enabled: true' and lists the
-     project, and there is no stop file
+  4. read again, right before the call: 'behind_by' of the head is 0, the paths
+     the pull request changes at the judged head give a category (every one is
+     allowed by the rules and is a test or a doc: tests_only, docs_only or
+     tests_and_docs), the rules file is the tracked one in HEAD with
+     'enabled: true' and lists the project, and there is no stop file
   5. --dry-run ends here and writes nothing
   6. the merge call, once, bound to the judged head, squash, with a commit
      title and message made only from the judged numbers
@@ -18,7 +20,8 @@ The order, and any doubt stops before the merge call:
      fixed one and its body must close the judged issue only, once. Otherwise,
      or when it cannot be read, cut the flag (the merge stays a merge: steps 8
      and 9 still run and the outcome is 'uncertain')
-  8. record it in the ledger and draw the sample (see dark-sample)
+  8. record it in the ledger, with its category, and draw the sample (see
+     dark-sample)
   9. add the labels 'dark' and, for a drawn entry, 'dark-sample'
 
 Standard output is exactly one JSON line. The notices in it are for the lord
@@ -114,7 +117,7 @@ def not_dark_reason(answer):
 
 
 def check_before_merge(lib, registry, answer):
-    """The last reads: network first, the local stop last."""
+    """The last reads: network first, the local stop last. Return the category of the merge."""
     # (the S2 seat of the T0 contract: to be filled after the CI attestation design)
     path = lib.api_path(registry, "compare/%s...%s" % (registry["default_branch"], answer["head_sha"]))
     _, body = lib.api_get(registry["id"], path)
@@ -129,8 +132,12 @@ def check_before_merge(lib, registry, answer):
         raise lib.Stopped("the flag is off")
     if registry["id"] not in rules["products"]:
         raise lib.Stopped("the rules do not list the project")
+    # judged dark means every path is allowed; when this read says otherwise the premise is gone.
+    # A network read, so it comes before the stop file
+    category = lib.merge_category(registry, rules, answer["pr"], answer["head_sha"])
     if lib.stop_present():
         raise lib.Stopped("the stop file is in place")
+    return category
 
 
 def merge_call(lib, registry, number, answer):
@@ -202,7 +209,7 @@ def add_label(lib, registry, number, label, notices):
                        % (label, registry["id"], number, status))
 
 
-def record(lib, registry, number, answer, body, state):
+def record(lib, registry, number, answer, body, state, category):
     entries, entry, drawn, older = lib.add_entry(lib.read_ledger(), {
         "project": registry["id"],
         "pr": number,
@@ -212,6 +219,8 @@ def record(lib, registry, number, answer, body, state):
         "merged_at": body["merged_at"],
         "judged_at": answer["judged_at"],
         "rules_commit": answer["rules_commit"],
+        "record_version": lib.RECORD_VERSION,
+        "category": category,
     })
     lib.write_ledger(entries)
     state["ledger_n"] = entry["n"]
@@ -258,8 +267,9 @@ def run(lib, project_id, number, dry_run, state):
     if lib.sampling_mismatches(entries, project_id):
         raise lib.Stopped("the ledger sampling does not recompute (see dark-sample verify)")
 
-    check_before_merge(lib, registry, answer)
+    category = check_before_merge(lib, registry, answer)
     if dry_run:
+        state["category"] = category
         return "would_merge", "every check passed; dry run, nothing was written"
 
     state["sent"] = True
@@ -268,7 +278,8 @@ def run(lib, project_id, number, dry_run, state):
     if is_our_merge(lib, registry, body, answer["head_sha"]):
         # the flag goes first: a failing ledger write must not skip this look
         check_merge_commit(lib, registry, number, answer, body["merge_commit_sha"], state)
-        record(lib, registry, number, answer, body, state)
+        record(lib, registry, number, answer, body, state, category)
+        state["category"] = category
         return "merged", "merged and recorded"
     if status is not None and 400 <= status < 500 and body is not None and body.get("merged") is False:
         return "rejected", "GitHub refused the merge with status %d; not retried" % status
@@ -284,7 +295,8 @@ def main(argv):
         sys.stderr.write("usage: %s <project> <pr> [--dry-run]\n" % NAME)
         return 2
     project_id, number = arguments[0], int(arguments[1])
-    state = {"judge": None, "notices": [], "ledger_n": None, "sent": False, "commit_problem": None}
+    state = {"judge": None, "notices": [], "ledger_n": None, "sent": False, "commit_problem": None,
+             "category": None}
     lib = None
     try:
         lib = load_library()
@@ -319,7 +331,7 @@ def main(argv):
     print(json.dumps({
         "version": 1, "tool": NAME, "project": project_id, "pr": number, "dry_run": dry_run,
         "outcome": outcome, "reason": " ".join(str(reason).split())[:300],
-        "ledger_n": state["ledger_n"], "judge": state["judge"],
+        "ledger_n": state["ledger_n"], "category": state["category"], "judge": state["judge"],
         "notices": [" ".join(n.split())[:300] for n in state["notices"]],
     }, separators=(",", ":")))
     return EXIT_CODES[outcome]

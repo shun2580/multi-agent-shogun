@@ -954,6 +954,25 @@ EOF
     [ "$(grep -c '"repos/example-owner/demo-app/pulls/5"\]' "$ROOT/fake/calls.log")" -eq 5 ]
 }
 
+# ----------------------------------------------------------------------- unknown fields
+
+@test "C2: a field of the contract that the tool does not know, such as fixes_pr, stops nothing" {
+    local text
+    for text in 'contract("class_hint: dark", "class_hint: dark\nfixes_pr: [12]")' \
+                'contract("class_hint: dark", "class_hint: dark\nfixes_pr: []")' \
+                'contract("id: ctr_7", "id: ctr_7\nfixes_pr: [3, 4]")' \
+                'contract("class_hint: dark", "class_hint: dark\nfixes_pr: not-a-list\nother: {a: 1, b: [2]}")'; do
+        echo "--- $text"
+        reset_github
+        mut "$text"
+        judge
+        expect exact dark
+        [ "$(value result)" = '"dark"' ]
+    done
+    # a known field written twice, or a duplicate of the new one, is still refused
+    breaks unreadable C2,C3,F1e 'contract("class_hint: dark", "class_hint: dark\nfixes_pr: [1]\nfixes_pr: [2]")'
+}
+
 # ----------------------------------------------------------------------- ledger
 
 # ledger <count> <days ago> [project] [first pr] — write that many merges
@@ -1039,6 +1058,80 @@ adopted_at without adopted|/^  adopted: true/d
 EOF
     ledger 1 3; sed -i 's/^  judged_at: .*/  judged_at: null/' "$LEDGER"; ledger_refused "judged_at null, not adopted"
     ledger 1 3; sed -i 's/^  rules_commit: .*/  rules_commit: null/' "$LEDGER"; ledger_refused "rules_commit null, not adopted"
+}
+
+# ledger_versions <word>... — rewrite the ledger just written, one word per entry:
+# "old" leaves the entry as it is, a category makes it an entry of record version 2
+ledger_versions() {
+    python3 - "$LEDGER" "$@" <<'EOF'
+import sys, yaml
+path, words = sys.argv[1], sys.argv[2:]
+document = yaml.safe_load(open(path))
+for entry, word in zip(document["entries"], words):
+    if word != "old":
+        entry["record_version"] = 2
+        entry["category"] = word
+with open(path, "w") as handle:
+    yaml.safe_dump(document, handle, sort_keys=False)
+EOF
+}
+
+@test "L1: entries of record version 2 are read and counted, old and new ones may be mixed, and an old entry stays as it is" {
+    local words
+    for words in "old old old" "old old tests_only" "old docs_only tests_and_docs" "tests_only docs_only tests_and_docs" "docs_only docs_only docs_only"; do
+        ledger 3 3 other 5
+        # shellcheck disable=SC2086
+        ledger_versions $words
+        echo "--- $words"
+        judge
+        expect exact dark
+    done
+    ledger 5 0
+    ledger_versions old old tests_only docs_only tests_and_docs
+    judge
+    expect exact not_dark L1=ng
+    ledger 1 3 demo 5
+    ledger_versions tests_only
+    judge
+    expect exact not_dark L1=ng
+    adopted 1 3 other 5
+    ledger_versions tests_only
+    judge
+    expect exact dark
+}
+
+@test "L1: a version 2 entry without a known category, a wrong version, or an old entry after a version 2 one is unreadable" {
+    local name code
+    while IFS='|' read -r name code; do
+        [ -n "$name" ] || continue
+        ledger 3 3
+        ledger_versions old old old
+        python3 - "$LEDGER" "$code" <<'EOF'
+import sys, yaml
+path, code = sys.argv[1], sys.argv[2]
+e = yaml.safe_load(open(path))["entries"]
+document = {"version": 1, "entries": e}
+exec(code)
+with open(path, "w") as handle:
+    yaml.safe_dump(document, handle, sort_keys=False)
+EOF
+        ledger_refused "$name"
+    done <<'EOF'
+record_version without category|e[1]["record_version"] = 2
+category without record_version|e[1]["category"] = "tests_only"
+unknown category|e[1].update(record_version=2, category="everything")
+category null|e[1].update(record_version=2, category=None)
+category empty|e[1].update(record_version=2, category="")
+category in another case|e[1].update(record_version=2, category="Tests_Only")
+category a list|e[1].update(record_version=2, category=["tests_only"])
+record_version 1|e[1].update(record_version=1, category="tests_only")
+record_version 3|e[1].update(record_version=3, category="tests_only")
+record_version true|e[1].update(record_version=True, category="tests_only")
+record_version text|e[1].update(record_version="2", category="tests_only")
+record_version null|e[1].update(record_version=None, category="tests_only")
+an old entry after a version 2 one|e[1].update(record_version=2, category="tests_only")
+the last entry of version 2 without category|e[2]["record_version"] = 2
+EOF
 }
 
 # ledger_refused <label>

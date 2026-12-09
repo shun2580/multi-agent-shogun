@@ -397,6 +397,12 @@ LEDGER_KEYS = {"n", "project", "pr", "issue", "head_sha", "merge_sha", "merged_a
                "rules_commit", "sample", "reported", "result", "result_basis"}
 # only on an entry recorded after the fact (dark-sample adopt): nothing judged it
 ADOPTED_KEYS = {"adopted", "adopted_at"}
+# from record version 2 on an entry says what kind of change was merged (dark-sample holds the
+# same values; a test keeps them equal). An older entry has neither field. After an entry of
+# version 2 no older one may follow
+RECORD_KEYS = {"record_version", "category"}
+RECORD_VERSION = 2
+CATEGORIES = ("tests_only", "docs_only", "tests_and_docs")
 
 
 def check_ledger(doc):
@@ -407,9 +413,20 @@ def check_ledger(doc):
             or type(doc["version"]) is not int or doc["version"] != 1 or type(doc["entries"]) is not list:
         wrong("shape")
     numbers, pulls = {}, set()
+    versioned = False
     for entry in doc["entries"]:
-        if type(entry) is not dict or set(entry) not in (LEDGER_KEYS, LEDGER_KEYS | ADOPTED_KEYS):
+        if type(entry) is not dict or set(entry) not in (
+                LEDGER_KEYS, LEDGER_KEYS | ADOPTED_KEYS, LEDGER_KEYS | RECORD_KEYS,
+                LEDGER_KEYS | ADOPTED_KEYS | RECORD_KEYS):
             wrong("entry")
+        if "record_version" in entry:
+            versioned = True
+            if type(entry["record_version"]) is not int or entry["record_version"] != RECORD_VERSION:
+                wrong("record_version")
+            if type(entry["category"]) is not str or entry["category"] not in CATEGORIES:
+                wrong("category")
+        elif versioned:
+            wrong("entry (no category after one with it)")
         adopted = "adopted" in entry
         if adopted and (entry["adopted"] is not True or entry["judged_at"] is not None
                         or entry["rules_commit"] is not None):
