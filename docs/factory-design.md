@@ -227,6 +227,32 @@ stop_when で止まった契約は、将軍が原因を分ける。契約の不�
 
 契約を起票する前に、作る者が実に満たせるかの当たりを付ける(三照らし)。試しの作り(使い捨ての写しの上)の差分から、件ごとの表(今の行・作った後の行・払いの物差し・当てる判定基準)を書き、静的な verify の command を base と試しの作りの両方で先に打ち、本文の参照と項どうしの食い違いを照らす。軍師の QC がその表と出力を見た後に起票し、approved の付け直しを減らす。作りで「字は満たすが証しが足りぬ」型が出た時は、PR の本文で証しを足し、契約は改めぬ(approved を外さぬ)。字そのものの穴は、今までどおり契約を直し approved を付け直す。(出典 cmd_397・殿の命 factory83)契約の本文の差し替えは陣が `scripts/factory/pr-write <project_id> edit-issue-body` で打ち(`approved` は道具が外す)、画面の Claude の手は `approved` を付けるだけにする(殿の命 factory82、2026-12-06)。
 
+### `verify: command` の打ち直し(2026-12-09 改め・cmd_430・殿の決め factory115 ④)
+
+契約の `verify: command` の基準を、製品の CI が PR の head で打ち直し、本文に貼られた出力と照らす。貼った出力の偽り(打っておらぬ出力・別の head の出力)を機械で落とすため。設計は軍師の `queue/reports/cmd430_verify_rerun_design.md`。
+
+- **契約の欄**(`verify: command` の基準だけに足す。他の型の基準には持たせぬ):
+
+| 欄 | 役割 |
+| --- | --- |
+| `run` | CI が打つ字(そのままのコマンド)。`rerun: false` とどちらか一方をちょうど持つ(両方・どちらも無しは契約が読めぬ扱いで落ちる) |
+| `rerun` | 書くなら `false` だけ(`true` の明記は落ちる)。CI で打てぬ基準(網や外のデータで日ごとに替わる物・CI の走りそのものを読む物・30 分を超える物)に付ける |
+| `rerun_reason` | `rerun: false` の訳(空でない字)。承認する人が字で見る |
+| `mask` | 任意。揺れる字(時刻・時間)を伏せる正規表現。行ごとに当て、当たった所を伏せ字にする。10 個まで。空に当たる式・何にでも当たる式・語を 1 つずつ伏せる式(`\S+`・`[a-z]+` 等)・式として読めぬ物は落ちる。承認の対象の字 |
+| `timeout_minutes` | 任意。基準 1 つの時間の上限(1〜30・既定 10)。基準の上限の和が 50 を超える契約は打つ前に落ちる |
+
+- **雛形の CI**: `ci.yml` に job `contract` と `verify` を足し、集約の `ci` の `needs` に入れる。必須の検査の名(`ci`)は替わらず、ルールセット・`ci-attest`・`security` も替えぬ。
+  - `contract`(権は read だけ): 枝 `ctr-<N>-…` と本文の `Closes #N` から契約の issue を定め、`approved` が持ち主の手で付き、その後に本文が直されておらぬことを API で照らし、契約の本文と PR の本文を 1 つの出力で渡す。コマンドは打たぬ。契約でない PR(枝が `ctr-` で始まらず、作者が持ち主か dependabot)は「打つ物なし」で 0 で終える。job を `if:` で飛ばさぬ(`ci` の集約は skipped も落とすため)
+  - `verify`(権は `contents: read` だけ): PR の head を checkout し、`run:` を決まった環境(空にした環境変数・一時の HOME・UTC・色なし)で打つ。契約の有無の印は `true` なら照らし、`false` なら注記で通し、それ以外(空を含む)は落ちる
+  - どちらも、PR の head が書き換えうる `scripts/ci/contract-of-pr.sh`・`scripts/ci/rerun-verify.sh` ではなく、**base の commit の物**を取り出して打つ(head が打ち直しを丸ごと飛ばせぬように。base に無い初めの PR だけ head の物を注記つきで使い、その PR は `scripts/ci/` を足すゆえ CODEOWNERS の持ち主の承認で見る)
+- **照らし方(「同じ」の定め)**: 終了コードは完全一致(時間切れは落ち)。出力は stdout と stderr を 1 本にし、正規化(CRLF を LF に・色の字を消す・checkout の根と一時の dir の路を印に替える・契約の `mask:` を当てる・行末の空白と末の空行を消す)の後の**全文一致**。要の行だけの照らしは採らぬ(選んだ外に偽りを置けるため)。揺れは承認を経た `mask:` でだけ伏せる。違えば最初に違う行の番号と両方の行(200 字まで)を出して落ちる。1 基準の出力は 200 行か 16 KiB まで
+- **本文の塊**: `run:` を持つ基準ごとに、`scripts/ci/rerun-verify.sh --emit` が出す囲み(開きの行が `verify-output <基準 id> head=<40 字> base=<40 字> exit=<n>`)を本文へ貼る。手で書かず直さぬ。塊の欠け・同じ id の 2 つ目・知らぬ id・`rerun: false` の基準の塊・`head=` が PR の head と違う塊は落ちる
+- **本文を直してから push する順**: 新しい commit を手元で作り、`--emit` でその head の塊を作り、`pr-write edit-body` で本文を替え、それから push する(`synchronize` の走りが替えた本文を API で読む)。CI は本文の直しだけでは走らぬ(`pull_request` の既定。`edited` を足すと審の照らしの縛りに触れる)ため。`pr-write edit-body` は、塊を替え、かつ新しい塊の `head=` が今の head のままの本文を拒み、`open` は塊の `head=` が開く枝の head と違えば拒む。`file-contract` と `pr-write edit-issue-body` は、起票と差し替えの前に欄を検め(`rerun-verify.sh --lint-contract`)、欄の欠けた契約を書かぬ
+- **自動マージの判じ C3 の締め**(`scripts/factory/dark-judge`): ① 基準に `rerun` の欄が 1 つでもある契約は not_dark(貼りを機械で照らせぬため)。② 本文の塊の `head=` が全て PR の今の head でなければ not_dark(読めぬ塊も)。③ 本文の最後の直しの刻(`lastEditedAt`)が、head の `ci` の check run の開始より後(同じ秒を含む)なら not_dark(CI が緑の後に、`head=` を据えたまま塊の字だけを替える直しを塞ぐ。cmd_430 の 430j で足す。この項を書いた時は作業中で、入った後の正本は `dark-judge` の字)。どれも締める向きだけ。人のマージは `instructions/karo.md` の項 27 の (v) が ② と同じ照らしをする
+- **守り**: 必須の検査(`ci`・`security`・`ai-review`・`ci-attest`)・ルールセット・App の権・hook・deny・push の通し条件は替えぬ。足すのは 1 つの job の読みの権だけで、PR の head の code は今も `test.sh` で CI の中で打たれており、契約の字を打つことで CI の中でできることは増えぬ。ゆえに 6 つの 3 に当たらず、殿へ上げぬ(journal の同日の DECISION 行)。製品への写しの PR は CODEOWNERS(`/.github/`・`/scripts/ci/`)の持ち主の承認を経る(今までの道)
+- **製品への写し**: 雛形の後に、製品ごとの契約で流す(cmd_430 では写さぬ)。写す前から開いている契約には `run:` が無く `ci` が落ちる(閉じる向き)ゆえ、写す前に数え、`run:`(か `rerun: false` と `rerun_reason:`)を足して承認を付け直す(雛形の `ADD-PRODUCT.md` の 1-4)。portforio-v2 の開いた契約 #8 の本文を陣が直す時も `run:` が要る(今は直さぬ)
+- **残り**: 実の GitHub で走らせておらぬ物(ubuntu の runner の `python3` で `import yaml` が読めるか・`GITHUB_TOKEN` の `issues: read` で `lastEditedAt` が読めるか・actionlint と zizmor の走り・手元と runner の出力の一致)は、製品への写しの契約の試しの PR(正しい塊で緑・出力を 1 字替えて赤・塊を消して赤・`approved` を外して赤)で見る。`pr-write` を通らぬ本文の書き(`gh-factory` の api を直に使う)は陣の決まりで禁じておる。機械で塞ぐ案(塊の sha256 を check run に出しマージの前に照らす)は入れておらず、据え付けか条件の足しが要る
+
 ### 本文の頭の要約(2026-12-09 改め・殿の決め factory115 ①)
 
 契約(issue)と PR の本文は、**1 つ目の節**に、承認とマージを判断する人(殿)が読める要約を、平易な現代の日本語で置く。基準・コマンド・sha256 などの詳細は、この節の下に今までの形のまま置く。略語と古風な言い回しは使わぬ。
@@ -747,7 +773,9 @@ V1〜V5 が殿の決めの 3 つの既定の確かめで、V6〜V9 は陣の足�
    - ② 陣から殿への報告は、平易な日本語で 3 行以内にする
    - ③ 殿の端末の手を 1 コマンドにまとめる
    - ④ 契約の `verify:` の command を CI が head で打ち直し、貼った出力と照らす
-   - 今の姿: ①②は cmd_422 で進行中(道具・雛形・書式は入り、審の観点 R1 の字は殿の端末の座りの後)。③④は段階 9 の後に別の cmd で起こす
+   - 今の姿: ①②は cmd_422 で進行中(道具・雛形・書式は入り、審の観点 R1 の字は殿の端末の座りの後)
+   - ③は cmd_430 で入った(`scripts/factory/install-guided`。殿の端末の手が 1 行になった。1 行の頭で系の `sha256sum` が `install-guided` 自身の字を照らす。据え付けの script・sudoers・登録簿は替えず、`sudo` の行も今の紙の行だけ。手順は `docs/factory/setup-reviewer.md` の「殿の手を 1 行にまとめる」と `docs/factory/setup-key-boundary.md`)
+   - ④は雛形の CI と道具が cmd_430 で入った(読みは「契約(issue)の書式」の節の「`verify: command` の打ち直し」の項)。自動マージの判じの最後の締め(430j)はこの項を書いた時は作業中。製品への写しと実の GitHub での試しは別の契約で、まだ
 3. 外の GitHub App の権の見直しが 1 度済む。Vercel・Zenn Connect 等の導入先が All repositories なら、要る repo だけに絞る案を出す。絞る画面の手は画面の Claude、決めは殿(6 つの 3・6)
    - 今の姿: 2026-12-09 14:38 済み(殿の命 factory118・画面の読みで外の App は既に要る repo だけ・絞る手は要らなんだ。残りの危うさは「段階 9 の 2 つ目の製品: portforio-v2 と Vercel」の節の「導入されている GitHub App」と「Vercel の残りの危うさ」の項)
 4. 殿が自ら日本語の要約だけを読んで `approved` とマージを行い、各製品(peak-sim・portforio-v2)で契約を 2〜3 件ずつ流す。その間、基盤の直しが要らず、殿の手が契約 1 件あたり 2 回以内に収まる。(4) が通った時、画面の Claude は代わりの承認・マージから降りる
