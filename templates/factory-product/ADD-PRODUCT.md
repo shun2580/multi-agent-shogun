@@ -42,6 +42,7 @@
 | 印 | 在る file | 埋める値 | 残した時 |
 | --- | --- | --- | --- |
 | `@OWNER` | `.github/CODEOWNERS` | 持ち主(殿)の GitHub のログイン名に `@` を付けた物 | 持ち主の行が効かず、守りの file が承認なしで通る。`GET …/codeowners/errors` に出る見込み(推測) |
+| `<殿の鍵の host の別名>` | この手順書の 1-2・4-4 の命令(写す file の中ではない) | 殿の ssh の設定にある、殿の鍵で github.com へつなぐ host の別名 | 置き換えずに打てば clone・fetch・push が接続で落ちる(`<` は shell の構文の誤りで先に止まる) |
 | `PRODUCT_NAME` | `docs/review-checklist.md` | 製品の名 | 審が製品の節を読み違える |
 | `TODO(product)` | `docs/review-checklist.md` | 製品の約束(P1〜)・OWASP の 10 行の「この製品で見る所」・依存の節 | 当たる変更の判定は「判断できず」(観点表の字)。埋まらぬまま初の PR を出さぬ |
 | `# product:` の注記が指す値 | `.github/workflows/ci.yml`・`security.yml`・`dependabot.yml`・`scripts/ci/*.sh` | 試験の命令(`test.sh`。結果は JUnit XML で `test-results/` へ書く)・走査の規則の dir(`scan-code.sh` の `RULE_DIRS`)・Semgrep が読まぬ拡張子の code の名(同じ script の `UNREAD_CODE`・`LOWERCASE_ONLY_CODE`。使う言語に合わせる。空なら何も検べぬ)・build する image の表(`scan-images.sh` の `BUILDS`)と、registry から image を取る repo では `REQUIRE_REGISTRY_IMAGE=1`(pin の検査が image を 1 つも挙げねば走査が落ちる)・手元で build する image の名の頭(`check-image-pins.sh`)・npm の workspace の dir(`audit-dependencies.sh`)・使う ecosystem(`dependabot.yml`) | `test.sh` と `scan-code.sh` は埋めるまで落ちる(空の `ci`・`security` を通さぬ)。`BUILDS` に無い Dockerfile は走査が落とす。`dependabot.yml` の埋め忘れは落ちぬ(版の更新の PR が来ぬだけ) |
@@ -79,9 +80,9 @@
 殿の鍵の remote は `lord`、エージェントが使う `origin` は登録簿と同じ HTTPS の URL にする。
 
 ```bash
-OWNER=shun2580
+OWNER=<持ち主の GitHub のログイン名>              # 実の値に替える
 REPO=my-product                                   # 実の repo の名に替える
-git clone "git@github-lord:$OWNER/$REPO.git" "$HOME/projects/$REPO"
+git clone "git@<殿の鍵の host の別名>:$OWNER/$REPO.git" "$HOME/projects/$REPO"
 git -C "$HOME/projects/$REPO" symbolic-ref HEAD refs/heads/main              # 空の repo の既定の枝を main に
 git -C "$HOME/projects/$REPO" remote rename origin lord
 git -C "$HOME/projects/$REPO" remote add origin "https://github.com/$OWNER/$REPO.git"
@@ -601,7 +602,7 @@ PR の本文の file は、雛形の頭の要約の節(4 項)を埋めてから�
 #### 4-4-0. 用意(同じ端末で続ける)
 
 ```bash
-OWNER=shun2580
+OWNER=<持ち主の GitHub のログイン名>              # 実の値に替える
 REPO=my-product                                   # 実の repo の名に替える
 D="$HOME/projects/$REPO"                          # 本体の checkout(worktree でない)
 H="$HOME/projects/multi-agent-shogun/scripts/factory/git-credential-shogun-factory"
