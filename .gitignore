@@ -427,6 +427,8 @@ tests/specs/osato_lms_*
 !mandate/improvements/README.md
 !mandate/improvements/IMP-*.md
 !scripts/check_improvements.py
+# Coordinator state file tool (write / check). The state file itself, queue/karo_state.yaml, stays untracked.
+!scripts/karo_state.sh
 
 .claude/settings.local.json
 

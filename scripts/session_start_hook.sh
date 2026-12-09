@@ -77,6 +77,13 @@ command-layer agent は persona + 戦国口調 + forbidden_actions の再確立�
 なお、本メッセージは SessionStart hook (scripts/session_start_hook.sh) が
 tmux pane の @agent_id を読み出して生成したものであり、推測や混同の余地はない。
 EOF
+        # 家老だけ: 状態の file からの立ち直り(instructions/karo.md Local additions 30)。字を足すだけで、止める・拒む働きは持たぬ
+        if [ "$AGENT_ID" = "karo" ]; then
+            cat <<'EOF_KARO'
+
+5. (家老のみ) `queue/karo_state.yaml` が在れば読み、`bash scripts/karo_state.sh check` を打って実の git log・報告と照らしてから続けよ。file を鵜呑みにせぬ: DIFF の行が出たら git log と報告を正とし、`bash scripts/karo_state.sh write` で直す。PROMISE の行(後でやると言った約束)は読み上げて拾え。file が無ければ飛ばしてよい。手順は instructions/karo.md の Local additions 30。
+EOF_KARO
+        fi
         ;;
     ashigaru*)
         # worker agents: /clear Recovery (ashigaru only) 準拠の軽量手順
