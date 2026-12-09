@@ -555,7 +555,7 @@ push は、止めの hook が通す形が 1 つだけである。**1 回の呼�
 git -C <worktree の絶対路> push -u origin ctr-1-ruleset-check
 ```
 
-PR の本文の file は、雛形の頭の要約の節(4 項)を埋めてから出す(埋めぬ穴は注記だけで、道具が拒む)。PR は `scripts/factory/pr-write <id> open <ブランチ> <題の file> <本文の file>` で出す。閉じるのは `pr-write <id> close <PR番号> <訳の file>`。審は `scripts/factory/request-review <id> <PR> <issue> 1`。
+PR の本文の file は、雛形の頭の要約の節(4 項)を埋めてから出す(埋めぬ穴は注記だけで、道具が拒む)。4 項目の「AI レビューと確認の結果」は雛形の決まった 1 文のまま変えぬ(結果の値は書かぬ。字が違えば道具が拒む)。自分で確かめた結果は詳細の節へ書く。PR は `scripts/factory/pr-write <id> open <ブランチ> <題の file> <本文の file>` で出す。閉じるのは `pr-write <id> close <PR番号> <訳の file>`。審は `scripts/factory/request-review <id> <PR> <issue> 1`。
 
 ルールセットと CODEOWNERS(V6):
 

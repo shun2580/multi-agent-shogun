@@ -42,9 +42,11 @@ may hold at most 2000 bytes.
 A body (open, edit-body, edit-issue-body; not the note of close) must begin with
 the summary section in plain Japanese for the person who decides: the heading
 '## 判断のための要約' and the items 何を変えるか, なぜ, 気にすべき点 and, for a pull
-request, レビューと確認の結果 (the format and the rules: scripts/factory/summary_gate.py).
-A body without it, with an item missing or empty, or with the section not first
-is refused before anything is sent.
+request, AI レビューと確認の結果 (the format and the rules: scripts/factory/summary_gate.py).
+The fourth item of a pull request is one fixed sentence that points to the
+ai-review and ci-attest checks above the merge button; it holds no result.
+A body without it, with an item missing or empty, with the fourth item not that
+sentence, or with the section not first is refused before anything is sent.
 
 Nothing is written unless all of the following hold; anything that cannot be
 read or judged stops here (fail-closed):

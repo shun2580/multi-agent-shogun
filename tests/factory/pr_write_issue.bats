@@ -305,7 +305,7 @@ not_written() {
 }
 
 @test "summary: the item that only a pull request has is not accepted in a contract" {
-    { printf '%s' "$SUMMARY_CONTRACT" | sed 's/^\(- \*\*気にすべき点.*\)$/\1\n- **レビューと確認の結果**: 試験は通った。/'; printf '## Contract\n\nx\n'; } > "$BASE/body.md"
+    { printf '%s' "$SUMMARY_CONTRACT" | sed 's/^\(- \*\*気にすべき点.*\)$/\1\n- **AI レビューと確認の結果**: マージのボタンの上の ai-review と ci-attest の欄を見てください(結果はこの本文に書きません)。/'; printf '## Contract\n\nx\n'; } > "$BASE/body.md"
     edit_issue
     not_written "exactly these, in this order, once each"
 }

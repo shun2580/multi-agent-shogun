@@ -18,7 +18,7 @@
 | `repo/.github/dependabot.yml` | 写る | 版の更新の定め |
 | `repo/.github/image-scan.openvex.json` | 写る | image の走査の例外。OpenVEX の文書(初めは statement 0) |
 | `repo/.github/CODEOWNERS` | 写る | 守りの file・依存と image の定義の持ち主。持ち主は印 `@OWNER` |
-| `repo/.github/pull_request_template.md` | 写る | PR の本文の形。頭の 1 つ目の節が、承認とマージを判断する人向けの日本語の要約(4 項)。`scripts/factory/pr-write` が、この節が無い・項が欠ける・項が空の本文を GitHub へ送る前に拒む |
+| `repo/.github/pull_request_template.md` | 写る | PR の本文の形。頭の 1 つ目の節が、承認とマージを判断する人向けの日本語の要約(4 項)。`scripts/factory/pr-write` が、この節が無い・項が欠ける・項が空・4 項目が決まった 1 文と違う本文を GitHub へ送る前に拒む |
 | `repo/scripts/ci/` | 写る | workflow が呼ぶ検査の script |
 | `repo/docs/review-checklist.md` | 写る | 審の観点表。共通の節と製品の節 |
 

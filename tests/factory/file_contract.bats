@@ -305,7 +305,7 @@ no_summary() {
 
 @test "summary: an item that only a pull request has creates nothing" {
     body 'id: ctr_<issue number>'
-    sed 's/^\(- \*\*気にすべき点.*\)$/\1\n- **レビューと確認の結果**: 試験は通った。/' "$BASE/body.md" > "$BASE/body2.md"
+    sed 's/^\(- \*\*気にすべき点.*\)$/\1\n- **AI レビューと確認の結果**: マージのボタンの上の ai-review と ci-attest の欄を見てください(結果はこの本文に書きません)。/' "$BASE/body.md" > "$BASE/body2.md"
     mv "$BASE/body2.md" "$BASE/body.md"
     file_it
     no_summary "exactly these, in this order, once each"

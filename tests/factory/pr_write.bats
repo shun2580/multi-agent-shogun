@@ -228,7 +228,7 @@ repeat() {
 }
 
 # The summary section a body of a pull request must begin with (7 lines: heading, blank, 4 items, blank).
-SUMMARY_PULL=$'## 判断のための要約\n\n- **何を変えるか**: 小さな機能を一つ足す。\n- **なぜ**: 契約の基準 C1 を満たすため。\n- **気にすべき点**: 本番には出ない。守りにも個人情報にも触れず、費用も増えない。\n- **レビューと確認の結果**: 試験は全て通った。レビューはこれから。\n\n'
+SUMMARY_PULL=$'## 判断のための要約\n\n- **何を変えるか**: 小さな機能を一つ足す。\n- **なぜ**: 契約の基準 C1 を満たすため。\n- **気にすべき点**: 本番には出ない。守りにも個人情報にも触れず、費用も増えない。\n- **AI レビューと確認の結果**: マージのボタンの上の ai-review と ci-attest の欄を見てください(結果はこの本文に書きません)。\n\n'
 SUMMARY_LINES=7
 
 # put_body <printf format and arguments> — the body file: the summary section, then the printf text
@@ -576,15 +576,15 @@ refused_summary() {
 
 @test "summary: each of the 4 items that is missing is refused" {
     local label
-    for label in 何を変えるか なぜ 気にすべき点 レビューと確認の結果; do
+    for label in 何を変えるか なぜ 気にすべき点 'AI レビューと確認の結果'; do
         put_summary_only "/\*\*${label}\*\*/d"
         refused_summary "the summary has no item '$label'"
     done
 }
 
 @test "summary: the 3 items of a contract are not enough for a pull request" {
-    put_summary_only '/レビューと確認の結果/d'
-    refused_summary "the summary has no item 'レビューと確認の結果'"
+    put_summary_only '/AI レビューと確認の結果/d'
+    refused_summary "the summary has no item 'AI レビューと確認の結果'"
 }
 
 @test "summary: an item written twice or an item that is not in the format is refused" {
@@ -598,13 +598,42 @@ refused_summary() {
 
 @test "summary: items in another order are refused" {
     { printf '## 判断のための要約\n\n- **なぜ**: 訳。\n- **何を変えるか**: 変え。\n'
-      printf -- '- **気にすべき点**: 点。\n- **レビューと確認の結果**: 結果。\n\n## Change\n\nx\n'; } > "$BASE/body.md"
+      printf -- '- **気にすべき点**: 点。\n- **AI レビューと確認の結果**: マージのボタンの上の ai-review と ci-attest の欄を見てください(結果はこの本文に書きません)。\n\n## Change\n\nx\n'; } > "$BASE/body.md"
     refused_summary "exactly these, in this order, once each"
+}
+
+@test "summary: the fourth item written as the fixed pointer sentence is sent" {
+    put_summary_only 's/^X//'
+    open_it
+    [ "$status" -eq 0 ]
+}
+
+@test "summary: the fourth item that is not the fixed pointer sentence is refused (one changed character, a dropped full stop, a result, an added line)" {
+    # one character changed (見て → 観て)
+    put_summary_only 's/見てください/観てください/'
+    refused_summary "the item 'AI レビューと確認の結果' of the summary is not the fixed sentence"
+    # the full stop dropped
+    put_summary_only 's/書きません)。$/書きません)/'
+    refused_summary "the item 'AI レビューと確認の結果' of the summary is not the fixed sentence"
+    # a result written in it (pass)
+    put_summary_only 's/書きません)。$/書きません)。pass/'
+    refused_summary "the item 'AI レビューと確認の結果' of the summary is not the fixed sentence"
+    # a result written instead of it
+    put_summary_only 's/^\(- \*\*AI レビューと確認の結果\*\*:\).*/\1 試験は全て通った。/'
+    refused_summary "the item 'AI レビューと確認の結果' of the summary is not the fixed sentence"
+    # a line added under it
+    put_summary_only 's/^\(- \*\*AI レビューと確認の結果\*\*:.*\)$/\1\n  ai-review: pass/'
+    refused_summary "the item 'AI レビューと確認の結果' of the summary is not the fixed sentence"
+}
+
+@test "summary: the old name of the fourth item is refused" {
+    put_summary_only 's/\*\*AI レビューと確認の結果\*\*/**レビューと確認の結果**/'
+    refused_summary "the summary has no item 'AI レビューと確認の結果'"
 }
 
 @test "summary: an empty item is refused, also one that holds only a comment, a mark or the next item's lines" {
     local label
-    for label in 何を変えるか なぜ 気にすべき点 レビューと確認の結果; do
+    for label in 何を変えるか なぜ 気にすべき点 'AI レビューと確認の結果'; do
         put_summary_only "s/^\(- \*\*${label}\*\*:\).*/\1/"
         refused_summary "the item '$label' of the summary is empty"
     done
@@ -615,16 +644,16 @@ refused_summary() {
 }
 
 @test "summary: an item may run on to the next lines, an empty one is not filled by the section after the summary" {
-    printf '## 判断のための要約\n\n- **何を変えるか**: 変える。\n- **なぜ**:\n  訳は次の行に書く。\n- **気にすべき点**:\n  - 本番: 出ない\n  - 費用: 増えない\n- **レビューと確認の結果**:\n\n## Change\n\nAdds a thing.\n' > "$BASE/body.md"
-    refused_summary "the item 'レビューと確認の結果' of the summary is empty"
-    printf '## 判断のための要約\n\n- **何を変えるか**: 変える。\n- **なぜ**:\n  訳は次の行に書く。\n- **気にすべき点**:\n  - 本番: 出ない\n  - 費用: 増えない\n- **レビューと確認の結果**:\n  試験は通った。\n\n## Change\n\nAdds a thing.\n' > "$BASE/body.md"
+    printf '## 判断のための要約\n\n- **何を変えるか**: 変える。\n- **なぜ**:\n  訳は次の行に書く。\n- **気にすべき点**:\n  - 本番: 出ない\n  - 費用: 増えない\n- **AI レビューと確認の結果**:\n\n## Change\n\nAdds a thing.\n' > "$BASE/body.md"
+    refused_summary "the item 'AI レビューと確認の結果' of the summary is empty"
+    printf '## 判断のための要約\n\n- **何を変えるか**: 変える。\n- **なぜ**:\n  訳は次の行に書く。\n- **気にすべき点**:\n  - 本番: 出ない\n  - 費用: 増えない\n- **AI レビューと確認の結果**:\n  マージのボタンの上の ai-review と ci-attest の欄を見てください(結果はこの本文に書きません)。\n\n## Change\n\nAdds a thing.\n' > "$BASE/body.md"
     open_it
     [ "$status" -eq 0 ]
 }
 
 @test "summary: an empty last item is not filled by a code fence that follows" {
-    printf '## 判断のための要約\n\n- **何を変えるか**: 変える。\n- **なぜ**: 訳。\n- **気にすべき点**: 点。\n- **レビューと確認の結果**:\n```text\nsome output\n```\n' > "$BASE/body.md"
-    refused_summary "the item 'レビューと確認の結果' of the summary is empty"
+    printf '## 判断のための要約\n\n- **何を変えるか**: 変える。\n- **なぜ**: 訳。\n- **気にすべき点**: 点。\n- **AI レビューと確認の結果**:\n```text\nsome output\n```\n' > "$BASE/body.md"
+    refused_summary "the item 'AI レビューと確認の結果' of the summary is empty"
 }
 
 @test "summary: a comment before the heading is fine" {

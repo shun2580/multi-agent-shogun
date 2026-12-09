@@ -11,7 +11,7 @@ format; templates/factory-product/repo/.github/pull_request_template.md):
     - **何を変えるか**: what changes, in 1 or 2 lines
     - **なぜ**: why
     - **気にすべき点**: what to look at (production, protection, personal data, cost)
-    - **レビューと確認の結果**: what was checked and how it came out (pull request only)
+    - **AI レビューと確認の結果**: the fixed pointer sentence below (pull request only)
 
     ## (the detail: criteria, commands, sha256 ... as before)
 
@@ -25,6 +25,12 @@ Rules (nothing else is judged; whether an item is true is the review's job):
     '- **<label>**: <text>' and runs to the next blank line, the next item,
     a heading or a code fence
   - no item is empty: each one holds at least one letter or digit
+  - the fourth item of a pull request is one fixed sentence, written word for
+    word (FIXED_SENTENCE): it points to the ai-review and ci-attest checks above
+    the merge button. The result of the review and of the checks is never written
+    in the body: a body that is changed after the review no longer matches the
+    sha256 the review judged. A sentence that differs by one character, a
+    result written in it, or lines added to it are refused
 
 The section ends at the next heading or code fence.
 A reason is a short fixed text: the text of the body is never shown.
@@ -33,7 +39,9 @@ import re
 
 HEADING = "## 判断のための要約"
 CONTRACT_ITEMS = ("何を変えるか", "なぜ", "気にすべき点")
-PULL_ITEMS = CONTRACT_ITEMS + ("レビューと確認の結果",)
+PULL_ITEMS = CONTRACT_ITEMS + ("AI レビューと確認の結果",)
+FIXED_SENTENCE = "マージのボタンの上の ai-review と ci-attest の欄を見てください(結果はこの本文に書きません)。"
+FIXED_ITEMS = {PULL_ITEMS[3]: FIXED_SENTENCE}
 
 COMMENT_RE = re.compile(r"<!--.*?(?:-->|\Z)", re.DOTALL)
 ITEM_RE = re.compile(r"^-[ \t]+\*\*([^*\n]+?)\*\*[ \t]*[:：][ \t]*(.*)$")
@@ -90,4 +98,7 @@ def problem(body, items):
     for label, text in found:
         if not any(c.isalnum() for c in " ".join(text)):
             return "the item '%s' of the summary is empty" % label
+    for label, text in found:
+        if label in FIXED_ITEMS and " ".join(text).strip() != FIXED_ITEMS[label]:
+            return "the item '%s' of the summary is not the fixed sentence" % label
     return None
