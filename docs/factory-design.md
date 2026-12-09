@@ -741,7 +741,7 @@ V1〜V5 が殿の決めの 3 つの既定の確かめで、V6〜V9 は陣の足�
 殿の決め factory116(2026-12-09 12:59「それでいいです」、13:02 に受信箱へ。journal の同日の DECISION 行、cmd_423)。基盤(将軍のソフトウェアファクトリー化)が出来たと言える条件は、次の 4 つ全て。いつ満たされたかは、実ファイル・実ログ・GitHub 上の結果で確かめる(エージェントの報告だけで閉じぬ)。段階 1〜9(下の「移行と実装の分担」)は作りの順で、この節は出来上がりの線。
 
 1. 段階 9(portforio-v2)が閉じる。殿の端末の座り・検査が実に落ちる試しを含む
-   - 今の姿(2026-12-09 14 時): cmd_419 で殿の端末の座り待ち(殿が `queue/reports/cmd419_lord_terminal_lines.md` を打つまで、据え付けの script と `config/projects.yaml` は動かさぬ)
+   - 今の姿: 2026-12-09 21:26 済み(cmd_419 を閉じた。殿の端末の座りは 20:30〜20:38 頃に済み、検査が実に落ちる試しと受け入れ C8 は 21:25 に済んだ。読みは「段階 9 の 2 つ目の製品」の項の「段階 9 を閉じた(2026-12-09)」)
 2. factory115 の ①〜④ が入る(殿の決め factory115、2026-12-09 13:00。journal の同日の DECISION 行、cmd_422)
    - ① 契約と PR の本文の頭に、殿向けの日本語の要約を置く
    - ② 陣から殿への報告は、平易な日本語で 3 行以内にする
@@ -832,7 +832,7 @@ V1〜V5 が殿の決めの 3 つの既定の確かめで、V6〜V9 は陣の足�
      - 欄の値は、製品の workflow と配り先を人が読んで書く(`dark-judge` は割り出さぬ)。それらを変えたら読み直して直す。peak-sim は `false` / `true`(2026-12-08 の読み)
      - portforio-v2 はこの規則でダークにならぬ最初の製品(自動の試験が無く、main への反映が Vercel の Production に出る。読みは下の「段階 9 の 2 つ目の製品」の項)。行を書かぬゆえ G4 が ng
 9. ほかの製品へ広げる
-   - 状態(2026-12-08 時点): 2 つ目は portforio-v2。扱いは下の「段階 9 の 2 つ目の製品」の項。作りと据え付けは未
+   - 状態(2026-12-09 21:26 時点): 閉じた。2 つ目は portforio-v2。殿の端末の 1 度の座り・検査が実に落ちる試し(契約 #8・PR #9〜#12)・画面の Claude の受け入れ(C8=よい)が済んだ。結果は下の「段階 9 の 2 つ目の製品」の項の「段階 9 を閉じた(2026-12-09)」
 
 ### 段階 9 の 2 つ目の製品: portforio-v2 と Vercel(2026-12-08、cmd_417)
 
@@ -856,6 +856,13 @@ V1〜V5 が殿の決めの 3 つの既定の確かめで、V6〜V9 は陣の足�
 - **Vercel の設定は触らぬ**: 環境変数も画面の切り替えも、陣も画面の Claude も変えぬ。触る要が出うるのは、PR のコメントを止める時、契約の枝の Preview を止める時(どちらも画面の設定か repo の `vercel.json`)、画面の Require Verified Commits が入っていて署名の無い commit の配備が打ち切られる時(今の値は未確認)。出たら推しと共に上げる
 - **観点表との食い違い**: 共通の C6(振る舞いの変えに試験を求める)・R2(personal data を否)と、自動の試験の無いポートフォリオがぶつかる。扱いは未決(「未決事項」)
 - **`resume.md`**: 公開の repo で追われている(見たのは file の名だけで、中身は読んでおらぬ)。6 つの 4 に当たりうるので扱いは殿の決めを待つ。決まるまで陣の契約の `scope.deny` に入れる(推し)
+
+- **段階 9 を閉じた(2026-12-09、cmd_419。殿の決め factory132)**: 閉じた根拠は次の 3 つの読み。
+  - **殿の端末の 1 度の座り**(20:30〜20:38 頃。殿の決め factory129): 登録簿の写しの差 1 行(portforio-v2 の `schedule_expected: true`)を据え付け(y 1 回)、`setup-key-boundary.sh --check` と `setup-reviewer.sh --check` の 2 本が PASS(sudo -k 済み)。App の身元での main への直の push は GH013(Changes must be made through a pull request)で拒まれ、殿の鍵での迂回の push は通って main が 2c7e9f1 から a3fb242(空の commit)に進み、本番の配備が 1 回出た。この迂回の push は殿が自分の手で打った物で、画面の Claude の操作記録には書かぬ。陣は GET で a3fb242 の check-runs 8 本が全て success、Production の配備が a3fb242 の後に増えておらぬこと、schedule の走りが 1 回(security・2c7e9f1・success)あることを自ら照らした(軍師 419an が打ち直し、一致)
+  - **検査が実に落ちる試し**(契約 #8、持ち主が `approved` を 21:03:24 に付けた。本文の sha256 は 21259b56… で一致): 試しの PR #9〜#12(枝 ctr-8-v5-0・a・b・c)は、変えた file が全て `trial/` の下。素(v5-0)は check-runs 9 本が全て success。a(digest の無い image)と b(修正版のある Critical を含む image。Critical 53 は全て修正版のある物=blocking 53)は `images` と `security` だけが落ち、c(既知の advisory のある lock)は `dependencies` と `security` だけが落ち、他の job は success。`ci` は 4 本とも success。4 本とも `mergeable_state` は blocked で、読んでからマージせず閉じた(閉じた後の姿は closed・merged false・枝 4 本が head のまま残り、issue #8 は open のまま)。軍師 419ar が GET で打ち直し一致
+  - **画面の Claude の受け入れ**(C8=よい、21:25): PR・枝・check-runs・Critical 53 の意味を実物で確かめた
+  - 雛形の `ADD-PRODUCT.md` の 4-4 は、殿が実に打ち通した紙の形(殿の鍵の URL を名指す・App の dry-run の 1 行)に戻した(a934fe8・daeee19)
+- **受け入れの記録の「後から確かめられぬ証拠」(殿の命、factory132 ①)**: C6 の「読んだ時に blocked」は、足軽が打った読みの貼りに依る。PR を閉じた今は再び読めぬ。また足軽が /clear した時に、枝の push と PR を開いた時の出力の原文を失った。(閉じた後の姿=closed・merged false・枝の残りと、各 head の check-runs・落ちた job の log は、軍師が自ら GET で確かめた。)次からは、製品の PR を閉じる前の読みを `.work/` の file に残してから閉じる(`mandate/improvements/IMP-001.md`)
 
 ### 残務(2026-12-03)
 
