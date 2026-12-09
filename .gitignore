@@ -220,6 +220,7 @@ scripts/seo_qc.sh
 !scripts/factory/ai-review
 !tests/factory/ai_review.bats
 !scripts/factory/pr-write
+!scripts/factory/summary_gate.py
 !tests/factory/pr_write.bats
 !tests/factory/pr_write_issue.bats
 !scripts/factory/review-gh

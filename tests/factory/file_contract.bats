@@ -92,10 +92,15 @@ teardown() {
     fi
 }
 
-# body <id line> [extra line] — write the body file
+# The summary section a contract body must begin with (6 lines: heading, blank, 3 items, blank).
+SUMMARY_CONTRACT=$'## 判断のための要約\n\n- **何を変えるか**: 小さな機能を一つ足す。\n- **なぜ**: 使う人が増えたため。\n- **気にすべき点**: 本番には出ない。守りにも個人情報にも触れず、費用も増えない。\n\n'
+SUMMARY_LINES=6
+
+# body <id line> [extra line] — write the body file: the summary section, then the contract
 body() {
-    printf 'A contract.\n\n```yaml\n%s\nproduct: demo\nintent: add a thing\n%s\n```\n' \
-        "$1" "${2:-class_hint: light}" > "$BASE/body.md"
+    { printf '%s' "$SUMMARY_CONTRACT"
+      printf 'A contract.\n\n```yaml\n%s\nproduct: demo\nintent: add a thing\n%s\n```\n' \
+        "$1" "${2:-class_hint: light}"; } > "$BASE/body.md"
 }
 
 file_it() {
@@ -168,7 +173,7 @@ PY
     body 'id: ctr_<issue number>' 'note: ZebraFruit'
     file_it
     nothing_sent "leak gate found 1 match"
-    [[ "$stderr" == *"body line 7: internal-word"* ]]
+    [[ "$stderr" == *"body line $((SUMMARY_LINES + 7)): internal-word"* ]]
     [[ "${stderr,,}" != *"zebrafruit"* ]]
 }
 
@@ -254,4 +259,72 @@ PY
     run --separate-stderr "$TOOL" demo
     [ "$status" -eq 2 ]
     [[ "$stderr" == *"usage: file-contract"* ]]
+}
+
+# ── the summary section at the head of the body ───────────────────────────────
+
+# no_summary <text expected in the message> — nothing is created
+no_summary() {
+    nothing_sent "the body does not begin with a valid summary"
+    [[ "$stderr" == *"$1"* ]]
+}
+
+@test "summary: a body without the summary section creates nothing" {
+    printf 'A contract.\n\n```yaml\nid: ctr_<issue number>\nproduct: demo\n```\n' > "$BASE/body.md"
+    file_it
+    no_summary "the body has no summary section"
+}
+
+@test "summary: the summary as the second section creates nothing" {
+    { printf 'A contract.\n\n## Detail\n\nx\n\n'; printf '%s' "$SUMMARY_CONTRACT"; } > "$BASE/body.md"
+    file_it
+    no_summary "is not the first section of the body"
+}
+
+@test "summary: each of the 3 items that is missing creates nothing" {
+    local label
+    for label in 何を変えるか なぜ 気にすべき点; do
+        body 'id: ctr_<issue number>'
+        { sed "/\*\*${label}\*\*/d" "$BASE/body.md"; } > "$BASE/body2.md"
+        mv "$BASE/body2.md" "$BASE/body.md"
+        file_it
+        no_summary "the summary has no item '$label'"
+    done
+}
+
+@test "summary: an empty item creates nothing" {
+    local label
+    for label in 何を変えるか なぜ 気にすべき点; do
+        body 'id: ctr_<issue number>'
+        sed "s/^\(- \*\*${label}\*\*:\).*/\1/" "$BASE/body.md" > "$BASE/body2.md"
+        mv "$BASE/body2.md" "$BASE/body.md"
+        file_it
+        no_summary "the item '$label' of the summary is empty"
+    done
+}
+
+@test "summary: an item that only a pull request has creates nothing" {
+    body 'id: ctr_<issue number>'
+    sed 's/^\(- \*\*気にすべき点.*\)$/\1\n- **レビューと確認の結果**: 試験は通った。/' "$BASE/body.md" > "$BASE/body2.md"
+    mv "$BASE/body2.md" "$BASE/body.md"
+    file_it
+    no_summary "exactly these, in this order, once each"
+}
+
+@test "summary: the reason never shows the text of the body" {
+    printf 'a-distinct-sentence-of-the-body\n' > "$BASE/body.md"
+    file_it
+    no_summary "the body has no summary section"
+    [[ "$stderr" != *"a-distinct-sentence-of-the-body"* ]]
+}
+
+@test "summary: the summary stays at the head and the id line is replaced below it" {
+    file_it
+    [ "$status" -eq 0 ]
+    python3 - "$BASE" <<'PY'
+import json, sys
+patched = json.load(open(sys.argv[1] + "/api/PATCH.json"))["body"]
+assert patched.startswith("## 判断のための要約\n\n- **何を変えるか**"), patched[:40]
+assert '\nid: "ctr_7"' in patched
+PY
 }

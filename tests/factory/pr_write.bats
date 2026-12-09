@@ -139,7 +139,7 @@ EOF
     [ "$(command -v gh)" = "$BASE/bin/gh" ] || { echo "the fake gh is not first on PATH" >&2; return 1; }
 
     printf 'Add a thing\n' > "$BASE/title.txt"
-    printf '## Change\n\nAdds a thing.\n' > "$BASE/body.md"
+    put_body '## Change\n\nAdds a thing.\n'
     printf 'Closed: replaced by another change.\n' > "$BASE/note.md"
     pull
 }
@@ -227,6 +227,20 @@ repeat() {
     python3 -c 'import sys; sys.stdout.write(sys.argv[1] * int(sys.argv[2]))' "$1" "$2"
 }
 
+# The summary section a body of a pull request must begin with (7 lines: heading, blank, 4 items, blank).
+SUMMARY_PULL=$'## 判断のための要約\n\n- **何を変えるか**: 小さな機能を一つ足す。\n- **なぜ**: 契約の基準 C1 を満たすため。\n- **気にすべき点**: 本番には出ない。守りにも個人情報にも触れず、費用も増えない。\n- **レビューと確認の結果**: 試験は全て通った。レビューはこれから。\n\n'
+SUMMARY_LINES=7
+
+# put_body <printf format and arguments> — the body file: the summary section, then the printf text
+put_body() {
+    { printf '%s' "$SUMMARY_PULL"; printf "$@"; } > "$BASE/body.md"
+}
+
+# put_summary_only <sed script> — the body file: the summary with the script applied to it, then a detail section
+put_summary_only() {
+    { printf '%s' "$SUMMARY_PULL" | sed "$1"; printf '## Change\n\nAdds a thing.\n'; } > "$BASE/body.md"
+}
+
 # ── open and edit-body ───────────────────────────────────────────────────────────
 
 @test "open sends title, head, base of the registry and body, then reads the pull request back" {
@@ -252,11 +266,11 @@ repeat() {
 }
 
 @test "line ends changed by the server do not count as a difference" {
-    printf 'one\r\ntwo\r\n' > "$BASE/body.md"
-    printf 'p["body"] = "one\\ntwo"\n' > "$FAKE_API/change.after"
+    put_body 'one\r\ntwo\r\n'
+    printf 'p["body"] = p["body"].replace("\\r\\n", "\\n")\n' > "$FAKE_API/change.after"
     edit_it
     [ "$status" -eq 0 ]
-    sent_is '{"body": "one\r\ntwo\r\n"}'
+    sent_is '{"body": body}'
 }
 
 # ── leak gate ────────────────────────────────────────────────────────────────
@@ -271,26 +285,26 @@ repeat() {
 }
 
 @test "open sends nothing when the gate matches a word in the body, and does not show it" {
-    printf 'fine\nabout zebrafruit\n' > "$BASE/body.md"
+    put_body 'fine\nabout zebrafruit\n'
     open_it
-    stopped "body line 2: internal-word"
+    stopped "body line $((SUMMARY_LINES + 2)): internal-word"
     [[ "${stderr,,}" != *"zebrafruit"* ]]
     [ ! -e "$FAKE_API/calls.log" ]
 }
 
 @test "edit-body sends nothing when the gate matches the body" {
-    printf 'about zebrafruit\n' > "$BASE/body.md"
+    put_body 'about zebrafruit\n'
     edit_it
-    stopped "body line 1: internal-word"
+    stopped "body line $((SUMMARY_LINES + 1)): internal-word"
     [[ "${stderr,,}" != *"zebrafruit"* ]]
     [ ! -e "$FAKE_API/calls.log" ]
 }
 
 @test "sends nothing when the body holds the shape of a user name" {
     # the name of the throwaway home directory counts as a user name
-    printf 'the log is in /home/zz-fixture-dir/log\n' > "$BASE/body.md"
+    put_body 'the log is in /home/zz-fixture-dir/log\n'
     edit_it
-    stopped "body line 1: user-or-host"
+    stopped "body line $((SUMMARY_LINES + 1)): user-or-host"
     [[ "$stderr" != *"zz-fixture-dir/log"* ]]
 }
 
@@ -400,9 +414,9 @@ repeat() {
 }
 
 @test "open --base still stops on the leak gate" {
-    printf 'about zebrafruit\n' > "$BASE/body.md"
+    put_body 'about zebrafruit\n'
     open_into ctr-2-other
-    stopped "body line 1: internal-word"
+    stopped "body line $((SUMMARY_LINES + 1)): internal-word"
     [ ! -e "$FAKE_API/calls.log" ]
 }
 
@@ -512,6 +526,145 @@ repeat() {
     [ "$(wc -l < "$FAKE_API/calls.log")" -eq 2 ]
 }
 
+# ── the summary section at the head of the body ───────────────────────────────
+
+# refused_summary <text expected in the message> — open and edit-body both stop, nothing is sent
+refused_summary() {
+    open_it
+    stopped "$1"
+    [[ "$stderr" == *"the body does not begin with a valid summary: "* ]]
+    [ ! -e "$FAKE_API/calls.log" ]
+    edit_it
+    stopped "$1"
+    [[ "$stderr" == *"the body does not begin with a valid summary: "* ]]
+    [ ! -e "$FAKE_API/calls.log" ]
+}
+
+@test "summary: a body with the summary section first is sent by open" {
+    put_body '## Change\n\nAdds a thing.\n'
+    open_it
+    [ "$status" -eq 0 ]
+    [ "$output" = "7 https://github.com/example-owner/demo-app/pull/7" ]
+}
+
+@test "summary: a body with the summary section first is sent by edit-body" {
+    put_body '## Change\n\nAdds a thing.\n'
+    edit_it
+    [ "$status" -eq 0 ]
+    sent_is '{"body": body}'
+}
+
+@test "summary: a body without the summary section is refused" {
+    printf '## Change\n\nAdds a thing.\n' > "$BASE/body.md"
+    refused_summary "the body has no summary section '## 判断のための要約'"
+}
+
+@test "summary: the old body of a pull request without it cannot be written back either" {
+    printf 'old body\n' > "$BASE/body.md"
+    refused_summary "the body has no summary section"
+}
+
+@test "summary: a summary that is the second section is refused" {
+    { printf '## Change\n\nAdds a thing.\n\n'; printf '%s' "$SUMMARY_PULL"; } > "$BASE/body.md"
+    refused_summary "is not the first section of the body"
+}
+
+@test "summary: a heading of the summary written twice is refused" {
+    { printf '%s' "$SUMMARY_PULL"; printf '%s' "$SUMMARY_PULL"; } > "$BASE/body.md"
+    refused_summary "is written more than once"
+}
+
+@test "summary: each of the 4 items that is missing is refused" {
+    local label
+    for label in 何を変えるか なぜ 気にすべき点 レビューと確認の結果; do
+        put_summary_only "/\*\*${label}\*\*/d"
+        refused_summary "the summary has no item '$label'"
+    done
+}
+
+@test "summary: the 3 items of a contract are not enough for a pull request" {
+    put_summary_only '/レビューと確認の結果/d'
+    refused_summary "the summary has no item 'レビューと確認の結果'"
+}
+
+@test "summary: an item written twice or an item that is not in the format is refused" {
+    put_summary_only 's/^- \*\*なぜ\*\*:/- **なぜ**: 二つ目 \n- **なぜ**:/'
+    refused_summary "exactly these, in this order, once each"
+    put_summary_only 's/^- \*\*なぜ\*\*:/- **理由**:/'
+    refused_summary "the summary has no item 'なぜ'"
+    put_summary_only 's/^- \*\*なぜ\*\*:/- **なぜ**/'
+    refused_summary "the summary has no item 'なぜ'"
+}
+
+@test "summary: items in another order are refused" {
+    { printf '## 判断のための要約\n\n- **なぜ**: 訳。\n- **何を変えるか**: 変え。\n'
+      printf -- '- **気にすべき点**: 点。\n- **レビューと確認の結果**: 結果。\n\n## Change\n\nx\n'; } > "$BASE/body.md"
+    refused_summary "exactly these, in this order, once each"
+}
+
+@test "summary: an empty item is refused, also one that holds only a comment, a mark or the next item's lines" {
+    local label
+    for label in 何を変えるか なぜ 気にすべき点 レビューと確認の結果; do
+        put_summary_only "s/^\(- \*\*${label}\*\*:\).*/\1/"
+        refused_summary "the item '$label' of the summary is empty"
+    done
+    put_summary_only 's/^\(- \*\*なぜ\*\*:\).*/\1 <!-- write the reason here -->/'
+    refused_summary "the item 'なぜ' of the summary is empty"
+    put_summary_only 's/^\(- \*\*なぜ\*\*:\).*/\1 -/'
+    refused_summary "the item 'なぜ' of the summary is empty"
+}
+
+@test "summary: an item may run on to the next lines, an empty one is not filled by the section after the summary" {
+    printf '## 判断のための要約\n\n- **何を変えるか**: 変える。\n- **なぜ**:\n  訳は次の行に書く。\n- **気にすべき点**:\n  - 本番: 出ない\n  - 費用: 増えない\n- **レビューと確認の結果**:\n\n## Change\n\nAdds a thing.\n' > "$BASE/body.md"
+    refused_summary "the item 'レビューと確認の結果' of the summary is empty"
+    printf '## 判断のための要約\n\n- **何を変えるか**: 変える。\n- **なぜ**:\n  訳は次の行に書く。\n- **気にすべき点**:\n  - 本番: 出ない\n  - 費用: 増えない\n- **レビューと確認の結果**:\n  試験は通った。\n\n## Change\n\nAdds a thing.\n' > "$BASE/body.md"
+    open_it
+    [ "$status" -eq 0 ]
+}
+
+@test "summary: an empty last item is not filled by a code fence that follows" {
+    printf '## 判断のための要約\n\n- **何を変えるか**: 変える。\n- **なぜ**: 訳。\n- **気にすべき点**: 点。\n- **レビューと確認の結果**:\n```text\nsome output\n```\n' > "$BASE/body.md"
+    refused_summary "the item 'レビューと確認の結果' of the summary is empty"
+}
+
+@test "summary: a comment before the heading is fine" {
+    { printf '<!-- the summary comes first -->\n\n'; printf '%s' "$SUMMARY_PULL"; printf '## Change\n\nx\n'; } > "$BASE/body.md"
+    open_it
+    [ "$status" -eq 0 ]
+}
+
+@test "summary: line ends of CRLF are fine" {
+    { printf '%s' "$SUMMARY_PULL"; printf '## Change\n\nx\n'; } | sed 's/$/\r/' > "$BASE/body.md"
+    printf 'p["body"] = p["body"].replace("\\r\\n", "\\n")\n' > "$FAKE_API/change.after"
+    edit_it
+    [ "$status" -eq 0 ]
+}
+
+@test "summary: the reason never shows the text of the body" {
+    printf 'a-distinct-sentence-of-the-body\n## Change\n' > "$BASE/body.md"
+    open_it
+    [ "$status" -eq 1 ]
+    [[ "$stderr" != *"a-distinct-sentence-of-the-body"* ]]
+    put_summary_only 's/^\(- \*\*なぜ\*\*:\).*/\1/'
+    printf 'a-distinct-sentence-of-the-body\n' >> "$BASE/body.md"
+    edit_it
+    [ "$status" -eq 1 ]
+    [[ "$stderr" != *"a-distinct-sentence-of-the-body"* ]]
+}
+
+@test "summary: close is not asked for a summary (the note is only added to the body)" {
+    pr_write demo close 7 "$BASE/note.md"
+    [ "$status" -eq 0 ]
+}
+
+@test "summary: it is checked before the gate and before any read of GitHub" {
+    printf 'about zebrafruit\n' > "$BASE/body.md"
+    open_it
+    stopped "the body has no summary section"
+    [[ "$stderr" != *"leak gate"* ]]
+    [ ! -e "$FAKE_API/calls.log" ]
+}
+
 # ── title and body ───────────────────────────────────────────────────────────
 
 @test "sends nothing when the title has two lines" {
@@ -545,10 +698,12 @@ repeat() {
 }
 
 @test "a body of 60000 bytes is sent, one of 60001 is not" {
-    repeat x 60001 > "$BASE/body.md"
+    local head
+    head="$(printf '%s' "$SUMMARY_PULL" | wc -c)"
+    { printf '%s' "$SUMMARY_PULL"; repeat x $((60001 - head)); } > "$BASE/body.md"
     edit_it
     stopped "longer than 60000 bytes"
-    repeat x 60000 > "$BASE/body.md"
+    { printf '%s' "$SUMMARY_PULL"; repeat x $((60000 - head)); } > "$BASE/body.md"
     edit_it
     [ "$status" -eq 0 ]
 }

@@ -18,7 +18,7 @@
 | `repo/.github/dependabot.yml` | 写る | 版の更新の定め |
 | `repo/.github/image-scan.openvex.json` | 写る | image の走査の例外。OpenVEX の文書(初めは statement 0) |
 | `repo/.github/CODEOWNERS` | 写る | 守りの file・依存と image の定義の持ち主。持ち主は印 `@OWNER` |
-| `repo/.github/pull_request_template.md` | 写る | PR の本文の形 |
+| `repo/.github/pull_request_template.md` | 写る | PR の本文の形。頭の 1 つ目の節が、承認とマージを判断する人向けの日本語の要約(4 項)。`scripts/factory/pr-write` が、この節が無い・項が欠ける・項が空の本文を GitHub へ送る前に拒む |
 | `repo/scripts/ci/` | 写る | workflow が呼ぶ検査の script |
 | `repo/docs/review-checklist.md` | 写る | 審の観点表。共通の節と製品の節 |
 
@@ -28,7 +28,7 @@
 
 ## 直す時の決め
 
-- `repo/` の下は公開の製品へそのまま写る。**英語で書き、本陣の内部の語を入れぬ。**
+- `repo/` の下は公開の製品へそのまま写る。**英語で書き、本陣の内部の語を入れぬ。** 例外は PR の本文の頭の要約の節(`pull_request_template.md`)で、承認する人が読むゆえ日本語(殿の決め 2026-12-09 factory115 ①。内部語は入れぬ)
 - 観点表の「Common rules」は、この雛形が正。製品の写しは字を変えぬ。ずれは ADD-PRODUCT.md の 1-4 の `diff` で見る(自動で見る道具は未作成)
 - 守りを緩める向きの直し(CODEOWNERS の行を減らす・ルールセットの規則や必須の status を減らす・迂回を足す・観点表の項目を外す・検査の落とし方を緩める・workflow の権限を広げる)は、殿の判断の 6 つの 3
 - 雛形を直しても、既に写した製品は変わらぬ。製品へ入れるのは製品の側の PR(workflow を含む契約の枝も、陣が案Q の形で押す=殿の決め 2026-12-07。その PR は code owner の承認までマージできぬ)

@@ -134,7 +134,7 @@ SH
     export SHOGUN_FACTORY_GH_CONFIG_DIR="$BASE/ghcfg"
     [ "$(command -v gh)" = "$BASE/bin/gh" ] || { echo "the fake gh is not first on PATH" >&2; return 1; }
 
-    printf '## Contract\n\nThe new text.\n' > "$BASE/body.md"
+    put_body '## Contract\n\nThe new text.\n'
     issue '"approved"'
 }
 
@@ -158,6 +158,14 @@ p = {"number": 5, "html_url": url, "state": "open", "title": "A contract", "body
 exec(change)
 json.dump(p, open(path, "w"))
 PY
+}
+
+# The summary section a contract body must begin with (6 lines: heading, blank, 3 items, blank).
+SUMMARY_CONTRACT=$'## 判断のための要約\n\n- **何を変えるか**: 小さな機能を一つ足す。\n- **なぜ**: 使う人が増えたため。\n- **気にすべき点**: 本番には出ない。守りにも個人情報にも触れず、費用も増えない。\n\n'
+
+# put_body <printf format and arguments> — the body file: the summary section, then the printf text
+put_body() {
+    { printf '%s' "$SUMMARY_CONTRACT"; printf "$@"; } > "$BASE/body.md"
 }
 
 # edit_issue [number] — call the tool, keep stdout and stderr apart
@@ -231,8 +239,8 @@ stopped() {
 }
 
 @test "the sha256 is that of the body read back, line ends as LF" {
-    printf 'one\r\ntwo\r\n' > "$BASE/body.md"
-    printf 'p["body"] = "one\\ntwo"\n' > "$FAKE_API/change.after"
+    put_body 'one\r\ntwo\r\n'
+    printf 'p["body"] = p["body"].replace("\\r\\n", "\\n")\n' > "$FAKE_API/change.after"
     edit_issue
     [ "$status" -eq 0 ]
     [ "$output" = "5 $(body_sha) approved-removed=yes" ]
@@ -241,7 +249,7 @@ stopped() {
 # ── the gate ──────────────────────────────────────────────────────────────────
 
 @test "a body that the leak gate matches is not written, nor is the label touched" {
-    printf 'some zebrafruit text\n' > "$BASE/body.md"
+    put_body 'some zebrafruit text\n'
     edit_issue
     stopped "the leak gate found"
     [[ "$stderr" != *"zebrafruit"* ]]
@@ -253,6 +261,60 @@ stopped() {
     : > "$BASE/body.md"
     edit_issue
     stopped "the body file is empty"
+}
+
+# ── the summary section at the head of the body ───────────────────────────────
+
+# not_written <text expected in the message> — stopped before anything was sent: GitHub was not called and the label stays
+not_written() {
+    stopped "the body does not begin with a valid summary"
+    [[ "$stderr" == *"$1"* ]]
+    [ ! -e "$FAKE_API/calls.log" ]
+    [ "$(stored 'len(p["labels"])')" -eq 2 ]
+    [ "$(stored 'p["body"]')" = "old text" ]
+}
+
+@test "summary: a body without the summary section is not written, nor is the label touched" {
+    printf '## Contract\n\nThe new text.\n' > "$BASE/body.md"
+    edit_issue
+    not_written "the body has no summary section"
+}
+
+@test "summary: the summary as the second section is refused" {
+    { printf '## Contract\n\nThe new text.\n\n'; printf '%s' "$SUMMARY_CONTRACT"; } > "$BASE/body.md"
+    edit_issue
+    not_written "is not the first section of the body"
+}
+
+@test "summary: each of the 3 items that is missing is refused" {
+    local label
+    for label in 何を変えるか なぜ 気にすべき点; do
+        { printf '%s' "$SUMMARY_CONTRACT" | sed "/\*\*${label}\*\*/d"; printf '## Contract\n\nx\n'; } > "$BASE/body.md"
+        edit_issue
+        not_written "the summary has no item '$label'"
+    done
+}
+
+@test "summary: an empty item is refused" {
+    local label
+    for label in 何を変えるか なぜ 気にすべき点; do
+        { printf '%s' "$SUMMARY_CONTRACT" | sed "s/^\(- \*\*${label}\*\*:\).*/\1/"; printf '## Contract\n\nx\n'; } > "$BASE/body.md"
+        edit_issue
+        not_written "the item '$label' of the summary is empty"
+    done
+}
+
+@test "summary: the item that only a pull request has is not accepted in a contract" {
+    { printf '%s' "$SUMMARY_CONTRACT" | sed 's/^\(- \*\*気にすべき点.*\)$/\1\n- **レビューと確認の結果**: 試験は通った。/'; printf '## Contract\n\nx\n'; } > "$BASE/body.md"
+    edit_issue
+    not_written "exactly these, in this order, once each"
+}
+
+@test "summary: a contract with the summary, then a yaml block, is written" {
+    put_body '## 詳細\n\n```yaml\nid: ctr_5\nproduct: demo\n```\n'
+    edit_issue
+    [ "$status" -eq 0 ]
+    [ "$(stored 'p["body"]')" = "$(cat "$BASE/body.md")" ]
 }
 
 # ── the approved label that cannot be removed ─────────────────────────────────

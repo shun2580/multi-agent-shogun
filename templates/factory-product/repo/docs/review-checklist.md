@@ -65,7 +65,7 @@ CI checks the dependencies and images for known vulnerabilities. The items below
 
 ### Records and public repository
 
-- **R1 Claims.** Compare what the documentation, the pull request and the output of the program say with what was shown. Reject a claim wider or stronger than its evidence, and a change that reports as checked or safe something that was not checked.
+- **R1 Claims.** Compare what the documentation, the pull request and the output of the program say with what was shown. Reject a claim wider or stronger than its evidence, and a change that reports as checked or safe something that was not checked. The first section of the pull request body is a summary in Japanese for the person who approves and merges (it holds what changes, why, what to watch, and the result of the checks). Compare it with the diff and with the criteria of the contract: reject a summary that overstates (it says more than the diff and the evidence show, or says "does not touch" about production, protection, personal data or cost when the diff does), and one that leaves out something the diff changes or a criterion that is not met.
 - **R2 Public repository.** Look for what a secret scanner misses: absolute paths, user or host names, real credentials or captured values in records and logs, personal data, and code, table names or environment details of a private system. Reject any of these.
 
 ## Rules of this product

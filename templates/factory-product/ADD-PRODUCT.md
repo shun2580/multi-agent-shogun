@@ -543,6 +543,8 @@ sudo -k
 
 試しの小さな契約を起票し(`scripts/factory/file-contract`)、殿が `approved` を付け(6 つの 5)、`scripts/factory/assign-contract <id> <issue番号> <短い名>` で worktree を起こす。worktree の中で直し、路を名指しして commit する。
 
+契約の本文と PR の本文は、頭の 1 つ目の節を、承認とマージを判断する人向けの日本語の要約(`## 判断のための要約`。契約は 3 項、PR は 4 項)にする。形は `docs/factory-design.md` の「本文の頭の要約」と PR の雛形(`.github/pull_request_template.md`)。`file-contract`・`pr-write`(open・edit-body・edit-issue-body)は、この節が無い・項が欠ける・項が空の本文を GitHub へ送る前に拒む。契約の本文の字は、起票の前にこの節を頭に置く。
+
 契約の本文を直す時は、陣が `scripts/factory/pr-write <project_id> edit-issue-body <issue番号> <本文の file>` で差し替える(画面の Claude に本文の差し替えは頼まず、`approved` を付けるのは殿の側だけ)。`approved` が付いた契約を差し替えると `approved` は外れるゆえ、差し替えの後は本文の file の路と道具が出した GitHub の本文の sha256 を添えて、`approved` の付け直しを殿へ乞う。
 
 道具が出す sha256 は、本文の行末を LF にそろえ、末尾の改行を除いた字から取る。GitHub の本文を `--jq .body` で落として、そのまま `sha256sum` に掛けると値が違う(照らす時は同じ形にそろえてから比べる)。
@@ -553,7 +555,7 @@ push は、止めの hook が通す形が 1 つだけである。**1 回の呼�
 git -C <worktree の絶対路> push -u origin ctr-1-ruleset-check
 ```
 
-PR は `scripts/factory/pr-write <id> open <ブランチ> <題の file> <本文の file>` で出す。閉じるのは `pr-write <id> close <PR番号> <訳の file>`。審は `scripts/factory/request-review <id> <PR> <issue> 1`。
+PR の本文の file は、雛形の頭の要約の節(4 項)を埋めてから出す(埋めぬ穴は注記だけで、道具が拒む)。PR は `scripts/factory/pr-write <id> open <ブランチ> <題の file> <本文の file>` で出す。閉じるのは `pr-write <id> close <PR番号> <訳の file>`。審は `scripts/factory/request-review <id> <PR> <issue> 1`。
 
 ルールセットと CODEOWNERS(V6):
 

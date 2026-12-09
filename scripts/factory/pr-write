@@ -39,6 +39,13 @@ The title file holds one line of at most 200 characters. The body file must not
 be empty and may hold at most 60000 bytes. The note file must not be empty and
 may hold at most 2000 bytes.
 
+A body (open, edit-body, edit-issue-body; not the note of close) must begin with
+the summary section in plain Japanese for the person who decides: the heading
+'## 判断のための要約' and the items 何を変えるか, なぜ, 気にすべき点 and, for a pull
+request, レビューと確認の結果 (the format and the rules: scripts/factory/summary_gate.py).
+A body without it, with an item missing or empty, or with the section not first
+is refused before anything is sent.
+
 Nothing is written unless all of the following hold; anything that cannot be
 read or judged stops here (fail-closed):
 
@@ -46,6 +53,7 @@ read or judged stops here (fail-closed):
     a https://github.com/<owner>/<repo> remote, a 'default_branch' and an
     'app_login' (the login of the GitHub App installed on that product,
     '<name>[bot]')
+  - the body (not close) begins with the summary section (see above)
   - the title and the body (close: the whole new body) pass the rules of
     scripts/githooks/common/leak_gate.py (a matched text is never printed)
   - retarget, edit-body, close: the pull request belongs to that repository,
@@ -111,6 +119,7 @@ SCRIPT_DIR = os.path.dirname(os.path.realpath(__file__))
 BASE_ROOT = os.path.dirname(os.path.dirname(SCRIPT_DIR))
 GH_FACTORY = os.path.join(SCRIPT_DIR, "gh-factory")
 LEAK_GATE = os.path.join(BASE_ROOT, "scripts", "githooks", "common", "leak_gate.py")
+SUMMARY_GATE = os.path.join(SCRIPT_DIR, "summary_gate.py")
 
 PROJECT_ID_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._-]*")
 PR_NUMBER_RE = re.compile(r"[1-9][0-9]{0,8}")
@@ -235,6 +244,25 @@ def read_note(path):
     if len(note.encode("utf-8")) > MAX_NOTE:
         raise Stop("the note is longer than %d bytes" % MAX_NOTE)
     return note
+
+
+def check_summary(body, kind):
+    """Stop unless the body begins with the summary section of summary_gate.py.
+
+    kind is 'pull' (4 items) or 'contract' (3 items). Only a fixed reason is
+    shown, never the text of the body. Anything that keeps the check from
+    judging stops here (fail-closed).
+    """
+    try:
+        sys.dont_write_bytecode = True
+        spec = importlib.util.spec_from_file_location("summary_gate", SUMMARY_GATE)
+        gate = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(gate)
+        reason = gate.problem(body, gate.PULL_ITEMS if kind == "pull" else gate.CONTRACT_ITEMS)
+    except Exception as error:
+        raise Stop("the summary check cannot judge: %s" % type(error).__name__)
+    if reason:
+        raise Stop("the body does not begin with a valid summary: %s" % reason)
 
 
 def check_leaks(texts):
@@ -391,6 +419,7 @@ def open_pull(project_id, owner, repo, default_branch, app_login, head, title_fi
     base = default_branch if base_branch is None else base_branch
     title = read_title(title_file)
     body = read_body(body_file)
+    check_summary(body, "pull")
     check_leaks([("title", title), ("body", body)])
     path = "repos/%s/%s/pulls" % (owner, repo)
     try:
@@ -408,6 +437,7 @@ def open_pull(project_id, owner, repo, default_branch, app_login, head, title_fi
 
 def edit_body(project_id, owner, repo, app_login, number, body_file):
     body = read_body(body_file)
+    check_summary(body, "pull")
     check_leaks([("body", body)])
     url = check_target(project_id, owner, repo, number, app_login)[1]
     path = "repos/%s/%s/pulls/%d" % (owner, repo, number)
@@ -532,6 +562,7 @@ def patch_issue(project_id, path, number, body):
 
 def edit_issue_body(project_id, owner, repo, app_login, number, body_file):
     body = read_body(body_file)
+    check_summary(body, "contract")
     check_leaks([("body", body)])
     url, names = check_issue(project_id, owner, repo, number, app_login)[1:]
     path = "repos/%s/%s/issues/%d" % (owner, repo, number)

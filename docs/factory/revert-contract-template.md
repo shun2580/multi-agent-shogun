@@ -1,6 +1,6 @@
 # 戻しの契約の型
 
-**日本語の説明(§1-1・1-2・1-4・1-5)と英語の型(§1-3 の題と本文)を分けて置く**。起票の題の file と本文の file に写すのは英語の型だけで、日本語の説明を混ぜぬ。
+**日本語の説明(§1-1・1-2・1-4・1-5)と英語の型(§1-3 の題と本文)を分けて置く**。起票の題の file と本文の file に写すのは §1-3 の型だけで、日本語の説明を混ぜぬ(型の頭の要約の節だけは日本語。2026-12-09 改め・殿の決め factory115 ①)。
 
 ## 1-1. 使う時
 
@@ -36,9 +36,17 @@
 Contract: revert the change of pull request #<pr> (contract #<issue>)
 ````
 
-本文(この下の字を本文の file にする。yaml の塊は 1 つだけ):
+本文(この下の字を本文の file にする。**頭の要約の節は日本語**で、`file-contract` が無い・項が欠ける・空を拒む(形は設計書の「本文の頭の要約」)。要約と詳細の字は内部語を書かぬ。yaml の塊は 1 つだけ):
 
 ````markdown
+## 判断のための要約
+
+- **何を変えるか**: <戻す変えの 1 行。例: 元の PR #<pr> が main に入れた変えを、新しい commit で元に戻す>
+- **なぜ**: <reason の日本語の 1 行>
+- **気にすべき点**: <本番に出るか・守りに触れるか・個人情報に触れるか・費用が増えるか。戻しは `git revert` の新しい commit で、main の履歴は書き換えない>
+
+## 詳細
+
 This contract reverts the change that pull request #<pr> (contract #<issue>) brought into main.
 
 The history of main is not rewritten: the change is undone by a new commit made with `git revert`. The criteria need the owner's approval.

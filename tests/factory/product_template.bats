@@ -349,6 +349,39 @@ PY
     [ "$status" -eq 0 ]
 }
 
+@test "5b) pull_request_template.md: 頭の要約の節は検査(summary_gate)の形に合い、穴のままなら拒まれ、埋めれば通る" {
+    run python3 -I - "$REPO/scripts/factory/summary_gate.py" "$PRODUCT/.github/pull_request_template.md" <<'PY'
+import importlib.util
+import re
+import sys
+
+sys.dont_write_bytecode = True
+spec = importlib.util.spec_from_file_location("summary_gate", sys.argv[1])
+gate = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(gate)
+text = open(sys.argv[2], encoding="utf-8").read()
+assert text.startswith(gate.HEADING + "\n"), "the first section is not the summary"
+unfilled = gate.problem(text, gate.PULL_ITEMS)
+assert unfilled and "is empty" in unfilled, "the unfilled template is not refused as empty: %r" % unfilled
+filled = re.sub(r"(\*\*: )<!--.*?-->", r"\1内容を書いた。", text, flags=re.S)
+assert gate.problem(filled, gate.PULL_ITEMS) is None, gate.problem(filled, gate.PULL_ITEMS)
+# the criteria table of the template comes after the summary
+assert text.index("## Contract") > text.index(gate.PULL_ITEMS[-1])
+print("ok")
+PY
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ "$output" = "ok" ]
+}
+
+@test "5c) review-checklist.md: R1 が、頭の要約と差分・判定基準の食い違い(誇張・省略)を否にする" {
+    line="$(grep -E '^- \*\*R1 Claims\.\*\*' "$PRODUCT/docs/review-checklist.md")"
+    [[ "$line" == *"first section of the pull request body is a summary"* ]]
+    [[ "$line" == *"overstates"* ]]
+    [[ "$line" == *"leaves out"* ]]
+    [[ "$line" == *"criteria of the contract"* ]]
+}
+
 @test "6) CODEOWNERS に守りの行があり、持ち主の無い行が無い" {
     run python3 - "$PRODUCT/.github/CODEOWNERS" <<'PY'
 import sys

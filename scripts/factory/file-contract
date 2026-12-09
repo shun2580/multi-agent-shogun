@@ -4,7 +4,11 @@
 Usage: file-contract <project_id> <title file> <body file>
 
 The title file holds one line. The body file holds the contract in the format
-of docs/factory-design.md and must have exactly one line
+of docs/factory-design.md. It must begin with the summary section in plain
+Japanese for the person who decides: the heading '## 判断のための要約' and the
+items 何を変えるか, なぜ, 気にすべき点 (scripts/factory/summary_gate.py); a body
+without it, with an item missing or empty, or with the section not first is
+refused before the issue is created. It must have exactly one line
 
     id: ctr_<issue number>
 
@@ -53,6 +57,7 @@ SCRIPT_DIR = os.path.dirname(os.path.realpath(__file__))
 BASE_ROOT = os.path.dirname(os.path.dirname(SCRIPT_DIR))
 GH_FACTORY = os.path.join(SCRIPT_DIR, "gh-factory")
 LEAK_GATE = os.path.join(BASE_ROOT, "scripts", "githooks", "common", "leak_gate.py")
+SUMMARY_GATE = os.path.join(SCRIPT_DIR, "summary_gate.py")
 
 PROJECT_ID_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._-]*")
 REMOTE_RE = re.compile(
@@ -104,6 +109,24 @@ def read_text(path, what):
             return handle.read()
     except (OSError, UnicodeError) as error:
         raise Stop("cannot read the %s file %s: %s" % (what, path, type(error).__name__))
+
+
+def check_summary(body):
+    """Stop unless the body begins with the 3-item summary section of summary_gate.py.
+
+    Only a fixed reason is shown, never the text of the body. Anything that
+    keeps the check from judging stops here (fail-closed).
+    """
+    try:
+        sys.dont_write_bytecode = True
+        spec = importlib.util.spec_from_file_location("summary_gate", SUMMARY_GATE)
+        gate = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(gate)
+        reason = gate.problem(body, gate.CONTRACT_ITEMS)
+    except Exception as error:
+        raise Stop("the summary check cannot judge: %s" % type(error).__name__)
+    if reason:
+        raise Stop("the body does not begin with a valid summary: %s" % reason)
 
 
 def check_leaks(texts):
@@ -200,6 +223,7 @@ def file_contract(project_id, title_file, body_file):
     if not title or len(title.splitlines()) != 1:
         raise Stop("the title file must hold exactly one non-empty line")
     body = read_text(body_file, "body")
+    check_summary(body)
     fill_id(body, 1)  # only to stop before creating if the id line is not as expected
     check_leaks([("title", title), ("body", body)])
 
