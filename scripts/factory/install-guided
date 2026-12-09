@@ -1,0 +1,499 @@
+#!/usr/bin/python3 -I
+"""install-guided: turn the install sitting at the terminal into one line.
+
+Two forms:
+
+  install-guided prepare EXPECT_FILE [--add-project ID] [--even-if-same]
+      Run by the preparer, no sudo. Writes what the sitting must look like into
+      EXPECT_FILE: the commit, the sha256 of the canonical files, the last line of
+      preview-install (and the files it says differ) and the sudo line.
+
+  install-guided run EXPECT_FILE [--dry-run] [--result FILE]
+      Run by the person at the terminal (the one line on the paper). It compares
+      the tree with EXPECT_FILE and stops, without typing any sudo, at the first
+      thing that differs:
+        (a) the install files in the working tree are clean and HEAD is the same;
+        (b) the sha256 of the canonical files are the same;
+        (c) preview-install, typed again, ends in the same line, names the same
+            differing files, prints no STOP: line and no note: line.
+      If all agree it types the one sudo line that EXPECT_FILE names, then the two
+      --check lines, counts RESULT: PASS in each, and types sudo -k. At the end it
+      says in plain words whether it finished or stopped, and keeps the same text
+      and the raw output in a result file to hand over.
+      --dry-run stops after (c) and types no sudo at all.
+
+What it never does: answer `y` for the person (the setup script reads the answer
+from the same terminal), pipe anything into sudo, type a sudo line that is not one
+of the fixed shapes below, or change the install scripts, the sudoers or the
+registry. The sudo line is rebuilt from the fixed shapes; the line written in
+EXPECT_FILE only has to be the same text, it is never executed as written.
+
+Fixed shapes (the same calls as the printed procedure):
+  sudo bash scripts/factory/setup-key-boundary.sh --add-project ID
+  sudo bash scripts/factory/setup-reviewer.sh '/nonexistent/review.pem'
+  sudo bash scripts/factory/setup-key-boundary.sh --check
+  sudo bash scripts/factory/setup-reviewer.sh --check
+  sudo -k
+
+Exit: 0 done (or dry-run agreed) / 1 stopped, nothing installed by this run / 2 the
+sudo part ran and something did not pass / 3 EXPECT_FILE missing or broken /
+4 usage, or nothing to install (prepare).
+"""
+import datetime
+import hashlib
+import os
+import re
+import shlex
+import subprocess
+import sys
+
+sys.dont_write_bytecode = True
+
+REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
+PREVIEW = os.path.join(REPO, "scripts", "factory", "preview-install")
+WATCHED = ["scripts/factory", "config/projects.yaml"]
+FILES = [
+    "scripts/factory/setup-key-boundary.sh",
+    "scripts/factory/setup-reviewer.sh",
+    "scripts/factory/issue-token",
+    "scripts/factory/git-credential-shogun-factory",
+    "config/projects.yaml",
+]
+KB = "scripts/factory/setup-key-boundary.sh"
+SR = "scripts/factory/setup-reviewer.sh"
+ID_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}$")
+SUMMARY_RE = re.compile(r"^diffs: (\d+)  files: (.*?)  scripts: (.*?)  y-prompts: (\d+)$")
+DEFAULT_RESULT = os.path.join(".work", "install-guided", "last-run.txt")
+SINGLE = ["format", "head", "kind", "add_project", "line", "y_prompts", "flow", "summary", "created"]
+
+
+class Stop(Exception):
+    """Stopped before any sudo was typed. `lines` is plain Japanese for the person."""
+
+    def __init__(self, lines, code=1):
+        super().__init__(lines[0])
+        self.lines = lines
+        self.code = code
+
+
+# ---------------------------------------------------------------- small helpers
+
+def sudo_line_argv(kind, add_id):
+    if kind == "add-project":
+        return ["sudo", "bash", KB, "--add-project", add_id]
+    if kind == "reviewer":
+        return ["sudo", "bash", SR, "/nonexistent/review.pem"]
+    raise Stop(["期待の file の kind が読めません。"], 3)
+
+
+CHECK_ARGV = [["sudo", "bash", KB, "--check"], ["sudo", "bash", SR, "--check"]]
+SUDO_K = ["sudo", "-k"]
+
+
+def line_text(argv):
+    return " ".join(shlex.quote(a) for a in argv)
+
+
+def sha_of(rel):
+    try:
+        with open(os.path.join(REPO, rel), "rb") as f:
+            return hashlib.sha256(f.read()).hexdigest()
+    except OSError as e:
+        raise Stop(["止まりました。据え付けの file が読めません: %s(%s)。" % (rel, e.strerror),
+                    "何も打っていません。このまま担当者へ知らせてください。"])
+
+
+def git(*args):
+    r = subprocess.run(["git", "-C", REPO] + list(args), stdin=subprocess.DEVNULL,
+                       capture_output=True, text=True)
+    return r.returncode, r.stdout, r.stderr.strip()
+
+
+def now():
+    return datetime.datetime.now().strftime("%Y-%m-%dT%H:%M:%S")
+
+
+def tree_state():
+    """(head, dirty lines) or Stop."""
+    rc, head, err = git("rev-parse", "HEAD")
+    if rc != 0:
+        raise Stop(["止まりました。今の版(HEAD)が読めません: %s" % err, "何も打っていません。担当者へ知らせてください。"])
+    rc, out, err = git("status", "--short", "--", *WATCHED)
+    if rc != 0:
+        raise Stop(["止まりました。作業木の状態が読めません: %s" % err, "何も打っていません。担当者へ知らせてください。"])
+    return head.strip(), [l for l in out.splitlines() if l.strip()]
+
+
+def read_preview(add_id):
+    """Run preview-install again. Returns the facts, or raises Stop."""
+    argv = [PREVIEW] + (["--add-project", add_id] if add_id else [])
+    try:
+        r = subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=180, cwd=REPO)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        raise Stop(["止まりました。予告の道具(preview-install)が動きませんでした: %s" % e,
+                    "何も打っていません。担当者へ知らせてください。"])
+    lines = r.stdout.splitlines()
+    stops = [l for l in lines if l.startswith("STOP:")]
+    notes = [l for l in lines if l.strip().startswith("note:")]
+    facts = {"rc": r.returncode, "out": r.stdout, "stops": stops, "notes": notes}
+    nonempty = [l for l in lines if l.strip()]
+    facts["last"] = nonempty[-1] if nonempty else ""
+    flow = [l for l in lines if l.startswith("flow:")]
+    facts["flow"] = flow[0][len("flow: "):] if flow else ""
+    facts["differs"] = sorted(m.group(1) for m in (re.match(r"^\s+DIFFERS\s+(\S+)", l) for l in lines) if m)
+    m = SUMMARY_RE.match(facts["last"])
+    facts["summary_ok"] = bool(m)
+    facts["y"] = int(m.group(4)) if m else -1
+    facts["diffs"] = int(m.group(1)) if m else -1
+    return facts
+
+
+# ---------------------------------------------------------------- the expectation file
+
+def write_expect(path, kind, add_id, head, shas, facts):
+    text = [
+        "# install-guided expectation. Written by `install-guided prepare`; read by `install-guided run`.",
+        "# Do not edit by hand: a line that differs from what run rebuilds makes run stop.",
+        "format: 1",
+        "created: %s" % now(),
+        "head: %s" % head,
+        "kind: %s" % kind,
+        "add_project: %s" % (add_id or "-"),
+        "line: %s" % line_text(sudo_line_argv(kind, add_id)),
+        "y_prompts: %d" % facts["y"],
+        "flow: %s" % facts["flow"],
+        "summary: %s" % facts["last"],
+    ]
+    text += ["differs: %s" % n for n in facts["differs"]]
+    text += ["sha256: %s  %s" % (shas[rel], rel) for rel in FILES]
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write("\n".join(text) + "\n")
+    os.replace(tmp, path)
+    return "\n".join(text) + "\n"
+
+
+def load_expect(path):
+    broken = lambda why: Stop(["止まりました。期待の file(%s)が読めない形です: %s" % (path, why),
+                              "何も打っていません。担当者へ知らせて、作り直してもらってください。"], 3)
+    try:
+        with open(path, encoding="utf-8") as f:
+            raw = f.read()
+    except FileNotFoundError:
+        raise Stop(["止まりました。期待の file が見つかりません: %s" % path,
+                    "何も打っていません。担当者へ知らせて、作り直してもらってください。"], 3)
+    except (OSError, UnicodeDecodeError) as e:
+        raise broken(str(e))
+    one, differs, shas = {}, [], {}
+    for n, line in enumerate(raw.splitlines(), 1):
+        if not line.strip() or line.startswith("#"):
+            continue
+        key, sep, val = line.partition(": ")
+        if not sep:
+            raise broken("%d 行目が「名: 値」の形でない" % n)
+        if key == "differs":
+            differs.append(val)
+        elif key == "sha256":
+            m = re.match(r"^([0-9a-f]{64})  (\S+)$", val)
+            if not m or m.group(2) in shas:
+                raise broken("%d 行目の sha256 の行が読めない" % n)
+            shas[m.group(2)] = m.group(1)
+        elif key in SINGLE:
+            if key in one:
+                raise broken("%d 行目の %s が 2 度ある" % (n, key))
+            one[key] = val
+        else:
+            raise broken("%d 行目に知らない名 %s がある" % (n, key))
+    miss = [k for k in SINGLE if k not in one]
+    if miss:
+        raise broken("足りない名: %s" % ", ".join(miss))
+    if one["format"] != "1":
+        raise broken("format が 1 でない")
+    if not re.match(r"^[0-9a-f]{40}$", one["head"]):
+        raise broken("head が 40 字の値でない")
+    if set(shas) != set(FILES):
+        raise broken("sha256 の対象の file が決まった 5 つと違う")
+    if not one["y_prompts"].isdigit():
+        raise broken("y_prompts が数でない")
+    m = SUMMARY_RE.match(one["summary"])
+    if not m:
+        raise broken("summary が preview-install の終わりの 1 行の形でない")
+    add_id = None
+    if one["kind"] == "add-project":
+        add_id = one["add_project"]
+        if not ID_RE.match(add_id):
+            raise broken("add_project の id が読めない")
+    elif one["kind"] == "reviewer":
+        if one["add_project"] != "-":
+            raise broken("kind が reviewer なのに add_project がある")
+    else:
+        raise broken("kind が読めない")
+    argv = sudo_line_argv(one["kind"], add_id)
+    if one["line"] != line_text(argv):
+        raise broken("sudo の行が、決まった形から作った行と違う(書き換えられたおそれ)")
+    if sorted(differs) != sorted(x for x in m.group(2).split(", ") if x and x != "-"):
+        raise broken("differs の行が summary の file の並びと合わない")
+    return {"head": one["head"], "kind": one["kind"], "add_id": add_id, "argv": argv, "line": one["line"],
+            "y": int(one["y_prompts"]), "flow": one["flow"], "summary": one["summary"],
+            "differs": sorted(differs), "shas": shas, "diffs": int(m.group(1))}
+
+
+# ---------------------------------------------------------------- prepare
+
+def cmd_prepare(path, add_id, even_if_same):
+    if add_id is not None and not ID_RE.match(add_id):
+        print("--add-project の id は小文字・数字・- だけです: %s" % add_id, file=sys.stderr)
+        return 4
+    try:
+        head, dirty = tree_state()
+        if dirty:
+            raise Stop(["予告を作れません。据え付けの file の作業木に未保存の変更があります:"] + ["  " + d for d in dirty] +
+                       ["清い状態にしてから作り直してください。"], 4)
+        shas = {rel: sha_of(rel) for rel in FILES}
+        facts = read_preview(add_id)
+        if facts["stops"] or facts["rc"] != 0:
+            raise Stop(["予告を作れません。preview-install が止まりました(終了コード %d):" % facts["rc"]] +
+                       ["  " + l for l in (facts["stops"] or [facts["last"]])] +
+                       ["打つ行はありません。先に原因を直してください。"], 4)
+        if facts["notes"]:
+            raise Stop(["予告を作れません。preview-install に note: の行が出ました。この道具は打つ順を決められません:"] +
+                       ["  " + l.strip() for l in facts["notes"]] + ["手で順を決めてから渡してください。"], 4)
+        if not facts["summary_ok"]:
+            raise Stop(["予告を作れません。preview-install の終わりの行が読めません: %s" % facts["last"]], 4)
+        if facts["flow"].startswith("first "):
+            raise Stop(["予告を作れません。先に鍵の境界の写し直しの行を打つ順で、この道具の決まった形に入りません。",
+                        "  flow: " + facts["flow"], "手で 2 本の行を順に渡してください。"], 4)
+        if facts["diffs"] == 0 and not even_if_same:
+            print("差がありません(diffs: 0)。打つ行は要らないので、期待の file は作りません。")
+            print("  " + facts["last"])
+            print("(run の前半だけを試したい時は --even-if-same を付けます。run は sudo を打たずに止まります)")
+            return 4
+        kind = "add-project" if add_id else "reviewer"
+        text = write_expect(path, kind, add_id, head, shas, facts)
+    except Stop as s:
+        for l in s.lines:
+            print(l)
+        return s.code
+    print("期待の file を書きました: %s" % path)
+    print(text, end="")
+    print()
+    print("打つ 1 行:")
+    print("  %s run %s" % (os.path.join("scripts", "factory", "install-guided"), path))
+    return 0
+
+
+# ---------------------------------------------------------------- run
+
+class Log:
+    def __init__(self):
+        self.parts = []
+
+    def say(self, text=""):
+        print(text)
+        sys.stdout.flush()
+        self.parts.append(text + "\n")
+
+    def raw(self, text):
+        self.parts.append(text)
+
+
+def stream(argv):
+    """Type argv with the terminal as stdin; show output at once; return (rc, text)."""
+    try:
+        p = subprocess.Popen(argv, cwd=REPO, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    except OSError as e:
+        msg = "%s を起動できません: %s\n" % (argv[0], e.strerror)
+        sys.stdout.write(msg)
+        return 127, msg
+    chunks = []
+    fd = p.stdout.fileno()
+    while True:
+        b = os.read(fd, 4096)
+        if not b:
+            break
+        chunks.append(b)
+        sys.stdout.buffer.write(b)
+        sys.stdout.buffer.flush()
+    p.wait()
+    return p.returncode, b"".join(chunks).decode("utf-8", "replace")
+
+
+def judge(text, rc):
+    """(passed, why). Passed = rc 0, exactly one RESULT: PASS, no RESULT: FAIL, and it is the last RESULT line."""
+    results = [l for l in text.splitlines() if "RESULT:" in l]
+    npass = sum(1 for l in results if "RESULT: PASS" in l)
+    if rc != 0:
+        return False, "終了コードが %d" % rc
+    if any("RESULT: FAIL" in l for l in results):
+        return False, "RESULT: FAIL が出た"
+    if npass != 1 or "RESULT: PASS" not in results[-1]:
+        return False, "RESULT: PASS が 1 つでなく %d 個" % npass
+    return True, ""
+
+
+def verify(exp, log):
+    # (a) tree and HEAD
+    head, dirty = tree_state()
+    if dirty:
+        raise Stop(["止まりました。据え付けの file の作業木に、予告の時に無かった変更があります:"] + ["  " + d for d in dirty] +
+                   ["何も打っていません(sudo は 0 回)。このまま担当者へ知らせてください。"])
+    if head != exp["head"]:
+        raise Stop(["止まりました。この作業木の版が、予告を作った時から動いています。",
+                    "  予告の時: %s" % exp["head"][:12], "  今: %s" % head[:12],
+                    "何も打っていません(sudo は 0 回)。担当者へ知らせて、予告を作り直してもらってください。"])
+    log.say("[1/3] 作業木は清く、版は予告と同じです(%s)。" % head[:12])
+    # (b) sha256
+    bad = []
+    for rel in FILES:
+        got = sha_of(rel)
+        if got != exp["shas"][rel]:
+            bad.append((rel, exp["shas"][rel], got))
+    if bad:
+        raise Stop(["止まりました。据え付ける file の sha256 が予告と違います:"] +
+                   ["  %s\n    予告: %s\n    今:   %s" % b for b in bad] +
+                   ["何も打っていません(sudo は 0 回)。担当者へ知らせてください。"])
+    log.say("[2/3] 据え付ける 5 つの file の sha256 は、予告と同じです。")
+    # (c) preview-install again
+    f = read_preview(exp["add_id"])
+    why = []
+    if f["stops"]:
+        why += ["予告の道具が STOP: を出しました: " + " / ".join(f["stops"])]
+    if f["rc"] != 0:
+        why.append("予告の道具の終了コードが %d(0 のはず)" % f["rc"])
+    if f["notes"]:
+        why.append("予告に無い note: の行が出ました: " + " / ".join(l.strip() for l in f["notes"]))
+    if f["last"] != exp["summary"]:
+        why.append("終わりの 1 行が違います\n      予告: %s\n      今:   %s" % (exp["summary"], f["last"]))
+    if f["differs"] != exp["differs"]:
+        why.append("差が出る file が違います\n      予告: %s\n      今:   %s" %
+                   (", ".join(exp["differs"]) or "(なし)", ", ".join(f["differs"]) or "(なし)"))
+    if f["flow"] != exp["flow"]:
+        why.append("flow の行(呼ぶ script と y の回数)が違います\n      予告: %s\n      今:   %s" % (exp["flow"], f["flow"]))
+    if why:
+        raise Stop(["止まりました。予告の道具を打ち直した出力が、予告と食い違います:"] + ["  - " + w for w in why] +
+                   ["何も打っていません(sudo は 0 回)。担当者へ知らせてください。"])
+    log.say("[3/3] 予告の道具を打ち直した出力も、予告と同じです。")
+    log.say("      %s" % exp["summary"])
+
+
+def finish(log, result_path, lines, ok):
+    log.say()
+    for l in lines:
+        log.say(l)
+    path = result_path if os.path.isabs(result_path) else os.path.join(REPO, result_path)
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as f:
+            f.write("install-guided run  %s\n\n" % now())
+            f.write("".join(log.parts))
+        print("担当者へ渡す出力: %s" % path)
+    except OSError as e:
+        print("(出力の file を書けませんでした: %s。上の画面の字を、そのまま担当者へ渡してください)" % e)
+
+
+def cmd_run(path, dry_run, result_path):
+    log = Log()
+    try:
+        exp = load_expect(path)
+        log.say("期待の file: %s" % path)
+        verify(exp, log)
+        if dry_run:
+            log.say()
+            log.say("(--dry-run) ここまでで予告と同じでした。sudo は打ちません。打つはずの行:")
+            log.say("  " + exp["line"])
+            finish(log, result_path, ["結果: 予告どおりです(sudo は 1 度も打っていません)。"], True)
+            return 0
+        if exp["diffs"] == 0:
+            raise Stop(["止まりました。予告は「差が無い」です。据え付ける物が無いので、sudo は打ちません。",
+                        "(何も打っていません)"])
+    except Stop as s:
+        finish(log, result_path, s.lines, False)
+        return s.code
+
+    log.say()
+    log.say("これから次の行を打ちます(sudo のパスワードを聞かれることがあります):")
+    log.say("  " + exp["line"])
+    log.say("この先で、一覧が出たあとに y の問いが出ます。問われるのは %d 回のはずです。" % exp["y"])
+    log.say("一覧を読み、予告に無い差があるか、%d 回を超えて問われたら、y ではなく n を打って止め、担当者へ知らせてください。" % exp["y"])
+    log.say("y は私(この script)は打ちません。あなたが自分で答えます。")
+    log.say()
+    outcome = []
+    try:
+        rc, text = stream(exp["argv"])
+        log.raw(text)
+        ok1, w1 = judge(text, rc)
+        outcome.append(("据え付けの行", ok1, w1))
+        log.say()
+        log.say("--- 打った後の確かめ(2 本) ---")
+        for argv in CHECK_ARGV:
+            log.say("  " + line_text(argv))
+            rc, text = stream(argv)
+            log.raw(text)
+            ok, w = judge(text, rc)
+            outcome.append((os.path.basename(argv[2]) + " --check", ok, w))
+    finally:
+        log.say()
+        log.say("  " + line_text(SUDO_K))
+        rc, text = stream(SUDO_K)
+        log.raw(text)
+        outcome.append(("sudo -k(許しの打ち消し)", rc == 0, "終了コードが %d" % rc))
+    summary = []
+    allok = all(o[1] for o in outcome)
+    if allok:
+        summary.append("結果: 済みました。")
+    else:
+        summary.append("結果: 止まりました。次が通りませんでした(据え付けの行を打った後なら、写しの一部は置かれたままです)。")
+    for name, ok, why in outcome:
+        summary.append("  %s %s%s" % ("○" if ok else "×", name, "" if ok else "  ← " + why))
+    if allok:
+        summary.append("確かめの 2 本は、どちらも RESULT: PASS が 1 つでした。sudo の許しは打ち消しました。")
+    else:
+        summary.append("次へ進まず、画面の出力と下の出力の file を、そのまま担当者へ渡してください。")
+    finish(log, result_path, summary, allok)
+    return 0 if allok else 2
+
+
+# ---------------------------------------------------------------- main
+
+def usage():
+    print(__doc__.split("\n\n")[0] + "\n", file=sys.stderr)
+    print("usage: install-guided prepare EXPECT_FILE [--add-project ID] [--even-if-same]\n"
+          "       install-guided run EXPECT_FILE [--dry-run] [--result FILE]", file=sys.stderr)
+    return 4
+
+
+def main(argv):
+    if len(argv) < 2 or argv[0] not in ("prepare", "run"):
+        return usage()
+    mode, path, rest = argv[0], argv[1], argv[2:]
+    if path.startswith("-"):
+        return usage()
+    if mode == "prepare":
+        add_id, same = None, False
+        while rest:
+            a = rest.pop(0)
+            if a == "--add-project" and rest:
+                add_id = rest.pop(0)
+            elif a == "--even-if-same":
+                same = True
+            else:
+                return usage()
+        return cmd_prepare(path, add_id, same)
+    dry, result = False, DEFAULT_RESULT
+    while rest:
+        a = rest.pop(0)
+        if a == "--dry-run":
+            dry = True
+        elif a == "--result" and rest:
+            result = rest.pop(0)
+        else:
+            return usage()
+    return cmd_run(path, dry, result)
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main(sys.argv[1:]))
+    except KeyboardInterrupt:
+        print("\n中断しました。", file=sys.stderr)
+        sys.exit(130)

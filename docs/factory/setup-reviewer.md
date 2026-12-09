@@ -55,6 +55,44 @@ CI の照らし(`ci-attest`)を足す打ち直しと必須は、この表の後�
 4. `STOP:` の行が出たら(権限などで読めぬ file があれば)、その旨を打つ行にそのまま書き、殿の判じを仰ぐ。権限で読めぬ file は `STOP:` の行と `unreadable: N  -> cannot foretell` が出て終了コード 3 で止まる(同じと見なさぬ)ので、予告は出ぬ。鍵や値の file(内部語の一覧)は中身を読まず、出力の `not compared:` の行に名だけが出る(差の有無は予告できぬ。`y` の数には響かぬ)。予告できぬ file を「同じ」と書かない。
 5. 予告を作ってから殿が打つまでの間に、本陣の main が動いた(`git log -1 --format=%h` が予告の時と違う)・据え付け先が動いた時は、**打つ前に道具を打ち直し**、出力を貼り替える。
 
+### 殿の手を 1 行にまとめる(`install-guided`)
+
+上の 1〜5 を殿が数行ずつ打って目で比べる代わりに、`scripts/factory/install-guided` が行う。包むだけで、据え付けの script・sudoers・登録簿は変えず、`sudo` で打つ行も今の紙の行(据え付けの 1 行・`--check` の 2 本・`sudo -k`)だけ。新しい `sudo` の許しは要らぬ。
+
+**陣の側(`sudo` なし)**: 行を作る時に、期待の file を作る。`<期待の file>` は追われぬ所(例 `.work/cmdNNN/expect.txt`)に置く。
+
+```bash
+cd ~/projects/multi-agent-shogun
+scripts/factory/install-guided prepare <期待の file> [--add-project <id>]
+```
+
+- 据え付けの file の作業木が清くないと作らぬ。書くのは、今の HEAD・据え付ける 5 つの正本の sha256(`setup-key-boundary.sh`・`setup-reviewer.sh`・`issue-token`・`git-credential-shogun-factory`・`config/projects.yaml`)・`preview-install` の `flow:` の行と終わりの 1 行と差が出る file・打つ `sudo` の行。
+- 作らぬ時(終了コード 4): `preview-install` が `STOP:` を出した・`note:` の行が出た(打つ順を手で決める)・`flow:` が `first …`(写し直しの行を先に打つ形。この道具の形に入らぬ)・差が無い。差が無い時だけ、`--even-if-same` で作れる(`run --dry-run` の試しのため。`run` は差が無い期待では `sudo` を打たず止まる)。
+- 打つ `sudo` の行は 2 形だけ: `--add-project <id>` を付けた時は `sudo bash scripts/factory/setup-key-boundary.sh --add-project <id>`、付けぬ時は `sudo bash scripts/factory/setup-reviewer.sh '/nonexistent/review.pem'`。期待の file の `line:` の字は読む時に同じ形から作り直した字と比べ、違えば止まる(`run` は file の字を実行せぬ)。
+- 殿へ渡す紙は、この 1 行と、止まった時の見方だけ。手本は `queue/reports/cmd430_lord_one_line_sample.md`。
+
+**殿の側(1 行)**: エージェントの pane の外の端末で。
+
+```bash
+cd ~/projects/multi-agent-shogun && scripts/factory/install-guided run <期待の file>
+```
+
+順に比べ、**1 つでも外れれば `sudo` を打たずに止まる**(終了コード 1。期待の file が無い・壊れていれば 3)。
+
+| 順 | 比べる物 | 外れの例 |
+| --- | --- | --- |
+| 1 | 据え付けの file(`scripts/factory`・`config/projects.yaml`)の作業木が清いこと。HEAD が期待と同じこと | 未保存の変更・別の commit |
+| 2 | 5 つの正本の sha256 が期待と同じこと | 中身が変わった |
+| 3 | `preview-install` を打ち直し、終了コード 0・`STOP:` と `note:` の行が無い・`flow:` の行・終わりの 1 行・差が出る file が期待と同じこと | `y` の数が増えた・差の file が違う |
+
+揃えば、期待の file に書かれた行を打つ。**`y` の問いには殿が自分で答える**(script は `y` を打たず、`sudo` に何も流さぬ)。打つ前に「`y` は N 回のはず。N を超えて問われたら `n` を打て」を出す。打った後に `setup-key-boundary.sh --check` と `setup-reviewer.sh --check` を打ち、それぞれ `RESULT: PASS` が 1 つだけで `RESULT: FAIL` が無いことを数え、最後に必ず `sudo -k` を打つ(途中で止まっても打つ)。
+
+終わりに「済みました」か「止まりました」と訳を平易な日本語で数行出し、同じ字と生の出力を結果の file に残す。既定の路は `.work/install-guided/last-run.txt`(追われぬ所。`--result <file>` で替えられる)。止まった時は、画面の字と結果の file を陣へ渡す。
+
+- `--dry-run` を付けると、上の 1〜3 だけを比べ、`sudo` を 1 度も打たず、打つはずの行を出して終わる(前半だけの試し)。
+- 止まった時の見方: 「作業木に予告の時に無かった変更」「版が動いた」「sha256 が違う」「終わりの 1 行が違う」は、どれも**打たずに陣へ知らせる**。陣が予告を作り直す。`y` の問いが予告の回数を超えた時、一覧に予告に無い差があった時は、`n` を打つ。
+- 試験は `tests/factory/install_guided.bats`(偽の `sudo`・偽の `preview-install`・偽の据え付けの script。合えば行が打たれる・外れれば打たれず止まる・`y` を代わりに打たぬ)。
+
 ## 1. L1: 審の App の新しい秘密鍵(画面の Claude)
 
 - 手: GitHub の App `shun2580-factory-reviewer` の設定の「Private keys」で、新しい鍵を作る(本人確認が出れば殿)。`.pem` が 1 つ落ちる。**試しの鍵はまだ消さない**(消すのは L4)。

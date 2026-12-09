@@ -276,6 +276,8 @@ scripts/seo_qc.sh
 !tests/factory/schedule_watch_fixtures/make-data.py
 !scripts/factory/preview-install
 !tests/factory/preview_install.bats
+!scripts/factory/install-guided
+!tests/factory/install_guided.bats
 
 
 # SayTask (sample template only, not actual data)
