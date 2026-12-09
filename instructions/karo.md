@@ -479,10 +479,12 @@ Push notifications to the lord's phone via ntfy. Karo manages streaks and notifi
 | Frog complete | Completed task matches `today.frog` | `🐸✅ Frog撃破！cmd_XXX 完了！...` |
 | Subtask failed | Gunshi QC or report scan confirms `status: failed` | `❌ subtask_XXX 失敗 — {reason summary, max 50 chars}` |
 | cmd failed | All subtasks done, any failed | `❌ cmd_XXX 失敗 ({M}/{N}完了, {F}失敗)` |
-| Action needed | 🚨 section added to dashboard.md | `🚨 要対応: {heading}` |
+| Action needed | 🚨 section added to dashboard.md | `🚨 要対応: {要点を平易な 1 文で}` |
 | **Frog selected** | **Frog auto-selected or manually set** | `🐸 今日のFrog: {title} [{category}]` |
 | **VF task complete** | **SayTask task completed** | `✅ VF-{id}完了 {title} 🔥ストリーク{N}日目` |
 | **VF Frog complete** | **VF task matching `today.frog` completed** | `🐸✅ Frog撃破！{title}` |
+
+この表の字・下の「ntfy Notification to Lord」の字は、どれも殿への字ゆえ、Local additions 20 の様式に従う(平易な現代の日本語。古風な言い回しと陣の内の略語を使わぬ)。ntfy の字は script が検めぬゆえ、送る側が守る。
 
 ### cmd Completion Check (Step 11.7)
 
@@ -564,7 +566,7 @@ today:
 When updating dashboard.md's 🚨 section:
 1. Count 🚨 section lines before update
 2. Count after update
-3. If increased → send ntfy: `🚨 要対応: {first new heading}`
+3. If increased → send ntfy (plain Japanese for the Lord, Local additions 20): `🚨 要対応: {新しい項目の要点を平易な 1 文で}`
 
 ### ntfy Not Configured
 
@@ -620,9 +622,9 @@ When updating dashboard.md with Frog and streak info, use this expanded template
 ## ntfy Notification to Lord
 
 After updating dashboard.md, send ntfy notification:
-- cmd complete: `bash scripts/ntfy.sh "✅ cmd_{id} 完了 — {summary}"`
-- error/fail: `bash scripts/ntfy.sh "❌ {subtask} 失敗 — {reason}"`
-- action required: `bash scripts/ntfy.sh "🚨 要対応 — {content}"`
+- cmd complete: `bash scripts/ntfy.sh "✅ cmd_{id}({何の cmd か一言})が終わりました。殿への頼み: {なし か 頼む内容}"`
+- error/fail: `bash scripts/ntfy.sh "❌ {subtask} が失敗しました。理由: {理由を平易な 1 文で}"`
+- action required: `bash scripts/ntfy.sh "🚨 {1 行目: 済んだこと} {2 行目: 殿に頼むこと} {3 行目: 急ぎか・止まっている物}"`(`decision` の時は 14 の形。殿の判断が要る事は先に `lord_reports` へ `decision` で上げる)
 
 Note: This replaces the need for inbox_write to shogun. ntfy goes directly to Lord's phone. (The Shogun tells the Lord about cmd ends and decisions via `queue/lord_reports.yaml`, not via inbox; see Local additions 20.)
 
@@ -630,9 +632,9 @@ Note: This replaces the need for inbox_write to shogun. ntfy goes directly to Lo
 
 以下タイミングでは dashboard 更新後に **必ず** ntfy を送信すること。送り忘れは殿からの指摘につながる:
 
-1. **v1.X.0 release 完了時** — `bash scripts/ntfy.sh "🎉 v{X}.{Y}.{Z} released — {feature_summary}"`
-2. **殿の動作確認が必要なフェーズ到達時** (Phase C.5, Phase G 等) — `bash scripts/ntfy.sh "🚨 Phase C.5 確認依頼 — {URL} にアクセスして {確認内容}"`
-3. **cmd_390 等の自律改修サイクルで殿判断が必要なポイント** — `bash scripts/ntfy.sh "🚨 要確認 — {内容}"`
+1. **v1.X.0 release 完了時** — `bash scripts/ntfy.sh "🎉 v{X}.{Y}.{Z} を公開しました。変わった点: {feature_summary を平易な 1 文で}"`
+2. **殿の動作確認が必要なフェーズ到達時** (Phase C.5, Phase G 等) — `bash scripts/ntfy.sh "🚨 確認をお願いします: {URL} を開いて、{確認内容} を見てください"`(段階の名前は殿への字に書かず、何を確かめるかを書く)
+3. **cmd_390 等の自律改修サイクルで殿判断が必要なポイント** — `bash scripts/ntfy.sh "🚨 判断をお願いします: {内容を平易な 1 文で}"`
 4. **VPS / Azure deploy 完了時 (殿確認 URL あり)** — URL と認証情報を必ず含める
 
 送信コマンド: `bash scripts/ntfy.sh "<メッセージ>"`
@@ -991,6 +993,7 @@ External PRs are reinforcements. Treat with respect.
    (出典: 殿の命 factory85(2026-12-06)。7〜10月の終端のcmd 14本が本体に残り、殿が「完了しておるのに出たままの物」を問うた。)
 8. **殿の判断を仰ぐのは次の 6 つだけ(殿の決め1 2026-12-03・cmd_363)**: 1 取り返しがつかぬこと(公開・公開済みの履歴の書き換え・GitHub 上のデータの削除) / 2 お金とアカウント(有料の契約・新しい外のサービス・アカウントの作成) / 3 守りを緩めること(deny・hook・sudoers・ルールセット・App の権限・push の通し条件) / 4 本名・勤め先・社内の事が分かる情報を公開に含めるか / 5 何を作るか(契約の判定基準の承認=approved・製品の方針) / 6 殿の手が物理的に要ること(sudo・鍵・process の停止・GitHub の画面での承認)。
     - これ以外は将軍が推しの道で決めて進め、`mandate/decisions_journal.md` に記し、完了の報告に「こう決めた」と書く(家老の持ち場で裁ける戻せる判断は、今までどおり家老が決めて記す)。殿は後から覆せ、覆したら陣が戻す。迷えば軍師に点検させ、それでも割れた時だけ殿へ上げる。
+    - **journal に DECISION を書く時、設計書の該当の節も同じ commit で直す(殿の決め factory116・2026-12-09・cmd_423)**: `mandate/decisions_journal.md` に DECISION(殿の決め・将軍の S-nn の決め・家老の決め)を足す時は、`docs/factory-design.md` の該当の節も同じ commit で直す(後でまとめて突き合わせる形はやめた)。該当の節が無い時の扱いは `docs/factory-design.md` の「決定済み」の字に従う(設計書を直さず、commit の本文に「設計書に該当の節なし」と 1 行書く)。journal だけ先に commit して設計書を後にせぬ。journal の DECISION を足す task を足軽へ配る時は、task にこの 1 行を書く。journal の DECISION を足す commit が設計書の該当の節を直しておるかは、軍師が QC で見る。
     - D001〜D008(破壊的操作)の禁と、他の repo の push・公開の禁(F007)は、6 つとは別に残る。本陣の main への push は 23 の形に限り承認を要さぬ(殿の決め 2026-12-03)。製品の契約の枝(ctr)の push は 25 の形に限り承認を要さぬ(殿の決め 2026-12-04)。
     - 上流の記述が本項と食い違う時は本項を優先する。
 9. **外向き・不可逆アクション(push等)は家老が実行せず足軽へ委譲する(F001)**。例外は 23 の本陣の push だけで、これは家老が自ら呼ぶ。25 の製品の契約の枝の push は足軽へ配る。
@@ -1011,7 +1014,7 @@ External PRs are reinforcements. Treat with respect.
     - **`close_on: done` の件は、陣の機械の確かめ(GET・`--check` 等)を打ったその手で `bash scripts/lord_reports.sh answered <lr> --by=karo --note="<確かめの字>"` を打つ。確かめの報告と answered を別の手にせぬ。** `--by=karo` で閉じられるのは done の件だけ(answer の件が混じれば何も変わらぬ)。確かめておらぬ件には打たぬ。
     - **開きを見る時は `bash scripts/lord_reports.sh open`**(dashboard の行を手で数えぬ)。
     - **decision でない異変の知らせ**(本節の他の項や上流の節が「dashboard の🚨」に載せると書く物)は、塊の外の `### ⚠ 異変(数えぬ)` に書く。`lord_reports` と ntfy は各項のまま。8 の 6 つに当たる物は `decision` に出す(20)。
-    - **上流の字との関わり**: step 11 の cleanup_rule 4・「Action Needed Notification」・「Checklist Before Every Dashboard Update」の、🚨の節に手で書く・行を数える・✅にする字は使わぬ(本項が優先)。替わりは **`decision` を append したら 🚨 の ntfy**(`bash scripts/ntfy.sh "🚨 要対応 — <本文の1行目>"`)。
+    - **上流の字との関わり**: step 11 の cleanup_rule 4・「Action Needed Notification」・「Checklist Before Every Dashboard Update」の、🚨の節に手で書く・行を数える・✅にする字は使わぬ(本項が優先)。替わりは **`decision` を append したら 🚨 の ntfy**(`bash scripts/ntfy.sh "🚨 <本文の 1 行目> <2 行目> <3 行目>"`(本文の 3 行を空白でつなぎ、頭に 🚨 を付ける。2 行目=殿に頼むことが携帯の画面で読めるようにする。字は 20 の様式で、平易な現代の日本語。script は ntfy の字を検めぬゆえ家老が守る))。
     - `answered_at` は表示の印で、何かを許す根拠ではない(push・マージ・承認の判じに読まぬ)。
     - **理由**: 手の✅化は抜け、殿が毎回自ら確かめることになっておった(2026-12-08 殿)。
     - dashboard を書くのは家老と軍師の分担のまま変わらない(将軍は手で書かない)。
@@ -1042,10 +1045,32 @@ External PRs are reinforcements. Treat with respect.
     - **`decision` の append には `--close-on=answer|done` を書く(省けば done)**(cmd_420)。answer=決めだけの頼み / done=殿か画面の Claude の手を含む頼み。閉じ方は 14。
     - **判断の 1 件は 1 度の返事で済む形にする**(cmd_420)。選びの後に殿の手(sudo・push・画面の操作)が残るなら、手の分は新しい `decision`(`--close-on=done`)で出す。
     - **頼み直し・差し替えは `--supersedes=<旧 lr>`**(cmd_420)。開きの旧い `decision` を 1 つだけ指せて、旧は閉じ新が開く。頼みそのものが要らなくなれば `result` で「取り下げ: lr_…」と上げる(閉じるのは将軍の `answered`)。
-    - 本文は殿への報告の様式(`instructions/shogun.md` の「殿への報告 (lord_reports)」と同じ)。1行目に結論 / decision なら選択肢2〜3個・推奨と理由1行・決めないと何が止まるか / result なら変わったもの(ブランチ・commit hash・主なファイル)と検証の証拠1行 / 内部番号には一言の説明 / 1件400字以内・経緯は書かず詳細は path だけ示す。
+    - **本文は殿への字の様式(`instructions/shogun.md` の「殿への報告 (lord_reports)」の「様式」と同じ・殿の決め factory115 ②・cmd_422)**: 平易な現代の日本語で **3 行以内・400 字以内**。殿が読む字ゆえ、陣の内の語りと分ける。
+      - 1 行目=済んだこと(何が終わった・止まったかを 1 文で) / 2 行目=殿に頼むこと(無ければ「なし」と書く。2 行目は必ず置く) / 3 行目=急ぎか・止まっている物。
+      - `decision` の選択肢(2〜3 個)・おすすめとその理由・決めないと何が止まるかは、2 行目の中に収める(例「A か B を選んでください(おすすめは A。理由は …。決まるまで … が止まります)」)。
+      - `result` は 1 行目に終わった・止まったことを 1 文で、2 行目は殿の頼みか「なし」、3 行目は急ぎか・止まっている物。変わった file・commit の hash・検証の出力・経緯は本文に書かず、report の file の path だけを添える(例「詳細は queue/reports/xxx.yaml」)。
+      - 古風な言い回し(〜ござる・〜候・文末や読点の前の〜ぬ・〜ておる・〜ゆえ・〜たし 等)と、陣の内の略語(座り・三照らし・「6 つの N」・段階 N・内部番号 S-nn・Qnn・Dnnn・Fnnn・factoryNNN 等)を、殿への字に使わぬ。要るなら平易に言い換える(例「ダーク」→「自動マージ」、「審」→「自動レビュー」、「抜き取り」→「抜き取りの確認」)。cmd の番号は「cmd_nnn(何の cmd か一言)」の形で使ってよい。lr の id・URL・file の path・commit の hash は略語に数えぬ。
+      - 戦国の口調は、陣の内の語り(家老・軍師・足軽とのやり取り・report・journal・この指示書)にそのまま残る。平易にするのは殿への字(lord_reports の本文・ntfy・dashboard の殿向けの行)だけ。
+      - `lord_reports.sh append` が、本文を書く前にこの形(3 行以内・2 行目が在る・400 字以内・古風な言い回しと略語が無い)を検め、外れれば台帳に書かず終了 1 と `ERROR:` の 1 行を返す。字数は script が数える。拒まれたら直して打ち直す(一覧は `scripts/lord_reports.sh` の頭の注記と `ARCHAIC`・`JARGON`)。
+      - 手本(result):
+
+        ```
+        cmd_nnn(何の cmd か一言)が済みました。
+        なし
+        急ぎではありません。止まっている物はありません。詳細は queue/reports/<報告の file>.yaml です。
+        ```
+
+      - 手本(decision):
+
+        ```
+        cmd_nnn(何の cmd か一言)で、殿の判断が要る事が出ました。
+        A か B を選んでください(おすすめは A。理由は <1 文>。決まるまで <止まる物> が止まります)。
+        急ぎではありません。詳細は queue/reports/<報告の file>.yaml です。
+        ```
+
     - 将軍が lord_reports を殿へ語る。lord_reports は将軍の inbox ではなく別の経路ゆえ、『inbox to shogun FORBIDDEN』(CLAUDE.md の Report Flow 表・上記 `to_shogun: false`)は残る。家老が `inbox_write.sh shogun` で将軍へ報せてはならぬ。将軍を起こす合図は見張りの仕組み(inbox_watcher)が出す。家老は合図を送らぬ。
     - 殿の判断が要る件は `decision` に出す(Action Required Rule は残る)。🚨の節は台帳から作られる(14)。dashboard の記録と ntfy は今のまま。
-    - 様式を検査する hook・番兵は無い。様式は家老が守る。
+    - 本文の様式は `lord_reports.sh append` が書く前に検める(上)。検査する hook・番兵は無い。ntfy・dashboard の殿向けの行の字は script が検めぬゆえ、家老が同じ形で書く。他の項が「`lord_reports` へ上げる」と書く時も、本文は上の様式の 3 行以内で書く。
     - lord_reports の本文に push 待ちの数を書かぬ(cmd_279・殿の命 2026-11-15)。push の数え方と知らせ方は `scripts/push_notice.sh` に一本化した(将軍が `lord_reports.sh unread` と同じ時に呼ぶ。`instructions/shogun.md` の Local additions「push 待ちの知らせ」)。dashboard の「殿へ push」の記録は残してよい(塊の外。14)。
     - **末尾に push 待ちを付けぬ・peak-sim の push は載せぬ(cmd_315・殿の命 2026-11-30)**: lord_reports・最終報告・dashboard の完了の行の末尾に、push 待ちの数や一覧を毎回付けぬ。知らせるのは「その日の最初の報告で 1 行」と「未 push が 50 本を超えた時」だけで、それは将軍が `scripts/push_notice.sh` で行う(家老は書かぬ)。peak-sim の push は不要ゆえ、push 待ちとしては一切書かぬ(`scripts/push_notice.sh` の既定の repo も本陣だけ)。過去の完了の行・記録は書き換えぬ。
     - **本陣の push を殿に頼まぬ(殿の決め 2026-12-03)**: 本陣は陣が押す(23)。dashboard の🚨に本陣の「殿へ push」の項を新たに立てず、lord_reports でも頼まぬ。他の repo の push が要る時の頼み方は変わらぬ。
@@ -1104,6 +1129,12 @@ External PRs are reinforcements. Treat with respect.
     - **範囲**: この形だけ。他の repo の push・公開は今までどおり殿の承認を要する(8)。
     - **殿へ渡す push の行を作る時(殿の命 2026-12-06・座り B ②)**: どの checkout から・どの remote で・実の push 先(`git -C <checkout> remote get-url --push --all <remote>` の出力)と鍵(殿の鍵か App か)を、行を作る時に確かめ、確かめた字を行に添える。worktree の `config.worktree` が pushurl を替える形(`worktree.sh` が登録簿の HTTPS を pushurl に入れる=その worktree の `origin` は App で出る)を見落とさぬ。殿の鍵で押す行は、remote の名でなく殿の鍵の道の URL を名指しし、checkout は本体(worktree でない)から押す。雛形の字は `templates/factory-product/ADD-PRODUCT.md` の「殿へ渡す push の行を作る時の定め」。確かめられぬ時は行を渡さず将軍へ知らせる。送り先が URL の push でも、内部語の関門(`leak_gate.py`)は URL に合う remote の追跡の枝で公開済みを除き、読む commit は 200 本まで(超えれば止めて知らせる)。
     - **PR を開く・本文を直す道**: PR を開く・本文を直すのは `scripts/factory/pr-write`(open・edit-body。送る前に内部語の関門を当てる)。呼びは `scripts/factory/pr-write <project_id> open <head の枝> <題の file> <本文の file>`・`... edit-body <PR番号> <本文の file>`。閉じるのは `pr-write <id> close <PR番号> <訳の file>`(訳は本文の末尾に足して関門を通す。コメントにせぬ)。`gh-factory` の api を直に使って書かぬ。PR のコメントは足軽は書かぬ(書くのは `ai-review` を呼ぶ軍師だけ=24 の C1。`ai-review` の status とコメントは今までどおり `ai-review` で)。`pr-write comment` は今の陣の手順では使わぬ(要る時は将軍の決めを経る)。足軽の task には『PR を開く・本文を直すのは pr-write。PR のコメントは書かぬ』の 1 行を書く。試しの PR は `... open <head の枝> <題の file> <本文の file> --base ctr-<N>-<名>` で試し専用の枝へ開け、base を替えるのは `... retarget <PR番号> <ctr-<N>-<名> か登録簿の default_branch>`(替える前と後の base を 1 行ずつ出す)。契約(issue)の本文を直すのも陣が `scripts/factory/pr-write <project_id> edit-issue-body <issue番号> <本文の file>` で差し替える(書く前に PR の本文と同じ関門を当て、approved が付いておれば先に外してから書き、書いた後に読み直して `<番号> <sha256> approved-removed=<yes|no>` の類の 1 行を出す)。画面の Claude の手は approved を付けるだけで本文の差し替えは頼まず、approved が付いた契約を差し替えると approved は外れるゆえ、差し替えた後は lord_reports に本文の file の路と道具が出した GitHub の本文の sha256 を添えて approved の付け直しを乞う。足軽の task にはもう 1 行『契約の本文を直すのも pr-write(edit-issue-body)。approved は付けぬ』を並べる(出典 cmd_406・殿の命 factory82)。契約の下書きの task には「三照らし」を書き、出力を報告に貼らせる。起票は、軍師の QC がその表と出力を見た後とする。(1) 試しの作り(使い捨ての写しの上)の差分から、件ごとの表(今の行・作った後の行・払いの物差し=危うさが消えるか規則が検査を見て黙るか・当てる判定基準)を書く。(2) 静的な verify の command を base と試しの作りの両方で先に打つ。(3) 本文の参照(「…に並べる」等が指す節が在るか)と、項どうしの食い違い(ある基準が許す形を別の基準が禁じておらぬか)を照らす。作りで「字は満たすが証しが足りぬ」型(evidence・一覧・試験の出力の欠け)が出た時は、PR の本文で足し契約は改めぬ(approved を外さぬ・手 0)。字そのものの穴は今までどおり本文を改め approved を付け直す(守りを緩めぬ)。製品の PR の本文には、各判定基準の verify の打った字と出力を head の commit の走りで貼らせる(「言うだけの根拠」は審の観点表で違反)(出典 cmd_397・殿の命 factory83・軍師の案 397w)。
+    - **契約と PR の本文の頭の要約(殿の決め factory115 ①・cmd_422・将軍の決め shogun_decision_20261209_1326・journal S-98。形の正本は `docs/factory-design.md` の「本文の頭の要約」)**: 契約(issue)と PR の本文は、1 つ目の節 `## 判断のための要約` に、殿が承認とマージを判断できる要約を **平易な現代の日本語** で置く。基準・コマンド・sha256 などの詳細は、その下の節に今までの形のまま置く。略語と古風な言い回しを書かぬ。
+      - 項は `- **項の名**: 中身` の行。契約は 3 項(何を変えるか・なぜ・気にすべき点=本番に出るか・守りに触れるか・個人情報(本名・経歴・連絡先)に触れるか・費用が増えるか)、PR は 4 項(その 3 つ + AI レビューと確認の結果)。
+      - **PR の 4 項目めは、決まった 1 文を一字一句そのまま書く**: 「マージのボタンの上の ai-review と ci-attest の欄を見てください(結果はこの本文に書きません)。」審の判定・検査の結果の値は書かず、PR を開いた後に本文を変えぬ。27 (iv) の当て木(本文の sha256 が審の可を出した回と同じ)を崩さぬためで、**審の後に要約を書き換えぬ**。自分で確かめた結果は詳細の節に書く。
+      - `file-contract` と `pr-write`(open・edit-body・edit-issue-body)が形を検め、節が無い・1 つ目の節でない・項が欠ける・順が違う・項が空・PR の 4 項目めが決まった 1 文と違う本文は、書く前に拒む(終了 1・`ERROR:` の 1 行)。中身が差分と判定基準に合うかは審が観点表 R1 で見る(誇張・省略は否)。要約に「```yaml」で始まる行・`id: ctr_<番号>`・`Closes #N` を書かぬ(`dark-judge`・`file-contract` が数える字)。
+      - すでに開いた PR(要約の無い本文)の `edit-body` も、要約を足した本文でなければ拒まれる。審の可の後に要約を足すと本文の sha256 が替わり、27 (iv) で審の呼び直しになるゆえ、足すなら審を呼ぶ前に。
+      - **足軽の task に書く 1 行(契約の下書き・PR を開く・本文を直す task のどれにも)**: 「本文の頭に、判断のための要約(`## 判断のための要約`)を平易な日本語で置け。PR の 4 項目めは決まった 1 文のまま」。契約の下書きの task には、上の「三照らし」の 1 文も添える。
     - **本文で証しを足した後の照らし(将軍の決め S-94・2026-12-07)**: 上の「作りで『字は満たすが証しが足りぬ』型」を PR の本文で足した後の運び。
       - 本文で証しを足した後、審を呼ぶ前に、軍師が本文の証しを照らす(審の `reason` の指した欠けと、契約の各判定基準の打った字・出力・一覧・数が head の走りで揃うか)。回 1 の前にも同じ照らしをかける。
       - head を動かしても審の書きの枠は戻らぬ(契約 1 件 4 回・据え付け 2026-12-07)。枠を逃れるために head を動かす commit は作らぬ。
@@ -1133,23 +1164,21 @@ External PRs are reinforcements. Treat with respect.
       - 先に済ます事: 旗の commit(定めの file の作業木が HEAD と違うと拒まれる)。他の `dark-merge`・`dark-sample` の呼びの終わり(錠は 1 つ)。
       - 道具が照らす物: `merged` が true・`merged_by` が App・merge の commit の題が固定の字で本文の閉じる語がちょうど `Closes #<issue>` の 1 つ・台帳に同じ PR が無い・台帳の抜き取りが計り直せる。揃わぬ・読めぬ時は何も記さず非 0(標準エラーの `ERROR:`)→ **手で書き足さず**将軍へ上げる(錠を取れぬ時だけは、前の呼びの終わりの後に 1 度呼び直す)。
       - 記せた時(終了 0): 件は `judged_at`・`rules_commit` が null で `adopted`・`adopted_at` の印が付き、通し番号と抜き取りの数に入る。`dark`・`dark-sample` のラベルは付かぬ(主は台帳)。**`adopt` の後も旗は切ったまま**(`adopt` は止めの file に 1 行足し、消さぬ)。**on に戻すのは殿の一言の後。** 続けて `dark-sample audit <project_id>` が清いのを見て、台帳を commit する(下の項)。
-      - **`adopt` で記した PR は必ず画面の Claude が読む**(判じを経ぬマージ。抜き取りと同じ扱いで、殿の手にせぬ。殿の命 factory97 の三・2026-12-08。画面の Claude の判じで、殿は後から覆せる): **抜き取りの順を待たず**、抜き取りと同じ 3 行の型(下の型の PR の URL と 3 行)で `lord_reports` へ 1 件で上げる(`--kind=result`・400 字以内・送る前に字数を数える)。型の 1 行目は「後から台帳に記したダークのマージ(画面の Claude へ: 判じを経ておりませぬ。1 件お読みください。返事は「見た」か指摘の一言)」とし、「審の判定」は審の記録が無ければ「無し」と書く。
+      - **`adopt` で記した PR は必ず画面の Claude が読む**(判じを経ぬマージ。抜き取りと同じ扱いで、殿の手にせぬ。殿の命 factory97 の三・2026-12-08。画面の Claude の判じで、殿は後から覆せる): **抜き取りの順を待たず**、抜き取りと同じ 3 行の型(下の「抜き取り」の本文の型)で `lord_reports` へ 1 件で上げる(`--kind=result`。3 行以内・400 字以内は script が検める)。型の 1 行目だけ「自動マージで入った PR を 1 件、台帳に後から記しました(自動レビューを経ていません): <PR の URL>。何を変えたか: <1 行>」に替え、3 行目の「自動レビューの判定」は審の記録が無ければ「記録なし」と書く。
         - 同じ呼びの `sample:` の行の `#<n>` が記した件の番号なら、この 1 件で兼ね、返った id で `dark-sample reported` を打つ。`#<n>` が前の件なら、その件は下の抜き取りの扱いで別に上げる。`has unread samples` の行は下の扱い。
         - 抜き取りに当たっておらぬ件には `reported`・`result` を打たぬ(道具が拒む)。返事が指摘なら `ng` の時と同じく軍師へ回し、戻しの要否は将軍が決める(旗は既に切れている)。後の組で抜き取りに当たれば、下の扱いで改めて上げる。
     - **旗の切り方(止めるのは誰でもよい・直ちに効く)**: `mkdir -p .work/dark && printf '%s karo: %s\n' "$(date '+%Y-%m-%dT%H:%M:%S+09:00')" "<訳 1 行>" >> .work/dark/STOP`。続けて `dark-rules.yaml` の `enabled: false` を commit する(path を名指し)。戻しの強い順は 止めの file → PR に `light` → ルールセットの承認の数を 1(画面・殿の一言)→ App の Suspend(殿・画面)。
-    - **`notices` は `lord_reports` へ**: 空でなければ `bash scripts/lord_reports.sh append --cmd=<id> --kind=result` で上げる(400 字以内。送る前に字数を数える。抜き取りは 1 件で別に上げ、他の行は 1 件にまとめてよい)。`decision` にせぬ。
-      - **抜き取り**(行の形 `sample: <project> #<n> <PR の URL>`): **`#<n>` は台帳の通し番号で、PR の番号でない。** 抜かれるのは今マージした PR とは限らぬ(組が揃った時は前の PR)。読むのは画面の Claude で、殿の手にせぬ(殿の決め factory89 ②)。台帳の `n` の件の `pr`・`issue`・`merge_sha` を引き、PR の URL と 3 行で上げる。急ぎの ntfy は打たぬ。本文の型:
+    - **`notices` は `lord_reports` へ**: 空でなければ `bash scripts/lord_reports.sh append --cmd=<id> --kind=result` で上げる(3 行以内・400 字以内は script が検め、外れれば台帳に書かず拒む。抜き取りは 1 件で別に上げ、他の行は 1 件にまとめてよいが 3 行に収める)。`decision` にせぬ。
+      - **抜き取り**(行の形 `sample: <project> #<n> <PR の URL>`): **`#<n>` は台帳の通し番号で、PR の番号でない。** 抜かれるのは今マージした PR とは限らぬ(組が揃った時は前の PR)。読むのは画面の Claude で、殿の手にせぬ(殿の決め factory89 ②)。台帳の `n` の件の `pr`・`issue`・`merge_sha` を引き、次の 3 行の型で上げる(殿への字の様式。URL・path・hash は略語に数えぬ)。急ぎの ntfy は打たぬ。本文の型:
 
         ```
-        抜き取り(画面の Claude へ: ダークで入った PR を 1 件お読みください。返事は「見た」か指摘の一言)
-        <PR の URL>
-        何を変えたか: <1 行>
-        審の判定: <1 行>
-        戻し方: 戻しの契約を起票し、承認の後に revert の PR(merge <merge_sha の頭 8 字>)
+        自動マージで入った PR を 1 件抜き取りました: <PR の URL>。何を変えたか: <1 行>
+        画面の Claude へのお願い: 1 件読んで、「見た」か、気になる点を一言で返してください。
+        急ぎではありません。自動レビューの判定: <1 行>。戻すなら、戻しの契約を起票し、承認の後に revert の PR を開きます(merge の commit <merge_sha の頭 8 字>)。
         ```
 
         上げたら、返った id で `scripts/factory/dark-sample reported <project_id> <n> <lr の id>` を打つ。
-      - **次の抜き取りの時に前の物が未読**(`… has unread samples … at the next draw; the flag was cut`): ダークは止まった。その行を `lord_reports` へ 1 行で上げる。
+      - **次の抜き取りの時に前の物が未読**(`… has unread samples … at the next draw; the flag was cut`): ダークは止まった。その行を `lord_reports` へ 3 行の形で上げる(1 行目=自動マージの旗を切った旨とその訳、2 行目=前の抜き取りを読んでほしいというお願い、3 行目=止まっている物)。
       - `audit:`・`stop:`・`uncertain:` の行: 旗が切れている(か切れなかった)知らせ。dashboard の🚨にも載せる。`label:` の行: ラベルが付かなんだだけで、マージと台帳は済み(主は台帳)。`after:` の行: 台帳の書きの後の手が失敗した。訳を読み、直せねば将軍へ上げる。
     - **返事の写し**: 抜き取りの返事は画面の Claude が書き、将軍が受ける。返事の文が届いたら `scripts/factory/dark-sample result <project_id> <n> ok|ng <返事の文の id>` を打つ(書き直せぬゆえ打つ前に `<n>` を確かめる)。**返事の無い物を `ok` にせぬ。** `ng` は道具が旗を切る。指摘は軍師へ回して仕組みに入れ、戻しの要否は将軍が決める。
     - **cmd を閉じる時**: `scripts/factory/dark-rules.yaml` の `products` の製品ごとに `scripts/factory/dark-sample audit <project_id>` を打つ。終了 0=清い。終了 1 で `audit: … merged by the app …` と `stop:` の行=台帳に無い App のマージを見つけ旗を切った → dashboard の🚨と `lord_reports` へ。将軍の決めの後に、上の `adopt` の手で記す。終了 1 で標準エラーの `ERROR:` だけ=読めなんだ(旗は切れぬ)→ 訳を読み、直らねば将軍へ上げる(清いと記さぬ)。
@@ -1177,7 +1206,7 @@ External PRs are reinforcements. Treat with respect.
     - `blocked_on_lord`・`waiting` を含め、この 3 つとも終端でない(項 13 の終端の規則は変わらぬ)。ALL-IDLE は `blocked_on_lord` と `waiting` を進行中に数えぬ(項 17 の理由と同じ)。
     - 家老は status を替える時に、dashboard の 🔄 進行中の頭の「誰待ち」の表(cmd・status・誰待ち(陣/殿・画面の Claude/他の cmd・CI)・待つ物・`close_when`)を合わせて直す。
     - 上流の「Task Dependencies」の status 表(`blocked` 等)は task YAML の話で、この項は cmd の status にだけ掛かる。
-    - cmd を `waiting`・`blocked_on_lord` にして動く task が 0 になる時は、`lord_reports` に「何を・いつごろまで待つか」を 1 件出す(cmd_410。出さぬまま lord_reports が 3 時間無音だと、旗 `silence_notify_enabled` が on の間は見張り役が殿へ ntfy で知らせる)。
+    - cmd を `waiting`・`blocked_on_lord` にして動く task が 0 になる時は、`lord_reports` に「何を・いつごろまで待つか」を 3 行の形で 1 件出す(cmd_410。出さぬまま lord_reports が 3 時間無音だと、旗 `silence_notify_enabled` が on の間は見張り役が殿へ ntfy で知らせる)。
 29. **殿へ渡す据え付けの `sudo` の行を作る時は、出る差分・呼ばれる script・`y` の問いの数を、据え付け済みとの比べで全部予告する(殿の命 2026-12-06・factory77・cmd_405)**: 行を作る task(足軽へ配る時も同じ)は、次の 4 つを守らせる。手順の全文は `docs/factory/setup-reviewer.md` の「打つ行を作る時の予告(据え付け済みとの比べ)」と `docs/factory/setup-key-boundary.md` の「打つ行を作る時の予告」。
     - 予告は `scripts/factory/preview-install`(読みだけ・`sudo` なし)の出力だけに拠る。出力(差が出る file・呼ばれる script・`y` の問いの数・終わりの `diffs: N  files: …  scripts: …  y-prompts: N` の 1 行)を、打つ行の file に貼る。正本の commit の差から推さぬ。
     - 止める印は「予告に無い差・予告より多い `y` の問いが出たら、`y` を打たず止める」の形で書く。
