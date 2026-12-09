@@ -4,14 +4,23 @@
 #
 # Usage:
 #   bash scripts/self_push.sh [--dry-run] --cmd=<ids> --purpose=<text> [--lord-decision=<text>]
+#                             [--expect-tip=<40 hex characters>]
 #
 #   --cmd=<ids>             required; cmd_<number>[suffix], several joined with commas
 #   --purpose=<text>        required; the purpose in Japanese, one line, 1 to 100 characters
 #   --lord-decision=<text>  optional; the owner's decision behind a guarded change, one line,
 #                           up to 200 characters (an empty value counts as not given)
+#   --expect-tip=<sha>      the 40-character lowercase hexadecimal sha of the commit that was
+#                           reviewed and is meant to be pushed. Required for a real run (without it
+#                           nothing is checked or pushed: exit 2). A dry-run may leave it out; given,
+#                           it is compared the same way. When local main is any other commit at the
+#                           moment this script reads it, nothing is pushed or sent: one ERROR line
+#                           with both shas, exit 1. What is pushed is that sha itself, never "main",
+#                           so a commit added to main after the review cannot go out with it.
 #   --dry-run               check and print the commits, verdicts, guard hits and the notice;
 #                           no push, no notice sent, nothing written (reads the remote with
 #                           ls-remote)
+#   A dry-run ends with a line `tip: <40 characters>`: the commit a real run would push.
 #   Arguments come in any order, each at most once. A missing or malformed one ends with exit 2
 #   before any check.
 #
@@ -27,6 +36,8 @@
 #      Refused when the list is missing, unreadable, empty or malformed, or when no entry covers
 #      this script or the list itself. Refused also when, in the working tree, this script or the list
 #      is not byte for byte the file of the commit to push (the tip of local main)
+#   5a. local main must be the commit given by --expect-tip (read once, here; every later step and
+#       the push use that one sha)
 #   5. read the remote main (no credential helper) and require local main to be a fast-forward of it
 #   6. list the commits to push (hash and title) on the terminal
 #  6b. improvement trailers: a cmd in --cmd that has an `improvements:` field (a list of IMP-<3 digits>
@@ -41,10 +52,10 @@
 #      stops with exit 5 (a dry-run too), with the checker's ERROR lines as they are. A missing
 #      directory is fine (no records); a checker that is missing or cannot run stops with exit 1.
 #   7. run the leak gate on exactly that range; require that it really guards this repository
-#   8. push with the one allowed form (the pre-push hook runs the secret-value check and the leak
-#      gate again):
+#   8. push the reviewed sha with this one form (the pre-push hook runs the secret-value check and the
+#      leak gate again; this form is used only here, inside the script, not by a hand-typed push):
 #        git -c credential.helper= -c credential.helper=<root>/scripts/factory/git-credential-shogun-factory
-#            -c credential.useHttpPath=true push <remote URL> main:main
+#            -c credential.useHttpPath=true push <remote URL> <sha read in 5a>:refs/heads/main
 #      .git/config is not rewritten; the URL is passed literally (origin's push URL is not used)
 #   9. update refs/remotes/origin/main (a push to a literal URL does not do it) when origin's
 #      fetch URL is that same remote
@@ -56,14 +67,15 @@
 #
 # Nothing is notified unless the push succeeded. Every failure prints its reason to stderr.
 # Exit codes: 0 pushed and notified (or nothing to push; or dry-run would push) /
-#             1 refused by a check / 2 wrong use / 3 git push failed /
+#             1 refused by a check (this includes local main not being the --expect-tip commit) /
+#             2 wrong use / 3 git push failed /
 #             4 pushed, but the notice or reading back failed (do NOT push again) /
 #             5 stopped by the improvement trailer check (step 6b) or the improvement record check
 #               (step 6c); nothing was pushed or sent
 set -uo pipefail
 
 usage() {
-    echo "usage: bash scripts/self_push.sh [--dry-run] --cmd=<ids> --purpose=<text> [--lord-decision=<text>]" >&2
+    echo "usage: bash scripts/self_push.sh [--dry-run] --cmd=<ids> --purpose=<text> [--lord-decision=<text>] [--expect-tip=<40 hex>]" >&2
 }
 bad_use() { echo "self_push: $*" >&2; usage; exit 2; }
 
@@ -71,10 +83,11 @@ DRY=0
 CMD=""
 PURPOSE=""
 DECISION=""
+EXPECT_TIP=""
 SEEN=" "
 for arg in "$@"; do
     case "$arg" in
-        --dry-run|--cmd=*|--purpose=*|--lord-decision=*) ;;
+        --dry-run|--cmd=*|--purpose=*|--lord-decision=*|--expect-tip=*) ;;
         *) bad_use "unknown argument" ;;
     esac
     name="${arg%%=*}"
@@ -85,10 +98,16 @@ for arg in "$@"; do
         --cmd) CMD="${arg#*=}" ;;
         --purpose) PURPOSE="${arg#*=}" ;;
         --lord-decision) DECISION="${arg#*=}" ;;
+        --expect-tip) EXPECT_TIP="${arg#*=}" ;;
     esac
 done
 [[ "$SEEN" == *" --cmd "* ]] || bad_use "--cmd is required"
 [[ "$SEEN" == *" --purpose "* ]] || bad_use "--purpose is required"
+if [[ "$SEEN" == *" --expect-tip "* ]]; then
+    [[ "$EXPECT_TIP" =~ ^[0-9a-f]{40}$ ]] || bad_use "--expect-tip is not 40 lowercase hexadecimal characters"
+elif (( ! DRY )); then
+    bad_use "--expect-tip is required for a real run (take it from the 'tip:' line of a dry-run)"
+fi
 
 read -r -d '' ARGCHECK <<'PY' || true
 import re, sys
@@ -315,6 +334,12 @@ fi
 # local main, whatever is checked out. The bytes are compared directly, so that index flags
 # (assume-unchanged, skip-worktree) cannot hide a change.
 LOCAL="$(G rev-parse --verify -q 'refs/heads/main^{commit}')" || die 1 "refused: there is no local branch main"
+# The one read of local main. Every later step and the push work on this sha, so what was reviewed
+# (EXPECT_TIP) is exactly what goes out, whatever is committed to main afterwards.
+if [ -n "$EXPECT_TIP" ] && [ "$LOCAL" != "$EXPECT_TIP" ]; then
+    echo "ERROR: self_push: local main is $LOCAL but --expect-tip is $EXPECT_TIP; nothing was pushed or sent (run a dry-run again and review the new commits)" >&2
+    exit 1
+fi
 same_as_commit() { # path
     [ -f "$ROOT/$1" ] && [ ! -L "$ROOT/$1" ] \
         && G --no-replace-objects cat-file -e "$LOCAL:$1" 2>/dev/null \
@@ -367,6 +392,7 @@ OLD="$(remote_main)" || die 1 "refused: cannot read the remote main (git ls-remo
 [[ "$OLD" =~ ^[0-9a-f]{40,64}$ ]] || die 1 "refused: the remote has no branch main"
 if [ "$OLD" = "$LOCAL" ]; then
     echo "self_push: nothing to push (the remote main is ${LOCAL:0:10})"
+    (( DRY )) && echo "tip: $LOCAL"
     (( ${#REFUSALS[@]} == 0 )) || exit 1
     exit 0
 fi
@@ -472,7 +498,7 @@ IMP_RC=$?
 case "$IMP_RC" in
     0) if (( DRY )); then echo "check: ok — $IMP_OUT"; else echo "$IMP_OUT"; fi ;;
     1) printf '%s\n' "$IMP_OUT" >&2
-       if (( DRY )); then echo "dry-run: a real run would be refused (improvement trailer check, exit 5; nothing was pushed or sent)"; fi
+       if (( DRY )); then echo "dry-run: a real run would be refused (improvement trailer check, exit 5; nothing was pushed or sent)"; echo "tip: $LOCAL"; fi
        exit 5 ;;
     *) die 1 "refused: the improvement trailer check could not run" ;;
 esac
@@ -574,7 +600,7 @@ REC_RC=$?
 case "$REC_RC" in
     0) if (( DRY )); then echo "check: ok — $REC_OUT"; else echo "$REC_OUT"; fi ;;
     1) printf '%s\n' "$REC_OUT" >&2
-       if (( DRY )); then echo "dry-run: a real run would be refused (improvement record check, exit 5; nothing was pushed or sent)"; fi
+       if (( DRY )); then echo "dry-run: a real run would be refused (improvement record check, exit 5; nothing was pushed or sent)"; echo "tip: $LOCAL"; fi
        exit 5 ;;
     *) die 1 "refused: the improvement record check could not run" ;;
 esac
@@ -616,33 +642,30 @@ if (( DRY )); then
     fi
     if (( ${#REFUSALS[@]} == 0 )); then
         echo "dry-run: a real run would push $COUNT commits (nothing was pushed or sent)"
+        echo "tip: $LOCAL"
         exit 0
     fi
     echo "dry-run: a real run would be refused (${#REFUSALS[@]} reason(s) above; nothing was pushed or sent)"
+    echo "tip: $LOCAL"
     exit 1
 fi
 
 # ---- 8. push ----
 timeout 300 git -C "$ROOT" -c credential.helper= -c "credential.helper=$HELPER" -c credential.useHttpPath=true \
-    push "$URL" main:main
+    push "$URL" "$LOCAL:refs/heads/main"
 rc=$?
 (( rc == 0 )) || die 3 "git push failed (exit $rc); nothing was notified"
 
-# ---- read back what was pushed (main may have moved between the listing and the push) ----
+# ---- read back what was pushed ----
+# What was pushed is exactly $LOCAL (the sha read once in 5a), so the range, the guard check and the
+# notice are all about $LOCAL, even if main has moved on locally or the remote has since advanced.
+# The read-back only confirms that the remote main now holds $LOCAL.
 AFTER=0
 NEW="$LOCAL"
 TIP="$(remote_main)" || TIP=""
-if [ -n "$TIP" ] && G merge-base --is-ancestor "$LOCAL" "$TIP" 2>/dev/null; then
-    NEW="$TIP"
-else
+if ! { [ -n "$TIP" ] && G merge-base --is-ancestor "$LOCAL" "$TIP" 2>/dev/null; }; then
     echo "self_push: warning: could not confirm the remote main after the push; reporting ${LOCAL:0:10}" >&2
     AFTER=4
-fi
-if [ "$NEW" != "$LOCAL" ]; then
-    echo "self_push: main moved before the push; the pushed tip is ${NEW:0:10}"
-    LIST="$(commit_lines "$OLD" "$NEW")"
-    COUNT="$(G rev-list --count "$OLD..$NEW")"
-    printf '%s\n' "$LIST"
 fi
 
 # ---- 9. tracking ref ----

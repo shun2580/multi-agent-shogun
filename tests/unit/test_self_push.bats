@@ -169,7 +169,13 @@ commit_files() { # title path... (appends a comment line, harmless in a script o
     git -C "$BASE" commit -q -m "$title"
 }
 
-self_push() { run bash "$BASE/scripts/self_push.sh" "${REQ[@]}" "$@"; }
+# A real run needs --expect-tip: the helper gives local main's tip unless the test passes its own
+# (or sets NO_EXPECT=1 to leave it out).
+self_push() {
+    local extra=()
+    [[ " $* " == *" --expect-tip="* || -n "${NO_EXPECT:-}" ]] || extra=("--expect-tip=$(local_tip)")
+    run bash "$BASE/scripts/self_push.sh" "${REQ[@]}" "${extra[@]}" "$@"
+}
 self_push_raw() { run bash "$BASE/scripts/self_push.sh" "$@"; } # only the given arguments
 
 remote_tip() { git -C "$BARE" rev-parse main; }
@@ -412,8 +418,11 @@ assert_nothing_sent() {
     assert_nothing_sent
 }
 
-@test "main moves during the push: the notice and the guard check follow what was really pushed" {
+@test "main moves during the push: only the reviewed tip goes out, and the notice follows it" {
     add_commit "feat: add first thing"
+    local reviewed late_sha
+    reviewed="$(local_tip)"
+    # the token issuer runs while the push is being made, after the script has read local main
     cat > "$T/late-issuer" <<EOF
 #!/usr/bin/env bash
 echo late > "$BASE/guarded/late.txt"
@@ -422,13 +431,111 @@ git -C "$BASE" commit -q -m "docs: slip in during the push"
 exec "$FIX/fake-issue-token" "\$@"
 EOF
     chmod +x "$T/late-issuer"
-    SHOGUN_FACTORY_ISSUE_TOKEN_BIN="$T/late-issuer" self_push
+    SHOGUN_FACTORY_ISSUE_TOKEN_BIN="$T/late-issuer" self_push --expect-tip="$reviewed"
     echo "$output"
     [ "$status" -eq 0 ]
-    [ "$(remote_tip)" = "$(local_tip)" ]
-    [[ "$output" == *"docs: slip in during the push"* ]]
-    [ "$(hit_lines)" = "$(expected_hits 'guarded/late.txt -> 配下の物')" ]
-    assert_notice "⚠ 守りの変更あり: 配下の物" "殿の決めと紐づかぬ"
+    late_sha="$(local_tip)"
+    [ "$late_sha" != "$reviewed" ]
+    # the remote holds the reviewed commit, not the one added during the push
+    [ "$(remote_tip)" = "$reviewed" ]
+    ! git -C "$BARE" cat-file -e "$late_sha^{commit}" 2>/dev/null
+    [ "$(tracking_tip)" = "$reviewed" ]
+    [[ "$output" != *"docs: slip in during the push"* ]]
+    [[ "$output" != *"guard hit:"* ]]
+    [ "$(notices)" -eq 1 ]
+    [ "$(cat "$NTFY_OUT/001.msg")" = "$(printf '%s\n%s' "$HEAD_LINE" "$(compare_url "$SEED" "$reviewed")")" ]
+}
+
+@test "expect-tip: a main that is not the reviewed commit is refused, nothing pushed or sent" {
+    add_commit "feat: add first thing"
+    local reviewed
+    reviewed="$(local_tip)"
+    add_commit "feat: added after the review"
+    self_push --expect-tip="$reviewed"
+    echo "$output"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"ERROR: self_push: local main is $(local_tip) but --expect-tip is $reviewed"* ]]
+    [[ "$output" != *"commits to push"* ]]
+    assert_nothing_sent
+    # the dry-run compares the same way
+    self_push --dry-run --expect-tip="$reviewed"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"ERROR: self_push: local main is $(local_tip) but --expect-tip is $reviewed"* ]]
+    assert_nothing_sent
+}
+
+@test "expect-tip: the tip of a dry-run is what a later real run may push; a commit added in between stops it" {
+    add_commit "feat: add first thing"
+    self_push --dry-run
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ "$(printf '%s\n' "$output" | tail -n 1)" = "tip: $(local_tip)" ]
+    local reviewed
+    reviewed="$(printf '%s\n' "$output" | tail -n 1)"
+    reviewed="${reviewed#tip: }"
+    # a commit added between the dry-run and the real run: the real run stops
+    add_commit "feat: added after the dry-run"
+    self_push --expect-tip="$reviewed"
+    [ "$status" -eq 1 ]
+    assert_nothing_sent
+    # reviewed again, the new tip goes out and the remote holds exactly it
+    self_push --dry-run
+    reviewed="$(printf '%s\n' "$output" | tail -n 1)"
+    reviewed="${reviewed#tip: }"
+    self_push --expect-tip="$reviewed"
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ "$(remote_tip)" = "$reviewed" ]
+    [ "$reviewed" = "$(local_tip)" ]
+}
+
+@test "expect-tip: a dry-run ends with the tip line also when it would be refused or has nothing to push" {
+    set_flag off
+    add_commit "feat: add first thing"
+    self_push --dry-run
+    [ "$status" -eq 1 ]
+    [ "$(printf '%s\n' "$output" | tail -n 1)" = "tip: $(local_tip)" ]
+}
+
+@test "expect-tip: a dry-run with nothing to push ends with the tip line" {
+    self_push --dry-run
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"nothing to push"* ]]
+    [ "$(printf '%s\n' "$output" | tail -n 1)" = "tip: $SEED" ]
+}
+
+@test "expect-tip: a real run without it is a usage error (exit 2), before any check" {
+    add_commit "feat: add first thing"
+    NO_EXPECT=1 self_push
+    echo "$output"
+    [ "$status" -eq 2 ]
+    [[ "$output" == *"--expect-tip is required for a real run"* ]]
+    [[ "$output" == *"usage:"* ]]
+    [[ "$output" != *"check:"* ]]
+    assert_nothing_sent
+    # the dry-run may leave it out
+    NO_EXPECT=1 self_push --dry-run
+    [ "$status" -eq 0 ]
+}
+
+@test "expect-tip: only 40 lowercase hexadecimal characters, given at most once" {
+    add_commit "feat: add first thing"
+    local tip bad dry
+    tip="$(local_tip)"
+    for bad in "" "${tip:0:39}" "${tip}0" "${tip^^}" "main" "${tip:0:39}g"; do
+        for dry in "" --dry-run; do
+            self_push_raw ${dry:+"$dry"} "${REQ[@]}" --expect-tip="$bad"
+            printf 'value: [%s] %s -> %s\n' "$bad" "$dry" "$status"
+            [ "$status" -eq 2 ]
+            [[ "$output" != *"check:"* ]]
+            assert_nothing_sent
+        done
+    done
+    self_push_raw "${REQ[@]}" --expect-tip="$tip" --expect-tip="$tip"
+    [ "$status" -eq 2 ]
+    [[ "$output" == *"--expect-tip is given more than once"* ]]
+    assert_nothing_sent
 }
 
 @test "long range: still one notice without commit titles; the terminal lists them all" {
@@ -645,7 +752,7 @@ drop_entry() { # pattern: removes its line from the list in the working tree
     assert_differs_refusal config/self_push_guards.tsv
     # the stderr line of a real run carries the path and nothing from the file
     local rc=0
-    bash "$BASE/scripts/self_push.sh" "${REQ[@]}" > "$T/stdout" 2> "$T/stderr" || rc=$?
+    bash "$BASE/scripts/self_push.sh" "${REQ[@]}" "--expect-tip=$(local_tip)" > "$T/stdout" 2> "$T/stderr" || rc=$?
     [ "$rc" -eq 1 ]
     [ "$(cat "$T/stderr")" = "self_push: refused: not the same in the working tree as in the commit to push (local main): config/self_push_guards.tsv" ]
 }
@@ -733,7 +840,7 @@ drop_entry() { # pattern: removes its line from the list in the working tree
     mkdir -p "$T/wt/config"
     cp "$BASE/config/settings.yaml" "$T/wt/config/"
     sed "s|path: \"$BASE\"|path: \"$T/wt\"|" "$BASE/config/projects.yaml" > "$T/wt/config/projects.yaml"
-    run bash "$T/wt/scripts/self_push.sh" "${REQ[@]}"
+    run bash "$T/wt/scripts/self_push.sh" "${REQ[@]}" "--expect-tip=$(git -C "$BASE" rev-parse main)"
     [ "$status" -eq 1 ]
     [[ "$output" == *"linked worktree"* ]]
     assert_nothing_sent
@@ -820,7 +927,7 @@ drop_entry() { # pattern: removes its line from the list in the working tree
 @test "arguments: the purpose and the decision reach the notice as written" {
     commit_files "feat: touch one guarded file" guarded/new.txt
     local purpose='100% の "確認" $HOME \n (a=b) *' decision="it's --dry-run = \$(true)"
-    self_push_raw --cmd=cmd_901,cmd_902 --purpose="$purpose" --lord-decision="$decision"
+    self_push_raw --cmd=${C1},${C2} --purpose="$purpose" --lord-decision="$decision" --expect-tip="$(local_tip)"
     echo "$output"
     [ "$status" -eq 0 ]
     HEAD_LINE="本陣に反映: cmd_901,cmd_902($purpose)"
@@ -830,7 +937,8 @@ drop_entry() { # pattern: removes its line from the list in the working tree
 @test "the push command in the script is the form the hook allows" {
     /usr/bin/grep -qF 'git -C "$ROOT" -c credential.helper= -c "credential.helper=$HELPER" -c credential.useHttpPath=true \' \
         "$PROJECT_ROOT/scripts/self_push.sh"
-    /usr/bin/grep -qF 'push "$URL" main:main' "$PROJECT_ROOT/scripts/self_push.sh"
+    /usr/bin/grep -qF 'push "$URL" "$LOCAL:refs/heads/main"' "$PROJECT_ROOT/scripts/self_push.sh"
+    ! /usr/bin/grep -qF 'push "$URL" main:main' "$PROJECT_ROOT/scripts/self_push.sh"
 }
 
 # ---- improvement trailers ----
@@ -935,7 +1043,7 @@ assert_improvement_stop() { # text-that-must-appear...
 @test "improvement: only the cmds named in --cmd are read" {
     write_cmds queue/shogun_to_karo.yaml $'- {id: {c0}, status: in_progress}\n- {id: {c1}, improvements: [IMP-012]}\n'
     add_commit "feat: add first thing"
-    self_push_raw --cmd=${C0},${C1} --purpose="テストの目的"
+    self_push_raw --cmd=${C0},${C1} --purpose="テストの目的" --expect-tip="$(local_tip)"
     [ "$status" -eq 5 ]
     [[ "$output" == *"${C1} lists IMP-012"* ]]
     [[ "$output" != *"${C0} lists"* ]]
@@ -987,7 +1095,7 @@ assert_improvement_stop() { # text-that-must-appear...
 @test "improvement: two cmds, each asks for its own ids" {
     write_cmds queue/shogun_to_karo.yaml $'- {id: {c0}, improvements: [IMP-012]}\n- {id: {c1}, improvements: [IMP-013]}\n'
     commit_trailers "docs: note one improvement" IMP-012
-    self_push_raw --cmd=${C0},${C1} --purpose="テストの目的"
+    self_push_raw --cmd=${C0},${C1} --purpose="テストの目的" --expect-tip="$(local_tip)"
     [ "$status" -eq 5 ]
     [[ "$output" == *"${C1} lists IMP-013"* ]]
     [[ "$output" != *"${C0} lists"* ]]
@@ -1254,7 +1362,7 @@ commit_record_files() { # title
     write_cmds queue/shogun_to_karo.yaml $'- {id: {c0}, improvements: [IMP-012]}\n- {id: {c1}, status: in_progress}\n'
     write_record IMP-012
     commit_record_files "docs: add the record first"
-    self_push_raw --cmd=${C1} --purpose="先の分"
+    self_push_raw --cmd=${C1} --purpose="先の分" --expect-tip="$(local_tip)"
     [ "$status" -eq 0 ]
     commit_trailers_bare "docs: note the improvement" IMP-012
     SEED="$(remote_tip)"
