@@ -31,7 +31,8 @@ setup() {
 
     ROOT="$BASE/root"
     mkdir -p "$ROOT/scripts/factory" "$ROOT/config" "$ROOT/mandate" "$ROOT/fake"
-    cp "$REPO/scripts/factory/dark-merge" "$REPO/scripts/factory/dark-sample" "$ROOT/scripts/factory/"
+    cp "$REPO/scripts/factory/dark-merge" "$REPO/scripts/factory/dark-sample" "$REPO/scripts/factory/dark_category.py" \
+        "$ROOT/scripts/factory/"
     cp "$FIXTURES/fake-gh-factory" "$ROOT/scripts/factory/gh-factory-base"
     cp "$FIXTURES/fake-dark-judge" "$ROOT/scripts/factory/dark-judge"
     write_commit_front "$ROOT/scripts/factory/gh-factory"
@@ -104,8 +105,25 @@ sys.stdout.write("HTTP/2.0 200 OK\r\n\r\n" + json.dumps(body))
 EOF
 }
 
-# write_rules [enabled] [audit_since]
+# write_rules [enabled] [audit_since] [variant]
+#   plain:     the three categories of the real rules
+#   renamed:   the same categories under other names (nothing in the tools knows a name)
+#   extra:     a product kind 'config' (candidate_paths) and two candidate categories that use it
+#   no_both:   no category for tests and docs together
+#   demoted:   tests_only is only a candidate
+#   empty:     no category at all
 write_rules() {
+    local variant="${3:-plain}" candidate_paths="" categories
+    categories=$'categories:\n  - {name: tests_only, dark: true, kinds: [test]}\n  - {name: docs_only, dark: true, kinds: [doc]}\n  - {name: tests_and_docs, dark: true, kinds: [test, doc]}\n'
+    case "$variant" in
+        renamed) categories=$'categories:\n  - {name: unit_tests, dark: true, kinds: [test]}\n  - {name: reading_matter, dark: true, kinds: [doc]}\n  - {name: both_kinds, dark: true, kinds: [test, doc]}\n' ;;
+        extra)
+            candidate_paths=$'    candidate_paths:\n      - {kind: config, dir: config, recursive: true, extensions: [yml]}\n'
+            categories+=$'  - {name: config_only, dark: false, kinds: [config]}\n  - {name: tests_and_config, dark: false, kinds: [test, config]}\n' ;;
+        no_both) categories=$'categories:\n  - {name: tests_only, dark: true, kinds: [test]}\n  - {name: docs_only, dark: true, kinds: [doc]}\n' ;;
+        demoted) categories=$'categories:\n  - {name: tests_only, dark: false, kinds: [test]}\n  - {name: docs_only, dark: true, kinds: [doc]}\n  - {name: tests_and_docs, dark: true, kinds: [test, doc]}\n' ;;
+        empty) categories=$'categories: []\n' ;;
+    esac
     cat > "$RULES" <<EOF
 version: 1
 enabled: ${1:-true}
@@ -128,6 +146,7 @@ products:
     deny_paths: [docs/spec.md]
     deny_names: [CLAUDE.md]
     deny_dirs: [.claude]
+${candidate_paths}${categories}
 EOF
 }
 
@@ -270,8 +289,9 @@ s['pulls']['$1'] = {'number': $1, 'merged': True, 'merged_by': {'login': '$3'}}"
     [ "$(entries 'len(e), e[0]["n"], e[0]["sample"], e[0]["result"], e[0]["pr"], e[0]["issue"]')" = "(1, 1, 'yes', 'unread', 14, 13)" ]
     [ "$(entries 'e[0]["head_sha"], e[0]["merge_sha"], e[0]["merged_at"]')" = "('$HEAD_SHA', '$MERGE_SHA', '2026-12-05T09:00:00Z')" ]
     [ "$(entries 'e[0]["judged_at"], e[0]["rules_commit"], e[0]["reported"], e[0]["result_basis"]')" = "('2026-12-05T18:00:00+09:00', '3333333333333333333333333333333333333333', None, None)" ]
-    [ "$(entries 'list(e[0])')" = "['n', 'project', 'pr', 'issue', 'head_sha', 'merge_sha', 'merged_at', 'judged_at', 'rules_commit', 'sample', 'reported', 'result', 'result_basis', 'record_version', 'category']" ]
+    [ "$(entries 'list(e[0])')" = "['n', 'project', 'pr', 'issue', 'head_sha', 'merge_sha', 'merged_at', 'judged_at', 'rules_commit', 'sample', 'reported', 'result', 'result_basis', 'record_version', 'category', 'category_rules_commit']" ]
     [ "$(entries 'e[0]["record_version"], e[0]["category"]')" = "(2, 'tests_only')" ]
+    [ "$(entries 'e[0]["category_rules_commit"]')" = "$(git -C "$ROOT" rev-parse HEAD)" ]
     [ "$(field category)" = tests_only ]
     [ "$(field notices)" = '["sample: demo #1 https://github.com/example-owner/demo-app/pull/14"]' ]
 }
@@ -313,7 +333,7 @@ assert labels == ["labels[]=dark", "labels[]=dark-sample"], labels
     [ "$(field category)" = tests_only ]
 }
 
-@test "dark-merge: the category follows the kinds of the changed paths and is recorded with the record version" {
+@test "dark-merge: the category follows the kinds of the changed paths and is recorded with the record version and the commit of the rules" {
     local name category code
     while IFS='|' read -r name category code; do
         [ -n "$name" ] || continue
@@ -323,6 +343,7 @@ assert labels == ["labels[]=dark", "labels[]=dark-sample"], labels
         expect 0 merged "$name"
         [ "$(field category)" = "$category" ] || { show "$name"; return 1; }
         [ "$(entries 'len(e), e[0]["record_version"], e[0]["category"]')" = "(1, 2, '$category')" ] || { show "$name"; return 1; }
+        [ "$(entries 'e[0]["category_rules_commit"]')" = "$(git -C "$ROOT" rev-parse HEAD)" ] || { show "$name"; return 1; }
         [ "$(count PUT)" -eq 1 ] || { show "$name"; return 1; }
         judge_reads_ledger
         ds verify demo
@@ -333,6 +354,62 @@ two test files, one in a subdirectory|tests_only|s['pulls']['14']['changed_files
 the readme only|docs_only|s['files_pages'] = [[{'filename': 'README.md'}]]
 a test and the readme|tests_and_docs|s['pulls']['14']['changed_files'] = 2; s['files_pages'] = [[{'filename': 'tests/Unit/NewTest.php'}, {'filename': 'README.md'}]]
 the readme first, then a test on a second page|tests_and_docs|s['pulls']['14']['changed_files'] = 2; s['files_pages'] = [[{'filename': 'README.md'}], [{'filename': 'tests/Unit/NewTest.php'}]]
+EOF
+}
+
+@test "dark-merge: the names of the categories come from the rules, and a category that is added or renamed needs no change of the tools" {
+    local variant expected
+    for variant in renamed extra; do
+        write_rules true "" "$variant"
+        commit_rules
+        fresh
+        dm
+        expect 0 merged "$variant"
+        if [ "$variant" = renamed ]; then expected=unit_tests; else expected=tests_only; fi
+        [ "$(field category)" = "$expected" ] || { show "$variant"; return 1; }
+        [ "$(entries 'e[0]["category"], e[0]["category_rules_commit"]')" = "('$expected', '$(git -C "$ROOT" rev-parse HEAD)')" ] || { show "$variant"; return 1; }
+        judge_reads_ledger
+    done
+    # the rules of the moment: a commit that renames a category is used by the next merge only
+    write_rules
+    commit_rules
+    fresh
+    dm
+    expect 0 merged first
+    first="$(git -C "$ROOT" rev-parse HEAD)"
+    write_rules true "" renamed
+    commit_rules
+    state "s['pulls']['15'] = dict(s['pulls']['14'], number=15, merged=False)
+s['judge']['object']['pr'] = 15"
+    run --separate-stderr "$MERGE" demo 15
+    expect 0 merged second
+    [ "$(entries '[(x["category"], x["category_rules_commit"]) for x in e]')" = "[('tests_only', '$first'), ('unit_tests', '$(git -C "$ROOT" rev-parse HEAD)')]" ]
+    [ "$first" != "$(git -C "$ROOT" rev-parse HEAD)" ]
+}
+
+@test "dark-merge: a pull request that fits no category, a category that is only a candidate, or rules without categories send no PUT" {
+    local name variant code reason
+    while IFS='|' read -r name variant code reason; do
+        [ -n "$name" ] || continue
+        write_rules true "" "$variant"
+        commit_rules
+        fresh
+        state "$code"
+        dm
+        expect 1 stopped "$name"
+        [[ "$(field reason)" == *"$reason"* ]] || { show "$name"; return 1; }
+        no_write "$name"
+        [ "$(field category)" = null ] || { show "$name"; return 1; }
+        [ "$(entries 'len(e)')" = 0 ] || { show "$name"; return 1; }
+        [ ! -e "$STOP" ] || { show "$name"; return 1; }
+    done <<'EOF'
+the kinds fit no category|no_both|s['pulls']['14']['changed_files'] = 2; s['files_pages'] = [[{'filename': 'tests/Unit/NewTest.php'}, {'filename': 'README.md'}]]|fit no category
+no category at all|empty|pass|fit no category
+a candidate category only|demoted|pass|candidate
+a path of a candidate kind only|extra|s['files_pages'] = [[{'filename': 'config/app.yml'}]]|candidate
+a candidate kind with a test|extra|s['pulls']['14']['changed_files'] = 2; s['files_pages'] = [[{'filename': 'tests/Unit/NewTest.php'}, {'filename': 'config/app.yml'}]]|candidate
+a kind that no category has|extra|s['pulls']['14']['changed_files'] = 2; s['files_pages'] = [[{'filename': 'README.md'}, {'filename': 'config/app.yml'}]]|fit no category
+a path of no kind beside a candidate kind|extra|s['pulls']['14']['changed_files'] = 2; s['files_pages'] = [[{'filename': 'src/App.php'}, {'filename': 'config/app.yml'}]]|fit no category
 EOF
 }
 
@@ -650,20 +727,27 @@ result without sample|seed:e[1]["result"] = "unread"
 sample without result|seed:e[1]["sample"] = "yes"
 ok without basis|seed:e[0]["result"] = "ok"
 basis with unread|seed:e[0]["result_basis"] = "msg_1"
-record_version without category|seed:e[1]["record_version"] = 2
-category without record_version|seed:e[1]["category"] = "tests_only"
-version 2 with an unknown category|seed:e[1].update(record_version=2, category="everything")
-category null|seed:e[1].update(record_version=2, category=None)
-category empty|seed:e[1].update(record_version=2, category="")
-category in another case|seed:e[1].update(record_version=2, category="Tests_Only")
-category a list|seed:e[1].update(record_version=2, category=["tests_only"])
-record_version 1|seed:e[1].update(record_version=1, category="tests_only")
-record_version 3|seed:e[1].update(record_version=3, category="tests_only")
-record_version true|seed:e[1].update(record_version=True, category="tests_only")
-record_version text|seed:e[1].update(record_version="2", category="tests_only")
-record_version null|seed:e[1].update(record_version=None, category="tests_only")
-an older entry after a version 2 one|seed:e[1].update(record_version=2, category="tests_only")
-the last entry of version 2 without category|seed:e[2]["record_version"] = 2
+record_version only|seed:e[1]["record_version"] = 2
+record_version and category without a commit|seed:e[1].update(record_version=2, category="tests_only")
+category and commit without record_version|seed:e[1].update(category="tests_only", category_rules_commit="c" * 40)
+the commit only|seed:e[1]["category_rules_commit"] = "c" * 40
+category null|seed:e[1].update(record_version=2, category=None, category_rules_commit="c" * 40)
+category empty|seed:e[1].update(record_version=2, category="", category_rules_commit="c" * 40)
+category with a capital|seed:e[1].update(record_version=2, category="Tests_only", category_rules_commit="c" * 40)
+category with a hyphen|seed:e[1].update(record_version=2, category="tests-only", category_rules_commit="c" * 40)
+category a list|seed:e[1].update(record_version=2, category=["tests_only"], category_rules_commit="c" * 40)
+the mark outside_categories|seed:e[1].update(record_version=2, category="outside_categories", category_rules_commit="c" * 40)
+the mark product_not_in_rules|seed:e[1].update(record_version=2, category="product_not_in_rules", category_rules_commit="c" * 40)
+commit null|seed:e[1].update(record_version=2, category="tests_only", category_rules_commit=None)
+commit short|seed:e[1].update(record_version=2, category="tests_only", category_rules_commit="c" * 39)
+commit upper case|seed:e[1].update(record_version=2, category="tests_only", category_rules_commit="C" * 40)
+record_version 1|seed:e[1].update(record_version=1, category="tests_only", category_rules_commit="c" * 40)
+record_version 3|seed:e[1].update(record_version=3, category="tests_only", category_rules_commit="c" * 40)
+record_version true|seed:e[1].update(record_version=True, category="tests_only", category_rules_commit="c" * 40)
+record_version text|seed:e[1].update(record_version="2", category="tests_only", category_rules_commit="c" * 40)
+record_version null|seed:e[1].update(record_version=None, category="tests_only", category_rules_commit="c" * 40)
+an older entry after a version 2 one|seed:e[1].update(record_version=2, category="tests_only", category_rules_commit="c" * 40)
+the last entry of version 2 without a commit|seed:e[2].update(record_version=2, category="tests_only")
 EOF
     mv "$LEDGER" "$ROOT/fake/real-ledger"
     dm
@@ -909,7 +993,7 @@ for text in other:
 ' "$REPO/scripts/factory/dark-judge" "$REPO/scripts/factory/dark-sample"
 }
 
-@test "ledger: a new entry needs the record version and a known category; an older entry reads as unknown and the order of versions is kept" {
+@test "ledger: a new entry needs the record version, a category of the right form and the commit of the rules; an older entry reads as unknown and the order of versions is kept" {
     /usr/bin/python3 -I -c '
 import importlib.machinery, importlib.util, sys
 sys.dont_write_bytecode = True
@@ -918,37 +1002,42 @@ lib = importlib.util.module_from_spec(importlib.util.spec_from_loader("dark_samp
 loader.exec_module(lib)
 fields = dict(project="demo", pr=14, issue=13, head_sha="1" * 40, merge_sha="2" * 40,
               merged_at="2026-12-05T09:00:00Z", judged_at="2026-12-05T18:00:00+09:00", rules_commit="3" * 40)
-refused = [{}, {"record_version": 2}, {"category": "tests_only"},
-           {"record_version": 2, "category": "everything"}, {"record_version": 2, "category": None},
-           {"record_version": 2, "category": ""}, {"record_version": 2, "category": "Tests_Only"},
-           {"record_version": 1, "category": "tests_only"}, {"record_version": 3, "category": "tests_only"},
-           {"record_version": True, "category": "tests_only"}, {"record_version": "2", "category": "tests_only"}]
+good = {"record_version": 2, "category": "tests_only", "category_rules_commit": "4" * 40}
+refused = [{}, {"record_version": 2}, {"category": "tests_only"}, {"category_rules_commit": "4" * 40},
+           {"record_version": 2, "category": "tests_only"},
+           dict(good, category=None), dict(good, category=""), dict(good, category="Tests_Only"),
+           dict(good, category="tests-only"), dict(good, category=["tests_only"]),
+           dict(good, category="outside_categories"), dict(good, category="product_not_in_rules"),
+           dict(good, category_rules_commit=None), dict(good, category_rules_commit="4" * 39),
+           dict(good, category_rules_commit="4" * 41), dict(good, category_rules_commit="F" * 40),
+           dict(good, record_version=1), dict(good, record_version=3), dict(good, record_version=True),
+           dict(good, record_version="2"), dict(good, record_version=2.0), dict(good, record_version=None)]
 for extra in refused:
     try:
         lib.add_entry([], dict(fields, **extra))
     except lib.Unreadable:
         continue
     raise SystemExit("a new entry was accepted: %r" % (extra,))
-assert lib.CATEGORIES == ("tests_only", "docs_only", "tests_and_docs")
-for category in lib.CATEGORIES:
-    entries, entry, _, _ = lib.add_entry([], dict(fields, record_version=2, category=category))
+# the names are not a list of the tools: any name of the right form is taken
+for category in ("tests_only", "unit_tests", "a", "config_only", "x1_y2"):
+    entries, entry, _, _ = lib.add_entry([], {**fields, **good, "category": category})
     assert entry["category"] == category and lib.entry_category(entry) == category
     lib.check_ledger({"version": 1, "entries": entries})
-# the writer refuses what the reader refuses: a version 2 entry without a category
-broken = dict(entry)
-del broken["category"]
-for bad in (broken, dict(entry, category="everything")):
+# the reader refuses what the writer refuses: a version 2 entry without the fields
+for key in ("category", "category_rules_commit"):
+    broken = dict(entry)
+    del broken[key]
     try:
-        lib.check_ledger({"version": 1, "entries": [bad]})
+        lib.check_ledger({"version": 1, "entries": [broken]})
     except lib.Unreadable:
         continue
     raise SystemExit("a bad entry was read")
-# an older entry has neither field: it reads as unknown, and is read as it is
-old = {key: value for key, value in entry.items() if key not in ("record_version", "category")}
+# an older entry has none of the three: it reads as unknown, and is read as it is
+old = {key: value for key, value in entry.items() if key not in good}
 assert lib.entry_category(old) == "unknown"
 lib.check_ledger({"version": 1, "entries": [old]})
 # older first, then version 2: fine. Version 2 first, then an older one: refused
-newer, _, _, _ = lib.add_entry([old], dict(fields, pr=15, record_version=2, category="docs_only"))
+newer, _, _, _ = lib.add_entry([old], {**fields, **good, "pr": 15, "category": "docs_only"})
 lib.check_ledger({"version": 1, "entries": newer})
 assert "category" not in newer[0] and newer[1]["category"] == "docs_only"
 later = dict(old, n=2, pr=15, sample="no", result=None)
@@ -976,7 +1065,7 @@ else:
     judge_reads_ledger
 }
 
-@test "ledger record and path kinds: dark-judge and dark-sample hold the same values and read the same paths" {
+@test "ledger record and categories: dark-judge and dark-sample hold the same record values and load the one dark_category.py" {
     /usr/bin/python3 -I -c '
 import importlib.machinery, importlib.util, sys
 sys.dont_write_bytecode = True
@@ -988,28 +1077,26 @@ def load(name, path):
 judge = load("dark_judge", sys.argv[1])
 sample = load("dark_sample", sys.argv[2])
 assert judge.RECORD_VERSION == sample.RECORD_VERSION == 2
-assert judge.CATEGORIES == sample.CATEGORIES
-assert judge.RECORD_KEYS == set(sample.RECORD_KEYS)
-rules = judge.strict_yaml(open(sys.argv[3], encoding="utf-8").read())
+assert judge.RECORD_KEYS == set(sample.RECORD_KEYS) == {"record_version", "category", "category_rules_commit"}
+# both tools load the same file, and the kinds of the paths are read by that file only
+assert judge.dark_category.__file__ == sample.dark_category.__file__ == sys.argv[3]
+assert judge.path_kind is judge.dark_category.path_kind
+assert not hasattr(sample, "path_kind")
+rules = judge.strict_yaml(open(sys.argv[4], encoding="utf-8").read())
 judge.check_rules(rules)
-products = dict(rules["products"])
-# a path that is both a test and a doc is a test
-products["both"] = {"allow": [{"kind": "doc", "dir": "tests", "recursive": True, "extensions": ["md"]},
-                              {"kind": "test", "dir": "tests", "recursive": True, "extensions": ["md"]}],
-                    "deny_paths": [], "deny_names": [], "deny_dirs": []}
-paths = ["tests/Unit/A.php", "tests/a.json", "tests/x/y.md", "tests/x.exe", "tests/", "tests", "README.md",
-         "readme.md", "Readme.md", "docs/a.md", "docs/sub/a.md", "docs/a.txt", "docs/spec.md", "DOCS/Spec.md",
-         "docs/decisions.md", "docs/simulator-spec.md", "CLAUDE.md", "tests/CLAUDE.md", "docs/AGENTS.md",
-         ".claude/a.md", "tests/.claude/a.php", "src/a.php", "app/Models/A.php", "composer.json", ""]
-seen = set()
-for name, product in products.items():
-    for path in paths:
-        a, b = judge.path_kind(path, product), sample.path_kind(path, product)
-        assert a == b, (name, path, a, b)
-        seen.add(a)
-assert seen == {"test", "doc", None}, seen
-assert judge.path_kind("tests/x.md", products["both"]) == "test"
-' "$REPO/scripts/factory/dark-judge" "$REPO/scripts/factory/dark-sample" "$REPO/scripts/factory/dark-rules.yaml"
+sample.check_rules(rules)
+# a rules file in the form of the tools passes both readers, a broken category stops both
+for broken in ({"categories": None}, {"categories": [{"name": "x", "dark": True, "kinds": ["nothing"]}]},
+               {"categories": [{"name": "outside_categories", "dark": False, "kinds": ["test"]}]}):
+    bad = dict(rules, **broken)
+    for check, unreadable in ((judge.check_rules, judge.Unread), (sample.check_rules, sample.Unreadable)):
+        try:
+            check(bad)
+        except unreadable:
+            continue
+        raise SystemExit("a broken category was read: %r" % (broken,))
+' "$REPO/scripts/factory/dark-judge" "$REPO/scripts/factory/dark-sample" "$REPO/scripts/factory/dark_category.py" \
+        "$REPO/scripts/factory/dark-rules.yaml"
 }
 
 @test "merge commit: the flag is cut even when the ledger cannot be written" {
@@ -1331,6 +1418,8 @@ module.check_ledger(yaml.safe_load(open(sys.argv[2])))' "$REPO/scripts/factory/d
     [ "$(entries 'e[0]["head_sha"], e[0]["merge_sha"], e[0]["merged_at"]')" = "('$HEAD_SHA', '$MERGE_SHA', '2026-12-05T09:00:00Z')" ]
     [ "$(entries 'e[0]["judged_at"], e[0]["rules_commit"], e[0]["adopted"]')" = "(None, None, True)" ]
     [ "$(entries 'e[0]["record_version"], e[0]["category"]')" = "(2, 'tests_only')" ]
+    # categorized with the rules of the adoption, and the commit of those rules is kept
+    [ "$(entries 'e[0]["category_rules_commit"]')" = "$(git -C "$ROOT" rev-parse HEAD)" ]
     [[ "$(entries 'e[0]["adopted_at"]')" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\+09:00$ ]]
     judge_reads_ledger
     # the earlier line stays and one is appended
@@ -1366,6 +1455,7 @@ s['judge']['object']['pr'] = 15"
         ds adopt demo 14
         [ "$status" -eq 0 ] || { show "$name"; return 1; }
         [ "$(entries 'len(e), e[0]["record_version"], e[0]["category"], e[0]["adopted"]')" = "(1, 2, '$category', True)" ] || { show "$name"; return 1; }
+        [ "$(entries 'e[0]["category_rules_commit"]')" = "$(git -C "$ROOT" rev-parse HEAD)" ] || { show "$name"; return 1; }
         judge_reads_ledger
         ds verify demo
         [ "$status" -eq 0 ] || { show "$name"; return 1; }
@@ -1375,6 +1465,38 @@ two test files, one in a subdirectory|tests_only|s['pulls']['14']['changed_files
 the readme only|docs_only|s['files_pages'] = [[{'filename': 'README.md'}]]
 a test and the readme|tests_and_docs|s['pulls']['14']['changed_files'] = 2; s['files_pages'] = [[{'filename': 'tests/Unit/NewTest.php'}, {'filename': 'README.md'}]]
 the readme first, then a test on a second page|tests_and_docs|s['pulls']['14']['changed_files'] = 2; s['files_pages'] = [[{'filename': 'README.md'}], [{'filename': 'tests/Unit/NewTest.php'}]]
+EOF
+}
+
+@test "dark-sample adopt: the names come from the rules, and a category that is only a candidate, no category, or rules without categories refuse it" {
+    local name variant code reason before
+    while IFS='|' read -r name variant code reason; do
+        [ -n "$name" ] || continue
+        write_rules true "" "$variant"
+        commit_rules
+        fresh
+        app_merged
+        state "$code"
+        before="$(cat "$LEDGER")"
+        ds adopt demo 14
+        if [ -z "$reason" ]; then
+            [ "$status" -eq 0 ] || { show "$name"; return 1; }
+            [ "$(entries 'e[0]["category"]')" = unit_tests ] || { show "$name"; return 1; }
+        else
+            [ "$status" -eq 1 ] || { show "$name"; return 1; }
+            [[ "$stderr" == "ERROR: "*"$reason"* ]] || { show "$name"; return 1; }
+            [ "$(cat "$LEDGER")" = "$before" ] || { show "$name"; return 1; }
+            [ ! -e "$STOP" ] || { show "$name"; return 1; }
+        fi
+        no_write "$name"
+    done <<'EOF'
+renamed categories|renamed|pass|
+the kinds fit no category|no_both|s['pulls']['14']['changed_files'] = 2; s['files_pages'] = [[{'filename': 'tests/Unit/NewTest.php'}, {'filename': 'README.md'}]]|fit no category
+no category at all|empty|pass|fit no category
+a candidate category only|demoted|pass|candidate
+a path of a candidate kind only|extra|s['files_pages'] = [[{'filename': 'config/app.yml'}]]|candidate
+a candidate kind with a test|extra|s['pulls']['14']['changed_files'] = 2; s['files_pages'] = [[{'filename': 'tests/Unit/NewTest.php'}, {'filename': 'config/app.yml'}]]|candidate
+a kind that no category has|extra|s['pulls']['14']['changed_files'] = 2; s['files_pages'] = [[{'filename': 'README.md'}, {'filename': 'config/app.yml'}]]|fit no category
 EOF
 }
 
@@ -1427,8 +1549,8 @@ extra closing reference|body does not close|m(ok + '\nfixes #999')
 the closing one twice|body does not close|m(ok + '\nCloses #13')
 closes another issue|body does not close|m(t + '\n\nCloses #12')
 no closing reference|body does not close|m(t)
-a path outside the allowed ones|outside the allowed paths|s['files_pages'] = [[{'filename': 'src/App.php'}]]
-a path of a denied name|outside the allowed paths|s['files_pages'] = [[{'filename': 'tests/CLAUDE.md'}]]
+a path outside the allowed ones|fit no category|s['files_pages'] = [[{'filename': 'src/App.php'}]]
+a path of a denied name|fit no category|s['files_pages'] = [[{'filename': 'tests/CLAUDE.md'}]]
 no changed file|out of range|p['changed_files'] = 0; s['files_pages'] = [[]]
 changed_files missing|out of range|del p['changed_files']
 the file list does not match|does not match|p['changed_files'] = 2

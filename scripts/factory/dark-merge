@@ -8,11 +8,12 @@ The order, and any doubt stops before the merge call:
   1. read the registry, the rules and the ledger under the lock
   2. audit: a pull request merged by the app that the ledger lacks cuts the flag
   3. ask dark-judge (next to this script) once
-  4. read again, right before the call: 'behind_by' of the head is 0, the paths
-     the pull request changes at the judged head give a category (every one is
-     allowed by the rules and is a test or a doc: tests_only, docs_only or
-     tests_and_docs), the rules file is the tracked one in HEAD with
-     'enabled: true' and lists the project, and there is no stop file
+  4. read again, right before the call: 'behind_by' of the head is 0, the rules
+     file is the tracked one in HEAD with 'enabled: true' and lists the project,
+     the paths the pull request changes at the judged head fit a category of the
+     rules that the dark merge uses (dark_category.py; a path outside the allowed
+     ones, a category that is only a candidate, no category at all: stop), and
+     there is no stop file
   5. --dry-run ends here and writes nothing
   6. the merge call, once, bound to the judged head, squash, with a commit
      title and message made only from the judged numbers
@@ -20,8 +21,8 @@ The order, and any doubt stops before the merge call:
      fixed one and its body must close the judged issue only, once. Otherwise,
      or when it cannot be read, cut the flag (the merge stays a merge: steps 8
      and 9 still run and the outcome is 'uncertain')
-  8. record it in the ledger, with its category, and draw the sample (see
-     dark-sample)
+  8. record it in the ledger, with its category and the commit of the rules that
+     named it, and draw the sample (see dark-sample)
   9. add the labels 'dark' and, for a drawn entry, 'dark-sample'
 
 Standard output is exactly one JSON line. The notices in it are for the lord
@@ -117,7 +118,7 @@ def not_dark_reason(answer):
 
 
 def check_before_merge(lib, registry, answer):
-    """The last reads: network first, the local stop last. Return the category of the merge."""
+    """The last reads: network first, the local stop last. Return the ledger fields of the category."""
     # (the S2 seat of the T0 contract: to be filled after the CI attestation design)
     path = lib.api_path(registry, "compare/%s...%s" % (registry["default_branch"], answer["head_sha"]))
     _, body = lib.api_get(registry["id"], path)
@@ -210,7 +211,7 @@ def add_label(lib, registry, number, label, notices):
 
 
 def record(lib, registry, number, answer, body, state, category):
-    entries, entry, drawn, older = lib.add_entry(lib.read_ledger(), {
+    entries, entry, drawn, older = lib.add_entry(lib.read_ledger(), dict({
         "project": registry["id"],
         "pr": number,
         "issue": answer["issue"],
@@ -219,9 +220,7 @@ def record(lib, registry, number, answer, body, state, category):
         "merged_at": body["merged_at"],
         "judged_at": answer["judged_at"],
         "rules_commit": answer["rules_commit"],
-        "record_version": lib.RECORD_VERSION,
-        "category": category,
-    })
+    }, **category))
     lib.write_ledger(entries)
     state["ledger_n"] = entry["n"]
     if drawn is not None:
@@ -269,7 +268,7 @@ def run(lib, project_id, number, dry_run, state):
 
     category = check_before_merge(lib, registry, answer)
     if dry_run:
-        state["category"] = category
+        state["category"] = category["category"]
         return "would_merge", "every check passed; dry run, nothing was written"
 
     state["sent"] = True
@@ -279,7 +278,7 @@ def run(lib, project_id, number, dry_run, state):
         # the flag goes first: a failing ledger write must not skip this look
         check_merge_commit(lib, registry, number, answer, body["merge_commit_sha"], state)
         record(lib, registry, number, answer, body, state, category)
-        state["category"] = category
+        state["category"] = category["category"]
         return "merged", "merged and recorded"
     if status is not None and 400 <= status < 500 and body is not None and body.get("merged") is False:
         return "rejected", "GitHub refused the merge with status %d; not retried" % status

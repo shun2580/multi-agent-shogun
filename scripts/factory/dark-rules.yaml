@@ -30,3 +30,9 @@ products:
     deny_paths: [docs/spec.md, docs/simulator-spec.md, docs/decisions.md, docs/review-checklist.md]
     deny_names: [CLAUDE.md, AGENTS.md]
     deny_dirs: [.claude]
+categories:               # what a pull request is called, by the kinds of its changed paths (scripts/factory/dark_category.py)
+  # kinds: the set of the kinds of the changed paths, all of them and no other. dark: true = used by the unattended merge;
+  # false = a candidate that the metrics show and nothing more (it never widens what is merged: that is 'allow' above).
+  - {name: tests_only, dark: true, kinds: [test]}
+  - {name: docs_only, dark: true, kinds: [doc]}
+  - {name: tests_and_docs, dark: true, kinds: [test, doc]}

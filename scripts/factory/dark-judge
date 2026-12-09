@@ -17,6 +17,11 @@ Standard output is exactly one line of JSON. Exit status: 0 = dark / 1 = not
 dark or unreadable (unexpected failures included) / 2 = wrong usage (nothing on
 standard output).
 
+The kinds of the changed paths (path_kind) are read by dark_category.py next to this
+script, which is loaded by its real path. The categories of the rules ('categories',
+for the metrics) are only checked for their shape here: no condition reads them, so
+neither a category nor a candidate category changes what is judged dark.
+
 Writes nothing. GitHub is read through the gh-factory next to this script, with
 GET requests and one fixed GraphQL query. The records of GitHub and the files
 below are the only things judged:
@@ -31,6 +36,8 @@ replaces them. This is a step of the procedure, not a security boundary.
 """
 import base64
 import datetime
+import importlib.machinery
+import importlib.util
 import json
 import os
 import re
@@ -41,6 +48,15 @@ import time
 
 import yaml
 
+def load_category_library(path):
+    """Load dark_category.py by its path; the search path is never used."""
+    sys.dont_write_bytecode = True
+    loader = importlib.machinery.SourceFileLoader("dark_category", path)
+    module = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+    loader.exec_module(module)
+    return module
+
+
 NAME = "dark-judge"
 CHECK_IDS = ("G1", "G2", "G3", "G4", "P1", "P2", "P3", "C1", "C2", "N1", "C3", "C4",
              "F1", "F1b", "F1c", "F1d", "F1e", "F2",
@@ -48,6 +64,7 @@ CHECK_IDS = ("G1", "G2", "G3", "G4", "P1", "P2", "P3", "C1", "C2", "N1", "C3", "
 TRAIT_KEYS = {"deploy_on_merge", "required_checks_run_tests"}
 
 SCRIPT_DIR = os.path.dirname(os.path.realpath(__file__))
+dark_category = load_category_library(os.path.join(SCRIPT_DIR, "dark_category.py"))
 ROOT = os.path.dirname(os.path.dirname(SCRIPT_DIR))
 GH_FACTORY = os.path.join(SCRIPT_DIR, "gh-factory")
 RULES_PATH = "scripts/factory/dark-rules.yaml"
@@ -246,7 +263,7 @@ def check_rules(doc):
         raise Unread("the rules file has an unexpected %s" % what)
 
     top = {"version", "enabled", "audit_since", "daily_merge_limit", "reviewer", "ci_app_id",
-           "required_checks", "product_traits", "products"}
+           "required_checks", "product_traits", "products", "categories"}
     if type(doc) is not dict or set(doc) != top:
         wrong("set of top keys")
     if type(doc["version"]) is not int or doc["version"] != 1:
@@ -287,7 +304,9 @@ def check_rules(doc):
     if type(doc["products"]) is not dict:
         wrong("products")
     for product in doc["products"].values():
-        if type(product) is not dict or set(product) != {"allow", "deny_paths", "deny_names", "deny_dirs"}:
+        base = {"allow", "deny_paths", "deny_names", "deny_dirs"}
+        # 'candidate_paths' is read only to name candidate categories, never to allow a path
+        if type(product) is not dict or set(product) not in (base, base | {"candidate_paths"}):
             wrong("product entry")
         if type(product["allow"]) is not list or not product["allow"] \
                 or not all(is_allow_entry(entry) for entry in product["allow"]):
@@ -295,36 +314,14 @@ def check_rules(doc):
         for key in ("deny_paths", "deny_names", "deny_dirs"):
             if not is_text_list(product[key]):
                 wrong(key)
+    try:
+        dark_category.check_categories(doc)
+    except ValueError:
+        wrong("categories")
     return doc
 
 
-def path_kind(path, product):
-    """'test', 'doc' or None (not allowed) for one changed path."""
-    parts = path.split("/")
-    folded = path.casefold()
-    if folded in {p.casefold() for p in product["deny_paths"]}:
-        return None
-    if parts[-1].casefold() in {n.casefold() for n in product["deny_names"]}:
-        return None
-    denied_dirs = {d.casefold() for d in product["deny_dirs"]}
-    if any(part.casefold() in denied_dirs for part in parts[:-1]):
-        return None
-    kinds = set()
-    for entry in product["allow"]:
-        if "path" in entry:
-            if path == entry["path"]:
-                kinds.add(entry["kind"])
-            continue
-        prefix = entry["dir"] + "/"
-        if not path.startswith(prefix):
-            continue
-        if not entry["recursive"] and "/" in path[len(prefix):]:
-            continue
-        if any(parts[-1].endswith("." + ext) for ext in entry["extensions"]):
-            kinds.add(entry["kind"])
-    if not kinds:
-        return None
-    return "test" if "test" in kinds else "doc"
+path_kind = dark_category.path_kind  # 'test', 'doc' or None (not allowed) for one changed path
 
 
 # ------------------------------------------------------------------- patterns
@@ -397,12 +394,12 @@ LEDGER_KEYS = {"n", "project", "pr", "issue", "head_sha", "merge_sha", "merged_a
                "rules_commit", "sample", "reported", "result", "result_basis"}
 # only on an entry recorded after the fact (dark-sample adopt): nothing judged it
 ADOPTED_KEYS = {"adopted", "adopted_at"}
-# from record version 2 on an entry says what kind of change was merged (dark-sample holds the
-# same values; a test keeps them equal). An older entry has neither field. After an entry of
+# from record version 2 on an entry says what kind of change was merged: the name of a category of the
+# rules and the commit of the rules that named it. An older entry has none of the three. The name is
+# only checked for its form here (the rules may change later; an entry is history). After an entry of
 # version 2 no older one may follow
-RECORD_KEYS = {"record_version", "category"}
+RECORD_KEYS = {"record_version", "category", "category_rules_commit"}
 RECORD_VERSION = 2
-CATEGORIES = ("tests_only", "docs_only", "tests_and_docs")
 
 
 def check_ledger(doc):
@@ -423,8 +420,11 @@ def check_ledger(doc):
             versioned = True
             if type(entry["record_version"]) is not int or entry["record_version"] != RECORD_VERSION:
                 wrong("record_version")
-            if type(entry["category"]) is not str or entry["category"] not in CATEGORIES:
+            if not dark_category.is_category_name(entry["category"]):
                 wrong("category")
+            if type(entry["category_rules_commit"]) is not str \
+                    or not SHA_RE.fullmatch(entry["category_rules_commit"]):
+                wrong("category_rules_commit")
         elif versioned:
             wrong("entry (no category after one with it)")
         adopted = "adopted" in entry

@@ -32,6 +32,7 @@ setup() {
     ROOT="$BASE/root"
     mkdir -p "$ROOT/scripts/factory" "$ROOT/config" "$ROOT/mandate" "$ROOT/fake"
     cp "$REPO/scripts/factory/dark-judge" "$ROOT/scripts/factory/dark-judge"
+    cp "$REPO/scripts/factory/dark_category.py" "$ROOT/scripts/factory/dark_category.py"
     cp "$FIXTURES/fake-gh-factory" "$ROOT/scripts/factory/gh-factory"
     chmod +x "$ROOT/scripts/factory/dark-judge" "$ROOT/scripts/factory/gh-factory"
     TOOL="$ROOT/scripts/factory/dark-judge"
@@ -66,8 +67,21 @@ teardown() {
     fi
 }
 
+# write_rules [plain|candidate|empty|flipped]
+#   candidate: one product kind 'config' that allow does not know, and two candidate categories
+#   empty:     no category at all
+#   flipped:   other names and no category used
 write_rules() {
-    cat > "$RULES" <<'EOF'
+    local variant="${1:-plain}" candidate_paths="" categories
+    categories=$'categories:\n  - {name: tests_only, dark: true, kinds: [test]}\n  - {name: docs_only, dark: true, kinds: [doc]}\n  - {name: tests_and_docs, dark: true, kinds: [test, doc]}\n'
+    case "$variant" in
+        candidate)
+            candidate_paths=$'    candidate_paths:\n      - {kind: config, dir: config, recursive: true, extensions: [yml, json]}\n'
+            categories+=$'  - {name: config_only, dark: false, kinds: [config]}\n  - {name: tests_and_config, dark: false, kinds: [test, config]}\n' ;;
+        empty) categories=$'categories: []\n' ;;
+        flipped) categories=$'categories:\n  - {name: a_tests, dark: false, kinds: [test]}\n  - {name: b_docs, dark: false, kinds: [doc]}\n' ;;
+    esac
+    cat > "$RULES" <<EOF
 version: 1
 enabled: true
 audit_since: ""
@@ -92,6 +106,7 @@ products:
     deny_paths: [docs/spec.md]
     deny_names: [CLAUDE.md, AGENTS.md]
     deny_dirs: [.claude]
+${candidate_paths}${categories}
 EOF
 }
 
@@ -973,6 +988,123 @@ EOF
     breaks unreadable C2,C3,F1e 'contract("class_hint: dark", "class_hint: dark\nfixes_pr: [1]\nfixes_pr: [2]")'
 }
 
+# --------------------------------------------------------------------- categories
+
+# rules_edit <python statements on the dict d> — change the committed rules
+rules_edit() {
+    python3 - "$RULES" "$1" <<'EOF'
+import sys, yaml
+path = sys.argv[1]
+d = yaml.safe_load(open(path))
+exec(sys.argv[2])
+with open(path, "w") as handle:
+    yaml.safe_dump(d, handle, sort_keys=False)
+EOF
+    commit_rules
+}
+
+@test "rules: the categories are checked for their shape, and a rules file with a broken one is unreadable" {
+    local name code
+    while IFS='|' read -r name code; do
+        [ -n "$name" ] || continue
+        echo "--- $name"
+        write_rules candidate
+        commit_rules
+        reset_github
+        rules_edit "$code"
+        judge
+        expect has not_ok G1=unreadable G2=unreadable
+        [ "$(value result)" != '"dark"' ]
+    done <<'EOF'
+no categories key|del d["categories"]
+categories a mapping|d["categories"] = {}
+categories text|d["categories"] = "x"
+categories null|d["categories"] = None
+a category that is a text|d["categories"][0] = "tests_only"
+a category with another key|d["categories"][0]["extra"] = 1
+a category without a name|del d["categories"][0]["name"]
+a category without dark|del d["categories"][0]["dark"]
+a category without kinds|del d["categories"][0]["kinds"]
+a name twice|d["categories"][1]["name"] = "tests_only"
+a name that is the mark outside_categories|d["categories"][1]["name"] = "outside_categories"
+a name that is the mark product_not_in_rules|d["categories"][1]["name"] = "product_not_in_rules"
+a name with a capital|d["categories"][1]["name"] = "Docs_only"
+a name empty|d["categories"][1]["name"] = ""
+a name not a text|d["categories"][1]["name"] = 5
+dark as text|d["categories"][1]["dark"] = "true"
+dark null|d["categories"][1]["dark"] = None
+kinds empty|d["categories"][1]["kinds"] = []
+kinds not a list|d["categories"][1]["kinds"] = "doc"
+kinds with a kind twice|d["categories"][2]["kinds"] = ["test", "test"]
+kinds with a kind that nothing gives|d["categories"][1]["kinds"] = ["styles"]
+kinds with a capital|d["categories"][3]["kinds"] = ["Config"]
+a used category with a candidate kind|d["categories"][3]["dark"] = True
+two categories with the same kinds|d["categories"][1]["kinds"] = ["test"]
+two categories with the same kinds in another order|d["categories"].append(dict(name="again", dark=False, kinds=["doc", "test"]))
+candidate_paths a mapping|d["products"]["demo"]["candidate_paths"] = {}
+candidate_paths empty|d["products"]["demo"]["candidate_paths"] = []
+a candidate path of the kind test|d["products"]["demo"]["candidate_paths"][0]["kind"] = "test"
+a candidate path of the kind doc|d["products"]["demo"]["candidate_paths"][0]["kind"] = "doc"
+a candidate path of a kind with a capital|d["products"]["demo"]["candidate_paths"][0]["kind"] = "Config"
+a candidate path without a kind|del d["products"]["demo"]["candidate_paths"][0]["kind"]
+a candidate path with another key|d["products"]["demo"]["candidate_paths"][0]["more"] = 1
+a candidate path with a dot in an extension|d["products"]["demo"]["candidate_paths"][0]["extensions"] = [".yml"]
+a candidate path with no extension|d["products"]["demo"]["candidate_paths"][0]["extensions"] = []
+a candidate path with recursive as text|d["products"]["demo"]["candidate_paths"][0]["recursive"] = "true"
+a candidate path with a directory ending in a slash|d["products"]["demo"]["candidate_paths"][0]["dir"] = "config/"
+a candidate path with an absolute directory|d["products"]["demo"]["candidate_paths"][0]["dir"] = "/config"
+a product with another key|d["products"]["demo"]["other"] = []
+EOF
+}
+
+# verdict — the checks and the result of the last judging, without the time and the rules commit
+verdict() {
+    python3 -c '
+import json, sys
+out = json.loads(sys.argv[1])
+print(json.dumps([out["result"], out["dark"], out["issue"], out["head_sha"], [[c["id"], c["result"], c["note"]] for c in out["checks"]]]))' "$output"
+}
+
+@test "range: the categories, the candidates and the candidate paths change nothing that is judged" {
+    local scenario variant first
+    # each scenario is the same pull request judged under four rules files
+    for scenario in \
+        'pass' \
+        'add_file("config/app.yml")' \
+        'add_file("tests/Unit/Another.php"); add_file("config/app.json")' \
+        'r[FILES]["body"] = [{"filename": "config/app.yml", "status": "added", "additions": 1, "deletions": 0}]; r[TREE]["body"]["tree"] = [{"path": "config/app.yml", "mode": "100644", "type": "blob"}]; b(PR)["changed_files"] = 1' \
+        'add_file("docs/spec.md")' \
+        'add_file("src/App.php")'; do
+        first=""
+        for variant in plain candidate empty flipped; do
+            write_rules "$variant"
+            commit_rules
+            reset_github
+            mut "$scenario"
+            judge
+            [ -n "$first" ] || { first="$(verdict)"; echo "--- $scenario: $first"; continue; }
+            [ "$(verdict)" = "$first" ] || { echo "the rules '$variant' changed the verdict of: $scenario"; echo "was:  $first"; echo "now:  $(verdict)"; return 1; }
+        done
+    done
+}
+
+@test "range: a pull request that fits only a candidate category is not dark, and one of the used categories stays dark" {
+    write_rules candidate
+    commit_rules
+    reset_github
+    mut 'add_file("config/app.yml")'
+    judge
+    expect has not_dark F1=ng
+    [ "$(value result)" = '"not_dark"' ]
+    reset_github
+    mut 'r[FILES]["body"] = [{"filename": "config/app.yml", "status": "added", "additions": 1, "deletions": 0}]; r[TREE]["body"]["tree"] = [{"path": "config/app.yml", "mode": "100644", "type": "blob"}]; b(PR)["changed_files"] = 1'
+    judge
+    expect has not_dark F1=ng
+    reset_github
+    judge
+    expect exact dark
+}
+
 # ----------------------------------------------------------------------- ledger
 
 # ledger <count> <days ago> [project] [first pr] — write that many merges
@@ -1061,7 +1193,7 @@ EOF
 }
 
 # ledger_versions <word>... — rewrite the ledger just written, one word per entry:
-# "old" leaves the entry as it is, a category makes it an entry of record version 2
+# "old" leaves the entry as it is, a category name makes it an entry of record version 2
 ledger_versions() {
     python3 - "$LEDGER" "$@" <<'EOF'
 import sys, yaml
@@ -1071,6 +1203,7 @@ for entry, word in zip(document["entries"], words):
     if word != "old":
         entry["record_version"] = 2
         entry["category"] = word
+        entry["category_rules_commit"] = "c" * 40
 with open(path, "w") as handle:
     yaml.safe_dump(document, handle, sort_keys=False)
 EOF
@@ -1078,14 +1211,25 @@ EOF
 
 @test "L1: entries of record version 2 are read and counted, old and new ones may be mixed, and an old entry stays as it is" {
     local words
-    for words in "old old old" "old old tests_only" "old docs_only tests_and_docs" "tests_only docs_only tests_and_docs" "docs_only docs_only docs_only"; do
+    for words in "old old old" "old old tests_only" "old docs_only tests_and_docs" "tests_only docs_only tests_and_docs" \
+                 "docs_only docs_only docs_only" "old a_category_the_rules_never_had old"; do
         ledger 3 3 other 5
         # shellcheck disable=SC2086
         ledger_versions $words
         echo "--- $words"
         judge
-        expect exact dark
+        if [ "$words" = "old a_category_the_rules_never_had old" ]; then
+            # an old entry after a version 2 one
+            expect exact unreadable L1=unreadable
+        else
+            expect exact dark
+        fi
     done
+    # the name is history: a name the rules do not have now is read as long as it has the form
+    ledger 2 3 other 5
+    ledger_versions old a_category_the_rules_never_had
+    judge
+    expect exact dark
     ledger 5 0
     ledger_versions old old tests_only docs_only tests_and_docs
     judge
@@ -1100,16 +1244,16 @@ EOF
     expect exact dark
 }
 
-@test "L1: a version 2 entry without a known category, a wrong version, or an old entry after a version 2 one is unreadable" {
+@test "L1: a version 2 entry without a category of the right form, a commit, or the right version, or an old entry after it, is unreadable" {
     local name code
     while IFS='|' read -r name code; do
         [ -n "$name" ] || continue
         ledger 3 3
-        ledger_versions old old old
         python3 - "$LEDGER" "$code" <<'EOF'
 import sys, yaml
 path, code = sys.argv[1], sys.argv[2]
 e = yaml.safe_load(open(path))["entries"]
+V = dict(record_version=2, category="tests_only", category_rules_commit="c" * 40)
 document = {"version": 1, "entries": e}
 exec(code)
 with open(path, "w") as handle:
@@ -1117,20 +1261,30 @@ with open(path, "w") as handle:
 EOF
         ledger_refused "$name"
     done <<'EOF'
-record_version without category|e[1]["record_version"] = 2
-category without record_version|e[1]["category"] = "tests_only"
-unknown category|e[1].update(record_version=2, category="everything")
-category null|e[1].update(record_version=2, category=None)
-category empty|e[1].update(record_version=2, category="")
-category in another case|e[1].update(record_version=2, category="Tests_Only")
-category a list|e[1].update(record_version=2, category=["tests_only"])
-record_version 1|e[1].update(record_version=1, category="tests_only")
-record_version 3|e[1].update(record_version=3, category="tests_only")
-record_version true|e[1].update(record_version=True, category="tests_only")
-record_version text|e[1].update(record_version="2", category="tests_only")
-record_version null|e[1].update(record_version=None, category="tests_only")
-an old entry after a version 2 one|e[1].update(record_version=2, category="tests_only")
-the last entry of version 2 without category|e[2]["record_version"] = 2
+record_version only|e[1]["record_version"] = 2
+record_version and category without a commit|e[1].update(record_version=2, category="tests_only")
+category and commit without record_version|e[1].update(category="tests_only", category_rules_commit="c" * 40)
+the commit only|e[1]["category_rules_commit"] = "c" * 40
+category null|e[1].update(V, category=None)
+category empty|e[1].update(V, category="")
+category with a capital|e[1].update(V, category="Tests_only")
+category with a hyphen|e[1].update(V, category="tests-only")
+category starting with a digit|e[1].update(V, category="1tests")
+category with a space|e[1].update(V, category="tests only")
+category a list|e[1].update(V, category=["tests_only"])
+the mark outside_categories|e[1].update(V, category="outside_categories")
+the mark product_not_in_rules|e[1].update(V, category="product_not_in_rules")
+commit null|e[1].update(V, category_rules_commit=None)
+commit short|e[1].update(V, category_rules_commit="c" * 39)
+commit upper case|e[1].update(V, category_rules_commit="C" * 40)
+commit a number|e[1].update(V, category_rules_commit=12345)
+record_version 1|e[1].update(V, record_version=1)
+record_version 3|e[1].update(V, record_version=3)
+record_version true|e[1].update(V, record_version=True)
+record_version text|e[1].update(V, record_version="2")
+record_version null|e[1].update(V, record_version=None)
+an old entry after a version 2 one|e[1].update(V)
+the last entry of version 2 without a commit|e[2].update(record_version=2, category="tests_only")
 EOF
 }
 

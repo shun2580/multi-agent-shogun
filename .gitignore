@@ -257,6 +257,8 @@ scripts/seo_qc.sh
 !scripts/factory/dark-rules.yaml
 !scripts/factory/dark-merge
 !scripts/factory/dark-sample
+!scripts/factory/dark_category.py
+!tests/factory/dark_category.bats
 !tests/factory/dark_judge.bats
 !tests/factory/dark_judge_fixtures/
 !tests/factory/dark_judge_fixtures/fake-gh-factory
