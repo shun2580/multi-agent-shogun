@@ -11,7 +11,7 @@
 | 身元 | GitHub App `shun2580-factory-bot` |
 | 押す物 | 本陣の main への fast-forward だけ。force・他のブランチ・他の remote・殿の鍵の道は通さない |
 | 呼ぶ人と時 | 家老。cmd を閉じる時、軍師の QC がすべて PASS の後(`instructions/karo.md`) |
-| 呼ぶ物 | `bash scripts/self_push.sh --cmd=<cmd の id> --purpose="<日本語の目的 1 行>" [--lord-decision="<殿の決め 1 行>"]`(`--dry-run` は同じ引数を付ける。push も知らせもせず、押す一覧・判定・送らない知らせの字を出す) |
+| 呼ぶ物 | `bash scripts/self_push.sh --cmd=<cmd の id> --purpose="<日本語の目的 1 行>" [--lord-decision="<殿の決め 1 行>"] --expect-tip=<照らした tip の sha>`(`--dry-run` は同じ引数を付ける。`--expect-tip` は省いてよい。push も知らせもせず、押す一覧・判定・送らない知らせの字を出し、最後の行に `tip: <40 字>` を出す) |
 | 検査 | 内部語の関門(leak_gate)を押す範囲に当てる。push の時の pre-push が秘匿値の照合と内部語の関門をもう一度走らせる。本陣に限り、家の路・利用者名・host の名の当たりでは止めず、試験の偽の token 2 件の追加行だけを路と指紋(sha256)の組で通す。語の一覧と、ほかの本物の形の token の検査は効く。他のリポジトリの扱いは変わらない(殿の決め S-60) |
 | 改善の trailer | cmd に `improvements:` の欄があれば、押す範囲の commit に各 id の `Improvement: IMP-xxx` の trailer が要る。欠ければ push の前に止める(終了コード 5。下の「改善の trailer の検査」) |
 | 改善の記録 | 押す commit の `mandate/improvements/` を `scripts/check_improvements.py` で検査する。書式の外れた記録、trailer の id の記録 file が無い、は push の前に止める(終了コード 5。下の「改善の記録の検査」) |
@@ -29,6 +29,7 @@
 | `--cmd` | 必須 | `cmd_<番号>`(番号の後ろの英小文字・数字・`_` の添え字は可)。1 回の push に複数の cmd の commit が載る時はカンマで並べる(例 `cmd_378,cmd_379`) |
 | `--purpose` | 必須 | 日本語の目的 1 行。改行なし・100 字以内 |
 | `--lord-decision` | 任意 | 殿の決め 1 行。改行なし・200 字以内。空(空白だけも同じ)の値は添えないのと同じに扱う。知らせに ⚠ が出る範囲を押す時は、その守りの変更を許した殿の決め(`mandate/decisions_journal.md` の日付と要旨)を添える |
+| `--expect-tip` | 本番で必須・`--dry-run` で任意 | 軍師の点検に照らした commit の sha(40 字の小文字 16 進)。`--dry-run` の最後の `tip:` の行の値。本番は、手元の main の先頭(script が一度だけ読む)がこれと違えば、何も押さず知らせも送らず、`ERROR:` の 1 行に両方の sha を出して終了コード 1 で止まる。押すのは `main` でなくその sha そのもの(`<sha>:refs/heads/main`)で、一覧・内部語の関門・改善の検めも同じ sha に掛かる。ゆえに照らした後に main へ commit が積まれても、未点検の commit は出ない。`--dry-run` で与えれば同じに照らし、省けば今の tip を出すだけ |
 
 引数の順は問わない。各引数は 1 度まで。必須の欠け・形の違い・未知の引数は、確かめも push もせず、使い方を出して終了コード 2(`--dry-run` でも同じ)。
 
@@ -164,6 +165,8 @@ sudo -k
 bash scripts/self_push.sh --dry-run --cmd=<cmd の id> --purpose="<日本語の目的 1 行>"
 ```
 
+出力の最後は `tip: <40 字>` の 1 行(本番が押す commit の sha)。
+
 期待:
 
 - `check: ok —` の行が、旗・登録簿と git の設定・照合の一覧・fast-forward・内部語の関門について出る
@@ -179,9 +182,9 @@ bash scripts/self_push.sh --dry-run --cmd=<cmd の id> --purpose="<日本語の�
 
 殿は押さない。
 
-1. 家老: 手元の main の未 push の commit(`git rev-list origin/main..main` の 1 本ずつ)が、軍師の点検が PASS した task の commit であることを、軍師の報告(`queue/reports/gunshi_report_*.yaml`)と照らして確かめる。他の cmd が動いておっても、その cmd の commit が範囲に無ければ押してよい。点検の済んでいない・FAIL の commit が 1 本でもあれば、点検を済ませてから進む(手順は `instructions/karo.md` の Local additions 23)
+1. 家老: (b) の `--dry-run` の最後の `tip:` の値を控える(TIP)。TIP に至る一覧(`origin/main..TIP` の 1 本ずつ)が、軍師の点検が PASS した task の commit であることを、軍師の報告(`queue/reports/gunshi_report_*.yaml`)と照らして確かめる。軍師の報告は commit を 7 字で書くので、grep は hash の頭 7 字で打つ(例 `grep -l "${h:0:7}" queue/reports/gunshi_report_*.yaml`)。他の cmd が動いておっても、その cmd の commit が範囲に無ければ押してよい。点検の済んでいない・FAIL の commit が 1 本でもあれば、点検を済ませてから進む(手順は `instructions/karo.md` の Local additions 23)
 2. 家老: (b) の `--dry-run` で一覧の数と判定を見る。数は `git rev-list --count origin/main..main` と合うこと
-3. 家老: `bash scripts/self_push.sh --cmd=<cmd の id> --purpose="<日本語の目的 1 行>"`(守りの file の当たりがあれば `--lord-decision="<殿の決め>"` も)
+3. 家老: `bash scripts/self_push.sh --cmd=<cmd の id> --purpose="<日本語の目的 1 行>" --expect-tip=<TIP>`(守りの file の当たりがあれば `--lord-decision="<殿の決め>"` も)。照らした後に main が動いておれば(足軽の commit が積まれた時など)本番は何も押さず終了コード 1 で止まるので、(b) の `--dry-run` からやり直し、増えた commit も 1 で照らす
 4. 見る物: 終了コード 0、終わりの `self_push: pushed N commits`、殿の端末に届く ntfy の知らせ 1 通(反映の行と比べの頁の URL。当たりがあれば ⚠ と殿の決めの行も)、`git rev-list --count origin/main..main` が 0(押した後に増えた commit があればその数)
 
 知らせは commit の数によらず 1 通で、分けない。押した commit の一覧は端末の出力と比べの頁で見る。
@@ -190,8 +193,8 @@ bash scripts/self_push.sh --dry-run --cmd=<cmd の id> --purpose="<日本語の�
 
 | 終了コード | 意味 | すること |
 | --- | --- | --- |
-| 1 | 検査で止めた(旗・登録簿・fast-forward・内部語の関門・照合の一覧・改善の記録の検査が走らなかった時など) | 出力の訳を直す。内部語の関門の当たり(本陣の例外の外の物。語の一覧、ほかの token の形、許した 2 件と違う路の同じ値など)は、関門を外して押さず、将軍が殿へ上げる |
-| 2 | 使い方の誤り(必須の引数の欠け・形の違い・未知や重ねた引数) | 引数を直して打ち直す |
+| 1 | 検査で止めた(旗・登録簿・fast-forward・内部語の関門・照合の一覧・改善の記録の検査が走らなかった時など。手元の main の先頭が `--expect-tip` と違う時も: `ERROR: self_push: local main is <sha> but --expect-tip is <sha>` の 1 行で、何も押さず知らせも送らない) | 出力の訳を直す。内部語の関門の当たり(本陣の例外の外の物。語の一覧、ほかの token の形、許した 2 件と違う路の同じ値など)は、関門を外して押さず、将軍が殿へ上げる |
+| 2 | 使い方の誤り(必須の引数の欠け・形の違い・未知や重ねた引数。本番で `--expect-tip` が欠けた時や 40 字の小文字 16 進でない時も) | 引数を直して打ち直す |
 | 3 | `git push` が失敗した(知らせは出ていない) | 出力の訳を直す。別の形で押し直さない |
 | 4 | push は通ったが、知らせか読み返しが失敗した | **押し直さない。** 知らせの中身(反映した cmd と目的・守りの変更の有無・押した範囲)を手で知らせ、訳を直す |
 | 5 | 改善の trailer の検査(欄の id の trailer が押す範囲に無い・欄の形の誤り・cmd が見つからぬ)か、改善の記録の検査(記録の書式の外れ・trailer の id の記録 file が無い)で止めた。何も押さず、知らせも出ていない | `ERROR:` の行の訳を読み、trailer か記録を足し直した commit を作って呼び直す(履歴は書き換えない)。上の「改善の trailer の検査」「改善の記録の検査」 |

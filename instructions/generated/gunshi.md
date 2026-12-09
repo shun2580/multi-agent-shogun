@@ -692,7 +692,7 @@ git diff --exit-code instructions/generated/
 
 > **本陣（multi-agent-shogun）の main への push は陣が行う**（殿の決め 2026-12-03・守りを
 > 緩める変更）。家老が cmd を閉じる時、軍師の QC が全て PASS の後に
-> `bash scripts/self_push.sh --cmd=<id> --purpose="<日本語の目的 1 行>" [--lord-decision="<殿の決め>"]`
+> `bash scripts/self_push.sh --cmd=<id> --purpose="<日本語の目的 1 行>" [--lord-decision="<殿の決め>"] --expect-tip=<照らした tip の sha>`
 > を呼ぶ（GitHub App の身元・fast-forward のみ・push ごとに ntfy の 1 通を殿へ: 反映した cmd と
 > 目的・守りの file に当たる時の ⚠ と殿の決め・GitHub の比べの頁の URL）。
 > 手順は `docs/factory/self-push.md`。
