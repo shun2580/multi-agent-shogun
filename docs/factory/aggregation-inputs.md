@@ -11,6 +11,7 @@ lives, what it looks like, and whether git tracks it.
 | 3 | manual classification ledger | `queue/metrics/manual_classification.yaml` | no |
 | 4 | start of the measurement period | `config/metrics_period.yaml` | yes |
 | 5 | decisions in the lord report ledger | `queue/lord_reports.yaml` | no |
+| 6 | log of operations by the screen assistant | `queue/metrics/ai_operations.yaml` | no |
 
 ## 1. Improvement records
 
@@ -72,3 +73,49 @@ Entries of kind `decision` in `queue/lord_reports.yaml` carry two fields written
 Both are required on a new decision. Older decisions have neither field; the
 aggregation tool reads those as "unknown" and does not fix them up. This ledger is not
 tracked by git.
+
+## 6. Log of operations by the screen assistant
+
+An operation done on GitHub through the owner's account looks the same whether the
+owner or the screen assistant did it. This log is the evidence that marks the
+assistant's operations, so the aggregation tool does not count them as manual work by
+the owner.
+
+- Path: `queue/metrics/ai_operations.yaml`. An empty template (a comment describing the
+  format, then a single `operations:` line) is already in place.
+- Not tracked by git, on purpose: the repository ignores everything under `queue/`
+  except a short allow list, and this file is not on it. Check it with
+  `git check-ignore -v queue/metrics/ai_operations.yaml`.
+- Who and when: the screen assistant adds one entry right after each operation it does
+  on the owner's account. The owner does not write here. Append only: never edit or
+  remove an earlier entry.
+- How to add an entry: append a block starting with `  - id: ...` at the end of the
+  file, indented as in the example in the file's header comment. Do not change the
+  `operations:` line.
+- Format: a top-level `operations` list (empty means no entry yet). Write `id`, `at`
+  and `basis` as quoted strings. Each entry has
+
+  | field | required | value |
+  |-------|----------|-------|
+  | `id` | yes | a unique string, for example `op-20261209-1716-01` |
+  | `at` | yes | time of the operation, ISO 8601 with a UTC offset, for example `2026-12-09T17:16:00+09:00` |
+  | `actor` | yes | always `claude_screen` |
+  | `repo` | yes | `owner/name` |
+  | `kind` | yes | one of `approved_label`, `pr_approval`, `merge`, `push`, `review`, `close` |
+  | `ref` | yes | the issue or pull request number, as an integer |
+  | `merge_sha` | no | the merge commit sha, when `kind` is `merge` and it is known |
+  | `review_id` | no | the review id, when `kind` is `review` and it is known |
+  | `basis` | yes | the id of the inbox message or lord report that asked for the operation |
+
+- How the aggregation tool uses it: `scripts/factory/stage7-metrics` matches each entry
+  to exactly one GitHub event (same owner account, same `ref`, same `kind`, times within
+  10 minutes of each other), marks that event as an operation by the assistant, removes
+  it from the count of manual work, and lists it separately. Details are in
+  `docs/factory/stage7-metrics.md`. An entry that matches no event, an entry that
+  matches two or more events, and an entry with a broken format stop the tool with the
+  reason (it never counts them silently). A missing file or an empty `operations:` is
+  read as "no operation by the assistant", not as an error.
+- Limit: an operation that was done but not written here is counted as the owner's
+  manual work. That error makes the count of manual work too high, never too low. A
+  machine cannot find such a gap. A person has to compare this log with the replies in
+  the owner's inbox.
