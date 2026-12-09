@@ -43,6 +43,7 @@ projects:
     factory: true
     remote: "https://github.com/example-owner/demo-app.git"
     approver: "demo-owner"
+    app_login: "demo-factory-bot[bot]"
 EOF
     cat > "$BASE/root/queue/inbox/shogun.yaml" <<'EOF'
 messages:
@@ -326,19 +327,19 @@ COMMIT_A="$(printf '1%.0s' $(seq 40))"
 COMMIT_B="$(printf '2%.0s' $(seq 40))"
 HASH_B="$(printf 'b%.0s' $(seq 64))"
 
-@test "version: --json starts with schema_version 2" {
+@test "version: --json starts with schema_version 3" {
     measure --ledger "$BASE/ledger.yaml" --json 5
     [ "$status" -eq 0 ]
     [ "$(field 'list(d)[0]')" = "schema_version" ]
-    [ "$(field 'd["schema_version"]')" = "2" ]
+    [ "$(field 'd["schema_version"]')" = "3" ]
     [ "$(field 'type(d["schema_version"]).__name__')" = "int" ]
 }
 
-@test "version: the --count-hands JSON starts with schema_version 2 too" {
+@test "version: the --count-hands JSON starts with schema_version 3 too" {
     count '{"contract":5,"github_events":[],"message_entries":[]}'
     [ "$status" -eq 0 ]
     [ "$(field 'list(d)[0]')" = "schema_version" ]
-    [ "$(field 'd["schema_version"]')" = "2" ]
+    [ "$(field 'd["schema_version"]')" = "3" ]
     [ "$(field 'd["total"]')" = "0" ]
 }
 
@@ -997,4 +998,328 @@ $(op op_push push 6 2026-01-05T10:20:00+09:00)"
     before="$(cksum < "$BASE/ops.yaml")"
     with_ops 5
     [ "$(cksum < "$BASE/ops.yaml")" = "$before" ]
+}
+
+# ------------------------------------- version 3: merge method, reverts and later fixes
+
+# dark_ledger <version> <entry line>...: the ledger of the automatic merges, at the default place
+dark_ledger() {
+    local version="$1"
+    shift
+    mkdir -p "$BASE/root/mandate"
+    { printf 'version: %s\nentries:\n' "$version"; printf '%s\n' "$@"; } > "$BASE/root/mandate/dark_ledger.yaml"
+}
+
+# dark_entry <pr> [category]: one record of the ledger as dark-merge writes it (the category is optional)
+dark_entry() {
+    printf -- "- {n: %s, project: demo, pr: %s, issue: 5, merge_sha: abc, merged_at: '2026-01-05T02:00:00Z'%s}" \
+        "$1" "$1" "${2:+, category: $2}"
+}
+
+# first merged pull request of contract 5: a field of it
+mp() {
+    field "d['contracts'][0]['merged_pulls'][0]$1"
+}
+
+# an issue (a contract) for the list of issues: issues_add <number> <title> <time> <yaml block text or '-' for none>
+ISSUE_PY='
+def add_issue(d, number, title, created, block, label="contract"):
+    body = "## Summary\n\ntext\n" + ("" if block is None else "\n```yaml\n" + block + "\n```\n")
+    d[R + "issues"].append({"number": number, "title": title, "created_at": created,
+                            "labels": [{"name": label}], "body": body})
+'
+
+@test "merge method: the owner is human, the App with a record in the ledger is auto, the rest is unknown" {
+    # the fixture: merged by the owner, no ledger file
+    measure --json 5
+    [ "$status" -eq 0 ]
+    [ "$(mp '["merge_method"]')" = "{'value': 'human'}" ]
+    [ "$(mp '["merged_by"]')" = "demo-owner" ]
+    [ "$(field 'd["dark_ledger"]["present"]')" = "False" ]
+    # the App, and the ledger holds the pull request
+    edit_gh 'd[R+"pulls/6"]["merged_by"]["login"] = "demo-factory-bot[bot]"'
+    dark_ledger 2 "$(dark_entry 6 tests_only)"
+    measure --json 5
+    [ "$(mp '["merge_method"]')" = "{'value': 'auto'}" ]
+    [ "$(field 'd["dark_ledger"]["readable"], d["dark_ledger"]["records"], d["dark_ledger"]["version"]')" = "True 1 2" ]
+    # the App, and the ledger does not hold it: unknown, with the reason
+    dark_ledger 2 "$(dark_entry 99 tests_only)"
+    measure --json 5
+    [ "$(mp '["merge_method"]["value"]')" = "不明" ]
+    [[ "$(mp '["merge_method"]["why"]')" == *"has no record of it"* ]]
+    # merged by someone else, and with no merged_by
+    edit_gh 'd[R+"pulls/6"]["merged_by"]["login"] = "someone-else"'
+    dark_ledger 2 "$(dark_entry 6 tests_only)"
+    measure --json 5
+    [ "$(mp '["merge_method"]["value"]')" = "不明" ]
+    [[ "$(mp '["merge_method"]["why"]')" == *"neither the owner nor the App"* ]]
+    edit_gh 'd[R+"pulls/6"]["merged_by"] = None'
+    measure --json 5
+    [ "$(mp '["merge_method"]["value"]')" = "不明" ]
+    [ "$(mp '["merged_by"]')" = "不明" ]
+    [[ "$(mp '["merge_method"]["why"]')" == *"no merged_by"* ]]
+}
+
+@test "merge method: a merge by the owner is human even when the ledger holds it, and the ledger is not needed" {
+    dark_ledger 2 "$(dark_entry 6 docs_only)"
+    measure --json 5
+    [ "$(mp '["merge_method"]["value"]')" = "human" ]
+    printf 'not: [a, ledger\n' > "$BASE/root/mandate/dark_ledger.yaml"
+    measure --json 5
+    [ "$status" -eq 0 ]
+    [ "$(mp '["merge_method"]["value"]')" = "human" ]
+}
+
+@test "merge method: a merge by the App with a ledger that cannot be read is unknown with the reason, never auto" {
+    edit_gh 'd[R+"pulls/6"]["merged_by"]["login"] = "demo-factory-bot[bot]"'
+    local bad
+    mkdir -p "$BASE/root/mandate"
+    for bad in 'not: [a, ledger' 'version: 3
+entries: []' 'version: 2
+entries:
+- {project: demo, pr: six}' 'entries: []'; do
+        printf '%s\n' "$bad" > "$BASE/root/mandate/dark_ledger.yaml"
+        measure --json 5
+        [ "$status" -eq 0 ] || { echo "$bad"; return 1; }
+        [ "$(mp '["merge_method"]["value"]')" = "不明" ] || { echo "$bad"; return 1; }
+        [[ "$(mp '["merge_method"]["why"]')" == *"the ledger cannot be read"* ]] || { echo "$bad"; return 1; }
+        [ "$(field 'd["dark_ledger"]["readable"]')" = "False" ]
+    done
+    rm -f "$BASE/root/mandate/dark_ledger.yaml"
+    measure --json 5
+    [ "$(mp '["merge_method"]["value"]')" = "不明" ]
+    [[ "$(mp '["merge_method"]["why"]')" == *"does not exist"* ]]
+    # two records of one pull request cannot be told apart
+    dark_ledger 2 "$(dark_entry 6 tests_only)" "$(dark_entry 6 docs_only)"
+    measure --json 5
+    [ "$(mp '["merge_method"]["value"]')" = "不明" ]
+    [[ "$(mp '["merge_method"]["why"]')" == *"2 records"* ]]
+}
+
+@test "merge method: without an app_login in the registry a merge by an account that is not the owner is unknown" {
+    sed -i '/app_login/d' "$BASE/projects.yaml"
+    edit_gh 'd[R+"pulls/6"]["merged_by"]["login"] = "demo-factory-bot[bot]"'
+    dark_ledger 2 "$(dark_entry 6 tests_only)"
+    measure --json 5
+    [ "$status" -eq 0 ]
+    [ "$(mp '["merge_method"]["value"]')" = "不明" ]
+    [[ "$(mp '["merge_method"]["why"]')" == *"no app_login"* ]]
+}
+
+@test "category: an automatic merge carries the category of the ledger record, each of the three" {
+    edit_gh 'd[R+"pulls/6"]["merged_by"]["login"] = "demo-factory-bot[bot]"'
+    local category
+    for category in tests_only docs_only tests_and_docs; do
+        dark_ledger 2 "$(dark_entry 6 "$category")"
+        measure --json 5
+        [ "$status" -eq 0 ]
+        [ "$(mp '["category"]')" = "{'value': '$category'}" ] || { echo "$category: $output"; return 1; }
+    done
+}
+
+@test "category: a record without one (an older record) and one that is not known are unknown with the reason" {
+    edit_gh 'd[R+"pulls/6"]["merged_by"]["login"] = "demo-factory-bot[bot]"'
+    dark_ledger 1 "$(dark_entry 6)"
+    measure --json 5
+    [ "$(mp '["merge_method"]["value"]')" = "auto" ]
+    [ "$(mp '["category"]["value"]')" = "不明" ]
+    [[ "$(mp '["category"]["why"]')" == *"no category"* ]]
+    [ "$(field 'd["dark_ledger"]["version"]')" = "1" ]
+    dark_ledger 2 "$(dark_entry 6 source_code)"
+    measure --json 5
+    [ "$(mp '["category"]["value"]')" = "不明" ]
+    [[ "$(mp '["category"]["why"]')" == *"not one this tool knows"* ]]
+}
+
+@test "category: a merge that was not automatic has none (null), not the unknown word" {
+    dark_ledger 2 "$(dark_entry 6 tests_only)"
+    measure --json 5
+    [ "$(mp '["merge_method"]["value"]')" = "human" ]
+    [ "$(mp '["category"]')" = "{'value': None}" ]
+}
+
+@test "category: --dark-ledger names another file, the default is mandate/dark_ledger.yaml under the root, and nothing is written" {
+    edit_gh 'd[R+"pulls/6"]["merged_by"]["login"] = "demo-factory-bot[bot]"'
+    printf 'version: 2\nentries:\n%s\n' "$(dark_entry 6 docs_only)" > "$BASE/other_ledger.yaml"
+    local before
+    before="$(cksum < "$BASE/other_ledger.yaml")"
+    measure --dark-ledger "$BASE/other_ledger.yaml" --json 5
+    [ "$(mp '["category"]["value"]')" = "docs_only" ]
+    [ "$(field 'd["dark_ledger"]["path"]')" = "$BASE/other_ledger.yaml" ]
+    [ "$(cksum < "$BASE/other_ledger.yaml")" = "$before" ]
+    measure --json 5
+    [ "$(field 'd["dark_ledger"]["path"]')" = "mandate/dark_ledger.yaml" ]
+    [ "$(mp '["merge_method"]["value"]')" = "不明" ]
+}
+
+@test "reverts: a revert contract names the pull request in fixes_pr, with the time its issue was filed" {
+    edit_gh "$ISSUE_PY"'
+add_issue(d, 20, "Contract: revert the change of pull request #6 (contract #5)", "2026-01-09T03:00:00Z", "id: ctr_20\nfixes_pr: [6]")'
+    measure --json 5
+    [ "$status" -eq 0 ]
+    [ "$(mp '["reverts"]["value"]')" = "[{'kind': 'revert_contract', 'target_pr': 6, 'issue': 20, 'at': '2026-01-09T12:00:00+09:00'}]" ]
+    [ "$(mp '["fixes"]["value"]')" = "[]" ]
+    [ "$(mp '["reverts"]["missing"]')" = "[]" ]
+}
+
+@test "reverts: a pull request from the Revert button of GitHub is found by its body, with its created and merged times" {
+    edit_gh 'd[R+"pulls"].append({"number": 30, "head": {"ref": "revert-6-add-list", "repo": {"full_name": "example-owner/demo-app"}}, "body": "Reverts example-owner/demo-app#6", "created_at": "2026-01-10T00:00:00Z", "merged_at": "2026-01-10T01:30:00Z"})
+d[R+"pulls"].append({"number": 31, "head": {"ref": "revert-x", "repo": {"full_name": "example-owner/demo-app"}}, "body": "Reverts Example-Owner/Demo-App#6\n", "created_at": "2026-01-11T00:00:00Z", "merged_at": None})'
+    measure --json 5
+    [ "$status" -eq 0 ]
+    [ "$(mp '["reverts"]["value"]')" = "[{'kind': 'revert_pr', 'target_pr': 6, 'pr': 30, 'at': '2026-01-10T09:00:00+09:00', 'merged_at': '2026-01-10T10:30:00+09:00'}, {'kind': 'revert_pr', 'target_pr': 6, 'pr': 31, 'at': '2026-01-11T09:00:00+09:00', 'merged_at': None}]" ]
+}
+
+@test "reverts: a body that names another pull request, another repository or no revert is not a revert of this one" {
+    edit_gh 'd[R+"pulls"].append({"number": 30, "head": {"ref": "a", "repo": {"full_name": "example-owner/demo-app"}}, "body": "Reverts example-owner/demo-app#66", "created_at": "2026-01-10T00:00:00Z"})
+d[R+"pulls"].append({"number": 31, "head": {"ref": "b", "repo": {"full_name": "example-owner/demo-app"}}, "body": "Reverts example-owner/other-app#6", "created_at": "2026-01-10T00:00:00Z"})
+d[R+"pulls"].append({"number": 32, "head": {"ref": "c", "repo": {"full_name": "example-owner/demo-app"}}, "body": "Closes #6, and not Reverts example-owner/demo-app#6x", "created_at": "2026-01-10T00:00:00Z"})
+d[R+"pulls"].append({"number": 33, "head": {"ref": "d", "repo": {"full_name": "example-owner/demo-app"}}, "body": None, "created_at": "2026-01-10T00:00:00Z"})'
+    measure --json 5
+    [ "$status" -eq 0 ]
+    [ "$(mp '["reverts"]["value"]')" = "[]" ]
+}
+
+@test "reverts: neither a revert contract nor a Revert pull request is an empty list, not the unknown word" {
+    measure --json 5
+    [ "$(mp '["reverts"]["value"]')" = "[]" ]
+    [ "$(mp '["reverts"]["found"]')" = "[]" ]
+    [ "$(mp '["fixes"]["value"]')" = "[]" ]
+    [ "$(mp '["fixes"]["unreadable_contracts"]')" = "[]" ]
+}
+
+@test "reverts: the pull request of a revert contract that is counted is not counted again as a Revert pull request" {
+    edit_gh "$ISSUE_PY"'
+add_issue(d, 20, "Contract: revert the change of pull request #6 (contract #5)", "2026-01-09T03:00:00Z", "id: ctr_20\nfixes_pr: [6]")
+d[R+"pulls"].append({"number": 40, "head": {"ref": "ctr-20-revert-list", "repo": {"full_name": "example-owner/demo-app"}}, "body": "Closes #20\nReverts example-owner/demo-app#6", "created_at": "2026-01-09T04:00:00Z", "merged_at": "2026-01-09T05:00:00Z"})'
+    measure --json 5
+    [ "$status" -eq 0 ]
+    [ "$(mp '["reverts"]["value"]')" = "[{'kind': 'revert_contract', 'target_pr': 6, 'issue': 20, 'at': '2026-01-09T12:00:00+09:00'}]" ]
+}
+
+@test "fixes: a contract that points at the pull request in fixes_pr is listed with the pull request and the time of its issue" {
+    edit_gh "$ISSUE_PY"'
+add_issue(d, 21, "Contract: fix the list", "2026-01-08T03:00:00Z", "id: ctr_21\nfixes_pr: [6]")
+add_issue(d, 22, "Contract: fix two things", "2026-01-07T03:00:00Z", "id: ctr_22\nfixes_pr: [6, 9, 6]")
+add_issue(d, 23, "Contract: fix another", "2026-01-08T03:00:00Z", "id: ctr_23\nfixes_pr: [9]")'
+    measure --json 5
+    [ "$status" -eq 0 ]
+    [ "$(mp '["fixes"]["value"]')" = "[{'issue': 22, 'pr': 6, 'fixes_pr': [6, 9], 'at': '2026-01-07T12:00:00+09:00'}, {'issue': 21, 'pr': 6, 'fixes_pr': [6], 'at': '2026-01-08T12:00:00+09:00'}]" ]
+    [ "$(mp '["reverts"]["value"]')" = "[]" ]
+}
+
+@test "fixes: no window of time is applied, a fix filed a year later is listed with its time" {
+    edit_gh "$ISSUE_PY"'
+add_issue(d, 21, "Contract: fix the list", "2027-02-01T03:00:00Z", "id: ctr_21\nfixes_pr: [6]")'
+    measure --json 5
+    [ "$(mp '["fixes"]["found"][0]["at"]')" = "2027-02-01T12:00:00+09:00" ]
+}
+
+@test "unknown: a later contract that has no fixes_pr makes the fixes and reverts unknown, never an empty list" {
+    edit_gh "$ISSUE_PY"'
+add_issue(d, 24, "Contract: an old one", "2026-01-08T03:00:00Z", "id: ctr_24\nproduct: demo")'
+    measure --json 5
+    [ "$status" -eq 0 ]
+    [ "$(mp '["fixes"]["value"]')" = "不明" ]
+    [ "$(mp '["reverts"]["value"]')" = "不明" ]
+    [ "$(mp '["fixes"]["found"]')" = "[]" ]
+    [ "$(mp '["fixes"]["unreadable_contracts"]')" = "[24]" ]
+    [[ "$(mp '["fixes"]["missing"][0]')" == *"no readable fixes_pr"*"#24"* ]]
+    [ "$(field 'd["later_records"]["contracts_without_fixes_pr"]')" = "[24]" ]
+}
+
+@test "unknown: a contract older than the merge that has no fixes_pr cannot point at the pull request" {
+    edit_gh "$ISSUE_PY"'
+add_issue(d, 24, "Contract: an old one", "2026-01-01T03:00:00Z", "id: ctr_24\nproduct: demo")'
+    measure --json 5
+    [ "$(mp '["fixes"]["value"]')" = "[]" ]
+    # it is still named as a contract without the field in the head of the output
+    [ "$(field 'd["later_records"]["contracts_without_fixes_pr"]')" = "[24]" ]
+}
+
+@test "unknown: a fixes_pr that is not a list of positive integers, a body with no or two yaml blocks, and no body are unknown" {
+    local n=24 block
+    for block in 'fixes_pr: 6' 'fixes_pr: ["6"]' 'fixes_pr: [0]' 'fixes_pr: [true]' 'fixes_pr: [-1]' 'fixes_pr: [6.5]' 'fixes_pr:' '- fixes_pr' ': ['; do
+        edit_gh "$ISSUE_PY"'
+add_issue(d, 24, "Contract: odd", "2026-01-08T03:00:00Z", '"$(python3 -c 'import json,sys; print(json.dumps(sys.argv[1]))' "$block")"')'
+        measure --json 5
+        [ "$status" -eq 0 ] || { echo "$block"; return 1; }
+        [ "$(mp '["fixes"]["value"]')" = "不明" ] || { echo "$block: $output"; return 1; }
+        [ "$(mp '["fixes"]["unreadable_contracts"]')" = "[24]" ] || { echo "$block"; return 1; }
+    done
+    edit_gh "$ISSUE_PY"'
+add_issue(d, 24, "Contract: no block", "2026-01-08T03:00:00Z", None)'
+    measure --json 5
+    [ "$(mp '["fixes"]["unreadable_contracts"]')" = "[24]" ]
+    edit_gh "$ISSUE_PY"'
+add_issue(d, 24, "Contract: two blocks", "2026-01-08T03:00:00Z", "fixes_pr: [6]\n```\n\n```yaml\nfixes_pr: [6]")'
+    measure --json 5
+    [ "$(mp '["fixes"]["value"]')" = "不明" ]
+    edit_gh 'd[R+"issues"].append({"number": 24, "title": "Contract: no body", "created_at": "2026-01-08T03:00:00Z", "labels": [{"name": "contract"}], "body": None})'
+    measure --json 5
+    [ "$(mp '["fixes"]["unreadable_contracts"]')" = "[24]" ]
+}
+
+@test "unknown: a revert contract that names no pull request is a contract with no readable target" {
+    edit_gh "$ISSUE_PY"'
+add_issue(d, 20, "Contract: revert the change of pull request #6 (contract #5)", "2026-01-09T03:00:00Z", "id: ctr_20\nfixes_pr: []")'
+    measure --json 5
+    [ "$(mp '["reverts"]["value"]')" = "不明" ]
+    [ "$(mp '["reverts"]["found"]')" = "[]" ]
+    [ "$(mp '["fixes"]["unreadable_contracts"]')" = "[20]" ]
+}
+
+@test "unknown: what was found is kept when another contract cannot be read, and a pull request is not an issue" {
+    edit_gh "$ISSUE_PY"'
+add_issue(d, 21, "Contract: fix the list", "2026-01-08T03:00:00Z", "fixes_pr: [6]")
+add_issue(d, 24, "Contract: an old one", "2026-01-08T03:00:00Z", "id: ctr_24")
+d[R+"issues"].append({"number": 50, "title": "a pull request", "created_at": "2026-01-08T03:00:00Z", "pull_request": {}, "labels": [{"name": "contract"}], "body": "no block"})'
+    measure --json 5
+    [ "$(mp '["fixes"]["value"][0]["issue"]')" = "21" ]
+    [ "$(mp '["fixes"]["unreadable_contracts"]')" = "[24]" ]
+    [ "$(field 'd["later_records"]["contract_issues"]')" = "4" ]
+}
+
+@test "unknown: contract issues that cannot be read make the fixes unknown and keep the Revert pull requests that were seen" {
+    edit_gh 'del d[R+"issues"]
+d[R+"pulls"].append({"number": 30, "head": {"ref": "x", "repo": {"full_name": "example-owner/demo-app"}}, "body": "Reverts example-owner/demo-app#6", "created_at": "2026-01-10T00:00:00Z", "merged_at": None})'
+    measure --json 5
+    [ "$status" -eq 0 ]
+    [ "$(field 'd["later_records"]["read"]')" = "False" ]
+    [ "$(field 'd["later_records"]["contract_issues"]')" = "不明" ]
+    [ "$(mp '["fixes"]["value"]')" = "不明" ]
+    [[ "$(mp '["fixes"]["missing"][0]')" == "the contract issues cannot be read: GET issues?state=all&labels=contract"* ]]
+    [ "$(mp '["reverts"]["value"][0]["pr"]')" = "30" ]
+    # the rest of the measurement is there
+    [ "$(field 'd["contracts"][0]["duration"]["state"]')" = "merged" ]
+}
+
+@test "merged pulls: a contract that is not merged has none, and a pull request that is not merged has no row" {
+    measure --json 7
+    [ "$(field 'd["contracts"][0]["merged_pulls"]')" = "[]" ]
+    edit_gh 'd[R+"pulls/6"]["merged_at"] = None
+d[R+"pulls/6"]["merged_by"] = None'
+    measure --json 5
+    [ "$status" -eq 0 ]
+    [ "$(field 'd["contracts"][0]["merged_pulls"]')" = "[]" ]
+}
+
+@test "merged pulls: only GET requests ask for the contract issues, and the table shows the merge method, the category and what was done later" {
+    edit_gh 'd[R+"pulls/6"]["merged_by"]["login"] = "demo-factory-bot[bot]"'"$ISSUE_PY"'
+add_issue(d, 21, "Contract: fix the list", "2026-01-08T03:00:00Z", "fixes_pr: [6]")
+add_issue(d, 20, "Contract: revert the change of pull request #6 (contract #5)", "2026-01-09T03:00:00Z", "fixes_pr: [6]")'
+    dark_ledger 2 "$(dark_entry 6 tests_and_docs)"
+    measure 5
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"- PR #6 merged 2026-01-05T11:00:00+09:00 by demo-factory-bot[bot]: auto (tests_and_docs); reverts: 1; fixes: 1"* ]]
+    [[ "$output" == *"- revert of PR #6: kind revert_contract, issue 20, at 2026-01-09T12:00:00+09:00"* ]]
+    [[ "$output" == *"- fix of PR #6: contract #21 filed 2026-01-08T12:00:00+09:00"* ]]
+    grep -q 'issues?state=all&labels=contract' "$FAKE_GH_LOG"
+    run python3 - "$FAKE_GH_LOG" <<'PY'
+import json, sys
+for line in open(sys.argv[1]):
+    args = json.loads(line)
+    assert args[:3] == ["api", "--method", "GET"], args
+PY
+    [ "$status" -eq 0 ]
 }

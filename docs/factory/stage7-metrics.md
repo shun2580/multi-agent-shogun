@@ -2,7 +2,7 @@
 
 契約(製品の issue)ごとの計測 `scripts/factory/stage7-metrics` の JSON の書式と、版の決まり、契約の着手の時に残す記録(`assign-contract` が書く)を定める。改善の前後を比べる集計の道具が、どの版の道具で測ったかを機械で読めるようにするのが目的。
 
-- 呼び方: `stage7-metrics --project <製品 id> [--ledger <file>] [--ai-operations <file>] [--json] [--now <ISO>] <issue 番号>...` / `stage7-metrics --count-hands <input.json>`
+- 呼び方: `stage7-metrics --project <製品 id> [--ledger <file>] [--ai-operations <file>] [--dark-ledger <file>] [--json] [--now <ISO>] <issue 番号>...` / `stage7-metrics --count-hands <input.json>`
 - 読むだけ(GitHub は GET のみ・ローカルの記録は読むだけ)。書くのは `assign-contract` が着手の時に残す記録だけで、置き場は git で追わぬ `queue/factory_starts/`。
 
 ## 版(`schema_version`)
@@ -44,21 +44,23 @@
 | 字 | どこで | 意味 |
 |----|--------|------|
 | `"?"` | `hands`・`reviews`・`launches` の `value`(と、各行の取れぬ欄) | 記録が足らず、値を出せぬ。何の記録が足らぬかは同じ塊の `missing` に書く。 |
-| `"不明"` | `start`(着手の記録)の値、`ci` の値と行の欄、`hands[].at`(版 2) | 読めなんだ値。読めなんだ訳は `why`(その値の隣)か `missing` に書く。 |
+| `"不明"` | `start`(着手の記録)の値、`ci` の値と行の欄、`hands[].at`(版 2)、`merged_pulls[]` の各値(版 3) | 読めなんだ値。読めなんだ訳は `why`(その値の隣)か `missing` に書く。 |
 
-## 出力の全項目(版 2)
+## 出力の全項目(版 3)
 
 ### 頭
 
 | 項目 | 型 | 意味 |
 |------|----|------|
-| `schema_version` | 整数 | この書式の版(2)。最初の項目。 |
+| `schema_version` | 整数 | この書式の版(3)。最初の項目。 |
 | `rules_version` | 整数 | `count_hands()` の数え方の規則の版(1)。2 つ目の項目。版 2 で足した。 |
 | `project` | 文字 | 製品 id(登録簿の id)。 |
 | `repository` | 文字 | `owner/repo`。 |
 | `measured_at` | 文字 | 測った刻(ISO 8601・+09:00)。`--now` を渡せばその刻。 |
 | `ledger` | 文字・null | `--ledger` に渡した file の路。渡さねば null。 |
 | `ai_operations` | 塊 | AI 操作の記録の読み(下の節)。`path`(読んだ file の路。`--ai-operations` を渡さねば `queue/metrics/ai_operations.yaml`)・`present`(file が在ったか)・`records`(読んだ件数)・`matched`(測った契約の出来事に当たった件数)・`not_of_measured_contracts`(測った契約に当たらず判じに使わなんだ件数)。file が無い・`operations:` が空なら `present` は false か true・`records` は 0(「記録 0 件」)。版 2 で足した。 |
+| `dark_ledger` | 塊 | 自動マージの台帳(`mandate/dark_ledger.yaml`)の読み。`path`(読んだ file の路。`--dark-ledger` を渡さねば `mandate/dark_ledger.yaml`)・`present`(file が在ったか)・`readable`(この道具が知る形で読めたか)・`version`(台帳の版・読めねば `"不明"`)・`records`(この製品の記録の件数)・`why`(読めぬ訳・読めれば null)。版 3 で足した。 |
+| `later_records` | 塊 | マージ後の修正の探し方の読み(下の「マージ後の修正の探し方」)。`read`(契約の issue の一覧を読めたか)・`contract_issues`(読んだ契約の issue の数・読めねば `"不明"`)・`contracts_without_fixes_pr`(`fixes_pr` が読めなんだ契約の issue 番号の列・読めねば `"不明"`)・`pulls`(読んだ PR の数)・`why`(読めぬ訳・読めれば null)。版 3 で足した。 |
 | `contracts` | 列 | 契約ごとの塊(下)。issue 番号を渡した順。 |
 
 `--count-hands` の出力は `schema_version`・`rules_version`・`total`・`hands`・`not_counted`・`boundary` だけ(`hands` の塊と同じ意味)。入力の `github_events[]` が `id` を、`message_entries[]` が `at`(受け箱の指示の刻)を持てば、手の `event_ids` と `at` に出る(持たなければ `event_ids` は空・`at` は `"不明"`)。手の `id` は付けぬ(`id` は製品 id を要るため、`--project` つきの計測だけが付ける)。
@@ -76,6 +78,7 @@
 | `ci` | 塊 | CI の各回(PR の head だった各 commit の、main の必須の検査ごとの結果・時刻・役割)。版 2 で足した。 |
 | `launches` | 塊 | 4 審の起動の回数。 |
 | `start` | 塊 | 5 着手の記録(下の節)。版 1 で足した。 |
+| `merged_pulls` | 列 | その契約の、マージされた PR ごとの行(下の「`merged_pulls`」)。マージされた PR が無ければ空の列。版 3 で足した。 |
 | `notes` | 文字の列 | 補足(pull request の本文が `Closes #n` と言わぬ等)。 |
 
 ### `hands`
@@ -153,6 +156,61 @@ PR の head だった各 commit について、main のルールセットで必�
 | `status` | `creator.login` が `shun2580-factory-reviewer[bot]`(審の App) | `ci-attest` | `ci_attestation`(CI 結果の検証) |
 
 審の App は 2 つの status を書くため、出し手の login に加えて検査の名を鍵にする。出し手の App の名は `scripts/factory/review-gh`・`request-attest`・`docs/factory/github-setup.md` の記す物。新しい出し手(別の App・別の検査)を必須に足したら、表に行を足す(足すまで役割は `"不明"`)。
+
+### `merged_pulls`
+
+その契約の枝(`ctr-<issue>-*`)の PR のうち、マージされた物 1 つにつき 1 行(マージされておらぬ PR は行を持たぬ)。版 3 で足した。「マージ後の修正」(マージ済みの PR が後で revert された、または後の修正の契約で直された)の指標の材料で、**出すのは刻と番号だけ**。観測の 30 日の窓は当てぬ(窓は集計ツールが判じる)。
+
+| 項目 | 型 | 意味 |
+|------|----|------|
+| `pr` | 整数 | マージされた PR の番号。 |
+| `merged_at` | 文字 | マージの刻(ISO 8601・+09:00)。 |
+| `merged_by` | 文字 | PR が記す `merged_by` の login。無ければ `"不明"`。 |
+| `merge_method` | 塊 | マージの方法。`value` は `auto`・`human`・`"不明"` のいずれか。`"不明"` の時だけ `why`。下の決め方。 |
+| `category` | 塊 | 自動マージの区分。`value` は `tests_only`・`docs_only`・`tests_and_docs`・`"不明"`・`null`。`"不明"` の時だけ `why`。`null` は「自動でないので区分を持たぬ」(読めなんだ値ではない)。 |
+| `reverts` | 塊 | この PR を戻した記録(下)。`value`(列・`"不明"`)・`found`(見えた物の列)・`missing`(`"不明"` の訳)。 |
+| `fixes` | 塊 | この PR を指した修正の契約(下)。`value`(列・`"不明"`)・`found`(見えた物の列)・`unreadable_contracts`(`fixes_pr` が読めなんだ後の契約の issue 番号)・`missing`。 |
+
+**マージの方法(`merge_method`)の決め方**
+
+| 値 | 条件 |
+|----|------|
+| `auto` | PR の `merged_by` が登録簿の `app_login`(製品に入れた App の bot)で、かつ自動マージの台帳(`mandate/dark_ledger.yaml`)にその製品・その PR の記録がちょうど 1 件ある。 |
+| `human` | PR の `merged_by` が登録簿の `approver`(所有者)のアカウント。台帳に載っておっても `human`(台帳は要らぬ)。 |
+| `"不明"` | 上のどちらでもない物と、読めぬ物。`merged_by` が無い・`merged_by` が所有者でも App でもない・登録簿に `app_login` が無い・App がマージしたが台帳が読めぬ(file が無い・解けぬ・知らぬ版・形が違う)か、台帳にその PR の記録が無いか 2 件以上ある。訳は `why`。 |
+
+login の大文字小文字は問わぬ。台帳は版 1 と 2 を読み(それ以外の版は読めぬ物として `"不明"`)、読むだけで書かぬ(`--dark-ledger <file>` で替えられる)。
+
+**区分(`category`)**: `auto` の時だけ、台帳の記録の `category` を出す。記録に `category` が無ければ(区分を残すようになる前の古い記録)`"不明"`・知らぬ値でも `"不明"`(推して決めぬ)。`auto` でない時は `null`。
+
+**戻した記録(`reverts[]`・`found` の各行)**: 次の 2 種。
+
+| `kind` | 何か | 項目 |
+|--------|------|------|
+| `revert_contract` | 戻しの契約(下の見分け方)で、`fixes_pr` がこの PR を指す物 | `target_pr`(この PR の番号)・`issue`(戻しの契約の issue 番号)・`at`(その issue の作成の刻) |
+| `revert_pr` | GitHub の Revert の画面から作られた PR(本文に `Reverts <owner>/<repo>#<N>`・repo は登録簿の物・`N` がこの PR) | `target_pr`・`pr`(Revert の PR の番号)・`at`(その PR の作成の刻)・`merged_at`(マージの刻・マージされておらねば `null`) |
+
+- **戻しの契約の見分け方**: 契約の issue の題が `Contract: revert the change of pull request #` で始まる物(`docs/factory/revert-contract-template.md` の型の題)。本文の yaml の塊の `fixes_pr` に戻す対象の PR 番号を持つ。題が戻しの型でない契約は、`fixes_pr` が PR を指しても戻しではなく修正の契約(下の `fixes`)に数える。戻しの型の題で `fixes_pr` が空・読めぬ契約は、対象が分からぬので「`fixes_pr` が読めなんだ契約」に数える。
+- 戻しの契約の PR(`ctr-<その契約>-*` の枝)の本文に `Reverts …` が書いてあっても、同じ戻しを 2 度は数えぬ(戻しの契約の側で数える)。
+- 同じ PR に戻しの契約と Revert の PR の両方があれば両方を並べる。
+
+**修正の契約(`fixes[]`・`found` の各行)**: 戻しの型でない契約で、本文の yaml の塊の `fixes_pr`(正の整数の並び)がこの PR を指す物。`issue`(契約の issue 番号)・`pr`(指された PR の番号)・`fixes_pr`(その契約の `fixes_pr` の全部)・`at`(その契約の issue の作成の刻)。
+
+**`value` の決め方**(`reverts` と `fixes` で同じ): 見えた物があればその列。見えなんだ時は、全ての源を読めて、後の契約に読めぬ物が無ければ空の列 `[]`。源が読めぬ(契約の issue の一覧が読めぬ)か、マージより後に作られた契約に `fixes_pr` が読めぬ物があれば(その契約がこの PR を指しておるかもしれぬ)、字 `"不明"`(空の列で埋めぬ)。読めぬ訳は `missing`、読めぬ契約の番号は `fixes.unreadable_contracts`。見えた物があって読めぬ物が残る時は、列を出し `missing` に残りを書く。
+
+### マージ後の修正の探し方(どの PR について、何を読むか)
+
+- **どの PR について出すか**: 計る契約の枝(`ctr-<issue>-*`)の、マージされた PR(上の `merged_pulls`)。
+- **後から指した契約・Revert の PR をどう探すか**(読むのは製品の repo の GET だけ):
+  1. `GET repos/<owner>/<repo>/pulls?state=all`(全部の PR。契約の枝の PR を見つける読みと同じ物): Revert の画面から作られた PR を、本文の `Reverts <owner>/<repo>#<N>` で拾う。
+  2. `GET repos/<owner>/<repo>/issues?state=all&labels=contract`(`contract` の印の付いた全部の issue・PR は除く): 各契約の issue の本文にある yaml の塊(1 つだけ)の `fixes_pr` を読み、題で戻しの契約か修正の契約かを見分ける。
+- `fixes_pr` が読めぬ契約: 欄が無い(欄を必須にする前に起票された古い契約)・正の整数の並びでない・yaml の塊が無いか 2 つ以上・解けぬ。読めぬ契約は「指していない」と決めず、マージより後に作られた物は上の `value` の決め方で `"不明"` の元になる。マージより前に作られた契約は、その PR を直せぬので `"不明"` の元にせぬ(`later_records.contracts_without_fixes_pr` には全部を載せる)。
+- **観測の窓**: 観測の 30 日の窓(マージから 30 日以内の着手だけを数える)は集計ツールが判じる。`stage7-metrics` は刻(`at`)を出すだけで、窓を当てず、窓の外の記録も出す。
+
+**制約**(殿の命の字):
+
+- 直す対象の PR 番号(`fixes_pr`)は起票の時の判断に依る。空のまま起票された修正・誤った PR を指した物は、所有者が承認の時に要約で気づく以外に検出できぬ(この道具は、欄の中身が正しいかを確かめられぬ)。
+- 所有者が PR を経ず端末から main へ直に入れた revert は、PR にも契約にも残らぬので数えられぬ。
 
 ### `launches`
 
@@ -266,6 +324,7 @@ GitHub の記録だけでは、所有者の口座の操作が所有者自身の�
 |----|------|
 | 1 | 最初の版。出力の頭に `schema_version` を入れ、契約の塊に `start`(着手の記録)を足した。 |
 | 2 | 次の 2 つは項目の意味・型を変えるので版を上げた。(1) `hands.hands[].at` を、`message` の手でも受け箱の指示の刻にし、読めねば `null` でなく字 `"不明"` にした(型が「文字か null」から「文字」に)。(2) 一意の ID の元の値を決めた(IDの付く出来事・形・作り方)。加えて、版を上げずに足せる物も同じ版で足した: `rules_version`・`ci`・各回の `id`・`hands.hands[].event_ids`・`hands.excluded_as_ai`・`ai_operations`(AI 操作の記録の読み。`--ai-operations`)・`--count-hands` の `rules_version`。 |
+| 3 | マージ後の修正の指標の材料を足した(契約の塊の `merged_pulls`、頭の `dark_ledger` と `later_records`、`--dark-ledger`)。項目の消去・意味の変更・型の変更は無い。上の「版を上げぬ時」の定めでは項目を足すだけなら版は上がらぬが、集計の道具が「この出力はマージ後の修正の材料を持つ」と版で言い切れるように、命じられて 3 に上げた。版 2 の読み手は、知らぬ項目を無視すれば版 3 の出力を読める。登録簿の `app_login`(任意の欄・既にある物)を読むようになった。 |
 
 ## 規則の版の履歴
 

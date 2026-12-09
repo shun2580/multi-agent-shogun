@@ -2,6 +2,10 @@
   "repos/example-owner/demo-app/pulls": [
     {"number": 6, "head": {"ref": "ctr-5-add-list", "repo": {"full_name": "example-owner/demo-app"}}}
   ],
+  "repos/example-owner/demo-app/issues": [
+    {"number": 5, "title": "Contract: add a list", "created_at": "2026-01-05T01:00:00Z", "labels": [{"name": "contract"}, {"name": "approved"}], "body": "## Summary\n\nAdd a list.\n\n```yaml\nid: ctr_5\nproduct: demo\nfixes_pr: []\n```\n"},
+    {"number": 7, "title": "Contract: nothing made yet", "created_at": "2026-01-05T01:00:00Z", "labels": [{"name": "contract"}], "body": "## Summary\n\nNothing yet.\n\n```yaml\nid: ctr_7\nproduct: demo\nfixes_pr: []\n```\n"}
+  ],
   "repos/example-owner/demo-app/activity": [
     {"activity_type": "branch_creation", "ref": "refs/heads/ctr-5-add-list", "actor": {"login": "demo-factory-bot[bot]"}, "timestamp": "2026-01-05T01:10:00Z", "before": "0000000000000000000000000000000000000000", "after": "aaaa000000000000000000000000000000000001"},
     {"activity_type": "pr_merge", "ref": "refs/heads/main", "actor": {"login": "demo-owner"}, "timestamp": "2026-01-05T02:00:00Z", "before": "b", "after": "c"}

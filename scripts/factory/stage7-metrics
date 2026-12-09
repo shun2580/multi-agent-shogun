@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """stage7-metrics: measure factory contracts from GitHub records and the local logs.
 
-Usage: stage7-metrics [--project ID] [--ledger FILE] [--ai-operations FILE] [--json] [--now ISO]
-                      <issue number>...
+Usage: stage7-metrics [--project ID] [--ledger FILE] [--ai-operations FILE] [--dark-ledger FILE]
+                      [--json] [--now ISO] <issue number>...
        stage7-metrics --count-hands <input.json>
 
 For each contract (an issue of the product) four values are printed:
@@ -31,7 +31,14 @@ rerun), an 'id' on each AI review round, each CI round and each hand, the time
 record of the AI operations file says the assistant did on the owner's account;
 they are not hands).
 
-The JSON output starts with "schema_version" (an integer, 2 now), then
+Items per contract (version 3): 'merged_pulls', one row for each merged pull request of
+the contract with how it was merged ('merge_method': auto, human or 不明), for an automatic
+merge the 'category' that the dark-merge ledger holds, the reverts of it ('reverts': a
+contract that reverts it by its 'fixes_pr' field, or a pull request made by the Revert
+button of GitHub) and the later contracts that point at it by 'fixes_pr' ('fixes'). Only
+times are given: the window in which a later record counts is applied by the reader.
+
+The JSON output starts with "schema_version" (an integer, 3 now), then
 "rules_version" (the version of the counting rule of count_hands). Every field,
 how ids and roles are made and the rules for raising the versions are in
 docs/factory/stage7-metrics.md.
@@ -80,8 +87,9 @@ any other method is refused here before anything is run. Local files read:
 config/projects.yaml, queue/inbox/*.yaml, queue/archive/inbox_*.yaml,
 queue/lord_reports.yaml (and queue/archive/lord_reports*.yaml),
 queue/reports/review_<project>_pr<N>*.yaml, logs/review/,
-queue/factory_starts/<project>/<issue>/*.yaml (the start records) and
-queue/metrics/ai_operations.yaml (the AI operations file).
+queue/factory_starts/<project>/<issue>/*.yaml (the start records),
+queue/metrics/ai_operations.yaml (the AI operations file) and
+mandate/dark_ledger.yaml (the ledger of the automatic merges, --dark-ledger).
 
 Overrides for tests: SHOGUN_STAGE7_ROOT (root of queue/ and logs/),
 SHOGUN_FACTORY_REGISTRY (same variable as worktree.sh).
@@ -108,7 +116,7 @@ GH_FACTORY = os.path.join(SCRIPT_DIR, "gh-factory")
 JST = datetime.timezone(datetime.timedelta(hours=9))
 API_TIMEOUT_SECONDS = 120
 
-SCHEMA_VERSION = 2  # raise it by the rules in docs/factory/stage7-metrics.md
+SCHEMA_VERSION = 3  # raise it by the rules in docs/factory/stage7-metrics.md
 RULES_VERSION = 1  # raise it when count_hands() changes what it counts, skips or merges (same document)
 UNKNOWN = "?"
 UNKNOWN_START = "不明"  # a start value that could not be read (see the 'start' item)
@@ -153,6 +161,18 @@ AI_KIND_TO_EVENT = {"approved_label": "approved", "pr_approval": "approve", "mer
 AI_MATCH_SECONDS = 600  # a record and the event it stands for are at most this far apart
 SHA_PREFIX_RE = re.compile(r"[0-9a-f]{7,64}")
 DEFAULT_BRANCH = "main"
+
+# Version 3: how each merged pull request was merged and what was done about it later.
+DARK_LEDGER_PATH = os.path.join("mandate", "dark_ledger.yaml")
+DARK_LEDGER_VERSIONS = (1, 2)  # versions of the ledger of dark-merge that are read here
+DARK_CATEGORIES = ("tests_only", "docs_only", "tests_and_docs")  # 'category' of a ledger record
+MERGE_AUTO, MERGE_HUMAN = "auto", "human"
+KIND_REVERT_CONTRACT, KIND_REVERT_PR = "revert_contract", "revert_pr"
+# the title that docs/factory/revert-contract-template.md gives a contract that reverts a pull request
+REVERT_TITLE_RE = re.compile(r"Contract: revert the change of pull request #\d+(?!\d)")
+# what the Revert button of GitHub writes in the body of the pull request it makes
+REVERTS_BODY_RE = re.compile(r"(?<![A-Za-z0-9_.-])Reverts\s+([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)#(\d+)(?![A-Za-z0-9_])")
+YAML_FENCE_RE = re.compile(r"^```yaml[ \t]*\n(.*?)^```[ \t]*$", re.S | re.M)
 
 
 class Stop(Exception):
@@ -958,6 +978,208 @@ def start_value(root, project, number):
     return {"value": rows, "missing": missing}
 
 
+# ------------------------------------------------- merge method, reverts, later fixes (version 3)
+def read_dark_ledger(path, project):
+    """The records of dark-merge for this product, by pull request number: ({pr: [record]}, state).
+    state: 'present' (the file exists), 'readable' (it is in a form this tool knows), 'version',
+    'records' (how many records of this product) and 'why' (None, or why it cannot be read).
+    Nothing here stops the run: an unreadable ledger makes the merge method of a merge by the
+    app '不明' (the owner's own merge does not need the ledger)."""
+    state = {"present": False, "readable": False, "version": UNKNOWN_START, "records": 0, "why": None}
+    if not os.path.isfile(path):
+        state["why"] = "the ledger file of the automatic merges does not exist"
+        return {}, state
+    state["present"] = True
+    try:
+        data = load_yaml(path)
+    except Exception as error:
+        state["why"] = "the ledger file cannot be parsed (%s)" % type(error).__name__
+        return {}, state
+    if not isinstance(data, dict) or not isinstance(data.get("entries"), list) or type(data.get("version")) is not int:
+        state["why"] = "the ledger file does not have 'version' and a list 'entries'"
+        return {}, state
+    state["version"] = data["version"]
+    if data["version"] not in DARK_LEDGER_VERSIONS:
+        state["why"] = "the ledger version %d is not one this tool reads (%s)" % (
+            data["version"], ", ".join(str(v) for v in DARK_LEDGER_VERSIONS))
+        return {}, state
+    by_pr = {}
+    for entry in data["entries"]:
+        if not isinstance(entry, dict) or not isinstance(entry.get("project"), str) or type(entry.get("pr")) is not int:
+            state["why"] = "a record of the ledger has no project and pull request number it can be read by"
+            return {}, state
+        if entry["project"] == project:
+            by_pr.setdefault(entry["pr"], []).append(entry)
+    state["readable"] = True
+    state["records"] = sum(len(v) for v in by_pr.values())
+    return by_pr, state
+
+
+def merge_method_of(pull, config, by_pr, ledger):
+    """How the pull request was merged: {'value': 'auto' | 'human' | '不明', 'why': (only for '不明')}.
+    auto: merged_by is the App of the registry and the ledger of dark-merge holds the pull
+    request. human: merged_by is the owner (approver) of the registry. Anything else, and
+    whatever cannot be read, is 不明."""
+    who = login(pull, "merged_by")
+    if not who:
+        return {"value": UNKNOWN_START, "why": "the pull request records no merged_by"}
+    if who.lower() == config["approver"].lower():
+        return {"value": MERGE_HUMAN}
+    if not config.get("app_login") or who.lower() != config["app_login"].lower():
+        return {"value": UNKNOWN_START,
+                "why": "merged_by is neither the owner nor the App of the registry (%s)" % (
+                    "the registry has no app_login" if not config.get("app_login") else "another account")}
+    if not ledger["readable"]:
+        return {"value": UNKNOWN_START, "why": "merged by the App, and the ledger cannot be read: %s" % ledger["why"]}
+    records = by_pr.get(pull["number"], [])
+    if not records:
+        return {"value": UNKNOWN_START, "why": "merged by the App, but the ledger of the automatic merges has no record of it"}
+    if len(records) > 1:
+        return {"value": UNKNOWN_START, "why": "the ledger has %d records of this pull request" % len(records)}
+    return {"value": MERGE_AUTO}
+
+
+def category_of(method, by_pr, number):
+    """The category the ledger holds for an automatic merge; null for a merge that was not
+    automatic (it has none); 不明 (with 'why') when the record has none or one that is not known."""
+    if method["value"] != MERGE_AUTO:
+        return {"value": None}
+    given = by_pr[number][0].get("category")
+    if given is None or given == "":
+        return {"value": UNKNOWN_START, "why": "the ledger record has no category (a record made before it was kept)"}
+    if given not in DARK_CATEGORIES:
+        return {"value": UNKNOWN_START, "why": "the category of the ledger record is not one this tool knows"}
+    return {"value": given}
+
+
+def parse_fixes_pr(body):
+    """The 'fixes_pr' of the yaml block of a contract issue: ('ok', [pull request numbers]) or
+    ('unknown', why). The block is the one ```yaml fence of the body; a body with none or
+    several, a block that is not YAML or not a mapping, a block without the field and a field
+    that is not a list of positive integers are all 'unknown' (a contract filed before the
+    field was required has none)."""
+    blocks = YAML_FENCE_RE.findall(str(body or "").replace("\r\n", "\n"))
+    if len(blocks) != 1:
+        return "unknown", "the issue body has %d yaml blocks (one is expected)" % len(blocks)
+    try:
+        doc = yaml.safe_load(blocks[0])
+    except Exception:
+        return "unknown", "the yaml block of the issue cannot be parsed"
+    if not isinstance(doc, dict):
+        return "unknown", "the yaml block of the issue is not a mapping"
+    if "fixes_pr" not in doc:
+        return "unknown", "the contract has no fixes_pr field (filed before the field was required)"
+    value = doc["fixes_pr"]
+    if not isinstance(value, list) or any(type(n) is not int or n < 1 for n in value):
+        return "unknown", "fixes_pr is not a list of positive integers"
+    return "ok", sorted(set(value))
+
+
+def read_contract_issues(github):
+    """Every contract issue of the product, as the tool reads it: ([row], None), or (None, why it
+    could not be read). A row: issue, created (a time or None), kind ('revert' when the title is
+    that of a revert contract, else 'fix'), status ('ok' or 'unknown'), targets (the 'fixes_pr' list
+    when ok) and why."""
+    try:
+        listed = github.get("issues?state=all&labels=contract&per_page=100")
+    except Stop as error:
+        return None, str(error)
+    rows = []
+    for issue in listed:
+        if not isinstance(issue, dict) or "pull_request" in issue:
+            continue
+        number = issue.get("number")
+        if type(number) is not int:
+            return None, "an issue of the list has no number"
+        try:
+            created = parse_time(issue.get("created_at"))
+        except Stop:
+            created = None
+        kind = "revert" if REVERT_TITLE_RE.match(str(issue.get("title") or "")) else "fix"
+        status, parsed = parse_fixes_pr(issue.get("body"))
+        targets, why = (parsed, None) if status == "ok" else ([], parsed)
+        if status == "ok" and kind == "revert" and not targets:
+            status, why = "unknown", "a contract that reverts a pull request names none in fixes_pr"
+        rows.append({"issue": number, "created": created, "kind": kind, "status": status,
+                     "targets": targets, "why": why})
+    return sorted(rows, key=lambda r: r["issue"]), None
+
+
+def later_records_of(pull, config, all_pulls, issues, issues_why):
+    """What was done later about one merged pull request: its reverts and the contracts that fixed it.
+    Each of 'reverts' and 'fixes' is {'value': list or 不明, 'found': list, 'missing': [...]}. 'found'
+    is what was seen. 'value' is that list; when nothing was seen it is [] only if every source was
+    read, and 不明 if a source could not be read or a later contract has no readable fixes_pr (it
+    might point at this pull request). No window of time is applied: the times are given."""
+    number = pull["number"]
+    merged = parse_time(pull["merged_at"])
+    repo = config["repo"].lower()
+    missing = []
+    contract_pulls = {}  # contract issue -> numbers of its pull requests (ctr-<issue>-* branches)
+    for other in all_pulls:
+        ref = (other.get("head") or {}).get("ref") or ""
+        m = re.match(r"ctr-(\d+)-", ref)
+        if m:
+            contract_pulls.setdefault(int(m.group(1)), set()).add(other["number"])
+
+    reverts, fixes, unreadable = [], [], []
+    if issues is None:
+        missing.append("the contract issues cannot be read: %s" % issues_why)
+    else:
+        for row in issues:
+            if row["status"] == "unknown":
+                if row["created"] is None or row["created"] > merged:
+                    unreadable.append(row["issue"])
+            elif number in row["targets"]:
+                at = stamp(row["created"]) if row["created"] else UNKNOWN_START
+                if row["kind"] == "revert":
+                    reverts.append({"kind": KIND_REVERT_CONTRACT, "target_pr": number, "issue": row["issue"],
+                                    "at": at})
+                else:
+                    fixes.append({"issue": row["issue"], "pr": number, "fixes_pr": row["targets"], "at": at})
+        if unreadable:
+            missing.append("%d contract(s) created after the merge have no readable fixes_pr and may point at "
+                           "this pull request: %s" % (len(unreadable), ", ".join("#%d" % n for n in unreadable)))
+    shadowed = {n for r in reverts for n in contract_pulls.get(r["issue"], ())}
+    for other in all_pulls:
+        # the pull request of a revert contract that was counted above is not counted again
+        if other["number"] == number or other["number"] in shadowed:
+            continue
+        for repo_named, target in REVERTS_BODY_RE.findall(str(other.get("body") or "")):
+            if repo_named.lower() == repo and int(target) == number:
+                done = other.get("merged_at")
+                reverts.append({"kind": KIND_REVERT_PR, "target_pr": number, "pr": other["number"],
+                                "at": stamp_or_unknown(other.get("created_at")),
+                                "merged_at": stamp_or_unknown(done) if done else None})
+                break
+    reverts.sort(key=lambda r: (r["at"], r.get("issue") or r.get("pr")))
+    fixes.sort(key=lambda r: (r["at"], r["issue"]))
+    complete = not missing
+
+    def block(found, why):
+        return {"value": found if found else ([] if complete else UNKNOWN_START), "found": found,
+                "missing": why}
+
+    return {"reverts": block(reverts, list(missing)), "fixes": dict(block(fixes, list(missing)),
+                                                                      unreadable_contracts=unreadable)}
+
+
+def merged_pulls_value(found, config, all_pulls, by_pr, ledger, issues, issues_why):
+    """One row for each merged pull request of the contract (a pull request that is not merged has
+    no merge method and nothing to be reverted)."""
+    rows = []
+    for pull in found["pulls"]:
+        if not pull.get("merged_at"):
+            continue
+        method = merge_method_of(pull, config, by_pr, ledger)
+        row = {"pr": pull["number"], "merged_at": stamp(parse_time(pull["merged_at"])),
+               "merged_by": login(pull, "merged_by") or UNKNOWN_START,
+               "merge_method": method, "category": category_of(method, by_pr, pull["number"])}
+        row.update(later_records_of(pull, config, all_pulls, issues, issues_why))
+        rows.append(row)
+    return rows
+
+
 # ---------------------------------------------------------------- the output
 def registry_entry(project):
     path = os.environ.get("SHOGUN_FACTORY_REGISTRY") or os.path.join(BASE_ROOT, "config", "projects.yaml")
@@ -976,7 +1198,8 @@ def registry_entry(project):
     branch = str(entry.get("default_branch") or DEFAULT_BRANCH)
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._/-]{0,99}", branch) or ".." in branch:
         raise Stop("the registry has an unusable default_branch for %r" % project)
-    return {"repo": remote.group(1), "approver": str(entry["approver"]), "branch": branch}
+    return {"repo": remote.group(1), "approver": str(entry["approver"]), "branch": branch,
+            "app_login": str(entry["app_login"]) if entry.get("app_login") else None}
 
 
 def measure(args):
@@ -991,6 +1214,8 @@ def measure(args):
     required, why_unknown = read_required_checks(github, config["branch"])
     operations_path_shown = args.ai_operations or AI_OPERATIONS_PATH
     operations, operations_present = read_ai_operations(args.ai_operations or os.path.join(root, AI_OPERATIONS_PATH))
+    dark_by_pr, dark_state = read_dark_ledger(args.dark_ledger or os.path.join(root, DARK_LEDGER_PATH), args.project)
+    issues, issues_why = read_contract_issues(github)
     contracts = []
     for number in args.issues:
         found = fetch_contract(github, number, pulls, activity)
@@ -1011,6 +1236,7 @@ def measure(args):
             "ci": ci_value(found, required, why_unknown, ids),
             "launches": launches_value(found, root, args.project),
             "start": start_value(root, args.project, number),
+            "merged_pulls": merged_pulls_value(found, config, pulls, dark_by_pr, dark_state, issues, issues_why),
             "notes": notes,
         })
     used = sum(len(c["hands"]["excluded_as_ai"]) for c in contracts)
@@ -1020,6 +1246,13 @@ def measure(args):
             "ai_operations": {"path": operations_path_shown, "present": operations_present,
                               "records": len(operations), "matched": used,
                               "not_of_measured_contracts": len(operations) - used},
+            "dark_ledger": dict(dark_state, path=args.dark_ledger or DARK_LEDGER_PATH),
+            "later_records": {"read": issues is not None,
+                              "contract_issues": len(issues) if issues is not None else UNKNOWN_START,
+                              "contracts_without_fixes_pr": (
+                                  [r["issue"] for r in issues if r["status"] == "unknown"]
+                                  if issues is not None else UNKNOWN_START),
+                              "pulls": len(pulls), "why": issues_why},
             "contracts": contracts}
 
 
@@ -1091,6 +1324,22 @@ def render(result):
         for x in h["boundary"]:
             out.append("- boundary, not counted: %s (%s)" % (x["ref"], x["note"]))
         out.append("- duration: %s, issue created %s, end %s" % (d["state"], d["issue_created"], d["end"]))
+        for m in c["merged_pulls"]:
+            how = m["merge_method"]["value"]
+            if m["category"]["value"]:
+                how += " (%s)" % m["category"]["value"]
+            out.append("- PR #%d merged %s by %s: %s; reverts: %s; fixes: %s" % (
+                m["pr"], m["merged_at"], m["merged_by"], how,
+                m["reverts"]["value"] if m["reverts"]["value"] == UNKNOWN_START else len(m["reverts"]["value"]),
+                m["fixes"]["value"] if m["fixes"]["value"] == UNKNOWN_START else len(m["fixes"]["value"])))
+            for why in ([m["merge_method"]["why"]] if "why" in m["merge_method"] else []) + (
+                    [m["category"]["why"]] if "why" in m["category"] else []) + m["reverts"]["missing"]:
+                out.append("- ? merged PR #%d: %s" % (m["pr"], why))
+            for x in m["reverts"]["found"]:
+                out.append("- revert of PR #%d: %s" % (m["pr"], ", ".join("%s %s" % (k, v) for k, v in x.items()
+                                                                          if k not in ("target_pr",))))
+            for x in m["fixes"]["found"]:
+                out.append("- fix of PR #%d: contract #%d filed %s" % (m["pr"], x["issue"], x["at"]))
         if c["reviews"]["value"] != UNKNOWN:
             out.append("")
             out.append(table(["PR", "round", "at", "verdict", "outcome", "afterwards", "seen in", "status by", "id"],
@@ -1125,6 +1374,8 @@ def main(argv):
     parser.add_argument("--ai-operations", metavar="FILE",
                         help="records of what the assistant did on the owner's account "
                              "(default: %s under the root of queue/)" % AI_OPERATIONS_PATH)
+    parser.add_argument("--dark-ledger", metavar="FILE",
+                        help="ledger of the automatic merges (default: %s under the root of queue/)" % DARK_LEDGER_PATH)
     parser.add_argument("--json", action="store_true", help="print JSON instead of tables")
     parser.add_argument("--now", help="time of the measurement (default: the clock)")
     parser.add_argument("--count-hands", metavar="FILE",
