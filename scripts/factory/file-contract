@@ -57,7 +57,6 @@ from pathlib import Path
 import yaml
 
 NAME = "file-contract"
-FIXES_KEY = "fixes_pr"
 CONTRACT_LABEL = "contract"
 PLACEHOLDER = "ctr_<issue number>"
 API_TIMEOUT_SECONDS = 60
@@ -120,69 +119,18 @@ def read_text(path, what):
         raise Stop("cannot read the %s file %s: %s" % (what, path, type(error).__name__))
 
 
-class UniqueKeyLoader(yaml.SafeLoader):
-    """A loader that refuses a key written twice in a mapping."""
-
-    def construct_mapping(self, node, deep=False):
-        keys = []
-        for key_node, _ in node.value:
-            if isinstance(key_node, yaml.ScalarNode):
-                keys.append(key_node.value)
-        if len(keys) != len(set(keys)):
-            raise yaml.YAMLError("duplicate key")
-        return super().construct_mapping(node, deep)
-
-
-def yaml_block(body):
-    """Return the text of the one yaml block of the body (as scripts/factory/dark-judge reads it)."""
-    lines = body.splitlines()
-    starts = [i for i, line in enumerate(lines) if line.startswith("```yaml")]
-    if len(starts) != 1 or lines[starts[0]].rstrip() != "```yaml":
-        raise Stop("the body does not have exactly one yaml block")
-    for end in range(starts[0] + 1, len(lines)):
-        if lines[end].startswith("```"):
-            return "\n".join(lines[starts[0] + 1:end])
-    raise Stop("the yaml block of the body is not closed")
-
-
-def fixes_pr_of(body):
-    """Return the sorted list in 'fixes_pr' of the yaml block, or stop. Only fixed reasons are shown."""
-    try:
-        document = yaml.load(yaml_block(body), Loader=UniqueKeyLoader)
-    except yaml.YAMLError:
-        raise Stop("the yaml block of the body cannot be read (invalid yaml or a key written twice)")
-    if not isinstance(document, dict):
-        raise Stop("the yaml block of the body is not a mapping")
-    if FIXES_KEY not in document:
-        raise Stop("the yaml block has no '%s' (a list of the pull request numbers this contract fixes; "
-                   "[] when it fixes none)" % FIXES_KEY)
-    value = document[FIXES_KEY]
-    if not isinstance(value, list):
-        raise Stop("'%s' must be a list of positive integers (or [])" % FIXES_KEY)
-    for number in value:
-        if type(number) is not int or number < 1:
-            raise Stop("'%s' must hold only positive integers" % FIXES_KEY)
-    if len(set(value)) != len(value):
-        raise Stop("'%s' lists a number twice" % FIXES_KEY)
-    return sorted(value)
-
-
 def check_fixes(body):
     """Stop unless 'fixes_pr' of the yaml block is valid and equals the item 直す対象 of the summary."""
-    listed = fixes_pr_of(body)
     try:
         sys.dont_write_bytecode = True
         spec = importlib.util.spec_from_file_location("summary_gate", SUMMARY_GATE)
         gate = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(gate)
-        written = gate.fixes_of_summary(body)
+        reason = gate.fixes_problem(body)
     except Exception as error:
         raise Stop("the summary check cannot judge: %s" % type(error).__name__)
-    if written is None:
-        raise Stop("the item '直す対象' of the summary cannot be read")
-    if written != listed:
-        raise Stop("the item '直す対象' of the summary and '%s' of the yaml block name different "
-                   "pull requests" % FIXES_KEY)
+    if reason:
+        raise Stop(reason)
 
 
 def check_summary(body):

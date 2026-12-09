@@ -42,11 +42,15 @@ may hold at most 2000 bytes.
 A body (open, edit-body, edit-issue-body; not the note of close) must begin with
 the summary section in plain Japanese for the person who decides: the heading
 '## 判断のための要約' and the items 何を変えるか, なぜ, 気にすべき点 and, for a pull
-request, AI レビューと確認の結果 (the format and the rules: scripts/factory/summary_gate.py).
+request, AI レビューと確認の結果, for a contract, 直す対象 (the format and the rules: scripts/factory/summary_gate.py).
 The fourth item of a pull request is one fixed sentence that points to the
 ai-review and ci-attest checks above the merge button; it holds no result.
 A body without it, with an item missing or empty, with the fourth item not that
 sentence, or with the section not first is refused before anything is sent.
+The body of a contract (edit-issue-body) is also checked as scripts/factory/file-contract
+checks it: the one yaml block must have the list 'fixes_pr' (distinct positive integers,
+[] allowed) and it must name the same pull requests as the item 直す対象 of the summary;
+if not, nothing is written (the 'approved' label stays too).
 
 Nothing is written unless all of the following hold; anything that cannot be
 read or judged stops here (fail-closed):
@@ -251,7 +255,7 @@ def read_note(path):
 def check_summary(body, kind):
     """Stop unless the body begins with the summary section of summary_gate.py.
 
-    kind is 'pull' (4 items) or 'contract' (3 items). Only a fixed reason is
+    kind is 'pull' or 'contract' (4 items each). Only a fixed reason is
     shown, never the text of the body. Anything that keeps the check from
     judging stops here (fail-closed).
     """
@@ -265,6 +269,21 @@ def check_summary(body, kind):
         raise Stop("the summary check cannot judge: %s" % type(error).__name__)
     if reason:
         raise Stop("the body does not begin with a valid summary: %s" % reason)
+
+
+def check_fixes(body):
+    """Stop unless 'fixes_pr' of the yaml block of a contract body is valid and equals the item
+    直す対象 of the summary (the same function as scripts/factory/file-contract uses)."""
+    try:
+        sys.dont_write_bytecode = True
+        spec = importlib.util.spec_from_file_location("summary_gate", SUMMARY_GATE)
+        gate = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(gate)
+        reason = gate.fixes_problem(body)
+    except Exception as error:
+        raise Stop("the summary check cannot judge: %s" % type(error).__name__)
+    if reason:
+        raise Stop(reason)
 
 
 def check_leaks(texts):
@@ -565,6 +584,7 @@ def patch_issue(project_id, path, number, body):
 def edit_issue_body(project_id, owner, repo, app_login, number, body_file):
     body = read_body(body_file)
     check_summary(body, "contract")
+    check_fixes(body)
     check_leaks([("body", body)])
     url, names = check_issue(project_id, owner, repo, number, app_login)[1:]
     path = "repos/%s/%s/issues/%d" % (owner, repo, number)

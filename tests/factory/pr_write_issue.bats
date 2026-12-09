@@ -163,9 +163,20 @@ PY
 # The summary section a contract body must begin with (7 lines: heading, blank, 4 items, blank).
 SUMMARY_CONTRACT=$'## 判断のための要約\n\n- **何を変えるか**: 小さな機能を一つ足す。\n- **なぜ**: 使う人が増えたため。\n- **気にすべき点**: 本番には出ない。守りにも個人情報にも触れず、費用も増えない。\n- **直す対象**: なし\n\n'
 
-# put_body <printf format and arguments> — the body file: the summary section, then the printf text
+# yaml_block <the value of fixes_pr> — the one yaml block a contract body has
+yaml_block() {
+    printf '\n```yaml\nid: ctr_5\nproduct: demo\nfixes_pr: %s\n```\n' "$1"
+}
+
+# put_body <printf format and arguments> — the body file: the summary section, the printf text, the yaml block
 put_body() {
-    { printf '%s' "$SUMMARY_CONTRACT"; printf "$@"; } > "$BASE/body.md"
+    { printf '%s' "$SUMMARY_CONTRACT"; printf "$@"; yaml_block '[]'; } > "$BASE/body.md"
+}
+
+# put_fixes <text of the item 直す対象> <yaml text after 'fixes_pr:'> — a body whose two places are as given
+put_fixes() {
+    { printf '%s' "$SUMMARY_CONTRACT" | sed "s/^\(- \*\*直す対象\*\*:\).*/\1 $1/"; printf '## 詳細\n'; \
+      printf '\n```yaml\nid: ctr_5\nfixes_pr:%s\n```\n' "$2"; } > "$BASE/body.md"
 }
 
 # edit_issue [number] — call the tool, keep stdout and stderr apart
@@ -311,9 +322,9 @@ not_written() {
 }
 
 @test "summary: the item 直す対象 in the form 'なし', '#12' or '#12・#15' is written" {
-    local text
-    for text in 'なし' '#12' '#12・#15'; do
-        { printf '%s' "$SUMMARY_CONTRACT" | sed "s/^\(- \*\*直す対象\*\*:\).*/\1 $text/"; printf '## Contract\n\nx\n'; } > "$BASE/body.md"
+    local pair
+    for pair in 'なし|[]' '#12|[12]' '#12・#15|[15, 12]'; do
+        put_fixes "${pair%%|*}" " ${pair#*|}"
         edit_issue
         [ "$status" -eq 0 ]
     done
@@ -329,10 +340,94 @@ not_written() {
 }
 
 @test "summary: a contract with the summary, then a yaml block, is written" {
-    put_body '## 詳細\n\n```yaml\nid: ctr_5\nproduct: demo\n```\n'
+    put_body '## 詳細\n'
     edit_issue
     [ "$status" -eq 0 ]
     [ "$(stored 'p["body"]')" = "$(cat "$BASE/body.md")" ]
+}
+
+# ── fixes_pr (the pull requests a contract fixes): the same check as file-contract ──
+
+# fixes_refused <text expected in the message> — stopped before anything was sent: GitHub was not called, the label stays
+fixes_refused() {
+    stopped "$1"
+    [ ! -e "$FAKE_API/calls.log" ]
+    [ "$(stored 'len(p["labels"])')" -eq 2 ]
+}
+
+@test "fixes_pr: a missing key is refused, nothing is written and approved stays" {
+    { printf '%s' "$SUMMARY_CONTRACT"; printf '## 詳細\n\n```yaml\nid: ctr_5\n```\n'; } > "$BASE/body.md"
+    edit_issue
+    fixes_refused "the yaml block has no 'fixes_pr'"
+}
+
+@test "fixes_pr: a value that is not a list is refused" {
+    local value
+    for value in '12' '"12"' 'null' '' '{a: 1}'; do
+        put_fixes 'なし' " $value"
+        edit_issue
+        fixes_refused "'fixes_pr' must be a list"
+    done
+}
+
+@test "fixes_pr: a member that is not a positive integer is refused" {
+    local value
+    for value in '[0]' '[-3]' '["12"]' '[1.5]' '[true]' '[null]' '[[12]]' '[12, abc]'; do
+        put_fixes '#12' " $value"
+        edit_issue
+        fixes_refused "'fixes_pr' must hold only positive integers"
+    done
+}
+
+@test "fixes_pr: a number twice is refused" {
+    put_fixes '#12' ' [12, 12]'
+    edit_issue
+    fixes_refused "lists a number twice"
+}
+
+@test "fixes_pr: the key written twice is refused" {
+    put_fixes 'なし' ' []'$'\n''fixes_pr: [12]'
+    edit_issue
+    fixes_refused "a key written twice"
+}
+
+@test "fixes_pr: a body without exactly one yaml block is refused" {
+    { printf '%s' "$SUMMARY_CONTRACT"; printf '## 詳細\n\nNo block.\n'; } > "$BASE/body.md"
+    edit_issue
+    fixes_refused "exactly one yaml block"
+    { printf '%s' "$SUMMARY_CONTRACT"; printf '## 詳細\n'; yaml_block '[]'; yaml_block '[]'; } > "$BASE/body.md"
+    edit_issue
+    fixes_refused "exactly one yaml block"
+}
+
+@test "fixes_pr: the summary and the yaml naming different pull requests is refused" {
+    local pair
+    for pair in 'なし|[12]' '#12|[]' '#12|[13]' '#12・#15|[12]' '#12|[12, 15]'; do
+        put_fixes "${pair%%|*}" " ${pair#*|}"
+        edit_issue
+        fixes_refused "name different pull requests"
+    done
+}
+
+@test "fixes_pr: the numbers in both places, in any order, are written and approved is removed" {
+    put_fixes '#15・#12' ' [12, 15]'
+    edit_issue
+    [ "$status" -eq 0 ]
+    [ "$output" = "5 $(body_sha) approved-removed=yes" ]
+    [ "$(stored 'p["body"]')" = "$(cat "$BASE/body.md")" ]
+}
+
+@test "fixes_pr: the reasons never show the text of the body" {
+    put_fixes '#12' ' [zzdistinctzz]'
+    edit_issue
+    fixes_refused "positive integers"
+    [[ "$stderr" != *"zzdistinctzz"* ]]
+}
+
+@test "fixes_pr: pr-write has no copy of the check, it calls summary_gate" {
+    ! grep -q "UniqueKeyLoader\|def fixes_pr_of\|def yaml_block" "$TOOL"
+    grep -q "gate.fixes_problem(body)" "$TOOL"
+    grep -q "gate.fixes_problem(body)" "$REPO/scripts/factory/file-contract"
 }
 
 # ── the approved label that cannot be removed ─────────────────────────────────

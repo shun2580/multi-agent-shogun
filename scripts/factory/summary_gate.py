@@ -43,6 +43,7 @@ A reason is a short fixed text: the text of the body is never shown.
 """
 import re
 
+FIXES_KEY = "fixes_pr"
 HEADING = "## 判断のための要約"
 BASE_ITEMS = ("何を変えるか", "なぜ", "気にすべき点")
 FIXES_ITEM = "直す対象"
@@ -157,4 +158,76 @@ def problem(body, items):
         if label == FIXES_ITEM and parse_fixes(" ".join(text)) is None:
             return ("the item '%s' of the summary must be '%s' or pull request numbers written "
                     "'#12' or '#12%s#15' (each number once)" % (FIXES_ITEM, FIXES_NONE, FIXES_SEPARATOR))
+    return None
+
+
+def _yaml_module():
+    import yaml  # not needed by the checks that read the summary only
+    return yaml
+
+
+def _yaml_block(body):
+    """Return (text of the one yaml block of the body, None), or (None, the reason)."""
+    lines = body.splitlines()
+    starts = [i for i, line in enumerate(lines) if line.startswith("```yaml")]
+    if len(starts) != 1 or lines[starts[0]].rstrip() != "```yaml":
+        return None, "the body does not have exactly one yaml block"
+    for end in range(starts[0] + 1, len(lines)):
+        if lines[end].startswith("```"):
+            return "\n".join(lines[starts[0] + 1:end]), None
+    return None, "the yaml block of the body is not closed"
+
+
+def _fixes_of_yaml(body):
+    """Return (the sorted list in 'fixes_pr' of the yaml block, None), or (None, the reason)."""
+    yaml = _yaml_module()
+
+    class UniqueKeyLoader(yaml.SafeLoader):
+        """A loader that refuses a key written twice in a mapping."""
+
+        def construct_mapping(self, node, deep=False):
+            keys = [k.value for k, _ in node.value if isinstance(k, yaml.ScalarNode)]
+            if len(keys) != len(set(keys)):
+                raise yaml.YAMLError("duplicate key")
+            return super().construct_mapping(node, deep)
+
+    block, reason = _yaml_block(body)
+    if block is None:
+        return None, reason
+    try:
+        document = yaml.load(block, Loader=UniqueKeyLoader)
+    except yaml.YAMLError:
+        return None, "the yaml block of the body cannot be read (invalid yaml or a key written twice)"
+    if not isinstance(document, dict):
+        return None, "the yaml block of the body is not a mapping"
+    if FIXES_KEY not in document:
+        return None, ("the yaml block has no '%s' (a list of the pull request numbers this contract fixes; "
+                      "[] when it fixes none)" % FIXES_KEY)
+    value = document[FIXES_KEY]
+    if not isinstance(value, list):
+        return None, "'%s' must be a list of positive integers (or [])" % FIXES_KEY
+    for number in value:
+        if type(number) is not int or number < 1:
+            return None, "'%s' must hold only positive integers" % FIXES_KEY
+    if len(set(value)) != len(value):
+        return None, "'%s' lists a number twice" % FIXES_KEY
+    return sorted(value), None
+
+
+def fixes_problem(body):
+    """Return the reason why 'fixes_pr' of the yaml block of a contract body is not valid, or None.
+
+    The list must be valid (the key once, a list of distinct positive
+    integers, [] allowed) and equal the numbers of the item 直す対象 of the
+    summary. Only fixed reasons are returned, never the text of the body.
+    """
+    listed, reason = _fixes_of_yaml(body)
+    if reason:
+        return reason
+    written = fixes_of_summary(body)
+    if written is None:
+        return "the item '%s' of the summary cannot be read" % FIXES_ITEM
+    if written != listed:
+        return ("the item '%s' of the summary and '%s' of the yaml block name different "
+                "pull requests" % (FIXES_ITEM, FIXES_KEY))
     return None
