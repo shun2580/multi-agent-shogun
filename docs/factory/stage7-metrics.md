@@ -7,7 +7,7 @@
 
 ## 版(`schema_version`)
 
-`--json` の出力と `--count-hands` の出力は、どちらも最初の項目が `schema_version`(整数・1 から)。表の出力には版を出さぬ(表は人が読む物で、機械が読むのは JSON)。
+`--json` の出力と `--count-hands` の出力は、どちらも最初の項目が `schema_version`(整数・1 から)、2 つ目が `rules_version`(下の「数え方の規則の版」)。表の出力には版を出さぬ(表は人が読む物で、機械が読むのは JSON)。
 
 版を**上げる**時(読み手が古い読み方のままでは誤る変え):
 
@@ -24,6 +24,19 @@
 
 版を上げる commit では、この文書の「版の履歴」に、何をどう変えたかを同じ commit で書く。版は 1 ずつ上げる。読み手(集計の道具)は、知らぬ版の出力では止まること。
 
+### 数え方の規則の版(`rules_version`)
+
+`hands`(人手の介入)の数え方の規則の版。規則は `count_hands()` が持ち(数える物・数えぬ物・まとめる窓の秒数・「連絡が 1 契約ごとに 1 手」の決め)、出力の書式の版 `schema_version` とは別に上げる。**`count_hands()` の規則(数える物・数えぬ物・まとめる窓)を変えたら `rules_version` を上げ、「規則の版の履歴」に何をどう変えたかを同じ commit で書く。** 出力の書式は変わらぬが同じ入力から別の数が出る変えだからで、集計の道具は `rules_version` の違う計測を同じ物差しで比べてはならぬ(比べるなら数え直す)。
+
+- 整数・1 から・1 ずつ上げる。今の規則を 1 とする。
+- 上げる例: まとめる窓(承認とマージの 300 秒)を変える・数える連絡の種類を足すか外す・GitHub の出来事の数える種類を変える。
+- 上げぬ例: 出力の項目を足すだけ・説明の直し・規則のとおりでなかった実装の誤りの訂正(その訂正は `schema_version` の側の「誤りの訂正」と同じ扱い)。
+- 台帳の `ai_on_owner_account`(下)で出来事を除くのは、数える前の入力を絞る手で、規則そのものではない(除いた物は `excluded_as_ai` に残る)。
+
+| 規則の版 | 規則 |
+|----------|------|
+| 1 | 殿の側の GitHub 上の手(`approved` のラベル・承認以外の review・マージなしの close・契約の枝への push・issue の close でマージに伴わぬ物)と、台帳が分類した受け箱の指示(`origin` で `answers` の無い物は数えず・`boundary` は載せて数えず・`base` は無視・1 通は 1 契約に 1 手)。承認とマージは 300 秒以内なら 1 手。 |
+
 ## 値が取れぬ時の形
 
 次の 2 つの字を使い分ける。どちらも 0 や空の字では埋めぬ。
@@ -31,22 +44,23 @@
 | 字 | どこで | 意味 |
 |----|--------|------|
 | `"?"` | `hands`・`reviews`・`launches` の `value`(と、各行の取れぬ欄) | 記録が足らず、値を出せぬ。何の記録が足らぬかは同じ塊の `missing` に書く。 |
-| `"不明"` | `start`(着手の記録)の値 | 読めなんだ値。読めなんだ訳は `why`(その値の隣)か `missing` に書く。 |
+| `"不明"` | `start`(着手の記録)の値、`ci` の値と行の欄、`hands[].at`(版 2) | 読めなんだ値。読めなんだ訳は `why`(その値の隣)か `missing` に書く。 |
 
-## 出力の全項目(版 1)
+## 出力の全項目(版 2)
 
 ### 頭
 
 | 項目 | 型 | 意味 |
 |------|----|------|
-| `schema_version` | 整数 | この書式の版(1)。最初の項目。 |
+| `schema_version` | 整数 | この書式の版(2)。最初の項目。 |
+| `rules_version` | 整数 | `count_hands()` の数え方の規則の版(1)。2 つ目の項目。版 2 で足した。 |
 | `project` | 文字 | 製品 id(登録簿の id)。 |
 | `repository` | 文字 | `owner/repo`。 |
 | `measured_at` | 文字 | 測った刻(ISO 8601・+09:00)。`--now` を渡せばその刻。 |
 | `ledger` | 文字・null | `--ledger` に渡した file の路。渡さねば null。 |
 | `contracts` | 列 | 契約ごとの塊(下)。issue 番号を渡した順。 |
 
-`--count-hands` の出力は `schema_version`・`total`・`hands`・`not_counted`・`boundary` だけ(`hands` の塊と同じ意味)。
+`--count-hands` の出力は `schema_version`・`rules_version`・`total`・`hands`・`not_counted`・`boundary` だけ(`hands` の塊と同じ意味)。入力の `github_events[]` が `id` を、`message_entries[]` が `at`(受け箱の指示の刻)を持てば、手の `event_ids` と `at` に出る(持たなければ `event_ids` は空・`at` は `"不明"`)。手の `id` は付けぬ(`id` は製品 id を要るため、`--project` つきの計測だけが付ける)。
 
 ### 契約の塊(`contracts[]`)
 
@@ -58,6 +72,7 @@
 | `hands` | 塊 | 1 手数(製品の持ち主の側が手を動かした回数)。 |
 | `duration` | 塊 | 2 所要の時(issue を作ってから pull request のマージまで)。 |
 | `reviews` | 塊 | 3 AI レビューの回ごとの判じ。 |
+| `ci` | 塊 | CI の各回(PR の head だった各 commit の、main の必須の検査ごとの結果・時刻・役割)。版 2 で足した。 |
 | `launches` | 塊 | 4 審の起動の回数。 |
 | `start` | 塊 | 5 着手の記録(下の節)。版 1 で足した。 |
 | `notes` | 文字の列 | 補足(pull request の本文が `Closes #n` と言わぬ等)。 |
@@ -70,7 +85,8 @@
 | `total` | 整数 | 数え方の規則で数えた手の数(分かった分)。 |
 | `github_only` | 整数 | そのうち GitHub で見えた手の数(下限)。 |
 | `counted_so_far` | 整数 | `value` が `"?"` の時の、ここまでに数えた数。 |
-| `hands[]` | 列 | 数えた手。`at`(刻・文字か null)・`kind`・`source`(`github` か `message`)・`ref`。 |
+| `hands[]` | 列 | 数えた手。`id`(一意の ID・下の「一意の ID」)・`at`(刻。`message` の手は受け箱の指示の `timestamp`。読めねば `"不明"`)・`kind`・`source`(`github` か `message`)・`ref`・`event_ids`(`github` の手だけ。その手になった GitHub の出来事の ID の列)。 |
+| `excluded_as_ai[]` | 列 | 台帳が「AI が所有者の口座で行った」と印した GitHub の出来事で、手から除いた物。`id`(出来事の ID)・`kind`・`at`・`ref`・`note`(台帳の字・無ければ空の字)。除いた物が無ければ空の列。版 2 で足した。 |
 | `not_counted[]` | 列 | 数えなんだ連絡。`ref`・`why`。 |
 | `boundary[]` | 列 | 境の連絡(数えぬ・載せる)。`ref`・`note`。 |
 | `missing` | 文字の列 | `"?"` の訳(足らぬ記録)。取れておれば空の列。 |
@@ -92,7 +108,50 @@
 | `value` | 列・`"?"` | 回の列。1 つも無ければ `"?"`。 |
 | `missing` | 文字の列 | 足らぬ記録の訳。 |
 
-`value[]` の各行: `pr`(整数)・`round`(整数・`"?"`)・`at`(刻)・`verdict`(`pass` ほか・取れねば `"?"`)・`outcome`(`posted` ほか)・`source`(何から読んだか)・`by`(状態を付けた者・無ければ null)・`afterwards`(その判じのあとの事の読み。記録が示すのは事で、判じの正否ではない)。
+`value[]` の各行: `id`(一意の ID)・`pr`(整数)・`round`(整数・`"?"`)・`at`(刻)・`verdict`(`pass` ほか・取れねば `"?"`)・`outcome`(`posted` ほか)・`source`(何から読んだか)・`by`(状態を付けた者・無ければ null)・`afterwards`(その判じのあとの事の読み。記録が示すのは事で、判じの正否ではない)。
+
+### `ci`
+
+PR の head だった各 commit について、main のルールセットで必須の検査ごとに 1 行。版 2 で足した。
+
+| 項目 | 型 | 意味 |
+|------|----|------|
+| `value` | 列・`"不明"` | 行の列(下)。ルールセットが読めぬ・必須の検査が 1 つも読めぬ・契約に pull request が無い時は字 `"不明"`。 |
+| `required_checks` | 列・`"不明"` | main のルールセットが必須とする検査。`context`(検査の名)・`integration_id`(出し手の App の番号・ルールセットに無ければ `"不明"`)。名と番号の順。読めねば `"不明"`。 |
+| `heads[]` | 列 | head だった commit。`pr`・`sha`・`since`(その commit が枝の先になった最初の push の刻。記録が無ければ `"不明"`)。`since` の順(`"不明"` は後)。 |
+| `missing` | 文字の列 | `"不明"` の訳(ルールセットが読めぬ・ある commit の check run が読めぬ・pull request が無い)。 |
+
+**head だった commit の決め方**: pull request の枝(`pull.head.ref`)について、GitHub の activity が記す `push`・`force_push`・`branch_creation` の `after`(その push で枝の先になった commit)と `before`(その push の前に枝の先だった commit・全て 0 の物は除く)、それに今の head。commit の一覧に載るだけで枝の先になったことの無い commit(1 回の push の途中の commit)は数えぬ。
+
+**必須の検査の読み**: 製品の既定の枝(登録簿の `default_branch`・無ければ `main`)について `GET repos/<owner>/<repo>/rules/branches/<枝>` を読み、`required_status_checks` の規則が挙げる `context` と `integration_id` を集める(dark-judge と同じ読み)。読みが失敗しても run は止めず、`ci.value` を `"不明"` とする。
+
+**`value[]` の各行**:
+
+| 項目 | 型 | 意味 |
+|------|----|------|
+| `id` | 文字 | 一意の ID(`ci_run-…`)。 |
+| `pr`・`sha` | 整数・文字 | pull request の番号と commit。 |
+| `head_since` | 文字 | `heads[].since` と同じ。 |
+| `check`・`required_integration_id` | 文字・整数 | 必須の検査の名と、ルールセットが指す出し手の番号(無ければ `"不明"`)。 |
+| `source` | 文字 | `check_run`(check run)か `status`(commit status)。同じ名で両方あれば 2 行(GitHub は両方が通ることを求める)。 |
+| `issuer` | 塊 | 出し手。`check_run` は `app_id`・`app_slug`、`status` は `creator`(bot の login)。読めねば `"不明"`。 |
+| `role` | 文字 | 役割(下)。`ci`・`ai_review`・`ci_attestation`・`"不明"` のいずれか。 |
+| `result` | 文字 | 最後の回の結果。check run は `conclusion`(完了前は `status` の値の `queued`・`in_progress`)、status は `state`。読めねば `"不明"`。 |
+| `at` | 文字 | 最後の回の時刻(check run は `completed_at`・無ければ `started_at`、status は `created_at`)。読めねば `"不明"`。 |
+| `attempts` | 整数 | 同じ commit・同じ検査・同じ source の回の数(再実行を含む)。 |
+| `passed_on_rerun` | 真偽 | 最後の回が `success` で、それより前の回に失敗(`failure`・`error`・`timed_out`・`cancelled`・`startup_failure`・`action_required`)があれば true。「再実行で通った」の印。 |
+
+同じ commit・同じ検査・同じ source の再実行は、時刻が最後の回を値とする(時刻が `"不明"` の回は最後としない)。check run は `GET commits/<sha>/check-runs?filter=all` で再実行も全て読む。ある commit の check run が読めぬ時は、check run を出し得る検査(出し手が `CHECK_RUN_ROLES` の App か、ルールセットに出し手が無い検査)の行を `result`・`at`・`role` が `"不明"` で残し、`missing` に訳を書く(他の commit・status の行は出す)。
+
+**役割の決め方(出し手の表)**: 必須の検査の役割は、出し手で決める。表は `scripts/factory/stage7-metrics` の中(`CHECK_RUN_ROLES`・`STATUS_ROLES`)に名指しで持ち、下はその写し。表に無い出し手は `"不明"`(推して決めぬ)。
+
+| source | 出し手の見方 | 名 | 役割 |
+|--------|--------------|----|------|
+| `check_run` | `app.id` が 15368・`app.slug` が `github-actions`(GitHub Actions) | 何でも | `ci`(CI) |
+| `status` | `creator.login` が `shun2580-factory-reviewer[bot]`(審の App) | `ai-review` | `ai_review`(AI レビュー) |
+| `status` | `creator.login` が `shun2580-factory-reviewer[bot]`(審の App) | `ci-attest` | `ci_attestation`(CI 結果の検証) |
+
+審の App は 2 つの status を書くため、出し手の login に加えて検査の名を鍵にする。出し手の App の名は `scripts/factory/review-gh`・`request-attest`・`docs/factory/github-setup.md` の記す物。新しい出し手(別の App・別の検査)を必須に足したら、表に行を足す(足すまで役割は `"不明"`)。
 
 ### `launches`
 
@@ -121,6 +180,44 @@
 
 読めぬ記録(解けぬ・版の知らぬ物)は、1 行を `recorded_at: "不明"`・`shogun_head.commit: "不明"`・`tools: []` として列に残し、訳を `missing` に書く。その契約の他の記録は捨てぬ。
 
+## 一意の ID
+
+AI レビューの各回(`reviews.value[].id`)・CI の各回(`ci.value[].id`)・人手の介入の各回(`hands.hands[].id`)と、その手になった GitHub の出来事(`hands.hands[].event_ids[]`・`excluded_as_ai[].id`)に、同じ入力から同じ ID が出る形の ID を付ける。集計の道具と手で分ける台帳が、この ID で出来事を名指す。
+
+- 形: `<種類>-<16 桁の 16 進>`。種類は `ai_review`・`ci_run`・`hand`・`gh_event`。
+- 作り方: `<種類>`・製品 id・下の「元の値」を U+001F(区切りの字)で繋いだ字の sha256 の頭 16 桁。走りの刻・読んだ順・`--now` に依らず、同じ記録からは同じ ID(再実行で変わらぬ。試験で示す)。
+- 元の値(種類ごと。数は十進の字、刻は `+09:00` の形の ISO 8601):
+
+| 種類 | 元の値(製品 id の後) |
+|------|------------------------|
+| `ci_run` | 契約の issue 番号・pull request の番号・commit の sha・検査の名・source(`check_run` か `status`) |
+| `ai_review`(GitHub に届いた回) | issue 番号・pull request の番号・`status`・commit の sha・status の `created_at` |
+| `ai_review`(届かなんだ回・結果の file だけ) | issue 番号・pull request の番号・`result`・回の番号・結果の file の `started_at` |
+| `gh_event`(GitHub 上の殿の側の出来事) | issue 番号・種類(`approved`・`approve`・`review`・`merge`・`push`・`close`)・刻・`ref` |
+| `hand` | issue 番号・`source`・`kind`・`at`・`ref`(`ref` は GitHub の手なら出来事を指す字、`message` の手なら受け箱の指示の id) |
+
+- GitHub に届いた回は status(GitHub の事実)で名指すので、結果の file が後から見つかっても ID は変わらぬ。
+- 元の値まで全く同じ出来事が 2 つ以上ある時(同じ刻・同じ種類・同じ ref)は、2 つ目から元の値の末尾に U+001F と `#2`・`#3`… を足す(出来事は区別が付かぬので、どれが `#2` でもよい。順は走りごとに同じ)。
+- ID を作る元の値が変わる変え(元の値の種類・並びを変える)は、項目の意味が変わるので `schema_version` を上げる。
+
+## 台帳(`--ledger`)
+
+`--ledger` の YAML は、受け箱の指示の分類(`messages`)に加え、版 2 から `ai_on_owner_account` を持てる。
+
+```yaml
+ai_on_owner_account:
+  - {ref: gh_event-0123456789abcdef, contract: 5, note: '画面の AI が所有者の口座で付けた'}
+```
+
+- 目的: GitHub 上の出来事は所有者の口座で行われた物と区別が付かぬが、実は AI(画面の Claude)が所有者の口座で行った物がある。それは人手の介入ではないので、人が手で印を付け、`hands` から除く。
+- 対象: `approved` のラベル・承認(`approve`)・マージ・push・承認以外の review・close(`hands` の元になる GitHub の出来事)。受け箱の指示は `messages` の側で分類する(`action` で数える物を決める)。
+- `ref`: 出来事の ID(`gh_event-…`。「一意の ID」)。`hands.hands[].event_ids`(まだ除いておらぬ手)か `excluded_as_ai[].id`(除いた物)に出る。承認とマージが 1 つの手にまとまっていても、印は出来事ごと(承認だけ除けばマージが手として残る)。
+- `contract`: その出来事の契約の issue 番号(必須)。測る契約と違う印は、その run では見ぬ。
+- `note`: 任意の字(`excluded_as_ai[].note` に出る)。
+- 除いた出来事は `hands.hands` に入れず、`hands.excluded_as_ai` に出す(数も `value`・`github_only` から外れる)。表の出力は `- excluded as done by the AI on the owner's account: …` の行で出す。
+- **`ref` が測る契約の出来事に当たらぬ時は run を止める**(`ERROR: stage7-metrics: the ledger marks … for contract #n, which is no GitHub event of the owner's account on this contract`・終了 1)。「不明」で通さぬ訳: 打ち間違いの印が黙って効かぬと、AI の操作が人手として数えられたまま値だけが出るため。同じ `ref` を 2 度書く・`ref` か `contract` が無い・`ai_on_owner_account` が列でない時も止める。
+- 受け箱の指示の刻: 台帳が分類した指示の手の `at` は、受け箱のその指示の `timestamp`。台帳が受け箱に無い指示の id を挙げる時は、これまでどおり run を止める(`"不明"` で通さぬ)。`--count-hands` で刻を持たぬ指示の手は `"不明"`。
+
 ## 着手の記録
 
 `assign-contract` が、承認の確かめを通った時(worktree を作る前)に 1 つ書く。どの版の道具で契約を始めたかを、あとの計測が読めるようにする。
@@ -140,3 +237,10 @@
 | 版 | 変え |
 |----|------|
 | 1 | 最初の版。出力の頭に `schema_version` を入れ、契約の塊に `start`(着手の記録)を足した。 |
+| 2 | 次の 2 つは項目の意味・型を変えるので版を上げた。(1) `hands.hands[].at` を、`message` の手でも受け箱の指示の刻にし、読めねば `null` でなく字 `"不明"` にした(型が「文字か null」から「文字」に)。(2) 一意の ID の元の値を決めた(IDの付く出来事・形・作り方)。加えて、版を上げずに足せる物も同じ版で足した: `rules_version`・`ci`・各回の `id`・`hands.hands[].event_ids`・`hands.excluded_as_ai`・台帳の `ai_on_owner_account`・`--count-hands` の `rules_version`。 |
+
+## 規則の版の履歴
+
+| 規則の版 | 変え |
+|----------|------|
+| 1 | 最初の版(版 2 の出力で番号を付けた。`count_hands()` の規則は版 1 の出力のときと同じ)。 |

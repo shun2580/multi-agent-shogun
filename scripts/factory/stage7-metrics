@@ -23,8 +23,16 @@ before and after a change can tell which version of the tools measured what.
 A start value that cannot be read is the word '不明' (with why beside it), and
 a contract without a record has start '不明'.
 
-The JSON output starts with "schema_version" (an integer, 1 first). Every field
-and the rule for raising the version are in docs/factory/stage7-metrics.md.
+Other items per contract (version 2): 'ci' (each required check of each commit
+that was the head of a pull request: result, time, role, a mark for a pass on a
+rerun), an 'id' on each AI review round, each CI round and each hand, the time
+('at') of the hands that come from a message, and 'excluded_as_ai' (events the
+ledger says the AI did on the owner's account; they are not hands).
+
+The JSON output starts with "schema_version" (an integer, 2 now), then
+"rules_version" (the version of the counting rule of count_hands). Every field,
+how ids and roles are made and the rules for raising the versions are in
+docs/factory/stage7-metrics.md.
 
 Counting rules for the hands (count_hands() below is the whole rule):
 
@@ -54,6 +62,13 @@ Ledger (YAML):
   messages:
     - {id: msg_..., contracts: [5], action: origin, answers: lr_...}
     - {id: msg_..., contracts: [5], action: sendback, note: '...'}
+  ai_on_owner_account:                        # optional: events the AI did on the owner's account
+    - {ref: gh_event-..., contract: 5, note: '...'}
+
+An event on GitHub is not a message, so it is not classified under 'messages'.
+'ai_on_owner_account' names it by its id (the 'id' in 'event_ids' of a hand or
+in 'excluded_as_ai'); the hand is dropped from the hands and listed in
+'excluded_as_ai'. A ref that is no such event of the contract stops the run.
 
 Reads only. GitHub is read through scripts/factory/gh-factory with GET requests;
 any other method is refused here before anything is run. Local files read:
@@ -71,6 +86,7 @@ Exit status: 0 = measured (values may be '?') / 1 = stopped ('ERROR: ...') /
 import argparse
 import datetime
 import glob
+import hashlib
 import json
 import os
 import re
@@ -86,7 +102,8 @@ GH_FACTORY = os.path.join(SCRIPT_DIR, "gh-factory")
 JST = datetime.timezone(datetime.timedelta(hours=9))
 API_TIMEOUT_SECONDS = 120
 
-SCHEMA_VERSION = 1  # raise it by the rules in docs/factory/stage7-metrics.md
+SCHEMA_VERSION = 2  # raise it by the rules in docs/factory/stage7-metrics.md
+RULES_VERSION = 1  # raise it when count_hands() changes what it counts, skips or merges (same document)
 UNKNOWN = "?"
 UNKNOWN_START = "不明"  # a start value that could not be read (see the 'start' item)
 START_RECORD_VERSION = 1
@@ -101,6 +118,25 @@ RECORD_WINDOW_SECONDS = 300  # a review status and the result record of its requ
 GITHUB_KINDS = ("approved", "approve", "merge", "push", "review", "close")
 COUNTED_ACTIONS = ("decision", "sendback", "screen", "sudo", "other")
 LEDGER_ACTIONS = ("origin",) + COUNTED_ACTIONS + ("boundary", "base")
+
+ID_LENGTH = 16  # hex digits of an id (see 'Ids')
+
+# Who issued a required check decides its role. The table is here, by name, and
+# in docs/factory/stage7-metrics.md. A check that is in no row is UNKNOWN_START.
+ROLE_CI = "ci"
+ROLE_AI_REVIEW = "ai_review"
+ROLE_CI_ATTESTATION = "ci_attestation"
+# check run: (integration_id of the app, slug of the app) -> role
+CHECK_RUN_ROLES = {(15368, "github-actions"): ROLE_CI}
+# commit status: (login of the creator, context) -> role. The reviewer App writes
+# both of its statuses, so the name of the check is part of the key.
+REVIEWER_LOGIN = "shun2580-factory-reviewer[bot]"
+STATUS_ROLES = {(REVIEWER_LOGIN, "ai-review"): ROLE_AI_REVIEW,
+                (REVIEWER_LOGIN, "ci-attest"): ROLE_CI_ATTESTATION}
+# a result of an earlier try that makes a later success a 'passed on rerun'
+FAILED_RESULTS = ("failure", "error", "timed_out", "cancelled", "startup_failure", "action_required")
+PUSH_TYPES = ("push", "force_push", "branch_creation")
+DEFAULT_BRANCH = "main"
 
 
 class Stop(Exception):
@@ -135,18 +171,52 @@ def load_yaml(path):
         return yaml.safe_load(handle)
 
 
+class Ids:
+    """Ids of the events of one project. The same values give the same id on
+    every run: the id is the first ID_LENGTH hex digits of the sha256 of the
+    kind, the project and the values that name the event, joined by U+001F. It
+    does not depend on the clock of the run or on the order in which events are
+    met. Two events that give exactly the same values (nothing tells them apart)
+    get '#2', '#3' ... added to the values, in the order they are asked for."""
+
+    def __init__(self, project):
+        self.project = project
+        self.used = {}
+
+    def make(self, kind, *parts):
+        basis = "\x1f".join([kind, self.project] + [str(part) for part in parts])
+        self.used[basis] = self.used.get(basis, 0) + 1
+        if self.used[basis] > 1:
+            basis += "\x1f#%d" % self.used[basis]
+        return "%s-%s" % (kind, hashlib.sha256(basis.encode("utf-8")).hexdigest()[:ID_LENGTH])
+
+
+def stamp_or_unknown(value):
+    """The time as stamp() prints it; UNKNOWN_START when there is none or it cannot be read."""
+    if value in (None, ""):
+        return UNKNOWN_START
+    try:
+        return stamp(parse_time(value))
+    except Stop:
+        return UNKNOWN_START
+
+
 # ---------------------------------------------------------- the counting rule
 def count_hands(contract, github_events, message_entries):
     """Count the hands of one contract. Pure: reads nothing, changes nothing.
 
     contract         issue number (int)
-    github_events    [{'kind': one of GITHUB_KINDS, 'at': ISO time, 'ref': str}]
+    github_events    [{'kind': one of GITHUB_KINDS, 'at': ISO time, 'ref': str,
+                       'id': str (optional; given back in the 'event_ids' of its hand)}]
                      already limited to this contract and to the approver
     message_entries  [{'id': str, 'contracts': [int], 'action': one of
-                       LEDGER_ACTIONS, 'answers': str or list or None}]
+                       LEDGER_ACTIONS, 'answers': str or list or None,
+                       'at': ISO time of the message (optional; the 'at' of its hand,
+                       UNKNOWN_START when it is not given)}]
                      may name other contracts as well; they are passed over
 
     Returns {'total': int, 'hands': [...], 'not_counted': [...], 'boundary': [...]}
+    The rules_version (RULES_VERSION) is the version of this function's rule.
     """
     hands, not_counted, boundary = [], [], []
 
@@ -156,20 +226,22 @@ def count_hands(contract, github_events, message_entries):
         kind = event.get("kind")
         if kind not in GITHUB_KINDS:
             raise Stop("unknown GitHub event kind: %r" % (kind,))
-        item = (parse_time(event.get("at")), kind, str(event.get("ref", "")))
+        item = (parse_time(event.get("at")), kind, str(event.get("ref", "")), event.get("id"))
         (pairs if kind in ("approve", "merge") else singles).append(item)
 
     groups = []
-    for item in sorted(pairs):
+    for item in sorted(pairs, key=lambda x: x[:3]):
         if groups and (item[0] - groups[-1][-1][0]).total_seconds() <= PAIR_WINDOW_SECONDS:
             groups[-1].append(item)
         else:
             groups.append([item])
     for group in groups:
         hands.append({"at": stamp(group[0][0]), "kind": "+".join(g[1] for g in group),
-                      "source": "github", "ref": " ".join(sorted({g[2] for g in group}))})
-    for at, kind, ref in singles:
-        hands.append({"at": stamp(at), "kind": kind, "source": "github", "ref": ref})
+                      "source": "github", "ref": " ".join(sorted({g[2] for g in group})),
+                      "event_ids": sorted(g[3] for g in group if g[3])})
+    for at, kind, ref, event_id in sorted(singles, key=lambda x: x[:3]):
+        hands.append({"at": stamp(at), "kind": kind, "source": "github", "ref": ref,
+                      "event_ids": [event_id] if event_id else []})
 
     by_message = {}
     for entry in message_entries:
@@ -196,14 +268,15 @@ def count_hands(contract, github_events, message_entries):
         if counted:
             kinds = [e["action"] + ("(answers a question)" if e["action"] == "origin" else "")
                      for e in counted]
-            hands.append({"at": None, "kind": "+".join(kinds), "source": "message", "ref": message_id})
+            hands.append({"at": stamp_or_unknown(next((e.get("at") for e in counted if e.get("at")), None)),
+                          "kind": "+".join(kinds), "source": "message", "ref": message_id})
         elif edge:
             boundary.append({"ref": message_id, "note": edge[0].get("note", "")})
         else:
             not_counted.append({"ref": message_id,
                                 "why": "only made the contract be filed (answers no question)"})
 
-    hands.sort(key=lambda h: (h["at"] or "", h["ref"]))
+    hands.sort(key=lambda h: (h["at"], h["ref"]))
     return {"total": len(hands), "hands": hands, "not_counted": not_counted, "boundary": boundary}
 
 
@@ -222,12 +295,13 @@ class GitHub:
         self.project = project
         self.repo = repo
 
-    def get(self, tail, many=True, method="GET"):
+    def get(self, tail, many=True, method="GET", items=".[]"):
+        """items: the jq path of the list inside the answer (a list answer is '.[]')."""
         path = "repos/%s/%s" % (self.repo, tail)
         check_request(method, path, self.repo)
         command = [GH_FACTORY, self.project, "api", "--method", "GET", path]
         if many:
-            command += ["--paginate", "--jq", ".[]"]
+            command += ["--paginate", "--jq", items]
         try:
             done = subprocess.run(command, capture_output=True, text=True, timeout=API_TIMEOUT_SECONDS)
         except (OSError, subprocess.TimeoutExpired) as error:
@@ -282,21 +356,55 @@ def fetch_contract(github, number, pulls, activity):
             if a["ref"] == "refs/heads/" + full["head"]["ref"]:
                 shas.update(s for s in (a.get("before"), a.get("after")) if s and s.strip("0"))
         full["_shas"] = sorted(shas)
+        full["_heads"] = heads_of(full, found["activity"])
         found["pulls"].append(full)
     found["statuses"] = {}
     for sha in sorted({s for p in found["pulls"] for s in p["_shas"]}):
-        found["statuses"][sha] = [s for s in github.get("commits/%s/statuses?per_page=100" % sha)
-                                  if s.get("context") == "ai-review"]
+        found["statuses"][sha] = github.get("commits/%s/statuses?per_page=100" % sha)
+    found["check_runs"] = {}
+    for sha in sorted({h["sha"] for p in found["pulls"] for h in p["_heads"]}):
+        try:  # a read that fails here makes the CI values of this commit unknown, not the whole run
+            found["check_runs"][sha] = github.get("commits/%s/check-runs?filter=all&per_page=100" % sha,
+                                                  items=".check_runs[]")
+        except Stop as error:
+            found["check_runs"][sha] = str(error)
     return found
 
 
-def github_events_of(found, approver):
-    """The hands of the approver that GitHub records for this contract."""
+def heads_of(pull, activity):
+    """The commits that were the head of the pull request's branch: each commit a push (or
+    force push, or the creation of the branch) made the tip, the tip before a push, and the
+    head now. 'since' is the time of the first push that made it the tip, UNKNOWN_START when
+    no record of the branch says so."""
+    ref = "refs/heads/" + pull["head"]["ref"]
+    since, order = {}, []
+
+    def see(sha, at):
+        if not sha or not sha.strip("0"):
+            return
+        if sha not in since:
+            since[sha] = UNKNOWN_START
+            order.append(sha)
+        if at is not None and (since[sha] == UNKNOWN_START or at < since[sha]):
+            since[sha] = at
+
+    for a in sorted((a for a in activity if a["ref"] == ref and a["activity_type"] in PUSH_TYPES),
+                    key=lambda a: parse_time(a["timestamp"])):
+        see(a.get("before"), None)
+        see(a.get("after"), stamp(parse_time(a["timestamp"])))
+    see(pull["head"]["sha"], None)
+    return [{"sha": sha, "since": since[sha]} for sha in sorted(order, key=lambda x: (since[x], x))]
+
+
+def github_events_of(found, approver, ids):
+    """The events of the approver that GitHub records for this contract, each with its id."""
     number = found["issue"]["number"]
     events = []
 
     def add(kind, at, ref):
-        events.append({"kind": kind, "at": at, "ref": ref})
+        at = stamp(parse_time(at))
+        events.append({"kind": kind, "at": at, "ref": ref,
+                       "id": ids.make("gh_event", number, kind, at, ref)})
 
     merged = [parse_time(p["merged_at"]) for p in found["pulls"] if p.get("merged_at")]
     for e in found["events"]:
@@ -376,7 +484,28 @@ def read_ledger(path, project, messages, report_ids):
         for answer in [answers] if isinstance(answers, str) else answers:
             if answer not in report_ids:
                 raise Stop("the ledger names a question that is in no report record: %r" % (answer,))
+    ledger["ai_marks"] = read_ai_marks(data.get("ai_on_owner_account"))
     return ledger
+
+
+def read_ai_marks(marks):
+    """ai_on_owner_account: [{ref: <id of a GitHub event>, contract: <issue>, note: ...}]"""
+    if marks is None:
+        return []
+    if not isinstance(marks, list):
+        raise Stop("the ledger's ai_on_owner_account is not a list")
+    seen, found = set(), []
+    for mark in marks:
+        ref = mark.get("ref") if isinstance(mark, dict) else None
+        contract = mark.get("contract") if isinstance(mark, dict) else None
+        if not isinstance(ref, str) or not ref or type(contract) is not int:
+            raise Stop("an entry of ai_on_owner_account needs a 'ref' (the id of a GitHub event) "
+                       "and a 'contract' (the issue number)")
+        if ref in seen:
+            raise Stop("the ledger marks the event %r twice" % (ref,))
+        seen.add(ref)
+        found.append({"ref": ref, "contract": contract, "note": str(mark.get("note") or "")})
+    return found
 
 
 def mentions(content, repo_name, numbers):
@@ -385,11 +514,32 @@ def mentions(content, repo_name, numbers):
 
 
 # ------------------------------------------------------------- the 4 values
-def hands_value(found, config, ledger, messages, broken):
+def hands_value(found, config, ledger, messages, broken, ids):
     number = found["issue"]["number"]
-    events = github_events_of(found, config["approver"])
-    entries = ledger["messages"] if ledger and number in ledger["contracts"] else []
+    events = github_events_of(found, config["approver"], ids)
+    # events that the ledger says the AI did on the owner's account are not hands
+    by_id = {e["id"]: e for e in events}
+    excluded = []
+    for mark in (ledger["ai_marks"] if ledger else []):
+        if mark["contract"] != number:
+            continue
+        if mark["ref"] not in by_id:
+            raise Stop("the ledger marks %r for contract #%d, which is no GitHub event of the owner's "
+                       "account on this contract (the ids are in 'event_ids' of hands and "
+                       "'excluded_as_ai')" % (mark["ref"], number))
+        e = by_id[mark["ref"]]
+        excluded.append({"id": e["id"], "kind": e["kind"], "at": e["at"], "ref": e["ref"],
+                         "note": mark["note"]})
+    events = [e for e in events if e["id"] not in {x["id"] for x in excluded}]
+    # the time of a message of the owner's side is the time of the message in the inbox
+    entries = []
+    if ledger and number in ledger["contracts"]:
+        entries = [dict(e, at=stamp(messages[e["id"]]["at"]) if e.get("id") in messages else UNKNOWN_START)
+                   for e in ledger["messages"]]
     result = count_hands(number, events, entries)
+    for hand in result["hands"]:
+        hand["id"] = ids.make("hand", number, hand["source"], hand["kind"], hand["at"], hand["ref"])
+    result["excluded_as_ai"] = excluded
     result["github_only"] = sum(1 for h in result["hands"] if h["source"] == "github")
     missing = []
     numbers = [number] + [p["number"] for p in found["pulls"]]
@@ -482,8 +632,9 @@ def read_records(root, project, number):
     return records, broken
 
 
-def reviews_value(found, root, project, approver):
+def reviews_value(found, root, project, approver, ids):
     pulls = found["pulls"]
+    number = found["issue"]["number"]
     rows, missing = [], []
     for pull in pulls:
         n = pull["number"]
@@ -491,7 +642,8 @@ def reviews_value(found, root, project, approver):
         if broken:
             missing.append("review result files that cannot be read: %s" % ", ".join(broken))
         statuses = [(parse_time(s["created_at"]), sha, s) for sha in pull["_shas"]
-                    for s in found["statuses"].get(sha, []) if link_status(s, sha, pull, pulls)]
+                    for s in found["statuses"].get(sha, [])
+                    if s.get("context") == "ai-review" and link_status(s, sha, pull, pulls)]
         statuses.sort(key=lambda x: x[0])
         rounds, used = [], set()
         for record, at in sorted(records, key=lambda x: x[1]):
@@ -503,7 +655,13 @@ def reviews_value(found, root, project, approver):
                         match = i
                         used.add(i)
                         break
-            rounds.append({"pr": n, "round": record["round"], "_at": at,
+            # a posted round is named by its status (a fact of GitHub), the others by the result file
+            if match is not None:
+                name = ("status", statuses[match][1], stamp(statuses[match][0]))
+            else:
+                name = ("result", record["round"], stamp_or_unknown(record["started_at"]))
+            rounds.append({"id": ids.make("ai_review", number, n, *name),
+                           "pr": n, "round": record["round"], "_at": at,
                            "verdict": record.get("verdict") or UNKNOWN,
                            "outcome": record.get("outcome") or UNKNOWN,
                            "source": "result file + status" if match is not None else "result file",
@@ -513,7 +671,8 @@ def reviews_value(found, root, project, approver):
                 continue
             # a failure status stands for both 'fail' and 'cannot decide'
             verdict = "pass" if status["state"] == "success" else "not passed(%s)" % status["state"]
-            rounds.append({"pr": n, "round": UNKNOWN, "_at": at, "verdict": verdict, "outcome": "posted",
+            rounds.append({"id": ids.make("ai_review", number, n, "status", statuses[i][1], stamp(at)),
+                           "pr": n, "round": UNKNOWN, "_at": at, "verdict": verdict, "outcome": "posted",
                            "source": "status only (no result file)", "by": login(status, "creator")})
         rounds.sort(key=lambda r: r["_at"])
         for r in rounds:
@@ -527,6 +686,104 @@ def reviews_value(found, root, project, approver):
     for r in rows:
         r["at"] = stamp(r.pop("_at"))
     return {"value": rows if rows else UNKNOWN, "missing": missing}
+
+
+def read_required_checks(github, branch):
+    """The status checks the rules of the branch require: ([{'context', 'integration_id'}], None),
+    or (None, why it cannot be known). Read with GET only, like dark-judge reads them."""
+    try:
+        rules = github.get("rules/branches/%s?per_page=100" % branch)
+    except Stop as error:
+        return None, "the rules of branch %s cannot be read: %s" % (branch, error)
+    required = {}
+    for rule in rules:
+        if not isinstance(rule, dict) or not isinstance(rule.get("type"), str):
+            return None, "the rules of branch %s are not in a readable form" % branch
+        if rule["type"] != "required_status_checks":
+            continue
+        listed = (rule.get("parameters") or {}).get("required_status_checks")
+        if not isinstance(listed, list):
+            return None, "a required_status_checks rule of branch %s has no readable list" % branch
+        for check in listed:
+            context = check.get("context") if isinstance(check, dict) else None
+            integration = check.get("integration_id") if isinstance(check, dict) else None
+            if not isinstance(context, str) or not context or (
+                    integration is not None and type(integration) is not int):
+                return None, "a required check of branch %s is not in a readable form" % branch
+            required[(context, integration)] = {"context": context, "integration_id": integration}
+    if not required:
+        return None, "the rules of branch %s require no status check that can be read" % branch
+    return [required[k] for k in sorted(required, key=lambda k: (k[0], k[1] or 0))], None
+
+
+def attempt_of_run(run):
+    app = run.get("app") if isinstance(run.get("app"), dict) else {}
+    key = (app.get("id"), app.get("slug"))
+    conclusion = run.get("conclusion")
+    done = run.get("status") == "completed"
+    return {"result": conclusion if done and conclusion else (run.get("status") or UNKNOWN_START),
+            "at": stamp_or_unknown(run.get("completed_at") or run.get("started_at")),
+            "issuer": {"kind": "check_run", "app_id": app.get("id", UNKNOWN_START),
+                       "app_slug": app.get("slug", UNKNOWN_START)},
+            "role": CHECK_RUN_ROLES.get(key, UNKNOWN_START)}
+
+
+def attempt_of_status(status):
+    creator = login(status, "creator")
+    return {"result": status.get("state") or UNKNOWN_START, "at": stamp_or_unknown(status.get("created_at")),
+            "issuer": {"kind": "status", "creator": creator or UNKNOWN_START},
+            "role": STATUS_ROLES.get((creator, status.get("context")), UNKNOWN_START)}
+
+
+def ci_value(found, required, why_unknown, ids):
+    """Each required check of each commit that was the head of a pull request. A commit and a
+    check give one row per source (check run or commit status): the last try is the value."""
+    number = found["issue"]["number"]
+    if required is None:
+        return {"value": UNKNOWN_START, "required_checks": UNKNOWN_START, "heads": [],
+                "missing": [why_unknown]}
+    rows, heads, missing = [], [], []
+    for pull in found["pulls"]:
+        for head in pull["_heads"]:
+            sha = head["sha"]
+            heads.append({"pr": pull["number"], "sha": sha, "since": head["since"]})
+            runs = found["check_runs"].get(sha)
+            if isinstance(runs, str):
+                missing.append("check runs of %s cannot be read: %s" % (sha[:12], runs))
+            statuses = found["statuses"].get(sha, [])
+            for check in required:
+                context, wanted = check["context"], check["integration_id"]
+                by_source = {"status": [attempt_of_status(s) for s in statuses if s.get("context") == context]}
+                if isinstance(runs, str):
+                    # the check could be a check run (its issuer is one that issues check runs):
+                    # then its result for this commit is unknown
+                    could = wanted is None or wanted in {app for app, _ in CHECK_RUN_ROLES}
+                    by_source["check_run"] = ([{"result": UNKNOWN_START, "at": UNKNOWN_START,
+                                                "issuer": {"kind": "check_run"}, "role": UNKNOWN_START}]
+                                              if could else [])
+                else:
+                    by_source["check_run"] = [
+                        attempt_of_run(r) for r in runs or []
+                        if r.get("name") == context
+                        and (wanted is None or (r.get("app") or {}).get("id") == wanted)]
+                for source in ("check_run", "status"):
+                    # a try whose time is unknown goes first: it is never taken for the last
+                    tries = sorted(by_source[source], key=lambda t: "" if t["at"] == UNKNOWN_START else t["at"])
+                    if not tries:
+                        continue
+                    last = tries[-1]
+                    rows.append({
+                        "id": ids.make("ci_run", number, pull["number"], sha, context, source),
+                        "pr": pull["number"], "sha": sha, "head_since": head["since"],
+                        "check": context, "required_integration_id": wanted if wanted is not None else UNKNOWN_START,
+                        "source": source, "issuer": last["issuer"], "role": last["role"],
+                        "result": last["result"], "at": last["at"], "attempts": len(tries),
+                        "passed_on_rerun": last["result"] == "success"
+                        and any(t["result"] in FAILED_RESULTS for t in tries[:-1])})
+    if not found["pulls"]:
+        missing.append("no pull request on a ctr-%d-* branch" % number)
+        return {"value": UNKNOWN_START, "required_checks": required, "heads": heads, "missing": missing}
+    return {"value": rows, "required_checks": required, "heads": heads, "missing": missing}
 
 
 def launches_value(found, root, project):
@@ -618,7 +875,10 @@ def registry_entry(project):
                           str(entry.get("remote", "")))
     if not remote or not entry.get("approver"):
         raise Stop("the registry needs a https://github.com remote and an 'approver' for %r" % project)
-    return {"repo": remote.group(1), "approver": str(entry["approver"])}
+    branch = str(entry.get("default_branch") or DEFAULT_BRANCH)
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._/-]{0,99}", branch) or ".." in branch:
+        raise Stop("the registry has an unusable default_branch for %r" % project)
+    return {"repo": remote.group(1), "approver": str(entry["approver"]), "branch": branch}
 
 
 def measure(args):
@@ -630,9 +890,11 @@ def measure(args):
     github = GitHub(args.project, config["repo"])
     pulls = github.get("pulls?state=all&per_page=100")
     activity = github.get("activity?per_page=100")
+    required, why_unknown = read_required_checks(github, config["branch"])
     contracts = []
     for number in args.issues:
         found = fetch_contract(github, number, pulls, activity)
+        ids = Ids(args.project)
         notes = []
         for p in found["pulls"]:
             closes = [int(n) for n in re.findall(r"(?i)\bcloses #(\d+)", p.get("body") or "")]
@@ -643,14 +905,15 @@ def measure(args):
             "issue": number,
             "title": found["issue"].get("title", ""),
             "pulls": [p["number"] for p in found["pulls"]],
-            "hands": hands_value(found, config, ledger, messages, broken),
+            "hands": hands_value(found, config, ledger, messages, broken, ids),
             "duration": duration_value(found, now),
-            "reviews": reviews_value(found, root, args.project, config["approver"]),
+            "reviews": reviews_value(found, root, args.project, config["approver"], ids),
+            "ci": ci_value(found, required, why_unknown, ids),
             "launches": launches_value(found, root, args.project),
             "start": start_value(root, args.project, number),
             "notes": notes,
         })
-    return {"schema_version": SCHEMA_VERSION,
+    return {"schema_version": SCHEMA_VERSION, "rules_version": RULES_VERSION,
             "project": args.project, "repository": config["repo"], "measured_at": stamp(now),
             "ledger": args.ledger, "contracts": contracts}
 
@@ -710,9 +973,12 @@ def render(result):
         h, d = c["hands"], c["duration"]
         out.append("## contract #%d %s\n" % (c["issue"], c["title"]))
         if h["hands"]:
-            out.append(table(["hand", "kind", "seen in", "reference"],
-                             [(i, x["kind"], x["source"] + (" " + x["at"] if x["at"] else ""), x["ref"])
+            out.append(table(["hand", "kind", "seen in", "reference", "id"],
+                             [(i, x["kind"], "%s %s" % (x["source"], x["at"]), x["ref"], x["id"])
                               for i, x in enumerate(h["hands"], 1)]))
+        for x in h["excluded_as_ai"]:
+            out.append("- excluded as done by the AI on the owner's account: %s %s %s (%s) %s"
+                       % (x["kind"], x["at"], x["ref"], x["id"], x["note"]))
         for x in h["not_counted"]:
             out.append("- not counted: %s (%s)" % (x["ref"], x["why"]))
         for x in h["boundary"]:
@@ -720,13 +986,23 @@ def render(result):
         out.append("- duration: %s, issue created %s, end %s" % (d["state"], d["issue_created"], d["end"]))
         if c["reviews"]["value"] != UNKNOWN:
             out.append("")
-            out.append(table(["PR", "round", "at", "verdict", "outcome", "afterwards", "seen in", "status by"],
+            out.append(table(["PR", "round", "at", "verdict", "outcome", "afterwards", "seen in", "status by", "id"],
                              [("#%d" % x["pr"], x["round"], x["at"], x["verdict"], x["outcome"],
-                               x["afterwards"], x["source"], x["by"] or "-") for x in c["reviews"]["value"]]))
+                               x["afterwards"], x["source"], x["by"] or "-", x["id"])
+                              for x in c["reviews"]["value"]]))
         for name in c["launches"]["logs"]:
             out.append("- launch log: logs/review/%s" % name)
+        ci = c["ci"]
+        if ci["value"] != UNKNOWN_START:
+            out.append("")
+            out.append(table(["PR", "commit", "check", "role", "result", "at", "tries", "rerun passed", "source", "id"],
+                             [("#%d" % x["pr"], x["sha"][:12], x["check"], x["role"], x["result"], x["at"],
+                               x["attempts"], "yes" if x["passed_on_rerun"] else "no", x["source"], x["id"])
+                              for x in ci["value"]]))
+        else:
+            out.append("- ci: %s" % UNKNOWN_START)
         out.append("- start: %s" % start_line(c["start"]))
-        for key in ("hands", "reviews", "launches", "start"):
+        for key in ("hands", "reviews", "ci", "launches", "start"):
             for why in c[key]["missing"]:
                 out.append("- ? %s: %s" % (key, why))
         for note in c["notes"]:
@@ -752,7 +1028,8 @@ def main(argv):
             with open(args.count_hands, encoding="utf-8") as handle:
                 given = json.load(handle)
             result = count_hands(given["contract"], given["github_events"], given["message_entries"])
-            print(json.dumps(dict(schema_version=SCHEMA_VERSION, **result), ensure_ascii=False, indent=2))
+            print(json.dumps(dict(schema_version=SCHEMA_VERSION, rules_version=RULES_VERSION, **result),
+                             ensure_ascii=False, indent=2))
             return 0
         if not args.issues or any(n < 1 for n in args.issues):
             parser.error("give one or more issue numbers")

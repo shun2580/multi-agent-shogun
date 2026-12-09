@@ -28,6 +28,18 @@
     {"context": "ai-review", "state": "success", "creator": {"login": "demo-reviewer[bot]"}, "created_at": "2026-01-05T01:30:00Z"},
     {"context": "ci", "state": "failure", "creator": {"login": "demo-reviewer[bot]"}, "created_at": "2026-01-05T01:31:00Z"}
   ],
+  "repos/example-owner/demo-app/rules/branches/main": [
+    {"type": "deletion", "ruleset_id": 1},
+    {"type": "required_status_checks", "ruleset_id": 1, "parameters": {"required_status_checks": [
+      {"context": "ci", "integration_id": 15368},
+      {"context": "ai-review", "integration_id": 6052903},
+      {"context": "ci-attest", "integration_id": 6052903}]}}
+  ],
+  "repos/example-owner/demo-app/commits/aaaa000000000000000000000000000000000001/check-runs": [
+    {"id": 1, "name": "ci", "status": "completed", "conclusion": "failure", "started_at": "2026-01-05T01:20:00Z", "completed_at": "2026-01-05T01:21:00Z", "app": {"id": 15368, "slug": "github-actions"}},
+    {"id": 2, "name": "ci", "status": "completed", "conclusion": "success", "started_at": "2026-01-05T01:40:00Z", "completed_at": "2026-01-05T01:41:00Z", "app": {"id": 15368, "slug": "github-actions"}},
+    {"id": 3, "name": "lint", "status": "completed", "conclusion": "success", "started_at": "2026-01-05T01:20:00Z", "completed_at": "2026-01-05T01:21:00Z", "app": {"id": 15368, "slug": "github-actions"}}
+  ],
   "repos/example-owner/demo-app/issues/7": {"number": 7, "title": "Contract: nothing made yet", "state": "open", "created_at": "2026-01-05T01:00:00Z", "closed_at": null, "labels": [{"name": "contract"}]},
   "repos/example-owner/demo-app/issues/7/events": []
 }

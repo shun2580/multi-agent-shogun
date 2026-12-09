@@ -326,19 +326,19 @@ COMMIT_A="$(printf '1%.0s' $(seq 40))"
 COMMIT_B="$(printf '2%.0s' $(seq 40))"
 HASH_B="$(printf 'b%.0s' $(seq 64))"
 
-@test "version: --json starts with schema_version 1" {
+@test "version: --json starts with schema_version 2" {
     measure --ledger "$BASE/ledger.yaml" --json 5
     [ "$status" -eq 0 ]
     [ "$(field 'list(d)[0]')" = "schema_version" ]
-    [ "$(field 'd["schema_version"]')" = "1" ]
+    [ "$(field 'd["schema_version"]')" = "2" ]
     [ "$(field 'type(d["schema_version"]).__name__')" = "int" ]
 }
 
-@test "version: the --count-hands JSON starts with schema_version 1 too" {
+@test "version: the --count-hands JSON starts with schema_version 2 too" {
     count '{"contract":5,"github_events":[],"message_entries":[]}'
     [ "$status" -eq 0 ]
     [ "$(field 'list(d)[0]')" = "schema_version" ]
-    [ "$(field 'd["schema_version"]')" = "1" ]
+    [ "$(field 'd["schema_version"]')" = "2" ]
     [ "$(field 'd["total"]')" = "0" ]
 }
 
@@ -423,4 +423,343 @@ HASH_B="$(printf 'b%.0s' $(seq 64))"
     [ "$status" -eq 0 ]
     [[ "$output" == *"- start: 不明"* ]]
     [[ "$output" == *"- ? start: no start record in queue/factory_starts/demo/5"* ]]
+}
+
+# ------------------------------------------- version 2: rules, CI, times, ids, AI marks
+
+SHA_A="aaaa000000000000000000000000000000000001"
+SHA_B="bbbb000000000000000000000000000000000002"
+SHA_C="cccc000000000000000000000000000000000003"
+REVIEWER="shun2580-factory-reviewer[bot]"
+
+# edit_gh <python statements on d>: a private copy of the fixture, changed, used from now on
+# (R is the path head of the repository in the keys of d)
+edit_gh() {
+    cp "$FIXTURES/github.json" "$BASE/github.json"
+    python3 - "$BASE/github.json" "$1" <<'PY'
+import json, sys
+path = sys.argv[1]
+d = json.load(open(path))
+R = "repos/example-owner/demo-app/"
+exec(sys.argv[2])
+json.dump(d, open(path, "w"))
+PY
+    export FAKE_GH_DATA="$BASE/github.json"
+}
+
+# expected_id <kind> <part>...: the id as docs/factory/stage7-metrics.md builds it (project demo)
+expected_id() {
+    python3 - "$@" <<'PY'
+import hashlib, sys
+kind, parts = sys.argv[1], sys.argv[2:]
+text = "\x1f".join([kind, "demo"] + parts)
+print("%s-%s" % (kind, hashlib.sha256(text.encode()).hexdigest()[:16]))
+PY
+}
+
+# ci_field <check> <source> <subscript>: a field of the row of one check of contract 5
+ci_field() {
+    field "[r for r in d['contracts'][0]['ci']['value'] if r['check']=='$1' and r['source']=='$2'][0]$3"
+}
+
+# ai_marks <lines>: the ledger of the fixture with an 'ai_on_owner_account' list
+ai_marks() {
+    cp "$BASE/ledger.yaml" "$BASE/ledger_ai.yaml"
+    printf 'ai_on_owner_account:\n%s\n' "$1" >> "$BASE/ledger_ai.yaml"
+}
+
+@test "rules_version: an integer right after schema_version, 1 now, in both outputs" {
+    measure --ledger "$BASE/ledger.yaml" --json 5
+    [ "$status" -eq 0 ]
+    [ "$(field 'list(d)[:2]')" = "['schema_version', 'rules_version']" ]
+    [ "$(field 'd["rules_version"]')" = "1" ]
+    [ "$(field 'type(d["rules_version"]).__name__')" = "int" ]
+    count '{"contract":5,"github_events":[],"message_entries":[]}'
+    [ "$(field 'd["rules_version"]')" = "1" ]
+}
+
+@test "ci: each required check of the head with result, time and role from the issuer" {
+    edit_gh 'd[R+"commits/'$SHA_A'/statuses"] = [
+      {"context": "ai-review", "state": "success", "creator": {"login": "'$REVIEWER'"}, "created_at": "2026-01-05T01:30:00Z"},
+      {"context": "ci-attest", "state": "success", "creator": {"login": "'$REVIEWER'"}, "created_at": "2026-01-05T01:50:00Z"}]
+d[R+"issues/6/comments"] = [{"user": {"login": "'$REVIEWER'"}, "created_at": "2026-01-05T01:30:01Z"}]'
+    measure --ledger "$BASE/ledger.yaml" --json 5
+    [ "$status" -eq 0 ]
+    [ "$(field '[(r["check"], r["role"], r["result"], r["at"]) for r in d["contracts"][0]["ci"]["value"]]')" \
+        = "[('ai-review', 'ai_review', 'success', '2026-01-05T10:30:00+09:00'), ('ci', 'ci', 'success', '2026-01-05T10:41:00+09:00'), ('ci-attest', 'ci_attestation', 'success', '2026-01-05T10:50:00+09:00')]" ]
+    [ "$(field 'd["contracts"][0]["ci"]["required_checks"]')" \
+        = "[{'context': 'ai-review', 'integration_id': 6052903}, {'context': 'ci', 'integration_id': 15368}, {'context': 'ci-attest', 'integration_id': 6052903}]" ]
+    [ "$(ci_field ci check_run '["issuer"]')" = "{'kind': 'check_run', 'app_id': 15368, 'app_slug': 'github-actions'}" ]
+    [ "$(ci_field ai-review status '["issuer"]')" = "{'kind': 'status', 'creator': '$REVIEWER'}" ]
+    [ "$(field 'd["contracts"][0]["ci"]["missing"]')" = "[]" ]
+}
+
+@test "ci: a check whose issuer is in no row of the table has the role unknown, never a guess" {
+    # the fixture's own statuses come from a bot that is not in the table
+    measure --ledger "$BASE/ledger.yaml" --json 5
+    [ "$status" -eq 0 ]
+    [ "$(ci_field ai-review status '["role"]')" = "不明" ]
+    [ "$(ci_field ci status '["role"]')" = "不明" ]
+    [ "$(ci_field ci status '["result"]')" = "failure" ]
+    # a check run of an app other than the required one is not the required check
+    edit_gh 'd[R+"commits/'$SHA_A'/check-runs"] = [
+      {"id": 9, "name": "ci", "status": "completed", "conclusion": "success", "completed_at": "2026-01-05T01:41:00Z", "app": {"id": 99, "slug": "other-app"}}]'
+    measure --ledger "$BASE/ledger.yaml" --json 5
+    [ "$(field '[r for r in d["contracts"][0]["ci"]["value"] if r["source"]=="check_run"]')" = "[]" ]
+}
+
+@test "ci: a rerun gives the last result as the value, and a pass after a failure is marked" {
+    # fixture: ci failed at 10:21, passed at 10:41
+    measure --ledger "$BASE/ledger.yaml" --json 5
+    [ "$(ci_field ci check_run '["result"]')" = "success" ]
+    [ "$(ci_field ci check_run '["attempts"]')" = "2" ]
+    [ "$(ci_field ci check_run '["passed_on_rerun"]')" = "True" ]
+    # passed first, failed on the rerun: the value is the failure, no mark
+    edit_gh 'for run in d[R+"commits/'$SHA_A'/check-runs"]:
+    if run["id"] == 1: run["conclusion"] = "success"
+    if run["id"] == 2: run["conclusion"] = "failure"'
+    measure --ledger "$BASE/ledger.yaml" --json 5
+    [ "$(ci_field ci check_run '["result"]')" = "failure" ]
+    [ "$(ci_field ci check_run '["passed_on_rerun"]')" = "False" ]
+    # passed at the first try: no mark
+    edit_gh 'd[R+"commits/'$SHA_A'/check-runs"] = d[R+"commits/'$SHA_A'/check-runs"][1:]'
+    measure --ledger "$BASE/ledger.yaml" --json 5
+    [ "$(ci_field ci check_run '["attempts"]')" = "1" ]
+    [ "$(ci_field ci check_run '["passed_on_rerun"]')" = "False" ]
+    # a rerun that is still running is the value as it is
+    edit_gh 'd[R+"commits/'$SHA_A'/check-runs"][1].update(status="in_progress", conclusion=None, completed_at=None)'
+    measure --ledger "$BASE/ledger.yaml" --json 5
+    [ "$(ci_field ci check_run '["result"]')" = "in_progress" ]
+    [ "$(ci_field ci check_run '["passed_on_rerun"]')" = "False" ]
+}
+
+@test "ci: every commit that was the head counts, a commit that only sits in the history does not" {
+    edit_gh 'd[R+"activity"].insert(1, {"activity_type": "force_push", "ref": "refs/heads/ctr-5-add-list", "actor": {"login": "demo-factory-bot[bot]"}, "timestamp": "2026-01-05T01:20:00Z", "before": "'$SHA_B'", "after": "'$SHA_A'"})
+d[R+"pulls/6/commits"] = [{"sha": "'$SHA_A'"}, {"sha": "'$SHA_C'"}]
+d[R+"commits/'$SHA_B'/statuses"] = []
+d[R+"commits/'$SHA_B'/check-runs"] = [{"id": 5, "name": "ci", "status": "completed", "conclusion": "failure", "completed_at": "2026-01-05T01:05:00Z", "app": {"id": 15368, "slug": "github-actions"}}]
+d[R+"commits/'$SHA_C'/statuses"] = []'
+    measure --ledger "$BASE/ledger.yaml" --json 5
+    [ "$status" -eq 0 ]
+    [ "$(field '[(h["sha"][:4], h["since"]) for h in d["contracts"][0]["ci"]["heads"]]')" \
+        = "[('aaaa', '2026-01-05T10:10:00+09:00'), ('bbbb', '不明')]" ]
+    [ "$(field 'sorted({r["sha"][:4] for r in d["contracts"][0]["ci"]["value"]})')" = "['aaaa', 'bbbb']" ]
+    [ "$(field '[r["result"] for r in d["contracts"][0]["ci"]["value"] if r["sha"][:4]=="bbbb"]')" = "['failure']" ]
+    # no check run of the commit that only sits in the history was asked for
+    run grep -c "commits/$SHA_C/check-runs" "$FAKE_GH_LOG"
+    [ "$output" = "0" ]
+}
+
+@test "unknown: rules that cannot be read make the CI value the unknown word, with the reason" {
+    edit_gh 'del d[R+"rules/branches/main"]'
+    measure --ledger "$BASE/ledger.yaml" --json 5
+    [ "$status" -eq 0 ]
+    [ "$(field 'd["contracts"][0]["ci"]["value"]')" = "不明" ]
+    [ "$(field 'd["contracts"][0]["ci"]["required_checks"]')" = "不明" ]
+    [[ "$(field 'd["contracts"][0]["ci"]["missing"][0]')" == "the rules of branch main cannot be read"* ]]
+    # the other values are still there
+    [ "$(field 'd["contracts"][0]["hands"]["value"]')" = "4" ]
+    # rules that require no status check are not read as 'nothing to measure'
+    edit_gh 'd[R+"rules/branches/main"] = [{"type": "deletion"}]'
+    measure --ledger "$BASE/ledger.yaml" --json 5
+    [ "$(field 'd["contracts"][0]["ci"]["value"]')" = "不明" ]
+    [[ "$(field 'd["contracts"][0]["ci"]["missing"][0]')" == *"require no status check"* ]]
+}
+
+@test "unknown: check runs that cannot be read make that result the unknown word, the rest stays" {
+    edit_gh 'del d[R+"commits/'$SHA_A'/check-runs"]'
+    measure --ledger "$BASE/ledger.yaml" --json 5
+    [ "$status" -eq 0 ]
+    [ "$(ci_field ci check_run '["result"]')" = "不明" ]
+    [ "$(ci_field ci check_run '["at"]')" = "不明" ]
+    [ "$(ci_field ci check_run '["role"]')" = "不明" ]
+    [[ "$(field 'd["contracts"][0]["ci"]["missing"][0]')" == "check runs of aaaa00000000 cannot be read"* ]]
+    # the statuses of the same commit are shown, and no check run row is made for a status-only check
+    [ "$(ci_field ci status '["result"]')" = "failure" ]
+    [ "$(field '[r["check"] for r in d["contracts"][0]["ci"]["value"] if r["source"]=="check_run"]')" = "['ci']" ]
+}
+
+@test "unknown: a contract without a pull request has no CI value" {
+    measure --ledger "$BASE/ledger.yaml" --json 7
+    [ "$(field 'd["contracts"][0]["ci"]["value"]')" = "不明" ]
+    [[ "$(field 'd["contracts"][0]["ci"]["missing"][0]')" == "no pull request"* ]]
+}
+
+@test "ci: the table shows the rounds with their roles and ids" {
+    measure --ledger "$BASE/ledger.yaml" 5
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"| #6 | aaaa00000000 | ci | ci | success | 2026-01-05T10:41:00+09:00 | 2 | yes | check_run | ci_run-"* ]]
+}
+
+@test "hands: the time of a hand from a message is the time of the message in the inbox" {
+    measure --ledger "$BASE/ledger.yaml" --json 5
+    [ "$status" -eq 0 ]
+    [ "$(field '[(h["ref"], h["at"]) for h in d["contracts"][0]["hands"]["hands"] if h["source"]=="message"]')" \
+        = "[('msg_file_both', '2026-01-05T09:55:00+09:00'), ('msg_sendback', '2026-01-05T10:20:00+09:00')]" ]
+    # no hand has a null time any more
+    [ "$(field 'sum(1 for h in d["contracts"][0]["hands"]["hands"] if h["at"] is None)')" = "0" ]
+}
+
+@test "hands: a message entry that carries no time gives the unknown word, not null or empty" {
+    count '{"contract":5,"github_events":[],"message_entries":[{"id":"m1","contracts":[5],"action":"sendback"},{"id":"m2","contracts":[5],"action":"sendback","at":"2026-01-05T10:20:00+09:00"}]}'
+    [ "$status" -eq 0 ]
+    [ "$(field '[(h["ref"], h["at"]) for h in d["hands"]]')" = "[('m2', '2026-01-05T10:20:00+09:00'), ('m1', '不明')]" ]
+}
+
+@test "ids: each AI review round, CI round and hand has one, in the form the document gives" {
+    measure --ledger "$BASE/ledger.yaml" --json 5
+    [ "$status" -eq 0 ]
+    run python3 - "$output" <<'PY'
+import json, re, sys
+c = json.loads(sys.argv[1])["contracts"][0]
+rows = {"ai_review": c["reviews"]["value"], "ci_run": c["ci"]["value"], "hand": c["hands"]["hands"]}
+seen = []
+for kind, items in rows.items():
+    assert items, kind
+    for item in items:
+        assert re.fullmatch(kind + "-[0-9a-f]{16}", item["id"]), item["id"]
+        seen.append(item["id"])
+for hand in c["hands"]["hands"]:
+    for event in hand.get("event_ids", []):
+        assert re.fullmatch("gh_event-[0-9a-f]{16}", event), event
+        seen.append(event)
+assert len(seen) == len(set(seen)), seen
+PY
+    [ "$status" -eq 0 ]
+}
+
+@test "ids: the id is the hash the document gives of the values that name the event" {
+    measure --ledger "$BASE/ledger.yaml" --json 5
+    [ "$(ci_field ci check_run '["id"]')" = "$(expected_id ci_run 5 6 "$SHA_A" ci check_run)" ]
+    [ "$(ci_field ci status '["id"]')" = "$(expected_id ci_run 5 6 "$SHA_A" ci status)" ]
+    # a round that reached GitHub is named by its status, the others by the result file
+    [ "$(field '[r["id"] for r in d["contracts"][0]["reviews"]["value"] if r["outcome"]=="posted"][0]')" \
+        = "$(expected_id ai_review 5 6 status "$SHA_A" 2026-01-05T10:30:00+09:00)" ]
+    [ "$(field '[h["id"] for h in d["contracts"][0]["hands"]["hands"] if h["ref"]=="msg_sendback"][0]')" \
+        = "$(expected_id hand 5 message sendback 2026-01-05T10:20:00+09:00 msg_sendback)" ]
+    [ "$(field '[h["event_ids"][0] for h in d["contracts"][0]["hands"]["hands"] if h["kind"]=="approved"][0]')" \
+        = "$(expected_id gh_event 5 approved 2026-01-05T10:05:00+09:00 'issue #5 label')" ]
+    : > "$BASE/root/logs/review/demo-pr6-r1-20260105T100000.jsonl"
+    cat > "$BASE/root/queue/reports/review_demo_pr6_r1.yaml" <<'EOF'
+{round: 1, outcome: not_posted, verdict: null, head_sha: aaaa000000000000000000000000000000000001,
+ started_at: '2026-01-05T10:00:00+09:00', finished_at: '2026-01-05T10:01:00+09:00'}
+EOF
+    measure --ledger "$BASE/ledger.yaml" --json 5
+    [ "$(field '[r["id"] for r in d["contracts"][0]["reviews"]["value"] if r["outcome"]=="not_posted"][0]')" \
+        = "$(expected_id ai_review 5 6 result 1 2026-01-05T10:00:00+09:00)" ]
+}
+
+@test "ids: a second run gives the same ids, whatever the time of the run or the order GitHub lists" {
+    measure --ledger "$BASE/ledger.yaml" --json 5
+    local first="$output"
+    NOW="2026-02-01T00:00:00+09:00"
+    edit_gh 'for key, value in d.items():
+    if isinstance(value, list):
+        value.reverse()'
+    measure --ledger "$BASE/ledger.yaml" --json 5
+    run python3 - "$first" "$output" <<'PY'
+import json, sys
+def ids(text):
+    c = json.loads(text)["contracts"][0]
+    out = [x["id"] for x in c["reviews"]["value"] + c["ci"]["value"] + c["hands"]["hands"]]
+    out += [e for h in c["hands"]["hands"] for e in h.get("event_ids", [])]
+    return sorted(out)
+a, b = ids(sys.argv[1]), ids(sys.argv[2])
+assert a and a == b, (a, b)
+PY
+    [ "$status" -eq 0 ]
+}
+
+@test "ids: two events that give the same values still get two ids, the same in every run" {
+    edit_gh 'd[R+"activity"] += [
+      {"activity_type": "push", "ref": "refs/heads/ctr-5-add-list", "actor": {"login": "demo-owner"}, "timestamp": "2026-01-05T01:20:00Z", "before": "0000000000000000000000000000000000000000", "after": "'$SHA_A'"},
+      {"activity_type": "push", "ref": "refs/heads/ctr-5-add-list", "actor": {"login": "demo-owner"}, "timestamp": "2026-01-05T01:20:00Z", "before": "0000000000000000000000000000000000000000", "after": "'$SHA_A'"}]'
+    measure --ledger "$BASE/ledger.yaml" --json 5
+    [ "$status" -eq 0 ]
+    local first="$output"
+    [ "$(field 'len([h for h in d["contracts"][0]["hands"]["hands"] if h["kind"]=="push"])')" = "2" ]
+    [ "$(field 'len({h["id"] for h in d["contracts"][0]["hands"]["hands"]})')" = "$(field 'len(d["contracts"][0]["hands"]["hands"])')" ]
+    measure --ledger "$BASE/ledger.yaml" --json 5
+    [ "$output" = "$first" ]
+}
+
+@test "ids: the whole JSON of two runs at the same time is the same" {
+    measure --ledger "$BASE/ledger.yaml" --json 5 7
+    local first="$output"
+    measure --ledger "$BASE/ledger.yaml" --json 5 7
+    [ "$output" = "$first" ]
+}
+
+@test "ai marks: a marked event is not a hand, it is listed with its note, the other hands keep their ids" {
+    measure --ledger "$BASE/ledger.yaml" --json 5
+    local before_ids
+    before_ids="$(field 'sorted(h["id"] for h in d["contracts"][0]["hands"]["hands"] if h["kind"]!="approved")')"
+    local label
+    label="$(expected_id gh_event 5 approved 2026-01-05T10:05:00+09:00 'issue #5 label')"
+    ai_marks "- {ref: $label, contract: 5, note: 'done by the assistant at the screen'}"
+    measure --ledger "$BASE/ledger_ai.yaml" --json 5
+    [ "$status" -eq 0 ]
+    [ "$(field 'd["contracts"][0]["hands"]["value"]')" = "3" ]
+    [ "$(field 'd["contracts"][0]["hands"]["github_only"]')" = "1" ]
+    [ "$(field '[(x["id"], x["kind"], x["at"], x["ref"], x["note"]) for x in d["contracts"][0]["hands"]["excluded_as_ai"]]')" \
+        = "[('$label', 'approved', '2026-01-05T10:05:00+09:00', 'issue #5 label', 'done by the assistant at the screen')]" ]
+    [ "$(field '[h["kind"] for h in d["contracts"][0]["hands"]["hands"]]')" \
+        = "['origin(answers a question)', 'sendback', 'approve+merge']" ]
+    # the hands that are left have the ids they had
+    [ "$(field 'sorted(h["id"] for h in d["contracts"][0]["hands"]["hands"])')" = "$before_ids" ]
+}
+
+@test "ai marks: marking only the approval of an approval-and-merge pair leaves the merge as a hand" {
+    local approve
+    approve="$(expected_id gh_event 5 approve 2026-01-05T10:59:40+09:00 'PR #6')"
+    ai_marks "- {ref: $approve, contract: 5}"
+    measure --ledger "$BASE/ledger_ai.yaml" --json 5
+    [ "$status" -eq 0 ]
+    [ "$(field '[h["kind"] for h in d["contracts"][0]["hands"]["hands"] if h["source"]=="github"]')" = "['approved', 'merge']" ]
+    [ "$(field 'd["contracts"][0]["hands"]["excluded_as_ai"][0]["kind"]')" = "approve" ]
+    [ "$(field 'd["contracts"][0]["hands"]["excluded_as_ai"][0]["note"]')" = "" ]
+}
+
+@test "ai marks: a ref that is no event of the contract stops the run, nothing is dropped silently" {
+    ai_marks "- {ref: gh_event-0000000000000000, contract: 5, note: typo}"
+    measure --ledger "$BASE/ledger_ai.yaml" --json 5
+    [ "$status" -eq 1 ]
+    [ -z "$output" ]
+    [[ "$stderr" == *"gh_event-0000000000000000"*"no GitHub event of the owner's account on this contract"* ]]
+    # an entry of another contract is not looked for in this one
+    local other
+    other="$(expected_id gh_event 5 approved 2026-01-05T10:05:00+09:00 'issue #5 label')"
+    ai_marks "- {ref: $other, contract: 5}"
+    measure --ledger "$BASE/ledger_ai.yaml" --json 7
+    [ "$status" -eq 0 ]
+    [ "$(field 'd["contracts"][0]["hands"]["excluded_as_ai"]')" = "[]" ]
+}
+
+@test "ai marks: an entry that is not written as the document says stops the run" {
+    ai_marks "- {contract: 5}"
+    measure --ledger "$BASE/ledger_ai.yaml" 5
+    [ "$status" -eq 1 ]
+    [[ "$stderr" == *"needs a 'ref'"* ]]
+    ai_marks "- {ref: gh_event-0000000000000001}"
+    measure --ledger "$BASE/ledger_ai.yaml" 5
+    [ "$status" -eq 1 ]
+    [[ "$stderr" == *"needs a 'ref'"* ]]
+    ai_marks "- {ref: gh_event-0000000000000001, contract: 5}
+- {ref: gh_event-0000000000000001, contract: 5}"
+    measure --ledger "$BASE/ledger_ai.yaml" 5
+    [ "$status" -eq 1 ]
+    [[ "$stderr" == *"twice"* ]]
+}
+
+@test "ai marks: a ledger without the list works as before, the excluded list is empty" {
+    measure --ledger "$BASE/ledger.yaml" --json 5
+    [ "$(field 'd["contracts"][0]["hands"]["excluded_as_ai"]')" = "[]" ]
+    [ "$(field 'd["contracts"][0]["hands"]["value"]')" = "4" ]
+}
+
+@test "ai marks: the table lists what was excluded" {
+    ai_marks "- {ref: $(expected_id gh_event 5 approved 2026-01-05T10:05:00+09:00 'issue #5 label'), contract: 5, note: by the assistant}"
+    measure --ledger "$BASE/ledger_ai.yaml" 5
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"- excluded as done by the AI on the owner's account: approved 2026-01-05T10:05:00+09:00 issue #5 label"*"by the assistant"* ]]
 }
