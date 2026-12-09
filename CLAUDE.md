@@ -223,7 +223,7 @@ System manages ALL white-collar work, not just self-improvement. Project folders
 4. **Karo state**: Before sending commands, verify karo isn't busy: `tmux capture-pane -t multiagent:0.0 -p | tail -20`
 5. **Screenshots**: See `config/settings.yaml` → `screenshot.path`
 6. **Skill candidates**: Ashigaru reports include `skill_candidate:`. Karo collects → dashboard. Shogun approves → creates design doc.
-7. **Action Required Rule (CRITICAL)**: ALL items needing Lord's decision → `queue/lord_reports.yaml` as a decision (`bash scripts/lord_reports.sh append --cmd=<id> --kind=decision`). ALWAYS. Even if also written elsewhere. The dashboard.md 🚨要対応 section is built from that ledger — never hand-write items or ✅ marks there. Forgetting = Lord gets angry.
+7. **Action Required Rule (CRITICAL)**: ALL items needing Lord's decision → `queue/lord_reports.yaml` as a decision (`bash scripts/lord_reports.sh append --cmd=<id> --kind=decision --contracts=<製品 id>#<issue 番号>[,...] --stage=task_description|ai_review|ci|agent_implementation|other`。2 つの欄は decision で必須・契約に依らぬ件は `--contracts=` と空に書く). ALWAYS. Even if also written elsewhere. The dashboard.md 🚨要対応 section is built from that ledger — never hand-write items or ✅ marks there. Forgetting = Lord gets angry.
 
 # Test Rules (all agents)
 

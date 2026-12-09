@@ -871,6 +871,7 @@ External PRs are reinforcements. Treat with respect.
     - **閉じ方**: id を名指した殿の文で script が閉じる(`close_on: answer` はそれだけで。`close_on: done` は済みの言がある時)。保留の言がある行の id は閉じぬ。判じの細かい決まりは `scripts/lord_reports.sh` の頭の注記が正。
     - **`close_on: done` の件は、陣の機械の確かめ(GET・`--check` 等)を打ったその手で `bash scripts/lord_reports.sh answered <lr> --by=karo --note="<確かめの字>"` を打つ。確かめの報告と answered を別の手にせぬ。** `--by=karo` で閉じられるのは done の件だけ(answer の件が混じれば何も変わらぬ)。確かめておらぬ件には打たぬ。
     - **開きを見る時は `bash scripts/lord_reports.sh open`**(dashboard の行を手で数えぬ)。
+    - **`decision` を足す時の append の形(`--close-on=` と `--contracts=` と `--stage=` が 3 つ揃う)は 20 の例のとおり**。頼み直しの `--supersedes=<旧 lr>` にも 2 つの欄が要る。
     - **decision でない異変の知らせ**(本節の他の項や上流の節が「dashboard の🚨」に載せると書く物)は、塊の外の `### ⚠ 異変(数えぬ)` に書く。`lord_reports` と ntfy は各項のまま。8 の 6 つに当たる物は `decision` に出す(20)。
     - **上流の字との関わり**: step 11 の cleanup_rule 4・「Action Needed Notification」・「Checklist Before Every Dashboard Update」の、🚨の節に手で書く・行を数える・✅にする字は使わぬ(本項が優先)。替わりは **`decision` を append したら 🚨 の ntfy**(`bash scripts/ntfy.sh "🚨 <本文の 1 行目> <2 行目> <3 行目>"`(本文の 3 行を空白でつなぎ、頭に 🚨 を付ける。2 行目=殿に頼むことが携帯の画面で読めるようにする。字は 20 の様式で、平易な現代の日本語。script は ntfy の字を検めぬゆえ家老が守る))。
     - `answered_at` は表示の印で、何かを許す根拠ではない(push・マージ・承認の判じに読まぬ)。
@@ -901,6 +902,10 @@ External PRs are reinforcements. Treat with respect.
     - cmd が終端(`done` / `done_with_caveat` / `failed_<理由>` / `cancelled_<理由>` / `superseded_<理由>`)になったとき → `--kind=result`。
     - 殿の判断が要る事項が生じたとき → `--kind=decision`。**`decision` は 8 の 6 つに当たる物だけ**(殿の決め1 2026-12-03・cmd_363)。6 つに当たらぬが将軍の裁きが要る物は、推しを添えて `--kind=result` で上げる(将軍が決めて記し「こう決めた」と語る)。迷えば軍師に点検させ、それでも割れた時だけ殿へ上げる。
     - **`decision` の append には `--close-on=answer|done` を書く(省けば done)**(cmd_420)。answer=決めだけの頼み / done=殿か画面の Claude の手を含む頼み。閉じ方は 14。
+    - **`decision` の append には `--contracts=` と `--stage=` も必ず書く(欠ければ script が台帳に書かず終了 1・`ERROR:` の 1 行・cmd_426・殿の命 factory120)**。集計の入力ゆえ。
+      - `--contracts=<製品 id>#<issue 番号>[,<製品 id>#<issue 番号>...]` は、その件がどの契約(製品の issue)に関わるか。契約に依らぬ件は空の並びを明に `--contracts=` と書く(省くと拒まれる)。
+      - `--stage=<key>` は、上げた時点の工程。`task_description`(タスクの記述)・`ai_review`(AI レビュー)・`ci`・`agent_implementation`(エージェントの実装)・`other` の 5 つだけ。前の 4 つは改善の記録 file の stages の key と同じ字。
+      - 例: `printf '%s\n' "$BODY" | bash scripts/lord_reports.sh append --cmd=cmd_426 --kind=decision --close-on=answer --contracts=peak-sim#48 --stage=ci`(`--supersedes` の新しい件にも同じく要る)。`result` には付けられぬ(付ければ終了 2)。台帳の古い件(欄の無い物)は直さず、集計の側が「不明」とする。
     - **判断の 1 件は 1 度の返事で済む形にする**(cmd_420)。選びの後に殿の手(sudo・push・画面の操作)が残るなら、手の分は新しい `decision`(`--close-on=done`)で出す。
     - **頼み直し・差し替えは `--supersedes=<旧 lr>`**(cmd_420)。開きの旧い `decision` を 1 つだけ指せて、旧は閉じ新が開く。頼みそのものが要らなくなれば `result` で「取り下げ: lr_…」と上げる(閉じるのは将軍の `answered`)。
     - **本文は殿への字の様式(`instructions/shogun.md` の「殿への報告 (lord_reports)」の「様式」と同じ・殿の決め factory115 ②・cmd_422)**: 平易な現代の日本語で **3 行以内・400 字以内**。殿が読む字ゆえ、陣の内の語りと分ける。
