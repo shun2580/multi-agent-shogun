@@ -401,3 +401,89 @@ notices()  {
     [[ "$output" == *"[HELD-NUDGE-WAIT]"* ]]
     pending model
 }
+
+# ── a new clear request opens a new notice window (the stop that went unnoticed for 40 minutes) ──
+
+@test "T-HC-20: a new clear request after the notice went out opens a new window: a second notice 15 minutes later, with the input box type and head" {
+    put_inbox clear_command redo
+    screen_working
+    cycle 0
+    cycle 900
+    [ "$(notices)" -eq 1 ]
+    # a fresh clear request meets the record whose notice is used up
+    put_inbox clear_command again
+    cycle 1000
+    [[ "$output" == *"[CLEAR-RENOTIFY-WINDOW] agent=ashigaru9"* ]]
+    grep -q "^since=$((T0 + 1000))\$" "$ROOT/state/ashigaru9.clear_pending"
+    grep -q '^overdue_notified=0$' "$ROOT/state/ashigaru9.clear_pending"
+    grep -q '^cmd=/clear$' "$ROOT/state/ashigaru9.clear_pending"
+    [ "$(notices)" -eq 1 ]
+    cycle 1899
+    [ "$(notices)" -eq 1 ]
+    cycle 1900
+    [[ "$output" == *"[CLEAR-OVERDUE] agent=ashigaru9 held=900s"* ]]
+    [ "$(notices)" -eq 2 ]
+    grep -q '入力欄の型=' "$ROOT/queue/inbox/karo.yaml"
+    # and once only for this window
+    cycle 3000
+    [ "$(notices)" -eq 2 ]
+}
+
+@test "T-HC-21: the same request repeated in one batch, or left pending, does not restart the window" {
+    put_inbox clear_command redo
+    screen_working
+    cycle 0
+    cycle 900
+    [ "$(notices)" -eq 1 ]
+    # two requests in one batch: the window restarts once (not twice)
+    put_inbox clear_command again clear_command again
+    cycle 1000
+    [ "$(printf '%s\n' "$output" | grep -c 'CLEAR-RENOTIFY-WINDOW')" -eq 1 ]
+    [[ "$output" == *"duplicate clear_command merged into the pending one"* ]]
+    # later cycles with nothing new: the held path does not restart it
+    cycle 1100
+    cycle 1500
+    [[ "$output" != *"CLEAR-RENOTIFY-WINDOW"* ]]
+    grep -q "^since=$((T0 + 1000))\$" "$ROOT/state/ashigaru9.clear_pending"
+    cycle 1900
+    [ "$(notices)" -eq 2 ]
+    cycle 2800
+    [ "$(notices)" -eq 2 ]
+}
+
+@test "T-HC-22: a new request before any notice went out keeps the original start (the first notice is not delayed)" {
+    put_inbox clear_command redo
+    screen_working
+    cycle 0
+    put_inbox clear_command again
+    cycle 600
+    [[ "$output" != *"CLEAR-RENOTIFY-WINDOW"* ]]
+    cycle 900
+    [ "$(notices)" -eq 1 ]
+}
+
+# ── the startup text typed but its Enter withheld ──
+
+startup_enter_withheld() {  # <settings text> — types the startup text, then the screen shows work in progress
+    printf '%s' "$1" > "$ROOT/config/settings.yaml"
+    screen_idle
+    run_watcher 0 'HC_ON_KEY="$(_wk_startup_prompt_text)"; HC_THEN_SCREEN="running...\n✻ Working… (12s)\n  ⏵⏵ bypass permissions on · esc to interrupt\n"; export HC_ON_KEY HC_THEN_SCREEN; send_startup_prompt'
+}
+
+@test "T-HC-23: delivery_verify off for this agent: a withheld Enter of the startup text sends the coordinator one notice, and no key" {
+    startup_enter_withheld ''
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"[STARTUP-ENTER-WITHHELD] agent=ashigaru9"*"notice sent"* ]]
+    [ "$(notices)" -eq 1 ]
+    grep -q 'Enter' "$ROOT/queue/inbox/karo.yaml"
+    # the text was typed, Enter was not, and nothing else was added
+    [ "$(grep -c -x 'Enter' "$KEYS" || true)" -eq 0 ]
+}
+
+@test "T-HC-24: delivery_verify on for this agent: the startup path is as before (no second notice from this branch)" {
+    startup_enter_withheld $'delivery_verify:\n  mode: observe\n  agents: [ashigaru9]\n'
+    [ "$status" -eq 0 ]
+    [[ "$output" != *"STARTUP-ENTER-WITHHELD"* ]]
+    [ "$(grep -c -x 'Enter' "$KEYS" || true)" -eq 0 ]
+    [ "$(notices)" -eq 0 ]
+}

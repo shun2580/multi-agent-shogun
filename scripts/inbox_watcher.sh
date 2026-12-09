@@ -2057,6 +2057,19 @@ send_cli_command() {
 # full recovery steps (identify, read task YAML, read inbox, start work).
 # Codex uses a typed `x` to dismiss its suggestion UI.
 # Called from both send_cli_command (clear_command) and send_context_reset.
+# _startup_enter_withheld_notice — the startup text was typed but Enter was withheld. Where the delivery check
+# is off for this agent nothing else will tell anybody, so send one notice (no key is sent). Where the check is
+# on, its own path stays as it is (no second notice).
+_startup_enter_withheld_notice() {
+    [ "$AGENT_ID" != "shogun" ] || return 0
+    if _dv_active; then return 0; fi
+    if _held_notify "見張り役より: ${AGENT_ID} の起動の口上を入力欄に打ったが、Enter を送る関門が閉じていて送れなかった。口上が入力欄に残る見込み。画面を読んで(読むだけ)確かめよ。見張り役はこれ以上キーを送らぬ。"; then
+        echo "[$(date)] [STARTUP-ENTER-WITHHELD] agent=$AGENT_ID — startup text is left on the input line; notice sent" >&2
+    else
+        echo "[$(date)] [STARTUP-ENTER-WITHHELD] agent=$AGENT_ID — startup text is left on the input line; notice failed" >&2
+    fi
+}
+
 send_startup_prompt() {
     # Poll until agent becomes idle (prompt ready) instead of fixed sleep.
     # Max 15s (3 attempts × 5s). If still busy after 15s, proceed anyway.
@@ -2098,6 +2111,7 @@ send_startup_prompt() {
     if ! wk_send_soft Enter; then
         # cmd_309: 口上は打ったが Enter を関門に止められた(2026-11-27 足軽3・6)。有効のときだけ記録・送り直し・知らせ
         wk_verify_delivered "$startup_prompt" "startup-prompt" enter_withheld || true
+        _startup_enter_withheld_notice
         return 0
     fi
     STARTUP_PROMPT_SENT=1
@@ -2625,6 +2639,7 @@ _bg_load() {
     BG_UNREAD_KARO=0; BG_UNREAD_KARO_ATTEMPT=0
     BG_LR_WOKE=(); BG_LR_NTFY=(); BG_LR_NTFY_ATTEMPT=0
     BG_SI_SEEN=(); BG_SI_RECHECK=0; BG_SI_NOTIFIED=0; BG_SI_EP_FIRST=0; BG_SI_ATTEMPT=0
+    _fz_state_zero   # frozen-screen watch (fz_* keys)
     _dv_state_zero   # cmd_309: delivery_verify の状態(dv_* の鍵)
     BG_DV_CFG=0      # cmd_317 W3: 止まりの記録を付けた時の設定(1=observe・2=enforce・0=記録なし/不明)。_dv_state_zero では戻さぬ(止まりの記録ではないゆえ)
     local f k v
@@ -2670,6 +2685,12 @@ _bg_load() {
             si_notified) BG_SI_NOTIFIED=$v ;;
             si_ep_first) BG_SI_EP_FIRST=$v ;;
             si_attempt) BG_SI_ATTEMPT=$v ;;
+            fz_since) BG_FZ_SINCE=$v ;;
+            fz_sig) BG_FZ_SIG=$v ;;
+            fz_obs) BG_FZ_OBS=$v ;;
+            fz_sent) BG_FZ_SENT=$v ;;
+            fz_ntfy) BG_FZ_NTFY=$v ;;
+            fz_attempt) BG_FZ_ATTEMPT=$v ;;
             dv_stuck) BG_DV_STUCK=$v ;;
             dv_retry) BG_DV_RETRY=$v ;;
             dv_imm) BG_DV_IMM=$v ;;
@@ -2739,6 +2760,13 @@ _bg_save() {
         if [ "${BG_SI_NOTIFIED:-0}" != 0 ]; then echo "si_notified=$BG_SI_NOTIFIED"; fi
         if [ "${BG_SI_EP_FIRST:-0}" != 0 ]; then echo "si_ep_first=$BG_SI_EP_FIRST"; fi
         if [ "${BG_SI_ATTEMPT:-0}" != 0 ]; then echo "si_attempt=$BG_SI_ATTEMPT"; fi
+        # frozen-screen watch: keys with a 0 value are not written
+        if [ "${BG_FZ_SINCE:-0}" != 0 ]; then echo "fz_since=$BG_FZ_SINCE"; fi
+        if [ "${BG_FZ_SIG:-0}" != 0 ]; then echo "fz_sig=$BG_FZ_SIG"; fi
+        if [ "${BG_FZ_OBS:-0}" != 0 ]; then echo "fz_obs=$BG_FZ_OBS"; fi
+        if [ "${BG_FZ_SENT:-0}" != 0 ]; then echo "fz_sent=$BG_FZ_SENT"; fi
+        if [ "${BG_FZ_NTFY:-0}" != 0 ]; then echo "fz_ntfy=$BG_FZ_NTFY"; fi
+        if [ "${BG_FZ_ATTEMPT:-0}" != 0 ]; then echo "fz_attempt=$BG_FZ_ATTEMPT"; fi
         # cmd_309: delivery_verify の状態(0 の鍵は書かぬ=off の時に状態ファイルの中身は変わらぬ)
         # (if 文で書く: 最後の行が偽でも、この波括弧の戻り値を 1 にして状態ファイルの更新を落とさぬため)
         if [ "${BG_DV_STUCK:-0}" != 0 ]; then echo "dv_stuck=$BG_DV_STUCK"; fi
@@ -3930,6 +3958,132 @@ _bg_unread_stage() {
     return 0
 }
 
+# ─── Frozen undetermined screen ───
+# A screen the watcher cannot judge (screen=undetermined) that stays the same while the agent has work
+# (task assigned / in_progress) or a pending command: the keys are all withheld, so nothing else moves.
+# Conditions (all): screen undetermined / _bg_screen_sig unchanged for FROZEN_SCREEN_MIN minutes /
+#   task assigned or in_progress, or a pending command text exists.
+# Flag: config/settings.yaml features.frozen_screen_notify = off | observe | on (key missing = observe; any other value = off).
+#   observe: one [FROZEN-SCREEN] log line per screen, no inbox, no ntfy.   on: one inbox message to the
+#   coordinator per screen (task_id=frozen_<agent>); when that message is still unread after
+#   BUSYGUARD_UNREAD_NTFY_AFTER_MIN minutes, one ntfy.
+# No key is sent. While the pending-command notice (_held_overdue) went out for the current pending record
+# no inbox message is added for the same stop. State: fz_* keys of the busy_guard state file (0 = not written).
+FROZEN_SCREEN_MIN=$(_bg_posint "${FROZEN_SCREEN_MIN:-15}" 15)
+_fz_state_zero() { BG_FZ_SINCE=0; BG_FZ_SIG=0; BG_FZ_OBS=0; BG_FZ_SENT=0; BG_FZ_NTFY=0; BG_FZ_ATTEMPT=0; }
+_fz_state_zero
+
+# _fz_mode — off | observe | on
+_fz_mode() {
+    local f="${SCRIPT_DIR}/config/settings.yaml" v
+    [ -f "$f" ] || { echo observe; return 0; }
+    v=$(awk '
+        /^features:/ { inf = 1; next }
+        inf && /^[^ #\t]/ { inf = 0 }
+        inf && /^[ \t]+frozen_screen_notify:/ {
+            s = $0; sub(/^[ \t]+frozen_screen_notify:[ \t]*/, "", s); sub(/[ \t]*(#.*)?$/, "", s); print s; exit
+        }
+    ' "$f" 2>/dev/null) || v=""
+    case "$v" in
+        on|true) echo on ;;
+        off|false) echo off ;;
+        observe|'') echo observe ;;
+        *) echo off ;;
+    esac
+}
+
+# _fz_karo_msg_state — unread | read | none: the latest frozen_<agent> message from the watcher in the coordinator's inbox
+_fz_karo_msg_state() {
+    INBOX_PATH="${SCRIPT_DIR}/queue/inbox/karo.yaml" FZ_TID="frozen_${AGENT_ID}" "$SCRIPT_DIR/.venv/bin/python3" -c "
+import os, yaml
+try:
+    with open(os.environ['INBOX_PATH'], encoding='utf-8') as f:
+        d = yaml.safe_load(f) or {}
+    ms = [m for m in (d.get('messages') or [])
+          if m.get('from') == 'inbox_watcher' and m.get('task_id') == os.environ['FZ_TID']]
+    print('none' if not ms else ('read' if ms[-1].get('read', False) else 'unread'))
+except Exception:
+    print('none')
+" 2>/dev/null || echo none
+}
+
+# _fz_tick <screen class> <now> — called once per busy_guard_tick. Always returns 0.
+_fz_tick() {
+    local cls="$1" now="$2" mode sig mins task_id box active=0 hk
+    mode=$(_fz_mode)
+    if [ "$mode" = "off" ]; then return 0; fi
+    case "$cls" in
+        undetermined) ;;
+        failed) return 0 ;;                  # the screen could not be read: change nothing
+        *) _fz_state_zero; return 0 ;;       # judged now: the stop is over
+    esac
+    sig=$(_bg_screen_sig)
+    if [ "$BG_FZ_SINCE" -eq 0 ] || [ "$BG_FZ_SIG" != "$sig" ]; then
+        BG_FZ_SINCE=$now; BG_FZ_SIG=$sig; BG_FZ_OBS=0; BG_FZ_SENT=0; BG_FZ_NTFY=0; BG_FZ_ATTEMPT=0
+        return 0
+    fi
+    [ "$((now - BG_FZ_SINCE))" -ge "$((FROZEN_SCREEN_MIN * 60))" ] || return 0
+
+    _st_read_task
+    case "${ST_TASK_STATUS:-}" in assigned|in_progress) active=1 ;; esac
+    if [ "$active" -eq 0 ] && _held_any; then active=1; fi
+    [ "$active" -eq 1 ] || return 0
+
+    mins=$(( (now - BG_FZ_SINCE) / 60 ))
+    task_id="${ST_TASK_ID:-不明}"
+
+    if [ "$mode" = "observe" ]; then
+        if [ "$BG_FZ_OBS" -eq 0 ]; then
+            box=$(_held_box_note)
+            echo "[$(date)] [FROZEN-SCREEN] observe agent=$AGENT_ID screen=undetermined frozen_for=${mins}m task=$task_id ${box} — flag is observe: log only, nothing sent" >&2
+            BG_FZ_OBS=$now
+        fi
+        return 0
+    fi
+
+    # on
+    if [ "$BG_FZ_SENT" -eq 0 ]; then
+        for hk in clear model; do
+            if _held_load "$hk" && [ "$HP_OVERDUE_NOTIFIED" -gt 0 ]; then
+                if [ "$BG_FZ_OBS" -eq 0 ]; then
+                    echo "[$(date)] [FROZEN-SCREEN] suppressed agent=$AGENT_ID reason=held_notice_sent kind=$hk — the pending-command notice already went out for this stop" >&2
+                    BG_FZ_OBS=$now
+                fi
+                return 0
+            fi
+        done
+        [ "$BG_FZ_ATTEMPT" -eq 0 ] || [ "$((now - BG_FZ_ATTEMPT))" -ge "$BUSYGUARD_RETRY_SEC" ] || return 0
+        BG_FZ_ATTEMPT=$now
+        box=$(_held_box_note)
+        echo "[$(date)] [FROZEN-SCREEN] notify agent=$AGENT_ID screen=undetermined frozen_for=${mins}m task=$task_id ${box}" >&2
+        local body="見張り役より: ${AGENT_ID} の画面が待機と判じられぬまま ${mins} 分変わらぬ(task=${task_id})。${box}。見張り役は全てのキーを控えている。画面を読んで(読むだけ)止まりの訳を確かめよ。この通知は同じ画面につき 1 度だけ。"
+        if [ "$AGENT_ID" = "karo" ]; then
+            if _bg_notify frozen_screen "⏳ ${AGENT_ID}の画面が待機と判じられぬまま${mins}分変わらぬ(task=${task_id})。${box}"; then BG_FZ_SENT=$now; BG_FZ_NTFY=$now; fi
+            return 0
+        fi
+        if timeout 20 bash "${SCRIPT_DIR}/scripts/inbox_write.sh" karo "$body" info inbox_watcher \
+            --task_id="frozen_${AGENT_ID}" >/dev/null 2>&1; then
+            BG_FZ_SENT=$now; BG_FZ_ATTEMPT=0
+        else
+            echo "[$(date)] [FROZEN-SCREEN] notify-FAIL agent=$AGENT_ID — inbox_write.sh failed; retry in ${BUSYGUARD_RETRY_SEC}s" >&2
+        fi
+        return 0
+    fi
+
+    # second stage: the inbox message stays unread for BUSYGUARD_UNREAD_NTFY_AFTER_MIN minutes
+    [ "$BG_FZ_NTFY" -eq 0 ] || return 0
+    [ "$((now - BG_FZ_SENT))" -ge "$((BUSYGUARD_UNREAD_NTFY_AFTER_MIN * 60))" ] || return 0
+    [ "$(_fz_karo_msg_state)" = "unread" ] || return 0
+    [ "$BG_FZ_ATTEMPT" -eq 0 ] || [ "$((now - BG_FZ_ATTEMPT))" -ge "$BUSYGUARD_RETRY_SEC" ] || return 0
+    BG_FZ_ATTEMPT=$now
+    box=$(_held_box_note)
+    echo "[$(date)] [FROZEN-SCREEN] notify(phone) agent=$AGENT_ID frozen_for=${mins}m task=$task_id — inbox message unread for $(( (now - BG_FZ_SENT) / 60 ))m" >&2
+    if _bg_notify frozen_screen "⏳ ${AGENT_ID}の画面が待機と判じられぬまま${mins}分変わらず、担当への知らせも$(( (now - BG_FZ_SENT) / 60 ))分未読(task=${task_id})。${box}"; then
+        BG_FZ_NTFY=$now
+    fi
+    return 0
+}
+
 # busy_guard_tick <未読件数(不明なら空)>
 # 1サイクルに1回呼ぶ。画面を観測して状態ファイルを更新し、目安を超えていれば殿へ知らせる。
 busy_guard_tick() {
@@ -3954,6 +4108,7 @@ busy_guard_tick() {
         _bg_reset_run
         _st_reset_run
         _ai_reset_run
+        _fz_state_zero
     fi
 
     case "$cls" in
@@ -3978,6 +4133,8 @@ busy_guard_tick() {
     _st_tick "$cls" "$now" || true
     # cmd_255: 進行中の cmd があるのに全員が待機のまま続く陣全体の沈黙を、家老の見張り役だけが2段で起こす
     _ai_tick "$cls" "$now" || true
+    # a screen that cannot be judged and does not change while work or a pending command waits
+    _fz_tick "$cls" "$now" || true
 
     local what="働き中の"
     case "$cls" in
@@ -4115,7 +4272,16 @@ _held_notify() {
     _bg_notify held_command "$1"
 }
 
-# _held_overdue <kind> — once per pending command
+# _held_box_note — one line on the input box, read only (class and the first 40 characters). For notices.
+_held_box_note() {
+    local sp
+    sp=$(_wk_startup_prompt_text 2>/dev/null || true)
+    wk_input_box "$sp" >/dev/null 2>&1 || true
+    printf '入力欄の型=%s・先頭=「%s」' "${WK_BOX_CLASS:-unknown}" "${WK_BOX_HEAD:-}"
+}
+
+# _held_overdue <kind> — once per notice window: a pending record opens one, and a new fresh request that
+# arrives after the notice went out opens the next (see _held_send)
 _held_overdue() {
     local kind="$1" now held
     _held_load "$kind" || return 0
@@ -4125,7 +4291,7 @@ _held_overdue() {
     [ "$HP_OVERDUE_NOTIFIED" -eq 0 ] || return 0
     if [ "$HP_NOTIFY_ATTEMPT" -gt 0 ] && [ "$((now - HP_NOTIFY_ATTEMPT))" -lt "$BUSYGUARD_RETRY_SEC" ]; then return 0; fi
     HP_NOTIFY_ATTEMPT=$now
-    if _held_notify "見張り役より: ${AGENT_ID} への ${HP_CMD} を送れぬまま $((held / 60)) 分たった。保留に残してあり、待機になれば送り直す。画面を読んで(読むだけ)止まりの訳を確かめよ。"; then
+    if _held_notify "見張り役より: ${AGENT_ID} への ${HP_CMD} を送れぬまま $((held / 60)) 分たった。保留に残してあり、待機になれば送り直す。画面を読んで(読むだけ)止まりの訳を確かめよ。$(_held_box_note)"; then
         HP_OVERDUE_NOTIFIED=$now
         echo "[$(date)] [${kind^^}-OVERDUE] agent=$AGENT_ID held=${held}s — over ${HELD_NOTIFY_SEC}s and still unsent; notice sent" >&2
     fi
@@ -4149,6 +4315,13 @@ _held_send() {
     if ! _held_load "$kind"; then
         HP_SINCE=$now; HP_CMD="${3:-}"
         _held_save "$kind"
+    elif [ "$origin" = "fresh" ] && [ "$HP_OVERDUE_NOTIFIED" -gt 0 ]; then
+        # A new request on top of a record whose notice is already used up: open a new notice window
+        # (clock to now, notice marks to 0). The pending command text stays as it was. A repeat of the
+        # same request never gets here (_held_log_duplicate merges it before this function).
+        HP_SINCE=$now; HP_OVERDUE_NOTIFIED=0; HP_NOTIFY_ATTEMPT=0
+        _held_save "$kind"
+        echo "[$(date)] [${kind^^}-RENOTIFY-WINDOW] agent=$AGENT_ID — new request on a pending record; notice window restarted" >&2
     fi
     held=$((now - HP_SINCE))
 
