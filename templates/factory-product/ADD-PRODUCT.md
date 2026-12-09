@@ -166,6 +166,8 @@ git -C "$BASE" log -1 --format=%H -- templates/factory-product/repo    # どの�
 
 雛形に無い物(README・`.gitignore`・LICENSE・製品の code)は将軍が揃える。README には下の「README の開示の節」を入れる。
 
+写す時に開いている契約があれば、その `verify: command` の基準へ `run:`(か `rerun: false` と `rerun_reason:`)を足し、承認を付け直す(足さぬと `ci` の job `verify` が落ちる)。
+
 #### 試験の件数の検査と、初めの PR の煙試験
 
 雛形の `ci` は、試験が実際に走ったことを機械で見る(`scripts/ci/check-test-count.sh`。詳しくは写した先の `.github/workflows/README.md` の「What the `ci` job checks about the tests」)。
