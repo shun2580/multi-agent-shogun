@@ -462,12 +462,6 @@ ci_field() {
     field "[r for r in d['contracts'][0]['ci']['value'] if r['check']=='$1' and r['source']=='$2'][0]$3"
 }
 
-# ai_marks <lines>: the ledger of the fixture with an 'ai_on_owner_account' list
-ai_marks() {
-    cp "$BASE/ledger.yaml" "$BASE/ledger_ai.yaml"
-    printf 'ai_on_owner_account:\n%s\n' "$1" >> "$BASE/ledger_ai.yaml"
-}
-
 @test "rules_version: an integer right after schema_version, 1 now, in both outputs" {
     measure --ledger "$BASE/ledger.yaml" --json 5
     [ "$status" -eq 0 ]
@@ -690,76 +684,317 @@ PY
     [ "$output" = "$first" ]
 }
 
-@test "ai marks: a marked event is not a hand, it is listed with its note, the other hands keep their ids" {
-    measure --ledger "$BASE/ledger.yaml" --json 5
-    local before_ids
-    before_ids="$(field 'sorted(h["id"] for h in d["contracts"][0]["hands"]["hands"] if h["kind"]!="approved")')"
-    local label
-    label="$(expected_id gh_event 5 approved 2026-01-05T10:05:00+09:00 'issue #5 label')"
-    ai_marks "- {ref: $label, contract: 5, note: 'done by the assistant at the screen'}"
-    measure --ledger "$BASE/ledger_ai.yaml" --json 5
-    [ "$status" -eq 0 ]
-    [ "$(field 'd["contracts"][0]["hands"]["value"]')" = "3" ]
-    [ "$(field 'd["contracts"][0]["hands"]["github_only"]')" = "1" ]
-    [ "$(field '[(x["id"], x["kind"], x["at"], x["ref"], x["note"]) for x in d["contracts"][0]["hands"]["excluded_as_ai"]]')" \
-        = "[('$label', 'approved', '2026-01-05T10:05:00+09:00', 'issue #5 label', 'done by the assistant at the screen')]" ]
-    [ "$(field '[h["kind"] for h in d["contracts"][0]["hands"]["hands"]]')" \
-        = "['origin(answers a question)', 'sendback', 'approve+merge']" ]
-    # the hands that are left have the ids they had
-    [ "$(field 'sorted(h["id"] for h in d["contracts"][0]["hands"]["hands"])')" = "$before_ids" ]
+# ------------------------------------------- the AI operations file (what the assistant did)
+
+# ops <record lines>: an AI operations file with the records (flow mappings, one per line)
+ops() {
+    printf '# header comment\noperations:\n%s\n' "$1" > "$BASE/ops.yaml"
 }
 
-@test "ai marks: marking only the approval of an approval-and-merge pair leaves the merge as a hand" {
-    local approve
-    approve="$(expected_id gh_event 5 approve 2026-01-05T10:59:40+09:00 'PR #6')"
-    ai_marks "- {ref: $approve, contract: 5}"
-    measure --ledger "$BASE/ledger_ai.yaml" --json 5
+# op <id> <kind> <ref> <time>: one record line as it should be written
+op() {
+    printf "  - {id: %s, at: '%s', actor: claude_screen, repo: example-owner/demo-app, kind: %s, ref: %s, basis: msg_x}" \
+        "$1" "$4" "$2" "$3"
+}
+
+# with_ops <args>...: measure contract 5 with the operations file of the test
+with_ops() {
+    measure --ledger "$BASE/ledger.yaml" --ai-operations "$BASE/ops.yaml" --json "$@"
+}
+
+@test "operations: each record is matched with one event of the owner, the matched events are not hands" {
+    ops "$(op op1 approved_label 5 2026-01-05T10:06:00+09:00)
+$(op op2 pr_approval 6 2026-01-05T10:59:50+09:00)
+$(op op3 merge 6 2026-01-05T11:00:10+09:00)"
+    with_ops 5
     [ "$status" -eq 0 ]
+    [ "$(field 'd["contracts"][0]["hands"]["github_only"]')" = "0" ]
+    # the two filing messages that count are left
+    [ "$(field 'd["contracts"][0]["hands"]["value"]')" = "2" ]
+    [ "$(field '[(x["operation_id"], x["kind"], x["at"], x["ref"], x["basis"]) for x in d["contracts"][0]["hands"]["excluded_as_ai"]]')" \
+        = "[('op1', 'approved', '2026-01-05T10:05:00+09:00', 'issue #5 label', 'msg_x'), ('op2', 'approve', '2026-01-05T10:59:40+09:00', 'PR #6', 'msg_x'), ('op3', 'merge', '2026-01-05T11:00:00+09:00', 'PR #6', 'msg_x')]" ]
+    [ "$(field 'd["contracts"][0]["hands"]["excluded_as_ai"][0]["id"]')" \
+        = "$(expected_id gh_event 5 approved 2026-01-05T10:05:00+09:00 'issue #5 label')" ]
+    [ "$(field 'd["ai_operations"]["records"], d["ai_operations"]["matched"], d["ai_operations"]["not_of_measured_contracts"], d["ai_operations"]["present"]')" \
+        = "3 3 0 True" ]
+}
+
+@test "operations: an event of the owner with no record stays a hand, one without a record next to marked ones too" {
+    # only the approval is a record: the label and the merge are the owner's
+    ops "$(op op2 pr_approval 6 2026-01-05T10:59:50+09:00)"
+    with_ops 5
+    [ "$status" -eq 0 ]
+    [ "$(field 'd["contracts"][0]["hands"]["value"]')" = "4" ]
     [ "$(field '[h["kind"] for h in d["contracts"][0]["hands"]["hands"] if h["source"]=="github"]')" = "['approved', 'merge']" ]
-    [ "$(field 'd["contracts"][0]["hands"]["excluded_as_ai"][0]["kind"]')" = "approve" ]
-    [ "$(field 'd["contracts"][0]["hands"]["excluded_as_ai"][0]["note"]')" = "" ]
+    [ "$(field '[x["kind"] for x in d["contracts"][0]["hands"]["excluded_as_ai"]]')" = "['approve']" ]
+    # no records at all: the 4 hands of the ledger and GitHub
+    ops ""
+    with_ops 5
+    [ "$(field 'd["contracts"][0]["hands"]["value"]')" = "4" ]
+    [ "$(field 'd["contracts"][0]["hands"]["excluded_as_ai"]')" = "[]" ]
 }
 
-@test "ai marks: a ref that is no event of the contract stops the run, nothing is dropped silently" {
-    ai_marks "- {ref: gh_event-0000000000000000, contract: 5, note: typo}"
-    measure --ledger "$BASE/ledger_ai.yaml" --json 5
+@test "operations: the hands that are left keep their ids" {
+    measure --ledger "$BASE/ledger.yaml" --json 5
+    local before
+    before="$(field 'sorted(h["id"] for h in d["contracts"][0]["hands"]["hands"] if h["kind"]!="approved")')"
+    ops "$(op op1 approved_label 5 2026-01-05T10:05:00+09:00)"
+    with_ops 5
+    [ "$status" -eq 0 ]
+    [ "$(field 'sorted(h["id"] for h in d["contracts"][0]["hands"]["hands"])')" = "$before" ]
+}
+
+@test "operations: no file, an empty file and an empty list are 'no records' and say so" {
+    rm -f "$BASE/ops.yaml"
+    with_ops 5
+    [ "$status" -eq 0 ]
+    [ "$(field 'd["contracts"][0]["hands"]["value"]')" = "4" ]
+    [ "$(field 'd["ai_operations"]')" \
+        = "{'path': '$BASE/ops.yaml', 'present': False, 'records': 0, 'matched': 0, 'not_of_measured_contracts': 0}" ]
+    printf '# header only\noperations:\n' > "$BASE/ops.yaml"
+    with_ops 5
+    [ "$status" -eq 0 ]
+    [ "$(field 'd["ai_operations"]["present"], d["ai_operations"]["records"]')" = "True 0" ]
+    printf 'operations: []\n' > "$BASE/ops.yaml"
+    with_ops 5
+    [ "$status" -eq 0 ]
+    [ "$(field 'd["ai_operations"]["present"], d["ai_operations"]["records"]')" = "True 0" ]
+    : > "$BASE/ops.yaml"
+    with_ops 5
+    [ "$status" -eq 0 ]
+    [ "$(field 'd["ai_operations"]["records"]')" = "0" ]
+}
+
+@test "operations: the default file is queue/metrics/ai_operations.yaml under the root, shown as that path" {
+    mkdir -p "$BASE/root/queue/metrics"
+    printf 'operations:\n' > "$BASE/root/queue/metrics/ai_operations.yaml"
+    measure --ledger "$BASE/ledger.yaml" --json 5
+    [ "$status" -eq 0 ]
+    [ "$(field 'd["ai_operations"]["path"], d["ai_operations"]["present"]')" = "queue/metrics/ai_operations.yaml True" ]
+    printf 'operations:\n%s\n' "$(op op1 approved_label 5 2026-01-05T10:05:00+09:00)" > "$BASE/root/queue/metrics/ai_operations.yaml"
+    measure --ledger "$BASE/ledger.yaml" --json 5
+    [ "$(field 'len(d["contracts"][0]["hands"]["excluded_as_ai"])')" = "1" ]
+}
+
+@test "operations: a record in the block style of the file's description is read" {
+    cat > "$BASE/ops.yaml" <<'EOF'
+# AI operations (header comment)
+operations:
+  - id: op_block
+    at: 2026-01-05T10:06:00+09:00
+    actor: claude_screen
+    repo: example-owner/demo-app
+    kind: approved_label
+    ref: 5
+    basis: lr_20260105_100000_0001
+EOF
+    with_ops 5
+    [ "$status" -eq 0 ]
+    [ "$(field '[(x["operation_id"], x["operation_at"], x["basis"]) for x in d["contracts"][0]["hands"]["excluded_as_ai"]]')" \
+        = "[('op_block', '2026-01-05T10:06:00+09:00', 'lr_20260105_100000_0001')]" ]
+}
+
+@test "operations: a record that matches no event stops the run with its id and the reason" {
+    ops "$(op op_late merge 6 2026-01-05T15:00:00+09:00)"
+    with_ops 5
     [ "$status" -eq 1 ]
     [ -z "$output" ]
-    [[ "$stderr" == *"gh_event-0000000000000000"*"no GitHub event of the owner's account on this contract"* ]]
-    # an entry of another contract is not looked for in this one
-    local other
-    other="$(expected_id gh_event 5 approved 2026-01-05T10:05:00+09:00 'issue #5 label')"
-    ai_marks "- {ref: $other, contract: 5}"
-    measure --ledger "$BASE/ledger_ai.yaml" --json 7
+    [[ "$stderr" == "ERROR: stage7-metrics: AI operation op_late: no event of the owner's account on GitHub matches it"* ]]
+    # the right kind but for another number, and a kind that has no event
+    ops "$(op op_ref pr_approval 5 2026-01-05T10:59:50+09:00)"
+    with_ops 5
+    [ "$status" -eq 1 ]
+    [[ "$stderr" == *"AI operation op_ref: no event"* ]]
+    ops "$(op op_push push 6 2026-01-05T10:10:00+09:00)"
+    with_ops 5
+    [ "$status" -eq 1 ]
+    [[ "$stderr" == *"AI operation op_push: no event"* ]]
+}
+
+@test "operations: ten minutes apart still match, one second more does not" {
+    ops "$(op op1 approved_label 5 2026-01-05T10:15:00+09:00)"
+    with_ops 5
+    [ "$status" -eq 0 ]
+    ops "$(op op1 approved_label 5 2026-01-05T10:15:01+09:00)"
+    with_ops 5
+    [ "$status" -eq 1 ]
+    ops "$(op op1 approved_label 5 2026-01-05T09:55:00+09:00)"
+    with_ops 5
+    [ "$status" -eq 0 ]
+    ops "$(op op1 approved_label 5 2026-01-05T09:54:59+09:00)"
+    with_ops 5
+    [ "$status" -eq 1 ]
+}
+
+@test "operations: a record that fits two events stops, a review id or a merge sha tells them apart" {
+    edit_gh 'd[R+"pulls/6/reviews"] = [
+      {"id": 11, "state": "APPROVED", "user": {"login": "demo-owner"}, "submitted_at": "2026-01-05T01:59:40Z"},
+      {"id": 12, "state": "APPROVED", "user": {"login": "demo-owner"}, "submitted_at": "2026-01-05T01:59:50Z"}]
+d[R+"pulls/6"]["merge_commit_sha"] = "abcdef0123456789abcdef0123456789abcdef01"'
+    ops "$(op op2 pr_approval 6 2026-01-05T10:59:45+09:00)"
+    with_ops 5
+    [ "$status" -eq 1 ]
+    [[ "$stderr" == "ERROR: stage7-metrics: AI operation op2: 2 events of the owner's account match it"* ]]
+    ops "$(op op2 pr_approval 6 2026-01-05T10:59:45+09:00 | sed 's/}$/, review_id: 12}/')"
+    with_ops 5
+    [ "$status" -eq 0 ]
+    [ "$(field 'd["contracts"][0]["hands"]["excluded_as_ai"][0]["at"]')" = "2026-01-05T10:59:50+09:00" ]
+    # the review id written in quotes is the same number; a text that is no number is refused
+    ops "$(op op2 pr_approval 6 2026-01-05T10:59:45+09:00 | sed "s/}\$/, review_id: '12'}/")"
+    with_ops 5
+    [ "$status" -eq 0 ]
+    [ "$(field 'd["contracts"][0]["hands"]["excluded_as_ai"][0]["at"]')" = "2026-01-05T10:59:50+09:00" ]
+    ops "$(op op2 pr_approval 6 2026-01-05T10:59:45+09:00 | sed "s/}\$/, review_id: 'abc'}/")"
+    with_ops 5
+    [ "$status" -eq 1 ]
+    [[ "$stderr" == *"AI operation op2: the review_id is not a review number"* ]]
+    # a merge sha (any prefix of 7 or more digits) that is not the merge's matches nothing
+    ops "$(op op3 merge 6 2026-01-05T11:00:00+09:00 | sed 's/}$/, merge_sha: abcdef0}/')"
+    with_ops 5
+    [ "$status" -eq 0 ]
+    ops "$(op op3 merge 6 2026-01-05T11:00:00+09:00 | sed "s/}\$/, merge_sha: '1234567'}/")"
+    with_ops 5
+    [ "$status" -eq 1 ]
+    [[ "$stderr" == *"AI operation op3: no event"* ]]
+    # a sha of digits only, not in quotes, is a number for YAML: refused, not guessed
+    ops "$(op op3 merge 6 2026-01-05T11:00:00+09:00 | sed 's/}$/, merge_sha: 1234567}/')"
+    with_ops 5
+    [ "$status" -eq 1 ]
+    [[ "$stderr" == *"AI operation op3: the merge_sha is not a text of 7 to 64 hex digits"* ]]
+}
+
+@test "operations: two records for one event stop the run" {
+    ops "$(op op1 approved_label 5 2026-01-05T10:04:00+09:00)
+$(op op2 approved_label 5 2026-01-05T10:06:00+09:00)"
+    with_ops 5
+    [ "$status" -eq 1 ]
+    [[ "$stderr" == *"AI operation op2: the event gh_event-"*"is also the one of AI operation op1"* ]]
+}
+
+# blk: one record in the block style, one key per line (a line is easy to drop or change)
+blk() {
+    printf '  -\n    id: op1\n    at: 2026-01-05T10:06:00+09:00\n    actor: claude_screen\n    repo: example-owner/demo-app\n    kind: approved_label\n    ref: 5\n    basis: msg_x'
+}
+
+@test "operations: a record that is not written as the document says stops the run, each way" {
+    printf 'operations:\n%s\n' "$(blk)" > "$BASE/ops.yaml"
+    with_ops 5
+    [ "$status" -eq 0 ]
+    # a missing field (each of the seven)
+    local field
+    for field in id at actor repo kind ref basis; do
+        printf 'operations:\n%s\n' "$(blk | sed "/^    $field:/d")" > "$BASE/ops.yaml"
+        with_ops 5
+        [ "$status" -eq 1 ] || { echo "field $field: status $status"; return 1; }
+        [ -z "$output" ]
+        [[ "$stderr" == "ERROR: stage7-metrics: AI operation "*"the field '$field' is missing"* ]] || { echo "field $field: $stderr"; return 1; }
+    done
+    # an unknown kind, another actor, a time without an offset (quoted and not), not a time, a ref that is not a number
+    local -a bad=(
+        "s/kind: approved_label/kind: label/|the kind is not one of"
+        "s/actor: claude_screen/actor: owner/|the actor is not 'claude_screen'"
+        "s/\\+09:00//|has no time zone offset"
+        "s/at: .*/at: '2026-01-05T10:06:00'/|has no time zone offset"
+        "s/at: .*/at: yesterday/|is not an ISO 8601 time"
+        "s/at: .*/at: 2026-01-05/|is not an ISO 8601 time"
+        "s/ref: 5/ref: '5'/|the ref is not an issue or pull request number"
+        "s/ref: 5/ref: 0/|the ref is not an issue or pull request number"
+        "s#example-owner/demo-app#demo-app#|the repo is not written owner/name"
+    )
+    local one
+    for one in "${bad[@]}"; do
+        printf 'operations:\n%s\n' "$(blk | sed -E "${one%%|*}")" > "$BASE/ops.yaml"
+        with_ops 5
+        [ "$status" -eq 1 ] || { echo "$one: status $status"; return 1; }
+        [[ "$stderr" == *"AI operation op1: "*"${one#*|}"* ]] || { echo "$one: $stderr"; return 1; }
+    done
+}
+
+@test "operations: a repeated id, a record that is no mapping and a wrong shape of the file stop the run" {
+    ops "$(op dup approved_label 5 2026-01-05T10:06:00+09:00)
+$(op dup approved_label 5 2026-01-05T10:07:00+09:00)"
+    with_ops 5
+    [ "$status" -eq 1 ]
+    [[ "$stderr" == *"AI operation dup: the id is used twice"* ]]
+    ops "  - just text"
+    with_ops 5
+    [ "$status" -eq 1 ]
+    [[ "$stderr" == *"AI operation #1 (it has no usable id): is not a mapping"* ]]
+    printf 'operations: nope\n' > "$BASE/ops.yaml"
+    with_ops 5
+    [ "$status" -eq 1 ]
+    [[ "$stderr" == *"'operations' in the AI operations file is not a list"* ]]
+    printf 'operations: []\nother: 1\n' > "$BASE/ops.yaml"
+    with_ops 5
+    [ "$status" -eq 1 ]
+    [[ "$stderr" == *"must hold only the key 'operations'"* ]]
+    printf 'operations: [\n' > "$BASE/ops.yaml"
+    with_ops 5
+    [ "$status" -eq 1 ]
+    [[ "$stderr" == *"cannot read the AI operations file"* ]]
+}
+
+@test "operations: a malformed record stops the run even when it is for a contract that is not measured" {
+    ops "$(op bad approved_label 7 2026-01-05T10:06:00 )"
+    with_ops 5
+    [ "$status" -eq 1 ]
+    [[ "$stderr" == *"AI operation bad: "* ]]
+}
+
+@test "operations: a well-written record of another contract or repository is not used, only counted" {
+    ops "$(op op_other merge 99 2026-01-05T11:00:00+09:00)
+$(op op_repo merge 6 2026-01-05T11:00:00+09:00 | sed 's#example-owner/demo-app#example-owner/other-app#')
+$(op op1 approved_label 5 2026-01-05T10:06:00+09:00)"
+    with_ops 5
+    [ "$status" -eq 0 ]
+    [ "$(field 'd["ai_operations"]["records"], d["ai_operations"]["matched"], d["ai_operations"]["not_of_measured_contracts"]')" = "3 1 2" ]
+    [ "$(field '[x["operation_id"] for x in d["contracts"][0]["hands"]["excluded_as_ai"]]')" = "['op1']" ]
+}
+
+@test "operations: a close of the issue that did not come with a merge, and a push of the owner, are matched too" {
+    edit_gh 'd[R+"issues/5/events"][1]["created_at"] = "2026-01-05T05:00:00Z"
+d[R+"activity"].append({"activity_type": "push", "ref": "refs/heads/ctr-5-add-list", "actor": {"login": "demo-owner"}, "timestamp": "2026-01-05T01:20:00Z", "before": "0000000000000000000000000000000000000000", "after": "'$SHA_A'"})'
+    ops "$(op op_close close 5 2026-01-05T14:00:00+09:00)
+$(op op_push push 6 2026-01-05T10:20:00+09:00)"
+    with_ops 5
+    [ "$status" -eq 0 ]
+    [ "$(field '[(x["operation_id"], x["kind"], x["ref"]) for x in d["contracts"][0]["hands"]["excluded_as_ai"]]')" \
+        = "[('op_close', 'close', 'issue #5 closed'), ('op_push', 'push', 'push ctr-5-add-list')]" ]
+    # the issue number names the same push
+    ops "$(op op_push push 5 2026-01-05T10:20:00+09:00)"
+    with_ops 5
+    [ "$status" -eq 0 ]
+    [ "$(field 'len(d["contracts"][0]["hands"]["excluded_as_ai"])')" = "1" ]
+}
+
+@test "operations: a review that is not an approval is matched with kind review" {
+    edit_gh 'd[R+"pulls/6/reviews"].append({"id": 13, "state": "CHANGES_REQUESTED", "user": {"login": "demo-owner"}, "submitted_at": "2026-01-05T01:40:00Z"})'
+    ops "$(op op_review review 6 2026-01-05T10:41:00+09:00)"
+    with_ops 5
+    [ "$status" -eq 0 ]
+    [ "$(field '[(x["operation_id"], x["kind"]) for x in d["contracts"][0]["hands"]["excluded_as_ai"]]')" = "[('op_review', 'review')]" ]
+}
+
+@test "operations: the table says how many records were read and lists what was excluded" {
+    ops "$(op op1 approved_label 5 2026-01-05T10:06:00+09:00)"
+    measure --ledger "$BASE/ledger.yaml" --ai-operations "$BASE/ops.yaml" 5
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"AI operations: 1 records, 1 matched"* ]]
+    [[ "$output" == *"- excluded as done by the AI on the owner's account: approved 2026-01-05T10:05:00+09:00 issue #5 label (gh_event-"*", record op1, basis msg_x)"* ]]
+    rm -f "$BASE/ops.yaml"
+    measure --ledger "$BASE/ledger.yaml" --ai-operations "$BASE/ops.yaml" 5
+    [[ "$output" == *"AI operations: no file"* ]]
+}
+
+@test "operations: the ledger has no list for marking events any more, and the file is not written by the tool" {
+    cp "$BASE/ledger.yaml" "$BASE/ledger_old.yaml"
+    printf 'ai_on_owner_account:\n- {ref: gh_event-0000000000000000, contract: 5}\n' >> "$BASE/ledger_old.yaml"
+    measure --ledger "$BASE/ledger_old.yaml" --json 5
     [ "$status" -eq 0 ]
     [ "$(field 'd["contracts"][0]["hands"]["excluded_as_ai"]')" = "[]" ]
-}
-
-@test "ai marks: an entry that is not written as the document says stops the run" {
-    ai_marks "- {contract: 5}"
-    measure --ledger "$BASE/ledger_ai.yaml" 5
-    [ "$status" -eq 1 ]
-    [[ "$stderr" == *"needs a 'ref'"* ]]
-    ai_marks "- {ref: gh_event-0000000000000001}"
-    measure --ledger "$BASE/ledger_ai.yaml" 5
-    [ "$status" -eq 1 ]
-    [[ "$stderr" == *"needs a 'ref'"* ]]
-    ai_marks "- {ref: gh_event-0000000000000001, contract: 5}
-- {ref: gh_event-0000000000000001, contract: 5}"
-    measure --ledger "$BASE/ledger_ai.yaml" 5
-    [ "$status" -eq 1 ]
-    [[ "$stderr" == *"twice"* ]]
-}
-
-@test "ai marks: a ledger without the list works as before, the excluded list is empty" {
-    measure --ledger "$BASE/ledger.yaml" --json 5
-    [ "$(field 'd["contracts"][0]["hands"]["excluded_as_ai"]')" = "[]" ]
-    [ "$(field 'd["contracts"][0]["hands"]["value"]')" = "4" ]
-}
-
-@test "ai marks: the table lists what was excluded" {
-    ai_marks "- {ref: $(expected_id gh_event 5 approved 2026-01-05T10:05:00+09:00 'issue #5 label'), contract: 5, note: by the assistant}"
-    measure --ledger "$BASE/ledger_ai.yaml" 5
-    [ "$status" -eq 0 ]
-    [[ "$output" == *"- excluded as done by the AI on the owner's account: approved 2026-01-05T10:05:00+09:00 issue #5 label"*"by the assistant"* ]]
+    ops "$(op op1 approved_label 5 2026-01-05T10:06:00+09:00)"
+    local before
+    before="$(cksum < "$BASE/ops.yaml")"
+    with_ops 5
+    [ "$(cksum < "$BASE/ops.yaml")" = "$before" ]
 }

@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """stage7-metrics: measure factory contracts from GitHub records and the local logs.
 
-Usage: stage7-metrics [--project ID] [--ledger FILE] [--json] [--now ISO] <issue number>...
+Usage: stage7-metrics [--project ID] [--ledger FILE] [--ai-operations FILE] [--json] [--now ISO]
+                      <issue number>...
        stage7-metrics --count-hands <input.json>
 
 For each contract (an issue of the product) four values are printed:
@@ -26,8 +27,9 @@ a contract without a record has start '不明'.
 Other items per contract (version 2): 'ci' (each required check of each commit
 that was the head of a pull request: result, time, role, a mark for a pass on a
 rerun), an 'id' on each AI review round, each CI round and each hand, the time
-('at') of the hands that come from a message, and 'excluded_as_ai' (events the
-ledger says the AI did on the owner's account; they are not hands).
+('at') of the hands that come from a message, and 'excluded_as_ai' (events that a
+record of the AI operations file says the assistant did on the owner's account;
+they are not hands).
 
 The JSON output starts with "schema_version" (an integer, 2 now), then
 "rules_version" (the version of the counting rule of count_hands). Every field,
@@ -62,20 +64,24 @@ Ledger (YAML):
   messages:
     - {id: msg_..., contracts: [5], action: origin, answers: lr_...}
     - {id: msg_..., contracts: [5], action: sendback, note: '...'}
-  ai_on_owner_account:                        # optional: events the AI did on the owner's account
-    - {ref: gh_event-..., contract: 5, note: '...'}
 
-An event on GitHub is not a message, so it is not classified under 'messages'.
-'ai_on_owner_account' names it by its id (the 'id' in 'event_ids' of a hand or
-in 'excluded_as_ai'); the hand is dropped from the hands and listed in
-'excluded_as_ai'. A ref that is no such event of the contract stops the run.
+AI operations file (--ai-operations, default queue/metrics/ai_operations.yaml): one
+record for each operation that the assistant did on the owner's account on GitHub,
+written right after it. Each record of the measured contracts is matched with exactly
+one GitHub event of the owner's account (same kind, same issue or pull request, at
+most 10 minutes apart); that event is not a hand and is listed in 'excluded_as_ai'.
+A record that matches no event or more than one, and a record that is not written as
+the document says, stop the run. A missing file, or 'operations:' with no value, is
+'no records'. The fields, the kinds and what each is matched with are in
+docs/factory/stage7-metrics.md.
 
 Reads only. GitHub is read through scripts/factory/gh-factory with GET requests;
 any other method is refused here before anything is run. Local files read:
 config/projects.yaml, queue/inbox/*.yaml, queue/archive/inbox_*.yaml,
 queue/lord_reports.yaml (and queue/archive/lord_reports*.yaml),
-queue/reports/review_<project>_pr<N>*.yaml, logs/review/ and
-queue/factory_starts/<project>/<issue>/*.yaml (the start records).
+queue/reports/review_<project>_pr<N>*.yaml, logs/review/,
+queue/factory_starts/<project>/<issue>/*.yaml (the start records) and
+queue/metrics/ai_operations.yaml (the AI operations file).
 
 Overrides for tests: SHOGUN_STAGE7_ROOT (root of queue/ and logs/),
 SHOGUN_FACTORY_REGISTRY (same variable as worktree.sh).
@@ -136,6 +142,16 @@ STATUS_ROLES = {(REVIEWER_LOGIN, "ai-review"): ROLE_AI_REVIEW,
 # a result of an earlier try that makes a later success a 'passed on rerun'
 FAILED_RESULTS = ("failure", "error", "timed_out", "cancelled", "startup_failure", "action_required")
 PUSH_TYPES = ("push", "force_push", "branch_creation")
+
+# Operations the assistant did on the owner's account are written, one record each, in
+# the AI operations file. What a record of each 'kind' is matched with on GitHub: the
+# kind of the event that github_events_of() makes (see docs/factory/stage7-metrics.md).
+AI_OPERATIONS_PATH = os.path.join("queue", "metrics", "ai_operations.yaml")
+AI_ACTOR = "claude_screen"
+AI_KIND_TO_EVENT = {"approved_label": "approved", "pr_approval": "approve", "merge": "merge",
+                    "push": "push", "review": "review", "close": "close"}
+AI_MATCH_SECONDS = 600  # a record and the event it stands for are at most this far apart
+SHA_PREFIX_RE = re.compile(r"[0-9a-f]{7,64}")
 DEFAULT_BRANCH = "main"
 
 
@@ -401,33 +417,38 @@ def github_events_of(found, approver, ids):
     number = found["issue"]["number"]
     events = []
 
-    def add(kind, at, ref):
+    def add(kind, at, ref, targets, **detail):
+        # targets: the issue or pull request numbers an operation record may name for it
         at = stamp(parse_time(at))
-        events.append({"kind": kind, "at": at, "ref": ref,
-                       "id": ids.make("gh_event", number, kind, at, ref)})
+        events.append(dict({"kind": kind, "at": at, "ref": ref, "targets": set(targets),
+                            "id": ids.make("gh_event", number, kind, at, ref)}, **detail))
 
     merged = [parse_time(p["merged_at"]) for p in found["pulls"] if p.get("merged_at")]
     for e in found["events"]:
         if e["event"] == "labeled" and e["label"]["name"] == "approved" and login(e) == approver:
-            add("approved", e["created_at"], "issue #%d label" % number)
+            add("approved", e["created_at"], "issue #%d label" % number, [number])
         if e["event"] == "closed" and login(e) == approver:
             at = parse_time(e["created_at"])
             if not any(0 <= (at - m).total_seconds() <= CLOSE_WITH_MERGE_SECONDS for m in merged):
-                add("close", e["created_at"], "issue #%d closed" % number)
+                add("close", e["created_at"], "issue #%d closed" % number, [number])
     for p in found["pulls"]:
         ref = "PR #%d" % p["number"]
         for r in p["_reviews"]:
             if login(r, "user") == approver:
-                add("approve" if r["state"] == "APPROVED" else "review", r["submitted_at"], ref)
+                add("approve" if r["state"] == "APPROVED" else "review", r["submitted_at"], ref,
+                    [p["number"]], review_id=r.get("id"))
         if p.get("merged_at") and login(p, "merged_by") == approver:
-            add("merge", p["merged_at"], ref)
+            add("merge", p["merged_at"], ref, [p["number"]],
+                merge_sha=(p.get("merge_commit_sha") or "").lower() or None)
         if not p.get("merged_at"):
             for e in p["_events"]:
                 if e["event"] == "closed" and login(e) == approver:
-                    add("close", e["created_at"], ref + " closed without merge")
+                    add("close", e["created_at"], ref + " closed without merge", [p["number"]])
     for a in found["activity"]:
         if login(a) == approver and a["activity_type"] in ("push", "force_push", "branch_creation"):
-            add("push", a["timestamp"], "%s %s" % (a["activity_type"], a["ref"][len("refs/heads/"):]))
+            branch = a["ref"][len("refs/heads/"):]
+            add("push", a["timestamp"], "%s %s" % (a["activity_type"], branch),
+                [number] + [p["number"] for p in found["pulls"] if p["head"]["ref"] == branch])
     return events
 
 
@@ -484,28 +505,112 @@ def read_ledger(path, project, messages, report_ids):
         for answer in [answers] if isinstance(answers, str) else answers:
             if answer not in report_ids:
                 raise Stop("the ledger names a question that is in no report record: %r" % (answer,))
-    ledger["ai_marks"] = read_ai_marks(data.get("ai_on_owner_account"))
     return ledger
 
 
-def read_ai_marks(marks):
-    """ai_on_owner_account: [{ref: <id of a GitHub event>, contract: <issue>, note: ...}]"""
-    if marks is None:
-        return []
-    if not isinstance(marks, list):
-        raise Stop("the ledger's ai_on_owner_account is not a list")
-    seen, found = set(), []
-    for mark in marks:
-        ref = mark.get("ref") if isinstance(mark, dict) else None
-        contract = mark.get("contract") if isinstance(mark, dict) else None
-        if not isinstance(ref, str) or not ref or type(contract) is not int:
-            raise Stop("an entry of ai_on_owner_account needs a 'ref' (the id of a GitHub event) "
-                       "and a 'contract' (the issue number)")
-        if ref in seen:
-            raise Stop("the ledger marks the event %r twice" % (ref,))
-        seen.add(ref)
-        found.append({"ref": ref, "contract": contract, "note": str(mark.get("note") or "")})
-    return found
+def read_ai_operations(path):
+    """The records of what the assistant did on the owner's account. Returns
+    (records, present). A file that does not exist, and 'operations:' with no value, are
+    'no records'. A record that is not written as docs/factory/stage7-metrics.md says
+    stops the run: it cannot be told which contract it was meant for."""
+    if not os.path.isfile(path):
+        return [], False
+    try:
+        data = load_yaml(path)
+    except Exception as error:
+        raise Stop("cannot read the AI operations file: %s" % type(error).__name__)
+    if data is None:
+        return [], True
+    if not isinstance(data, dict) or set(data) - {"operations"}:
+        raise Stop("the AI operations file must hold only the key 'operations'")
+    listed = data.get("operations")
+    if listed is None:
+        return [], True
+    if not isinstance(listed, list):
+        raise Stop("'operations' in the AI operations file is not a list")
+    records, seen = [], set()
+    for index, item in enumerate(listed, 1):
+        name = item.get("id") if isinstance(item, dict) and isinstance(item.get("id"), str) else None
+        where = "AI operation %s" % (name if name else "#%d (it has no usable id)" % index)
+
+        def bad(why):
+            raise Stop("%s: %s" % (where, why))
+
+        if not isinstance(item, dict):
+            bad("is not a mapping")
+        for field in ("id", "at", "actor", "repo", "kind", "ref", "basis"):
+            if item.get(field) in (None, ""):
+                bad("the field '%s' is missing" % field)
+        if not name or not name.strip():
+            bad("the id is not a text")
+        if name in seen:
+            bad("the id is used twice")
+        seen.add(name)
+        if item["actor"] != AI_ACTOR:
+            bad("the actor is not '%s'" % AI_ACTOR)
+        if item["kind"] not in AI_KIND_TO_EVENT:
+            bad("the kind is not one of %s" % ", ".join(AI_KIND_TO_EVENT))
+        if type(item["ref"]) is not int or item["ref"] < 1:
+            bad("the ref is not an issue or pull request number")
+        if not isinstance(item["repo"], str) or not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", item["repo"]):
+            bad("the repo is not written owner/name")
+        if not isinstance(item["basis"], str):
+            bad("the basis is not a text")
+        moment = item["at"]
+        if isinstance(moment, str):
+            try:
+                moment = datetime.datetime.fromisoformat(moment.strip().replace("Z", "+00:00"))
+            except ValueError:
+                bad("the time 'at' is not an ISO 8601 time")
+        if not isinstance(moment, datetime.datetime):
+            bad("the time 'at' is not an ISO 8601 time")
+        if moment.tzinfo is None:
+            bad("the time 'at' has no time zone offset")
+        sha = item.get("merge_sha")
+        if sha is not None and not (isinstance(sha, str) and SHA_PREFIX_RE.fullmatch(sha.lower())):
+            bad("the merge_sha is not a text of 7 to 64 hex digits (write it in quotes: digits only is a number in YAML)")
+        review = item.get("review_id")
+        if isinstance(review, str) and review.isascii() and review.isdigit():
+            review = int(review)  # written in quotes: still the number it says
+        if review is not None and (type(review) is not int or review < 1):
+            bad("the review_id is not a review number")
+        records.append({"id": name, "at": moment.astimezone(JST), "repo": item["repo"], "kind": item["kind"],
+                        "ref": item["ref"], "basis": item["basis"],
+                        "merge_sha": sha.lower() if sha else None, "review_id": review})
+    return records, True
+
+
+def match_ai_operations(number, numbers, repo, events, records):
+    """Match each record of this contract with exactly one GitHub event of the owner's account.
+    A record is of this contract when its repo is the registry's and its ref is the issue or
+    one of its pull requests. Returns [{'record': ..., 'event': ...}]; stops when a record
+    matches no event, more than one, or an event that another record has."""
+    matched, taken = [], {}
+    for record in records:
+        if record["repo"].lower() != repo.lower() or record["ref"] not in numbers:
+            continue
+        want = AI_KIND_TO_EVENT[record["kind"]]
+        near = [e for e in events
+                if e["kind"] == want and record["ref"] in e["targets"]
+                and abs((parse_time(e["at"]) - record["at"]).total_seconds()) <= AI_MATCH_SECONDS
+                and (not record["merge_sha"] or not e.get("merge_sha")
+                     or e["merge_sha"].startswith(record["merge_sha"]))
+                and (not record["review_id"] or not e.get("review_id") or e["review_id"] == record["review_id"])]
+        if not near:
+            raise Stop("AI operation %s: no event of the owner's account on GitHub matches it "
+                       "(kind %s, #%d, within %d minutes of %s)"
+                       % (record["id"], record["kind"], record["ref"], AI_MATCH_SECONDS // 60, stamp(record["at"])))
+        if len(near) > 1:
+            raise Stop("AI operation %s: %d events of the owner's account match it (%s); give a "
+                       "merge_sha or a review_id, or fix the time" % (
+                           record["id"], len(near), ", ".join(e["id"] for e in near)))
+        event = near[0]
+        if event["id"] in taken:
+            raise Stop("AI operation %s: the event %s is also the one of AI operation %s"
+                       % (record["id"], event["id"], taken[event["id"]]))
+        taken[event["id"]] = record["id"]
+        matched.append({"record": record, "event": event})
+    return matched
 
 
 def mentions(content, repo_name, numbers):
@@ -514,22 +619,15 @@ def mentions(content, repo_name, numbers):
 
 
 # ------------------------------------------------------------- the 4 values
-def hands_value(found, config, ledger, messages, broken, ids):
+def hands_value(found, config, ledger, messages, broken, ids, operations):
     number = found["issue"]["number"]
     events = github_events_of(found, config["approver"], ids)
-    # events that the ledger says the AI did on the owner's account are not hands
-    by_id = {e["id"]: e for e in events}
-    excluded = []
-    for mark in (ledger["ai_marks"] if ledger else []):
-        if mark["contract"] != number:
-            continue
-        if mark["ref"] not in by_id:
-            raise Stop("the ledger marks %r for contract #%d, which is no GitHub event of the owner's "
-                       "account on this contract (the ids are in 'event_ids' of hands and "
-                       "'excluded_as_ai')" % (mark["ref"], number))
-        e = by_id[mark["ref"]]
-        excluded.append({"id": e["id"], "kind": e["kind"], "at": e["at"], "ref": e["ref"],
-                         "note": mark["note"]})
+    # events that a record says the assistant did on the owner's account are not hands
+    numbers = {number} | {p["number"] for p in found["pulls"]}
+    matches = match_ai_operations(number, numbers, config["repo"], events, operations)
+    excluded = [{"id": m["event"]["id"], "operation_id": m["record"]["id"], "kind": m["event"]["kind"],
+                 "at": m["event"]["at"], "ref": m["event"]["ref"], "operation_at": stamp(m["record"]["at"]),
+                 "basis": m["record"]["basis"]} for m in matches]
     events = [e for e in events if e["id"] not in {x["id"] for x in excluded}]
     # the time of a message of the owner's side is the time of the message in the inbox
     entries = []
@@ -891,6 +989,8 @@ def measure(args):
     pulls = github.get("pulls?state=all&per_page=100")
     activity = github.get("activity?per_page=100")
     required, why_unknown = read_required_checks(github, config["branch"])
+    operations_path_shown = args.ai_operations or AI_OPERATIONS_PATH
+    operations, operations_present = read_ai_operations(args.ai_operations or os.path.join(root, AI_OPERATIONS_PATH))
     contracts = []
     for number in args.issues:
         found = fetch_contract(github, number, pulls, activity)
@@ -905,7 +1005,7 @@ def measure(args):
             "issue": number,
             "title": found["issue"].get("title", ""),
             "pulls": [p["number"] for p in found["pulls"]],
-            "hands": hands_value(found, config, ledger, messages, broken, ids),
+            "hands": hands_value(found, config, ledger, messages, broken, ids, operations),
             "duration": duration_value(found, now),
             "reviews": reviews_value(found, root, args.project, config["approver"], ids),
             "ci": ci_value(found, required, why_unknown, ids),
@@ -913,9 +1013,14 @@ def measure(args):
             "start": start_value(root, args.project, number),
             "notes": notes,
         })
+    used = sum(len(c["hands"]["excluded_as_ai"]) for c in contracts)
     return {"schema_version": SCHEMA_VERSION, "rules_version": RULES_VERSION,
             "project": args.project, "repository": config["repo"], "measured_at": stamp(now),
-            "ledger": args.ledger, "contracts": contracts}
+            "ledger": args.ledger,
+            "ai_operations": {"path": operations_path_shown, "present": operations_present,
+                              "records": len(operations), "matched": used,
+                              "not_of_measured_contracts": len(operations) - used},
+            "contracts": contracts}
 
 
 def table(head, rows):
@@ -940,8 +1045,10 @@ def start_line(start):
 
 
 def render(result):
-    out = ["project: %s (%s) / measured at: %s / ledger: %s\n"
-           % (result["project"], result["repository"], result["measured_at"], result["ledger"] or "none")]
+    ops = result["ai_operations"]
+    out = ["project: %s (%s) / measured at: %s / ledger: %s / AI operations: %s\n"
+           % (result["project"], result["repository"], result["measured_at"], result["ledger"] or "none",
+              "%d records, %d matched" % (ops["records"], ops["matched"]) if ops["present"] else "no file")]
     rows = []
     for c in result["contracts"]:
         h, d, r, l = c["hands"], c["duration"], c["reviews"], c["launches"]
@@ -977,8 +1084,8 @@ def render(result):
                              [(i, x["kind"], "%s %s" % (x["source"], x["at"]), x["ref"], x["id"])
                               for i, x in enumerate(h["hands"], 1)]))
         for x in h["excluded_as_ai"]:
-            out.append("- excluded as done by the AI on the owner's account: %s %s %s (%s) %s"
-                       % (x["kind"], x["at"], x["ref"], x["id"], x["note"]))
+            out.append("- excluded as done by the AI on the owner's account: %s %s %s (%s, record %s, basis %s)"
+                       % (x["kind"], x["at"], x["ref"], x["id"], x["operation_id"], x["basis"]))
         for x in h["not_counted"]:
             out.append("- not counted: %s (%s)" % (x["ref"], x["why"]))
         for x in h["boundary"]:
@@ -1015,6 +1122,9 @@ def main(argv):
     parser = argparse.ArgumentParser(prog=NAME, description="measure factory contracts")
     parser.add_argument("--project", default="peak-sim")
     parser.add_argument("--ledger", help="classification of the messages of the owner's side (YAML)")
+    parser.add_argument("--ai-operations", metavar="FILE",
+                        help="records of what the assistant did on the owner's account "
+                             "(default: %s under the root of queue/)" % AI_OPERATIONS_PATH)
     parser.add_argument("--json", action="store_true", help="print JSON instead of tables")
     parser.add_argument("--now", help="time of the measurement (default: the clock)")
     parser.add_argument("--count-hands", metavar="FILE",
