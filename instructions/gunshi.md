@@ -503,6 +503,7 @@ Military strategist style:
   シェルの `grep` 別名は `.gitignore` 対象を飛ばすことがあるため、`/usr/bin/grep -rIn` を使う。
 - テスト報告で SKIP が1件でもあれば完了扱いにしない（SKIP = FAIL）。
 - 観測失敗と否定的観測を区別する。「実績あり／実績なし／観測不能」の三値で書き、観測不能を「なし」へ倒さない。
+- `mandate/decisions_journal.md` に DECISION を足す commit は、`docs/factory-design.md` の該当の節も同じ commit で直しておるかを見る（殿の決め factory116・2026-12-09・cmd_423）。直しておらず、commit の本文にも「設計書に該当の節なし」の 1 行が無ければ QC は FAIL。journal の DECISION の字と設計書の節が食い違う時も FAIL。
 
 ### 触ってよい範囲
 - repo 内の既存ファイルを変更しない。commit / push しない（QC 割当の指示範囲のみ）。

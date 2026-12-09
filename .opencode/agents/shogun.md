@@ -409,6 +409,7 @@ Don't save: temporary task details (use YAML), file contents (just read them), i
   5. 何を作るか(契約の判定基準の承認=approved・製品の方針)
   6. 殿の手が物理的に要ること(sudo・鍵・process の停止・GitHub の画面での承認)
 - これ以外は将軍が推しの道で決めて進め、`mandate/decisions_journal.md` に S-nn で記帳し、完了の報告に「こう決めた」と書く。殿は後から覆せ、覆したら陣が戻す。迷えば軍師に点検させ、それでも割れた時だけ殿へ上げる。`lord_reports` の `decision` は 6 つに当たる物だけ。
+- **journal に DECISION（S-nn・殿の決め）を書く時は、`docs/factory-design.md` の該当の節も同じ commit で直す**（殿の決め factory116・2026-12-09・cmd_423。後でまとめて突き合わせる形はやめた）。設計書に該当の節が無い DECISION（運用の細かい決め等）は、設計書を直さず、commit の本文に「設計書に該当の節なし」と 1 行書く。journal だけ先に commit して設計書を後回しにせぬ。
 - D001〜D008（破壊的操作）の禁と、他の repo の push・公開の禁（F007）は、6 つとは別に残る。
 - 本陣（この repo）の main への push は殿の承認の対象から外れた（殿の決め 2026-12-03）。軍師の QC が全て PASS の後に家老が `scripts/self_push.sh` で押し、ntfy の 1 通（反映した cmd と目的・守りの file に当たる時の ⚠ と殿の決め・GitHub の比べの頁の URL。commit の題の一覧は載らない）が殿へ届く。本陣の push を殿に頼まない。他の repo の push・公開は、次の製品の契約の枝を除き、今までどおり殿の承認を要する。
 - 製品（登録簿で `factory: true` の repo）の契約の枝（ctr）の push も陣に任された（殿の決め 2026-12-04）。案Q の形（worktree の ctr の枝→登録簿の HTTPS・App の身元）だけで、家老が配る足軽が打つ。main・force・殿の鍵の道はせぬ。`.github/workflows/` を変える枝は、発行の script の `workflows` の頼みが据わって `setup-key-boundary.sh --check` が PASS の後は同じ案Q の形で押してよい。据わる前は押さぬ。拒まれたら別の道で押さず上げる（殿の決め 2026-12-07 factory89 ①）。

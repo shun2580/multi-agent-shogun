@@ -16,6 +16,8 @@ GitHub など外部のサービスの使い方は、業界標準のベストプ�
 
 ### 決定済み
 
+- journal に DECISION(殿の決め・将軍の S-nn の決め)を書く時は、この設計書の該当の節も同じ commit で直す(殿の決め factory116、2026-12-09 13:02、journal の同日の DECISION 行、cmd_423)。後でまとめて journal と突き合わせる形はやめる。該当の節が無い DECISION(運用の細かい決め等)は、設計書を直さず、commit の本文に「設計書に該当の節なし」と 1 行書く。journal の DECISION を足す commit が設計書の該当の節を直しておるかは、軍師が QC で見る
+- 基盤の完成の条件は 4 つで、下の「完成の条件」の節に書く(殿の決め factory116、2026-12-09 13:02、cmd_423)
 - コードのレビューはAIに任せる。殿はコードを読まず、判定基準と証拠を見て受け入れを判断する
 - issue作成・ブランチ作成・push・PR作成はエージェントに任せる(製品リポジトリのみ)(2026-12-04 改め: 契約の枝の push は、下の「製品の契約の枝の push を陣に任せる」の項の形で任せた)
 - 必要なのはマルチエージェントではなくマルチコンテキスト(並列のループと、独立したレビュー)
@@ -482,7 +484,7 @@ main(保護) ← ctr-<issue番号>-<短い名前>(契約1件に1本、マージ�
 
 | 数える事 | 決めた数え方(合否はこれ) |
 | --- | --- |
-| Approve とマージ | 同じ PR で 5 分以内に続けば 1 回 |
+| Approve とマージ | 同じ PR で殿が画面に向かう 1 度の座りの中で続けば 1 回(2026-12-09 S-97 で単位を座りに改めた。「5 分以内」は座りを記録から機械で読む時の目安として残す。「完成の条件」の節の数え方) |
 | 代理(画面の Claude)の approved | 「approved」の 1 回に数える |
 | ほかに殿の側が動いた物(push・差し戻し・問いへの決め) | すべて数える。代理の差し戻しも数える |
 | GitHub の上の操作だけの数 | 合否には使わず、参考に併記する |
@@ -668,6 +670,35 @@ V1〜V5 が殿の決めの 3 つの既定の確かめで、V6〜V9 は陣の足�
 - 戻し方: 発行の script が常に `workflows` を頼む版のまま画面で Workflows を No access にすると、製品の `git` の発行(案Q の push)も App に無い権を頼むことになり止まる見込み(無い権を頼んだ時の発行の振る舞いは公式の頁に書かれておらぬ)。ゆえに順は、まず殿が sudo で発行の script を前の版に戻し(打つ 1 行は順 2 で用意する)、その後に画面で No access にする。急ぎで画面を先にした時は、案Q の push が止まるのを承知の上で、続けて前の版に戻す
 - 殿の判断の 6 つ: 付けること(3)は済。画面の承認・V2 と V4 の push と承認・順 4 の sudo は 6。確かめの中身を減らすのは 3
 - 公式の字: "When you add new **repository** or **organization** permissions for an app, each account where the app is installed will need to approve the new permissions." / "If you remove permissions or webhooks from your GitHub App, the changes will take effect immediately."([GitHub App の変更](https://docs.github.com/en/apps/maintaining-github-apps/modifying-a-github-app-registration))、"If your app specifically needs to access or edit Actions files in the `.github/workflows` directory, request the "Workflows" repository permission."([権限の選び方](https://docs.github.com/en/apps/creating-github-apps/registering-a-github-app/choosing-permissions-for-a-github-app))
+
+## 完成の条件
+
+殿の決め factory116(2026-12-09 12:59「それでいいです」、13:02 に受信箱へ。journal の同日の DECISION 行、cmd_423)。基盤(将軍のソフトウェアファクトリー化)が出来たと言える条件は、次の 4 つ全て。いつ満たされたかは、実ファイル・実ログ・GitHub 上の結果で確かめる(エージェントの報告だけで閉じぬ)。段階 1〜9(下の「移行と実装の分担」)は作りの順で、この節は出来上がりの線。
+
+1. 段階 9(portforio-v2)が閉じる。殿の端末の座り・検査が実に落ちる試しを含む
+   - 今の姿(2026-12-09 14 時): cmd_419 で殿の端末の座り待ち(殿が `queue/reports/cmd419_lord_terminal_lines.md` を打つまで、据え付けの script と `config/projects.yaml` は動かさぬ)
+2. factory115 の ①〜④ が入る(殿の決め factory115、2026-12-09 13:00。journal の同日の DECISION 行、cmd_422)
+   - ① 契約と PR の本文の頭に、殿向けの日本語の要約を置く
+   - ② 陣から殿への報告は、平易な日本語で 3 行以内にする
+   - ③ 殿の端末の手を 1 コマンドにまとめる
+   - ④ 契約の `verify:` の command を CI が head で打ち直し、貼った出力と照らす
+   - 今の姿: ①②は cmd_422 で進行中(道具・雛形・書式は入り、審の観点 R1 の字は殿の端末の座りの後)。③④は段階 9 の後に別の cmd で起こす
+3. 外の GitHub App の権の見直しが 1 度済む。Vercel・Zenn Connect 等の導入先が All repositories なら、要る repo だけに絞る案を出す。絞る画面の手は画面の Claude、決めは殿(6 つの 3・6)
+   - 今の姿: 案は出た(`queue/reports/cmd423_github_apps.md` の 4 節)。殿の決め待ち(`lord_reports` の lr_20261209_130833_7926)
+4. 殿が自ら日本語の要約だけを読んで `approved` とマージを行い、各製品(peak-sim・portforio-v2)で契約を 2〜3 件ずつ流す。その間、基盤の直しが要らず、殿の手が契約 1 件あたり 2 回以内に収まる。(4) が通った時、画面の Claude は代わりの承認・マージから降りる
+   - `approved` とマージは殿が押す。契約の中身の当否は殿へ上げぬ(peak-sim は「peak-sim の中身は殿へ上げぬ」の項)。殿が読むのは要約だけで、コードや詳細は読まぬ
+   - 契約の中身は陣が候補を出し、画面の Claude が判じる。目的は基盤の確かめで、peak-sim の改良ではない(殿の命 factory84)
+   - 今の姿: 候補の紙は `queue/reports/cmd423_contract_candidates.md`。まだ流しておらぬ
+
+### 殿の手の数え方(将軍の決め S-97、2026-12-09 13:12、後から殿が覆せる。cmd_423)
+
+(4) の「殿の手が契約 1 件あたり 2 回以内」の数え方。lord_reports の lr_20261209_131002_3467 への答えで、守りは緩めぬ(6 つに当たらぬ)。
+
+- 殿の手は、殿が画面に向かう **1 度の座り**で数える。同じ PR の頁で Approve とマージを続けて行えば **1 回**
+- 契約の `approved` は **別の 1 回**。ゆえに portforio-v2 の契約(持ち主の行 `*` で、殿が Approve もする)も 1 件あたり 2 回で、(4) の 2 回以内に収まる。peak-sim のダークの契約は `approved` だけの 1 回、ライトの契約は 2 回
+- CODEOWNERS・ルールセットは変えぬ。承認の数を減らしたり持ち主の行を外したりはせぬ(守りを緩める側=6 つの 3)
+- 「ハーネスの育成と計測」の数え方(S-81 の表)の「5 分以内」は、この座りを記録から機械で読む目安として残す。基盤の手(sudo・App の導入先・ルールセット)を契約の数に入れぬ読みも今のまま
+- 経緯: 候補の紙 `queue/reports/cmd423_contract_candidates.md` の 6 節。数えの文字どおりでは portforio-v2 は 3 回(approved・Approve・マージ)で (4) を満たせなかったため、読みを決めた
 
 ## 移行と実装の分担
 
