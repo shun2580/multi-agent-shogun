@@ -28,6 +28,26 @@ in `docs/factory/stage7-metrics.md`. The ids that point at one event (an AI revi
 round, a CI run, a manual intervention) are the event ids defined in that page. A value
 that cannot be read is the string `"不明"` or `"?"`, never `0`.
 
+The inputs of the "fixes after merge" measure are in the `merged_pulls` block of each
+contract (one row per merged pull request): the merge method (`auto` or `human`), the
+commit of the dark-merge rules that was in force at the time of the merge, the category
+of the change with a mark that says whether that category was one the unattended merge
+used or only a candidate, the reverts and the later fix contracts that point at the pull
+request, with the times. Two inputs behind them live in the contracts themselves and in
+the dark merge ledger:
+
+- Each contract has a required field `fixes_pr` in its YAML block: a list of positive
+  integers, the pull requests the contract fixes or reverts (`[]` when it fixes none).
+  Contracts filed before the field was required have none, and the tool does not add
+  it afterwards: for those pull requests the reverts and fixes are `"不明"`.
+- The categories are defined by the rules file of the dark merge
+  (`scripts/factory/dark-rules.yaml`, key `categories`), not by the tool. A category is
+  either used by the unattended merge (`dark: true`) or only a candidate
+  (`dark: false`); a candidate is shown in the output and never widens what is merged.
+  The dark merge ledger (`mandate/dark_ledger.yaml`) keeps the category and the rules
+  commit of each new record; records made before that carry neither and read as
+  `"不明"`.
+
 ## 3. Manual classification ledger
 
 Some events cannot be assigned to a stage by a machine. A person records the cause stage
@@ -59,6 +79,16 @@ here, one entry per event.
   `2026-01-31T09:30:00+09:00`.
 - `null` (the value now) means the owner has not decided yet. The aggregation tool must
   not invent a start in that case. Only the owner of the repository decides this value.
+- The start is the day the screen assistant stops approving and merging on the owner's
+  behalf (the day the last foundation stage is closed and the owner starts approving and
+  merging alone). The owner tells the date at that time, and the value stays `null`
+  until then; nobody else fills it in. The day the improvement records began to be used
+  is not taken as the start, because before the owner's own operations begin the
+  operations of a person and of the assistant on the same account are mixed.
+- Every contract filed from that day on has `fixes_pr` (the field became required
+  earlier), so inside the period the reverts and fixes of a merged pull request are
+  never `"不明"` for the reason that the field is missing. The older contracts are not
+  rewritten; their pull requests keep `"不明"`.
 
 ## 5. Decisions in the lord report ledger
 
