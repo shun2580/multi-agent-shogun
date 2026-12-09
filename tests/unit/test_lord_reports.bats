@@ -13,7 +13,9 @@ setup() {
 add() {
   local body="$3"
   [[ "$body" == *$'\n'* ]] || body+=$'\nなし'
-  printf '%s\n' "$body" | bash "$SCRIPT" append --cmd="$1" --kind="$2"
+  local extra=()
+  [ "$2" = decision ] && extra=(--contracts= --stage=other)  # decision は contracts・stage が要る(欄の試験は test_lord_reports_fields.bats)
+  printf '%s\n' "$body" | bash "$SCRIPT" append --cmd="$1" --kind="$2" "${extra[@]}"
 }
 
 @test "append: ファイルが無くても作り、id を lr_<日付>_<時刻>_<乱4桁> で1行返す" {
@@ -168,7 +170,7 @@ EOF
 
 @test "本文の複数行・コロン・引用符・記号がそのまま往復する" {
   body=$'結論: 「決めてほしい」\n  - 案A: "quoted" と '"'"'single'"'"' - ハイフン\n\n#コメント風 key: value | パイプ > 山括弧 & 記号 {braces} [brackets]'
-  id="$(printf '%s\n' "$body" | bash "$SCRIPT" append --cmd=test_lr_c --kind=decision)"
+  id="$(printf '%s\n' "$body" | bash "$SCRIPT" append --cmd=test_lr_c --kind=decision --contracts= --stage=other)"
   python3 - "$LORD_REPORTS_FILE" "$id" "$body" <<'EOF'
 import sys, yaml
 reports = yaml.safe_load(open(sys.argv[1]))["reports"]

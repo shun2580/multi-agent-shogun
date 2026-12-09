@@ -11,7 +11,9 @@ setup() {
 
 # put <kind> <本文> — append して status と出力(stdout+stderr)を run に残す
 put() {
-  run bash -c 'printf "%s\n" "$2" | bash "$0" append --cmd=cmd_t --kind="$1" 2>&1' "$SCRIPT" "$1" "$2"
+  local extra=""
+  [ "$1" = decision ] && extra="--contracts= --stage=other"
+  run bash -c 'printf "%s\n" "$2" | bash "$0" append --cmd=cmd_t --kind="$1" $3 2>&1' "$SCRIPT" "$1" "$2" "$extra"
 }
 
 ok() {

@@ -235,10 +235,10 @@ EOF
 }
 
 @test "append: --close-on は省けば done・result に付ければ exit 2・知らぬ値は exit 2" {
-  d="$(printf '済んだ。\nなし\n' | lr append --cmd=c --kind=decision)"
+  d="$(printf '済んだ。\nなし\n' | lr append --cmd=c --kind=decision --contracts= --stage=other)"
   [ "$(field "$d" close_on)" = done ]
   [ -z "$(field "$d" answered_at)" ]
-  a="$(printf '済んだ。\nなし\n' | lr append --cmd=c --kind=decision --close-on=answer)"
+  a="$(printf '済んだ。\nなし\n' | lr append --cmd=c --kind=decision --contracts= --stage=other --close-on=answer)"
   [ "$(field "$a" close_on)" = answer ]
   r="$(printf '済んだ。\nなし\n' | lr append --cmd=c --kind=result)"
   [ "$(field "$r" close_on)" = "<欄なし>" ]
@@ -246,7 +246,7 @@ EOF
   cp "$LORD_REPORTS_FILE" "$BATS_TEST_TMPDIR/orig"
   run bash -c "printf '済んだ。\nなし\n' | bash '$SCRIPT' append --cmd=c --kind=result --close-on=done"
   [ "$status" -eq 2 ]
-  run bash -c "printf '済んだ。\nなし\n' | bash '$SCRIPT' append --cmd=c --kind=decision --close-on=later"
+  run bash -c "printf '済んだ。\nなし\n' | bash '$SCRIPT' append --cmd=c --kind=decision --contracts= --stage=other --close-on=later"
   [ "$status" -eq 2 ]
   cmp "$LORD_REPORTS_FILE" "$BATS_TEST_TMPDIR/orig"
 }
@@ -415,7 +415,7 @@ $B は帰宅の後。待て。
 
 @test "append --supersedes は旧を閉じ新を開く(開きの数は変わらぬ)" {
   mk "$A" decision done
-  n="$(printf '頼み直し\nなし\n' | lr append --cmd=c --kind=decision --supersedes="$A")"
+  n="$(printf '頼み直し\nなし\n' | lr append --cmd=c --kind=decision --contracts= --stage=other --supersedes="$A")"
   [ "$(open_ids)" = "$n " ]
   [ "$(field "$A" answered_by)" = superseded ]
   [ "$(field "$A" answer_source)" = "$n" ]
@@ -428,12 +428,12 @@ $B は帰宅の後。待て。
   mk "$C" decision done 2026-12-08T10:00:00+09:00
   cp "$LORD_REPORTS_FILE" "$BATS_TEST_TMPDIR/orig"
   for old in lr_20990101_000000_9999 "$B" "$C"; do
-    run bash -c "printf '済んだ。\nなし\n' | bash '$SCRIPT' append --cmd=c --kind=decision --supersedes=$old"
+    run bash -c "printf '済んだ。\nなし\n' | bash '$SCRIPT' append --cmd=c --kind=decision --contracts= --stage=other --supersedes=$old"
     [ "$status" -eq 1 ] || { echo "$old: $status"; false; }
   done
   run bash -c "printf '済んだ。\nなし\n' | bash '$SCRIPT' append --cmd=c --kind=result --supersedes=$A"
   [ "$status" -eq 2 ]
-  run bash -c "printf '済んだ。\nなし\n' | bash '$SCRIPT' append --cmd=c --kind=decision --supersedes=$A --supersedes=$C"
+  run bash -c "printf '済んだ。\nなし\n' | bash '$SCRIPT' append --cmd=c --kind=decision --contracts= --stage=other --supersedes=$A --supersedes=$C"
   [ "$status" -eq 2 ]
   cmp "$LORD_REPORTS_FILE" "$BATS_TEST_TMPDIR/orig"
 }
@@ -519,8 +519,8 @@ EOF
   mkdash
   lr open
   grep -qx '（なし）' "$DASH"
-  d="$(printf '%s\n' $'新しい頼み\nなし' | lr append --cmd=cmd_9 --kind=decision)"
-  grep -qF "【cmd_9】新しい頼み(" "$DASH"
+  d="$(printf '%s\n' $'新しい頼み\nなし' | lr append --cmd=c9 --kind=decision --contracts= --stage=other)"
+  grep -qF "【c9】新しい頼み(" "$DASH"
   lr answered "$d" --by=shogun --note=x
   grep -qx '（なし）' "$DASH"
   [ "$(grep -c "$d" "$DASH")" -eq 0 ]

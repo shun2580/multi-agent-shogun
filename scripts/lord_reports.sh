@@ -11,9 +11,20 @@
 #
 # 使い方:
 #   bash scripts/lord_reports.sh append --cmd=<id> --kind=decision|result
-#                                [--close-on=answer|done] [--supersedes=<旧 lr>]   (本文は標準入力)
+#                                [--close-on=answer|done] [--supersedes=<旧 lr>]
+#                                [--contracts=<製品 id>#<n>[,<製品 id>#<n>...] --stage=<工程の key>]   (本文は標準入力)
 #       新しい id を標準出力へ1行。status: unread で末尾に足す。(家老が使う)
 #       例: printf '%s\n' "結論: ..." | bash scripts/lord_reports.sh append --cmd=cmd_274 --kind=result
+#       例: printf '%s\n' "$BODY" | bash scripts/lord_reports.sh append --cmd=<id> --kind=decision \
+#                --close-on=answer --contracts=peak-sim#48 --stage=ci
+#       --contracts  decision では必須(集計の入力)。どの契約(製品の issue)の件かを「<製品 id>#<issue 番号>」の並び
+#                    (コンマ区切り)で書く。契約に依らぬ件は空の並びを明に `--contracts=` と書く。
+#                    製品 id は英数字・. _ - (先頭は英数字)、issue 番号は 1 以上の整数。同じ契約を 2 度書かぬ。
+#       --stage      decision では必須。上げた時点の工程。値は 5 つの key のどれか: task_description(タスクの記述)・
+#                    ai_review(AI レビュー)・ci・agent_implementation(エージェントの実装)・other。
+#                    前の 4 つは mandate/improvements/ の記録 file の stages の key と同じ字(集計で突き合わせる)。
+#       欠け・形の誤り(`<製品 id>#<n>` でない・知らぬ stage・同じ契約の重ね)は台帳に書かず exit 1 と
+#       標準エラーに `ERROR: …` を 1 行。--supersedes の新しい件にも同じく必須。result には付けられぬ(付ければ exit 2)。
 #       本文は末尾の空白・改行を除いて改行1つで保存する。空の本文は拒む(exit 2)。
 #       本文は殿が読む字ゆえ、書く前に様式を検める(下の「殿への字の様式」)。外れれば何も書かず exit 1 と
 #       標準エラーに `ERROR: …` を 1 行(どの決まりに外れたか)。
@@ -71,13 +82,17 @@
 #     status: unread                   # unread | told
 #     created_at: '2026-11-09T19:05:00+09:00'
 #     told_at: ''
-#     close_on: done                   # ここから 5 欄は decision だけ
+#     close_on: done                   # ここから 7 欄は decision だけ
+#     contracts: [peak-sim#48]         # 対象の契約「<製品 id>#<issue 番号>」の並び。契約に依らぬ件は []
+#     stage: ci                        # 上げた時点の工程: task_description|ai_review|ci|agent_implementation|other
 #     answered_at: ''                  # 空・欄の欠け=開き
 #     answered_by: ''                  # lord_inbox | shogun | karo | superseded | migration
 #     answer_source: ''                # lord_inbox=殿の文の id / superseded=新しい lr の id
 #     answer_note: ''
 #     body: |
 #       (様式の本文)
+#   contracts と stage は集計の入力。これらが無い古い件(欄の追加より前の記録)は直さず、読む側は contracts・stage が
+#   「不明」の件として扱う。読み系(unread・open・pending・answered・sweep・dashboard の塊)はこの 2 欄を見ぬ。
 #
 # dashboard の🚨の塊:
 #   <台帳の dir>/../dashboard.md に下の 2 行の印が 1 つずつ在る時だけ、その間を開きの件で作り直す。
@@ -137,6 +152,9 @@ ID_RE = re.compile(r"(?<![A-Za-z0-9_])lr_[0-9]{8}_[0-9]{6}_[0-9]{4}(?![A-Za-z0-9
 # 殿への字の様式(cmd_422)。append が本文を書く前に当てる閉じた一覧。変える時は試験も揃える。
 MAX_LINES = 3
 MAX_CHARS = 400
+# decision の欄 contracts・stage(集計の入力)。stage の前の 4 つは mandate/improvements/ の記録 file の stages の key と同じ字。変える時は試験も揃える。
+STAGES = ("task_description", "ai_review", "ci", "agent_implementation", "other")
+CONTRACT_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*#[1-9][0-9]*$")
 # 文末・読点の前(「〜ぬ」「〜候」「〜たし」を文末と読点の前だけで見るための先読み)。
 _END = r"(?=$|[。、，．！？!?）)」』\s])"
 _JA = "ぁ-んァ-ヶ一-龥"
@@ -565,14 +583,39 @@ def format_error(body):
     return None
 
 
+def fields_error(contracts_raw, stage):
+    """decision の欄 contracts・stage の検め。外れたら ERROR: 付きの 1 行、通れば None。
+    contracts_raw は --contracts の値(無ければ None。空の並びは "")。"""
+    if contracts_raw is None:
+        return "ERROR: decision には --contracts=<製品 id>#<issue 番号>[,...] が要る(契約に依らぬ件は空の並びを明に --contracts= と書く)"
+    if stage is None:
+        return "ERROR: decision には --stage=<%s> が要る" % "|".join(STAGES)
+    if stage not in STAGES:
+        return "ERROR: --stage は %s のどれか(今 %r)" % ("|".join(STAGES), stage)
+    if contracts_raw.strip():
+        items = [x.strip() for x in contracts_raw.split(",")]
+        for x in items:
+            if not CONTRACT_RE.match(x):
+                return "ERROR: --contracts の「%s」は <製品 id>#<issue 番号> の形でない(例 peak-sim#48)" % x
+        if len(set(items)) != len(items):
+            return "ERROR: --contracts に同じ契約が重なっている: %s" % contracts_raw.strip()
+    return None
+
+
+def parse_contracts(raw):
+    return [x.strip() for x in raw.split(",")] if raw.strip() else []
+
+
 def cmd_append(args):
-    pos, opts = parse("append", args, ("--cmd", "--kind", "--close-on", "--supersedes"))
+    pos, opts = parse("append", args, ("--cmd", "--kind", "--close-on", "--supersedes", "--contracts", "--stage"))
     if pos:
         die(2, "append: 不明な引数: %s" % pos[0])
     cmd = opts.get("--cmd", [None])[-1]
     kind = opts.get("--kind", [None])[-1]
     close_on = opts.get("--close-on", [None])[-1]
     olds = opts.get("--supersedes", [])
+    contracts_raw = opts.get("--contracts", [None])[-1]
+    stage = opts.get("--stage", [None])[-1]
     if not cmd:
         die(2, "append: --cmd=<id> が要る")
     if kind not in KIND_RANK:
@@ -581,9 +624,17 @@ def cmd_append(args):
         die(2, "append: --close-on=answer|done は decision だけ")
     if olds and (kind != "decision" or len(olds) != 1 or not olds[0]):
         die(2, "append: --supersedes=<旧 lr> は decision だけ・1 つ")
+    if kind != "decision" and (contracts_raw is not None or stage is not None):
+        die(2, "append: --contracts・--stage は decision だけ")
+    if len(opts.get("--contracts", [])) > 1 or len(opts.get("--stage", [])) > 1:
+        die(2, "append: --contracts・--stage は 1 回ずつ")
     body = sys.stdin.read().rstrip()
     if not body.strip():
         die(2, "append: 本文(標準入力)が空")
+    bad = fields_error(contracts_raw, stage) if kind == "decision" else None
+    if bad:
+        sys.stderr.write(bad + "\n")
+        sys.exit(1)
     bad = format_error(body)
     if bad:
         sys.stderr.write(bad + "\n")
@@ -606,8 +657,8 @@ def cmd_append(args):
         new = {"id": rid, "cmd": cmd, "kind": kind, "status": "unread",
                "created_at": t.isoformat(), "told_at": ""}
         if kind == "decision":
-            new.update(close_on=close_on or "done", answered_at="", answered_by="",
-                       answer_source="", answer_note="")
+            new.update(close_on=close_on or "done", contracts=parse_contracts(contracts_raw), stage=stage,
+                       answered_at="", answered_by="", answer_source="", answer_note="")
         new["body"] = body
         reports.append(new)
         if old is not None:
