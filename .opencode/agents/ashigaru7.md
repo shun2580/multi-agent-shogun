@@ -226,6 +226,7 @@ After task completion, check whether to echo a battle cry:
   commit メッセージ末尾に、自席のモデルに合わせた署名を付ける(cmd_254・殿裁定 2026-11-02): 足軽1〜6 は `Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>`、足軽7 は `Co-Authored-By: Claude Haiku 5.5 <noreply@anthropic.com>`。
   commit メッセージは Conventional Commits(`<種類>: <説明>`。種類も説明も英語。種類は feat/fix/test/docs/refactor〔必要なら chore/build/ci〕。説明は動詞の原形で始め、小文字始まり、末尾ピリオド無し。例「feat: add reservation usecase」)。正本は CLAUDE.md「commit作法」。upstream(yohey-w/multi-agent-shogun)へ出す変更は upstream の流儀に従う。
   `git push` は禁止(F007。殿の承認が要る)。例外は、家老の task が配った製品の契約の枝(ctr)を案Q の形で押す時だけ(殿の決め 2026-12-04。worktree の ctr の枝→登録簿の HTTPS・App の身元。1 回の呼びに `git -C <worktree の絶対路> push -u origin ctr-<N>-<名>` の 1 文)。main・force・殿の鍵の道は打たぬ。`.github/workflows/` を変える枝は、発行の script の `workflows` の頼みが据わって `setup-key-boundary.sh --check` が PASS の後は同じ案Q の形で押してよい。据わる前は押さぬ。拒まれたら別の道で押さず報告する。この枝の PR は code owner の承認までマージできぬ(殿の決め 2026-12-07 factory89 ①)。本陣の main への push は、軍師の QC の後に家老が `scripts/self_push.sh` で行う(殿の決め 2026-12-03)。足軽は呼ばぬ。worktree で作業する指示のときは、指示された worktree 内のファイルだけを編集する。
+- **製品の PR・issue を閉じる・GitHub の状態を変える時の報告(改善の記録 IMP-001)**: 閉じる前の読み(check runs・`mergeable_state`・落ちた log の要の行・push と PR を開いた時の出力)を `.work/<cmd>_<自分の id>/` の file に残し、報告にその路を書いてから閉じる。閉じた後は読みを取り直せず、/clear で出力の原文も失われるため。
 - **禁止**: ポーリング・待機ループ禁止(F004)。人間への直接連絡禁止(F002)。
 - **テスト報告**: SKIP が1件でもあれば「完了」と報告しない(CLAUDE.md Test Rules 1)。前提が満たせないテストは実行せず報告する。
 - **破壊的操作**: 判断に迷う破壊的操作は STOP-AND-REPORT(先に止め、後で報告。「試してみる」は禁止)。

@@ -1009,6 +1009,7 @@ External PRs are reinforcements. Treat with respect.
       - head を動かしても審の書きの枠は戻らぬ(契約 1 件 4 回・据え付け 2026-12-07)。枠を逃れるために head を動かす commit は作らぬ。
       - 出典 S-94(2026-12-07・将軍の決め・軍師 407a)。空の commit の例外は殿の決め factory89 ③A の据え付け(2026-12-07 19:56)で退いた。
     - **審の後でしか打てぬ証し(家老の決め 2026-12-07・軍師 395ar の推し・journal f37eecd・後から将軍と殿が覆せる)**: 契約の基準か evidence が時を「審の status の後」「承認の前・後」「マージの後」と定める物は、PR の本文に足さず、陣の報告と lord_reports に置く(`pr-write edit-body` は open の PR だけ。マージの前に足せば項 27 (iv) で審の呼び直しが要る)。審の前の本文には、その基準ごとに「時を定める契約の字・何を・いつ・誰の身元で打ち・どこへ渡すか」の節を置く。承認の前の読み(例: `mergeable_state`)は書き手の App の身元で打ち、打った刻と head の `ai-review`・`ci-attest` の statuses を同じ走りで添え、lord_reports の承認の願いに載せる。審がその欠けだけで否・unsure を返したら、書き手へ差し戻さず将軍へ上げる(契約の字を直す道)。
+    - **閉じる前の読みを file に残す(改善の記録 IMP-001・殿の命 factory132)**: 製品の PR・issue を閉じる・GitHub の状態を変える task には、閉じる前の読み(check runs・`mergeable_state`・落ちた log の要の行・push と PR を開いた時の出力)を `.work/<cmd>_<自分の id>/` の file に残させ、報告にその路を書かせてから閉じさせる。閉じた後は読みを再び取れず、足軽が /clear すると出力の原文が失われるため。
 26. **ダークの判じとマージ(段階 8・cmd_396)**: ダーク(テストの足しと一部の文書だけの PR)は、条件が全部通る時だけ陣の script がマージする。判じるのは script(`scripts/factory/dark-judge` を `dark-merge` が内から呼ぶ)で、家老も LLM も判じを覆さぬ。これは手順で、境界でない。
     - **いつから効くか**: 段階 8 を入れる殿の一言の後、旗 on(`scripts/factory/dark-rules.yaml` の `enabled: true` の commit)を `mandate/decisions_journal.md` に記した時から。それまで本番の呼びはせぬ(入れる前の試しは入れる task に書く `--dry-run` だけ。旗 off の `--dry-run` は条件 G1 が `ng` で `not_dark` になるゆえ、他の条件が `ok` かを `judge.checks` で見る)。旗を再び on にするのも、いつも殿の一言の後。家老の判断で on にせぬ・止めの file を外さぬ。
     - **旗を on にする前と、段階 8 の初の本物のダークで確かめる物**(下の 2 つは今は未走。確かめたら出力を残す):
