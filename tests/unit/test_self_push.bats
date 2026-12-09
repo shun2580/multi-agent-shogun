@@ -7,6 +7,7 @@
 #   words  : a fake word list and a fake secrets file under a fake HOME
 #   guards : a small guard list written into the fake base (one test reads the repository's own)
 #   cmds   : a small cmd list (queue/) written into the fake base, for the improvement trailer check
+#   records: the real record checker is copied into the fake base; records are written by the tests
 # Nothing talks to GitHub or ntfy, and the user's own git config and word list are not used.
 
 setup_file() {
@@ -90,7 +91,7 @@ mk_fake_base() {
         "$BASE/secure" "$BASE/guarded" "$BASE/free"
     local f
     for f in scripts/self_push.sh scripts/factory/git-credential-shogun-factory scripts/githooks/pre-push \
-             scripts/githooks/common/pre-push scripts/githooks/common/leak_gate.py; do
+             scripts/githooks/common/pre-push scripts/githooks/common/leak_gate.py scripts/check_improvements.py; do
         cp -p "$PROJECT_ROOT/$f" "$BASE/$f"
     done
     cat > "$BASE/scripts/ntfy.sh" <<'EOF'
@@ -834,7 +835,30 @@ drop_entry() { # pattern: removes its line from the list in the working tree
 
 # ---- improvement trailers ----
 
-commit_trailers() { # title trailer... (an empty commit whose message ends with the given Improvement trailers)
+# a valid record file of the given id, staged (the format is in mandate/improvements/README.md)
+write_record() { # id [raw file content: given, it replaces the valid one]
+    local id="$1" content="${2-}"
+    mkdir -p "$BASE/mandate/improvements"
+    if [ -z "$content" ]; then
+        content="$(printf -- '---\nid: %s\nstages:\n  - ci\npurpose: A record for the tests.\ncmds:\n  - %s\neffective_at:\neffective_basis:\n---\n\nBody.\n' "$id" "$C0")"
+    fi
+    printf '%s\n' "${content//\{c0\}/$C0}" > "$BASE/mandate/improvements/$id.md"
+    git -C "$BASE" add "mandate/improvements/$id.md"
+}
+
+# an empty commit whose message ends with the given Improvement trailers; the same commit adds the
+# valid record of each id that is well formed (as a real improvement would carry it)
+commit_trailers() { # title trailer...
+    local title="$1" t
+    shift
+    for t in "$@"; do
+        [[ "$t" =~ ^IMP-[0-9]{3}$ ]] && [ ! -e "$BASE/mandate/improvements/$t.md" ] && write_record "$t"
+    done
+    commit_trailers_bare "$title" "$@"
+}
+
+# the same without any record file
+commit_trailers_bare() { # title trailer...
     local title="$1" args=() t
     shift
     for t in "$@"; do args+=(--trailer "Improvement: $t"); done
@@ -1000,6 +1024,7 @@ assert_improvement_stop() { # text-that-must-appear...
 
 @test "improvement: the key of the trailer is matched without regard to case" {
     write_cmds queue/shogun_to_karo.yaml $'- {id: {c0}, improvements: [IMP-012]}\n'
+    write_record IMP-012
     git -C "$BASE" commit -q --allow-empty -m "docs: lower case key" --trailer "improvement: IMP-012"
     self_push
     [ "$status" -eq 0 ]
@@ -1060,4 +1085,235 @@ assert_improvement_stop() { # text-that-must-appear...
     /usr/bin/grep -qF '| 5 |' "$PROJECT_ROOT/docs/factory/self-push.md"
     /usr/bin/grep -q 'improvements:' "$PROJECT_ROOT/docs/factory/self-push.md"
     /usr/bin/grep -qF 'Improvement: IMP-' "$PROJECT_ROOT/docs/factory/self-push.md"
+}
+
+# ---- improvement records (the record checker is run on the tree of the commit to push) ----
+
+# a stop of the record check: exit 5, the reason on stderr, nothing pushed, sent or issued, and no
+# later step ran; the same for a dry-run
+assert_record_stop() { # text-that-must-appear...
+    local dry want
+    for dry in "" --dry-run; do
+        self_push ${dry:+"$dry"}
+        printf 'dry=%s status=%s\n%s\n' "$dry" "$status" "$output"
+        [ "$status" -eq 5 ]
+        [[ "$output" == *"ERROR: "* ]]
+        for want in "$@"; do [[ "$output" == *"$want"* ]]; done
+        [[ "$output" != *"leak gate"* ]]
+        [[ "$output" != *"notice (not sent)"* ]]
+        assert_nothing_sent
+    done
+    [[ "$output" == *"dry-run: a real run would be refused (improvement record check, exit 5"* ]]
+}
+
+# a stop that is not a verdict: the check could not run (exit 1)
+assert_record_cannot_run() { # text-that-must-appear...
+    local dry want
+    for dry in "" --dry-run; do
+        self_push ${dry:+"$dry"}
+        printf 'dry=%s status=%s\n%s\n' "$dry" "$status" "$output"
+        [ "$status" -eq 1 ]
+        [[ "$output" == *"refused: the improvement record check could not run"* ]]
+        for want in "$@"; do [[ "$output" == *"$want"* ]]; done
+        [[ "$output" != *"notice (not sent)"* ]]
+        assert_nothing_sent
+    done
+}
+
+commit_record_files() { # title
+    git -C "$BASE" commit -q -m "$1"
+}
+
+@test "records: no directory is fine, and the dry run says what was checked" {
+    add_commit "feat: add first thing"
+    self_push --dry-run
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"check: ok — improvement records: OK: 0 improvement records (directory not found: mandate/improvements)"* ]]
+    self_push
+    [ "$status" -eq 0 ]
+    [ "$(remote_tip)" = "$(local_tip)" ]
+    assert_notice
+}
+
+@test "records: a directory without a record is fine" {
+    mkdir -p "$BASE/mandate/improvements"
+    printf 'about the records\n' > "$BASE/mandate/improvements/README.md"
+    git -C "$BASE" add mandate/improvements/README.md
+    commit_record_files "docs: add the readme"
+    self_push --dry-run
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"improvement records: OK: 0 improvement records (no IMP-*.md files in mandate/improvements)"* ]]
+}
+
+@test "records: valid records pass, a real run pushes and notifies" {
+    write_record IMP-001
+    write_record IMP-002
+    commit_record_files "docs: add two records"
+    self_push --dry-run
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"check: ok — improvement records: OK: 2 improvement records"* ]]
+    assert_nothing_sent
+    self_push
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ "$(remote_tip)" = "$(local_tip)" ]
+    assert_notice
+}
+
+@test "records: a record outside the format stops with exit 5 and the checker's ERROR line, before the leak gate" {
+    write_record IMP-001 $'---\nid: IMP-001\nstages:\n  - ci\ncmds:\n  - {c0}\n---\nno purpose, no times'
+    echo "here is zzforbiddenword in a file" > "$BASE/work.txt"
+    git -C "$BASE" add work.txt
+    commit_record_files "docs: add a broken record"
+    assert_record_stop "ERROR: mandate/improvements/IMP-001.md: missing field: purpose" \
+        "mandate/improvements/IMP-001.md: missing field: effective_at"
+    [ "$(tracking_tip)" = "$SEED" ]
+}
+
+@test "records: every problem is listed, and a valid record next to a broken one is not named" {
+    write_record IMP-001
+    write_record IMP-002 $'---\nid: IMP-009\nstages:\n  - nowhere\npurpose: x\ncmds:\n  - {c0}\neffective_at:\neffective_basis:\n---'
+    commit_record_files "docs: add records"
+    assert_record_stop "IMP-002.md: id IMP-009 does not match the file name IMP-002.md" \
+        "IMP-002.md: unknown stage 'nowhere'"
+    [[ "$output" != *"IMP-001.md"* ]]
+}
+
+@test "records: a duplicate id and a bad file name are stopped" {
+    write_record IMP-001
+    cp "$BASE/mandate/improvements/IMP-001.md" "$BASE/mandate/improvements/IMP-5.md"
+    git -C "$BASE" add mandate/improvements/IMP-5.md
+    commit_record_files "docs: add a badly named record"
+    assert_record_stop "IMP-5.md: file name must be IMP-<3 digits>.md"
+}
+
+@test "records: a record that is a symbolic link is stopped" {
+    mkdir -p "$BASE/mandate/improvements"
+    write_record IMP-001
+    ln -s IMP-001.md "$BASE/mandate/improvements/IMP-002.md"
+    git -C "$BASE" add mandate/improvements/IMP-002.md
+    commit_record_files "docs: add a link"
+    assert_record_stop "ERROR: mandate/improvements/IMP-002.md: not a regular file with a plain name"
+}
+
+@test "records: the commit to push is judged, not the working tree" {
+    write_record IMP-001
+    commit_record_files "docs: add a good record"
+    # a broken copy left in the working tree is not what is pushed
+    printf 'garbage\n' > "$BASE/mandate/improvements/IMP-001.md"
+    self_push
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ "$(remote_tip)" = "$(local_tip)" ]
+}
+
+@test "records: a fix that is only in the working tree does not help" {
+    write_record IMP-001 'garbage'
+    commit_record_files "docs: add a bad record"
+    write_record IMP-001
+    git -C "$BASE" reset -q mandate/improvements/IMP-001.md
+    assert_record_stop "IMP-001.md: front matter is missing"
+}
+
+@test "records: a trailer whose record file is not in the commit stops, naming the id" {
+    write_cmds queue/shogun_to_karo.yaml $'- {id: {c0}, improvements: [IMP-012]}\n'
+    commit_trailers_bare "docs: note the improvement" IMP-012
+    assert_record_stop 'ERROR: improvement record missing: the range has the trailer "Improvement: IMP-012"' \
+        "mandate/improvements/IMP-012.md is not a file of the commit to push"
+    [[ "$output" != *"improvement trailer missing"* ]]
+}
+
+@test "records: the trailer of a cmd-less improvement also needs its record" {
+    # no cmd lists it, but the range carries the trailer
+    commit_trailers_bare "docs: note an improvement" IMP-031
+    assert_record_stop "mandate/improvements/IMP-031.md is not a file of the commit to push"
+}
+
+@test "records: with the record in the same range, the trailer passes and the dry run names the ids" {
+    write_cmds queue/shogun_to_karo.yaml $'- {id: {c0}, improvements: [IMP-012, IMP-013]}\n'
+    commit_trailers_bare "docs: note the improvements" IMP-012 IMP-013
+    write_record IMP-012
+    commit_record_files "docs: add one record"
+    assert_record_stop "IMP-013.md is not a file of the commit to push"
+    [[ "$output" != *"IMP-012.md is not"* ]]
+    write_record IMP-013
+    commit_record_files "docs: add the other record"
+    self_push --dry-run
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"check: ok — improvement records: OK: 2 improvement records; every trailer of the range has its record: IMP-012, IMP-013"* ]]
+    self_push
+    [ "$status" -eq 0 ]
+    [ "$(remote_tip)" = "$(local_tip)" ]
+}
+
+@test "records: a record pushed earlier still counts for a later trailer" {
+    write_cmds queue/shogun_to_karo.yaml $'- {id: {c0}, improvements: [IMP-012]}\n- {id: {c1}, status: in_progress}\n'
+    write_record IMP-012
+    commit_record_files "docs: add the record first"
+    self_push_raw --cmd=${C1} --purpose="先の分"
+    [ "$status" -eq 0 ]
+    commit_trailers_bare "docs: note the improvement" IMP-012
+    SEED="$(remote_tip)"
+    self_push
+    echo "$output"
+    [ "$status" -eq 0 ]
+}
+
+@test "records: the trailer check comes first, so a missing trailer is reported alone" {
+    write_cmds queue/shogun_to_karo.yaml $'- {id: {c0}, improvements: [IMP-012]}\n'
+    write_record IMP-001 'garbage'
+    commit_record_files "docs: add a bad record"
+    self_push
+    [ "$status" -eq 5 ]
+    [[ "$output" == *"improvement trailer missing"* ]]
+    [[ "$output" != *"IMP-001.md"* ]]
+}
+
+@test "records: a checker that the commit does not hold cannot run, and stops (not a pass)" {
+    git -C "$BASE" rm -q scripts/check_improvements.py
+    commit_record_files "refactor: remove the checker"
+    assert_record_cannot_run "scripts/check_improvements.py is not in the commit to push as a regular file"
+}
+
+@test "records: a checker that ends with another status than 0 or 1 stops (not a pass)" {
+    printf 'import sys\nsys.exit(2)\n' > "$BASE/scripts/check_improvements.py"
+    git -C "$BASE" add scripts/check_improvements.py
+    commit_record_files "refactor: break the checker"
+    assert_record_cannot_run "the checker ended with status 2"
+}
+
+@test "records: a checker that fails with status 1 and no ERROR line still stops, with a line of its own" {
+    printf 'raise SystemExit("boom")\n' > "$BASE/scripts/check_improvements.py"
+    git -C "$BASE" add scripts/check_improvements.py
+    commit_record_files "refactor: break the checker"
+    assert_record_stop "ERROR: improvement record check: the checker ended with status 1 without an ERROR line"
+}
+
+@test "records: the checker of the commit is the one that runs" {
+    printf 'print("ERROR: from the committed checker")\nraise SystemExit(1)\n' > "$BASE/scripts/check_improvements.py"
+    git -C "$BASE" add scripts/check_improvements.py
+    commit_record_files "refactor: change the checker"
+    assert_record_stop "ERROR: from the committed checker"
+}
+
+@test "records: nothing to push ends with exit 0 and without the check" {
+    write_record IMP-001 'garbage'
+    commit_record_files "docs: add a bad record"
+    git -C "$BASE" push -q "$BARE" main:main
+    git -C "$BASE" update-ref refs/remotes/origin/main main
+    SEED="$(remote_tip)"
+    self_push
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"nothing to push"* ]]
+}
+
+@test "records: the header and the docs say how the check is wired" {
+    /usr/bin/grep -qF '6c. improvement records' "$PROJECT_ROOT/scripts/self_push.sh"
+    /usr/bin/grep -qF 'step 6c' "$PROJECT_ROOT/scripts/self_push.sh"
+    /usr/bin/grep -qF 'scripts/check_improvements.py' "$PROJECT_ROOT/docs/factory/self-push.md"
+    /usr/bin/grep -qF 'improvement record check' "$PROJECT_ROOT/docs/factory/self-push.md"
 }

@@ -34,6 +34,12 @@
 #      that range with the trailer `Improvement: IMP-<id>` for each id. Missing, a cmd found in
 #      neither file, or a malformed field stops with exit 5, before the leak gate and the notice
 #      (a dry-run prints the same verdict and exits 5). A cmd without the field passes as before.
+#  6c. improvement records: scripts/check_improvements.py, taken from the commit to push, checks the
+#      records mandate/improvements/IMP-*.md of that commit's tree (a copy of the tree, not the
+#      working tree). Every `Improvement: IMP-<id>` trailer of the range also needs the file
+#      mandate/improvements/IMP-<id>.md in that tree. A record outside the format or a missing file
+#      stops with exit 5 (a dry-run too), with the checker's ERROR lines as they are. A missing
+#      directory is fine (no records); a checker that is missing or cannot run stops with exit 1.
 #   7. run the leak gate on exactly that range; require that it really guards this repository
 #   8. push with the one allowed form (the pre-push hook runs the secret-value check and the leak
 #      gate again):
@@ -52,7 +58,8 @@
 # Exit codes: 0 pushed and notified (or nothing to push; or dry-run would push) /
 #             1 refused by a check / 2 wrong use / 3 git push failed /
 #             4 pushed, but the notice or reading back failed (do NOT push again) /
-#             5 stopped by the improvement trailer check (step 6b; nothing was pushed or sent)
+#             5 stopped by the improvement trailer check (step 6b) or the improvement record check
+#               (step 6c); nothing was pushed or sent
 set -uo pipefail
 
 usage() {
@@ -458,8 +465,9 @@ if needed:
 else:
     print("improvement trailers: no cmd lists improvements, nothing to check")
 PY
-IMP_OUT="$(G --no-replace-objects log --no-show-signature --format='%(trailers:key=Improvement,valueonly,unfold)' "$OLD..$LOCAL" \
-    | "$PYTHON" -I -B -c "$IMPCHECK" "$ROOT" "$CMD" "${OLD:0:10}" "${LOCAL:0:10}")"
+TRAILERS="$(G --no-replace-objects log --no-show-signature --format='%(trailers:key=Improvement,valueonly,unfold)' "$OLD..$LOCAL")" \
+    || die 1 "refused: the improvement trailer check could not run"
+IMP_OUT="$(printf '%s\n' "$TRAILERS" | "$PYTHON" -I -B -c "$IMPCHECK" "$ROOT" "$CMD" "${OLD:0:10}" "${LOCAL:0:10}")"
 IMP_RC=$?
 case "$IMP_RC" in
     0) if (( DRY )); then echo "check: ok — $IMP_OUT"; else echo "$IMP_OUT"; fi ;;
@@ -467,6 +475,108 @@ case "$IMP_RC" in
        if (( DRY )); then echo "dry-run: a real run would be refused (improvement trailer check, exit 5; nothing was pushed or sent)"; fi
        exit 5 ;;
     *) die 1 "refused: the improvement trailer check could not run" ;;
+esac
+
+# ---- 6c. improvement records ----
+# The records are judged as the commit to push holds them: the checker and the records are read from
+# the tree of local main (not the working tree) into a throw-away directory, and the checker runs
+# there. Its output and exit status are the checker's own contract (0 ok, 1 ERROR lines).
+read -r -d '' IMPREC <<'PY' || true
+import os, re, subprocess, sys, tempfile
+
+root, local = sys.argv[1:3]
+DIR = "mandate/improvements"
+CHECKER = "scripts/check_improvements.py"
+ID = re.compile(r"IMP-[0-9]{3}")
+SAFE = re.compile(r"[A-Za-z0-9._-]+")
+REGULAR = ("100644", "100755")
+
+def cannot(msg):
+    print("self_push: improvement record check: " + msg, file=sys.stderr)
+    sys.exit(2)
+
+def git(*args):
+    try:
+        r = subprocess.run(["git", "-C", root, "--no-replace-objects", *args], capture_output=True, timeout=60)
+    except (OSError, subprocess.SubprocessError):
+        cannot("git could not be run")
+    if r.returncode != 0:
+        cannot("git %s failed" % args[0])
+    return r.stdout
+
+def entries(*args):
+    out = []
+    for rec in git("ls-tree", "-z", *args).split(b"\0"):
+        if rec:
+            meta, _, name = rec.partition(b"\t")
+            mode, kind, sha = meta.decode("ascii").split(" ")
+            out.append((mode, kind, sha, name.decode("utf-8", "backslashreplace")))
+    return out
+
+found = entries(local, "--", CHECKER)
+if len(found) != 1 or found[0][1] != "blob" or found[0][0] not in REGULAR:
+    cannot("%s is not in the commit to push as a regular file, so the records cannot be checked" % CHECKER)
+checker = git("cat-file", "blob", found[0][2])
+
+top = entries(local, "--", DIR)
+children = []
+if top:
+    if top[0][1] != "tree":
+        cannot("%s is not a directory in the commit to push" % DIR)
+    children = entries(top[0][2])
+
+problems, records = [], {}
+for mode, kind, sha, name in children:
+    if not (name.startswith("IMP-") and name.endswith(".md")):
+        continue
+    if kind != "blob" or mode not in REGULAR or not SAFE.fullmatch(name):
+        problems.append("ERROR: %s/%s: not a regular file with a plain name" % (DIR, name))
+    else:
+        records[name] = sha
+
+ids = sorted({line.strip() for line in sys.stdin.read().split("\n") if ID.fullmatch(line.strip())})
+for i in ids:
+    if i + ".md" not in records:
+        problems.append('ERROR: improvement record missing: the range has the trailer "Improvement: %s", '
+                        "but %s/%s.md is not a file of the commit to push" % (i, DIR, i))
+
+with tempfile.TemporaryDirectory(prefix="self_push_imp_") as tmp:
+    script = os.path.join(tmp, "check_improvements.py")
+    with open(script, "wb") as fh:
+        fh.write(checker)
+    if top:
+        os.makedirs(os.path.join(tmp, DIR))
+        for name, sha in records.items():
+            with open(os.path.join(tmp, DIR, name), "wb") as fh:
+                fh.write(git("cat-file", "blob", sha))
+    try:
+        r = subprocess.run([sys.executable, "-I", "-B", script, "--dir", DIR], cwd=tmp,
+                           capture_output=True, text=True, errors="replace", timeout=60)
+    except (OSError, subprocess.SubprocessError):
+        cannot("the checker could not be run")
+
+if r.returncode not in (0, 1):
+    sys.stderr.write(r.stderr)
+    cannot("the checker ended with status %d (not 0 or 1)" % r.returncode)
+lines = [l for l in r.stdout.split("\n") if l]
+if r.returncode == 1 and not any(l.startswith("ERROR:") for l in lines):
+    problems.append("ERROR: improvement record check: the checker ended with status 1 without an ERROR line")
+if r.returncode == 1 or problems:
+    if r.returncode == 0:
+        lines = []
+    print("\n".join(lines + problems))
+    sys.exit(1)
+print("improvement records: " + "; ".join(lines)
+      + ("; every trailer of the range has its record: " + ", ".join(ids) if ids else ""))
+PY
+REC_OUT="$(printf '%s\n' "$TRAILERS" | "$PYTHON" -I -B -c "$IMPREC" "$ROOT" "$LOCAL")"
+REC_RC=$?
+case "$REC_RC" in
+    0) if (( DRY )); then echo "check: ok — $REC_OUT"; else echo "$REC_OUT"; fi ;;
+    1) printf '%s\n' "$REC_OUT" >&2
+       if (( DRY )); then echo "dry-run: a real run would be refused (improvement record check, exit 5; nothing was pushed or sent)"; fi
+       exit 5 ;;
+    *) die 1 "refused: the improvement record check could not run" ;;
 esac
 
 # ---- 7. leak gate ----

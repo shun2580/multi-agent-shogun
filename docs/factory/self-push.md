@@ -14,6 +14,7 @@
 | 呼ぶ物 | `bash scripts/self_push.sh --cmd=<cmd の id> --purpose="<日本語の目的 1 行>" [--lord-decision="<殿の決め 1 行>"]`(`--dry-run` は同じ引数を付ける。push も知らせもせず、押す一覧・判定・送らない知らせの字を出す) |
 | 検査 | 内部語の関門(leak_gate)を押す範囲に当てる。push の時の pre-push が秘匿値の照合と内部語の関門をもう一度走らせる。本陣に限り、家の路・利用者名・host の名の当たりでは止めず、試験の偽の token 2 件の追加行だけを路と指紋(sha256)の組で通す。語の一覧と、ほかの本物の形の token の検査は効く。他のリポジトリの扱いは変わらない(殿の決め S-60) |
 | 改善の trailer | cmd に `improvements:` の欄があれば、押す範囲の commit に各 id の `Improvement: IMP-xxx` の trailer が要る。欠ければ push の前に止める(終了コード 5。下の「改善の trailer の検査」) |
+| 改善の記録 | 押す commit の `mandate/improvements/` を `scripts/check_improvements.py` で検査する。書式の外れた記録、trailer の id の記録 file が無い、は push の前に止める(終了コード 5。下の「改善の記録の検査」) |
 | 知らせ | push が通るたびに、ntfy で殿へ 1 通。反映した cmd と目的・守りの変更の ⚠・比べの頁の URL(下の「引数と知らせの形」) |
 | 旗 | `config/settings.yaml` の `features.git_push_self_allow`(既定 off) |
 | 登録簿 | `config/projects.yaml` の本陣の項。`push_via_app: true`・`leak_scan: true`。`factory` は付けない(契約・worktree・割り振りに載らない) |
@@ -77,7 +78,34 @@ ERROR: fix: add a commit to the range with the trailer (history is not rewritten
 - `--dry-run` も同じ判じを出し、終了コード 5(`check: NG` の積み上げには入らず、その場で止まる。他の拒みは先に出た分が上に残る)
 - 欄の書式の誤り・cmd が見つからぬ時は、cmd の側(`improvements:` の欄・id)を直す
 - 注意: 範囲は今回押す物だけ。改善の commit を前の push で押し終えた後に、同じ cmd をまた押す時は、その範囲に trailer が要る(上の直し方の空の commit を足す)
-- 改善の記録 file(`mandate/improvements/`)の書式の検査は、この script から呼んでいない
+- 改善の記録 file(`mandate/improvements/`)の書式の検査は、次の節のとおり、この検査の直後に呼ぶ
+
+## 改善の記録の検査
+
+改善の記録(`mandate/improvements/IMP-<3 桁>.md`。書式は同じ場所の `README.md`)の書式の外れが、そのまま押されるのを止める。上の trailer の検査(6b)が通った後に、続けて走る(6c)。
+
+### 呼び方
+
+- 判じるのは作業木ではなく、押す commit(手元の main の先端)の中身。script は、その commit の tree から `scripts/check_improvements.py` と `mandate/improvements/` の `IMP-*.md` を使い捨ての一時 dir に取り出し、その dir の中で検査 script を走らせる(走る検査 script も、押す commit の版)。一時 dir は走り終えれば消える。作業木に未 commit の直しがあっても、判じには入らない
+- 検査 script の約束は、終了 0 で `OK: <N> improvement records`、終了 1 で外れごとに `ERROR: <file>: <訳>` の行(全ての外れを並べる)。`<file>` は `mandate/improvements/IMP-xxx.md`。この出力を作り変えずにそのまま出す
+- 記録の dir が無い・`IMP-*.md` が 0 件は、外れではない。通り、`OK: 0 improvement records (...)` の行が出る
+- 押す範囲の commit の `Improvement: IMP-xxx` の trailer は、どの cmd の欄に拠るかを問わず、その id の `mandate/improvements/IMP-xxx.md` が押す commit の tree に在ることを要する。無ければ止まる(trailer の検査と合わせて、「欄の id の trailer が在り、その記録が在る」まで確かめる)。`IMP-<3 桁>` の形でない値は、trailer の検査と同じく数えない
+- `IMP-` で始まり `.md` で終わる名が、通常の file でない(symbolic link・dir 等)か、字種の外れた名の時も止める
+- `--dry-run` も同じ判じ。終了コード 5 で、`check: NG` の積み上げには入らず、その場で止まる
+- 押す物が無い(`nothing to push`)時は範囲が空ゆえ走らず、今までどおり終了コード 0
+
+### 止まった時
+
+- 終了コード 5(書式の外れ・記録 file が無い)。標準エラーに `ERROR:` の行が出る。例:
+
+```
+ERROR: mandate/improvements/IMP-012.md: missing field: effective_at
+ERROR: improvement record missing: the range has the trailer "Improvement: IMP-013", but mandate/improvements/IMP-013.md is not a file of the commit to push
+```
+
+- 直し方: 記録を直す(か足す)commit を作って呼び直す。履歴は書き換えない(amend・rebase をしない)。作業木だけの直しは判じに入らないので、commit する
+- 終了コード 1(`refused: the improvement record check could not run`)。検査が「判じられなかった」時で、通しはしない。押す commit に `scripts/check_improvements.py` が無い・通常の file でない、検査 script が終了 0・1 以外で終わった(終了 2 の使い方の誤りを含む)、python や PyYAML が使えない、がこれに当たる。標準エラーの 1 行目が訳。検査 script か環境を直して呼び直す
+- 検査 script が終了 1 で、`ERROR:` の行を 1 つも出さなかった時は、script が `ERROR: improvement record check: the checker ended with status 1 without an ERROR line` を足して終了コード 5 で止める(訳の分からぬ止まりにしない)
 
 ## (a) 殿の帰宅後に要る手(画面 2 つと sudo 1 行)
 
@@ -162,11 +190,11 @@ bash scripts/self_push.sh --dry-run --cmd=<cmd の id> --purpose="<日本語の�
 
 | 終了コード | 意味 | すること |
 | --- | --- | --- |
-| 1 | 検査で止めた(旗・登録簿・fast-forward・内部語の関門・照合の一覧など) | 出力の訳を直す。内部語の関門の当たり(本陣の例外の外の物。語の一覧、ほかの token の形、許した 2 件と違う路の同じ値など)は、関門を外して押さず、将軍が殿へ上げる |
+| 1 | 検査で止めた(旗・登録簿・fast-forward・内部語の関門・照合の一覧・改善の記録の検査が走らなかった時など) | 出力の訳を直す。内部語の関門の当たり(本陣の例外の外の物。語の一覧、ほかの token の形、許した 2 件と違う路の同じ値など)は、関門を外して押さず、将軍が殿へ上げる |
 | 2 | 使い方の誤り(必須の引数の欠け・形の違い・未知や重ねた引数) | 引数を直して打ち直す |
 | 3 | `git push` が失敗した(知らせは出ていない) | 出力の訳を直す。別の形で押し直さない |
 | 4 | push は通ったが、知らせか読み返しが失敗した | **押し直さない。** 知らせの中身(反映した cmd と目的・守りの変更の有無・押した範囲)を手で知らせ、訳を直す |
-| 5 | 改善の trailer の検査で止めた(欄の id の trailer が押す範囲に無い・欄の形の誤り・cmd が見つからぬ)。何も押さず、知らせも出ていない | `ERROR:` の行の訳を読み、trailer を足した commit を作って呼び直す(履歴は書き換えない)。上の「改善の trailer の検査」 |
+| 5 | 改善の trailer の検査(欄の id の trailer が押す範囲に無い・欄の形の誤り・cmd が見つからぬ)か、改善の記録の検査(記録の書式の外れ・trailer の id の記録 file が無い)で止めた。何も押さず、知らせも出ていない | `ERROR:` の行の訳を読み、trailer か記録を足し直した commit を作って呼び直す(履歴は書き換えない)。上の「改善の trailer の検査」「改善の記録の検査」 |
 
 - 拒みの条件: 守りの一覧(`config/self_push_guards.tsv`)か `scripts/self_push.sh` が、押す commit(本陣の main の先端)の版と違えば拒む(終了コード 1。出力は `refused: not the same in the working tree as in the commit to push (local main): <パス>`)。直し方: 未 commit の変更を commit するか戻してから呼び直す。一覧の項を外して通すのは守りを緩めることで、殿の判断の 6 つの 3 に当たる
 
