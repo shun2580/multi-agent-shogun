@@ -862,6 +862,7 @@ V1〜V5 が殿の決めの 3 つの既定の確かめで、V6〜V9 は陣の足�
   - **検査が実に落ちる試し**(契約 #8、持ち主が `approved` を 21:03:24 に付けた。本文の sha256 は 21259b56… で一致): 試しの PR #9〜#12(枝 ctr-8-v5-0・a・b・c)は、変えた file が全て `trial/` の下。素(v5-0)は check-runs 9 本が全て success。a(digest の無い image)と b(修正版のある Critical を含む image。Critical 53 は全て修正版のある物=blocking 53)は `images` と `security` だけが落ち、c(既知の advisory のある lock)は `dependencies` と `security` だけが落ち、他の job は success。`ci` は 4 本とも success。4 本とも `mergeable_state` は blocked で、読んでからマージせず閉じた(閉じた後の姿は closed・merged false・枝 4 本が head のまま残り、issue #8 は open のまま)。軍師 419ar が GET で打ち直し一致
   - **画面の Claude の受け入れ**(C8=よい、21:25): PR・枝・check-runs・Critical 53 の意味を実物で確かめた
   - 雛形の `ADD-PRODUCT.md` の 4-4 は、殿が実に打ち通した紙の形(殿の鍵の URL を名指す・App の dry-run の 1 行)に戻した(a934fe8・daeee19)
+  - 雛形の `ADD-PRODUCT.md` に残る公開のログイン名・repo の URL・App の名の 9 行は残した(本名・勤め先・社内の事が分かる字に当たらぬ)。手元の ssh の host の別名だけを置き換えの印にして消した(殿の決め 6 つの 4 に当たらぬ細部。家老の決め・殿は覆せる)
 - **受け入れの記録の「後から確かめられぬ証拠」(殿の命、factory132 ①)**: C6 の「読んだ時に blocked」は、足軽が打った読みの貼りに依る。PR を閉じた今は再び読めぬ。また足軽が /clear した時に、枝の push と PR を開いた時の出力の原文を失った。(閉じた後の姿=closed・merged false・枝の残りと、各 head の check-runs・落ちた job の log は、軍師が自ら GET で確かめた。)次からは、製品の PR を閉じる前の読みを `.work/` の file に残してから閉じる(`mandate/improvements/IMP-001.md`)
 
 ### 残務(2026-12-03)
