@@ -14,6 +14,7 @@
 # the self push itself
 scripts/self_push.sh	main を自動で push する script
 config/self_push_guards.tsv	守りの file の一覧
+scripts/check_improvements.py	改善の記録の検査 script (self push が押す commit の版を走らせる)
 
 # hooks registered in .claude/settings.json, and the module the push block hook imports
 scripts/pretooluse_git_push_block.sh	push を止める hook

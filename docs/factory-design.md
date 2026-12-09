@@ -142,6 +142,8 @@ GitHub など外部のサービスの使い方は、業界標準のベストプ�
 - 座り C(試しの物の片付け)は済(2026-12-07、殿の命 factory94・factory95、`lr_20261207_214148_2949`、cmd_395)
   - 試しの workflow `trial-environment.yml` は契約 #44(PR #45、マージの commit `82f66d0c`)で main から外した。画面の Claude が Environment `trial-approval` を削除(殿の GitHub Mobile の承認つき)、ルールセット `trial-v9-base`(28848053)・`trial-v9-own`(28848093)を削除、issue #17 を閉じた
   - 陣の GET(21:40): Environment 0・ルールセットは `ctr-no-force`・`main-protection`・`tag-protection` の 3 つ・#17 closed
+- 改善の前後を機械で比べる入力を本陣と雛形に備えた(殿の命 factory119 と factory120、2026-12-09 16:25・16:35、journal の同日の DECISION 行、cmd_426)。改善の正本は本陣の file(`mandate/improvements/IMP-<3 桁>.md`)で、issue にせぬ。詳しくは下の「改善の前後を比べるための記録と計測」
+- 試験の無い製品(portforio-v2)の扱いは、将軍の決め shogun_decision_20261209_1700 で案 B と案 C(写さぬ・試験ができたら写す・試験の無い製品はダークにせぬ)。案 A は採らぬ(2026-12-09、cmd_426)。詳しくは同じ節
 
 ### 対象範囲
 
@@ -509,6 +511,21 @@ main(保護) ← ctr-<issue番号>-<短い名前>(契約1件に1本、マージ�
   - 誰が書くか: claude.ai・画面の側の Claude は受信箱に書く文に自ら書く。殿が将軍の pane へ直に打った物と ntfy の物は、将軍が新しい帳簿 `queue/lord_hands.yaml` に記す。手元の `inbox_write.sh` で `from=lord` を送る道には引数を足す
   - 欄は書き手の自己申告で、記録であって守りではない(承認の証拠にせぬ。裏は取れぬ)。欄が欠けても文は止めずに下ろす
   - GitHub の操作は欄が無くても GitHub から数え、欄と結べぬ操作は `unknown` として数える。GitHub の外の手(チャットの差し戻し・問いへの決め・sudo)は、書き漏らせば数に出ず、欄では見つけられぬ
+
+### 改善の前後を比べるための記録と計測(殿の命 factory119・factory120、2026-12-09、cmd_426)
+
+殿が別の場で作る集計ツールが、本陣の改善の前後を機械で比べられるように、改善の記録・commit の印・計測の版と道具の素性・試験 0 件の検査を、本陣と製品の雛形に備えた。journal の同日の DECISION 行と同じ commit で書く(factory116 の決まり)。書式と手順の詳しくは下の各 docs が正で、ここは決めと置き場だけを書く。
+
+- **改善の正本は本陣の file にする(issue にせぬ)**: 本陣は fork で issue が無効で、陣の本陣への発行は push だけのため(殿の決め)。置き場は `mandate/improvements/IMP-<3 桁>.md`。欄は `id`・`stages`(タスクの記述・AI レビュー・CI・エージェントの実装の 1 つ以上。key は `task_description`・`ai_review`・`ci`・`agent_implementation`)・`purpose`・`cmds`・`effective_at`・`effective_basis`。複数の種類にまたがる改善は、全部が効いた時点(最も遅い物)を `effective_at` とする。`effective_at` と根拠は、両方空(まだ効いておらぬ)か両方ある時だけ正しい。書式は `mandate/improvements/README.md`、検査は `scripts/check_improvements.py`、試験は `tests/unit/test_check_improvements.bats`(commit 651e61e・574b44f)。本陣の `.gitignore`(全て除外して許す物を並べる形)に、記録・README・検査の script の名指しの許しを足し、`git ls-files` で追われることを示した(factory120 の 1 の足し)。公開の repo ゆえ、記録の `cmds` の欄に限り cmd の id を書き、他の欄と本文には内部語・手元のパス・利用者名を書かぬ。
+- **cmd の欄と commit の trailer、self_push の検査**: 改善に当たる cmd は `improvements: [IMP-<3 桁>]` の欄を持ち、その commit に `Improvement: IMP-xxx` の trailer を付ける(`Co-Authored-By` と同じ最後の段落)。欠ければ self_push が訳を出して終了 5 で止まる(4be2472)。押す commit の中の `mandate/improvements/` の記録の書式も検めて、外れれば同じく止まる(4378aab)。改善でない cmd は素通り。手順は `docs/factory/self-push.md` の「改善の trailer の検査」「改善の記録の検査」。検査の script は押す commit の版を走らせるので、同じ push で緩めれば緩めた版で判じられる。そこで `config/self_push_guards.tsv` に `scripts/check_improvements.py` を足し、変えれば知らせに ⚠ が付くようにした(締める向き・軍師 426e の推し)。cmd 側の付け忘れは機械で検知しきれぬ制約で、集計の仕様に書かれる。
+- **計測の版と着手の素性**: `scripts/factory/stage7-metrics` の `--json` と `--count-hands` の出力に `schema_version`(整数・1 から)を入れ、項目と意味と版を上げる決まりを `docs/factory/stage7-metrics.md` に置いた。`assign-contract` は承認の確かめの後・worktree を作る前に着手の記録(本陣の HEAD・刻・据え付けの道具 8 つの路と sha256)を、git で追わぬ `queue/factory_starts/` に書き、計測の契約ごとの `start` に載せる(7a69fe2)。読めぬ値は字「不明」と訳で、0 や空で埋めぬ。据え付けの script と `config/projects.yaml` は変えておらぬ(殿の端末の紙の後に回す縛りの内)。
+- **`lord_reports` の decision の欄**: `kind: decision` は `--contracts`(対象の契約を `<製品 id>#<issue 番号>` の並びで。契約に依らぬ件は空の並び)と `--stage`(上げた時点の工程。上の 4 つの key と `other`)を必須とし、欠ければ台帳に書かず終了 1 で止まる(95a9d31・6809ed2)。過去の記録は直さず、欄の無い古い記録は集計の側が「不明」とする。
+- **`lord_reports` に載せる本文の sha256 は 1 つの取り方だけ**(将軍の決め ruling_20261209_1650 ②): 契約・PR の本文そのもの(api の `.body` をそのまま=jq の出力なら末尾の改行 1 つを除いた形)の sha256 だけを載せ、lr の文に取り方を添える。peak-sim #48 で lr の dab74876…(改行つき)と画面の 598e5511…(本文そのもの)が割れたため。マージ前の手控えの比べは、手控えの中で同じ取り方に揃っておれば今の打ち方のままでよい(手控えと lr の値の取り方を混ぜぬ)。指示書は `instructions/karo.md` の Local additions 20・25・27。
+- **雛形の CI の試験の検査**: 雛形の `test` job は、`scripts/ci/test.sh` の後に `scripts/ci/check-test-count.sh` を走らせ、実行された試験が 1 件以上であること、PR では base の commit より減っておらぬことを求める(048d7be・c190e5c)。件数は試験の道具が `test-results/` に書く JUnit XML の `<testcase>` から skip を引いて数え、手で持つ数の file は無い。base の件数は同じ走りの中で base の commit の `test.sh` を別の worktree で走らせて数える。0 件や skip だけで終了 0(緑)になる道具(bats・`go test`・`node --test`)は実に走らせて確かめ、測った表を雛形の `.github/workflows/README.md` に写した。`test-results/` の下に git が追う file が在れば落ち、git に聞けぬ時も落ちる(dab4013・a325407。追われた結果の XML が数えられて試験が走らずとも通る穴を塞いだ)。雛形の初めの PR には、実に走る煙試験を 1 本以上入れることを必須にした。書式と理由は `templates/factory-product/repo/.github/workflows/README.md`・`templates/factory-product/ADD-PRODUCT.md`・`docs/factory/add-product.md`。**各製品への写しは段階 9 が閉じた後に、契約で流す**(本 cmd の外)。`lint-workflows.sh` と実の GitHub Actions の上の走りは網が要るため未確かで、写す契約の CI で初めて走る。
+- **試験の無い製品(portforio-v2)の扱い**(将軍の決め shogun_decision_20261209_1700。軍師 426d の推しを採った。守りを緩めぬゆえ「殿の判断を仰ぐ 6 つ」に当たらず、殿は覆せる)。案の中身は `queue/reports/ashigaru4_report_426d.yaml` と `queue/reports/gunshi_report_426d.yaml`。
+  - **案 B**: portforio-v2 には試験の件数の検査を写さぬ。試験ができたら写す。登録簿の欄(試験なしの事実)は、殿の端末の紙(`queue/reports/cmd419_lord_terminal_lines.md`)の後に回す。
+  - **案 C**: 試験の無い製品はダーク(自動マージ)にせぬ。これは既に `scripts/factory/dark-judge` の G4(`required_checks_run_tests` が真でなければ否)と、`scripts/factory/dark-rules.yaml` の `product_traits` の portforio-v2 の行(`required_checks_run_tests: false`)で効いており、試験は `tests/factory/dark_judge.bats` の G4 の 2 つ。code の変えは無い。
+  - **案 A は採らぬ**(製品の repo の中に免除の file を置く案): 検査の側に免除を読む道ができ、試験を持つ製品でも黙って外せる=守りを緩める変えになるため。
 
 ## セキュリティ検査
 

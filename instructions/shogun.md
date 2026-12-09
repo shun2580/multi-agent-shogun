@@ -462,3 +462,5 @@ Don't save: temporary task details (use YAML), file contents (just read them), i
 - 家老に直下命の subtask（task YAML）を持たせない。分解と割当が家老の仕事で、実作業は足軽へ。
 - **`resolves_alerts:` は廃した（cmd_420）。cmd に書かぬ。** 🚨の開き閉じは台帳（`queue/lord_reports.yaml` の `decision` の `answered_at`）が決める。id を名指した殿の文は script が閉じ、閉じなんだ件は `answered` で閉じる（将軍は上の「殿への報告 (lord_reports)」、家老は `instructions/karo.md` の Local additions 14項）。
 - **cmd には `close_when:`(何が済めば閉じるか 1 行)を書く**。将軍が書けぬ時は、家老が cmd を受けた時に足す(`instructions/karo.md` の Local additions 28項)。同じ物に関わる別の cmd が既にあるなら、持ち主を 1 つに定め、`close_when:` はその cmd の終わりに依らせる。
+- **改善に当たる cmd には `improvements: [IMP-<3 桁>]` を持たせる(cmd_426・殿の命 factory119)**: 改善の前後を機械で比べるため、改善の正本は本陣の `mandate/improvements/IMP-<3 桁>.md`(書式は `mandate/improvements/README.md`。issue にせぬ)。cmd の欄に id を並びで書き(1 つでも並び)、記録 file はその cmd の作りで足させる(task に書くのは家老)。
+  欄の無い cmd は今までどおり。その cmd の commit の trailer `Improvement: IMP-xxx` と self_push の検めは `instructions/karo.md` の Local additions 23。
