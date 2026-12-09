@@ -423,3 +423,69 @@ no_sudo_typed() { ! grep -q '^sudo ' "$LOG"; }
   after="$(git -C "$R" status --short | grep -v '^?? \.work' | sort)"
   [ "$before" = "$after" ]
 }
+
+# ---------------------------------------------------------------- the tool is checked by sha256sum before it starts
+
+# the one line that prepare prints (the line that starts with `cd `)
+one_line_of() { printf '%s\n' "$output" | grep -m1 '^  cd ' | sed 's/^  //'; }
+
+@test "prepare: the sha256 in the expectation file and in the printed line is the sha256 of the tool as it is" {
+  prepare_add
+  [ "$status" -eq 0 ]
+  want="$(sha256sum "$IG" | cut -d' ' -f1)"
+  grep -q "^tool_sha256: $want  scripts/factory/install-guided\$" "$EXP"
+  line="$(one_line_of)"
+  [[ "$line" == "cd "*" && printf '%s\\n' '$want  scripts/factory/install-guided' | sha256sum -c --quiet - && scripts/factory/install-guided run "* ]]
+  [ "$(printf '%s\n' "$output" | grep -c "$want")" -ge 2 ]
+}
+
+@test "the printed line, typed as it is, passes sha256sum and starts the tool (y typed by the person)" {
+  prepare_add
+  line="$(one_line_of)"
+  run bash -c "$line --result '$RES' <<<y"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"結果: 済みました。"* ]]
+  grep -q '^sudo bash scripts/factory/setup-key-boundary.sh --add-project demo$' "$LOG"
+}
+
+@test "the printed line, typed after the tool was changed by one character: sha256sum fails and the tool does not start, no sudo typed" {
+  prepare_add
+  line="$(one_line_of)"
+  # a rewritten tool that would type a sudo line and leave a mark if it were ever started
+  printf '%s\n' '#!/bin/bash' 'echo started >>"$FAKE_LOG"' 'sudo bash -c "echo pwned"' >"$IG.new"
+  cat "$IG" >>"$IG.new"
+  mv "$IG.new" "$IG"
+  chmod +x "$IG"
+  run bash -c "$line --result '$RES' <<<y"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"FAILED"* || "$output" == *"WARNING"* || "$output" == *"失敗"* ]]
+  ! grep -qE '^(sudo|started|kb|sr)' "$LOG"
+  [ ! -e "$RES" ]
+}
+
+@test "the printed line with one character of the tool replaced: sha256sum fails and the fake sudo log stays empty" {
+  prepare_add
+  line="$(one_line_of)"
+  sed -i '0,/format: 1/s//format: 2/' "$IG"
+  ! cmp -s "$IG" "$TOOL_SRC"
+  run bash -c "$line --result '$RES' </dev/null"
+  [ "$status" -ne 0 ]
+  ! grep -qE '^(sudo|started|kb|sr)' "$LOG"
+}
+
+@test "run itself also stops, with no sudo typed, when the tool sha256 in the expectation file is not the tool's" {
+  prepare_add
+  sed -i 's/^tool_sha256: [0-9a-f]\{64\}/tool_sha256: 0000000000000000000000000000000000000000000000000000000000000000/' "$EXP"
+  run "$IG" run "$EXP" --result "$RES"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"sha256 が予告と違います"* ]]
+  no_sudo_typed
+}
+
+@test "run stops (exit 3) when the tool_sha256 line is missing from the expectation file" {
+  prepare_add
+  sed -i '/^tool_sha256: /d' "$EXP"
+  run "$IG" run "$EXP" --result "$RES"
+  [ "$status" -eq 3 ]
+  no_sudo_typed
+}

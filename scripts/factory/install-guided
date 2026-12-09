@@ -5,8 +5,11 @@ Two forms:
 
   install-guided prepare EXPECT_FILE [--add-project ID] [--even-if-same]
       Run by the preparer, no sudo. Writes what the sitting must look like into
-      EXPECT_FILE: the commit, the sha256 of the canonical files, the last line of
-      preview-install (and the files it says differ) and the sudo line.
+      EXPECT_FILE: the commit, the sha256 of the canonical files, the sha256 of this
+      tool, the last line of preview-install (and the files it says differ) and the
+      sudo line. It prints the one line for the person: the system sha256sum checks
+      this tool against the printed sha256 first, and only then starts it, so a
+      rewritten tool is stopped by a program it does not control.
 
   install-guided run EXPECT_FILE [--dry-run] [--result FILE]
       Run by the person at the terminal (the one line on the paper). It compares
@@ -61,10 +64,12 @@ FILES = [
 ]
 KB = "scripts/factory/setup-key-boundary.sh"
 SR = "scripts/factory/setup-reviewer.sh"
+TOOL = "scripts/factory/install-guided"
+SHA_RE = re.compile(r"^([0-9a-f]{64})  (\S+)$")
 ID_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}$")
 SUMMARY_RE = re.compile(r"^diffs: (\d+)  files: (.*?)  scripts: (.*?)  y-prompts: (\d+)$")
 DEFAULT_RESULT = os.path.join(".work", "install-guided", "last-run.txt")
-SINGLE = ["format", "head", "kind", "add_project", "line", "y_prompts", "flow", "summary", "created"]
+SINGLE = ["format", "head", "tool_sha256", "kind", "add_project", "line", "y_prompts", "flow", "summary", "created"]
 
 
 class Stop(Exception):
@@ -150,7 +155,7 @@ def read_preview(add_id):
 
 # ---------------------------------------------------------------- the expectation file
 
-def write_expect(path, kind, add_id, head, shas, facts):
+def write_expect(path, kind, add_id, head, shas, tool_sha, facts):
     text = [
         "# install-guided expectation. Written by `install-guided prepare`; read by `install-guided run`.",
         "# Do not edit by hand: a line that differs from what run rebuilds makes run stop.",
@@ -166,6 +171,7 @@ def write_expect(path, kind, add_id, head, shas, facts):
     ]
     text += ["differs: %s" % n for n in facts["differs"]]
     text += ["sha256: %s  %s" % (shas[rel], rel) for rel in FILES]
+    text.append("tool_sha256: %s  %s" % (tool_sha, TOOL))
     tmp = path + ".tmp"
     with open(tmp, "w", encoding="utf-8") as f:
         f.write("\n".join(text) + "\n")
@@ -194,7 +200,7 @@ def load_expect(path):
         if key == "differs":
             differs.append(val)
         elif key == "sha256":
-            m = re.match(r"^([0-9a-f]{64})  (\S+)$", val)
+            m = SHA_RE.match(val)
             if not m or m.group(2) in shas:
                 raise broken("%d 行目の sha256 の行が読めない" % n)
             shas[m.group(2)] = m.group(1)
@@ -207,6 +213,10 @@ def load_expect(path):
     miss = [k for k in SINGLE if k not in one]
     if miss:
         raise broken("足りない名: %s" % ", ".join(miss))
+    m = SHA_RE.match(one["tool_sha256"])
+    if not m or m.group(2) != TOOL:
+        raise broken("tool_sha256 の行が読めない")
+    tool_sha = m.group(1)
     if one["format"] != "1":
         raise broken("format が 1 でない")
     if not re.match(r"^[0-9a-f]{40}$", one["head"]):
@@ -235,10 +245,16 @@ def load_expect(path):
         raise broken("differs の行が summary の file の並びと合わない")
     return {"head": one["head"], "kind": one["kind"], "add_id": add_id, "argv": argv, "line": one["line"],
             "y": int(one["y_prompts"]), "flow": one["flow"], "summary": one["summary"],
-            "differs": sorted(differs), "shas": shas, "diffs": int(m.group(1))}
+            "differs": sorted(differs), "shas": shas, "tool_sha": tool_sha, "diffs": int(m.group(1))}
 
 
 # ---------------------------------------------------------------- prepare
+
+def one_line(tool_sha, expect_path):
+    """The one line for the paper. The system sha256sum checks this tool before it starts."""
+    return "cd %s && printf '%%s\\n' %s | sha256sum -c --quiet - && %s run %s" % (
+        shlex.quote(REPO), shlex.quote("%s  %s" % (tool_sha, TOOL)), TOOL, shlex.quote(expect_path))
+
 
 def cmd_prepare(path, add_id, even_if_same):
     if add_id is not None and not ID_RE.match(add_id):
@@ -250,6 +266,7 @@ def cmd_prepare(path, add_id, even_if_same):
             raise Stop(["予告を作れません。据え付けの file の作業木に未保存の変更があります:"] + ["  " + d for d in dirty] +
                        ["清い状態にしてから作り直してください。"], 4)
         shas = {rel: sha_of(rel) for rel in FILES}
+        tool_sha = sha_of(TOOL)
         facts = read_preview(add_id)
         if facts["stops"] or facts["rc"] != 0:
             raise Stop(["予告を作れません。preview-install が止まりました(終了コード %d):" % facts["rc"]] +
@@ -269,7 +286,7 @@ def cmd_prepare(path, add_id, even_if_same):
             print("(run の前半だけを試したい時は --even-if-same を付けます。run は sudo を打たずに止まります)")
             return 4
         kind = "add-project" if add_id else "reviewer"
-        text = write_expect(path, kind, add_id, head, shas, facts)
+        text = write_expect(path, kind, add_id, head, shas, tool_sha, facts)
     except Stop as s:
         for l in s.lines:
             print(l)
@@ -277,8 +294,8 @@ def cmd_prepare(path, add_id, even_if_same):
     print("期待の file を書きました: %s" % path)
     print(text, end="")
     print()
-    print("打つ 1 行:")
-    print("  %s run %s" % (os.path.join("scripts", "factory", "install-guided"), path))
+    print("打つ 1 行(先に install-guided 自身の sha256 を系の sha256sum が照らす。外れれば install-guided は起きない):")
+    print("  " + one_line(tool_sha, path))
     return 0
 
 
@@ -344,6 +361,9 @@ def verify(exp, log):
     log.say("[1/3] 作業木は清く、版は予告と同じです(%s)。" % head[:12])
     # (b) sha256
     bad = []
+    got = sha_of(TOOL)
+    if got != exp["tool_sha"]:
+        bad.append((TOOL, exp["tool_sha"], got))
     for rel in FILES:
         got = sha_of(rel)
         if got != exp["shas"][rel]:
@@ -352,7 +372,7 @@ def verify(exp, log):
         raise Stop(["止まりました。据え付ける file の sha256 が予告と違います:"] +
                    ["  %s\n    予告: %s\n    今:   %s" % b for b in bad] +
                    ["何も打っていません(sudo は 0 回)。担当者へ知らせてください。"])
-    log.say("[2/3] 据え付ける 5 つの file の sha256 は、予告と同じです。")
+    log.say("[2/3] 据え付ける 5 つの file と、この道具自身の sha256 は、予告と同じです。")
     # (c) preview-install again
     f = read_preview(exp["add_id"])
     why = []

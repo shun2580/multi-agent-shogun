@@ -66,16 +66,18 @@ cd ~/projects/multi-agent-shogun
 scripts/factory/install-guided prepare <期待の file> [--add-project <id>]
 ```
 
-- 据え付けの file の作業木が清くないと作らぬ。書くのは、今の HEAD・据え付ける 5 つの正本の sha256(`setup-key-boundary.sh`・`setup-reviewer.sh`・`issue-token`・`git-credential-shogun-factory`・`config/projects.yaml`)・`preview-install` の `flow:` の行と終わりの 1 行と差が出る file・打つ `sudo` の行。
+- 据え付けの file の作業木が清くないと作らぬ(`install-guided` 自身も、この見る対象に入る)。書くのは、今の HEAD・据え付ける 5 つの正本の sha256(`setup-key-boundary.sh`・`setup-reviewer.sh`・`issue-token`・`git-credential-shogun-factory`・`config/projects.yaml`)・その時の `install-guided` 自身の sha256(`tool_sha256:` の行)・`preview-install` の `flow:` の行と終わりの 1 行と差が出る file・打つ `sudo` の行。
 - 作らぬ時(終了コード 4): `preview-install` が `STOP:` を出した・`note:` の行が出た(打つ順を手で決める)・`flow:` が `first …`(写し直しの行を先に打つ形。この道具の形に入らぬ)・差が無い。差が無い時だけ、`--even-if-same` で作れる(`run --dry-run` の試しのため。`run` は差が無い期待では `sudo` を打たず止まる)。
 - 打つ `sudo` の行は 2 形だけ: `--add-project <id>` を付けた時は `sudo bash scripts/factory/setup-key-boundary.sh --add-project <id>`、付けぬ時は `sudo bash scripts/factory/setup-reviewer.sh '/nonexistent/review.pem'`。期待の file の `line:` の字は読む時に同じ形から作り直した字と比べ、違えば止まる(`run` は file の字を実行せぬ)。
-- 殿へ渡す紙は、この 1 行と、止まった時の見方だけ。手本は `queue/reports/cmd430_lord_one_line_sample.md`。
+- 殿へ渡す紙は、`prepare` が最後に出す「打つ 1 行」と、止まった時の見方だけ。手本は `queue/reports/cmd430_lord_one_line_sample.md`。
 
-**殿の側(1 行)**: エージェントの pane の外の端末で。
+**殿の側(1 行)**: エージェントの pane の外の端末で。1 行の頭で、系の `sha256sum` が `install-guided` 自身の字を、紙に書かれた値と照らす。合えば `install-guided` を起こし、違えば `sha256sum` が止まり `install-guided` は起きぬ。`install-guided` は陣が書き換えうる code で、`sudo` を打つ道具ゆえ、その字の照らしを、書き換えうる道具の外の `sha256sum` に任せる(今の紙で殿が `sha256sum` を打って目で比べていたのと同じ強さ)。
 
 ```bash
-cd ~/projects/multi-agent-shogun && scripts/factory/install-guided run <期待の file>
+cd ~/projects/multi-agent-shogun && printf '%s\n' '<sha256>  scripts/factory/install-guided' | sha256sum -c --quiet - && scripts/factory/install-guided run <期待の file>
 ```
+
+`<sha256>` と `<期待の file>` は `prepare` が実の値で出す(陣はそのまま紙に写す)。`run` も期待の file の `tool_sha256:` と `install-guided` の今の字を比べるが、これは補いで、本命は 1 行の頭の `sha256sum`。
 
 順に比べ、**1 つでも外れれば `sudo` を打たずに止まる**(終了コード 1。期待の file が無い・壊れていれば 3)。
 
@@ -89,6 +91,7 @@ cd ~/projects/multi-agent-shogun && scripts/factory/install-guided run <期待�
 
 終わりに「済みました」か「止まりました」と訳を平易な日本語で数行出し、同じ字と生の出力を結果の file に残す。既定の路は `.work/install-guided/last-run.txt`(追われぬ所。`--result <file>` で替えられる)。止まった時は、画面の字と結果の file を陣へ渡す。
 
+- `sha256sum` が `FAILED` を出した(`scripts/factory/install-guided: FAILED`)=`install-guided` の字が紙の値と違う。`install-guided` は起きておらず、`sudo` は 0 回。**打たずに陣へ知らせる**(陣が `install-guided` の変更を確かめ、紙を作り直す)。
 - `--dry-run` を付けると、上の 1〜3 だけを比べ、`sudo` を 1 度も打たず、打つはずの行を出して終わる(前半だけの試し)。
 - 止まった時の見方: 「作業木に予告の時に無かった変更」「版が動いた」「sha256 が違う」「終わりの 1 行が違う」は、どれも**打たずに陣へ知らせる**。陣が予告を作り直す。`y` の問いが予告の回数を超えた時、一覧に予告に無い差があった時は、`n` を打つ。
 - 試験は `tests/factory/install_guided.bats`(偽の `sudo`・偽の `preview-install`・偽の据え付けの script。合えば行が打たれる・外れれば打たれず止まる・`y` を代わりに打たぬ)。
