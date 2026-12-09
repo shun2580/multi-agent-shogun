@@ -12,14 +12,14 @@
 | `ruleset-ctr.json` | 写らぬ。画面(か API)で製品の repo に読み込む | 契約の枝 `ctr-*` の force を禁じるルールセット `ctr-no-force`(削除は禁じず・迂回なし) |
 | `ruleset-tag.json` | 写らぬ。画面(か API)で製品の repo に読み込む | tag `v*` の作成・更新・削除を禁じるルールセット `tag-protection`(迂回は Repository admin) |
 | `repo/` | **この下の全部を、そのまま製品の repo の根へ写す** | |
-| `repo/.github/workflows/ci.yml` | 写る | 試験の job と集約の `ci` |
+| `repo/.github/workflows/ci.yml` | 写る | 試験の job(実行された試験の件数の検査つき)と集約の `ci` |
 | `repo/.github/workflows/security.yml` | 写る | 秘匿値・code・依存・image・workflow の検査と集約の `security`。毎日も走る |
 | `repo/.github/workflows/README.md` | 写る | job と script の役、初の PR の前に埋める所 |
 | `repo/.github/dependabot.yml` | 写る | 版の更新の定め |
 | `repo/.github/image-scan.openvex.json` | 写る | image の走査の例外。OpenVEX の文書(初めは statement 0) |
 | `repo/.github/CODEOWNERS` | 写る | 守りの file・依存と image の定義の持ち主。持ち主は印 `@OWNER` |
 | `repo/.github/pull_request_template.md` | 写る | PR の本文の形。頭の 1 つ目の節が、承認とマージを判断する人向けの日本語の要約(4 項)。`scripts/factory/pr-write` が、この節が無い・項が欠ける・項が空・4 項目が決まった 1 文と違う本文を GitHub へ送る前に拒む |
-| `repo/scripts/ci/` | 写る | workflow が呼ぶ検査の script |
+| `repo/scripts/ci/` | 写る | workflow が呼ぶ検査の script。`test.sh` は試験の結果を JUnit XML で `test-results/` へ書き、`check-test-count.sh` が「実行された試験が 1 件以上」「base の commit より減っておらぬ」を機械で数えて見る |
 | `repo/docs/review-checklist.md` | 写る | 審の観点表。共通の節と製品の節 |
 
 雛形に無く、製品ごとに書く物: README・`.gitignore`・LICENSE・製品の code。README に入れる開示の節の元は ADD-PRODUCT.md の 1-4。
@@ -32,4 +32,5 @@
 - 観点表の「Common rules」は、この雛形が正。製品の写しは字を変えぬ。ずれは ADD-PRODUCT.md の 1-4 の `diff` で見る(自動で見る道具は未作成)
 - 守りを緩める向きの直し(CODEOWNERS の行を減らす・ルールセットの規則や必須の status を減らす・迂回を足す・観点表の項目を外す・検査の落とし方を緩める・workflow の権限を広げる)は、殿の判断の 6 つの 3
 - 雛形を直しても、既に写した製品は変わらぬ。製品へ入れるのは製品の側の PR(workflow を含む契約の枝も、陣が案Q の形で押す=殿の決め 2026-12-07。その PR は code owner の承認までマージできぬ)
+- 試験の件数の検査(`check-test-count.sh`)は、緩める向きに直さぬ(0 件で緑になる・base の件数を手で持つ file に替える・XML の無い時に通す、は守りを緩める直し)。製品へ写すのは契約で(各製品の写しは、雛形を直しただけでは変わらぬ)
 - 形の試験: `bats tests/factory/product_template.bats`(SKIP は 0)

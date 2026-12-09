@@ -1004,3 +1004,359 @@ leak_scan_tree() {
     [ "$status" -eq 1 ]
     [[ "$output" == *"findings=1 "* ]]
 }
+
+# ---------------------------------------------------------------------------------------------------------------------
+# 9) 試験の件数の検査(scripts/ci/check-test-count.sh): 実行された試験が 1 件以上、base の件数より減っておらぬ
+# ---------------------------------------------------------------------------------------------------------------------
+
+# 件数の検査の試験用の repo を作り、path を出す。写しの test.sh は、根の spec の file(行は「run N」か「skip N」)を
+# 読み、その数の <testcase> を持つ JUnit XML を test-results/out.xml に書く。
+make_count_repo() {
+    local work
+    work="$(mktemp -d "$BATS_TEST_TMPDIR/count.XXXXXX")"
+    GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 git init -q -b main "$work"
+    mkdir -p "$work/scripts/ci"
+    cp "$PRODUCT/scripts/ci/check-test-count.sh" "$work/scripts/ci/"
+    write_fixture_test "$work" ""
+    echo "$work"
+}
+
+# 写しの scripts/ci/test.sh を試験用の物に書く。第 2 引数の字は末尾に足す。
+write_fixture_test() {
+    cat >"$1/scripts/ci/test.sh" <<'SH'
+#!/usr/bin/env bash
+set -euo pipefail
+root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
+mkdir -p "$root/test-results"
+{
+    echo '<?xml version="1.0" encoding="UTF-8"?>'
+    echo '<testsuites><testsuite name="suite">'
+    i=0
+    while read -r kind n; do
+        for ((j = 0; j < n; j++)); do
+            i=$((i + 1))
+            if [ "$kind" = skip ]; then
+                echo "<testcase classname=\"c\" name=\"t$i\"><skipped message=\"later\"/></testcase>"
+            else
+                echo "<testcase classname=\"c\" name=\"t$i\"/>"
+            fi
+        done
+    done <"$root/spec"
+    echo '</testsuite></testsuites>'
+} >"$root/test-results/out.xml"
+SH
+    printf '%s\n' "$2" >>"$1/scripts/ci/test.sh"
+}
+
+# 写しに spec を書いて commit し、その commit の hash を出す。引数: 写し、spec の字(空でもよい)。
+commit_spec() {
+    printf '%s' "$2" >"$1/spec"
+    GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 git -C "$1" add -A -f
+    GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 git -C "$1" -c user.name=tester -c user.email=tester@example.invalid \
+        commit -q -m "chore: test fixture"
+    GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 git -C "$1" rev-parse HEAD
+}
+
+# 写しの test.sh を走らせて(head の結果を書き)、検査を打つ。引数: 写し、検査への引数。
+count_check() {
+    (cd "$1" && bash scripts/ci/test.sh) && run_check "$1" check-test-count.sh "${@:2}"
+}
+
+@test "9a) 試験が 0 件(XML はあるが testcase が無い)なら落ちる" {
+    local w
+    w="$(make_count_repo)"
+    commit_spec "$w" "" >/dev/null
+    run count_check "$w"
+    echo "$output"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"no test was executed (0 test cases, 0 skipped)"* ]]
+}
+
+@test "9b) skip だけなら落ちる(skip は実行に数えぬ)" {
+    local w
+    w="$(make_count_repo)"
+    commit_spec "$w" $'skip 4\n' >/dev/null
+    run count_check "$w"
+    echo "$output"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"no test was executed (4 test cases, 4 skipped)"* ]]
+}
+
+@test "9c) 1 件でも実行されれば通る(base 無し=main への push)" {
+    local w
+    w="$(make_count_repo)"
+    commit_spec "$w" $'run 1\nskip 3\n' >/dev/null
+    run count_check "$w"
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"head: 1 executed (4 test cases, 3 skipped) in 1 result file(s)"* ]]
+    [[ "$output" == *"no base commit given"* ]]
+}
+
+@test "9d) base より減れば落ちる(skip を足しても実行の数が減れば落ちる)" {
+    local w base
+    w="$(make_count_repo)"
+    base="$(commit_spec "$w" $'run 3\n')"
+    commit_spec "$w" $'run 2\nskip 5\n' >/dev/null
+    run count_check "$w" "--base=$base"
+    echo "$output"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"base: 3 executed (3 test cases, 0 skipped) in 1 result file(s)"* ]]
+    [[ "$output" == *"the head executed 2 tests and the base commit 3"* ]]
+}
+
+@test "9e) base と同じ数なら通る" {
+    local w base
+    w="$(make_count_repo)"
+    base="$(commit_spec "$w" $'run 3\n')"
+    commit_spec "$w" $'run 3\nskip 1\n' >/dev/null
+    run count_check "$w" "--base=$base"
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"ok: 3 executed at the head, 3 at the base commit"* ]]
+}
+
+@test "9f) base より増えれば通る" {
+    local w base
+    w="$(make_count_repo)"
+    base="$(commit_spec "$w" $'run 3\n')"
+    commit_spec "$w" $'run 4\n' >/dev/null
+    run count_check "$w" "--base=$base"
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"ok: 4 executed at the head, 3 at the base commit"* ]]
+}
+
+@test "9g) 結果の XML が無い(dir が無い・dir が空)なら落ちる" {
+    local w
+    w="$(make_count_repo)"
+    commit_spec "$w" $'run 1\n' >/dev/null
+    run run_check "$w" check-test-count.sh
+    echo "$output"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"no result directory at"* ]]
+    mkdir "$w/test-results"
+    run run_check "$w" check-test-count.sh
+    echo "$output"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"no *.xml result file under"* ]]
+}
+
+@test "9h) 壊れた XML・JUnit でない XML・DOCTYPE や entity を持つ XML は落ちる" {
+    local w
+    w="$(make_count_repo)"
+    commit_spec "$w" $'run 1\n' >/dev/null
+    mkdir "$w/test-results"
+    printf '<testsuites><testsuite><testcase name="a">' >"$w/test-results/out.xml"
+    run run_check "$w" check-test-count.sh
+    echo "$output"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"is not well-formed XML"* ]]
+    printf '<html><testcase name="a"/></html>' >"$w/test-results/out.xml"
+    run run_check "$w" check-test-count.sh
+    echo "$output"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"is not JUnit XML (its root element is <html>)"* ]]
+    printf '<!DOCTYPE testsuites [<!ENTITY a "b">]><testsuites><testsuite><testcase name="a"/></testsuite></testsuites>' >"$w/test-results/out.xml"
+    run run_check "$w" check-test-count.sh
+    echo "$output"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"declares a DOCTYPE or an entity"* ]]
+}
+
+@test "9i) 1 つでも読めぬ XML が混じれば、他が良くても落ちる" {
+    local w
+    w="$(make_count_repo)"
+    commit_spec "$w" $'run 2\n' >/dev/null
+    (cd "$w" && bash scripts/ci/test.sh)
+    printf 'not xml' >"$w/test-results/other.xml"
+    run run_check "$w" check-test-count.sh
+    echo "$output"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"other.xml is not well-formed XML"* ]]
+}
+
+@test "9j) 深い所にある複数の XML は足し合わせる" {
+    local w
+    w="$(make_count_repo)"
+    commit_spec "$w" $'run 2\nskip 1\n' >/dev/null
+    (cd "$w" && bash scripts/ci/test.sh)
+    mkdir -p "$w/test-results/deep/er"
+    printf '<testsuite name="x"><testcase name="a"/><testcase name="b"><failure/></testcase><testcase name="c"><skipped/></testcase></testsuite>' \
+        >"$w/test-results/deep/er/more.xml"
+    run run_check "$w" check-test-count.sh
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"head: 4 executed (6 test cases, 2 skipped) in 2 result file(s)"* ]]
+}
+
+@test "9k) 初めの PR: base に test.sh が無い・test.sh が結果を書かぬ時は、1 件以上だけを求めて通る(注記を出す)" {
+    local w base
+    w="$(make_count_repo)"
+    # base: test.sh の無い commit
+    GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 git -C "$w" -c user.name=tester -c user.email=tester@example.invalid \
+        commit -q --allow-empty -m "chore: empty start"
+    base="$(GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 git -C "$w" rev-parse HEAD)"
+    commit_spec "$w" $'run 1\n' >/dev/null
+    run count_check "$w" "--base=$base"
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"the base commit has no scripts/ci/test.sh, so it has no test count"* ]]
+    # base: 雛形の置き場の test.sh(結果を書かず、落ちる)
+    w="$(make_count_repo)"
+    cp "$PRODUCT/scripts/ci/test.sh" "$w/scripts/ci/test.sh"
+    base="$(commit_spec "$w" "")"
+    write_fixture_test "$w" ""
+    commit_spec "$w" $'run 1\n' >/dev/null
+    run count_check "$w" "--base=$base"
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"the base commit has no readable test result"* ]]
+    [[ "$output" == *"exited with 1"* ]]
+}
+
+@test "9l) 初めの PR: 雛形の置き場のままの test.sh は落ち、検査も結果が無くて落ちる(0 件で緑にならぬ)" {
+    local w
+    w="$(make_product)"
+    run bash -c "cd '$w' && bash scripts/ci/test.sh"
+    [ "$status" -eq 1 ]
+    run run_check "$w" check-test-count.sh
+    echo "$output"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"the head has no readable test result"* ]]
+}
+
+@test "9m) base の test.sh が落ちても、書いた XML は数える" {
+    local w base
+    w="$(make_count_repo)"
+    write_fixture_test "$w" "exit 1"
+    base="$(commit_spec "$w" $'run 3\n')"
+    write_fixture_test "$w" ""
+    commit_spec "$w" $'run 2\n' >/dev/null
+    run count_check "$w" "--base=$base"
+    echo "$output"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"exited with 1; the result files it wrote are still counted"* ]]
+    [[ "$output" == *"the head executed 2 tests and the base commit 3"* ]]
+}
+
+@test "9n) base の結果が壊れていれば、base の件数は無いとして 1 件以上だけを求める(直す PR を塞がぬ)" {
+    local w base
+    w="$(make_count_repo)"
+    write_fixture_test "$w" 'printf broken >"$root/test-results/out.xml"'
+    base="$(commit_spec "$w" $'run 3\n')"
+    write_fixture_test "$w" ""
+    commit_spec "$w" $'run 1\n' >/dev/null
+    run count_check "$w" "--base=$base"
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"the base commit has no readable test result"* ]]
+}
+
+@test "9o) base の commit が clone に無ければ落ちる" {
+    local w
+    w="$(make_count_repo)"
+    commit_spec "$w" $'run 1\n' >/dev/null
+    run count_check "$w" "--base=$(printf 'c%.0s' $(seq 40))"
+    echo "$output"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"is not in this clone: check out the whole history (fetch-depth: 0)"* ]]
+}
+
+@test "9p) base の検査の後、base 用の worktree が残らぬ" {
+    local w base
+    w="$(make_count_repo)"
+    base="$(commit_spec "$w" $'run 1\n')"
+    commit_spec "$w" $'run 1\nskip 1\n' >/dev/null
+    run count_check "$w" "--base=$base"
+    [ "$status" -eq 0 ]
+    [ "$(GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 git -C "$w" worktree list | wc -l)" -eq 1 ]
+}
+
+@test "9q) 知らぬ引数は 2 で落ちる" {
+    local w
+    w="$(make_count_repo)"
+    commit_spec "$w" $'run 1\n' >/dev/null
+    run run_check "$w" check-test-count.sh --nope
+    [ "$status" -eq 2 ]
+}
+
+@test "9r) 実の bats の JUnit 出力: 1 件実行なら通り、skip だけなら落ち、0 件なら落ちる" {
+    local w
+    w="$(make_count_repo)"
+    commit_spec "$w" "" >/dev/null
+    mkdir -p "$w/tests" "$w/test-results"
+    printf '%s\n' '#!/usr/bin/env bats' '@test "runs" {' '  true' '}' '@test "later" {' '  skip "later"' '}' >"$w/tests/a.bats"
+    bats --report-formatter junit --output "$w/test-results" "$w/tests/a.bats" >/dev/null
+    run run_check "$w" check-test-count.sh
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"head: 1 executed (2 test cases, 1 skipped) in 1 result file(s)"* ]]
+    printf '%s\n' '#!/usr/bin/env bats' '@test "later" {' '  skip "later"' '}' >"$w/tests/a.bats"
+    bats --report-formatter junit --output "$w/test-results" "$w/tests/a.bats" >/dev/null
+    run run_check "$w" check-test-count.sh
+    echo "$output"
+    [ "$status" -eq 1 ]
+    : >"$w/tests/a.bats"
+    bats --report-formatter junit --output "$w/test-results" "$w/tests/a.bats" >/dev/null
+    run run_check "$w" check-test-count.sh
+    echo "$output"
+    [ "$status" -eq 1 ]
+}
+
+@test "9s) pytest と node の実の JUnit 出力の形(skip と 0 件)を読める" {
+    local w
+    w="$(make_count_repo)"
+    commit_spec "$w" "" >/dev/null
+    mkdir -p "$w/test-results"
+    # pytest --junitxml の出力(1 件実行・1 件 skip)
+    printf '%s' '<?xml version="1.0" encoding="utf-8"?><testsuites name="pytest tests"><testsuite name="pytest" errors="0" failures="0" skipped="1" tests="2" time="0.008"><testcase classname="t.test_a" name="test_a" time="0.000"/><testcase classname="t.test_b" name="test_b" time="0.000"><skipped type="pytest.skip" message="later">t.py:2: later</skipped></testcase></testsuite></testsuites>' \
+        >"$w/test-results/pytest.xml"
+    # node --test --test-reporter=junit の出力(1 件 skip。末尾に注記の行)
+    printf '%s\n' '<?xml version="1.0" encoding="utf-8"?>' '<testsuites>' \
+        '	<testcase name="a" time="0.000473" classname="test" file="a.test.js">' '		<skipped type="skipped" message="true"/>' '	</testcase>' \
+        '	<!-- tests 1 -->' '	<!-- skipped 1 -->' '</testsuites>' >"$w/test-results/node.xml"
+    run run_check "$w" check-test-count.sh
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"head: 1 executed (3 test cases, 2 skipped) in 2 result file(s)"* ]]
+    # pytest の 0 件の出力(testsuite だけ・testcase 無し)
+    printf '%s' '<?xml version="1.0" encoding="utf-8"?><testsuites name="pytest tests"><testsuite name="pytest" errors="0" failures="0" skipped="0" tests="0" time="0.004" /></testsuites>' \
+        >"$w/test-results/pytest.xml"
+    printf '%s' '<?xml version="1.0" encoding="UTF-8"?>
+<testsuites time="0">
+</testsuites>' >"$w/test-results/node.xml"
+    run run_check "$w" check-test-count.sh
+    echo "$output"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"no test was executed (0 test cases, 0 skipped)"* ]]
+}
+
+@test "9t) ci.yml: test の job は履歴を全部取り、test.sh の後に件数の検査を走らせ、検査は飛ばせぬ" {
+    run python3 - "$WORKFLOWS/ci.yml" <<'PY'
+import sys
+
+import yaml
+
+with open(sys.argv[1], encoding="utf-8") as fh:
+    job = yaml.safe_load(fh)["jobs"]["test"]
+steps = job["steps"]
+runs = [str(s.get("run", "")).strip() for s in steps]
+want_run = 'bash scripts/ci/check-test-count.sh --base="$BASE_SHA"'
+if runs.count(want_run) != 1:
+    sys.exit(f"exactly one step must run the count check: {runs}")
+at = runs.index(want_run)
+if "bash scripts/ci/test.sh" not in runs[:at]:
+    sys.exit("the count check must run after scripts/ci/test.sh")
+if "if" in job or "if" in steps[at] or steps[at].get("continue-on-error") or job.get("continue-on-error"):
+    sys.exit("the count check must not be skipped or allowed to fail")
+want_env = "${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || '' }}"
+if str(steps[at].get("env", {}).get("BASE_SHA", "")) != want_env:
+    sys.exit(f"BASE_SHA differs: {steps[at].get('env')}")
+checkout = [s for s in steps if str(s.get("uses", "")).startswith("actions/checkout@")]
+if len(checkout) != 1 or (checkout[0].get("with") or {}).get("fetch-depth") != 0:
+    sys.exit("the checkout must take the whole history (fetch-depth: 0)")
+PY
+    echo "$output"
+    [ "$status" -eq 0 ]
+}

@@ -2,7 +2,7 @@
 
 | Required check | What it does | Where it comes from |
 | --- | --- | --- |
-| `ci` | Tests, type check, format check and build of this product | `ci.yml` |
+| `ci` | Tests (at least one executed, and no fewer than at the base commit), type check, format check and build of this product | `ci.yml` |
 | `security` | Secrets, static analysis of the code, lock files and dependency advisories, image digests and known vulnerabilities of the images, the workflows themselves | `security.yml`, also run every day and by hand |
 | `ai-review` | Result of the AI review (pass / fail / cannot judge) | A commit status posted by the AI reviewer, not a workflow |
 | `ci-attest` | That the successful `ci` and `security` results of the head commit come from real GitHub Actions runs | A commit status posted by a fixed script of the reviewer's GitHub App, not a workflow |
@@ -15,7 +15,7 @@ The places to fill in are marked `product:`. `ci` and `security` fail until the 
 
 | File | What to set |
 | --- | --- |
-| `scripts/ci/test.sh` | The commands that check this product |
+| `scripts/ci/test.sh` | The commands that check this product. They write the test results as JUnit XML into `test-results/` (see below) |
 | `scripts/ci/scan-code.sh` | `RULE_DIRS`: the Semgrep rules for the languages and frameworks |
 | `.github/workflows/ci.yml` | More jobs when needed, each named in the `needs` of `ci` |
 | `scripts/ci/audit-dependencies.sh` | An audit for an ecosystem other than Composer and npm; npm workspace members |
@@ -23,6 +23,31 @@ The places to fill in are marked `product:`. `ci` and `security` fail until the 
 | `scripts/ci/scan-images.sh` | `BUILDS`: every image this repository builds |
 | `.github/dependabot.yml` | One entry per ecosystem the product uses |
 | `.github/CODEOWNERS` | The definition files of the dependencies and images |
+
+## What the `ci` job checks about the tests
+
+Several test tools print "no tests" and exit 0, and a change that deletes tests leaves a green check. So after `scripts/ci/test.sh` the `test` job runs `scripts/ci/check-test-count.sh`, which counts the tests from the tools' own result files:
+
+- `scripts/ci/test.sh` writes JUnit XML into `test-results/` at the root of the repository: any number of `*.xml` files, in any depth. Create the directory first (`mkdir -p test-results`): bats and Node.js do not. Keep `test-results/` out of the repository.
+- The count is the number of `<testcase>` elements that have no `<skipped>` child: a test that failed counts as executed, a skipped one does not. The count is never read from a number kept by hand.
+- It fails when `test-results/` is missing or holds no XML file, when a file is not JUnit XML or cannot be parsed (a DOCTYPE or an entity declaration is refused), and when fewer than one test was executed.
+- On a pull request it also fails when the head executed fewer tests than the base commit. The base count is made in the same run: the job checks the base commit out into a separate worktree, runs that commit's `scripts/ci/test.sh` there and counts what it wrote. Nothing a change edits can lower it, and no file of the repository holds a baseline to be edited. A change that removes tests on purpose is red until the tests it keeps or adds are at least as many.
+- There is no base count (a notice is printed, and only the "at least one executed" rule applies) when the base commit has no `scripts/ci/test.sh`, or its run wrote no readable result. This is the first pull request of a product, where the base still holds the placeholder `test.sh`: the head must still execute at least one test, so **the first pull request carries at least one smoke test that really runs.**
+- On a push to main there is no base: only the "at least one executed" rule applies.
+- The cost: on a pull request the tests run twice (head, then base), so the `test` job takes about twice as long and its timeout is 40 minutes. `fetch-depth: 0` is needed so that the base commit is in the clone. The tests of the base commit run in a second checkout of the same repository, so `test.sh` must not depend on a file that is not tracked, and must work from any checkout (derive the repository root from the location of the script).
+- The counts are only as honest as `scripts/ci/test.sh` and the XML it writes. The script is under `scripts/ci/`, which needs the code owner's review (see `CODEOWNERS`).
+
+What the tools do when they run no test (measured with bats 1.13.0, pytest 9.0.2, Go 1.23.4, Node.js 24.15.0 and Python 3.14.4):
+
+| Tool | No test at all | Only skipped tests | JUnit XML |
+| --- | --- | --- | --- |
+| bats | `1..0`, exit 0 | exit 0 | `--report-formatter junit --output <dir>` (the directory must exist) |
+| pytest | exit 5 | exit 0 | `--junitxml=<file>` |
+| Python `unittest` | exit 5 (`NO TESTS RAN`) | exit 0 | none of its own |
+| `go test` | no test file: `[no test files]`, exit 0; a test file with no `Test` function: `[no tests to run]`, exit 0 | exit 0 | none of its own (use a converter such as gotestsum) |
+| `node --test` | exit 0 | exit 0 | `--test-reporter=junit --test-reporter-destination=<file>` (the directory must exist) |
+
+PHPUnit was not available to try.
 
 ## What the `security` jobs check
 

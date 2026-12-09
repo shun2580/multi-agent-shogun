@@ -44,7 +44,7 @@
 | `@OWNER` | `.github/CODEOWNERS` | 持ち主(殿)の GitHub のログイン名に `@` を付けた物 | 持ち主の行が効かず、守りの file が承認なしで通る。`GET …/codeowners/errors` に出る見込み(推測) |
 | `PRODUCT_NAME` | `docs/review-checklist.md` | 製品の名 | 審が製品の節を読み違える |
 | `TODO(product)` | `docs/review-checklist.md` | 製品の約束(P1〜)・OWASP の 10 行の「この製品で見る所」・依存の節 | 当たる変更の判定は「判断できず」(観点表の字)。埋まらぬまま初の PR を出さぬ |
-| `# product:` の注記が指す値 | `.github/workflows/ci.yml`・`security.yml`・`dependabot.yml`・`scripts/ci/*.sh` | 試験の命令(`test.sh`)・走査の規則の dir(`scan-code.sh` の `RULE_DIRS`)・Semgrep が読まぬ拡張子の code の名(同じ script の `UNREAD_CODE`・`LOWERCASE_ONLY_CODE`。使う言語に合わせる。空なら何も検べぬ)・build する image の表(`scan-images.sh` の `BUILDS`)と、registry から image を取る repo では `REQUIRE_REGISTRY_IMAGE=1`(pin の検査が image を 1 つも挙げねば走査が落ちる)・手元で build する image の名の頭(`check-image-pins.sh`)・npm の workspace の dir(`audit-dependencies.sh`)・使う ecosystem(`dependabot.yml`) | `test.sh` と `scan-code.sh` は埋めるまで落ちる(空の `ci`・`security` を通さぬ)。`BUILDS` に無い Dockerfile は走査が落とす。`dependabot.yml` の埋め忘れは落ちぬ(版の更新の PR が来ぬだけ) |
+| `# product:` の注記が指す値 | `.github/workflows/ci.yml`・`security.yml`・`dependabot.yml`・`scripts/ci/*.sh` | 試験の命令(`test.sh`。結果は JUnit XML で `test-results/` へ書く)・走査の規則の dir(`scan-code.sh` の `RULE_DIRS`)・Semgrep が読まぬ拡張子の code の名(同じ script の `UNREAD_CODE`・`LOWERCASE_ONLY_CODE`。使う言語に合わせる。空なら何も検べぬ)・build する image の表(`scan-images.sh` の `BUILDS`)と、registry から image を取る repo では `REQUIRE_REGISTRY_IMAGE=1`(pin の検査が image を 1 つも挙げねば走査が落ちる)・手元で build する image の名の頭(`check-image-pins.sh`)・npm の workspace の dir(`audit-dependencies.sh`)・使う ecosystem(`dependabot.yml`) | `test.sh` と `scan-code.sh` は埋めるまで落ちる(空の `ci`・`security` を通さぬ)。`BUILDS` に無い Dockerfile は走査が落とす。`dependabot.yml` の埋め忘れは落ちぬ(版の更新の PR が来ぬだけ) |
 
 `# product:` は注記の目印ゆえ、埋めた後に残ってよい。値そのものを読んで確かめる。
 
@@ -164,6 +164,16 @@ git -C "$BASE" log -1 --format=%H -- templates/factory-product/repo    # どの�
 ```
 
 雛形に無い物(README・`.gitignore`・LICENSE・製品の code)は将軍が揃える。README には下の「README の開示の節」を入れる。
+
+#### 試験の件数の検査と、初めの PR の煙試験
+
+雛形の `ci` は、試験が実際に走ったことを機械で見る(`scripts/ci/check-test-count.sh`。詳しくは写した先の `.github/workflows/README.md` の「What the `ci` job checks about the tests」)。
+
+- `scripts/ci/test.sh` は、試験の結果を JUnit XML で `test-results/` へ書く(先に `mkdir -p test-results`)。`test-results/` は製品の `.gitignore` に入れる
+- 検査は、skip を除いた試験の数を XML から数え、**1 件以上**を求める。PR では base の commit の `test.sh` も別の checkout で走らせて数え、head の数が base より少なければ落ちる。base に `scripts/ci/test.sh` が無い・結果を書かぬ時(初めの PR)は、1 件以上だけを求める
+- したがって、**製品の code を入れる初めの PR には、実際に走る煙試験を 1 本以上入れる**。入れずに出すと `ci` が「no test was executed」か「no result」で赤になる(検査が 0 件を機械で縛る)。煙試験は、製品の最も小さな入口(起動・主な関数の 1 呼び・設定の読み込み等)を 1 つ呼ぶ物でよい。skip した試験は数えぬ
+- 試験の道具を決めた後、その道具が JUnit XML を書く旗を `test.sh` に入れる。道具ごとの旗と、試験が 0 件の時の出力の違いは、写した先の `.github/workflows/README.md` の表
+- この検査は PR の時間を、試験の時間のおよそ 2 倍にする(head と base の両方で走る)。`ci` の job の timeout は 40 分
 
 #### CODEOWNERS
 
@@ -666,6 +676,7 @@ echo "exit=$?"
 | --- | --- | --- |
 | 雛形 `templates/factory-product/repo/` | code からは呼ばれない。1-4 の写しの手 | 写した先で GitHub が `.github/` を読み、workflow が `scripts/ci/` を呼ぶ。審は base の `docs/review-checklist.md` を読む |
 | 雛形の形の試験 `tests/factory/product_template.bats` | 手で `bats` | 雛形の dir の file |
+| `scripts/ci/check-test-count.sh` | `ci.yml` の `test` job(`test.sh` の後) | `test.sh` が `test-results/` へ書いた JUnit XML と、PR の時の base の commit の `scripts/ci/test.sh` |
 | `ruleset-main.json` | code からは呼ばれない。画面の「Import a ruleset」(2-4) | ― |
 | `ruleset-ctr.json` | code からは呼ばれない。画面の「Import a ruleset」(2-5) | ― |
 | `ruleset-tag.json` | code からは呼ばれない。画面の「Import a ruleset」(2-6) | ― |
@@ -689,6 +700,7 @@ echo "exit=$?"
 | 試していない命令 | 1-1・1-2・1-4 の写しと残りの行・1-6・1-7 の fetch と merge・2・3・4・5 |
 | 1-7 の順と、2-6 の JSON の読み込み | 通しで打ったことはない |
 | 雛形の workflow と script が、新しい repo の上で走って通る・落ちること | 未走 |
+| 試験の件数の検査(`check-test-count.sh`)が、実の GitHub Actions の上で走ること(`fetch-depth: 0` の clone・base の worktree) | 未走。形の試験(bats)と、手元の道具(bats・pytest・node・go・unittest)の 0 件と skip の出力の確かめだけ |
 | 一度も走っていない status を含むルールセットの読み込み | 未確認(2-4) |
 | 2-1・2-2 で installation の ID が変わらないこと | 推定 |
 | 2-4 の `actor_id` 5・読み込んだ直後の Enforcement status | 画面で確かめる |
