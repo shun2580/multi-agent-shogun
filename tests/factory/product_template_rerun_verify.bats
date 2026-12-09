@@ -7,6 +7,8 @@
 #
 # Run: bats tests/factory/product_template_rerun_verify.bats
 
+bats_require_minimum_version 1.5.0
+
 setup() {
     REPO="$(cd "$BATS_TEST_DIRNAME/../.." && pwd)"
     SCRIPT="$REPO/templates/factory-product/repo/scripts/ci/rerun-verify.sh"
@@ -64,7 +66,7 @@ mkbody() {
     { printf '## Summary\n\nsomething\n\n## Result and evidence\n\n'; cat "$BLOCKS"; printf '\n'; } >"$BODY"
 }
 
-# mkjson [number]: the file the check form reads
+# mkjson [number]: the file the check form reads (the keys that contract-of-pr.sh prints)
 mkjson() {
     python3 -I - "$C" "$BODY" "${1:-1}" "${JHEAD:-$HEADSHA}" "${JBASE:-$MAIN}" >"$JSON" <<'PY'
 import json
@@ -72,11 +74,12 @@ import sys
 
 contract, body, number, head, base = sys.argv[1:6]
 print(json.dumps({
-    "contract": open(contract, encoding="utf-8").read(),
+    "applicable": True,
+    "contract_yaml": open(contract, encoding="utf-8").read(),
     "pr_body": open(body, encoding="utf-8", newline="").read(),
-    "number": int(number),
-    "head": head,
-    "base": base,
+    "contract_number": int(number),
+    "head_sha": head,
+    "base_sha": base,
 }))
 PY
 }
@@ -331,7 +334,7 @@ echo "$TMPDIR"'
 
 @test "10b) a mask that matches everything, the empty text, or is not an expression is refused" {
     local bad
-    for bad in "'.*'" "'x*'" "'('" "'.+'" "''"; do
+    for bad in "'.*'" "'x*'" "'('" "'.+'" "''" "'\\S+'" "'[a-z]+'"; do
         EXTRA="    mask: [$bad]"
         contract 'echo x'
         run rv --lint-contract "$C"
@@ -550,4 +553,69 @@ echo line2'
     emit
     after="$(ls -d "${TMPDIR:-/tmp}"/rerun-verify.* 2>/dev/null | wc -l)"
     [ "$after" -le "$before" ]
+}
+
+@test "22) the JSON that contract-of-pr.sh really prints (from a fake API) is read by --check as it is" {
+    local cop="$REPO/templates/factory-product/repo/scripts/ci/contract-of-pr.sh"
+    local srv="$BATS_TEST_TMPDIR/srv" port i
+    mkdir -p "$srv"
+    : >"$srv/requests.jsonl"
+    : >"$srv/mode"
+    contract 'echo hello'
+    emit
+    # the pull request body: the one closing line, then the blocks --emit made
+    { printf 'Closes #1\n\n'; cat "$BLOCKS"; printf '\n'; } >"$BODY"
+    python3 -I - "$srv/world.json" "$C" "$BODY" "$HEADSHA" "$MAIN" <<'PY'
+import json
+import sys
+
+path, contract_file, body_file, head, base = sys.argv[1:6]
+contract = open(contract_file, encoding="utf-8").read()
+body = open(body_file, encoding="utf-8", newline="").read()
+repo = {"id": 11, "full_name": "fake-owner/fake-repo"}
+world = {
+    "pulls": {"7": {
+        "number": 7, "state": "open", "title": "A change", "body": body,
+        "user": {"login": "fake-owner", "type": "User"},
+        "head": {"sha": head, "ref": "ctr-1-x", "repo": dict(repo)},
+        "base": {"sha": base, "ref": "main", "repo": dict(repo)},
+    }},
+    "issues": {"1": {
+        "number": 1, "state": "open", "body": "# Contract 1\n\n```yaml\n" + contract + "```\n",
+        "repository_url": "http://127.0.0.1:PORT/repos/fake-owner/fake-repo",
+        "labels": [{"name": "contract"}, {"name": "approved"}],
+    }},
+    "events": {"1": [
+        {"id": 100, "event": "labeled", "created_at": "2026-12-01T10:00:00Z", "label": {"name": "contract"},
+         "actor": {"login": "fake-writer[bot]", "type": "Bot"}, "performed_via_github_app": {"id": 1}},
+        {"id": 101, "event": "labeled", "created_at": "2026-12-01T10:05:00Z", "label": {"name": "approved"},
+         "actor": {"login": "fake-owner", "type": "User"}, "performed_via_github_app": None},
+    ]},
+    "graphql": {"data": {"repository": {"issue": {"lastEditedAt": None}}}},
+}
+json.dump(world, open(path, "w"))
+PY
+    python3 "$REPO/tests/factory/contract_of_pr_fake_api.py" "$srv" >"$srv/server.log" 2>&1 </dev/null 3>&- &
+    disown
+    for i in $(seq 100); do
+        [ -s "$srv/port" ] && break
+        sleep 0.1
+    done
+    port="$(cat "$srv/port")"
+    sed -i "s/PORT/$port/" "$srv/world.json"
+    echo '{"pull_request":{"number":7,"body":"Closes #1","head":{"sha":"'"$HEADSHA"'"},"base":{"sha":"'"$MAIN"'"}}}' >"$BATS_TEST_TMPDIR/event.json"
+    run --separate-stderr env -i PATH="$PATH" \
+        GITHUB_EVENT_NAME=pull_request GITHUB_EVENT_PATH="$BATS_TEST_TMPDIR/event.json" GITHUB_HEAD_REF=ctr-1-x \
+        GITHUB_REPOSITORY=fake-owner/fake-repo GITHUB_REPOSITORY_OWNER=fake-owner \
+        GITHUB_API_URL="http://127.0.0.1:$port" GH_TOKEN="fake-read-token-3f9a7c21d0" bash "$cop"
+    : >"$srv/stop"
+    echo "$stderr"
+    [ "$status" -eq 0 ]
+    printf '%s\n' "$output" >"$JSON"
+    # the file is exactly what contract-of-pr.sh printed, not one that this test shaped
+    [[ "$output" == *'"contract_yaml"'* && "$output" == *'"head_sha"'* && "$output" == *'"contract_number": 1'* ]]
+    run rv --check --contract-json "$JSON"
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"criterion C1: the rerun gives the pasted exit code and output"* ]]
 }

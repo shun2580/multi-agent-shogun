@@ -12,7 +12,8 @@
 #   rerun: false           (with a non-empty "rerun_reason") the commands cannot be rerun here; nothing is run for it.
 # and, with "run" only:
 #   mask: [<regex>, ...]   at most 10 Python regular expressions, applied to each output line; what they match becomes
-#                          <MASK>. A pattern that matches the empty string or any text is refused.
+#                          <MASK>. A pattern that matches the empty string, any text, or a whole word made of letters (such as
+#                          \S+ or [a-z]+, which hide every word) is refused.
 #   timeout_minutes: <1..30>   default 10. The limits of all rerun criteria together must not exceed 50 minutes.
 # Criteria of any other "verify" kind are not run, and must not carry these fields.
 #
@@ -27,9 +28,11 @@
 #                      ```
 #                  (the fence is longer than any run of backticks in the output). Paste the blocks as they are. --base-ref is
 #                  the commit of the branch the pull request goes to; base= is the merge base of it and the head.
-# --check          for a pull request: --contract-json is a JSON file with "contract" (the contract text, read as above),
-#                  "pr_body", "number" (the contract issue), "head" and "base" (40 hex each: the head of the pull request and
-#                  the base commit of the event). It fails unless the checkout is at "head"; every "run" criterion has exactly
+# --check          for a pull request: --contract-json is the JSON that scripts/ci/contract-of-pr.sh prints when it finds a
+#                  contract. It holds "contract_yaml" (the contract text, read as above), "pr_body", "contract_number" (the
+#                  contract issue), "head_sha" and "base_sha" (40 hex each: the head of the pull request and the base commit of
+#                  the event). A run of contract-of-pr.sh that says "applicable": false has nothing to check, so it is not given
+#                  to this form. This form fails unless the checkout is at "head_sha"; every "run" criterion has exactly
 #                  one block in "pr_body" (an unknown id, a second block, a block for a "rerun: false" criterion, a malformed
 #                  block all fail); each block names this head and the merge base; and the rerun gives the same exit code and
 #                  the same output as the block.
@@ -166,8 +169,8 @@ def check_mask(pattern):
         compiled = re.compile(pattern)
     except re.error as error:
         raise ValueError("a mask is not a regular expression (%s): %s" % (error, clean(pattern, 60)))
-    if compiled.fullmatch("") or compiled.fullmatch("abc XYZ 123 !?"):
-        raise ValueError("a mask matches the empty text or any text, which hides everything: %s" % clean(pattern, 60))
+    if compiled.fullmatch("") or compiled.fullmatch("abc XYZ 123 !?") or compiled.fullmatch("abc") or compiled.fullmatch("Word"):
+        raise ValueError("a mask matches the empty text, any text or any word, which hides everything: %s" % clean(pattern, 60))
     return compiled
 
 
@@ -503,24 +506,24 @@ def do_check(args):
         fail("the contract json file is not JSON")
     if not isinstance(data, dict):
         fail("the contract json file is not an object")
-    for key in ("contract", "pr_body"):
+    for key in ("contract_yaml", "pr_body"):
         if not isinstance(data.get(key), str):
             fail("the contract json file has no text field %s" % key)
-    number = data.get("number")
+    number = data.get("contract_number")
     if isinstance(number, bool) or not isinstance(number, int) or number < 1:
         fail("the contract json file has no contract number")
-    for key in ("head", "base"):
+    for key in ("head_sha", "base_sha"):
         if not isinstance(data.get(key), str) or not HEX40.fullmatch(data[key]):
             fail("the contract json file has no 40-digit %s commit" % key)
     try:
-        doc, criteria = read_contract(data["contract"])
+        doc, criteria = read_contract(data["contract_yaml"])
     except ValueError as error:
         fail(str(error))
     if doc["id"] != "ctr_%d" % number:
         fail("the contract says %s but the pull request closes issue #%d" % (doc["id"], number))
-    root, head, base = checkout_state(data["base"])
-    if head != data["head"]:
-        fail("the checkout is at %s but the pull request head is %s: check out the head commit" % (head[:12], data["head"][:12]))
+    root, head, base = checkout_state(data["base_sha"])
+    if head != data["head_sha"]:
+        fail("the checkout is at %s but the pull request head is %s: check out the head commit" % (head[:12], data["head_sha"][:12]))
 
     by_id = {e["id"]: e for e in criteria}
     runs = [e for e in criteria if e["run"] is not None]
