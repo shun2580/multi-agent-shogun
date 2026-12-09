@@ -116,6 +116,9 @@ CLOSING_RE = re.compile(
     re.IGNORECASE,
 )
 CLOSES_RE = re.compile(r"Closes #([1-9][0-9]{0,8})")
+# the fences and the header of a verify-output block, as the rerun script of the product reads them
+FENCE_OPEN_RE = re.compile(r" {0,3}(`{3,}|~{3,})(.*)")
+OUTPUT_HEADER_RE = re.compile(r"verify-output (\S+) head=([0-9a-f]{40}) base=([0-9a-f]{40}) exit=(0|[1-9][0-9]{0,2})")
 
 JST = datetime.timezone(datetime.timedelta(hours=9))
 NONE = type(None)
@@ -969,6 +972,41 @@ class Judge:
         for item in criteria:
             if type(item) is not dict or item.get("verify") not in CRITERIA_VERIFIERS:
                 raise Ng("a criterion is not verified by a test or a command")
+        # a criterion whose command is not rerun by the CI leaves the pasted output unchecked
+        # by a machine, so a person must look at it: it is never merged unattended
+        if any("rerun" in item for item in criteria):
+            raise Ng("a criterion is marked as not rerun, so its output is not checked by a rerun")
+        self.output_blocks_name_the_head()
+
+    def output_blocks_name_the_head(self):
+        """Every verify-output block of the description names the head of the pull request now.
+
+        The CI reruns the commands of the contract against the blocks that the description
+        holds when it runs. A description changed afterwards, without a push, could name
+        another head and leave an output that the CI never checked. The fences are read as
+        the rerun script of the product reads them. A block that cannot be read is no pass.
+        """
+        head = self.head_sha()
+        lines = (need(self.pull(), "body", str, NONE) or "").replace("\r\n", "\n").replace("\r", "\n").split("\n")
+        i = 0
+        while i < len(lines):
+            opener = FENCE_OPEN_RE.fullmatch(lines[i])
+            if not opener or (opener.group(1)[0] == "`" and "`" in opener.group(2)):
+                i += 1
+                continue
+            fence, info = opener.group(1), opener.group(2).strip()
+            closer = re.compile(" {0,3}" + re.escape(fence[0]) + "{" + str(len(fence)) + ",}[ \\t]*")
+            end = i + 1
+            while end < len(lines) and not closer.fullmatch(lines[end]):
+                end += 1
+            words = info.split()
+            if words and words[0] == "verify-output":
+                header = OUTPUT_HEADER_RE.fullmatch(info)
+                if header is None or end >= len(lines):
+                    raise Ng("a verify-output block of the description cannot be read")
+                if header.group(2) != head:
+                    raise Ng("a verify-output block of the description names another head than the pull request")
+            i = end + 1
 
     def check_C4(self):
         labeled = [item[0] for item in self.approval_events() if item[2]["event"] == "labeled"]

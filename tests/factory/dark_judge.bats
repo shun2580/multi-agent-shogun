@@ -698,6 +698,40 @@ EOF
     breaks ng C3 'contract("criteria:", "other:")'
 }
 
+@test "C3: a criterion marked as not rerun is never dark" {
+    breaks ng C3 'contract("verify: command", "verify: command\n    rerun: false\n    rerun_reason: the output depends on the network")'
+    breaks ng C3 'contract("verify: command", "verify: command\n    rerun: true")'
+    breaks ng C3 'contract("verify: test", "verify: test\n    rerun: false\n    rerun_reason: x")'
+    # a command that the CI reruns is judged as before
+    reset_github
+    mut 'contract("verify: command", "verify: command\n    run: grep -c usage README.md")'
+    judge
+    expect exact dark
+}
+
+@test "C3: every verify-output block of the description names the head of the pull request" {
+    reset_github
+    mut 'b(PR)["body"] += "\n```verify-output C2 head=" + H + " base=" + "3" * 40 + " exit=0\n1\n```\n"'
+    judge
+    expect exact dark
+    breaks ng C3 'b(PR)["body"] += "\n```verify-output C2 head=" + "3" * 40 + " base=" + "3" * 40 + " exit=0\n1\n```\n"'
+    # one block of two is another head
+    breaks ng C3 'b(PR)["body"] += "\n```verify-output C1 head=" + H + " base=" + "3" * 40 + " exit=0\n1\n```\n\n```verify-output C2 head=" + "3" * 40 + " base=" + "3" * 40 + " exit=0\n1\n```\n"'
+    # a longer fence and a tilde fence are blocks as well
+    breaks ng C3 'b(PR)["body"] += "\n````verify-output C2 head=" + "3" * 40 + " base=" + "3" * 40 + " exit=0\n```\n````\n"'
+    breaks ng C3 'b(PR)["body"] += "\n~~~verify-output C2 head=" + "3" * 40 + " base=" + "3" * 40 + " exit=0\n1\n~~~\n"'
+    # a header that cannot be read, a block that is not closed, a short head
+    breaks ng C3 'b(PR)["body"] += "\n```verify-output C2\n1\n```\n"'
+    breaks ng C3 'b(PR)["body"] += "\n```verify-output C2 head=" + H + " base=" + "3" * 40 + " exit=0\n1\n"'
+    breaks ng C3 'b(PR)["body"] += "\n```verify-output C2 head=" + H[:39] + " base=" + "3" * 40 + " exit=0\n1\n```\n"'
+    breaks ng C3 'b(PR)["body"] += "\n```verify-output C2 head=" + "A" * 40 + " base=" + "3" * 40 + " exit=0\n1\n```\n"'
+    # a block that the other fence of the description holds as plain text is not a block
+    reset_github
+    mut 'b(PR)["body"] += "\n````text\n```verify-output C2 head=" + "3" * 40 + " base=" + "3" * 40 + " exit=0\n```\n````\n"'
+    judge
+    expect exact dark
+}
+
 @test "C4: nothing changed after the approval" {
     breaks ng C4 'b(QUERY)["data"]["repository"]["issue"]["lastEditedAt"] = "2026-01-01T00:00:06Z"'
     breaks ng C4 'b(NOTES).append({"id": 1, "created_at": "2026-01-01T00:00:06Z"})'
