@@ -943,6 +943,32 @@ WK_PROMPT_RE='^([[:space:]]|│|\|)*(❯|›)(.*)$'
 WK_PROMPT_BOX_RE='^[[:space:]]*│[[:space:]]*>(.*)$'
 WK_BUSYBAR_RE='esc to interrupt|ctrl\+c to (stop|interrupt)'
 WK_WORKING_RE='esc to |ctrl\+c to |…[[:space:]]*\(|\.\.\.[[:space:]]*\(|Compacting conversation|background terminal running'
+# _wk_prompt_above_frame <row> — 0 when row (an index into the caller's L array of non-blank plain rows) lies above
+# the upper rule of the input box. Uses the same two-rule reading as wk_input_box: the lower rule is the last rule
+# among the final 4 rows, the upper rule the first one above it within 14 rows, each a run of 8 or more box-drawing
+# dashes (an optional `↑ N more` may sit in the upper rule). 1 when no frame can be read.
+_wk_prompt_above_frame() {
+    local row="$1" n=${#L[@]} i l d b=-1 u=-1 lo
+    lo=$((n - 4)); if [ "$lo" -lt 0 ]; then lo=0; fi
+    for ((i = n - 1; i >= lo; i--)); do
+        l="${L[i]//─/$'\x01'}"; l="${l//↑/$'\x02'}"; l="${l//↓/$'\x03'}"
+        if [[ "$l" =~ $_WK_BOX_BORDER_RE ]]; then
+            d="${l//[^$'\x01']/}"
+            if [ "${#d}" -ge 8 ]; then b=$i; break; fi
+        fi
+    done
+    [ "$b" -ge 0 ] || return 1
+    lo=$((b - 14)); if [ "$lo" -lt 0 ]; then lo=0; fi
+    for ((i = b - 1; i >= lo; i--)); do
+        l="${L[i]//─/$'\x01'}"; l="${l//↑/$'\x02'}"; l="${l//↓/$'\x03'}"
+        if [[ "$l" =~ $_WK_BOX_BORDER_RE ]]; then
+            d="${l//[^$'\x01']/}"
+            if [ "${#d}" -ge 8 ]; then u=$i; break; fi
+        fi
+    done
+    [ "$u" -ge 0 ] || return 1
+    [ "$row" -lt "$u" ]
+}
 _wk_classify() {
     local mode="${1:-empty}"
     WK_PLACEHOLDER=0
@@ -1010,6 +1036,10 @@ _wk_classify() {
     if grep -qiE -- "$BUSYGUARD_CONFIRM_RE" <<< "$region"; then WK_CLASS_RESULT=confirm; return 0; fi
     if grep -qiE -- "$WK_WORKING_RE" <<< "$region"; then WK_CLASS_RESULT=working; return 0; fi
     if [ "$((n - 1 - pi))" -gt "$below_max" ]; then WK_CLASS_RESULT=undetermined; return 0; fi
+    # The input box sits between two horizontal rules. A prompt row above the upper rule is conversation history,
+    # not the input box (the box's own prompt is folded out of view): never read it as the input line.
+    # No readable frame (other CLIs, bare test panes) keeps the reading above. This only turns idle into undetermined.
+    if _wk_prompt_above_frame "$pi"; then WK_CLASS_RESULT=undetermined; return 0; fi
     if [ "$mode" = "pending" ]; then WK_CLASS_RESULT=idle; return 0; fi
     if [ -z "$text" ] || [[ "$text" =~ ^inbox[0-9]+$ ]]; then WK_CLASS_RESULT=idle; return 0; fi
     # cmd_274: lord_reports の合図の打ち残し(Enter が落ちて文面だけが残った)。30分 ntfy の『待機中か』の判定だけが
@@ -1030,6 +1060,38 @@ WK_PROMPT_RAW=""         # 直近の分類で読んだ入力欄の行(属性つ�
 WK_ALLOW_LR_NUDGE=0      # 1=入力欄が lord_reports の合図の文面だけでも idle と見なす(30分 ntfy の判定専用)
 # wk_screen_class [empty|pending] — 分類を標準出力へ(試験・知らせ用)
 wk_screen_class() { _wk_classify "$@"; echo "$WK_CLASS_RESULT"; }
+
+# _wk_save_screen_copy — before an escalation /clear, keep a copy of the pane (capture-pane -p -e; read only, no key is sent)
+# under logs/watcher_screens/<agent>_<YYYYMMDD_HHMMSS>.ansi so the screen that was judged idle can be looked at afterwards.
+# Only the newest WK_SCREEN_COPY_KEEP copies of this agent are kept (older ones are removed). Never fails the caller.
+WK_SCREEN_COPY_DIR=${WK_SCREEN_COPY_DIR:-${SCRIPT_DIR}/logs/watcher_screens}
+WK_SCREEN_COPY_KEEP=$(_bg_posint "${WK_SCREEN_COPY_KEEP:-10}" 10)
+_wk_save_screen_copy() {
+    local dir="$WK_SCREEN_COPY_DIR" f cap rc=0 stamp
+    cap=$(timeout 2 tmux capture-pane -t "$PANE_TARGET" -p -e 2>/dev/null) || rc=$?
+    if [ "$rc" -ne 0 ]; then
+        echo "[$(date)] [SCREEN-COPY] agent=$AGENT_ID not saved (capture failed)" >&2
+        return 0
+    fi
+    mkdir -p -- "$dir" 2>/dev/null || return 0
+    stamp=$(date +%Y%m%d_%H%M%S)
+    f="${dir}/${AGENT_ID}_${stamp}.ansi"
+    if ! ( umask 077; printf '%s\n' "$cap" > "$f" ) 2>/dev/null; then
+        echo "[$(date)] [SCREEN-COPY] agent=$AGENT_ID not saved (write failed)" >&2
+        return 0
+    fi
+    echo "[$(date)] [SCREEN-COPY] agent=$AGENT_ID saved=${f##*/} before escalation /clear" >&2
+    local -a old=()
+    local g
+    for g in "$dir/${AGENT_ID}"_[0-9]*.ansi; do [ -f "$g" ] && old+=("$g"); done
+    local total=${#old[@]}
+    if [ "$total" -gt "$WK_SCREEN_COPY_KEEP" ]; then
+        # names sort by time; the glob is already in that order, so drop from the front
+        local drop=$((total - WK_SCREEN_COPY_KEEP)) k
+        for ((k = 0; k < drop; k++)); do rm -f -- "${old[k]}" 2>/dev/null || true; done
+    fi
+    return 0
+}
 
 # wk_pane_ready [empty|pending] — idle と言い切れるときだけ 0。結果の分類を WK_LAST_CLASS に残す。
 WK_LAST_CLASS=""
@@ -4861,6 +4923,7 @@ for s in data.get('specials', []):
                         return 0
                     fi
                     echo "[$(date)] ESCALATION Phase 3: Agent $AGENT_ID unresponsive for ${age}s. Sending /clear." >&2
+                    _wk_save_screen_copy || true   # read only: a copy of the screen the judgement is made on
                     # cmd_231 工程B: 画面が待機中のプロンプトと言い切れず見送られた(return 1)ときは、送った扱いにしない
                     # (時計も cooldown も動かさず、次の周期で見直す。長く続けば busy_guard_tick が殿へ知らせる)。
                     if send_cli_command "/clear" && [ "$SEND_BUSY_SKIPPED" != "1" ]; then
