@@ -108,6 +108,12 @@ GitHub など外部のサービスの使い方は、業界標準のベストプ�
   - 落とす定め(修正版つきの Critical)は緩めぬ。status は `not_affected` だけを認め、`affected` や `under_investigation` で黙らせる道は作らぬ
   - 期限は「各 statement の `timestamp` から 90 日を過ぎたら CI が落ちる」で持たせる。期限切れ・欄の欠け・読めぬ文書・定めに無い値はすべて落とす
   - Grype の設定 file を木の他所に置けば落とす守りは残す。実の Grype での確かめは完了の根拠とする(字の上の確かめで済まさぬ)
+- image の走査の例外は、statement が (脆弱性 id, image の digest) を名指しすれば、Grype が既定の規則で外した match も覆う(案 B+。守りを緩める変更として殿が可とした。殿の決め factory121、2026-12-09 16:47 の返事 `lr_20261209_150449_6425`(peak-sim #48)、出典 `queue/inbox/shogun.yaml` の msg_20261209_1650_factory121・`queue/reports/cmd424_grype.md`、cmd_424)
+  - 直す所は `scan-images.sh` の `by_statement`。OpenVEX だけでは、Grype が既定の規則で先に外した match に statement が当たらず効かなかったため(実の Grype で確かめた)
+  - 範囲は名指しの (脆弱性 id, image の digest) の組だけ
+  - 90 日の失効は変えぬ(各 statement の `timestamp` から 90 日)。名指しの組を 1 件抜けば CI が落ちる試し(C8)を必須とする
+  - 雛形(`templates/factory-product/repo/scripts/ci/scan-images.sh`)の同じ直しは別の cmd(cmd_427)。portforio-v2 へ写すかは、雛形の直しの後に判じる
+  - approved は本文の sha256 の取り方の違いの確かめの後(2026-12-09 16:49 に陣が `lr` で、本文そのものの sha256 `598e5511…` を上げた)
 - 雛形の code の走査(Semgrep)は木の全体を tests/ も含めて読み、既知の指摘の例外は別の file に OpenVEX と同じ規律で置く(2026-12-06 足し: 訳が書けぬ指摘は別の file の「既知の負債」で持つ。次の項)(将軍の決め S-91、2026-12-06、後から殿が覆せる。journal の同日の RULE 行 S-91、出典 `queue/reports/gunshi_report_qc_397l.yaml`・`lr_20261206_124425_7774`、cmd_397・cmd_399)
   - 穴は 2 つだった: 毎日の走りは自分との差を取り、読む file が 0 のまま緑になる/既定の無視で tests/ を読まぬ。今は走査 0 件で通る=守りが無いのと同じゆえ、全体を読む向きは締める側で、殿の判断の 6 つの 3 に当たらぬ
   - ① 毎日の走り(と手動の走り)は木の全体を読み、tests/ も含める。PR の走りは今のまま差分だけ
