@@ -19,15 +19,48 @@ all of the following hold; anything that cannot be read or judged stops here
 GitHub is read through scripts/factory/gh-factory (a short-lived GitHub App
 token), with GET requests only. This script writes nothing to GitHub.
 
+Start record. When the approval check has passed, and before the worktree is
+created, one record of how the contract was started is written, so that a
+measurement made later can tell which version of the tools produced it:
+
+  queue/factory_starts/<project_id>/<issue number>/<UTC time>-<nn>.yaml
+
+  record_version  1
+  project, issue
+  recorded_at     the clock, ISO 8601 with the time zone offset
+  shogun_head     {commit: <HEAD of this repository>}
+  tools           for each installed tool: name, path (where it is installed)
+                  and sha256 of the installed file
+
+A value that cannot be read (no such file, no permission, HEAD unreadable) is
+written as the word '不明' with 'why' beside it; it is never 0 or empty. The
+tool list is held in INSTALLED_TOOLS below: it is read off the install
+scripts (setup-key-boundary.sh, setup-reviewer.sh), which are not changed by
+this script. git-credential-shogun-factory is not installed anywhere (it runs
+from this repository), so it has no entry; the HEAD covers it.
+
+A contract started twice leaves two records. A record is never overwritten
+(the file is created exclusively and the names carry the time), the files sort
+by time, and the last one is the latest start. When the record cannot be
+written the script stops with exit 1 and no worktree is created. A worktree
+that fails to be created afterwards leaves its record (it is a record of an
+attempt to start).
+
+Override for tests: SHOGUN_STAGE7_ROOT (the root that holds queue/; the same
+variable as stage7-metrics, which reads the records) and
+SHOGUN_FACTORY_INSTALL_ROOT (a prefix put before the install paths).
+
 On success the only line on standard output is the worktree path printed by
 'worktree.sh create'. This is a step of the procedure, not a security
 boundary: a caller can still run worktree.sh directly.
 
-Override for tests: SHOGUN_FACTORY_REGISTRY (same variable as worktree.sh).
+Other override for tests: SHOGUN_FACTORY_REGISTRY (same variable as worktree.sh).
 
 Exit status: 0 = worktree created / 1 = stopped ('ERROR: ...' on standard
 error) / 2 = wrong usage.
 """
+import datetime
+import hashlib
 import json
 import os
 import re
@@ -55,6 +88,25 @@ REMOTE_RE = re.compile(
 )
 LOGIN_RE = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})")
 TIMESTAMP_RE = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z")
+
+START_RECORD_VERSION = 1
+UNKNOWN = "不明"  # the word for a value that could not be read (never 0, never empty)
+GIT_TIMEOUT_SECONDS = 30
+INSTALL_DIR = "/usr/local/lib/shogun-factory"
+# Installed tools whose bytes are recorded at the start of a contract. Where each
+# is installed is read off setup-key-boundary.sh (issue-token) and
+# setup-reviewer.sh (LIB_FILES: the others, under the same directory).
+INSTALLED_TOOLS = (
+    ("issue-token", INSTALL_DIR + "/issue-token"),
+    ("review-gh", INSTALL_DIR + "/review-gh"),
+    ("review-run", INSTALL_DIR + "/review-run"),
+    ("review-mcp", INSTALL_DIR + "/review-mcp"),
+    ("review-mcp.json", INSTALL_DIR + "/review-mcp.json"),
+    ("review-prompt.md", INSTALL_DIR + "/review-prompt.md"),
+    ("review-settings.json", INSTALL_DIR + "/review-settings.json"),
+    ("review_leak_gate.py", INSTALL_DIR + "/review_leak_gate.py"),
+)
+HEAD_RE = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 
 
 class Stop(Exception):
@@ -199,6 +251,91 @@ def check_approval(events, number, approver):
         raise Stop("'%s' was added through a GitHub App, not by the approver directly" % APPROVED_LABEL)
 
 
+def read_head():
+    """Return {'commit': ...} of this repository, or {'commit': UNKNOWN, 'why': ...}."""
+    env = dict(os.environ)
+    for name in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"):
+        env.pop(name, None)
+    try:
+        result = subprocess.run(["git", "-C", SHOGUN_ROOT, "rev-parse", "--verify", "HEAD"],
+                                env=env, stdin=subprocess.DEVNULL, capture_output=True,
+                                timeout=GIT_TIMEOUT_SECONDS)
+    except (OSError, subprocess.TimeoutExpired) as error:
+        return {"commit": UNKNOWN, "why": "git did not run: %s" % type(error).__name__}
+    text = result.stdout.decode("utf-8", "replace").strip()
+    if result.returncode != 0 or not HEAD_RE.fullmatch(text):
+        detail = one_line(result.stderr.decode("utf-8", "replace"), 120)
+        return {"commit": UNKNOWN, "why": "HEAD cannot be read (git exit %d)%s"
+                % (result.returncode, ": " + detail if detail else "")}
+    return {"commit": text}
+
+
+def read_sha256(path):
+    """Return (sha256 hex or UNKNOWN, reason or None). The path is not put in the reason."""
+    digest = hashlib.sha256()
+    try:
+        with open(path, "rb") as handle:
+            for chunk in iter(lambda: handle.read(65536), b""):
+                digest.update(chunk)
+    except OSError as error:
+        return UNKNOWN, (error.strerror or type(error).__name__).lower()
+    return digest.hexdigest(), None
+
+
+def start_record(project_id, number, now):
+    prefix = os.environ.get("SHOGUN_FACTORY_INSTALL_ROOT", "")
+    tools = []
+    for name, path in INSTALLED_TOOLS:
+        digest, why = read_sha256(prefix + path)
+        entry = {"name": name, "path": path, "sha256": digest}
+        if why is not None:
+            entry["why"] = why
+        tools.append(entry)
+    return {
+        "record_version": START_RECORD_VERSION,
+        "project": project_id,
+        "issue": number,
+        "recorded_at": now.isoformat(timespec="seconds"),
+        "shogun_head": read_head(),
+        "tools": tools,
+    }
+
+
+def write_start_record(project_id, number):
+    """Write the start record without overwriting anything. Return its path under the root."""
+    root = os.environ.get("SHOGUN_STAGE7_ROOT") or SHOGUN_ROOT
+    now = datetime.datetime.now().astimezone()
+    record = start_record(project_id, number, now)
+    text = yaml.safe_dump(record, allow_unicode=True, sort_keys=False)
+    folder = os.path.join(root, "queue", "factory_starts", project_id, str(number))
+    utc = now.astimezone(datetime.timezone.utc)
+    stamp = "%s%06dZ" % (utc.strftime("%Y%m%dT%H%M%S"), utc.microsecond)
+    try:
+        os.makedirs(folder, exist_ok=True)
+        for attempt in range(1, 100):
+            path = os.path.join(folder, "%s-%02d.yaml" % (stamp, attempt))
+            try:
+                fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+            except FileExistsError:
+                continue
+            try:
+                with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                    handle.write(text)
+                    handle.flush()
+                    os.fsync(handle.fileno())
+            except BaseException:
+                try:
+                    os.unlink(path)
+                except OSError:
+                    pass
+                raise
+            return os.path.relpath(path, root)
+    except OSError as error:
+        raise Stop("cannot write the start record (%s); no worktree is created"
+                   % (error.strerror or type(error).__name__))
+    raise Stop("cannot write the start record (no free name); no worktree is created")
+
+
 def create_worktree(project_id, number, short_name):
     command = ["bash", WORKTREE_SH, "create", project_id, str(number), short_name]
     result = subprocess.run(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE)
@@ -221,6 +358,8 @@ def assign(project_id, issue, short_name):
     owner, repo, approver = load_project(registry, project_id)
     check_issue(project_id, owner, repo, number)
     check_approval(read_events(project_id, owner, repo, number), number, approver)
+    print("%s: start record written: %s" % (NAME, write_start_record(project_id, number)),
+          file=sys.stderr)
     return create_worktree(project_id, number, short_name)
 
 

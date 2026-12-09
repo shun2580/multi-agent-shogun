@@ -16,6 +16,16 @@ For each contract (an issue of the product) four values are printed:
 A value that cannot be obtained is printed as '?' with the record that is
 missing. It is never replaced by 0.
 
+A fifth item per contract, 'start', is not one of the four values: it is the
+record that assign-contract wrote when the contract was started (the HEAD of
+this repository and the sha256 of the installed tools), so that a comparison
+before and after a change can tell which version of the tools measured what.
+A start value that cannot be read is the word '不明' (with why beside it), and
+a contract without a record has start '不明'.
+
+The JSON output starts with "schema_version" (an integer, 1 first). Every field
+and the rule for raising the version are in docs/factory/stage7-metrics.md.
+
 Counting rules for the hands (count_hands() below is the whole rule):
 
   - on GitHub, by the 'approver' of the registry: each 'approved' label, each
@@ -49,7 +59,8 @@ Reads only. GitHub is read through scripts/factory/gh-factory with GET requests;
 any other method is refused here before anything is run. Local files read:
 config/projects.yaml, queue/inbox/*.yaml, queue/archive/inbox_*.yaml,
 queue/lord_reports.yaml (and queue/archive/lord_reports*.yaml),
-queue/reports/review_<project>_pr<N>*.yaml and logs/review/.
+queue/reports/review_<project>_pr<N>*.yaml, logs/review/ and
+queue/factory_starts/<project>/<issue>/*.yaml (the start records).
 
 Overrides for tests: SHOGUN_STAGE7_ROOT (root of queue/ and logs/),
 SHOGUN_FACTORY_REGISTRY (same variable as worktree.sh).
@@ -75,7 +86,13 @@ GH_FACTORY = os.path.join(SCRIPT_DIR, "gh-factory")
 JST = datetime.timezone(datetime.timedelta(hours=9))
 API_TIMEOUT_SECONDS = 120
 
+SCHEMA_VERSION = 1  # raise it by the rules in docs/factory/stage7-metrics.md
 UNKNOWN = "?"
+UNKNOWN_START = "不明"  # a start value that could not be read (see the 'start' item)
+START_RECORD_VERSION = 1
+START_NAME_RE = re.compile(r"\d{8}T\d{12}Z-\d{2}\.yaml")
+HASH_RE = re.compile(r"[0-9a-f]{64}")
+COMMIT_RE = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 PAIR_WINDOW_SECONDS = 300  # an approval and a merge this close are one hand
 CLOSE_WITH_MERGE_SECONDS = 120  # an issue closed this soon after a merge was closed by it
 COMMENT_WINDOW_SECONDS = 60  # a review status and its comment
@@ -529,6 +546,63 @@ def launches_value(found, root, project):
     return {"value": UNKNOWN if missing else total, "counted_so_far": total, "logs": logs, "missing": missing}
 
 
+def read_start_record(path, name):
+    """One start record as the output shows it. A part that cannot be read is
+    UNKNOWN_START with a 'why'; nothing is filled in with 0 or an empty text."""
+    try:
+        doc = load_yaml(path)
+    except Exception as error:
+        raise Stop("cannot be parsed (%s)" % type(error).__name__)
+    if not isinstance(doc, dict):
+        raise Stop("is not a mapping")
+    if doc.get("record_version") != START_RECORD_VERSION:
+        raise Stop("has record_version %r; only %d is known" % (doc.get("record_version"), START_RECORD_VERSION))
+    at = doc.get("recorded_at")
+    at = at.isoformat() if isinstance(at, datetime.datetime) else at
+    try:
+        at = str(at) if isinstance(at, str) and parse_time(at) else UNKNOWN_START
+    except Stop:
+        at = UNKNOWN_START
+    head = doc.get("shogun_head")
+    commit = head.get("commit") if isinstance(head, dict) else None
+    head_out = {"commit": commit if isinstance(commit, str) and COMMIT_RE.fullmatch(commit) else UNKNOWN_START}
+    if head_out["commit"] == UNKNOWN_START:
+        why = head.get("why") if isinstance(head, dict) else None
+        head_out["why"] = str(why) if why else "the record holds no readable HEAD"
+    tools = []
+    for tool in doc.get("tools") if isinstance(doc.get("tools"), list) else []:
+        if not isinstance(tool, dict) or not isinstance(tool.get("name"), str):
+            continue
+        digest = tool.get("sha256")
+        out = {"name": tool["name"], "path": str(tool.get("path", UNKNOWN_START)),
+               "sha256": digest if isinstance(digest, str) and HASH_RE.fullmatch(digest) else UNKNOWN_START}
+        if out["sha256"] == UNKNOWN_START:
+            out["why"] = str(tool.get("why")) if tool.get("why") else "the record holds no readable sha256"
+        tools.append(out)
+    return {"file": name, "recorded_at": at, "shogun_head": head_out, "tools": tools}
+
+
+def start_value(root, project, number):
+    """The start records of one contract, oldest first (the last is the latest start)."""
+    where = "queue/factory_starts/%s/%d" % (project, number)
+    folder = os.path.join(root, where)
+    names = sorted(n for n in os.listdir(folder) if START_NAME_RE.fullmatch(n)) if os.path.isdir(folder) else []
+    if not names:
+        return {"value": UNKNOWN_START,
+                "missing": ["no start record in %s (the contract was started without assign-contract, "
+                            "or before records were kept)" % where]}
+    rows, missing = [], []
+    for name in names:
+        try:
+            rows.append(read_start_record(os.path.join(folder, name), name))
+        except Stop as error:
+            missing.append("start record %s/%s %s" % (where, name, error))
+            rows.append({"file": name, "recorded_at": UNKNOWN_START,
+                         "shogun_head": {"commit": UNKNOWN_START, "why": "the record could not be read"},
+                         "tools": []})
+    return {"value": rows, "missing": missing}
+
+
 # ---------------------------------------------------------------- the output
 def registry_entry(project):
     path = os.environ.get("SHOGUN_FACTORY_REGISTRY") or os.path.join(BASE_ROOT, "config", "projects.yaml")
@@ -573,9 +647,11 @@ def measure(args):
             "duration": duration_value(found, now),
             "reviews": reviews_value(found, root, args.project, config["approver"]),
             "launches": launches_value(found, root, args.project),
+            "start": start_value(root, args.project, number),
             "notes": notes,
         })
-    return {"project": args.project, "repository": config["repo"], "measured_at": stamp(now),
+    return {"schema_version": SCHEMA_VERSION,
+            "project": args.project, "repository": config["repo"], "measured_at": stamp(now),
             "ledger": args.ledger, "contracts": contracts}
 
 
@@ -583,6 +659,21 @@ def table(head, rows):
     lines = ["| " + " | ".join(head) + " |", "|" + "---|" * len(head)]
     lines += ["| " + " | ".join(str(x).replace("|", "/") for x in row) + " |" for row in rows]
     return "\n".join(lines) + "\n"
+
+
+def start_line(start):
+    """One line for the latest start record (the others are only counted)."""
+    if start["value"] == UNKNOWN_START:
+        return UNKNOWN_START
+    latest = start["value"][-1]
+    unknown = [t["name"] for t in latest["tools"] if t["sha256"] == UNKNOWN_START]
+    line = "recorded %s, HEAD %s, tools read %d, %s %d%s" % (
+        latest["recorded_at"], latest["shogun_head"]["commit"][:12],
+        len(latest["tools"]) - len(unknown), UNKNOWN_START, len(unknown),
+        " (%s)" % ", ".join(unknown) if unknown else "")
+    if len(start["value"]) > 1:
+        line += " [latest of %d start records]" % len(start["value"])
+    return line
 
 
 def render(result):
@@ -634,7 +725,8 @@ def render(result):
                                x["afterwards"], x["source"], x["by"] or "-") for x in c["reviews"]["value"]]))
         for name in c["launches"]["logs"]:
             out.append("- launch log: logs/review/%s" % name)
-        for key in ("hands", "reviews", "launches"):
+        out.append("- start: %s" % start_line(c["start"]))
+        for key in ("hands", "reviews", "launches", "start"):
             for why in c[key]["missing"]:
                 out.append("- ? %s: %s" % (key, why))
         for note in c["notes"]:
@@ -660,7 +752,7 @@ def main(argv):
             with open(args.count_hands, encoding="utf-8") as handle:
                 given = json.load(handle)
             result = count_hands(given["contract"], given["github_events"], given["message_entries"])
-            print(json.dumps(result, ensure_ascii=False, indent=2))
+            print(json.dumps(dict(schema_version=SCHEMA_VERSION, **result), ensure_ascii=False, indent=2))
             return 0
         if not args.issues or any(n < 1 for n in args.issues):
             parser.error("give one or more issue numbers")

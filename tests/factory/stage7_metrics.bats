@@ -299,3 +299,128 @@ PY
     run "$TOOL" --project demo
     [ "$status" -eq 2 ]
 }
+
+# ------------------------------------------------- version and start records
+
+# start_record <issue> <file name> <commit> <sha of the first tool or the unknown word> [why]
+# writes a start record the way assign-contract does (two tools: one read, one as given)
+start_record() {
+    local dir="$BASE/root/queue/factory_starts/demo/$1"
+    mkdir -p "$dir"
+    {
+        printf 'record_version: 1\nproject: demo\nissue: %s\n' "$1"
+        printf "recorded_at: '2026-01-05T09:00:00+09:00'\n"
+        printf "shogun_head:\n  commit: '%s'\n" "$3"
+        printf 'tools:\n'
+        printf '  - {name: issue-token, path: /usr/local/lib/shogun-factory/issue-token, sha256: %s}\n' \
+            "$(printf 'a%.0s' $(seq 64))"
+        if [ "$4" = "不明" ]; then
+            printf "  - {name: review-mcp, path: /usr/local/lib/shogun-factory/review-mcp, sha256: 不明, why: '%s'}\n" "${5:-no such file or directory}"
+        else
+            printf '  - {name: review-mcp, path: /usr/local/lib/shogun-factory/review-mcp, sha256: %s}\n' "$4"
+        fi
+    } > "$dir/$2"
+}
+
+COMMIT_A="$(printf '1%.0s' $(seq 40))"
+COMMIT_B="$(printf '2%.0s' $(seq 40))"
+HASH_B="$(printf 'b%.0s' $(seq 64))"
+
+@test "version: --json starts with schema_version 1" {
+    measure --ledger "$BASE/ledger.yaml" --json 5
+    [ "$status" -eq 0 ]
+    [ "$(field 'list(d)[0]')" = "schema_version" ]
+    [ "$(field 'd["schema_version"]')" = "1" ]
+    [ "$(field 'type(d["schema_version"]).__name__')" = "int" ]
+}
+
+@test "version: the --count-hands JSON starts with schema_version 1 too" {
+    count '{"contract":5,"github_events":[],"message_entries":[]}'
+    [ "$status" -eq 0 ]
+    [ "$(field 'list(d)[0]')" = "schema_version" ]
+    [ "$(field 'd["schema_version"]')" = "1" ]
+    [ "$(field 'd["total"]')" = "0" ]
+}
+
+@test "start: a record is carried into the JSON of its contract" {
+    start_record 5 20260105T000000000000Z-01.yaml "$COMMIT_A" "$HASH_B"
+    measure --ledger "$BASE/ledger.yaml" --json 5
+    [ "$status" -eq 0 ]
+    [ "$(field 'len(d["contracts"][0]["start"]["value"])')" = "1" ]
+    [ "$(field 'd["contracts"][0]["start"]["value"][0]["recorded_at"]')" = "2026-01-05T09:00:00+09:00" ]
+    [ "$(field 'd["contracts"][0]["start"]["value"][0]["shogun_head"]["commit"]')" = "$COMMIT_A" ]
+    [ "$(field 'd["contracts"][0]["start"]["value"][0]["tools"][1]["sha256"]')" = "$HASH_B" ]
+    [ "$(field 'd["contracts"][0]["start"]["value"][0]["tools"][1]["name"]')" = "review-mcp" ]
+    [ "$(field 'd["contracts"][0]["start"]["missing"]')" = "[]" ]
+    # another contract's record is not carried into this one
+    [ "$(field 'd["contracts"][0]["issue"]')" = "5" ]
+}
+
+@test "start: a tool that could not be read is the unknown word with its reason, not 0 or empty" {
+    start_record 5 20260105T000000000000Z-01.yaml "$COMMIT_A" "不明" "permission denied"
+    measure --ledger "$BASE/ledger.yaml" --json 5
+    [ "$status" -eq 0 ]
+    [ "$(field 'd["contracts"][0]["start"]["value"][0]["tools"][1]["sha256"]')" = "不明" ]
+    [ "$(field 'd["contracts"][0]["start"]["value"][0]["tools"][1]["why"]')" = "permission denied" ]
+    [ "$(field 'd["contracts"][0]["start"]["value"][0]["tools"][0]["sha256"]')" = "$(printf 'a%.0s' $(seq 64))" ]
+}
+
+@test "start: a HEAD that could not be read keeps its reason" {
+    start_record 5 20260105T000000000000Z-01.yaml "$COMMIT_A" "$HASH_B"
+    sed -i "s/commit: '$COMMIT_A'/commit: 不明\n  why: 'HEAD cannot be read (git exit 128)'/" \
+        "$BASE/root/queue/factory_starts/demo/5/20260105T000000000000Z-01.yaml"
+    measure --ledger "$BASE/ledger.yaml" --json 5
+    [ "$status" -eq 0 ]
+    [ "$(field 'd["contracts"][0]["start"]["value"][0]["shogun_head"]["commit"]')" = "不明" ]
+    [ "$(field 'd["contracts"][0]["start"]["value"][0]["shogun_head"]["why"]')" = "HEAD cannot be read (git exit 128)" ]
+}
+
+@test "start: a contract without a record is the unknown word with the reason, never empty" {
+    measure --ledger "$BASE/ledger.yaml" --json 5
+    [ "$status" -eq 0 ]
+    [ "$(field 'd["contracts"][0]["start"]["value"]')" = "不明" ]
+    [[ "$(field 'd["contracts"][0]["start"]["missing"][0]')" == "no start record in queue/factory_starts/demo/5"* ]]
+    # a record of another contract does not stand in for it
+    start_record 7 20260105T000000000000Z-01.yaml "$COMMIT_A" "$HASH_B"
+    measure --ledger "$BASE/ledger.yaml" --json 5
+    [ "$(field 'd["contracts"][0]["start"]["value"]')" = "不明" ]
+}
+
+@test "start: a record that cannot be read or has an unknown version is reported, the others are kept" {
+    start_record 5 20260105T000000000000Z-01.yaml "$COMMIT_A" "$HASH_B"
+    printf 'record_version: 99\n' > "$BASE/root/queue/factory_starts/demo/5/20260105T000100000000Z-01.yaml"
+    printf '{ not yaml' > "$BASE/root/queue/factory_starts/demo/5/20260105T000200000000Z-01.yaml"
+    measure --ledger "$BASE/ledger.yaml" --json 5
+    [ "$status" -eq 0 ]
+    [ "$(field 'len(d["contracts"][0]["start"]["value"])')" = "3" ]
+    [ "$(field 'd["contracts"][0]["start"]["value"][0]["shogun_head"]["commit"]')" = "$COMMIT_A" ]
+    [ "$(field 'd["contracts"][0]["start"]["value"][1]["recorded_at"]')" = "不明" ]
+    [ "$(field 'd["contracts"][0]["start"]["value"][2]["shogun_head"]["commit"]')" = "不明" ]
+    [ "$(field 'len(d["contracts"][0]["start"]["missing"])')" = "2" ]
+    [[ "$(field 'd["contracts"][0]["start"]["missing"][0]')" == *"record_version 99"* ]]
+}
+
+@test "start: two starts of one contract are both listed, oldest first" {
+    start_record 5 20260105T000000000000Z-01.yaml "$COMMIT_A" "$HASH_B"
+    start_record 5 20260105T010000000000Z-01.yaml "$COMMIT_B" "$HASH_B"
+    measure --ledger "$BASE/ledger.yaml" --json 5
+    [ "$status" -eq 0 ]
+    [ "$(field 'len(d["contracts"][0]["start"]["value"])')" = "2" ]
+    [ "$(field 'd["contracts"][0]["start"]["value"][0]["shogun_head"]["commit"]')" = "$COMMIT_A" ]
+    [ "$(field 'd["contracts"][0]["start"]["value"][1]["shogun_head"]["commit"]')" = "$COMMIT_B" ]
+}
+
+@test "start: the table shows one line, with the tools that could not be read" {
+    start_record 5 20260105T000000000000Z-01.yaml "$COMMIT_A" "不明"
+    measure --ledger "$BASE/ledger.yaml" 5
+    [ "$status" -eq 0 ]
+    [ "$(printf '%s\n' "$output" | grep -c '^- start: ')" = "1" ]
+    [[ "$output" == *"- start: recorded 2026-01-05T09:00:00+09:00, HEAD ${COMMIT_A:0:12}, tools read 1, 不明 1 (review-mcp)"* ]]
+}
+
+@test "start: the table says the unknown word when there is no record" {
+    measure --ledger "$BASE/ledger.yaml" 5
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"- start: 不明"* ]]
+    [[ "$output" == *"- ? start: no start record in queue/factory_starts/demo/5"* ]]
+}

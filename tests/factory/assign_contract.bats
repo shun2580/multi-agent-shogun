@@ -69,6 +69,18 @@ EOF
     export SHOGUN_FACTORY_REGISTRY="$BASE/projects.yaml"
     export SHOGUN_FACTORY_WORKTREE_ROOT="$BASE/root"
 
+    # the start record goes under a throwaway root; the installed tools it reads
+    # are throwaway files under a throwaway prefix (never the real install)
+    export SHOGUN_STAGE7_ROOT="$BASE/stage7"
+    export SHOGUN_FACTORY_INSTALL_ROOT="$BASE/inst"
+    LIBDIR="$BASE/inst/usr/local/lib/shogun-factory"
+    mkdir -p "$LIBDIR"
+    for f in issue-token review-gh review-run review-mcp review-mcp.json review-prompt.md \
+        review-settings.json review_leak_gate.py; do
+        printf 'content of %s\n' "$f" > "$LIBDIR/$f"
+    done
+    STARTS="$BASE/stage7/queue/factory_starts/demo/7"
+
     # fake token issuer used by gh-factory instead of the real one
     cat > "$BASE/bin/fake-issue-token" <<'EOF'
 #!/usr/bin/env bash
@@ -376,4 +388,121 @@ passed() {
 @test "wrong number of arguments is a usage error" {
     run "$TOOL" demo 7
     [ "$status" -eq 2 ]
+}
+
+# ------------------------------------------------------------ start records
+
+# records — the start record files of the contract, one per line
+records() {
+    ls -1 "$STARTS" 2>/dev/null || true
+}
+
+# rfield <file> <python expression on d>
+rfield() {
+    python3 -c "import sys,yaml; d=yaml.safe_load(open(sys.argv[1], encoding='utf-8')); print($2)" "$1"
+}
+
+@test "start record: written when the approval passed, with HEAD, time and the sha256 of each tool" {
+    events 1 "$(ev 1 labeled approved example-approver)"
+    assign
+    passed
+    [ "$(records | wc -l)" -eq 1 ]
+    [[ "$stderr" == *"start record written: queue/factory_starts/demo/7/"* ]]
+    f="$STARTS/$(records)"
+    [[ "$(records)" =~ ^[0-9]{8}T[0-9]{12}Z-01\.yaml$ ]]
+    [ "$(rfield "$f" 'd["record_version"]')" = "1" ]
+    [ "$(rfield "$f" 'd["project"]')" = "demo" ]
+    [ "$(rfield "$f" 'd["issue"]')" = "7" ]
+    [ "$(rfield "$f" 'd["shogun_head"]["commit"]')" = "$(git -C "$REPO" rev-parse HEAD)" ]
+    # ISO 8601 with the offset, from the clock
+    [[ "$(rfield "$f" 'd["recorded_at"]')" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[+-][0-9]{2}:[0-9]{2}$ ]]
+    [ "$(rfield "$f" '[t["name"] for t in d["tools"]]')" = \
+      "['issue-token', 'review-gh', 'review-run', 'review-mcp', 'review-mcp.json', 'review-prompt.md', 'review-settings.json', 'review_leak_gate.py']" ]
+    # where each is installed (the real path, not the test prefix) and its bytes
+    [ "$(rfield "$f" 'd["tools"][0]["path"]')" = "/usr/local/lib/shogun-factory/issue-token" ]
+    [ "$(rfield "$f" 'd["tools"][0]["sha256"]')" = "$(sha256sum "$LIBDIR/issue-token" | cut -d' ' -f1)" ]
+    [ "$(rfield "$f" 'd["tools"][7]["sha256"]')" = "$(sha256sum "$LIBDIR/review_leak_gate.py" | cut -d' ' -f1)" ]
+    [ "$(rfield "$f" 'any("why" in t for t in d["tools"])')" = "False" ]
+    # no path of this machine in the record
+    run ! grep -F "$BASE" "$f"
+}
+
+@test "start record: the folder of the records is a path that git does not track" {
+    git -C "$REPO" check-ignore -q "$REPO/queue/factory_starts/demo/7/x.yaml"
+}
+
+@test "start record: a tool that cannot be read is the unknown word with a reason, not 0 or empty" {
+    events 1 "$(ev 1 labeled approved example-approver)"
+    rm -f -- "$LIBDIR/review-mcp.json"
+    rm -f -- "$LIBDIR/review-settings.json"
+    mkdir "$LIBDIR/review-settings.json"
+    assign
+    passed
+    f="$STARTS/$(records)"
+    [ "$(rfield "$f" 'd["tools"][4]["name"]')" = "review-mcp.json" ]
+    [ "$(rfield "$f" 'd["tools"][4]["sha256"]')" = "不明" ]
+    [ "$(rfield "$f" 'd["tools"][4]["why"]')" = "no such file or directory" ]
+    [ "$(rfield "$f" 'd["tools"][6]["sha256"]')" = "不明" ]
+    [ "$(rfield "$f" 'd["tools"][6]["why"]')" = "is a directory" ]
+    # the others are read
+    [ "$(rfield "$f" 'd["tools"][0]["sha256"]')" = "$(sha256sum "$LIBDIR/issue-token" | cut -d' ' -f1)" ]
+    [ "$(rfield "$f" 'sum(1 for t in d["tools"] if t["sha256"] == "不明")')" = "2" ]
+    [ "$(rfield "$f" 'any(t["sha256"] in ("", "0", 0, None) for t in d["tools"])')" = "False" ]
+}
+
+@test "start record: when nothing is installed every tool is the unknown word and the contract still starts" {
+    events 1 "$(ev 1 labeled approved example-approver)"
+    export SHOGUN_FACTORY_INSTALL_ROOT="$BASE/not-installed"
+    assign
+    passed
+    f="$STARTS/$(records)"
+    [ "$(rfield "$f" 'sum(1 for t in d["tools"] if t["sha256"] == "不明" and t["why"])')" = "8" ]
+}
+
+@test "start record: a HEAD that cannot be read is the unknown word with a reason" {
+    events 1 "$(ev 1 labeled approved example-approver)"
+    mkdir "$BASE/fakegit"
+    REAL_GIT="$(command -v git)"
+    cat > "$BASE/fakegit/git" <<FAKE
+#!/usr/bin/env bash
+if [ "\$3 \$4 \$5" = "rev-parse --verify HEAD" ]; then echo "fatal: simulated" >&2; exit 128; fi
+exec "$REAL_GIT" "\$@"
+FAKE
+    chmod +x "$BASE/fakegit/git"
+    PATH="$BASE/fakegit:$PATH" assign
+    passed
+    f="$STARTS/$(records)"
+    [ "$(rfield "$f" 'd["shogun_head"]["commit"]')" = "不明" ]
+    [ "$(rfield "$f" 'd["shogun_head"]["why"]')" = "HEAD cannot be read (git exit 128): fatal: simulated" ]
+}
+
+@test "start record: a second start of the same contract is added, nothing is overwritten" {
+    events 1 "$(ev 1 labeled approved example-approver)"
+    assign
+    passed
+    first="$(records)"
+    cp "$STARTS/$first" "$BASE/first.copy"
+    sleep 0.01
+    assign
+    [ "$status" -eq 1 ]          # the worktree exists already
+    [ "$(records | wc -l)" -eq 2 ]
+    [ "$(records | head -1)" = "$first" ]
+    cmp "$STARTS/$first" "$BASE/first.copy"
+    [ "$(records | head -1)" != "$(records | tail -1)" ]
+}
+
+@test "start record: not written when the approval check stops the contract" {
+    events 1 "$(ev 1 labeled approved someone-else)"
+    assign
+    stopped "who is not the approver"
+    [ ! -e "$BASE/stage7" ]
+}
+
+@test "start record: a record that cannot be written stops the start before the worktree" {
+    events 1 "$(ev 1 labeled approved example-approver)"
+    mkdir -p "$BASE/stage7"
+    : > "$BASE/stage7/queue"      # queue is a file: the folder cannot be made
+    assign
+    stopped "cannot write the start record"
+    [[ "$stderr" == *"no worktree is created"* ]]
 }
