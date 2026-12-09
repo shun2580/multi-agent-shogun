@@ -29,6 +29,11 @@
 #      is not byte for byte the file of the commit to push (the tip of local main)
 #   5. read the remote main (no credential helper) and require local main to be a fast-forward of it
 #   6. list the commits to push (hash and title) on the terminal
+#  6b. improvement trailers: a cmd in --cmd that has an `improvements:` field (a list of IMP-<3 digits>
+#      ids, read from queue/shogun_to_karo.yaml, else queue/archive/cmds/<cmd>.yaml) needs a commit in
+#      that range with the trailer `Improvement: IMP-<id>` for each id. Missing, a cmd found in
+#      neither file, or a malformed field stops with exit 5, before the leak gate and the notice
+#      (a dry-run prints the same verdict and exits 5). A cmd without the field passes as before.
 #   7. run the leak gate on exactly that range; require that it really guards this repository
 #   8. push with the one allowed form (the pre-push hook runs the secret-value check and the leak
 #      gate again):
@@ -46,7 +51,8 @@
 # Nothing is notified unless the push succeeded. Every failure prints its reason to stderr.
 # Exit codes: 0 pushed and notified (or nothing to push; or dry-run would push) /
 #             1 refused by a check / 2 wrong use / 3 git push failed /
-#             4 pushed, but the notice or reading back failed (do NOT push again)
+#             4 pushed, but the notice or reading back failed (do NOT push again) /
+#             5 stopped by the improvement trailer check (step 6b; nothing was pushed or sent)
 set -uo pipefail
 
 usage() {
@@ -371,6 +377,97 @@ LIST="$(commit_lines "$OLD" "$LOCAL")" || die 1 "refused: cannot list the commit
 COUNT="$(G rev-list --count "$OLD..$LOCAL")" || die 1 "refused: cannot count the commits"
 echo "commits to push (oldest first): $COUNT"
 printf '%s\n' "$LIST"
+
+# ---- 6b. improvement trailers ----
+# A cmd with an `improvements:` field is an improvement: its commits must say so with trailers, so
+# that what changed and when can be counted later. The trailers are read with git's own parser
+# (the last paragraph of a message), not by searching the text.
+read -r -d '' IMPCHECK <<'PY' || true
+import os, re, sys
+import yaml
+
+root, cmds, old, new = sys.argv[1:5]
+IMP = re.compile(r"IMP-[0-9]{3}")
+LIVE = "queue/shogun_to_karo.yaml"
+problems = []
+
+def load(rel):
+    with open(os.path.join(root, rel), encoding="utf-8") as f:
+        data = yaml.safe_load(f)
+    items = data["commands"] if isinstance(data, dict) else None
+    if not isinstance(items, list) or not all(isinstance(i, dict) for i in items):
+        raise ValueError("no list of cmds")
+    return items
+
+def shown(value):
+    text = repr(value)
+    return text if len(text) <= 60 else text[:57] + "..."
+
+live, live_ok = [], True
+if os.path.exists(os.path.join(root, LIVE)):
+    try:
+        live = load(LIVE)
+    except Exception as exc:
+        live_ok = False
+        problems.append("ERROR: improvement check: %s cannot be read as a list of cmds (%s)" % (LIVE, type(exc).__name__))
+
+needed = []  # (cmd, id)
+for cmd in cmds.split(",") if live_ok else []:
+    rel = "queue/archive/cmds/%s.yaml" % cmd
+    entry = None
+    for source, loader in ((LIVE, lambda: live), (rel, lambda: load(rel) if os.path.exists(os.path.join(root, rel)) else [])):
+        try:
+            hits = [i for i in loader() if i.get("id") == cmd]
+        except Exception as exc:
+            problems.append("ERROR: improvement check: %s cannot be read as a list of cmds (%s)" % (source, type(exc).__name__))
+            entry = False
+            break
+        if len(hits) > 1:
+            problems.append("ERROR: improvement check: %s appears more than once in %s" % (cmd, source))
+            entry = False
+            break
+        if hits:
+            entry = hits[0]
+            break
+    if entry is None:
+        problems.append("ERROR: improvement check: %s is in neither %s nor %s, so whether it lists an improvement cannot be told" % (cmd, LIVE, rel))
+        continue
+    if entry is False or "improvements" not in entry:
+        continue
+    ids = entry["improvements"]
+    if not (isinstance(ids, list) and ids and all(isinstance(i, str) and IMP.fullmatch(i) for i in ids)):
+        problems.append("ERROR: improvement check: %s: improvements must be a list of IMP-<3 digits> ids, one at least (found: %s)" % (cmd, shown(ids)))
+        continue
+    for i in dict.fromkeys(ids):
+        needed.append((cmd, i))
+
+have = {line.strip() for line in sys.stdin.buffer.read().decode("utf-8", "replace").split("\n")}
+missing = [(c, i) for c, i in needed if i not in have]
+span = "%s..%s" % (old, new)
+for c, i in missing:
+    problems.append('ERROR: improvement trailer missing: %s lists %s, but no commit in %s has the trailer "Improvement: %s"' % (c, i, span, i))
+if missing:
+    flags = " ".join('--trailer "Improvement: %s"' % i for i in dict.fromkeys(i for _, i in missing))
+    problems.append('ERROR: fix: add a commit to the range with the trailer (history is not rewritten), for example: '
+                    'git commit --allow-empty -m "docs: note the improvement" %s' % flags)
+if problems:
+    print("\n".join(problems))
+    sys.exit(1)
+if needed:
+    print("improvement trailers: " + ", ".join("%s %s" % (c, i) for c, i in needed) + " found in " + span)
+else:
+    print("improvement trailers: no cmd lists improvements, nothing to check")
+PY
+IMP_OUT="$(G --no-replace-objects log --no-show-signature --format='%(trailers:key=Improvement,valueonly,unfold)' "$OLD..$LOCAL" \
+    | "$PYTHON" -I -B -c "$IMPCHECK" "$ROOT" "$CMD" "${OLD:0:10}" "${LOCAL:0:10}")"
+IMP_RC=$?
+case "$IMP_RC" in
+    0) if (( DRY )); then echo "check: ok — $IMP_OUT"; else echo "$IMP_OUT"; fi ;;
+    1) printf '%s\n' "$IMP_OUT" >&2
+       if (( DRY )); then echo "dry-run: a real run would be refused (improvement trailer check, exit 5; nothing was pushed or sent)"; fi
+       exit 5 ;;
+    *) die 1 "refused: the improvement trailer check could not run" ;;
+esac
 
 # ---- 7. leak gate ----
 # `check` passes silently for a repository it does not guard, so first require that it guards this one.

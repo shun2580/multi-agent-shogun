@@ -6,6 +6,7 @@
 #   ntfy   : a stub in the fake base that writes each message to a file
 #   words  : a fake word list and a fake secrets file under a fake HOME
 #   guards : a small guard list written into the fake base (one test reads the repository's own)
+#   cmds   : a small cmd list (queue/) written into the fake base, for the improvement trailer check
 # Nothing talks to GitHub or ntfy, and the user's own git config and word list are not used.
 
 setup_file() {
@@ -63,6 +64,7 @@ setup() {
     # the required arguments of a normal call, and the notice's first line that follows from them
     REQ=(--cmd=cmd_900 --purpose="テストの目的")
     HEAD_LINE="本陣に反映: cmd_900(テストの目的)"
+    C0="${REQ[0]#--cmd=}" C1="${C0%0}1" C2="${C0%0}2" C3="${C0%0}3" # the fake cmd ids of the improvement tests
 
     mk_fake_base
 }
@@ -106,6 +108,7 @@ EOF
     printf 'plain free content\n' > "$BASE/free/plain.txt"
     set_flag on
     write_registry
+    write_default_cmds
     git -C "$BASE" init -q -b main
     git -C "$BASE" add .gitignore scripts config/self_push_guards.tsv secure guarded free
     git -C "$BASE" commit -q -m "seed"
@@ -127,6 +130,25 @@ write_registry() {
     local fields="${1-push_via_app: true, leak_scan: true}"
     printf 'projects:\n  - {id: base, path: "%s", remote: "%s", default_branch: main, %s}\n' \
         "$BASE" "$URL" "$fields" > "$BASE/config/projects.yaml"
+}
+
+# the cmds the plain tests name: none of them is an improvement
+write_default_cmds() {
+    local id body=""
+    for id in "$C0" "$C1" "$C2" "${C2}a_b" "$C3"; do
+        body+="- {id: $id, status: in_progress}"$'\n'
+    done
+    write_cmds queue/shogun_to_karo.yaml "$body"
+}
+
+write_cmds() { # path-under-the-base, the list items (the `commands:` line is added)
+    local body="$2" n var
+    for n in 0 1 2 3; do
+        var="C$n"
+        body="${body//\{c$n\}/${!var}}"
+    done
+    mkdir -p "$(dirname "$BASE/$1")"
+    printf 'commands:\n%s' "$body" > "$BASE/$1"
 }
 
 add_commit() { # title [file-content]
@@ -808,4 +830,234 @@ drop_entry() { # pattern: removes its line from the list in the working tree
     /usr/bin/grep -qF 'git -C "$ROOT" -c credential.helper= -c "credential.helper=$HELPER" -c credential.useHttpPath=true \' \
         "$PROJECT_ROOT/scripts/self_push.sh"
     /usr/bin/grep -qF 'push "$URL" main:main' "$PROJECT_ROOT/scripts/self_push.sh"
+}
+
+# ---- improvement trailers ----
+
+commit_trailers() { # title trailer... (an empty commit whose message ends with the given Improvement trailers)
+    local title="$1" args=() t
+    shift
+    for t in "$@"; do args+=(--trailer "Improvement: $t"); done
+    git -C "$BASE" commit -q --allow-empty -m "$title" "${args[@]}"
+}
+
+# a stop of the improvement check: exit 5, the reason on stderr, nothing pushed, sent or issued,
+# and no later step ran (the leak gate and the notice come after it); the same for a dry-run
+assert_improvement_stop() { # text-that-must-appear...
+    local dry want
+    for dry in "" --dry-run; do
+        self_push ${dry:+"$dry"}
+        printf 'dry=%s status=%s\n%s\n' "$dry" "$status" "$output"
+        [ "$status" -eq 5 ]
+        [[ "$output" == *"ERROR: "* ]]
+        for want in "$@"; do [[ "$output" == *"$want"* ]]; done
+        [[ "$output" != *"leak gate"* ]]
+        [[ "$output" != *"notice (not sent)"* ]]
+        assert_nothing_sent
+    done
+    [[ "$output" == *"dry-run: a real run would be refused (improvement trailer check, exit 5"* ]]
+}
+
+@test "improvement: a cmd with improvements and no trailer stops with exit 5, before the leak gate and the notice" {
+    write_cmds queue/shogun_to_karo.yaml $'- {id: {c0}, improvements: [IMP-012]}\n'
+    add_commit "feat: add first thing" "here is zzforbiddenword in a file"
+    assert_improvement_stop "$C0 lists IMP-012" 'no commit in' 'Improvement: IMP-012' \
+        'ERROR: fix:' '--trailer "Improvement: IMP-012"'
+    [ "$(tracking_tip)" = "$SEED" ]
+}
+
+@test "improvement: the stated fix works, and with the trailer a real run pushes and notifies" {
+    write_cmds queue/shogun_to_karo.yaml $'- {id: {c0}, improvements: [IMP-012]}\n'
+    add_commit "feat: add first thing"
+    self_push
+    [ "$status" -eq 5 ]
+    commit_trailers "docs: note the improvement" IMP-012
+    self_push --dry-run
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"check: ok — improvement trailers: ${C0} IMP-012 found in "* ]]
+    assert_nothing_sent
+    self_push
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"improvement trailers: ${C0} IMP-012 found in "* ]]
+    [ "$(remote_tip)" = "$(local_tip)" ]
+    assert_notice
+}
+
+@test "improvement: the trailer may sit on any commit of the range, and a block list form is read" {
+    write_cmds queue/shogun_to_karo.yaml $'- id: {c0}\n  improvements:\n    - IMP-012\n'
+    commit_trailers "docs: note the improvement" IMP-012
+    add_commit "feat: add later thing"
+    self_push
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ "$(remote_tip)" = "$(local_tip)" ]
+}
+
+@test "improvement: a cmd without the field passes as before" {
+    write_cmds queue/shogun_to_karo.yaml $'- {id: {c0}, status: in_progress}\n- {id: {c1}, improvements: [IMP-012]}\n'
+    add_commit "feat: add first thing"
+    self_push --dry-run
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"check: ok — improvement trailers: no cmd lists improvements, nothing to check"* ]]
+    self_push
+    [ "$status" -eq 0 ]
+    [ "$(remote_tip)" = "$(local_tip)" ]
+    assert_notice
+}
+
+@test "improvement: only the cmds named in --cmd are read" {
+    write_cmds queue/shogun_to_karo.yaml $'- {id: {c0}, status: in_progress}\n- {id: {c1}, improvements: [IMP-012]}\n'
+    add_commit "feat: add first thing"
+    self_push_raw --cmd=${C0},${C1} --purpose="テストの目的"
+    [ "$status" -eq 5 ]
+    [[ "$output" == *"${C1} lists IMP-012"* ]]
+    [[ "$output" != *"${C0} lists"* ]]
+    assert_nothing_sent
+}
+
+@test "improvement: a cmd of the archive is read too" {
+    write_cmds queue/shogun_to_karo.yaml $'- {id: {c1}, status: in_progress}\n'
+    write_cmds "queue/archive/cmds/${C0}.yaml" $'- {id: {c0}, status: done, improvements: [IMP-007]}\n'
+    add_commit "feat: add first thing"
+    assert_improvement_stop "$C0 lists IMP-007"
+    commit_trailers "docs: note the improvement" IMP-007
+    self_push
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ "$(remote_tip)" = "$(local_tip)" ]
+}
+
+@test "improvement: the live list wins over the archive, and an archived cmd without the field passes" {
+    write_cmds queue/shogun_to_karo.yaml $'- {id: {c0}, status: in_progress}\n'
+    write_cmds "queue/archive/cmds/${C0}.yaml" $'- {id: {c0}, improvements: [IMP-007]}\n'
+    add_commit "feat: add first thing"
+    self_push
+    [ "$status" -eq 0 ]
+}
+
+@test "improvement: two ids and only one trailer stops, naming the missing one" {
+    write_cmds queue/shogun_to_karo.yaml $'- {id: {c0}, improvements: [IMP-012, IMP-013]}\n'
+    commit_trailers "docs: note one improvement" IMP-012
+    assert_improvement_stop "$C0 lists IMP-013" '--trailer "Improvement: IMP-013"'
+    [[ "$output" != *"${C0} lists IMP-012"* ]]
+    [[ "$output" != *'--trailer "Improvement: IMP-012"'* ]]
+    commit_trailers "docs: note the other improvement" IMP-013
+    self_push
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"${C0} IMP-012, ${C0} IMP-013 found in "* ]]
+}
+
+@test "improvement: both ids in one commit pass, and a repeated id is asked for once" {
+    write_cmds queue/shogun_to_karo.yaml $'- {id: {c0}, improvements: [IMP-012, IMP-013, IMP-012]}\n'
+    commit_trailers "docs: note both improvements" IMP-012 IMP-013
+    self_push
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"${C0} IMP-012, ${C0} IMP-013 found in "* ]]
+}
+
+@test "improvement: two cmds, each asks for its own ids" {
+    write_cmds queue/shogun_to_karo.yaml $'- {id: {c0}, improvements: [IMP-012]}\n- {id: {c1}, improvements: [IMP-013]}\n'
+    commit_trailers "docs: note one improvement" IMP-012
+    self_push_raw --cmd=${C0},${C1} --purpose="テストの目的"
+    [ "$status" -eq 5 ]
+    [[ "$output" == *"${C1} lists IMP-013"* ]]
+    [[ "$output" != *"${C0} lists"* ]]
+    assert_nothing_sent
+}
+
+@test "improvement: text that is not a trailer of a commit in the range does not count" {
+    write_cmds queue/shogun_to_karo.yaml $'- {id: {c0}, improvements: [IMP-012]}\n'
+    # in the body but not in the last paragraph; as the title; with a wrong id; with a malformed id;
+    # as a list on one line; in a file; and a commit that is already on the remote
+    git -C "$BASE" commit -q --allow-empty -m "docs: a body" -m "Improvement: IMP-012" -m "A closing paragraph."
+    git -C "$BASE" commit -q --allow-empty -m "Improvement: IMP-012"
+    commit_trailers "docs: wrong id" IMP-013
+    commit_trailers "docs: malformed id" IMP-12
+    commit_trailers "docs: a list" "IMP-012, IMP-013"
+    add_commit "docs: in a file" "Improvement: IMP-012"
+    assert_improvement_stop "$C0 lists IMP-012"
+}
+
+@test "improvement: a trailer on a commit that is already on the remote does not count" {
+    write_cmds queue/shogun_to_karo.yaml $'- {id: {c0}, improvements: [IMP-012]}\n'
+    commit_trailers "docs: note the improvement" IMP-012
+    self_push
+    [ "$status" -eq 0 ]
+    local pushed; pushed="$(local_tip)"
+    add_commit "feat: a later thing"
+    self_push
+    echo "$output"
+    [ "$status" -eq 5 ]
+    [[ "$output" == *"${C0} lists IMP-012"* ]]
+    [ "$(remote_tip)" = "$pushed" ]
+    [ "$(notices)" -eq 1 ]
+}
+
+@test "improvement: the key of the trailer is matched without regard to case" {
+    write_cmds queue/shogun_to_karo.yaml $'- {id: {c0}, improvements: [IMP-012]}\n'
+    git -C "$BASE" commit -q --allow-empty -m "docs: lower case key" --trailer "improvement: IMP-012"
+    self_push
+    [ "$status" -eq 0 ]
+}
+
+@test "improvement: a field of the wrong shape stops" {
+    add_commit "feat: add first thing"
+    local bad
+    for bad in 'improvements: IMP-012' 'improvements: []' 'improvements:' 'improvements: [IMP-12]' \
+        'improvements: [IMP-0123]' 'improvements: [imp-012]' 'improvements: [IMP-012, ""]' \
+        'improvements: [12]' 'improvements: {IMP-012: x}' 'improvements: ["IMP-012 "]' \
+        'improvements: [IMP-012, IMP-01x]'; do
+        write_cmds queue/shogun_to_karo.yaml "- {id: ${C0}, $bad}"$'\n'
+        self_push
+        printf 'field: %s -> %s\n%s\n' "$bad" "$status" "$output"
+        [ "$status" -eq 5 ]
+        [[ "$output" == *"ERROR: improvement check: ${C0}: improvements must be a list of IMP-<3 digits> ids"* ]]
+        assert_nothing_sent
+    done
+    self_push --dry-run
+    [ "$status" -eq 5 ]
+    [[ "$output" == *"dry-run: a real run would be refused"* ]]
+}
+
+@test "improvement: a cmd that is in neither file stops" {
+    write_cmds queue/shogun_to_karo.yaml $'- {id: {c1}, status: in_progress}\n'
+    add_commit "feat: add first thing"
+    assert_improvement_stop "$C0 is in neither queue/shogun_to_karo.yaml nor queue/archive/cmds/$C0.yaml"
+    mv "$BASE/queue/shogun_to_karo.yaml" "$T/moved_cmds"
+    assert_improvement_stop "$C0 is in neither"
+}
+
+@test "improvement: a list that cannot be read, or names a cmd twice, stops" {
+    add_commit "feat: add first thing"
+    printf 'commands: [unclosed\n' > "$BASE/queue/shogun_to_karo.yaml"
+    assert_improvement_stop 'queue/shogun_to_karo.yaml cannot be read as a list of cmds'
+    printf 'just text\n' > "$BASE/queue/shogun_to_karo.yaml"
+    assert_improvement_stop 'cannot be read as a list of cmds'
+    write_default_cmds
+    mkdir -p "$BASE/queue/archive/cmds"
+    printf 'commands: [unclosed\n' > "$BASE/queue/archive/cmds/${C0}.yaml"
+    write_cmds queue/shogun_to_karo.yaml $'- {id: {c1}, status: in_progress}\n'
+    assert_improvement_stop "queue/archive/cmds/$C0.yaml cannot be read as a list of cmds"
+    write_cmds queue/shogun_to_karo.yaml $'- {id: {c0}, status: in_progress}\n- {id: {c0}, improvements: [IMP-012]}\n'
+    assert_improvement_stop "$C0 appears more than once in queue/shogun_to_karo.yaml"
+}
+
+@test "improvement: nothing to push still ends with exit 0 and without the check" {
+    write_cmds queue/shogun_to_karo.yaml $'- {id: {c0}, improvements: [IMP-012]}\n'
+    self_push
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"nothing to push"* ]]
+    assert_nothing_sent
+}
+
+@test "improvement: exit 5 is the check's own code, and the header and the docs say so" {
+    /usr/bin/grep -qF '5 stopped by the improvement trailer check' "$PROJECT_ROOT/scripts/self_push.sh"
+    /usr/bin/grep -qF '| 5 |' "$PROJECT_ROOT/docs/factory/self-push.md"
+    /usr/bin/grep -q 'improvements:' "$PROJECT_ROOT/docs/factory/self-push.md"
+    /usr/bin/grep -qF 'Improvement: IMP-' "$PROJECT_ROOT/docs/factory/self-push.md"
 }

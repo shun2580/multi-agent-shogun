@@ -13,6 +13,7 @@
 | 呼ぶ人と時 | 家老。cmd を閉じる時、軍師の QC がすべて PASS の後(`instructions/karo.md`) |
 | 呼ぶ物 | `bash scripts/self_push.sh --cmd=<cmd の id> --purpose="<日本語の目的 1 行>" [--lord-decision="<殿の決め 1 行>"]`(`--dry-run` は同じ引数を付ける。push も知らせもせず、押す一覧・判定・送らない知らせの字を出す) |
 | 検査 | 内部語の関門(leak_gate)を押す範囲に当てる。push の時の pre-push が秘匿値の照合と内部語の関門をもう一度走らせる。本陣に限り、家の路・利用者名・host の名の当たりでは止めず、試験の偽の token 2 件の追加行だけを路と指紋(sha256)の組で通す。語の一覧と、ほかの本物の形の token の検査は効く。他のリポジトリの扱いは変わらない(殿の決め S-60) |
+| 改善の trailer | cmd に `improvements:` の欄があれば、押す範囲の commit に各 id の `Improvement: IMP-xxx` の trailer が要る。欠ければ push の前に止める(終了コード 5。下の「改善の trailer の検査」) |
 | 知らせ | push が通るたびに、ntfy で殿へ 1 通。反映した cmd と目的・守りの変更の ⚠・比べの頁の URL(下の「引数と知らせの形」) |
 | 旗 | `config/settings.yaml` の `features.git_push_self_allow`(既定 off) |
 | 登録簿 | `config/projects.yaml` の本陣の項。`push_via_app: true`・`leak_scan: true`。`factory` は付けない(契約・worktree・割り振りに載らない) |
@@ -44,6 +45,39 @@
 - 照らすのは、押す範囲の各 commit で変わったパスの全て(変えて戻した file も、rename の旧と新も拾う)。`--dry-run` と本番の端末には、当たりが `guard hit: <パス> -> <名>` の行で出る
 - 一覧が無い・読めない・有効な項が 0・書式の外れた行がある・`scripts/self_push.sh` と `config/self_push_guards.tsv` のどちらかがどの項にも当たらない時は、確かめで止める(push しない)
 - 一覧に項を足す・外すのは守りの判断。外すのは守りを緩めることで、殿の判断を仰ぐ 6 つの 3 に当たる
+
+## 改善の trailer の検査
+
+改善の前後を後から比べられるよう、改善にあたる cmd の commit には、どの改善かを trailer で刻む。押す前に script が確かめ、欠ければ止める(失敗を黙って通さない)。
+
+### cmd の側の欄
+
+- 欄の名は `improvements:`。値は `IMP-<3 桁の数>` の並び(1 つでも並びで書く)。例: `improvements: [IMP-012]`
+- 読む場所は、`--cmd` に並べた各 cmd ごとに、`queue/shogun_to_karo.yaml` の `commands:` の中の `id` が合う項、無ければ `queue/archive/cmds/<cmd の id>.yaml`(閉じた cmd の置き場)。cmd を閉じる前に押しても、閉じた後に押しても同じに読める
+- 欄を持たない cmd は、今までどおり素通り(改善ではない cmd)
+
+### 判じ
+
+- 押す範囲は、script が押す commit の一覧と同じ(押す前の remote の main の次から、手元の main の先端まで)。その範囲のどれかの commit に、欄の各 id の `Improvement: IMP-xxx` の trailer が 1 つ以上あれば通る。id が 2 つなら 2 つとも要る(片方だけでは止まる)
+- trailer は git の解釈(`git log` の `%(trailers:key=Improvement,valueonly)`)で読む。commit の本文の最後の段落が trailer の並びであること。本文の途中の行・題の行・別の id・`IMP-12` のような崩れた値・`IMP-012, IMP-013` のように 1 行に並べた値は数えない。キーの大文字小文字は区別しない。1 行に 1 つの id で、2 つなら行を重ねる
+- 欄が `IMP-<3 桁>` の並びでない(文字列・空の並び・桁違い等)・cmd がどちらの file にも無い・file が読めない・同じ id の cmd が 1 つの file に 2 つ以上ある時も止める。黙って通さない
+- 押す物が無い(`nothing to push`)時は範囲が空ゆえ検査を走らせず、今までどおり終了コード 0
+- 順は、押す commit の一覧を出した後・内部語の関門と知らせの前。止めれば関門も token の発行も知らせも走らない
+
+### 止まった時
+
+終了コード 5。標準エラーに `ERROR:` の行で「どの cmd のどの id の trailer が、どの範囲に無いか」と、直し方の例が出る。
+
+```
+ERROR: improvement trailer missing: cmd_NNN lists IMP-012, but no commit in <旧>..<新> has the trailer "Improvement: IMP-012"
+ERROR: fix: add a commit to the range with the trailer (history is not rewritten), for example: git commit --allow-empty -m "docs: note the improvement" --trailer "Improvement: IMP-012"
+```
+
+- 直し方: trailer を足した commit を作る(上の例のように空の commit でも、改善の commit の次に足してもよい)。履歴は書き換えない(amend・rebase をしない)。作った後に呼び直す
+- `--dry-run` も同じ判じを出し、終了コード 5(`check: NG` の積み上げには入らず、その場で止まる。他の拒みは先に出た分が上に残る)
+- 欄の書式の誤り・cmd が見つからぬ時は、cmd の側(`improvements:` の欄・id)を直す
+- 注意: 範囲は今回押す物だけ。改善の commit を前の push で押し終えた後に、同じ cmd をまた押す時は、その範囲に trailer が要る(上の直し方の空の commit を足す)
+- 改善の記録 file(`mandate/improvements/`)の書式の検査は、この script から呼んでいない
 
 ## (a) 殿の帰宅後に要る手(画面 2 つと sudo 1 行)
 
@@ -132,6 +166,7 @@ bash scripts/self_push.sh --dry-run --cmd=<cmd の id> --purpose="<日本語の�
 | 2 | 使い方の誤り(必須の引数の欠け・形の違い・未知や重ねた引数) | 引数を直して打ち直す |
 | 3 | `git push` が失敗した(知らせは出ていない) | 出力の訳を直す。別の形で押し直さない |
 | 4 | push は通ったが、知らせか読み返しが失敗した | **押し直さない。** 知らせの中身(反映した cmd と目的・守りの変更の有無・押した範囲)を手で知らせ、訳を直す |
+| 5 | 改善の trailer の検査で止めた(欄の id の trailer が押す範囲に無い・欄の形の誤り・cmd が見つからぬ)。何も押さず、知らせも出ていない | `ERROR:` の行の訳を読み、trailer を足した commit を作って呼び直す(履歴は書き換えない)。上の「改善の trailer の検査」 |
 
 - 拒みの条件: 守りの一覧(`config/self_push_guards.tsv`)か `scripts/self_push.sh` が、押す commit(本陣の main の先端)の版と違えば拒む(終了コード 1。出力は `refused: not the same in the working tree as in the commit to push (local main): <パス>`)。直し方: 未 commit の変更を commit するか戻してから呼び直す。一覧の項を外して通すのは守りを緩めることで、殿の判断の 6 つの 3 に当たる
 
