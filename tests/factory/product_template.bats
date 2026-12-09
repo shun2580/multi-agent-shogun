@@ -859,6 +859,101 @@ PY
     [[ "$output" == *"excepted until"* ]]
 }
 
+# 2 件の statement(CVE-0000-00000 と CVE-0000-00005、どちらも digest A を名指す)を持つ文書を書く。
+write_two_vex() {
+    write_vex "$1" 'd["statements"].append(dict(s, vulnerability={"name": "CVE-0000-00005"}))'
+}
+
+@test "7n) 走査: statement が (脆弱性 id, digest) を名指した match だけを、Grype が既定の規則で外した物も含めて覆う" {
+    local work
+    work="$(make_product)"
+    write_two_vex "$work"
+    # 2 件とも Grype が自分の既定の規則で外した(statement の印が無い): 名指しの組だから覆う・列に残る
+    write_result "$BATS_TEST_TMPDIR/default2.json" "[]" \
+        "[finding('CVE-0000-00000', 'Critical', True, default), finding('CVE-0000-00005', 'Critical', True, default)]"
+    run run_scan "$work" "$BATS_TEST_TMPDIR/default2.json"
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"CVE-0000-00000"*"excepted until"* ]]
+    [[ "$output" == *"CVE-0000-00005"*"excepted until"* ]]
+    [[ "$output" == *"(blocking: 0)"* ]]
+    [[ "$output" != *"set aside by a default rule of Grype"* ]]
+    # 名指しの無い id(CVE-0000-00002)は、同じ既定の規則で外れても覆わず落とす
+    write_result "$BATS_TEST_TMPDIR/default3.json" "[]" \
+        "[finding('CVE-0000-00000', 'Critical', True, default), finding('CVE-0000-00002', 'Critical', True, default)]"
+    run run_scan "$work" "$BATS_TEST_TMPDIR/default3.json"
+    echo "$output"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"CVE-0000-00002"*"set aside by a default rule of Grype"* ]]
+    [[ "$output" == *"(blocking: 1)"* ]]
+    # digest の違う image(digest B)は、同じ id・同じ既定の規則でも覆わず落とす。digest の無い参照も同じ
+    SCAN_REF="registry.example/app:1@$DIGEST_B" run run_scan "$work" "$BATS_TEST_TMPDIR/default2.json"
+    echo "$output"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"set aside by a default rule of Grype"* ]]
+    [[ "$output" == *"(blocking: 2)"* ]]
+    SCAN_REF="registry.example/app:1" run run_scan "$work" "$BATS_TEST_TMPDIR/default2.json"
+    echo "$output"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"(blocking: 2)"* ]]
+    # statement の無い match(Grype が外さなかった)は、名指しの組でも今までどおり数える(外れた物だけを覆う)
+    write_result "$BATS_TEST_TMPDIR/open2.json" "[finding('CVE-0000-00000', 'Critical', True)]" "[]"
+    run run_scan "$work" "$BATS_TEST_TMPDIR/open2.json"
+    echo "$output"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"(blocking: 1)"* ]]
+}
+
+@test "7o) 走査: 1 件の statement を抜けば落ちる・90 日を過ぎた statement は効かぬ(既定の規則で外れた match でも)" {
+    local work
+    work="$(make_product)"
+    write_result "$BATS_TEST_TMPDIR/default2.json" "[]" \
+        "[finding('CVE-0000-00000', 'Critical', True, default), finding('CVE-0000-00005', 'Critical', True, default)]"
+    # 2 件そろえば通る
+    write_two_vex "$work"
+    run run_scan "$work" "$BATS_TEST_TMPDIR/default2.json"
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"(blocking: 0)"* ]]
+    # 1 件(CVE-0000-00005)を抜く: 抜いた id の match だけが落ちる
+    write_vex "$work"
+    run run_scan "$work" "$BATS_TEST_TMPDIR/default2.json"
+    echo "$output"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"CVE-0000-00005"*"set aside by a default rule of Grype"* ]]
+    [[ "$output" == *"(blocking: 1)"* ]]
+    # 全部抜く: 2 件とも落ちる
+    write_vex "$work" 'd["statements"] = []'
+    run run_scan "$work" "$BATS_TEST_TMPDIR/default2.json"
+    echo "$output"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"(blocking: 2)"* ]]
+    # 90 日を過ぎた statement(91 日前)は効かず、Grype を呼ぶ前に落ちる。89 日前は効く
+    write_two_vex "$work"
+    python3 - "$work/.github/image-scan.openvex.json" <<'PY'
+import datetime
+import json
+import sys
+
+path = sys.argv[1]
+d = json.load(open(path, encoding="utf-8"))
+old = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=91)).strftime("%Y-%m-%dT%H:%M:%SZ")
+d["statements"][1]["timestamp"] = old
+json.dump(d, open(path, "w", encoding="utf-8"), indent=2)
+PY
+    : > "$BATS_TEST_TMPDIR/grype.log"
+    run run_scan "$work" "$BATS_TEST_TMPDIR/default2.json"
+    echo "$output"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"older than 90 days"* ]]
+    [ ! -s "$BATS_TEST_TMPDIR/grype.log" ]
+    write_vex "$work" 'd["statements"].append(dict(s, vulnerability={"name": "CVE-0000-00005"}, timestamp=ago(89)))'
+    run run_scan "$work" "$BATS_TEST_TMPDIR/default2.json"
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"(blocking: 0)"* ]]
+}
+
 # 全体の走査(--image なし)を偽の道具で走らせる。引数: 写し、Grype の結果の fixture、compose の image の行。
 run_full_scan() {
     local work="$1" result="$2" image="$3"

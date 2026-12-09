@@ -112,7 +112,7 @@ GitHub など外部のサービスの使い方は、業界標準のベストプ�
   - 直す所は `scan-images.sh` の `by_statement`。OpenVEX だけでは、Grype が既定の規則で先に外した match に statement が当たらず効かなかったため(実の Grype で確かめた)
   - 範囲は名指しの (脆弱性 id, image の digest) の組だけ
   - 90 日の失効は変えぬ(各 statement の `timestamp` から 90 日)。名指しの組を 1 件抜けば CI が落ちる試し(C8)を必須とする
-  - 雛形(`templates/factory-product/repo/scripts/ci/scan-images.sh`)の同じ直しは別の cmd(cmd_427)。portforio-v2 へ写すかは、雛形の直しの後に判じる
+  - 雛形(`templates/factory-product/repo/scripts/ci/scan-images.sh`)も同じ形で殿が可とした(殿の決め factory121 の「雛形も可」)。cmd_427 で、peak-sim #49 の main に入った版(merge 6161d31)の `by_statement` と関数の差 0 にそろえ、雛形の試験 `tests/factory/product_template.bats` の 7n(既定の規則で外れた match も名指しの組なら覆う・名指しの無い id と digest の違う image は覆わぬ)と 7o(1 件抜けば落ちる・90 日を過ぎた statement は効かぬ)で示した。portforio-v2 へ写すかは、雛形の直しの後に判じる(cmd_427 では写さぬ)
   - approved は本文の sha256 の取り方の違いの確かめの後(2026-12-09 16:49 に陣が `lr` で、本文そのものの sha256 `598e5511…` を上げた)
 - 雛形の code の走査(Semgrep)は木の全体を tests/ も含めて読み、既知の指摘の例外は別の file に OpenVEX と同じ規律で置く(2026-12-06 足し: 訳が書けぬ指摘は別の file の「既知の負債」で持つ。次の項)(将軍の決め S-91、2026-12-06、後から殿が覆せる。journal の同日の RULE 行 S-91、出典 `queue/reports/gunshi_report_qc_397l.yaml`・`lr_20261206_124425_7774`、cmd_397・cmd_399)
   - 穴は 2 つだった: 毎日の走りは自分との差を取り、読む file が 0 のまま緑になる/既定の無視で tests/ を読まぬ。今は走査 0 件で通る=守りが無いのと同じゆえ、全体を読む向きは締める側で、殿の判断の 6 つの 3 に当たらぬ

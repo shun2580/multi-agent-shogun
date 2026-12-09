@@ -23,7 +23,8 @@
 # vulnerability database is downloaded anew by every run (it has to be current, so it has no fixed digest). The images
 # are catalogued and matched on this machine: no image and no package list is sent to a service. No configuration
 # file and no GRYPE_* or SYFT_* variable of the caller takes part, and nothing is excluded from the result: a match
-# Grype sets aside by one of its own default rules is listed and judged like any other.
+# Grype sets aside by one of its own default rules is listed and judged like any other, unless a statement names the
+# vulnerability and the digest of the image.
 #
 # The findings of severity High and Critical, fixed or not, are printed with the build date of the database, and are
 # appended to the file named by GITHUB_STEP_SUMMARY when that variable is set. The pulled and built images are left
@@ -187,9 +188,11 @@ def set_aside_by_statement(match):
 
 
 def by_statement(match):
-    """The same, and a statement names the digest of this image for this vulnerability. An image without a digest
-    (a built one) is never covered."""
-    return set_aside_by_statement(match) and (match["vulnerability"]["id"], digest) in expires
+    """A statement names this vulnerability and the digest of this image. It covers a match that Grype set aside,
+    whether by a statement or by one of its own default rules (the kernel header package linux-libc-dev is set aside
+    that way, and Grype applies no statement to such a match). An image without a digest (a built one) is never
+    covered."""
+    return (match["vulnerability"]["id"], digest) in expires
 
 
 matches = [(match, "", False) for match in document["matches"]]
