@@ -337,3 +337,58 @@ STUB
     echo "$output"
     [ "$status" -eq 1 ]
 }
+
+# 使い捨ての repo の中に、blob が object store に無い木を指す commit を作る(base の script が取り出せぬ形)。BADBLOB に入れる。
+make_badblob_commit() {
+    local fake_blob=89abcdef0123456789abcdef0123456789abcdef ci_tree scripts_tree root_tree
+    ci_tree=$(printf '100644 blob %s\tcontract-of-pr.sh\n100644 blob %s\trerun-verify.sh\n' "$fake_blob" "$fake_blob" | git -C "$W" mktree --missing)
+    scripts_tree=$(printf '040000 tree %s\tci\n' "$ci_tree" | git -C "$W" mktree)
+    root_tree=$(printf '040000 tree %s\tscripts\n' "$scripts_tree" | git -C "$W" mktree)
+    BADBLOB=$(git -C "$W" commit-tree -m "base with a missing blob" "$root_tree")
+}
+
+@test "14) base の commit が読めぬ時、contract・verify の両 step は exit 1 で止まり、PR の script を打たぬ" {
+    local missing=0123456789abcdef0123456789abcdef01234567
+    make_contract_repo stub
+    extract_run contract "Find" "$BATS_TEST_TMPDIR/contract.sh"
+    extract_run verify "Rerun" "$BATS_TEST_TMPDIR/verify.sh"
+    : > "$BATS_TEST_TMPDIR/gh_output"
+    cd "$W"
+    run env GH_TOKEN=unused BASE_SHA="$missing" RUNNER_TEMP="$BATS_TEST_TMPDIR/runner" GITHUB_OUTPUT="$BATS_TEST_TMPDIR/gh_output" bash -e "$BATS_TEST_TMPDIR/contract.sh"
+    echo "contract: status $status: $output"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"::error::the base commit $missing cannot be read here"* ]]
+    [[ "$output" != *"::notice::"* ]]
+    # PR の物(applicable=false・from=HEAD-COPY)は打たれず、何も出力へ足さぬ
+    [ ! -s "$BATS_TEST_TMPDIR/gh_output" ]
+    run env APPLICABLE=true CONTRACT="$(printf '%s' '{}' | base64 -w0)" BASE_SHA="$missing" RUNNER_TEMP="$BATS_TEST_TMPDIR/runner" bash -e "$BATS_TEST_TMPDIR/verify.sh"
+    echo "verify: status $status: $output"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"::error::the base commit '$missing' cannot be read here"* ]]
+    [[ "$output" != *"::notice::"* && "$output" != *"HEAD-COPY"* ]]
+    # push(base 無し)で contract が applicable=true なら、verify は空の base でも止まる
+    run env APPLICABLE=true CONTRACT="$(printf '%s' '{}' | base64 -w0)" BASE_SHA="" RUNNER_TEMP="$BATS_TEST_TMPDIR/runner" bash -e "$BATS_TEST_TMPDIR/verify.sh"
+    echo "verify (empty base): status $status: $output"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"::error::the base commit '' cannot be read here"* ]]
+}
+
+@test "15) base に路は在るが blob が取り出せぬ時、両 step は exit 1 で止まり、PR の script を打たぬ" {
+    make_contract_repo stub
+    make_badblob_commit
+    extract_run contract "Find" "$BATS_TEST_TMPDIR/contract.sh"
+    extract_run verify "Rerun" "$BATS_TEST_TMPDIR/verify.sh"
+    : > "$BATS_TEST_TMPDIR/gh_output"
+    cd "$W"
+    run env GH_TOKEN=unused BASE_SHA="$BADBLOB" RUNNER_TEMP="$BATS_TEST_TMPDIR/runner" GITHUB_OUTPUT="$BATS_TEST_TMPDIR/gh_output" bash -e "$BATS_TEST_TMPDIR/contract.sh"
+    echo "contract: status $status: $output"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"::error::scripts/ci/contract-of-pr.sh is at the base commit $BADBLOB but cannot be read"* ]]
+    [[ "$output" != *"::notice::"* ]]
+    [ ! -s "$BATS_TEST_TMPDIR/gh_output" ]
+    run env APPLICABLE=true CONTRACT="$(printf '%s' '{}' | base64 -w0)" BASE_SHA="$BADBLOB" RUNNER_TEMP="$BATS_TEST_TMPDIR/runner" bash -e "$BATS_TEST_TMPDIR/verify.sh"
+    echo "verify: status $status: $output"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"::error::scripts/ci/rerun-verify.sh is at the base commit $BADBLOB but cannot be read"* ]]
+    [[ "$output" != *"::notice::"* && "$output" != *"HEAD-COPY"* ]]
+}
