@@ -25,6 +25,7 @@ Acceptance is judged from this list. List every criterion of the contract, one r
 - verify: test / command / manual
 - result: pass / fail. A criterion that was not checked is "fail", with the reason in the evidence column
 - evidence: something that can be checked afterwards (test names, a link to a CI run, a command and its output), for the head commit
+- A criterion with `verify: test`: write pass or fail from a run you made yourself, on a checkout of the head commit. In the evidence column give the command you typed, its output, and that commit id. Do not write the result of the `test` job of CI: the required checks force it, and editing this description after CI has started makes the pull request ineligible for automatic merge. A run you made yourself counts as checked, so this does not conflict with "fail" for a criterion that was not checked.
 - A criterion with `run:` in the contract: paste, under this table, the block that `bash scripts/ci/rerun-verify.sh --emit --contract <file> --base-ref <base commit>` prints for it (a fenced block that starts with `verify-output <id> head=... base=... exit=...`), exactly as printed. Do not write or edit it by hand. `ci` runs the command again on the head commit and fails when the block differs. Make the blocks on the commit that will be the head, edit this description, and then push.
 - A criterion with `rerun: false`: paste the command and its output as before; `ci` does not run it, so the reviewer reads it.
 -->
