@@ -1530,10 +1530,13 @@ with open(sys.argv[1], encoding="utf-8") as fh:
     job = yaml.safe_load(fh)["jobs"]["test"]
 steps = job["steps"]
 runs = [str(s.get("run", "")).strip() for s in steps]
-want_run = 'bash scripts/ci/check-test-count.sh --base="$BASE_SHA"'
-if runs.count(want_run) != 1:
+# the step takes the script of the base commit (see the wiring test 16), and ends by running it with the base commit
+hits = [i for i, r in enumerate(runs) if r.endswith('bash "$script" --base="$BASE_SHA"') and "check-test-count.sh" in r]
+if len(hits) != 1:
     sys.exit(f"exactly one step must run the count check: {runs}")
-at = runs.index(want_run)
+at = hits[0]
+if 'git show "$BASE_SHA:$script"' not in runs[at]:
+    sys.exit("the count check must run the script of the base commit")
 if "bash scripts/ci/test.sh" not in runs[:at]:
     sys.exit("the count check must run after scripts/ci/test.sh")
 if "if" in job or "if" in steps[at] or steps[at].get("continue-on-error") or job.get("continue-on-error"):

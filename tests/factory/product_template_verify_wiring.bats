@@ -392,3 +392,93 @@ make_badblob_commit() {
     [[ "$output" == *"::error::scripts/ci/rerun-verify.sh is at the base commit $BADBLOB but cannot be read"* ]]
     [[ "$output" != *"::notice::"* && "$output" != *"HEAD-COPY"* ]]
 }
+
+# 使い捨ての repo(test job 用): base の commit の check-test-count.sh は、head の commit の物とは別の字。
+# 第 1 引数が stub なら base に偽の script を置く(none なら base に無い)。stub は自分の在る dir を言う(根の取り方の確かめ)。
+make_count_repo() {
+    W="$BATS_TEST_TMPDIR/repo"
+    mkdir -p "$W/scripts/ci" "$BATS_TEST_TMPDIR/runner"
+    git -C "$W" init -q .
+    git -C "$W" config user.email t@example.invalid
+    git -C "$W" config user.name t
+    git -C "$W" config commit.gpgsign false
+    echo base > "$W/a.txt"
+    git -C "$W" add a.txt
+    if [ "$1" = stub ]; then
+        printf '%s\n' '#!/usr/bin/env bash' 'echo "BASE-COUNT args=$* here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"' > "$W/scripts/ci/check-test-count.sh"
+        git -C "$W" add scripts/ci/check-test-count.sh
+    fi
+    git -C "$W" commit -q -m base
+    BASE=$(git -C "$W" rev-parse HEAD)
+    # head の commit は check-test-count.sh を「何も数えぬ」物に替える(検査を弱めようとする PR)
+    printf '%s\n' '#!/usr/bin/env bash' 'echo "HEAD-COUNT args=$*"' > "$W/scripts/ci/check-test-count.sh"
+    git -C "$W" add scripts/ci/check-test-count.sh
+    git -C "$W" commit -q -m head
+}
+
+@test "16) test の step: head が check-test-count.sh を替えても、base の物が打たれる(--base も渡る・根は checkout)" {
+    make_count_repo stub
+    extract_run test "Check the number" "$BATS_TEST_TMPDIR/count.sh"
+    cd "$W"
+    run env BASE_SHA="$BASE" RUNNER_TEMP="$BATS_TEST_TMPDIR/runner" bash -e "$BATS_TEST_TMPDIR/count.sh"
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"BASE-COUNT args=--base=$BASE here=$W/scripts/ci"* ]]
+    [[ "$output" != *"HEAD-COUNT"* && "$output" != *"::notice::"* ]]
+}
+
+@test "16b) test の step: base に check-test-count.sh が無ければ head の物を注記つきで、push(base 無し)は注記なしで打つ" {
+    make_count_repo none
+    extract_run test "Check the number" "$BATS_TEST_TMPDIR/count.sh"
+    cd "$W"
+    run env BASE_SHA="$BASE" RUNNER_TEMP="$BATS_TEST_TMPDIR/runner" bash -e "$BATS_TEST_TMPDIR/count.sh"
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"::notice::scripts/ci/check-test-count.sh is not at the base commit: using the one of the pull request"* ]]
+    [[ "$output" == *"HEAD-COUNT args=--base=$BASE"* ]]
+    run env BASE_SHA="" RUNNER_TEMP="$BATS_TEST_TMPDIR/runner" bash -e "$BATS_TEST_TMPDIR/count.sh"
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [[ "$output" == "HEAD-COUNT args=--base=" ]]
+}
+
+@test "16c) test の step: base の commit が読めぬ時、路は在るのに取り出せぬ時は exit 1 で止まり、PR の script を打たぬ" {
+    local missing=0123456789abcdef0123456789abcdef01234567
+    make_count_repo stub
+    make_badblob_commit_count
+    extract_run test "Check the number" "$BATS_TEST_TMPDIR/count.sh"
+    cd "$W"
+    run env BASE_SHA="$missing" RUNNER_TEMP="$BATS_TEST_TMPDIR/runner" bash -e "$BATS_TEST_TMPDIR/count.sh"
+    echo "missing: status $status: $output"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"::error::the base commit $missing cannot be read here"* ]]
+    [[ "$output" != *"::notice::"* && "$output" != *"HEAD-COUNT"* ]]
+    run env BASE_SHA="$BADBLOB" RUNNER_TEMP="$BATS_TEST_TMPDIR/runner" bash -e "$BATS_TEST_TMPDIR/count.sh"
+    echo "badblob: status $status: $output"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"::error::scripts/ci/check-test-count.sh is at the base commit $BADBLOB but cannot be read"* ]]
+    [[ "$output" != *"::notice::"* && "$output" != *"HEAD-COUNT"* ]]
+}
+
+# blob が object store に無い木を指す commit(base の check-test-count.sh が取り出せぬ形)。BADBLOB に入れる。
+make_badblob_commit_count() {
+    local fake_blob=89abcdef0123456789abcdef0123456789abcdef ci_tree scripts_tree root_tree
+    ci_tree=$(printf '100644 blob %s\tcheck-test-count.sh\n' "$fake_blob" | git -C "$W" mktree --missing)
+    scripts_tree=$(printf '040000 tree %s\tci\n' "$ci_tree" | git -C "$W" mktree)
+    root_tree=$(printf '040000 tree %s\tscripts\n' "$scripts_tree" | git -C "$W" mktree)
+    BADBLOB=$(git -C "$W" commit-tree -m "base with a missing blob" "$root_tree")
+}
+
+@test "17) verify の step: 契約が無い時の注記は、push の走り(base 無し)では push の字を言い、PR の走りの字は今のまま" {
+    make_repo 'echo BASE-COPY "$@"'
+    extract_run verify "Rerun" "$BATS_TEST_TMPDIR/verify.sh"
+    cd "$W"
+    run env APPLICABLE=false CONTRACT="" BASE_SHA="" RUNNER_TEMP="$BATS_TEST_TMPDIR/runner" bash "$BATS_TEST_TMPDIR/verify.sh"
+    echo "push: $output"
+    [ "$status" -eq 0 ]
+    [[ "$output" == "::notice::this push has no pull request contract to rerun, so nothing was run" ]]
+    run env APPLICABLE=false CONTRACT="" BASE_SHA="$BASE" RUNNER_TEMP="$BATS_TEST_TMPDIR/runner" bash "$BATS_TEST_TMPDIR/verify.sh"
+    echo "pull request: $output"
+    [ "$status" -eq 0 ]
+    [[ "$output" == "::notice::this pull request has no contract to rerun, so nothing was run" ]]
+}

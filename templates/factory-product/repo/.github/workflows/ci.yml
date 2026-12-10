@@ -36,11 +36,36 @@ jobs:
 
       # At least one test was executed (a skipped one does not count), and no fewer than at the base commit. The count
       # is read from the XML that scripts/ci/test.sh wrote, not from a number kept in the repository. A push to main has
-      # no base: it needs one executed test only.
+      # no base: it needs one executed test only. The script that counts is the one at the base commit, not the one the
+      # pull request brings: a pull request that changed it to count nothing would lower its own bar. It is copied next to
+      # the original, because it finds the root of the repository from where it is. (The first pull request that adds it
+      # has none at the base, and a push has no base: both use the one in the checkout, the first with a notice. A base
+      # commit that cannot be read, or a script there that cannot be read, stops the job.)
       - name: Check the number of executed tests
         env:
           BASE_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || '' }}
-        run: bash scripts/ci/check-test-count.sh --base="$BASE_SHA"
+        run: |
+          script=scripts/ci/check-test-count.sh
+          if [ -n "$BASE_SHA" ]; then
+            # Only a readable base commit without the path lets the pull request's copy run; anything else stops here.
+            if ! git cat-file -e "$BASE_SHA^{commit}"; then
+              echo "::error::the base commit $BASE_SHA cannot be read here, so it is not known whether it has $script" >&2
+              exit 1
+            fi
+            if ! entry=$(git ls-tree "$BASE_SHA" -- "$script"); then
+              echo "::error::the tree of the base commit $BASE_SHA cannot be read, so it is not known whether it has $script" >&2
+              exit 1
+            fi
+            if [ -z "$entry" ]; then
+              echo "::notice::$script is not at the base commit: using the one of the pull request"
+            elif git show "$BASE_SHA:$script" > scripts/ci/check-test-count.base.sh; then
+              script=scripts/ci/check-test-count.base.sh
+            else
+              echo "::error::$script is at the base commit $BASE_SHA but cannot be read" >&2
+              exit 1
+            fi
+          fi
+          bash "$script" --base="$BASE_SHA"
 
   # Finds the contract of a pull request and says whether it can still be trusted (approved by the owner, not edited
   # since). It reads the GitHub API only and runs nothing that it reads. A pull request that is not about a contract
@@ -137,7 +162,11 @@ jobs:
           case "$APPLICABLE" in
             true) ;;
             false)
-              echo "::notice::this pull request has no contract to rerun, so nothing was run"
+              if [ -z "$BASE_SHA" ]; then
+                echo "::notice::this push has no pull request contract to rerun, so nothing was run"
+              else
+                echo "::notice::this pull request has no contract to rerun, so nothing was run"
+              fi
               exit 0
               ;;
             *)
