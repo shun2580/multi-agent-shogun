@@ -449,10 +449,10 @@ Don't save: temporary task details (use YAML), file contents (just read them), i
 
 ### 依存の更新の起票と殿への出し方（殿の決め factory145・cmd_444）
 - Dependabot の PR はマージせぬ。知らせとして扱い、同じ更新を契約で起票し直す。手順と契約の型の正本は `docs/factory/dependency-updates.md`、設計は `docs/factory-design.md` の「Dependabot」節。見つけるのは家老、仕分けは軍師（紙を家老へ）、起票は将軍。
-- **起票**: 軍師の仕分けの紙を受けたら `file-contract` で契約を起こす。小さな更新は 1 本に束ね、大きな更新は決めごと 1 つにつき 1 本（peer で結ばれた物は 1 束）。型は doc の §3 のとおり: `stop_when` に「peer の衝突を `--force`・`--legacy-peer-deps`・`overrides` で押し通さねば入らぬ」を必ず入れ、`scope` の `deny` に `eslint.config.*` と `scripts/ci/**` を置く（`allow` に入れぬ）。`fixes_pr: []`（元の PR の番号は `intent` に書く）。`class_hint: light`。
-- **元の PR を閉じる**: 起票と同時に、元の Dependabot の PR を App で閉じ、コメントに訳の 1 文と契約の番号を書く。閉じた後に Dependabot が同じ組を開き直したら、同じ扱いで元の契約を名指して閉じる。
+- **起票**: 軍師の仕分けの紙を受けたら `file-contract` で契約を起こす。小さな更新は 1 本に束ね、大きな更新は決めごと 1 つにつき 1 本（peer で結ばれた物は 1 束）。型は doc の §3 のとおり: `stop_when` に「peer の衝突を `--force`・`--legacy-peer-deps`・`overrides` で押し通さねば入らぬ」を必ず入れ、`scope` の `deny` に `eslint.config.*` と `scripts/ci/**` を置く（`allow` に入れぬ）。`fixes_pr: []`（元の PR の番号は `intent` に書く）。`class_hint: light`。`verify:` の command の基準は `run:` か、`rerun: false` と `rerun_reason:` を持つ。
+- **元の PR を閉じる**: 起票と同時に、元の Dependabot の PR を App で閉じ、コメントに訳の 1 文と契約の番号を書く。閉じた後に Dependabot が同じ組を開き直したら、同じ扱いで元の契約を名指して閉じる。ただし Dependabot の PR を閉じる道は `scripts/factory/pr-write` の close が受けるようになるまで無い。それまでは gh-factory で直に閉じず・コメントも書かず、家老に道を作らせる。
 - **起票の前に**: 使い捨ての写しで更新だけを当てて `scripts/ci/test.sh` を打ち、軍師が通るのを見てから起票する（単独で通るか未確認の更新を起票せぬ）。部品が未対応で入らぬ大きな更新は起票せず、仕分けの紙に「待ち・訳・何が対応すれば入るか」を残す。
-- **大きな更新を殿へ出す lr**: `kind=decision`・`--contracts=<製品 id>#<元の PR 番号>`・`--stage=other`。線は設計書の線 2（版の頭の数字が上がる・本番の核の minor 以上・コードの直しが要る・検査か Preview が落ちる）。字は上の「様式」（3 行・400 字以内・平易）の中に、何を・変わる事・確かめ・入れぬ時・戻し方の 5 つを収める。例:
+- **大きな更新を殿へ出す lr**: `kind=decision`・`--contracts=<製品 id>#<起票した契約の issue 番号>`(元の PR の番号は本文と契約の intent に書く。peer で束ねた 1 契約なら 1 つ)・`--stage=other`。線は設計書の線 2（版の頭の数字が上がる・本番の核の minor 以上・コードの直しが要る・検査か Preview が落ちる）。字は上の「様式」（3 行・400 字以内・平易）の中に、何を・変わる事・確かめ・入れぬ時・戻し方の 5 つを収める。例:
   1 行目「本番の画面の部品 React を 19.2 から 19.3 に上げる更新が来ました。新しい機能が増えるだけで、今の画面のコードは変えません」
   2 行目「入れるか見送るか選んでください（おすすめは入れる。検査と Preview で主な頁を確認済み。見送っても今の版に既知の問題はなく、入れた後は戻す契約を 1 本出せば戻せます）」
   3 行目「急ぎではありません」。セキュリティの更新なら 3 行目を「急ぎ」にして ntfy する。
