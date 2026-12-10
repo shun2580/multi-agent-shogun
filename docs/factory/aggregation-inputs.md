@@ -77,14 +77,17 @@ here, one entry per event.
   text).
 - One field, `period_start`: ISO 8601 with a UTC offset, for example
   `2026-01-31T09:30:00+09:00`.
-- `null` (the value now) means the owner has not decided yet. The aggregation tool must
-  not invent a start in that case. Only the owner of the repository decides this value.
-- The start is the day the screen assistant stops approving and merging on the owner's
-  behalf (the day the last foundation stage is closed and the owner starts approving and
-  merging alone). The owner tells the date at that time, and the value stays `null`
-  until then; nobody else fills it in. The day the improvement records began to be used
+- The value is `2026-12-10T16:00:00+09:00` (decided by the owner on 2026-12-10).
+  `null` would mean the owner has not decided yet; the aggregation tool must not invent
+  a start in that case. Only the owner of the repository decides this value.
+- The start is the time the screen assistant stops approving and merging on the owner's
+  behalf (the time the owner starts approving and merging alone). The owner decided it
+  on 2026-12-10; nobody else changes it. The day the improvement records began to be used
   is not taken as the start, because before the owner's own operations begin the
   operations of a person and of the assistant on the same account are mixed.
+- The screen assistant's last operation on the owner's behalf was recorded at 15:18:59 on
+  2026-12-10. Before aggregating, check that no entry was added to
+  `queue/metrics/ai_operations.yaml` after the start.
 - Every contract filed from that day on has `fixes_pr` (the field became required
   earlier), so inside the period the reverts and fixes of a merged pull request are
   never `"不明"` for the reason that the field is missing. The older contracts are not
