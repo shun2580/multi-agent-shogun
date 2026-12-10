@@ -173,6 +173,7 @@ scripts/seo_qc.sh
 !scripts/pretooluse_clear_idle.sh
 !scripts/pretooluse_git_push_block.sh
 !scripts/pretooluse_merge_block.sh
+!scripts/pretooluse_rm_guard.sh
 !scripts/pretooluse_yaml_guard.sh
 !scripts/auto_merge_short_lived.sh
 !scripts/setup_cron.sh
@@ -377,6 +378,7 @@ tests/specs/osato_lms_*
 # Tests
 !tests/
 !tests/*.bats
+!tests/pretooluse_rm_guard.bats
 !tests/*.sh
 !tests/fixtures/
 !tests/fixtures/*.yaml
