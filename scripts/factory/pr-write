@@ -45,10 +45,13 @@ Usage: pr-write <project_id> open <head branch> <title file> <body file> [--base
              With '--after-ci' the body is written anyway (a person merges that
              pull request; a line starting 'WARNING:' says on standard error that
              it cannot be merged as dark). The two flags are not given together.
-  close      close an open pull request that the GitHub App opened. A merged one
-             is not closed. Why it is closed is not written as a comment: the
-             new body is the present body, '\\n\\n---\\n\\n' and the note, and one
-             request sends that body together with the state 'closed'.
+  close      close an open pull request that the GitHub App opened, or one that
+             'dependabot[bot]' opened. A merged one is not closed. Why it is closed
+             is not written as a comment: the new body is the present body,
+             '\\n\\n---\\n\\n' and the note, and one request sends that body together
+             with the state 'closed'. For a Dependabot pull request two more lines
+             follow on standard output: the sha256 of the body before and of the
+             body after the note was added.
   edit-issue-body
              replace the body of an open contract issue (an issue with the
              'contract' label, not a pull request) that the GitHub App created.
@@ -94,6 +97,8 @@ read or judged stops here (fail-closed):
     scripts/githooks/common/leak_gate.py (a matched text is never printed)
   - retarget, edit-body, close: the pull request belongs to that repository,
     was opened by the Bot account of that GitHub App and its state is 'open'
+    (close also takes one opened by the Bot account 'dependabot[bot]'; no other
+    author is taken by any command)
   - retarget: the present base of the pull request can be read
   - edit-body: no check run of the head commit has started and the list of them can
     be read (unless '--after-ci' is given)
@@ -103,7 +108,8 @@ read or judged stops here (fail-closed):
     the 'contract' label
 
 After the write, what was written is read back with GET: its author must be the
-GitHub App, and the title, body and base (open), the base (retarget) or the body
+GitHub App (close of a Dependabot pull request: still 'dependabot[bot]'), and the
+title, body and base (open), the base (retarget) or the body
 (edit-body, close, edit-issue-body) must be what was sent; close also expects the state 'closed'
 and merged false. If not, this fails and says that the write was made; nothing
 is sent a second time.
@@ -112,7 +118,9 @@ GitHub is read and written only through scripts/factory/gh-factory (a
 short-lived GitHub App token).
 
 On success the only line on standard output is '<number> <url>' (close:
-'<number> <url> closed'). edit-issue-body prints '<issue number> <sha256> approved-removed=<yes|no>': the
+'<number> <url> closed'; close of a Dependabot pull request: that line, then
+'body-before <sha256>' and 'body-after <sha256>', each the sha256 (hex) of the body with line
+ends as LF and without trailing newlines). edit-issue-body prints '<issue number> <sha256> approved-removed=<yes|no>': the
 sha256 (hex) of the body read back from GitHub, with line ends as LF and without
 trailing newlines, which is also the sha256 of the body file in that form.
 retarget prints two lines instead: 'before <branch>'
@@ -150,6 +158,7 @@ APPROVED_LABEL = "approved"
 MAX_TITLE = 200  # characters
 MAX_BODY = 60000  # bytes
 MAX_NOTE = 2000  # bytes
+DEPENDABOT_LOGIN = "dependabot[bot]"  # the other author whose pull request close takes
 NOTE_SEPARATOR = "\n\n---\n\n"  # between the present body and the note of close
 API_TIMEOUT_SECONDS = 60
 
@@ -570,9 +579,10 @@ def is_pull_url(url):
     return isinstance(url, str) and url.startswith("https://") and not any(c.isspace() for c in url)
 
 
-def check_target(project_id, owner, repo, number, app_login):
+def check_target(project_id, owner, repo, number, app_login, also_author=None):
     """Read the pull request that is about to be written to and judge it.
 
+    The author must be the App, or 'also_author' when that is given.
     Return the pull request as read and its URL.
     """
     path = "repos/%s/%s/pulls/%d" % (owner, repo, number)
@@ -584,8 +594,10 @@ def check_target(project_id, owner, repo, number, app_login):
     full_name = base_repo.get("full_name") if isinstance(base_repo, dict) else None
     if not isinstance(full_name, str) or full_name.lower() != ("%s/%s" % (owner, repo)).lower():
         raise Stop("pull request #%d does not belong to %s/%s" % (number, owner, repo))
-    if login_of(pull) != app_login:
-        raise Stop("pull request #%d was not opened by %s" % (number, app_login))
+    author = login_of(pull)
+    if author is None or author not in (app_login, also_author):
+        raise Stop("pull request #%d was not opened by %s%s"
+                   % (number, app_login, "" if also_author is None else " or " + also_author))
     if pull.get("state") != "open":
         raise Stop("pull request #%d is not open" % number)
     url = pull.get("html_url")
@@ -603,6 +615,9 @@ def same_text(read, sent):
 
 def read_back(project_id, path, app_login, expected):
     """GET what was written and compare its author and the fields in 'expected'.
+
+    The author must be 'app_login' (the caller passes the author the pull request had when it
+    is not the App: close of a Dependabot pull request).
 
     A text is compared with same_text, True or False must be exactly that.
     'base' is the name of the base branch (base.ref of the pull request).
@@ -724,7 +739,8 @@ def patch_pull(project_id, path, number, payload):
 
 def close_pull(project_id, owner, repo, app_login, number, note_file):
     note = read_note(note_file)
-    pull, url = check_target(project_id, owner, repo, number, app_login)
+    pull, url = check_target(project_id, owner, repo, number, app_login, DEPENDABOT_LOGIN)
+    author = login_of(pull)
     if pull.get("merged") is not False:
         raise Stop("pull request #%d is merged, or the response does not say that it is not" % number)
     # the note is added to the present body: without it the body would be lost
@@ -735,9 +751,13 @@ def close_pull(project_id, owner, repo, app_login, number, note_file):
     path = "repos/%s/%s/pulls/%d" % (owner, repo, number)
     patch_pull(project_id, path, number, {"body": body, "state": "closed"})
     after_write("pull request #%d was closed (%s)" % (number, url),
-                lambda: read_back(project_id, path, app_login,
+                lambda: read_back(project_id, path, author,
                                   {"body": body, "state": "closed", "merged": False}))
-    return "%d %s closed" % (number, url)
+    line = "%d %s closed" % (number, url)
+    if author != app_login:
+        # the body of a pull request that is not ours was changed: say what it was and what it is
+        line += "\nbody-before %s\nbody-after %s" % (sha256_of(pull["body"] or ""), sha256_of(body))
+    return line
 
 
 def api_delete(project_id, path):

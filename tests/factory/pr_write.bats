@@ -1305,6 +1305,102 @@ old_head_ran() {
     stopped "pull request #7 is merged, or the response does not say"
 }
 
+# ── close of a Dependabot pull request ───────────────────────────────────────
+
+sha_of_text() {
+    python3 -c 'import hashlib, sys; t = sys.argv[1].replace("\r\n", "\n").rstrip("\n"); print(hashlib.sha256(t.encode()).hexdigest())' "$1"
+}
+
+@test "close takes an open Dependabot pull request: note at the end of the body, sha256 before and after, author kept" {
+    pull 'p["user"]["login"] = "dependabot[bot]"; p["body"] = "bump a from 1 to 2"'
+    close_it
+    [ "$status" -eq 0 ]
+    [ -z "$stderr" ]
+    local note after before
+    note="$(cat "$BASE/note.md")"
+    after="bump a from 1 to 2"$'\n\n---\n\n'"$note"
+    before="$(sha_of_text "bump a from 1 to 2")"
+    [ "$(sha_of_text "$after")" != "$before" ]
+    [ "$(printf '%s\n' "$output" | wc -l)" -eq 3 ]
+    [ "$(printf '%s\n' "$output" | sed -n 1p)" = "7 $PR_URL closed" ]
+    [ "$(printf '%s\n' "$output" | sed -n 2p)" = "body-before $before" ]
+    [ "$(printf '%s\n' "$output" | sed -n 3p)" = "body-after $(sha_of_text "$after")" ]
+    sent_is '{"body": "bump a from 1 to 2\n\n---\n\n" + note, "state": "closed"}'
+    [ "$(writes)" -eq 1 ]
+    [ "$(wc -l < "$FAKE_API/calls.log")" -eq 3 ]
+}
+
+@test "close of a Dependabot pull request without a body hashes the empty body before" {
+    pull 'p["user"]["login"] = "dependabot[bot]"; p["body"] = None'
+    close_it
+    [ "$status" -eq 0 ]
+    [ "$(printf '%s\n' "$output" | sed -n 2p)" = "body-before $(sha_of_text "")" ]
+}
+
+@test "close of a pull request of the App prints the one line only" {
+    close_it
+    [ "$status" -eq 0 ]
+    [ "$output" = "7 $PR_URL closed" ]
+}
+
+@test "close writes nothing to a merged Dependabot pull request" {
+    pull 'p["user"]["login"] = "dependabot[bot]"; p["state"] = "closed"; p["merged"] = True'
+    close_it
+    stopped "pull request #7 is not open"
+    pull 'p["user"]["login"] = "dependabot[bot]"; p["merged"] = True'
+    close_it
+    stopped "pull request #7 is merged"
+}
+
+@test "close writes nothing to a Dependabot pull request that is not open" {
+    pull 'p["user"]["login"] = "dependabot[bot]"; p["state"] = "closed"'
+    close_it
+    stopped "pull request #7 is not open"
+}
+
+@test "close stops on a pull request of a person, also one named like Dependabot" {
+    pull 'p["user"] = {"login": "example-owner", "type": "User"}'
+    close_it
+    stopped "was not opened by $APP or dependabot[bot]"
+    pull 'p["user"] = {"login": "dependabot[bot]", "type": "User"}'
+    close_it
+    stopped "was not opened by $APP or dependabot[bot]"
+}
+
+@test "close stops on a pull request of another bot or without an author" {
+    pull 'p["user"]["login"] = "other-bot[bot]"'
+    close_it
+    stopped "was not opened by $APP or dependabot[bot]"
+    pull 'del p["user"]'
+    close_it
+    stopped "was not opened by"
+}
+
+@test "close of a Dependabot pull request sends nothing when the gate matches the note, and does not show it" {
+    pull 'p["user"]["login"] = "dependabot[bot]"'
+    printf 'about ZebraFruit\n' > "$BASE/note.md"
+    close_it
+    stopped "internal-word"
+    [[ "${stderr,,}" != *"zebrafruit"* ]]
+}
+
+@test "close of a Dependabot pull request fails when the author read back is not Dependabot" {
+    pull 'p["user"]["login"] = "dependabot[bot]"'
+    printf 'p["user"]["login"] = "other-bot[bot]"\n' > "$FAKE_API/change.after"
+    close_it
+    [ "$status" -eq 1 ]
+    [[ "$stderr" == *"not as expected: author"* ]]
+    [[ "$stderr" == *"the write was made"* ]]
+}
+
+@test "the other commands still stop on a Dependabot pull request" {
+    pull 'p["user"]["login"] = "dependabot[bot]"'
+    edit_it
+    stopped "was not opened by $APP"
+    retarget_to ctr-2-other
+    stopped "was not opened by $APP"
+}
+
 @test "close sends nothing when the note is empty or missing" {
     printf ' \n\n' > "$BASE/note.md"
     close_it
