@@ -25,7 +25,7 @@ Security updates are not governed by `groups` or `schedule`. They arrive as one 
 | Sort | the analyst, read only | From the diff of `package.json` (not from the table in the pull request body), split the updates into small and large (section 4). Read why CI or the preview fails. Group packages that must move together (for example `react`, `react-dom` and their type packages). Write the result as a report for the coordinator |
 | File | the orchestrator | File the contracts with `file-contract` (section 3). Put all small updates in one contract. Put each large update in its own contract, with peer-linked packages in one. At the same time close the Dependabot pull request, with one sentence of reason and the contract numbers in a comment |
 | Approve | the owner | `approved` on the contract. For a large update the request to the owner uses the summary of section 4.2 |
-| Implement | an implementer | In the contract's worktree: `npm install <package>@<exact version>`, rebuild the lock file, run `scripts/ci/test.sh`, push the contract branch, open a pull request with `Closes #N` |
+| Implement | an implementer | In the contract's worktree: `npm install <package>@<exact version>` (this may rewrite the range in `package.json` to `^<version>`, because the lock file fixes the version; do not change the ranges of other packages), rebuild the lock file, run `scripts/ci/test.sh`, push the contract branch, open a pull request with `Closes #N` |
 | Review | the coordinator | Same as for any contract pull request. Up to three send-backs, because there is a writer to send back to |
 | Accept | the owner | `package.json` and the lock file are on the CODEOWNERS paths, so the pull request is light, never dark. The owner approves and merges |
 
@@ -54,13 +54,18 @@ intent: Raise <package> from <old> to <new> (from Dependabot pull request #<n>; 
 criteria:
   - id: C1
     rule: The version of <package> in package.json and package-lock.json is <new>
-    verify: command   # npm ls <package> --depth=0 shows <package>@<new>
+    verify: command
+    run: npm ls <package> --package-lock-only --depth=0   # CI reruns it on the head and compares the output with the pull request body
   - id: C2
     rule: The product's checks (install, lint, build) pass
     verify: command   # bash scripts/ci/test.sh exits 0
+    rerun: false
+    rerun_reason: scripts/ci/test.sh installs packages and needs a setup that the verify job does not have; the required ci check runs it on the same head
   - id: C3
     rule: The dependency audit reports nothing at high or above
     verify: command   # npm audit --package-lock-only --audit-level=high
+    rerun: false
+    rerun_reason: the audit answer changes from day to day with the advisory database; the required security check runs the audit on the same head
   - id: C4            # only for a large update of a product with a preview deployment
     rule: The main pages open in the preview and the layout is not broken
     verify: manual
@@ -91,6 +96,7 @@ Rules of the form:
 - `eslint.config.*` and `scripts/ci/**` are in `deny`, never in `allow`. An implementer must not be able to make lint pass by loosening the lint configuration or the checks.
 - The Dependabot pull request is not merged, so it is not the thing to fix: `fixes_pr` stays empty and its number is written in `intent`.
 - Install an exact version (`<package>@<version>`), not a range, so the lock file matches the contract.
+- A `verify: command` criterion always carries either `run:` or both `rerun: false` and `rerun_reason:` (`scripts/ci/rerun-verify.sh --lint-contract` refuses the contract otherwise, and `file-contract` runs that check before filing). C1 is rerun by CI on the head. C2 and C3 are `rerun: false`: the verify job only checks out the head, it does not install packages or set up what `scripts/ci/test.sh` needs, and the answer of the audit changes from day to day with the advisory database. The same commands run on the same head in the required `ci` check (tests) and the `security` check (audit). A contract with any `rerun: false` criterion is never judged dark; a dependency contract is light, so this costs nothing.
 
 ## 4. Which updates go to the owner
 
