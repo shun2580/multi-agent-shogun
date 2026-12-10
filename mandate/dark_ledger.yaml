@@ -29,3 +29,19 @@ entries:
   record_version: 2
   category: docs_only
   category_rules_commit: 45e6f884751439cda75705f14a98af0820107940
+- n: 3
+  project: peak-sim
+  pr: 64
+  issue: 63
+  head_sha: a2afae0b867328e56ebc5426556c4f0127c00638
+  merge_sha: b0a35e179b706e9f6ea210d9a0dbca03e19cea02
+  merged_at: '2026-12-10T10:33:56Z'
+  judged_at: '2026-12-10T19:33:47+09:00'
+  rules_commit: 05e81d328b911f0c14504a69ff0b07a740dacca0
+  sample: pending
+  reported: null
+  result: null
+  result_basis: null
+  record_version: 2
+  category: tests_only
+  category_rules_commit: 05e81d328b911f0c14504a69ff0b07a740dacca0
