@@ -1092,6 +1092,133 @@ stopped_after_ci() {
     wrong_usage "--after-ci may follow the last argument of edit-body only"
 }
 
+# ── edit-body --before-push: the body is written before the new head is pushed ────
+
+# before_push_it <sha> — edit-body with the flag
+before_push_it() { pr_write demo edit-body 7 "$BASE/body.md" --before-push "$1"; }
+
+# the pull request: head SHA_A, whose checks have started, with the blocks of SHA_A in its body
+old_head_ran() {
+    { block_text C1 "$SHA_A" ok; } > "$BASE/present.md"
+    pull_with x "$SHA_A"
+    checkruns "[$RUN_STARTED]"
+}
+
+@test "before-push: the body of a new head is written although the checks of the old head ran, and a NOTE says to push" {
+    old_head_ran
+    put_blocks "$SHA_B" "new output"
+    before_push_it "$SHA_B"
+    [ "$status" -eq 0 ]
+    [ "$output" = "7 $PR_URL" ]
+    [ "$(printf '%s\n' "$stderr" | wc -l)" -eq 1 ]
+    [[ "$stderr" == "NOTE: pr-write: "* ]]
+    [[ "$stderr" == *"$SHA_B"* ]]
+    [[ "$stderr" == *"push that commit next"* ]]
+    sent_is '{"body": body}'
+    ! grep -q 'check-runs' "$FAKE_API/calls.log"
+}
+
+@test "before-push: the same body is stopped without the flag (the stop of the started checks stays)" {
+    old_head_ran
+    put_blocks "$SHA_B" "new output"
+    edit_it
+    stopped_after_ci
+    [[ "$stderr" == *"--before-push"* ]]
+}
+
+@test "before-push: a sha that is the present head of the pull request stops" {
+    old_head_ran
+    put_blocks "$SHA_A" "new output"
+    before_push_it "$SHA_A"
+    stopped "names the present head of the pull request"
+}
+
+@test "before-push: a block that does not name the sha stops" {
+    old_head_ran
+    put_blocks "$SHA_B" "new output"
+    before_push_it "cccccccccccccccccccccccccccccccccccccccc"
+    stopped "does not name the commit of --before-push"
+}
+
+@test "before-push: one block of two that does not name the sha stops" {
+    old_head_ran
+    { printf '%s' "$SUMMARY_PULL"; block_text C1 "$SHA_B" ok; block_text C2 "$SHA_A" ok; } > "$BASE/body.md"
+    before_push_it "$SHA_B"
+    stopped "does not name the commit of --before-push"
+}
+
+@test "before-push: a block without head= stops" {
+    old_head_ran
+    { printf '%s' "$SUMMARY_PULL"; printf '```verify-output C1 exit=0\nok\n```\n'; } > "$BASE/body.md"
+    before_push_it "$SHA_B"
+    stopped "does not name the commit of --before-push"
+}
+
+@test "before-push: a body without blocks is written for a new sha" {
+    old_head_ran
+    put_body 'A body that has no verify-output block.\n'
+    before_push_it "$SHA_B"
+    [ "$status" -eq 0 ]
+    [[ "$stderr" == "NOTE: pr-write: "* ]]
+    sent_is '{"body": body}'
+}
+
+@test "before-push: the head commit of the pull request cannot be read, so nothing is written" {
+    old_head_ran
+    pull 'del p["head"]'
+    put_body 'A body that has no verify-output block.\n'
+    before_push_it "$SHA_B"
+    stopped "the head commit of the pull request cannot be read"
+}
+
+@test "before-push: a sha that is not 40 lower case hexadecimal characters is a wrong command line" {
+    old_head_ran
+    put_blocks "$SHA_B" "new output"
+    before_push_it "${SHA_B:0:39}"
+    wrong_usage "--before-push takes the commit id of the new head"
+    before_push_it "${SHA_B^^}"
+    wrong_usage "--before-push takes the commit id of the new head"
+    before_push_it "main"
+    wrong_usage "--before-push takes the commit id of the new head"
+    pr_write demo edit-body 7 "$BASE/body.md" --before-push
+    wrong_usage "--before-push <sha> may follow the last argument of edit-body only"
+}
+
+@test "before-push: with --after-ci in the same call it is a wrong command line (exit 2)" {
+    old_head_ran
+    put_blocks "$SHA_B" "new output"
+    pr_write demo edit-body 7 "$BASE/body.md" --before-push "$SHA_B" --after-ci
+    wrong_usage "--before-push and --after-ci cannot be given together"
+    pr_write demo edit-body 7 "$BASE/body.md" --after-ci --before-push "$SHA_B"
+    wrong_usage "--before-push and --after-ci cannot be given together"
+}
+
+@test "before-push: the flag is accepted only after the last argument of edit-body" {
+    pr_write demo edit-body 7 --before-push "$SHA_B" "$BASE/body.md"
+    wrong_usage "--before-push <sha> may follow the last argument of edit-body only"
+    pr_write demo close 7 "$BASE/note.md" --before-push "$SHA_B"
+    wrong_usage "--before-push <sha> may follow the last argument of edit-body only"
+    pr_write demo edit-body 7 "$BASE/body.md" --before-push "$SHA_B" --before-push "$SHA_B"
+    wrong_usage "--before-push <sha> may follow the last argument of edit-body only"
+}
+
+@test "before-push: the other checks of edit-body stay (author, leak gate)" {
+    old_head_ran
+    put_blocks "$SHA_B" "new output"
+    pull 'p["user"]["login"] = "other-bot[bot]"'
+    before_push_it "$SHA_B"
+    stopped "was not opened by $APP"
+}
+
+@test "after-ci: without the flag the warning of --after-ci is unchanged and no NOTE is written" {
+    old_head_ran
+    put_blocks "$SHA_B" "new output"
+    pr_write demo edit-body 7 "$BASE/body.md" --after-ci
+    [ "$status" -eq 0 ]
+    [[ "$stderr" == "WARNING: pr-write: "* ]]
+    [[ "$stderr" != *"NOTE:"* ]]
+}
+
 @test "after-ci: retarget does not read the check runs" {
     checkruns "[$RUN_STARTED]"
     retarget_to ctr-2-other
