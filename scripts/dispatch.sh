@@ -15,12 +15,16 @@
 # - 書込は同ディレクトリの一時ファイル→mv で原子的
 # - inbox_write.sh が失敗したら exit 非0 + 「YAMLは書込済みだが通知失敗」をstderrに明示（サイレント片側成功を許さない）
 # - 送信元(from)は karo 固定。scripts/inbox_write.sh は無改変で呼ぶ
+# - 週の使用量の関門(cmd_448): task YAML を書く前に scripts/usage_gate.sh check --kind=<task の bloom_level> を通す。
+#   止まれば task YAML も inbox も書かず、HOLD の1行を stderr へ出して exit 3(他の失敗は 1・2)。通れば書いた後に
+#   配った時の記録(record-open)を足す。旗 features.usage_gate が off(既定)の時は関門も記録も何もせず通す。
 # - task.timestamp は常に date の実値で書く(cmd_331 件H)。無ければ task の末尾へ足し、手で入れた値(仮・先の刻を含む)は
 #   date の値で置き換えて stderr に旧値を1行知らせる(止めはせぬ)。task の他の行は不変。刻を手で打つ余地を無くすための措置
 #
 # テスト用の差し替え:
 #   DISPATCH_ROOT  リポジトリルート（既定=このスクリプトの1つ上）。queue/tasks はここ基準
 #   INBOX_WRITE    inbox_write.sh のパス（既定=$DISPATCH_ROOT/scripts/inbox_write.sh）
+#   USAGE_GATE     usage_gate.sh のパス（既定=$DISPATCH_ROOT/scripts/usage_gate.sh。無ければ関門は何もせず通す）
 #   (timestamp は呼出時の date を使う。試験は呼出の前後の date で挟んで検める)
 
 set -u
@@ -28,6 +32,7 @@ set -u
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 ROOT="${DISPATCH_ROOT:-$SCRIPT_DIR}"
 INBOX_WRITE="${INBOX_WRITE:-$ROOT/scripts/inbox_write.sh}"
+USAGE_GATE="${USAGE_GATE:-$ROOT/scripts/usage_gate.sh}"
 PYTHON="${DISPATCH_PYTHON:-}"
 if [ -z "$PYTHON" ]; then
     if [ -x "$ROOT/.venv/bin/python3" ]; then
@@ -128,6 +133,8 @@ if tid is None or str(tid).strip() == "":
 pc = task.get("parent_cmd")
 print(str(tid).strip())
 print("" if pc is None else str(pc).strip())
+bl = task.get("bloom_level")
+print("" if bl is None else str(bl).strip())
 PY
 )" || die "task YAML validation failed (see above); nothing written"
 
@@ -190,6 +197,7 @@ esac
 
 YAML_TASK_ID="$(printf '%s\n' "$VALIDATE_OUT" | sed -n '1p')"
 YAML_PARENT_CMD="$(printf '%s\n' "$VALIDATE_OUT" | sed -n '2p')"
+YAML_BLOOM="$(printf '%s\n' "$VALIDATE_OUT" | sed -n '3p')"
 
 if [ -n "$ARG_TASK_ID" ] && [ "$ARG_TASK_ID" != "$YAML_TASK_ID" ]; then
     die "--task_id=$ARG_TASK_ID does not match YAML task_id=$YAML_TASK_ID; nothing written"
@@ -198,9 +206,25 @@ fi
 CMD_ID="${ARG_CMD_ID:-$YAML_PARENT_CMD}"
 TASK_ID="${ARG_TASK_ID:-$YAML_TASK_ID}"
 
+# 週の使用量の関門(cmd_448)。task を書く前だけ(走りかけの task は止めぬ)。HOLD(終了 1)の時だけ止める。
+# 関門の他の終了値(引数の誤りなど)は警告に留めて通す。止めた時は task YAML も inbox も書かぬ。
+if [ -f "$USAGE_GATE" ]; then
+    bash "$USAGE_GATE" check --kind="${YAML_BLOOM:-unknown}" --id="$TASK_ID"
+    GATE_RC=$?
+    if [ "$GATE_RC" -eq 1 ]; then
+        echo "[dispatch] HELD by the weekly usage gate (see HOLD above); nothing written, nobody notified: $AGENT_ID task_id=$TASK_ID" >&2
+        exit 3
+    elif [ "$GATE_RC" -ne 0 ]; then
+        echo "[dispatch] WARN: usage gate returned $GATE_RC; passing" >&2
+    fi
+fi
+
 # 原子的書込: 同ディレクトリの一時ファイルを mv（trap の rm -f は mv 後は無害）
 chmod 644 "$TMP_FILE" 2>/dev/null || true
 mv -f "$TMP_FILE" "$TARGET" || die "failed to move task YAML into place: $TARGET"
+
+# 配った時の記録(旗 on の時だけ働く・最善の努め)
+[ -f "$USAGE_GATE" ] && { bash "$USAGE_GATE" record-open --id="$TASK_ID" --kind="${YAML_BLOOM:-unknown}" >/dev/null 2>&1 || true; }
 
 # 通知
 NOTIFY_ARGS=()

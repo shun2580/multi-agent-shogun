@@ -164,6 +164,7 @@ scripts/seo_qc.sh
 !scripts/agent_status.sh
 !scripts/ratelimit_check.sh
 !scripts/usage_capture.sh
+!scripts/usage_gate.sh
 !scripts/switch_cli.sh
 !scripts/dashboard-viewer.py
 !scripts/model_update_check.sh

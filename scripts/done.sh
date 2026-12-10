@@ -23,6 +23,10 @@
 #                    blocked / failed の報告を done にしてしまわないための安全弁)。
 #   - --mentioned-in <text> : <text> に task_id (YAML の現在値) が文字列として含まれるときだけ進む。含まなければ何もせず exit 0。
 #
+# 週の使用量の記録 (cmd_448): task を done にした時 (task_done の末尾) と cmd を done にした時 (cmd_done の末尾) に、
+#   scripts/usage_gate.sh record-close --id=<id> を呼ぶ。最善の努め: 失敗しても出力せず、閉じる手は今のまま。旗 features.usage_gate が
+#   off (既定) の時は gate 側が何もせぬ。$DONE_ROOT/scripts/usage_gate.sh が無ければ呼ばぬ (試験の一時 root は記録を作らぬ)。
+#
 # cmd の移管先: $DONE_ROOT/queue/archive/cmds/<cmd_id>.yaml  (`commands:` 配下の1要素。status: done 済み)
 # 手順: (1) archive先へ書込・検証 → (2) 本体からブロック除去。失敗時は本体を壊さず exit 非0 (部分成功を残さない)。
 set -euo pipefail
@@ -35,6 +39,14 @@ die() { echo "done.sh: ERROR: $*" >&2; exit 1; }
 usage() {
   echo "Usage: done.sh cmd <cmd_id> | done.sh report <report_file> | done.sh task <agent_id> [task_id] [--if-reported] [--mentioned-in <text>]" >&2
   exit 1
+}
+
+# 閉じた時の使用量の記録 (cmd_448)。$1=task か cmd の id。何があっても 0 で返り、何も出さぬ。
+usage_record_close() {
+  local gate="$DONE_ROOT/scripts/usage_gate.sh"
+  [[ -f "$gate" ]] || return 0
+  bash "$gate" record-close --id="$1" >/dev/null 2>&1 || true
+  return 0
 }
 
 # 終端 status (空白区切り)。これらの値を持つ status 行は done.sh が一切書き換えない (cmd_215)。
@@ -198,6 +210,7 @@ cmd_done() {
   if is_terminal "$orig_status"; then
     echo "done: $id → $archive_file (本体から除去済み、status 保持: $orig_status)"
   else
+    usage_record_close "$id"
     echo "done: $id → $archive_file (本体から除去済み)"
   fi
 }
@@ -345,6 +358,7 @@ task_done() {
     rm -f "$tmp"; die "書換結果の検証に失敗 (無変更): $file"
   fi
   mv "$tmp" "$file" || { rm -f "$tmp"; die "status書換の確定に失敗: $file"; }
+  usage_record_close "$tid"
   echo "done: $file (task_id: $tid, status: $cur → done)"
 }
 

@@ -607,6 +607,29 @@ main(保護) ← ctr-<issue番号>-<短い名前>(契約1件に1本、マージ�
 - **字に無かった所の決め**(機械で読める形を選んだ訳は各 docs): 欄の名を `fixes_pr`・台帳の区分の欄を `category`(+`record_version`・`category_rules_commit`)・使うか否かの印を `dark: true|false` とした。要約の「直す対象」の形は `なし`・`#12`・`#12・#15`(区切りは `・` だけ・正の整数・重複なし)に固定し、yaml との照らしは順を問わぬ。照らしの写しは `summary_gate.fixes_problem` の 1 つだけで、`file-contract` と `pr-write` がどちらも呼ぶ。
 - 書式と手順の詳しくは `docs/factory/stage7-metrics.md`(版 3 の全項目・マージ後の修正の探し方・制約)・`docs/factory/revert-contract-template.md`・`docs/factory/contract-issue-form.yml`・`docs/factory/aggregation-inputs.md`・`scripts/factory/dark_category.py` の頭の注記。
 
+### 週の使用量の知らせと配る前の関門(殿の答え factory148、2026-12-11、cmd_448)
+
+- 週の使用量は**全モデル共通の 1 つ**(殿の答え factory148)。陣が読む値は `logs/usage/rate_limits.json` の `rate_limits.seven_day.used_percentage` と `resets_at`(`scripts/usage_capture.sh` が statusLine から書く・追われぬ)だけ。資格情報の file も API の直叩きも使わぬ
+- 道具は `scripts/usage_gate.sh` の 1 つ。既存の script は呼ぶ数行だけを持つ
+- **95% の知らせ(旗に依らず働く)**: 週の使用量が 95% 以上で、印 `logs/usage/notice95.mark` の中身がその週の `resets_at` と違う時だけ、1 度 ntfy と `lord_reports`(result)で殿へ知らせ、印に `resets_at` を書く。週が戻れば `resets_at` が替わり、印は自ずと外れる。2 席が同時に知らせぬよう flock。呼ぶのは `usage_capture.sh` が値を書いた後で、切り離して(背で・出力を捨てて)呼ぶ(statusLine の表示を待たせぬ・1 字も足さぬ)
+- **配る前の関門(旗 `features.usage_gate` が `on` の時だけ・既定 off)**: 今の % + その種類の見込み > 100 なら止める。止める時は標準エラーに `HOLD: used=<%> estimate=<%> kind=<種類> resets_at=<JST>` の 1 行。**読めぬ時(file が無い・JSON が壊れた・欄が無い・`captured_at` が 60 分より古い)は止める側**(`HOLD: unreadable …`)。走りかけの task は止めず、始める前だけ見る
+- 関門を通す道(呼ぶ道は 3 つ。どれも終了 3 が「関門の止め」で、他の失敗の 1・2 と分ける): 家老の配り `scripts/dispatch.sh`(種類=task の `bloom_level`)、将軍が家老へ渡す `scripts/inbox_write.sh`(宛て karo・型 cmd_new・送り手 shogun のみ・種類 `cmd`)。止めた時は task も inbox も書かず知らせもしない
+- **見込み**: 種類ごとに、過去の実の消費の最大。記録は `logs/usage/task_usage.tsv`(追われぬ)に、配った時(`dispatch.sh`・`inbox_write.sh`)と閉じた時(`scripts/done.sh` の task と cmd)の行を足し、同じ id の閉じた時の % から配った時の % を引く。並ぶ仕事が重なると差は大きめに出るが、厳しい側ゆえそれでよい。週が替わって % が下がった跨ぎの差は捨てる。実の差がまだ無い種類は下の既定値(`usage_gate.sh` が表から読む)
+- 止まった時の動き(家老): cmd を `waiting`・`waiting_on:` に「週の使用量(今の %・見込み・戻る刻)」と書き、dashboard と lord_reports で知らせ、戻った後に配り直す。将軍は `inbox_write.sh` が止めたら cmd を渡さず殿へ知らせる
+- 現在の週の値は 82%(12-14 08:00 に戻る)。旗は軍師の点検が通った後に家老が別に入れる
+
+<!-- usage-gate-defaults:begin -->
+| 種類 | 既定の見込み(%) |
+|------|------|
+| L1 | 3 |
+| L2 | 3 |
+| L3 | 3 |
+| L4 | 5 |
+| L5 | 5 |
+| L6 | 5 |
+| cmd | 10 |
+<!-- usage-gate-defaults:end -->
+
 ## セキュリティ検査
 
 セキュリティ検査は作る。ただし主な置き場は hook ではなく CI の必須チェックにし、hook は「実行される前に止めないと取り返しがつかないもの」だけに絞る。

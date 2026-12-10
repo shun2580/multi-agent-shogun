@@ -125,6 +125,25 @@ if [ "$FROM" = "$TARGET" ] && [ "$TYPE" != "clear_command" ]; then
     exit 1
 fi
 
+# Weekly usage gate (cmd_448): only a cmd the shogun hands to the karo (target karo, type cmd_new, from shogun).
+# scripts/usage_gate.sh check holds (exit 1, one HOLD line on stderr) when this week's usage plus the estimate for a
+# cmd goes past 100%. A hold writes nothing and exits 3 (the other failures here use 1). Every other target/type
+# and any other gate exit value pass unchanged. With features.usage_gate off (the default) the gate passes at once.
+_UG_CMD_GATED=0
+_USAGE_GATE="${USAGE_GATE:-$SCRIPT_DIR/scripts/usage_gate.sh}"
+if [ "$TARGET" = "karo" ] && [ "$TYPE" = "cmd_new" ] && [ "$FROM" = "shogun" ] && [ -f "$_USAGE_GATE" ]; then
+    _ug_rc=0
+    bash "$_USAGE_GATE" check --kind=cmd --id="${_TIMING_CMD_ID:-}" || _ug_rc=$?
+    if [ "$_ug_rc" -eq 1 ]; then
+        echo "[inbox_write] HELD by the weekly usage gate (see HOLD above): nothing written, the cmd was not handed to karo" >&2
+        exit 3
+    elif [ "$_ug_rc" -ne 0 ]; then
+        echo "[inbox_write] WARN: usage gate returned $_ug_rc; passing" >&2
+    else
+        _UG_CMD_GATED=1
+    fi
+fi
+
 # Initialize inbox if not exists
 # dangling symlink recovery: queue/inbox が壊れたシンボリックリンクならリンク先を再生成
 _inbox_parent="$(dirname "$INBOX")"
@@ -248,6 +267,9 @@ except Exception as e:
         _release_lock
         trap - EXIT
         if [ $STATUS -eq 0 ]; then
+            if [ "$_UG_CMD_GATED" = "1" ] && [ -n "${_TIMING_CMD_ID:-}" ]; then
+                bash "$_USAGE_GATE" record-open --id="$_TIMING_CMD_ID" --kind=cmd >/dev/null 2>&1 || true
+            fi
             _auto_close_task
             exit 0
         fi

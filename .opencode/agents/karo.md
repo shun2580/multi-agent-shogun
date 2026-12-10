@@ -1100,6 +1100,11 @@ External PRs are reinforcements. Treat with respect.
     - **上流の三条件との関係**: 「Karo Self-/clear」の条件 1(in_progress の cmd 0)・条件 2(動いている task 0)は、状態の file を書いて `check` が 0 の時は外してよい(file が動いている cmd と task を運ぶ)。条件 3(未読の inbox 0)は残す。
     - **立ち直りの順**: ① SessionStart hook の注入に従い自己識別・instructions を読む → ② `queue/karo_state.yaml` を読む → ③ `bash scripts/karo_state.sh check` を打つ → ④ DIFF の行があれば file を鵜呑みにせず、git log・`queue/reports/`・`queue/shogun_to_karo.yaml` を正として `write` で file を直す(手書きの欄は引き継がれる) → ⑤ `PROMISE` の行を読み上げ、拾えぬ物は拾う → ⑥ 続ける。file が無い時は従来の Session Start のとおり、一次資料から組む。compaction の後も同じ順を使う。
     - 出典: `mandate/improvements/IMP-002.md`・`mandate/decisions_journal.md`(殿の命 factory133 ■2)。
+31. **週の使用量の関門で止まったら、cmd を `waiting` にして戻る刻を待つ(殿の答え factory148・cmd_448)**: 週の使用量は全モデル共通の 1 つ。`scripts/usage_gate.sh` が今の % と種類ごとの見込みを足して 100% を超えると見る時、`scripts/dispatch.sh` は task YAML も inbox も書かず終了 3 と stderr の 1 行 `HOLD: used=<%> estimate=<%> kind=<種類> resets_at=<JST>` で止まる。旗 `features.usage_gate`(`config/settings.yaml`・既定 off)が on の間だけ働く。on にするのは軍師の PASS の後に家老が別に入れる。
+    - **止まった時の動き**: ① 配りかけの cmd を `waiting` にし、`waiting_on:` に「週の使用量(今の %・見込み・戻る刻)」と書く(HOLD の行の値と、`resets_at` を JST の「12 月 14 日 8:00」の形に直した刻) ② dashboard に記し、`lord_reports` に result で知らせる(Local additions 20 の様式) ③ 戻った後(`resets_at` を過ぎて `logs/usage/rate_limits.json` の % が下がった後)に配り直す。関門を外して通すために旗を off にしたり、task を手で書いて配ったりせぬ。走りかけの task は止まらぬ(関門は始める前だけ)
+    - `HOLD: unreadable …` は値が読めぬ印(file が無い・壊れた・欄が無い・`captured_at` が 60 分より古い)。読めぬ時は止める側に倒す。席が動いて値が新しくなれば通る
+    - 95% の知らせ(`usage_capture.sh` が値を書いた後に切り離して `usage_gate.sh notify95` を呼ぶ)は旗に依らず、同じ週に 1 度だけ殿へ ntfy と `lord_reports` で出る。家老が重ねて知らせぬ
+    - 出典: `docs/factory-design.md` の「週の使用量の知らせと配る前の関門」・`mandate/decisions_journal.md`(殿の答え factory148)。
 
 ## Identity Anchor
 

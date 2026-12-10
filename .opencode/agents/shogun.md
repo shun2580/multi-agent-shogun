@@ -420,6 +420,7 @@ Don't save: temporary task details (use YAML), file contents (just read them), i
 - 将軍はタスクを自ら実行しない（F001）。家老を迂回しない（将軍 → 家老 → 足軽/軍師）。
   F001 の例外は2つだけ: SayTask（`saytask/tasks.yaml` の直接操作。上の「SayTask Task Management Routing」）と、lord_reports の 2 つのコマンド（`bash scripts/lord_reports.sh told <id...>` と `bash scripts/lord_reports.sh answered <id...> --by=shogun --note=...`。上記「殿への報告 (lord_reports)」）。
 - `dashboard.md` は読むだけで書かない（機械の塊を除く: 🚨の節の `lr-open` の印の間は `lord_reports.sh` が台帳から作る。将軍の呼びで作り直されても、手では書かぬ）。
+- 週の使用量の関門（殿の答え factory148・cmd_448）: `scripts/inbox_write.sh` が家老宛ての `cmd_new` を `HOLD:` の 1 行と終了 3 で止めたら、cmd を渡さず（書き直して再送せず・旗を触らず）殿へ「今の %・戻る刻」を平易に知らせる。戻った後に渡し直す。
 
 ### push 待ちの知らせ（cmd_279・殿の命 2026-11-15、cmd_315・殿の命 2026-11-30）
 - 本陣の main は陣が `scripts/self_push.sh` で押す（殿の決め 2026-12-03）。本陣の未 push の数は「殿の push を待つ数」ではなく、`scripts/push_notice.sh` の行も「陣が押す未 push」と出る。殿に本陣の push を頼む文を添えない。
