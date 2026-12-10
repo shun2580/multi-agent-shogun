@@ -17,6 +17,13 @@ For each contract (an issue of the product) four values are printed:
 A value that cannot be obtained is printed as '?' with the record that is
 missing. It is never replaced by 0.
 
+'requests' is counted apart from the hands: how many times the owner was asked
+to act on the contract (a 'decision' of queue/lord_reports.yaml that names the
+contract in its 'contracts' field; a decision filed again with --supersedes is
+one more request). A decision without a 'contracts' field cannot be tied to a
+contract: when one was filed while the contract was open, the value is the word
+'不明' with the count so far beside it.
+
 A fifth item per contract, 'start', is not one of the four values: it is the
 record that assign-contract wrote when the contract was started (the HEAD of
 this repository and the sha256 of the installed tools), so that a comparison
@@ -49,10 +56,12 @@ docs/factory/stage7-metrics.md.
 Counting rules for the hands (count_hands() below is the whole rule):
 
   - on GitHub, by the 'approver' of the registry: each 'approved' label, each
-    push to a contract branch ctr-<issue>-*, each review that is not an
-    approval, each close of a pull request without a merge, and each close of
-    the issue that did not come with a merge. An approval and a merge within
-    5 minutes of each other are one hand.
+    approval of a pull request, each merge, each push to a contract branch
+    ctr-<issue>-*, each review that is not an approval, each close of a pull
+    request without a merge, and each close of the issue that did not come
+    with a merge. Every one of them is one hand: an approval and a merge made
+    together are two. The requests made to the owner are not hands; they are
+    counted apart (see 'requests' below).
   - outside GitHub (messages of the owner's side in the inbox): which message
     did what for which contract is not recorded by any machine field, so it is
     read from a ledger written by a person (--ledger). A message that only
@@ -136,14 +145,13 @@ JST = datetime.timezone(datetime.timedelta(hours=9))
 API_TIMEOUT_SECONDS = 120
 
 SCHEMA_VERSION = 3  # raise it by the rules in docs/factory/stage7-metrics.md
-RULES_VERSION = 1  # raise it when count_hands() changes what it counts, skips or merges (same document)
+RULES_VERSION = 2  # raise it when count_hands() changes what it counts, skips or merges (same document)
 UNKNOWN = "?"
 UNKNOWN_START = "不明"  # a start value that could not be read (see the 'start' item)
 START_RECORD_VERSION = 1
 START_NAME_RE = re.compile(r"\d{8}T\d{12}Z-\d{2}\.yaml")
 HASH_RE = re.compile(r"[0-9a-f]{64}")
 COMMIT_RE = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
-PAIR_WINDOW_SECONDS = 300  # an approval and a merge this close are one hand
 CLOSE_WITH_MERGE_SECONDS = 120  # an issue closed this soon after a merge was closed by it
 COMMENT_WINDOW_SECONDS = 60  # a review status and its comment
 RECORD_WINDOW_SECONDS = 300  # a review status and the result record of its request
@@ -278,26 +286,14 @@ def count_hands(contract, github_events, message_entries):
     """
     hands, not_counted, boundary = [], [], []
 
-    pairs = []
-    singles = []
+    # every operation that GitHub records is one hand: nothing is merged into another
+    items = []
     for event in github_events:
         kind = event.get("kind")
         if kind not in GITHUB_KINDS:
             raise Stop("unknown GitHub event kind: %r" % (kind,))
-        item = (parse_time(event.get("at")), kind, str(event.get("ref", "")), event.get("id"))
-        (pairs if kind in ("approve", "merge") else singles).append(item)
-
-    groups = []
-    for item in sorted(pairs, key=lambda x: x[:3]):
-        if groups and (item[0] - groups[-1][-1][0]).total_seconds() <= PAIR_WINDOW_SECONDS:
-            groups[-1].append(item)
-        else:
-            groups.append([item])
-    for group in groups:
-        hands.append({"at": stamp(group[0][0]), "kind": "+".join(g[1] for g in group),
-                      "source": "github", "ref": " ".join(sorted({g[2] for g in group})),
-                      "event_ids": sorted(g[3] for g in group if g[3])})
-    for at, kind, ref, event_id in sorted(singles, key=lambda x: x[:3]):
+        items.append((parse_time(event.get("at")), kind, str(event.get("ref", "")), event.get("id")))
+    for at, kind, ref, event_id in sorted(items, key=lambda x: x[:3]):
         hands.append({"at": stamp(at), "kind": kind, "source": "github", "ref": ref,
                       "event_ids": [event_id] if event_id else []})
 
@@ -522,6 +518,22 @@ def read_report_ids(root):
             except Exception as error:
                 raise Stop("cannot read %s: %s" % (os.path.relpath(path, root), type(error).__name__))
     return ids
+
+
+def read_decisions(root):
+    """The decisions of the lord report ledger (and its archives): the requests made to the owner."""
+    paths = [os.path.join(root, "queue", "lord_reports.yaml")]
+    paths += sorted(glob.glob(os.path.join(root, "queue", "archive", "lord_reports*.yaml")))
+    found = []
+    for path in paths:
+        if os.path.isfile(path):
+            try:
+                for report in (load_yaml(path) or {}).get("reports") or []:
+                    if report.get("kind") == "decision":
+                        found.append(report)
+            except Exception as error:
+                raise Stop("cannot read %s: %s" % (os.path.relpath(path, root), type(error).__name__))
+    return found
 
 
 def read_ledger(path, project, messages, report_ids):
@@ -924,6 +936,43 @@ def ci_value(found, required, why_unknown, ids):
         missing.append("no pull request on a ctr-%d-* branch" % number)
         return {"value": UNKNOWN_START, "required_checks": required, "heads": heads, "missing": missing}
     return {"value": rows, "required_checks": required, "heads": heads, "missing": missing}
+
+
+def requests_value(found, project, decisions, now):
+    """How many times the owner was asked to act on the contract. Not hands: counted apart.
+    A decision counts for the contract it names in 'contracts' (<product id>#<issue>); a decision
+    filed again (--supersedes) is a decision of its own and counts once more. A decision with no
+    usable 'contracts' field cannot be tied to a contract; if one was filed while the contract
+    was open the value is UNKNOWN_START and the count so far is kept in 'counted_so_far'."""
+    number = found["issue"]["number"]
+    name = "%s#%d" % (project, number)
+    opened = parse_time(found["issue"]["created_at"])
+    merged = [parse_time(p["merged_at"]) for p in found["pulls"] if p.get("merged_at")]
+    closed = found["issue"].get("closed_at") if found["issue"].get("state") == "closed" else None
+    end = max(merged) if merged else (parse_time(closed) if closed else now)
+    entries, undated = [], []
+    for decision in decisions:
+        contracts = decision.get("contracts")
+        if isinstance(contracts, list):
+            if name in [str(c) for c in contracts]:
+                entries.append({"id": decision.get("id"), "at": stamp_or_unknown(decision.get("created_at")),
+                                "cmd": decision.get("cmd"), "stage": decision.get("stage"),
+                                "superseded": decision.get("answered_by") == "superseded"})
+            continue
+        try:
+            at = parse_time(decision["created_at"])
+        except Exception:
+            undated.append(decision.get("id"))  # no time: it may have been filed while the contract was open
+            continue
+        if opened <= at <= end:
+            undated.append(decision.get("id"))
+    entries.sort(key=lambda e: (e["at"], str(e["id"])))
+    missing = []
+    if undated:
+        missing.append("decisions with no 'contracts' field filed while the contract was open cannot be "
+                       "tied to it: %s" % ", ".join(str(i) for i in undated))
+    return {"value": UNKNOWN_START if missing else len(entries), "counted_so_far": len(entries),
+            "entries": entries, "missing": missing}
 
 
 def launches_value(found, root, project):
@@ -1383,6 +1432,7 @@ def measure(args):
     now = parse_time(args.now) if args.now else datetime.datetime.now(JST)
     messages, broken = read_messages(root)
     ledger = read_ledger(args.ledger, args.project, messages, read_report_ids(root))
+    decisions = read_decisions(root)
     github = GitHub(args.project, config["repo"])
     pulls = github.get("pulls?state=all&per_page=100")
     activity = github.get("activity?per_page=100")
@@ -1412,6 +1462,7 @@ def measure(args):
             "reviews": reviews_value(found, root, args.project, config["approver"], ids),
             "ci": ci_value(found, required, why_unknown, ids),
             "launches": launches_value(found, root, args.project),
+            "requests": requests_value(found, args.project, decisions, now),
             "start": start_value(root, args.project, number),
             "merged_pulls": merged_pulls_value(found, config, pulls, dark_by_pr, dark_state, issues, issues_why,
                                                rules_history, github, args.project, rules_at),
@@ -1484,10 +1535,14 @@ def render(result):
         launches = str(l["value"])
         if l["value"] == UNKNOWN and l["counted_so_far"]:
             launches += " (at least %d)" % l["counted_so_far"]
+        q = c["requests"]
+        requests = str(q["value"])
+        if q["value"] == UNKNOWN_START:
+            requests += " (%d so far)" % q["counted_so_far"]
         rows.append(("#%d" % c["issue"], ",".join("#%d" % n for n in c["pulls"]) or "-", hands, took,
-                     verdicts, launches))
+                     verdicts, launches, requests))
     out.append(table(["contract", "PR", "1 hands", "2 duration", "3 AI review (verdict/outcome)",
-                      "4 launches"], rows))
+                      "4 launches", "requests (apart)"], rows))
     for c in result["contracts"]:
         h, d = c["hands"], c["duration"]
         out.append("## contract #%d %s\n" % (c["issue"], c["title"]))
@@ -1538,8 +1593,10 @@ def render(result):
                               for x in ci["value"]]))
         else:
             out.append("- ci: %s" % UNKNOWN_START)
+        for x in c["requests"]["entries"]:
+            out.append("- request: %s %s%s" % (x["id"], x["at"], " (closed by a later request)" if x["superseded"] else ""))
         out.append("- start: %s" % start_line(c["start"]))
-        for key in ("hands", "reviews", "ci", "launches", "start"):
+        for key in ("hands", "reviews", "ci", "launches", "requests", "start"):
             for why in c[key]["missing"]:
                 out.append("- ? %s: %s" % (key, why))
         for note in c["notes"]:

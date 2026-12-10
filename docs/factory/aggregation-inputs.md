@@ -12,6 +12,7 @@ lives, what it looks like, and whether git tracks it.
 | 4 | start of the measurement period | `config/metrics_period.yaml` | yes |
 | 5 | decisions in the lord report ledger | `queue/lord_reports.yaml` | no |
 | 6 | log of operations by the screen assistant | `queue/metrics/ai_operations.yaml` | no |
+| 7 | requests made to the owner | `requests` of each contract in the measurement output (from input 5) | no |
 
 ## 1. Improvement records
 
@@ -152,3 +153,38 @@ the owner.
   manual work. That error makes the count of manual work too high, never too low. A
   machine cannot find such a gap. A person has to compare this log with the replies in
   the owner's inbox.
+
+## 7. Requests made to the owner (counted apart from the owner's operations)
+
+Two different numbers are kept for each contract and never added together:
+
+- **Operations**: what the owner did on GitHub and GitHub keeps: each `approved`
+  label, each approval of a pull request, each merge (and the other kinds listed in
+  `docs/factory/stage7-metrics.md`). Each one is one operation, however close in time
+  to another. This is the `hands` block of the measurement output.
+- **Requests**: how many times the owner was called on to act on the contract. This is
+  the `requests` block of the same output. It is not an operation: the owner may need
+  one request to do three operations, or two requests to do one.
+
+How requests are counted:
+
+- What: each entry of kind `decision` in the lord report ledger (input 5) that names the
+  contract in `contracts` is one request. Entries of kind `result` are not requests.
+- From where: `scripts/factory/stage7-metrics` reads `queue/lord_reports.yaml` and
+  `queue/archive/lord_reports*.yaml` (read only) and matches `<product id>#<issue number>`
+  against `contracts`. A decision that names two contracts counts once for each.
+- Asking again: a decision filed again with `--supersedes` is a new entry, and the older
+  entry it closed stays in the ledger, so a request that had to be asked twice counts 2.
+  The older entry is shown with `superseded: true` in `requests.entries`.
+- Older entries: a decision filed before `contracts` was required has no such field and
+  cannot be tied to a contract. If one was filed while the contract was open (from the
+  creation of the issue to the merge, the close, or now), the value of `requests` is
+  `"不明"`, with the count of the named entries in `counted_so_far`. It is never
+  counted as 0, and it is never guessed to belong to the contract.
+- Limit: the tool counts what the ledger holds. A request made to the owner outside the
+  ledger (for example a message typed straight into the owner's chat) is not seen. A
+  decision whose `contracts` names the wrong contract is counted for the wrong one; the
+  tool cannot check that.
+- Use by the aggregation tool: read `requests.value` per contract, next to
+  `hands.value`. A product-level figure is the sum over its contracts; a contract with
+  `"不明"` makes that sum a lower bound, not a number.
