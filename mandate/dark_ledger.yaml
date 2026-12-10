@@ -13,3 +13,19 @@ entries:
   reported: lr_20261208_081904_7499
   result: ok
   result_basis: msg_20261208_0838_factory102
+- n: 2
+  project: peak-sim
+  pr: 60
+  issue: 57
+  head_sha: cf44daad8dd0626856710b30b6c5bfbc694a7bd3
+  merge_sha: 71e8d2964d1f847d212228959f97da55fe16790e
+  merged_at: '2026-12-10T07:17:55Z'
+  judged_at: '2026-12-10T16:17:49+09:00'
+  rules_commit: 45e6f884751439cda75705f14a98af0820107940
+  sample: pending
+  reported: null
+  result: null
+  result_basis: null
+  record_version: 2
+  category: docs_only
+  category_rules_commit: 45e6f884751439cda75705f14a98af0820107940
