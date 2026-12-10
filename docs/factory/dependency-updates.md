@@ -23,7 +23,7 @@ Security updates are not governed by `groups` or `schedule`. They arrive as one 
 | --- | --- | --- |
 | Find | the coordinator, daily | For each product, list the open pull requests whose author is `dependabot[bot]` (a GET only). Do not call `request-review` on them |
 | Sort | the analyst, read only | From the diff of `package.json` (not from the table in the pull request body), split the updates into small and large (section 4). Read why CI or the preview fails. Group packages that must move together (for example `react`, `react-dom` and their type packages). Write the result as a report for the coordinator |
-| File | the orchestrator | File the contracts with `file-contract` (section 3). Put all small updates in one contract. Put each large update in its own contract, with peer-linked packages in one. At the same time close the Dependabot pull request, with one sentence of reason and the contract numbers in a comment |
+| File | the orchestrator | File the contracts with `file-contract` (section 3). Put all small updates in one contract. Put each large update in its own contract, with peer-linked packages in one. At the same time close the Dependabot pull request with `scripts/factory/pr-write <id> close <PR number> <note file>`, with one sentence of reason and the contract numbers; the note is added to the end of the pull request body, not written as a comment |
 | Approve | the owner | `approved` on the contract. For a large update the request to the owner uses the summary of section 4.2 |
 | Implement | an implementer | In the contract's worktree: `npm install <package>@<exact version>` (this may rewrite the range in `package.json` to `^<version>`, because the lock file fixes the version; do not change the ranges of other packages), rebuild the lock file, run `scripts/ci/test.sh`, push the contract branch, open a pull request with `Closes #N` |
 | Review | the coordinator | Same as for any contract pull request. Up to three send-backs, because there is a writer to send back to |
@@ -45,7 +45,7 @@ The daily `security` run on main stays red when the audit finds a high or critic
 
 ### 2.3 If Dependabot opens the group again
 
-After the grouped pull request is closed, Dependabot may open the same set again. Treat it the same way: name the existing contract in the closing comment.
+After the grouped pull request is closed, Dependabot may open the same set again. Treat it the same way: name the existing contract in the closing note.
 
 ## 3. Contract for a dependency update
 

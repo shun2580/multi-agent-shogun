@@ -483,7 +483,7 @@ main(保護) ← ctr-<issue番号>-<短い名前>(契約1件に1本、マージ�
 
 (2026-12-10 改め。殿の決め factory145。前の字は「版の更新は週一でまとめて 1 本の PR・どちらも当面ライト・パッチの自動マージはダークの段階 3 で検討」。手順と契約の型の正本は `docs/factory/dependency-updates.md`)
 
-- **Dependabot の PR は知らせ**。マージしない。更新は必ず契約で起票し直し、起票の時に元の PR を閉じる(訳の 1 文と契約の番号をコメントに)。判定基準(検査・監査)と `approved` を通すため。直しが要る時も同じ契約で足せる(Dependabot の枝には App が押せぬ)
+- **Dependabot の PR は知らせ**。マージしない。更新は必ず契約で起票し直し、起票の時に元の PR を `scripts/factory/pr-write <id> close` で閉じる(訳の 1 文と契約の番号は本文の末尾に足す。コメントにせぬ)。判定基準(検査・監査)と `approved` を通すため。直しが要る時も同じ契約で足せる(Dependabot の枝には App が押せぬ)
 - 流れ: 見つける(家老・毎日、製品ごとに open の Dependabot の PR を GET で並べる)→ 仕分け(軍師・読みだけ。`package.json` の差分から小・大に割り、検査と Preview の落ちの訳を読む)→ 起票(将軍。小は 1 契約に束ね、大は 1 つの決めごとに 1 契約。peer で結ばれた物は 1 束)→ `approved`(殿)→ 実装(足軽・契約の枝で版を正確に指して入れ、lock を作り直す)→ 審と照らし(家老・今の形)→ 受け入れ(殿)。Dependabot の PR に `request-review` は呼ばぬ
 - 版の更新(version updates)は月 1 回。groups は minor と patch だけを束ね、major は組に入らず 1 部品 1 本で来る(dependabot.yml の schedule と groups の `update-types`)。npm の `@types/node` の major は ignore し、Node の版上げの契約で一緒に上げる。脆弱性の更新(security updates)は出るたびに個別の PR(groups に入らぬ: [Dependabot options reference](https://docs.github.com/en/code-security/reference/supply-chain-security/dependabot-options-reference) の applies-to の既定は version updates)。セキュリティの更新はその日のうちに起票し、殿への字の 3 行目を「急ぎ」にして ntfy する。major でも「入れぬ」の選択は無く、「入れる」か「期限付きの例外」(6 つの 3)の二択で殿へ
 - **殿の判断に回す線(線 2)**: 次のどれかに当たる更新は「大きな更新」で、殿が `approved` で決める。(1) 版の頭の数字が上がる(0.x は 2 つ目の数字)(2) 本番に載る核(next・react・react-dom・Node の版)の minor 以上(3) 版の更新のほかにコードの直しが要る(4) そのままでは検査か Preview が落ちる。殿の判断は `approved` の 1 回に畳み、手の数を増やさぬ。大と小の違いは、殿への字が決めごと(decision・選択肢つき)か、頼み(approved のお願い)かだけ。殿へ出す要約は平易な現代の日本語で、何を・変わる事・確かめ・入れぬ時・戻し方の 5 つを書く。部品が未対応で入らぬ大きな更新は起票せず、仕分けの紙に「待ち・訳・何が対応すれば入るか」を残す
