@@ -24,10 +24,14 @@
 #       Best effort: they always exit 0 and never print. Rows are skipped when the usage file is unreadable.
 #   estimate --kind=<kind>                   print the estimate (%) used by `check`
 #
-# Estimate per kind = the largest real difference seen so far (close % minus open % of the same id, same week,
-# never negative); if no real difference exists for that kind, the default from the table in
-# docs/factory-design.md (between the usage-gate-defaults markers). Overlapping work makes a difference larger,
-# which is the strict side and is accepted. A kind that is not in the table uses the largest default.
+# Estimate per kind = the largest real difference of THIS week only (close % minus open % of the same id, never
+# negative; both rows must carry the same resets_at as the week now in rate_limits.json, rows without a
+# resets_at are dropped), capped at default x cap (the `cap` row of the table, 2 if absent) and never below the
+# default:  estimate = max(default, min(largest difference, default x cap)).  If this week has no real
+# difference for that kind, the default from the table in docs/factory-design.md (between the
+# usage-gate-defaults markers). Overlapping work makes a difference larger, which is the strict side; the cap
+# stops one big difference (a day-long cmd holds every seat's use) from holding every cmd for the rest of the
+# week. A kind that is not in the table uses the largest default.
 #
 # Files (all untracked): <root>/logs/usage/{rate_limits.json,notice95.mark,notice95.lock,notice95.fail,
 #   task_usage.tsv,task_usage.lock}.   task_usage.tsv columns: event(open|close) id kind used resets_at epoch
@@ -90,6 +94,7 @@ FAIL = os.path.join(DIR, "notice95.fail")
 TSV = os.path.join(DIR, "task_usage.tsv")
 KINDS = ("L1", "L2", "L3", "L4", "L5", "L6", "cmd")
 FALLBACK_DEFAULTS = {"L1": 3, "L2": 3, "L3": 3, "L4": 5, "L5": 5, "L6": 5, "cmd": 10}
+FALLBACK_CAP = 2.0
 JST = datetime.timezone(datetime.timedelta(hours=9))
 STALE_SECONDS = 3600
 
@@ -151,14 +156,16 @@ def fmt(x):
 
 
 def defaults():
+    """Return the table: the kinds, plus the key "cap" (the multiplier on the default; default 2)."""
     out = dict(FALLBACK_DEFAULTS)
+    out["cap"] = FALLBACK_CAP
     try:
         with open(os.environ["UG_DESIGN"], encoding="utf-8") as f:
             text = f.read()
         m = re.search(r"<!-- usage-gate-defaults:begin -->(.*?)<!-- usage-gate-defaults:end -->", text, re.S)
         if m:
             for line in m.group(1).splitlines():
-                r = re.match(r"^\|\s*(L[1-6]|cmd)\s*\|\s*([0-9]+(?:\.[0-9]+)?)\s*\|", line)
+                r = re.match(r"^\|\s*(L[1-6]|cmd|cap)\s*\|\s*([0-9]+(?:\.[0-9]+)?)\s*\|", line)
                 if r:
                     out[r.group(1)] = float(r.group(2))
     except Exception:
@@ -180,8 +187,8 @@ def rows():
         return
 
 
-def observed_max(kind):
-    """Largest real difference for this kind, or None."""
+def observed_max(kind, week):
+    """Largest real difference for this kind in the week whose resets_at is `week`, or None."""
     opens = {}
     best = None
     for ev, tid, k, used, resets, _ts in rows():
@@ -192,21 +199,25 @@ def observed_max(kind):
             if o is None or o[0] != kind:
                 continue
             diff = used - o[1]
-            if o[2] != resets or diff < 0:
-                continue  # the week turned over between the two rows: drop it
+            if o[2] != week or resets != week or diff < 0:
+                continue  # another week, an old row without resets_at, or a turnover between the rows: drop it
             if best is None or diff > best:
                 best = diff
     return best
 
 
 def estimate(kind):
-    obs = observed_max(kind)
-    if obs is not None:
-        return obs
     d = defaults()
-    if kind in d:
-        return d[kind]
-    return max(d.values())
+    cap = d.pop("cap")
+    base = d[kind] if kind in d else max(d.values())
+    try:
+        week = str(read_rate(False)[1])
+    except Unreadable:
+        return base  # this week is unknown: no row can be called this week's
+    obs = observed_max(kind, week)
+    if obs is None:
+        return base
+    return max(base, min(obs, base * cap))
 
 
 def arg(name):
@@ -289,7 +300,7 @@ def cmd_notify95():
             pass
         back = plain_jst(resets)
         shown = int(used)
-        short = "今週の Claude の使用量が %d%% を超えました。枠は %s に戻ります。" % (shown, back)
+        short = "今週の Claude の使用量が %d%% に達しました。枠は %s に戻ります。" % (shown, back)
         body = ("今週の Claude の使用量が 95%% に達しました(今は %d%%)。\n"
                 "お願いはありません(なし)。\n"
                 "急ぎ: 上限が近いです。枠は %s に戻ります。\n") % (shown, back)

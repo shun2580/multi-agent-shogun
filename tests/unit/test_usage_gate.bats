@@ -64,6 +64,9 @@ EOF
   [ "$(cat "$R/logs/usage/notice95.mark")" = "$RESETS" ]
   # the return time is in plain JST form, and the body keeps to three lines
   grep -q '12 月 14 日 8:00' "$NTFY_LOG"
+  # the short text says "reached" (95% exactly is not "over"), the same sense as the ledger body
+  grep -q '95% に達しました' "$NTFY_LOG"
+  ! grep -q '超えました' "$NTFY_LOG"
   grep -q 'LR-BODY:急ぎ: .*12 月 14 日 8:00' "$LR_LOG"
   [ "$(grep -c '^LR-BODY:' "$LR_LOG")" -eq 3 ]
 }
@@ -267,6 +270,81 @@ EOF
   [ "$output" = "3" ]
 }
 
+@test "records: a big difference of the previous week is not used (W1 a)" {
+  PREV=$((RESETS - 604800))
+  rate 10 $PREV; bash "$GATE" record-open --id=subtask_old --kind=L4
+  rate 14 $PREV; bash "$GATE" record-close --id=subtask_old
+  rate 20; bash "$GATE" record-open --id=subtask_new --kind=L4
+  rate 21; bash "$GATE" record-close --id=subtask_new
+  run bash "$GATE" estimate --kind=L4
+  [ "$output" = "5" ]   # this week's difference is 1 (below the default); last week's 4 is not used
+  rate 80 $PREV; bash "$GATE" record-open --id=subtask_old2 --kind=L5
+  rate 90 $PREV; bash "$GATE" record-close --id=subtask_old2
+  rate 5   # the week now is RESETS: last week's 10 for L5 is dropped
+  run bash "$GATE" estimate --kind=L5
+  [ "$output" = "5" ]
+}
+
+@test "records: a row without resets_at (an old row) is dropped" {
+  rate 30
+  printf 'open\tsubtask_o\tL4\t10\t\t1\nclose\tsubtask_o\t-\t18\t\t2\nopen\tsubtask_p\tL4\t10\t%s\t1\nclose\tsubtask_p\t-\t18\t\t2\n' "$RESETS" > "$R/logs/usage/task_usage.tsv"
+  run bash "$GATE" estimate --kind=L4
+  [ "$output" = "5" ]
+  printf 'open\tsubtask_q\tL4\t10\t%s\t1\nclose\tsubtask_q\t-\t18\t%s\t2\n' "$RESETS" "$RESETS" >> "$R/logs/usage/task_usage.tsv"
+  run bash "$GATE" estimate --kind=L4
+  [ "$output" = "8" ]   # a row pair of this week still counts
+}
+
+@test "records: the estimate is capped at twice the default (W1 b)" {
+  rate 10; bash "$GATE" record-open --id=subtask_big --kind=L4
+  rate 40; bash "$GATE" record-close --id=subtask_big
+  run bash "$GATE" estimate --kind=L4
+  [ "$output" = "10" ]   # real 30, default 5, cap 5 x 2
+  rate 10; bash "$GATE" record-open --id=cmd_big --kind=cmd
+  rate 60; bash "$GATE" record-close --id=cmd_big
+  run bash "$GATE" estimate --kind=cmd
+  [ "$output" = "20" ]   # real 50, default 10, cap 10 x 2
+  rate 85
+  run bash "$GATE" check --kind=cmd   # 85 + 20 > 100 holds; with the uncapped 50 it would hold at 51
+  [ "$status" -eq 1 ]
+  [[ "$output" == "HOLD: used=85 estimate=20 kind=cmd "* ]]
+  rate 80
+  run bash "$GATE" check --kind=cmd
+  [ "$status" -eq 0 ]
+}
+
+@test "records: the estimate is never below the default" {
+  rate 10; bash "$GATE" record-open --id=subtask_s --kind=L2
+  rate 11; bash "$GATE" record-close --id=subtask_s
+  run bash "$GATE" estimate --kind=L2
+  [ "$output" = "3" ]   # real 1 < default 3
+  rate 10; bash "$GATE" record-open --id=subtask_z --kind=L2
+  rate 10; bash "$GATE" record-close --id=subtask_z
+  run bash "$GATE" estimate --kind=L2
+  [ "$output" = "3" ]
+}
+
+@test "records: the multiplier is read from the cap row of the design doc table (and defaults to 2)" {
+  mkdir -p "$R/docs"
+  printf '<!-- usage-gate-defaults:begin -->\n| 種類 | x |\n|---|---|\n| L4 | 5 |\n| cap | 3 |\n<!-- usage-gate-defaults:end -->\n' > "$R/docs/factory-design.md"
+  rate 10; bash "$GATE" record-open --id=subtask_c1 --kind=L4
+  rate 40; bash "$GATE" record-close --id=subtask_c1
+  run bash "$GATE" estimate --kind=L4
+  [ "$output" = "15" ]   # 5 x 3
+  printf '<!-- usage-gate-defaults:begin -->\n| L4 | 5 |\n<!-- usage-gate-defaults:end -->\n' > "$R/docs/factory-design.md"
+  run bash "$GATE" estimate --kind=L4
+  [ "$output" = "10" ]   # no cap row: 2
+}
+
+@test "records: the real design doc has a cap row of 2" {
+  rm -rf "$R/docs"; mkdir -p "$R/docs"
+  cp "$REPO/docs/factory-design.md" "$R/docs/factory-design.md"
+  rate 10; bash "$GATE" record-open --id=subtask_r1 --kind=L1
+  rate 40; bash "$GATE" record-close --id=subtask_r1
+  run bash "$GATE" estimate --kind=L1
+  [ "$output" = "6" ]   # 3 x 2
+}
+
 @test "records: a row is not written when the usage file is unreadable (best effort, exit 0)" {
   run bash "$GATE" record-open --id=subtask_q --kind=L1
   [ "$status" -eq 0 ]
@@ -462,11 +540,11 @@ done_setup() {
 
 @test "done.sh: hand-out then close gives the real difference (dispatch row 20, close row 27 -> 7)" {
   done_setup
-  rate 20; bash "$GATE" record-open --id=subtask_910_A --kind=L3
+  rate 20; bash "$GATE" record-open --id=subtask_910_A --kind=L4
   rate 27
   run bash "$D/scripts/done.sh" task ashigaru1 subtask_910_A
   [ "$status" -eq 0 ]
-  run bash "$GATE" estimate --kind=L3
+  run bash "$GATE" estimate --kind=L4
   [ "$output" = "7" ]
 }
 
