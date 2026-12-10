@@ -66,6 +66,17 @@
             "onFailure": "block"
           }
         ]
+      },
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"${CLAUDE_PROJECT_DIR}\"/scripts/pretooluse_rm_guard.sh || exit 2",
+            "timeout": 30,
+            "onFailure": "block"
+          }
+        ]
       }
     ]
   },

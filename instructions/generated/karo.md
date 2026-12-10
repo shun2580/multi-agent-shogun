@@ -979,6 +979,10 @@ queue/reports/ashigaru{YOUR_NUMBER}_report.yaml  ← Write only this
    - 止まった形: `while kill -0 90309 2>/dev/null; do sleep 10; done`(`Bash(kill *)` の deny・足軽2・01:20・`b18228a2` 呼び 71。どの規則かは字の上の推定)。
    - 通った形: **実例なし(検査の案)**。`kill` の字を含まぬので deny に合わぬはずだが、実機では試していない。D006 の禁止(kill 本体)は動かさない。
 
+### rm の番兵(cmd_446)
+
+作業木の外への再帰の rm は、PreToolUse の番兵(`scripts/pretooluse_rm_guard.sh`・旗 `features.rm_guard_mode`=off|observe|enforce)が止める。observe の間は拒まず `logs/rm_guard.log` に WOULD-DENY を記すだけで、enforce にするのは家老が log を読んでからである。番兵は事故止めで境界ではない(script の中の rm・`find -delete` 等は見えぬ)。禁(D001・D002・D004)は変わらぬ。一時の物は作業木の中の `.work/` の下へ置け。
+
 # Claude Code Tools
 
 This section describes Claude Code-specific tools and features.

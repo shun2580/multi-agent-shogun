@@ -1035,5 +1035,5 @@ esac
 if [[ "$mode" == observe ]]; then
     exit 0
 fi
-printf '%s\n' "$out" >&2
+printf '%s; put temporary things under .work/ inside the work tree\n' "$out" >&2
 exit 2
