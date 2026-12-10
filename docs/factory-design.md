@@ -125,6 +125,7 @@ GitHub など外部のサービスの使い方は、業界標準のベストプ�
   - 束は `version`・`limit`・`timestamp`・`debts`。各件は `rule`・`path`・`code`(指摘の行の字。例外と同じ型)だけで、訳の欄は持たぬ。同じ rule の新しい場所・同じ字の 2 つ目は負債に数えず落とす
   - 件数の歯止め: `limit` は常に負債の実の数と同じ(超えれば落ち・下回っても落ちる=払った分は戻せぬ)。毎日の走りでは、何にも当たらぬ負債も落とす(消して `limit` を下げる)
   - 期限: 束に 90 日(`timestamp` から。例外と同じ規律)。残り 14 日(約 75 日目)から警告で、そこが束を読み直す時。空の束は切れぬ。PR と push では base の commit の負債と比べ、`limit` が上がる・新しい負債が入る(入れ替えを含む)・`limit` を下げずに `timestamp` を新しくする、は落とす=負債は下がる一方で、払った変更だけが時を買う。base に file が無い時は新しい束として比べぬ(初めて入れる時の 1 度だけ。持ち主が読む)
+  - base が読めぬ時は止まる(2026-12-10 cmd_439): 雛形の `scripts/ci/scan-code.sh` は、`--base` が空か全て 0 の sha(新しい枝の push)なら木の全体を走査(whole)し、それ以外で base の commit が読めねば `::error::` を出して exit 1 で止まる(whole へ黙って落ちて、負債の比べを外さぬ)。読める時の振る舞いは変えぬ。出典 `queue/reports/cmd436_failopen_design.md` §4
   - 減らす契約: 負債を初めて書く時に 1 本起こし、警告のたびにまた起こして `limit` 0 まで続ける(雛形の ADD-PRODUCT.md に書いた)。足す・`limit` を上げるのは守りを緩める側(6 つの 3)
   - 直し・払いと数える物(家老の決め、2026-12-06、画面の Claude の指摘 factory81 を受けて、cmd_397): 規則が名指す危うさが code から実に消えるか、規則そのものが守りの検査を見て黙る時だけ。規則が読む形だけを変えて危うさが残る変えは直しに数えず、守りを狭める変えとする(雛形の観点表 `templates/factory-product/repo/docs/review-checklist.md` の A08)。peak-sim の観点表へ写すのは #42 の後の別の契約で
   - 黙らせた件数と訳の内訳: `scripts/ci/check-code-exceptions.sh` が成功のたびに 1 行出す(`silenced: excepted with a reason N (訳の語ごと); known debt M (limit M, until 日付)`)。初めて走査を入れる変更の説明にこの行を貼る。peak-sim の中身の判じ(137 件のうち訳を書ける物・負債に回す物)は画面の Claude

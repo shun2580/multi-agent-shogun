@@ -3,8 +3,10 @@
 #
 #   scripts/ci/scan-code.sh [--base=<commit>]
 #
-# With a usable --base commit only the findings added since that commit are judged (a pull request, a push); without
-# one the whole tree is scanned and judged (the daily run, a run started by hand, a push that has no earlier commit).
+# With a --base commit only the findings added since that commit are judged (a pull request, a push); without one the
+# whole tree is scanned and judged (the daily run, a run started by hand, a push that has no earlier commit: --base is
+# empty or all zeros). A --base that is given but cannot be read as a commit stops the run; it never falls back to the
+# whole tree.
 # A finding passes only when an entry of .github/code-scan-exceptions.json covers it; the file, its entries and the
 # match are checked by scripts/ci/check-code-exceptions.sh, which also refuses a .semgrepignore. A finding that has no
 # reason to be written passes only as a known debt of .github/code-scan-debt.json (a limit that is always the count of
@@ -58,9 +60,18 @@ ROOT=$(cd "$here/../.." && pwd)
 cd "$ROOT"
 
 [ ${#RULE_DIRS[@]} -gt 0 ] || fail "no rule directory is chosen; set RULE_DIRS in scripts/ci/$NAME.sh"
-# A usable --base is known before the first check: the debt is compared with the debt of that commit.
+# --base is judged once, before the first check. An empty value or one made only of zeros (the "before" of a push that
+# creates a branch) means there is no earlier commit: the whole tree is judged. Any other value must be a commit that
+# can be read; if it cannot be (the base branch was rewritten or deleted after the event), the run stops, because
+# falling back to the whole tree would leave out the comparison with the debt of the base commit.
+if [ -n "$base" ] && [[ ! $base =~ ^0+$ ]]; then
+    git cat-file -e "${base}^{commit}" 2>/dev/null || fail "the base commit cannot be read: $base"
+else
+    base=""
+fi
+# The debt is compared with the debt of that commit.
 compare=()
-if [ -n "$base" ] && git cat-file -e "${base}^{commit}" 2>/dev/null; then
+if [ -n "$base" ]; then
     compare=(--base="$base")
 fi
 # The exceptions, the debt and the override files are checked first, so that a broken file fails before anything is
@@ -86,7 +97,7 @@ done
 
 baseline=()
 mode="whole"
-if [ -n "$base" ] && git cat-file -e "${base}^{commit}" 2>/dev/null; then
+if [ -n "$base" ]; then
     baseline=(--baseline-commit "$base")
     mode="diff"
 fi

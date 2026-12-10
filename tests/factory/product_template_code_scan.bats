@@ -1216,6 +1216,82 @@ EOF
     [ -e "$BATS_TEST_TMPDIR/git-called" ]
 }
 
+# scan-code.sh と --base: 空・全て 0 は whole、読める commit は diff、読めぬ値は止まる(whole へ落ちぬ)
+scan_code_with_fake_fetch() {
+    # $1: 使い捨ての製品の repo、残り: scan-code.sh へ渡す引数。rules の取得(git fetch)は呼ばれたら印を残して落とす
+    local work="$1"
+    shift
+    sed -i 's|^RULE_DIRS=()|RULE_DIRS=(php/lang)|' "$work/scripts/ci/scan-code.sh"
+    mkdir -p "$work/fakebin"
+    printf '#!/bin/sh\nfor a in "$@"; do [ "$a" = fetch ] && { echo fetch >> "%s/git-called"; exit 1; }; done\nexec /usr/bin/git "$@"\n' \
+        "$BATS_TEST_TMPDIR" > "$work/fakebin/git"
+    chmod +x "$work/fakebin/git"
+    rm -f "$BATS_TEST_TMPDIR/git-called"
+    run env PATH="$work/fakebin:$PATH" TMPDIR="$BATS_TEST_TMPDIR" bash "$work/scripts/ci/scan-code.sh" "$@"
+    echo "$output"
+}
+
+@test "e1) --base が読めぬ sha なら、::error:: を出して exit 1 で止まり、走査へ進まぬ" {
+    local work
+    work="$(make_product)"
+    commit_all "$work" base > /dev/null
+    scan_code_with_fake_fetch "$work" --base=1234567890abcdef1234567890abcdef12345678
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"::error::scan-code: the base commit cannot be read: 1234567890abcdef1234567890abcdef12345678"* ]]
+    [[ "$output" != *"judging"* ]]
+    [ ! -e "$BATS_TEST_TMPDIR/git-called" ] || { cat "$BATS_TEST_TMPDIR/git-called"; false; }
+}
+
+@test "e1b) --base が commit でない字・commit でない object も止まる" {
+    local work blob
+    work="$(make_product)"
+    commit_all "$work" base > /dev/null
+    scan_code_with_fake_fetch "$work" --base=not-a-commit
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"::error::scan-code: the base commit cannot be read: not-a-commit"* ]]
+    blob="$(git -C "$work" rev-parse HEAD:scripts/ci/scan-code.sh)"
+    scan_code_with_fake_fetch "$work" --base="$blob"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"the base commit cannot be read"* ]]
+    [ ! -e "$BATS_TEST_TMPDIR/git-called" ] || { cat "$BATS_TEST_TMPDIR/git-called"; false; }
+}
+
+@test "e2) --base が空なら whole として次の関門(rules の取得)へ進む" {
+    local work
+    work="$(make_product)"
+    commit_all "$work" base > /dev/null
+    scan_code_with_fake_fetch "$work" --base=
+    [ "$status" -eq 1 ]
+    [[ "$output" != *"the base commit cannot be read"* ]]
+    [ -e "$BATS_TEST_TMPDIR/git-called" ]
+    # --base を渡さぬ走りも同じ
+    scan_code_with_fake_fetch "$work"
+    [[ "$output" != *"the base commit cannot be read"* ]]
+    [ -e "$BATS_TEST_TMPDIR/git-called" ]
+}
+
+@test "e3) --base が全て 0 の sha(新しい枝の push)なら whole として次の関門へ進む" {
+    local work zeros
+    work="$(make_product)"
+    commit_all "$work" base > /dev/null
+    for zeros in 0000000000000000000000000000000000000000 0 000; do
+        scan_code_with_fake_fetch "$work" --base="$zeros"
+        [ "$status" -eq 1 ]
+        [[ "$output" != *"the base commit cannot be read"* ]]
+        [ -e "$BATS_TEST_TMPDIR/git-called" ]
+    done
+}
+
+@test "e4) --base が読める commit なら今と同じ: 負債の比べを検査へ渡し、通れば rules の取得へ進む" {
+    local work base
+    work="$(make_product)"
+    base="$(commit_all "$work" base)"
+    scan_code_with_fake_fetch "$work" --base="$base"
+    [ "$status" -eq 1 ]
+    [[ "$output" != *"the base commit cannot be read"* ]]
+    [ -e "$BATS_TEST_TMPDIR/git-called" ]
+}
+
 @test "d15) 文書は、負債・上限・90 日・減らす契約・黙らせた件数を言う(README・ADD-PRODUCT・観点表・security.yml)" {
     local readme="$WORKFLOWS/README.md" add="$TPL/ADD-PRODUCT.md"
     grep -q 'code-scan-debt.json' "$readme"
