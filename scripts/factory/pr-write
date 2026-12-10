@@ -4,7 +4,7 @@ It also replaces the body of a contract issue (edit-issue-body).
 
 Usage: pr-write <project_id> open <head branch> <title file> <body file> [--base <branch>]
        pr-write <project_id> retarget <PR number> <branch>
-       pr-write <project_id> edit-body <PR number> <body file>
+       pr-write <project_id> edit-body <PR number> <body file> [--after-ci]
        pr-write <project_id> close <PR number> <note file>
        pr-write <project_id> edit-issue-body <issue number> <body file>
 
@@ -27,6 +27,15 @@ Usage: pr-write <project_id> open <head branch> <title file> <body file> [--base
              the new commit first, put its blocks in the body, then push it. To
              correct a block without changing the code, push an empty commit and
              make the blocks again.
+             Once a check run of the head commit of the pull request has started
+             (a check run of that commit with a 'started_at'), the body is not
+             written either: scripts/factory/dark-judge refuses a pull request
+             (check C3) whose description was edited after the last run of the CI
+             started, so a body written then could never be merged as dark. Make
+             a new commit, edit the body, then push. If the check runs of the head
+             cannot be read, nothing is written. With '--after-ci' the body is
+             written anyway (a person merges that pull request; a line starting
+             'WARNING:' says on standard error that it cannot be merged as dark).
   close      close an open pull request that the GitHub App opened. A merged one
              is not closed. Why it is closed is not written as a comment: the
              new body is the present body, '\\n\\n---\\n\\n' and the note, and one
@@ -77,6 +86,8 @@ read or judged stops here (fail-closed):
   - retarget, edit-body, close: the pull request belongs to that repository,
     was opened by the Bot account of that GitHub App and its state is 'open'
   - retarget: the present base of the pull request can be read
+  - edit-body: no check run of the head commit has started and the list of them can
+    be read (unless '--after-ci' is given)
   - close: the pull request is not merged
   - edit-issue-body: the issue belongs to that repository, is not a pull
     request, was created by the Bot account of that GitHub App, is open and has
@@ -119,7 +130,7 @@ NAME = "pr-write"
 USAGE = (
     "usage: %(name)s <project_id> open <head branch> <title file> <body file> [--base <branch>]\n"
     "       %(name)s <project_id> retarget <PR number> <branch>\n"
-    "       %(name)s <project_id> edit-body <PR number> <body file>\n"
+    "       %(name)s <project_id> edit-body <PR number> <body file> [--after-ci]\n"
     "       %(name)s <project_id> close <PR number> <note file>\n"
     "       %(name)s <project_id> edit-issue-body <issue number> <body file>"
 ) % {"name": NAME}
@@ -152,6 +163,7 @@ SHA_RE = re.compile(r"[0-9a-f]{40}")
 # the opening line of a fenced block, as scripts/ci/rerun-verify.sh reads it
 FENCE_OPEN_RE = re.compile(r" {0,3}(`{3,}|~{3,})(.*)$")
 BLOCK_HEAD_RE = re.compile(r"(?:^|\s)head=(\S+)")
+AFTER_CI_FLAG = "--after-ci"
 
 
 class Stop(Exception):
@@ -170,6 +182,7 @@ def parse_args(argv):
     """Return (project_id, command, the arguments of the command).
 
     The arguments of open end with the branch of --base, or None without it.
+    The arguments of edit-body end with True if '--after-ci' was given, else False.
     """
     if len(argv) < 2:
         raise Usage("a project_id and a command are required")
@@ -178,6 +191,12 @@ def parse_args(argv):
         raise Usage("invalid project_id")
     if command not in COMMANDS:
         raise Usage("the command must be one of: %s" % ", ".join(COMMANDS))
+    after_ci = False
+    if AFTER_CI_FLAG in rest:
+        if command != "edit-body" or rest[-1] != AFTER_CI_FLAG or rest.count(AFTER_CI_FLAG) != 1:
+            raise Usage("%s may follow the last argument of edit-body only" % AFTER_CI_FLAG)
+        after_ci = True
+        rest = rest[:-1]
     base = None
     if command == "open" and len(rest) > COMMANDS[command]:
         if len(rest) != COMMANDS[command] + 2 or rest[-2] != "--base":
@@ -197,6 +216,8 @@ def parse_args(argv):
             raise Usage("the %s number must be a positive integer"
                     % ("issue" if command == "edit-issue-body" else "PR"))
         rest[0] = int(rest[0])
+        if command == "edit-body":
+            rest.append(after_ci)
     return project_id, command, rest
 
 
@@ -372,6 +393,35 @@ def check_blocks_of_open(body, head_sha):
         if word != head_sha:
             raise Stop("a verify-output block of the body does not name the present head of the branch (%s): "
                        "make the blocks again for it" % head_sha[:12])
+
+
+def check_checks_not_started(project_id, owner, repo, head_sha):
+    """Stop if a check run of the head commit has started, or if that cannot be judged.
+
+    scripts/factory/dark-judge (check C3) reads the check runs of the head commit
+    ('commits/<sha>/check-runs?filter=all') and refuses a pull request whose description was
+    edited after the last run of the CI started. A body written after a run started is
+    therefore never merged as dark. This reads the same list; it is stricter than C3 in
+    that it does not look at the name or the app of a run (the registry does not know the
+    id of the CI app), so any run with a 'started_at' stops it.
+    """
+    if not isinstance(head_sha, str) or not SHA_RE.fullmatch(head_sha):
+        raise Stop("the head commit of the pull request cannot be read, so it cannot be judged whether its "
+                   "checks started (pass %s to write anyway)" % AFTER_CI_FLAG)
+    path = "repos/%s/%s/commits/%s/check-runs?filter=all&per_page=100" % (owner, repo, head_sha)
+    listing = api_get(project_id, path)
+    total, runs = listing.get("total_count"), listing.get("check_runs")
+    if type(total) is not int or not isinstance(runs, list) or not all(isinstance(run, dict) for run in runs):
+        raise Stop("the check runs of the head commit cannot be read, so it cannot be judged whether they "
+                   "started (pass %s to write anyway)" % AFTER_CI_FLAG)
+    if any(run.get("started_at") for run in runs):
+        raise Stop("the checks of the head commit already started; editing the body now makes the dark "
+                   "judgement fail its check that the description was not edited after CI. Make a new commit, "
+                   "edit the body, then push; or pass %s to edit anyway (the pull request then cannot be "
+                   "merged as dark)" % AFTER_CI_FLAG)
+    if total != len(runs):
+        raise Stop("the check runs of the head commit are not all read (%d of %d), so it cannot be judged "
+                   "whether they started (pass %s to write anyway)" % (len(runs), total, AFTER_CI_FLAG))
 
 
 def check_leaks(texts):
@@ -552,7 +602,7 @@ def open_pull(project_id, owner, repo, default_branch, app_login, head, title_fi
     return "%d %s" % (number, url)
 
 
-def edit_body(project_id, owner, repo, app_login, number, body_file):
+def edit_body(project_id, owner, repo, app_login, number, body_file, after_ci=False):
     body = read_body(body_file)
     check_summary(body, "pull")
     check_leaks([("body", body)])
@@ -561,7 +611,14 @@ def edit_body(project_id, owner, repo, app_login, number, body_file):
     if not isinstance(present, (str, type(None))):
         raise Stop("the response for pull request #%d has no usable body" % number)
     head = pull.get("head")
-    check_blocks_of_edit(present or "", body, head.get("sha") if isinstance(head, dict) else None)
+    head_sha = head.get("sha") if isinstance(head, dict) else None
+    check_blocks_of_edit(present or "", body, head_sha)
+    if after_ci:
+        print("WARNING: %s: %s given: the body of pull request #%d is written after its checks may have started, "
+              "so scripts/factory/dark-judge will refuse it (a person has to merge it, it cannot be merged as dark)"
+              % (NAME, AFTER_CI_FLAG, number), file=sys.stderr)
+    else:
+        check_checks_not_started(project_id, owner, repo, head_sha)
     path = "repos/%s/%s/pulls/%d" % (owner, repo, number)
     patch_pull(project_id, path, number, {"body": body})
     after_write("the body of pull request #%d was replaced (%s)" % (number, url),

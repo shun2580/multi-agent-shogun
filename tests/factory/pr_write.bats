@@ -63,8 +63,10 @@ echo "fake_token_for_tests"
 EOF
     # fake gh. Writes are kept as sent.json and change the stored pull request
     # ($FAKE_API/pull.json), so that reads show what was written.
-    # $FAKE_API/fail.<get|write|readback> makes that call fail ('readback': a
-    # read after a write). $FAKE_API/change.after holds a python statement that
+    # $FAKE_API/fail.<get|write|readback|checkruns> makes that call fail ('readback':
+    # a read after a write; 'checkruns': the read of the check runs of a head commit).
+    # $FAKE_API/checkruns.json is the answer for those check runs (a missing file:
+    # none). $FAKE_API/change.after holds a python statement that
     # changes the object p of a read after a write.
     cat > "$BASE/bin/gh" <<'EOF'
 #!/usr/bin/env python3
@@ -111,6 +113,11 @@ if args[:3] == ["api", "--method", "GET"] and len(args) == 4:
             sys.stderr.write("gh: Not Found (HTTP 404)\n")
             sys.exit(1)
         answer({"object": {"sha": open(path_of("ref.sha")).read().strip()}})
+    if args[3].startswith(repo + "/commits/") and args[3].endswith("/check-runs?filter=all&per_page=100"):
+        fail_if("checkruns")
+        if os.path.exists(path_of("checkruns.json")):
+            answer(load("checkruns.json"))
+        answer({"total_count": 0, "check_runs": []})
     if args[3] != repo + "/pulls/7":
         unexpected()
     p = load("pull.json")
@@ -163,7 +170,7 @@ pull() {
 import json, sys
 path, change, APP, name, url = sys.argv[1:6]
 p = {"number": 7, "html_url": url, "state": "open", "merged": False, "title": "Add a thing", "body": "old body",
-     "user": {"login": APP, "type": "Bot"},
+     "user": {"login": APP, "type": "Bot"}, "head": {"sha": "d" * 40},
      "base": {"ref": "trunk", "repo": {"full_name": name}}}
 exec(change)
 json.dump(p, open(path, "w"))
@@ -265,10 +272,11 @@ put_summary_only() {
     [ "$status" -eq 0 ]
     [ "$output" = "7 $PR_URL" ]
     sent_is '{"body": body}'
-    [ "$(wc -l < "$FAKE_API/calls.log")" -eq 3 ]
+    [ "$(wc -l < "$FAKE_API/calls.log")" -eq 4 ]
     [ "$(sed -n 1p "$FAKE_API/calls.log")" = "api --method GET repos/$REPO_NAME/pulls/7" ]
-    [ "$(sed -n 2p "$FAKE_API/calls.log")" = "api --method PATCH repos/$REPO_NAME/pulls/7 --input -" ]
-    [ "$(sed -n 3p "$FAKE_API/calls.log")" = "api --method GET repos/$REPO_NAME/pulls/7" ]
+    [ "$(sed -n 2p "$FAKE_API/calls.log")" = "api --method GET repos/$REPO_NAME/commits/$(repeat d 40)/check-runs?filter=all&per_page=100" ]
+    [ "$(sed -n 3p "$FAKE_API/calls.log")" = "api --method PATCH repos/$REPO_NAME/pulls/7 --input -" ]
+    [ "$(sed -n 4p "$FAKE_API/calls.log")" = "api --method GET repos/$REPO_NAME/pulls/7" ]
 }
 
 @test "line ends changed by the server do not count as a difference" {
@@ -363,7 +371,7 @@ pull_with() {
 @test "blocks: edit-body refuses changed blocks when the head commit of the pull request cannot be read" {
     printf 'Present body without blocks.\n' > "$BASE/present.md"
     pull_with x "$SHA_A"
-    pull "p['body'] = 'Present body without blocks.'"
+    pull "p['body'] = 'Present body without blocks.'; del p['head']"
     put_blocks "$SHA_B"
     edit_it
     stopped "the head commit of the pull request cannot be read"
@@ -952,6 +960,150 @@ refused_summary() {
     pull 'del p["state"]'
     edit_it
     stopped "pull request #7 is not open"
+}
+
+# ── edit-body after the checks started ───────────────────────────────────────
+
+# checkruns <python expression for the runs> [total] — the check runs of the head commit that the fake gh answers
+checkruns() {
+    python3 - "$FAKE_API/checkruns.json" "$1" "${2:-}" <<'PY'
+import json, sys
+path, runs, total = sys.argv[1:4]
+runs = eval(runs)
+json.dump({"total_count": int(total) if total else len(runs), "check_runs": runs}, open(path, "w"))
+PY
+}
+
+RUN_STARTED='{"name": "ci", "app": {"id": 15368}, "started_at": "2026-12-10T10:00:00Z"}'
+RUN_QUEUED='{"name": "ci", "app": {"id": 15368}, "started_at": None}'
+
+# stopped_after_ci — the edit was refused because the checks started: exit 1, one ERROR line, nothing written
+stopped_after_ci() {
+    stopped "the checks of the head commit already started"
+    [[ "$stderr" == *"--after-ci"* ]]
+    [ "$(printf '%s\n' "$stderr" | grep -c '^ERROR: ')" -eq 1 ]
+    [ "$(grep -c 'check-runs' "$FAKE_API/calls.log")" -eq 1 ]
+}
+
+@test "after-ci: edit-body writes while no check run of the head exists" {
+    checkruns '[]'
+    edit_it
+    [ "$status" -eq 0 ]
+    [ "$output" = "7 $PR_URL" ]
+    [ -z "$stderr" ]
+    sent_is '{"body": body}'
+}
+
+@test "after-ci: edit-body writes while the check runs are queued and none has started" {
+    checkruns "[$RUN_QUEUED, $RUN_QUEUED]"
+    edit_it
+    [ "$status" -eq 0 ]
+    [ -z "$stderr" ]
+    sent_is '{"body": body}'
+}
+
+@test "after-ci: edit-body stops with one ERROR line when a check run of the head has started" {
+    checkruns "[$RUN_STARTED]"
+    edit_it
+    stopped_after_ci
+}
+
+@test "after-ci: one started run among queued ones stops, whatever its name and app" {
+    checkruns "[$RUN_QUEUED, {\"name\": \"other\", \"app\": {\"id\": 1}, \"started_at\": \"2026-12-10T10:00:00Z\"}]"
+    edit_it
+    stopped_after_ci
+}
+
+@test "after-ci: the check runs are read for the head commit of the pull request" {
+    pull "p['head'] = {'sha': '$SHA_A'}"
+    checkruns "[$RUN_STARTED]"
+    edit_it
+    stopped_after_ci
+    grep -q -- "commits/$SHA_A/check-runs?filter=all" "$FAKE_API/calls.log"
+}
+
+@test "after-ci: --after-ci writes the body, warns on standard error and does not read the check runs" {
+    checkruns "[$RUN_STARTED]"
+    pr_write demo edit-body 7 "$BASE/body.md" --after-ci
+    [ "$status" -eq 0 ]
+    [ "$output" = "7 $PR_URL" ]
+    [ "$(printf '%s\n' "$stderr" | wc -l)" -eq 1 ]
+    [[ "$stderr" == "WARNING: pr-write: "* ]]
+    [[ "$stderr" == *"cannot be merged as dark"* ]]
+    sent_is '{"body": body}'
+    ! grep -q 'check-runs' "$FAKE_API/calls.log"
+}
+
+@test "after-ci: --after-ci still keeps the other checks of edit-body" {
+    pull "p['head'] = {'sha': '$SHA_A'}"
+    printf 'Present body without blocks.\n' > "$BASE/present.md"
+    pull_with x "$SHA_A"
+    put_blocks "$SHA_A"
+    pr_write demo edit-body 7 "$BASE/body.md" --after-ci
+    stopped "name the present head of the pull request"
+    pull 'p["user"]["login"] = "other-bot[bot]"'
+    pr_write demo edit-body 7 "$BASE/body.md" --after-ci
+    stopped "was not opened by $APP"
+}
+
+@test "after-ci: the check runs cannot be read, so nothing is written" {
+    : > "$FAKE_API/fail.checkruns"
+    edit_it
+    stopped "HTTP 502"
+}
+
+@test "after-ci: an answer that is not a list of check runs stops" {
+    printf '{"total_count": 1}\n' > "$FAKE_API/checkruns.json"
+    edit_it
+    stopped "the check runs of the head commit cannot be read"
+    printf '{"check_runs": []}\n' > "$FAKE_API/checkruns.json"
+    edit_it
+    stopped "the check runs of the head commit cannot be read"
+    printf '{"total_count": 1, "check_runs": [3]}\n' > "$FAKE_API/checkruns.json"
+    edit_it
+    stopped "the check runs of the head commit cannot be read"
+}
+
+@test "after-ci: a list that is shorter than its total stops when none of the listed has started" {
+    checkruns "[$RUN_QUEUED]" 2
+    edit_it
+    stopped "are not all read (1 of 2)"
+}
+
+@test "after-ci: the head commit cannot be read, so nothing is written" {
+    pull 'del p["head"]'
+    edit_it
+    stopped "the head commit of the pull request cannot be read"
+    pull 'p["head"] = {"sha": "xyz"}'
+    edit_it
+    stopped "the head commit of the pull request cannot be read"
+}
+
+@test "after-ci: --after-ci is accepted only after the last argument of edit-body" {
+    pr_write demo edit-body 7 --after-ci "$BASE/body.md"
+    wrong_usage "--after-ci may follow the last argument of edit-body only"
+    pr_write demo close 7 "$BASE/note.md" --after-ci
+    wrong_usage "--after-ci may follow the last argument of edit-body only"
+    pr_write demo open ctr-1-thing "$BASE/title.txt" "$BASE/body.md" --after-ci
+    wrong_usage "--after-ci may follow the last argument of edit-body only"
+    pr_write demo retarget 7 --after-ci
+    wrong_usage "--after-ci may follow the last argument of edit-body only"
+    pr_write demo edit-body 7 "$BASE/body.md" --after-ci --after-ci
+    wrong_usage "--after-ci may follow the last argument of edit-body only"
+}
+
+@test "after-ci: retarget does not read the check runs" {
+    checkruns "[$RUN_STARTED]"
+    retarget_to ctr-2-other
+    [ "$status" -eq 0 ]
+    ! grep -q 'check-runs' "$FAKE_API/calls.log"
+}
+
+@test "after-ci: close does not read the check runs" {
+    checkruns "[$RUN_STARTED]"
+    close_it
+    [ "$status" -eq 0 ]
+    ! grep -q 'check-runs' "$FAKE_API/calls.log"
 }
 
 # ── close ────────────────────────────────────────────────────────────────────
