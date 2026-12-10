@@ -80,6 +80,10 @@
       }
     ]
   },
+  "statusLine": {
+    "type": "command",
+    "command": "bash \"${CLAUDE_PROJECT_DIR:-.}\"/scripts/usage_capture.sh"
+  },
   "permissions": {
     "deny": [
       "Bash(rm -rf /)",
