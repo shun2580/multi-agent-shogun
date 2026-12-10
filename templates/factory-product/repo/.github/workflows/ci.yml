@@ -56,6 +56,9 @@ jobs:
               echo "::error::the tree of the base commit $BASE_SHA cannot be read, so it is not known whether it has $script" >&2
               exit 1
             fi
+            # The copy is written inside the checkout, a place the pull request can fill: an old file or a link there is
+            # removed first, so that the write cannot go anywhere else.
+            rm -f scripts/ci/check-test-count.base.sh
             if [ -z "$entry" ]; then
               echo "::notice::$script is not at the base commit: using the one of the pull request"
             elif git show "$BASE_SHA:$script" > scripts/ci/check-test-count.base.sh; then
