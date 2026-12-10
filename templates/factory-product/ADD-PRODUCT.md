@@ -241,6 +241,18 @@ diff <(git -C "$BASE" show HEAD:templates/factory-product/repo/docs/review-check
 
 最後の 1 行は、共通の節のずれを見る手でもある(ずれを自動で見る道具は未作成)。
 
+**A06 の行(契約の命令を CI で打ち直す `verify`)**: 雛形の製品の節の A06 の行は、`verify` の job を受ける CI の文(7 つの条件・網は限りに数えぬ旨・名指し外は `cannot decide`)を既に書いてある。残る `TODO(product)` はこの製品が自ら走らせる物・開く接続・消す物の分だけで、CI の文は消さず替えぬ。新しい製品を雛形から起こす時は、この行が初めから入っておる。
+
+**既にある製品へ、契約の命令を CI で打ち直す仕組み(`verify`・`contract` の job と `scripts/ci/contract-of-pr.sh`・`rerun-verify.sh`)を後から写す時の順**(置き場をここにした訳: 写す人が通るのは、観点表の行を埋めるこの節であり、1-7 は雛形を初めて入れる順のため):
+
+1. **写しの契約より前に**、その製品の観点表の A06 の行へ上の CI の文を入れる契約を立て、承認とマージで main へ入れる。審は PR の base の観点表しか読まぬ(`docs/factory/reviewer-interface.md` §3-3 の `read_file`。head の版を読む口は無い)ため、写しの PR の中で行を足しても、その PR の審は古い行で判じ、「規則が無ければ `cannot decide`」になって `ai-review` が failure のまま、マージできぬ。審の書きの回数には上限があり(契約ごとに 4 回)、止まった審の書きは捨てになる。
+2. その行は、共通の節を 1 字も替えぬ形で入れる(上の `sec` の比べが空であること)。入れる文は雛形の行から取り、製品の字(行の頭の `TODO(product)` の所)だけを製品の物に替える。
+3. 写しの PR を開いた後に main が進んだら、取り込みの push の後に、PR の `base.sha` が新しい main の sha になったかを GET で確かめる。**古いままなら `request-review` を呼ばず、止めて上げる**(head の push だけでは `base.sha` は進まぬ。実測: 取り込まぬ push の後も古い main のままだった。審の `base_sha` は `base.sha` から取るため、古ければ審は古い観点表を読む)。
+
+```bash
+gh-factory <id> api repos/<owner>/<repo>/pulls/<番号> | python3 -c 'import json,sys; print(json.load(sys.stdin)["base"]["sha"])'   # 新しい main の sha と同じであること
+```
+
 **登録簿の image を持つ製品の点検**: registry から image を取る製品(Dockerfile の `FROM`・compose の `image:` が registry の image を指す)は、`scripts/ci/scan-images.sh` の `REQUIRE_REGISTRY_IMAGE` を **1** にし、観点表の「Dependencies in this product」にそれを書く(1 なら pin の検査が image を 1 つも挙げぬ時に走査が落ちる。0 のままだと、検査が空を読んでも走査が通る)。
 
 ```bash
