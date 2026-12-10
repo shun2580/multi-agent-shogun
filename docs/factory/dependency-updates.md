@@ -33,6 +33,8 @@ Security updates are not governed by `groups` or `schedule`. They arrive as one 
 
 If a large update cannot be installed because a package it depends on does not support it yet (for example a linter plugin that does not accept a new TypeScript major), do not file a contract. Record in the sorting report: waiting, why, and what must support it before it can go in. File it when that support exists.
 
+When Dependabot opens a new version of an update that is waiting, read the CI result and the peer dependency lines of `npm ci` in that pull request. If they are clean, file a contract for it. If they are not, close the pull request with `scripts/factory/pr-write <id> close`, naming the reason from the waiting record in the closing note.
+
 ### 2.2 Security updates and normal updates
 
 | | Normal (version updates) | Security updates |
