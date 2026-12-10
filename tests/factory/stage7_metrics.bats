@@ -98,26 +98,38 @@ measure() {
     [ "$(field 'd["not_counted"][0]["ref"]')" = "m1" ]
 }
 
-@test "rule: a filing message that also answers a question is counted" {
+@test "rule: a filing message that also answers a question is counted as a message, not as a hand" {
     count '{"contract":5,"github_events":[],"message_entries":[{"id":"m1","contracts":[5],"action":"origin","answers":"lr_q"}]}'
     [ "$status" -eq 0 ]
-    [ "$(field 'd["total"]')" = "1" ]
+    [ "$(field 'd["total"]')" = "0" ]
+    [ "$(field 'd["hands"]')" = "[]" ]
+    [ "$(field 'd["messages_total"]')" = "1" ]
     [ "$(field 'd["not_counted"]')" = "[]" ]
 }
 
 @test "rule: one message that answers two contracts counts once in each" {
     local entries='[{"id":"m1","contracts":[9,10],"action":"origin","answers":"lr_q"}]'
     count "{\"contract\":9,\"github_events\":[],\"message_entries\":$entries}"
-    [ "$(field 'd["total"]')" = "1" ]
+    [ "$(field 'd["messages_total"]')" = "1" ]
     count "{\"contract\":10,\"github_events\":[],\"message_entries\":$entries}"
-    [ "$(field 'd["total"]')" = "1" ]
+    [ "$(field 'd["messages_total"]')" = "1" ]
     count "{\"contract\":11,\"github_events\":[],\"message_entries\":$entries}"
+    [ "$(field 'd["messages_total"]')" = "0" ]
+}
+
+@test "rule: one message with two actions for one contract is one message" {
+    count '{"contract":5,"github_events":[],"message_entries":[{"id":"m1","contracts":[5],"action":"origin","answers":"lr_q"},{"id":"m1","contracts":[5],"action":"decision"}]}'
+    [ "$(field 'd["messages_total"]')" = "1" ]
     [ "$(field 'd["total"]')" = "0" ]
 }
 
-@test "rule: one message with two actions for one contract is one hand" {
-    count '{"contract":5,"github_events":[],"message_entries":[{"id":"m1","contracts":[5],"action":"origin","answers":"lr_q"},{"id":"m1","contracts":[5],"action":"decision"}]}'
-    [ "$(field 'd["total"]')" = "1" ]
+@test "rule: every kind of writing operation that GitHub keeps is one hand, and the messages are not added to them" {
+    count '{"contract":5,"message_entries":[{"id":"m1","contracts":[5],"action":"sendback"},{"id":"m2","contracts":[5],"action":"decision"}],"github_events":[{"kind":"approved","at":"2026-01-05T01:00:00Z"},{"kind":"approve","at":"2026-01-05T01:00:01Z"},{"kind":"merge","at":"2026-01-05T01:00:02Z"},{"kind":"push","at":"2026-01-05T01:00:03Z"},{"kind":"review","at":"2026-01-05T01:00:04Z"},{"kind":"close","at":"2026-01-05T01:00:05Z"}]}'
+    [ "$(field 'd["total"]')" = "6" ]
+    [ "$(field '[h["kind"] for h in d["hands"]]')" = "['approved', 'approve', 'merge', 'push', 'review', 'close']" ]
+    [ "$(field 'set(h["source"] for h in d["hands"])')" = "{'github'}" ]
+    [ "$(field 'd["messages_total"]')" = "2" ]
+    [ "$(field '[m["source"] for m in d["messages"]]')" = "['message', 'message']" ]
 }
 
 @test "rule: an approval and a merge are two hands, however close in time" {
@@ -144,6 +156,7 @@ measure() {
 @test "rule: boundary messages are listed and not counted, base messages are ignored" {
     count '{"contract":5,"github_events":[],"message_entries":[{"id":"m1","contracts":[5],"action":"boundary","note":"n"},{"id":"m2","contracts":[5],"action":"base"}]}'
     [ "$(field 'd["total"]')" = "0" ]
+    [ "$(field 'd["messages_total"]')" = "0" ]
     [ "$(field 'len(d["boundary"])')" = "1" ]
     [ "$(field 'd["not_counted"]')" = "[]" ]
 }
@@ -159,8 +172,10 @@ measure() {
 @test "values: a merged contract with a ledger" {
     measure --ledger "$BASE/ledger.yaml" --json 5
     [ "$status" -eq 0 ]
-    # approved + approve + merge + the answering filing message + the send-back
-    [ "$(field 'd["contracts"][0]["hands"]["value"]')" = "5" ]
+    # the hands are approved + approve + merge; the answering filing message and the send-back are
+    # two messages of the owner, listed apart and not added to the hands
+    [ "$(field 'd["contracts"][0]["hands"]["value"]')" = "3" ]
+    [ "$(field 'd["contracts"][0]["owner_messages"]["value"]')" = "2" ]
     [ "$(field 'd["contracts"][0]["duration"]["state"]')" = "merged" ]
     [ "$(field 'd["contracts"][0]["duration"]["minutes"]')" = "60.0" ]
     [ "$(field 'd["contracts"][0]["reviews"]["value"][0]["verdict"]')" = "pass" ]
@@ -171,34 +186,39 @@ measure() {
 @test "values: the message that answers two contracts counts in the other one too" {
     measure --ledger "$BASE/ledger.yaml" --json 7
     [ "$status" -eq 0 ]
-    [ "$(field 'd["contracts"][0]["hands"]["value"]')" = "1" ]
+    [ "$(field 'd["contracts"][0]["owner_messages"]["value"]')" = "1" ]
+    [ "$(field 'd["contracts"][0]["hands"]["value"]')" = "0" ]
 }
 
-@test "unknown: without a ledger the hands are '?' with the reason, the GitHub part is shown" {
+@test "unknown: without a ledger the owner messages are '?' with the reason, the hands do not need it" {
     measure --json 5
     [ "$status" -eq 0 ]
-    [ "$(field 'd["contracts"][0]["hands"]["value"]')" = "?" ]
-    [ "$(field 'd["contracts"][0]["hands"]["github_only"]')" = "3" ]
-    [[ "$(field 'd["contracts"][0]["hands"]["missing"][0]')" == "no ledger classifies"* ]]
+    [ "$(field 'd["contracts"][0]["owner_messages"]["value"]')" = "?" ]
+    [ "$(field 'd["contracts"][0]["owner_messages"]["counted_so_far"]')" = "0" ]
+    [[ "$(field 'd["contracts"][0]["owner_messages"]["missing"][0]')" == "no ledger classifies"* ]]
+    [ "$(field 'd["contracts"][0]["hands"]["value"]')" = "3" ]
+    [ "$(field 'd["contracts"][0]["hands"]["missing"]')" = "[]" ]
 }
 
-@test "unknown: a later message that the ledger has not read makes the hands '?'" {
+@test "unknown: a later message that the ledger has not read makes the owner messages '?'" {
     cat >> "$BASE/root/queue/inbox/shogun.yaml" <<'EOF'
 - {id: msg_late, from: lord, timestamp: '2026-01-07T10:00:00', content: 'one more thing on #5', read: false}
 EOF
     measure --ledger "$BASE/ledger.yaml" --json 5
     [ "$status" -eq 0 ]
-    [ "$(field 'd["contracts"][0]["hands"]["value"]')" = "?" ]
-    [ "$(field 'd["contracts"][0]["hands"]["counted_so_far"]')" = "5" ]
-    [[ "$(field 'd["contracts"][0]["hands"]["missing"][0]')" == *"msg_late"* ]]
+    [ "$(field 'd["contracts"][0]["owner_messages"]["value"]')" = "?" ]
+    [ "$(field 'd["contracts"][0]["owner_messages"]["counted_so_far"]')" = "2" ]
+    [[ "$(field 'd["contracts"][0]["owner_messages"]["missing"][0]')" == *"msg_late"* ]]
+    [ "$(field 'd["contracts"][0]["hands"]["value"]')" = "3" ]
 }
 
-@test "unknown: an unreadable inbox record makes the hands '?'" {
+@test "unknown: an unreadable inbox record makes the owner messages '?'" {
     printf 'messages: [\n' > "$BASE/root/queue/inbox/other.yaml"
     measure --ledger "$BASE/ledger.yaml" --json 5
     [ "$status" -eq 0 ]
-    [ "$(field 'd["contracts"][0]["hands"]["value"]')" = "?" ]
-    [[ "$(field 'd["contracts"][0]["hands"]["missing"][0]')" == *"queue/inbox/other.yaml"* ]]
+    [ "$(field 'd["contracts"][0]["owner_messages"]["value"]')" = "?" ]
+    [[ "$(field 'd["contracts"][0]["owner_messages"]["missing"][0]')" == *"queue/inbox/other.yaml"* ]]
+    [ "$(field 'd["contracts"][0]["hands"]["value"]')" = "3" ]
 }
 
 @test "unknown: no pull request and no launch log give '?', never 0" {
@@ -235,13 +255,15 @@ EOF
     measure 7
     [ "$status" -eq 0 ]
     [[ "$output" == *"in progress: 120.0 min as of 2026-01-05T12:00:00+09:00"* ]]
-    [[ "$output" == *"| #7 | - | ? (0 seen on GitHub) |"* ]]
+    [[ "$output" == *"| #7 | - | 0 |"* ]]
+    [[ "$output" == *"| ? (0 counted so far) |"* ]]
 }
 
 @test "table: values and the boundary of one run" {
     measure --ledger "$BASE/ledger.yaml" 5 7
     [ "$status" -eq 0 ]
-    [[ "$output" == *"| #5 | #6 | 5 | 60.0 min | PR #6 round ?: pass/posted | ? | 0 |"* ]]
+    [[ "$output" == *"| #5 | #6 | 3 | 60.0 min | PR #6 round ?: pass/posted | ? | 0 | 2 |"* ]]
+    [[ "$output" == *"owner messages (apart)"* ]]
     [[ "$output" == *"not counted: msg_start"* ]]
 }
 
@@ -270,7 +292,8 @@ YAML
     [ "$(field '[e["id"] for e in d["contracts"][0]["requests"]["entries"]]')" = "['lr_r1', 'lr_r2', 'lr_r3']" ]
     # the request asked once more (lr_r1 was closed by a later one) counts, and the hands do not change
     [ "$(field '[e["superseded"] for e in d["contracts"][0]["requests"]["entries"]]')" = "[True, False, False]" ]
-    [ "$(field 'd["contracts"][0]["hands"]["value"]')" = "5" ]
+    [ "$(field 'd["contracts"][0]["hands"]["value"]')" = "3" ]
+    [ "$(field 'd["contracts"][0]["owner_messages"]["value"]')" = "2" ]
 }
 
 @test "requests: a decision with no contracts field filed while the contract was open makes the value unknown" {
@@ -398,19 +421,19 @@ COMMIT_A="$(printf '1%.0s' $(seq 40))"
 COMMIT_B="$(printf '2%.0s' $(seq 40))"
 HASH_B="$(printf 'b%.0s' $(seq 64))"
 
-@test "version: --json starts with schema_version 3" {
+@test "version: --json starts with schema_version 4" {
     measure --ledger "$BASE/ledger.yaml" --json 5
     [ "$status" -eq 0 ]
     [ "$(field 'list(d)[0]')" = "schema_version" ]
-    [ "$(field 'd["schema_version"]')" = "3" ]
+    [ "$(field 'd["schema_version"]')" = "4" ]
     [ "$(field 'type(d["schema_version"]).__name__')" = "int" ]
 }
 
-@test "version: the --count-hands JSON starts with schema_version 3 too" {
+@test "version: the --count-hands JSON starts with schema_version 4 too" {
     count '{"contract":5,"github_events":[],"message_entries":[]}'
     [ "$status" -eq 0 ]
     [ "$(field 'list(d)[0]')" = "schema_version" ]
-    [ "$(field 'd["schema_version"]')" = "3" ]
+    [ "$(field 'd["schema_version"]')" = "4" ]
     [ "$(field 'd["total"]')" = "0" ]
 }
 
@@ -534,14 +557,14 @@ ci_field() {
     field "[r for r in d['contracts'][0]['ci']['value'] if r['check']=='$1' and r['source']=='$2'][0]$3"
 }
 
-@test "rules_version: an integer right after schema_version, 2 now, in both outputs" {
+@test "rules_version: an integer right after schema_version, 3 now, in both outputs" {
     measure --ledger "$BASE/ledger.yaml" --json 5
     [ "$status" -eq 0 ]
     [ "$(field 'list(d)[:2]')" = "['schema_version', 'rules_version']" ]
-    [ "$(field 'd["rules_version"]')" = "2" ]
+    [ "$(field 'd["rules_version"]')" = "3" ]
     [ "$(field 'type(d["rules_version"]).__name__')" = "int" ]
     count '{"contract":5,"github_events":[],"message_entries":[]}'
-    [ "$(field 'd["rules_version"]')" = "2" ]
+    [ "$(field 'd["rules_version"]')" = "3" ]
 }
 
 @test "ci: each required check of the head with result, time and role from the issuer" {
@@ -624,7 +647,7 @@ d[R+"commits/'$SHA_C'/statuses"] = []'
     [ "$(field 'd["contracts"][0]["ci"]["required_checks"]')" = "不明" ]
     [[ "$(field 'd["contracts"][0]["ci"]["missing"][0]')" == "the rules of branch main cannot be read"* ]]
     # the other values are still there
-    [ "$(field 'd["contracts"][0]["hands"]["value"]')" = "5" ]
+    [ "$(field 'd["contracts"][0]["hands"]["value"]')" = "3" ]
     # rules that require no status check are not read as 'nothing to measure'
     edit_gh 'd[R+"rules/branches/main"] = [{"type": "deletion"}]'
     measure --ledger "$BASE/ledger.yaml" --json 5
@@ -657,28 +680,31 @@ d[R+"commits/'$SHA_C'/statuses"] = []'
     [[ "$output" == *"| #6 | aaaa00000000 | ci | ci | success | 2026-01-05T10:41:00+09:00 | 2 | yes | check_run | ci_run-"* ]]
 }
 
-@test "hands: the time of a hand from a message is the time of the message in the inbox" {
+@test "hands: the time of an owner message is the time of the message in the inbox, and no hand is a message" {
     measure --ledger "$BASE/ledger.yaml" --json 5
     [ "$status" -eq 0 ]
-    [ "$(field '[(h["ref"], h["at"]) for h in d["contracts"][0]["hands"]["hands"] if h["source"]=="message"]')" \
+    [ "$(field '[(m["ref"], m["at"]) for m in d["contracts"][0]["owner_messages"]["messages"]]')" \
         = "[('msg_file_both', '2026-01-05T09:55:00+09:00'), ('msg_sendback', '2026-01-05T10:20:00+09:00')]" ]
-    # no hand has a null time any more
-    [ "$(field 'sum(1 for h in d["contracts"][0]["hands"]["hands"] if h["at"] is None)')" = "0" ]
+    [ "$(field 'set(h["source"] for h in d["contracts"][0]["hands"]["hands"])')" = "{'github'}" ]
+    # no hand and no message has a null time
+    [ "$(field 'sum(1 for h in d["contracts"][0]["hands"]["hands"] + d["contracts"][0]["owner_messages"]["messages"] if h["at"] is None)')" = "0" ]
 }
 
 @test "hands: a message entry that carries no time gives the unknown word, not null or empty" {
     count '{"contract":5,"github_events":[],"message_entries":[{"id":"m1","contracts":[5],"action":"sendback"},{"id":"m2","contracts":[5],"action":"sendback","at":"2026-01-05T10:20:00+09:00"}]}'
     [ "$status" -eq 0 ]
-    [ "$(field '[(h["ref"], h["at"]) for h in d["hands"]]')" = "[('m2', '2026-01-05T10:20:00+09:00'), ('m1', '不明')]" ]
+    [ "$(field '[(h["ref"], h["at"]) for h in d["messages"]]')" = "[('m2', '2026-01-05T10:20:00+09:00'), ('m1', '不明')]" ]
+    [ "$(field 'd["hands"]')" = "[]" ]
 }
 
-@test "ids: each AI review round, CI round and hand has one, in the form the document gives" {
+@test "ids: each AI review round, CI round, hand and owner message has one, in the form the document gives" {
     measure --ledger "$BASE/ledger.yaml" --json 5
     [ "$status" -eq 0 ]
     run python3 - "$output" <<'PY'
 import json, re, sys
 c = json.loads(sys.argv[1])["contracts"][0]
-rows = {"ai_review": c["reviews"]["value"], "ci_run": c["ci"]["value"], "hand": c["hands"]["hands"]}
+rows = {"ai_review": c["reviews"]["value"], "ci_run": c["ci"]["value"], "hand": c["hands"]["hands"],
+        "owner_message": c["owner_messages"]["messages"]}
 seen = []
 for kind, items in rows.items():
     assert items, kind
@@ -701,8 +727,8 @@ PY
     # a round that reached GitHub is named by its status, the others by the result file
     [ "$(field '[r["id"] for r in d["contracts"][0]["reviews"]["value"] if r["outcome"]=="posted"][0]')" \
         = "$(expected_id ai_review 5 6 status "$SHA_A" 2026-01-05T10:30:00+09:00)" ]
-    [ "$(field '[h["id"] for h in d["contracts"][0]["hands"]["hands"] if h["ref"]=="msg_sendback"][0]')" \
-        = "$(expected_id hand 5 message sendback 2026-01-05T10:20:00+09:00 msg_sendback)" ]
+    [ "$(field '[h["id"] for h in d["contracts"][0]["owner_messages"]["messages"] if h["ref"]=="msg_sendback"][0]')" \
+        = "$(expected_id owner_message 5 sendback 2026-01-05T10:20:00+09:00 msg_sendback)" ]
     [ "$(field '[h["event_ids"][0] for h in d["contracts"][0]["hands"]["hands"] if h["kind"]=="approved"][0]')" \
         = "$(expected_id gh_event 5 approved 2026-01-05T10:05:00+09:00 'issue #5 label')" ]
     : > "$BASE/root/logs/review/demo-pr6-r1-20260105T100000.jsonl"
@@ -727,7 +753,7 @@ EOF
 import json, sys
 def ids(text):
     c = json.loads(text)["contracts"][0]
-    out = [x["id"] for x in c["reviews"]["value"] + c["ci"]["value"] + c["hands"]["hands"]]
+    out = [x["id"] for x in c["reviews"]["value"] + c["ci"]["value"] + c["hands"]["hands"] + c["owner_messages"]["messages"]]
     out += [e for h in c["hands"]["hands"] for e in h.get("event_ids", [])]
     return sorted(out)
 a, b = ids(sys.argv[1]), ids(sys.argv[2])
@@ -780,9 +806,10 @@ $(op op2 pr_approval 6 2026-01-05T10:59:50+09:00)
 $(op op3 merge 6 2026-01-05T11:00:10+09:00)"
     with_ops 5
     [ "$status" -eq 0 ]
-    [ "$(field 'd["contracts"][0]["hands"]["github_only"]')" = "0" ]
-    # the two filing messages that count are left
-    [ "$(field 'd["contracts"][0]["hands"]["value"]')" = "2" ]
+    # every operation on GitHub is marked as the assistant's: no hand is left
+    [ "$(field 'd["contracts"][0]["hands"]["value"]')" = "0" ]
+    # the two messages of the owner are not hands and stay in their own block
+    [ "$(field 'd["contracts"][0]["owner_messages"]["value"]')" = "2" ]
     [ "$(field '[(x["operation_id"], x["kind"], x["at"], x["ref"], x["basis"]) for x in d["contracts"][0]["hands"]["excluded_as_ai"]]')" \
         = "[('op1', 'approved', '2026-01-05T10:05:00+09:00', 'issue #5 label', 'msg_x'), ('op2', 'approve', '2026-01-05T10:59:40+09:00', 'PR #6', 'msg_x'), ('op3', 'merge', '2026-01-05T11:00:00+09:00', 'PR #6', 'msg_x')]" ]
     [ "$(field 'd["contracts"][0]["hands"]["excluded_as_ai"][0]["id"]')" \
@@ -796,13 +823,13 @@ $(op op3 merge 6 2026-01-05T11:00:10+09:00)"
     ops "$(op op2 pr_approval 6 2026-01-05T10:59:50+09:00)"
     with_ops 5
     [ "$status" -eq 0 ]
-    [ "$(field 'd["contracts"][0]["hands"]["value"]')" = "4" ]
+    [ "$(field 'd["contracts"][0]["hands"]["value"]')" = "2" ]
     [ "$(field '[h["kind"] for h in d["contracts"][0]["hands"]["hands"] if h["source"]=="github"]')" = "['approved', 'merge']" ]
     [ "$(field '[x["kind"] for x in d["contracts"][0]["hands"]["excluded_as_ai"]]')" = "['approve']" ]
-    # no records at all: the 4 hands of the ledger and GitHub
+    # no records at all: the 3 operations on GitHub
     ops ""
     with_ops 5
-    [ "$(field 'd["contracts"][0]["hands"]["value"]')" = "5" ]
+    [ "$(field 'd["contracts"][0]["hands"]["value"]')" = "3" ]
     [ "$(field 'd["contracts"][0]["hands"]["excluded_as_ai"]')" = "[]" ]
 }
 
@@ -820,7 +847,7 @@ $(op op3 merge 6 2026-01-05T11:00:10+09:00)"
     rm -f "$BASE/ops.yaml"
     with_ops 5
     [ "$status" -eq 0 ]
-    [ "$(field 'd["contracts"][0]["hands"]["value"]')" = "5" ]
+    [ "$(field 'd["contracts"][0]["hands"]["value"]')" = "3" ]
     [ "$(field 'd["ai_operations"]')" \
         = "{'path': '$BASE/ops.yaml', 'present': False, 'records': 0, 'matched': 0, 'not_of_measured_contracts': 0}" ]
     printf '# header only\noperations:\n' > "$BASE/ops.yaml"

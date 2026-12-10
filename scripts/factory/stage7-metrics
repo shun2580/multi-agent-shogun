@@ -7,7 +7,7 @@ Usage: stage7-metrics [--project ID] [--ledger FILE] [--ai-operations FILE] [--d
 
 For each contract (an issue of the product) four values are printed:
 
-  1. hands     how many times the owner's side had to act on the contract
+  1. hands     how many operations the owner's account left on GitHub for the contract
   2. duration  from the creation of the issue to the merge of its pull request
                (not merged yet: 'in progress' and the time of the measurement)
   3. reviews   each AI review round: verdict, outcome of the request and what
@@ -17,12 +17,15 @@ For each contract (an issue of the product) four values are printed:
 A value that cannot be obtained is printed as '?' with the record that is
 missing. It is never replaced by 0.
 
-'requests' is counted apart from the hands: how many times the owner was asked
-to act on the contract (a 'decision' of queue/lord_reports.yaml that names the
-contract in its 'contracts' field; a decision filed again with --supersedes is
-one more request). A decision without a 'contracts' field cannot be tied to a
-contract: when one was filed while the contract was open, the value is the word
-'不明' with the count so far beside it.
+'requests' and 'owner_messages' are counted apart from the hands and are never
+added to them.
+'requests': how many times the owner was asked to act on the contract (a 'decision'
+of queue/lord_reports.yaml that names the contract in its 'contracts' field; a
+decision filed again with --supersedes is one more request). A decision without a
+'contracts' field cannot be tied to a contract: when one was filed while the
+contract was open, the value is the word '不明' with the count so far beside it.
+'owner_messages': how many messages of the owner's side in the inbox touched the
+contract (read from the ledger, --ledger). A message is not an operation on GitHub.
 
 A fifth item per contract, 'start', is not one of the four values: it is the
 record that assign-contract wrote when the contract was started (the HEAD of
@@ -34,7 +37,7 @@ a contract without a record has start '不明'.
 Other items per contract (version 2): 'ci' (each required check of each commit
 that was the head of a pull request: result, time, role, a mark for a pass on a
 rerun), an 'id' on each AI review round, each CI round and each hand, the time
-('at') of the hands that come from a message, and 'excluded_as_ai' (events that a
+('at') of the hands, and 'excluded_as_ai' (events that a
 record of the AI operations file says the assistant did on the owner's account;
 they are not hands).
 
@@ -48,32 +51,36 @@ request made by the Revert button of GitHub) and the later contracts that point 
 'fixes_pr' ('fixes'). Only times are given: the window in which a later record counts is
 applied by the reader.
 
-The JSON output starts with "schema_version" (an integer, 3 now), then
+The JSON output starts with "schema_version" (an integer, 4 now), then
 "rules_version" (the version of the counting rule of count_hands). Every field,
 how ids and roles are made and the rules for raising the versions are in
 docs/factory/stage7-metrics.md.
 
-Counting rules for the hands (count_hands() below is the whole rule):
+Counting rules (count_hands() below is the whole rule):
 
-  - on GitHub, by the 'approver' of the registry: each 'approved' label, each
-    approval of a pull request, each merge, each push to a contract branch
+  - the hands are the writing operations that stay on GitHub in the name of the
+    'approver' of the registry, each one counted once: each 'approved' label,
+    each approval of a pull request, each merge, each push to a contract branch
     ctr-<issue>-*, each review that is not an approval, each close of a pull
     request without a merge, and each close of the issue that did not come
-    with a merge. Every one of them is one hand: an approval and a merge made
-    together are two. The requests made to the owner are not hands; they are
-    counted apart (see 'requests' below).
-  - outside GitHub (messages of the owner's side in the inbox): which message
-    did what for which contract is not recorded by any machine field, so it is
-    read from a ledger written by a person (--ledger). A message that only
-    makes the contract be filed ('origin' without 'answers') is not counted; a
-    message that does so and also answers a question ('origin' with 'answers')
-    is counted. 'decision', 'sendback', 'screen', 'sudo' and 'other' are
-    counted. One message is one hand for each contract it touches, so a message
-    that answers two contracts counts once in each. 'boundary' is listed and
-    not counted. 'base' (work that belongs to no contract) is ignored.
+    with a merge. 'approved', the approval and the merge are the usual path, not
+    the whole list. An approval and a merge made together are two. The requests
+    made to the owner and the messages of the owner are not hands; they are
+    counted apart ('requests' below, 'owner_messages' below).
+  - the messages of the owner's side in the inbox are counted in 'owner_messages',
+    not in the hands: which message did what for which contract is not recorded
+    by any machine field, so it is read from a ledger written by a person
+    (--ledger). A message that only makes the contract be filed ('origin'
+    without 'answers') is not counted; a message that does so and also answers a
+    question ('origin' with 'answers') is counted. 'decision', 'sendback',
+    'screen', 'sudo' and 'other' are counted. One message is counted once for each
+    contract it touches, so a message that answers two contracts counts once in
+    each. 'boundary' is listed and not counted. 'base' (work that belongs to no
+    contract) is ignored.
   - without a ledger that covers the contract, or when a later message of the
-    owner's side is not classified in it, the hands are '?' and only the part
-    seen on GitHub is shown (the lower bound).
+    owner's side is not classified in it, 'owner_messages' is '?' and only the
+    messages the ledger classified are shown (the lower bound). The hands do not
+    depend on the ledger.
 
 Ledger (YAML):
 
@@ -144,8 +151,8 @@ GH_FACTORY = os.path.join(SCRIPT_DIR, "gh-factory")
 JST = datetime.timezone(datetime.timedelta(hours=9))
 API_TIMEOUT_SECONDS = 120
 
-SCHEMA_VERSION = 3  # raise it by the rules in docs/factory/stage7-metrics.md
-RULES_VERSION = 2  # raise it when count_hands() changes what it counts, skips or merges (same document)
+SCHEMA_VERSION = 4  # raise it by the rules in docs/factory/stage7-metrics.md
+RULES_VERSION = 3  # raise it when count_hands() changes what it counts, skips or merges (same document)
 UNKNOWN = "?"
 UNKNOWN_START = "不明"  # a start value that could not be read (see the 'start' item)
 START_RECORD_VERSION = 1
@@ -269,7 +276,8 @@ def stamp_or_unknown(value):
 
 # ---------------------------------------------------------- the counting rule
 def count_hands(contract, github_events, message_entries):
-    """Count the hands of one contract. Pure: reads nothing, changes nothing.
+    """Count the hands (GitHub) and the owner's messages (inbox) of one contract. Pure: reads
+    nothing, changes nothing. The two are never added together.
 
     contract         issue number (int)
     github_events    [{'kind': one of GITHUB_KINDS, 'at': ISO time, 'ref': str,
@@ -281,10 +289,11 @@ def count_hands(contract, github_events, message_entries):
                        UNKNOWN_START when it is not given)}]
                      may name other contracts as well; they are passed over
 
-    Returns {'total': int, 'hands': [...], 'not_counted': [...], 'boundary': [...]}
+    Returns {'total': int, 'hands': [...] (GitHub only), 'messages_total': int, 'messages': [...],
+             'not_counted': [...], 'boundary': [...]}  (the last three are about the messages)
     The rules_version (RULES_VERSION) is the version of this function's rule.
     """
-    hands, not_counted, boundary = [], [], []
+    hands, messages, not_counted, boundary = [], [], [], []
 
     # every operation that GitHub records is one hand: nothing is merged into another
     items = []
@@ -322,8 +331,8 @@ def count_hands(contract, github_events, message_entries):
         if counted:
             kinds = [e["action"] + ("(answers a question)" if e["action"] == "origin" else "")
                      for e in counted]
-            hands.append({"at": stamp_or_unknown(next((e.get("at") for e in counted if e.get("at")), None)),
-                          "kind": "+".join(kinds), "source": "message", "ref": message_id})
+            messages.append({"at": stamp_or_unknown(next((e.get("at") for e in counted if e.get("at")), None)),
+                             "kind": "+".join(kinds), "source": "message", "ref": message_id})
         elif edge:
             boundary.append({"ref": message_id, "note": edge[0].get("note", "")})
         else:
@@ -331,7 +340,9 @@ def count_hands(contract, github_events, message_entries):
                                 "why": "only made the contract be filed (answers no question)"})
 
     hands.sort(key=lambda h: (h["at"], h["ref"]))
-    return {"total": len(hands), "hands": hands, "not_counted": not_counted, "boundary": boundary}
+    messages.sort(key=lambda m: (m["at"], m["ref"]))
+    return {"total": len(hands), "hands": hands, "messages_total": len(messages), "messages": messages,
+            "not_counted": not_counted, "boundary": boundary}
 
 
 # ------------------------------------------------------------------- GitHub
@@ -674,6 +685,8 @@ def mentions(content, repo_name, numbers):
 
 # ------------------------------------------------------------- the 4 values
 def hands_value(found, config, ledger, messages, broken, ids, operations):
+    """The hands (GitHub operations) and, apart from them, the messages of the owner's side.
+    Returns (hands block, owner_messages block). The hands do not depend on the ledger or the inbox."""
     number = found["issue"]["number"]
     events = github_events_of(found, config["approver"], ids)
     # events that a record says the assistant did on the owner's account are not hands
@@ -691,8 +704,10 @@ def hands_value(found, config, ledger, messages, broken, ids, operations):
     result = count_hands(number, events, entries)
     for hand in result["hands"]:
         hand["id"] = ids.make("hand", number, hand["source"], hand["kind"], hand["at"], hand["ref"])
-    result["excluded_as_ai"] = excluded
-    result["github_only"] = sum(1 for h in result["hands"] if h["source"] == "github")
+    for message in result["messages"]:
+        message["id"] = ids.make("owner_message", number, message["kind"], message["at"], message["ref"])
+    hands = {"value": result["total"], "total": result["total"], "hands": result["hands"],
+             "excluded_as_ai": excluded, "missing": []}
     missing = []
     numbers = [number] + [p["number"] for p in found["pulls"]]
     repo_name = config["repo"].split("/")[1]
@@ -711,10 +726,11 @@ def hands_value(found, config, ledger, messages, broken, ids, operations):
             and (end is None or m["at"] <= end or mentions(m["content"], repo_name, numbers)))
         if later:
             missing.append("messages newer than the ledger are not classified: %s" % ", ".join(later))
-    result["counted_so_far"] = result["total"]
-    result["value"] = UNKNOWN if missing else result["total"]
-    result["missing"] = missing
-    return result
+    owner_messages = {"value": UNKNOWN if missing else result["messages_total"],
+                      "total": result["messages_total"], "counted_so_far": result["messages_total"],
+                      "messages": result["messages"], "not_counted": result["not_counted"],
+                      "boundary": result["boundary"], "missing": missing}
+    return hands, owner_messages
 
 
 def duration_value(found, now):
@@ -1447,6 +1463,7 @@ def measure(args):
     for number in args.issues:
         found = fetch_contract(github, number, pulls, activity)
         ids = Ids(args.project)
+        hands, owner_messages = hands_value(found, config, ledger, messages, broken, ids, operations)
         notes = []
         for p in found["pulls"]:
             closes = [int(n) for n in re.findall(r"(?i)\bcloses #(\d+)", p.get("body") or "")]
@@ -1457,12 +1474,13 @@ def measure(args):
             "issue": number,
             "title": found["issue"].get("title", ""),
             "pulls": [p["number"] for p in found["pulls"]],
-            "hands": hands_value(found, config, ledger, messages, broken, ids, operations),
+            "hands": hands,
             "duration": duration_value(found, now),
             "reviews": reviews_value(found, root, args.project, config["approver"], ids),
             "ci": ci_value(found, required, why_unknown, ids),
             "launches": launches_value(found, root, args.project),
             "requests": requests_value(found, args.project, decisions, now),
+            "owner_messages": owner_messages,
             "start": start_value(root, args.project, number),
             "merged_pulls": merged_pulls_value(found, config, pulls, dark_by_pr, dark_state, issues, issues_why,
                                                rules_history, github, args.project, rules_at),
@@ -1516,12 +1534,12 @@ def render(result):
     for c in result["contracts"]:
         h, d, r, l = c["hands"], c["duration"], c["reviews"], c["launches"]
         hands = str(h["value"])
-        if h["value"] == UNKNOWN:
-            hands += " (%d seen on GitHub%s)" % (
-                h["github_only"],
-                ", %d counted so far" % h["counted_so_far"] if h["counted_so_far"] != h["github_only"] else "")
-        elif h["boundary"]:
-            hands += " (+%d on the boundary, not counted)" % len(h["boundary"])
+        m = c["owner_messages"]
+        owner_messages = str(m["value"])
+        if m["value"] == UNKNOWN:
+            owner_messages += " (%d counted so far)" % m["counted_so_far"]
+        elif m["boundary"]:
+            owner_messages += " (+%d on the boundary, not counted)" % len(m["boundary"])
         took = "%s min" % d["minutes"]
         if d["state"] != "merged":
             took = "%s: %s min as of %s" % (d["state"], d["minutes"], d["end"])
@@ -1540,9 +1558,9 @@ def render(result):
         if q["value"] == UNKNOWN_START:
             requests += " (%d so far)" % q["counted_so_far"]
         rows.append(("#%d" % c["issue"], ",".join("#%d" % n for n in c["pulls"]) or "-", hands, took,
-                     verdicts, launches, requests))
+                     verdicts, launches, requests, owner_messages))
     out.append(table(["contract", "PR", "1 hands", "2 duration", "3 AI review (verdict/outcome)",
-                      "4 launches", "requests (apart)"], rows))
+                      "4 launches", "requests (apart)", "owner messages (apart)"], rows))
     for c in result["contracts"]:
         h, d = c["hands"], c["duration"]
         out.append("## contract #%d %s\n" % (c["issue"], c["title"]))
@@ -1553,9 +1571,15 @@ def render(result):
         for x in h["excluded_as_ai"]:
             out.append("- excluded as done by the AI on the owner's account: %s %s %s (%s, record %s, basis %s)"
                        % (x["kind"], x["at"], x["ref"], x["id"], x["operation_id"], x["basis"]))
-        for x in h["not_counted"]:
+        m = c["owner_messages"]
+        if m["messages"]:
+            out.append("")
+            out.append(table(["owner message", "kind", "seen in", "reference", "id"],
+                             [(i, x["kind"], "%s %s" % (x["source"], x["at"]), x["ref"], x["id"])
+                              for i, x in enumerate(m["messages"], 1)]))
+        for x in m["not_counted"]:
             out.append("- not counted: %s (%s)" % (x["ref"], x["why"]))
-        for x in h["boundary"]:
+        for x in m["boundary"]:
             out.append("- boundary, not counted: %s (%s)" % (x["ref"], x["note"]))
         out.append("- duration: %s, issue created %s, end %s" % (d["state"], d["issue_created"], d["end"]))
         for m in c["merged_pulls"]:
@@ -1596,7 +1620,7 @@ def render(result):
         for x in c["requests"]["entries"]:
             out.append("- request: %s %s%s" % (x["id"], x["at"], " (closed by a later request)" if x["superseded"] else ""))
         out.append("- start: %s" % start_line(c["start"]))
-        for key in ("hands", "reviews", "ci", "launches", "requests", "start"):
+        for key in ("hands", "owner_messages", "reviews", "ci", "launches", "requests", "start"):
             for why in c[key]["missing"]:
                 out.append("- ? %s: %s" % (key, why))
         for note in c["notes"]:

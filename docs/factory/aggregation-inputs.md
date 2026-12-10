@@ -12,7 +12,7 @@ lives, what it looks like, and whether git tracks it.
 | 4 | start of the measurement period | `config/metrics_period.yaml` | yes |
 | 5 | decisions in the lord report ledger | `queue/lord_reports.yaml` | no |
 | 6 | log of operations by the screen assistant | `queue/metrics/ai_operations.yaml` | no |
-| 7 | requests made to the owner | `requests` of each contract in the measurement output (from input 5) | no |
+| 7 | operations, requests and messages of the owner | `hands`, `requests` and `owner_messages` of each contract in the measurement output (from input 5 and the message ledger given with `--ledger`) | no |
 
 ## 1. Improvement records
 
@@ -154,17 +154,25 @@ the owner.
   machine cannot find such a gap. A person has to compare this log with the replies in
   the owner's inbox.
 
-## 7. Requests made to the owner (counted apart from the owner's operations)
+## 7. Operations, requests and messages of the owner (three numbers, never added together)
 
-Two different numbers are kept for each contract and never added together:
+Three different numbers are kept for each contract and never added together:
 
-- **Operations**: what the owner did on GitHub and GitHub keeps: each `approved`
-  label, each approval of a pull request, each merge (and the other kinds listed in
-  `docs/factory/stage7-metrics.md`). Each one is one operation, however close in time
+- **Operations**: every writing operation that GitHub keeps in the owner's name, each
+  one counted once: each `approved` label, each approval of a pull request, each merge,
+  each push to a contract branch, each review that is not an approval and each close of
+  a pull request without a merge. The `approved` label, the approval and the merge are
+  the usual path, not the whole list. Each one is one operation, however close in time
   to another. This is the `hands` block of the measurement output.
 - **Requests**: how many times the owner was called on to act on the contract. This is
   the `requests` block of the same output. It is not an operation: the owner may need
   one request to do three operations, or two requests to do one.
+- **Messages**: how many messages of the owner's side in the inbox touched the
+  contract, as a person classified them in the ledger of messages (`--ledger`). This is
+  the `owner_messages` block. A message is not an operation on GitHub and it is not a
+  request; it is the owner's reply, send-back or instruction. It is `"?"` when the
+  ledger does not cover the contract or an inbox record cannot be read, and that never
+  turns the operations into `"?"`.
 
 How requests are counted:
 
@@ -185,6 +193,8 @@ How requests are counted:
   ledger (for example a message typed straight into the owner's chat) is not seen. A
   decision whose `contracts` names the wrong contract is counted for the wrong one; the
   tool cannot check that.
-- Use by the aggregation tool: read `requests.value` per contract, next to
-  `hands.value`. A product-level figure is the sum over its contracts; a contract with
-  `"不明"` makes that sum a lower bound, not a number.
+- Use by the aggregation tool: read `hands.value`, `requests.value` and
+  `owner_messages.value` per contract, side by side. A product-level figure is the sum
+  over its contracts; a contract with `"不明"` or `"?"` makes that sum a lower bound, not
+  a number. The figure that is compared with the target of operations per contract is
+  `hands.value` alone.
