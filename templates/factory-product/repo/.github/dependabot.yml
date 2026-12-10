@@ -1,8 +1,8 @@
-# Version updates run monthly. The minor and patch updates of each package ecosystem arrive as one pull request.
-# A major update is not in the group: it arrives as one pull request per package.
+# Version updates run monthly. The minor and patch updates of each package ecosystem arrive as one pull request;
+# each major update arrives as its own pull request.
 # https://docs.github.com/en/code-security/reference/supply-chain-security/dependabot-options-reference#groups--
 #
-# Dependabot's pull requests are not merged: each update is filed again as a contract (docs/factory/dependency-updates.md).
+# Dependabot's pull requests are not merged: each update is filed again as a contract, and its pull request is closed.
 # The groups and the cooldown below apply to version updates only, not to security updates.
 # Docker and Docker Compose have no security updates: a vulnerable image is found by the image scan
 # (scripts/ci/scan-images.sh) and fixed by a change.
@@ -47,8 +47,8 @@ updates:
   #     npm:
   #       patterns: ["*"]
   #       update-types: ["minor", "patch"]
+  #   # The major of @types/node follows the Node version of the product: it goes up in the contract that raises Node.
   #   ignore:
-  #     # The type package follows the Node version of the product: raise it together with Node, in one contract.
   #     - dependency-name: "@types/node"
   #       update-types: ["version-update:semver-major"]
   #
