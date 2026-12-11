@@ -107,10 +107,11 @@ bash scripts/factory/schedule-daily --resume   # 止めの印を戻す(終わっ
 | 種類 | 見るもの |
 |------|---------|
 | `loop-down` | 待ち手の process が居ない(pid が古い)・`stop` が `stop` |
-| `loop-hung` | 待ち手は居るが heartbeat が 20 分(`SCHEDULE_GUARD_HUNG_SEC`)より古い |
-| `no-run-today:<id>` | その製品の読む刻(欄の刻か 07:30)+ 猶予 2 時間(`SCHEDULE_GUARD_GRACE_MIN`・既定 120)を過ぎても、その製品の今日の印が無い(登録簿が読めぬ時は `no-run-today`・07:30) |
+| `loop-hung` | 待ち手は居るが heartbeat が 20 分(`SCHEDULE_GUARD_HUNG_SEC`)より古い。heartbeat が `loop.pid` より古い時は「この起動はまだ 1 周も回しておらぬ」と読み、鳴らさぬ(待ち手は heartbeat を `loop.pid` より先に書く) |
+| `no-run-today:<id>` | その製品の読む刻(欄の刻か 07:30)+ 猶予 2 時間(`SCHEDULE_GUARD_GRACE_MIN`・既定 120)を過ぎても、その製品の今日の印が無い(登録簿が読めぬ時は `no-run-today`・07:30)。待ち手が起きてから 20 分(`SCHEDULE_GUARD_CATCHUP_SEC`・既定 1200)の間は鳴らさぬ=夕方や夜の出陣では、待ち手の最初の周期の追い走りが印を付けるのを待つ。`run-failed` はこの間も鳴る |
 | `run-failed:<id>` | その製品の今日の走りの終了コードが 0・1 以外。**3 = 読み手が自分の ntfy を送れなんだ**ことも名指しで知らせる |
 
+- 待ち手の側の `check_guard`(見張りが居らぬ知らせ)は、`guard.pid` が待ち手の起動より古い間(起動から `SCHEDULE_DAILY_GUARD_WAIT_SEC`・既定 120 秒まで)は見送る=新しい見張りが pid を書く前の照らしを誤って鳴らさぬ。起動より後に書かれた pid が死んでおれば今までどおり鳴る。
 - 知らせが送れなんだ時は欠けを `ALERT` に残し、30 分後(`SCHEDULE_GUARD_RETRY_MIN`)に再び送る。欠けが直れば `ALERT` は消える。
 - `ALERT` の中身は欠けの種類・初めて見た刻・字だけ。秘匿値は書かぬ。
 - 見張りの死は、待ち手が見る(`guard.pid` が残っておるのに process が居らねば、07:30 以後に 1 日 1 通)。**互いに見合う**ゆえ、どちらか一方だけが死んでも殿に届く。

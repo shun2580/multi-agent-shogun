@@ -38,6 +38,9 @@
 #   SCHEDULE_DAILY_TIMEOUT   seconds the reader may run                 (default 300)
 #   SCHEDULE_DAILY_NTFY      command that sends one notice, text as $1  (default: bash scripts/ntfy.sh)
 #   SCHEDULE_DAILY_NOW       fake clock "YYYY-MM-DD HH:MM" (tests only)
+#   SCHEDULE_DAILY_GUARD_WAIT_SEC  seconds after this loop's start during which a guard.pid older than the
+#                            loop's own start is not called stale: a new guard has not written its pid yet
+#                            (default 120; after that a guard that is really gone is told once a day)
 #
 # The reader's own exit codes (scripts/factory/schedule-watch): 0 = all green, 1 = at least one
 # product is not green (the reader told the owner or kept quiet because it told already today).
@@ -67,14 +70,15 @@ TIMES_CMD="${SCHEDULE_DAILY_TIMES:-$ROOT/scripts/factory/schedule-watch}"
 STATE="${SCHEDULE_DAILY_STATE:-$ROOT/logs/schedule_daily}"
 INTERVAL="${SCHEDULE_DAILY_INTERVAL:-60}"
 RTIMEOUT="${SCHEDULE_DAILY_TIMEOUT:-300}"
+GUARD_WAIT="${SCHEDULE_DAILY_GUARD_WAIT_SEC:-120}"
 LOG="$STATE/schedule_daily.log"
 
 case "$TIME" in
     [0-2][0-9]:[0-5][0-9]) ;;
     *) echo "schedule-daily: SCHEDULE_DAILY_TIME must be HH:MM, got '$TIME'" >&2; exit 2 ;;
 esac
-case "$INTERVAL$RTIMEOUT" in
-    *[!0-9]*) echo "schedule-daily: interval and timeout must be whole seconds" >&2; exit 2 ;;
+case "$INTERVAL$RTIMEOUT$GUARD_WAIT" in
+    *[!0-9]*) echo "schedule-daily: interval, timeout and guard wait must be whole seconds" >&2; exit 2 ;;
 esac
 TARGET=$((10#${TIME%:*} * 100 + 10#${TIME#*:}))
 hhmm() { printf '%s\n' "$((10#${1%:*} * 100 + 10#${1#*:}))"; }
@@ -175,11 +179,23 @@ guard_alive() {
     case "$pid" in ''|*[!0-9]*) return 1 ;; esac
     [ -r "/proc/$pid/cmdline" ] && tr '\0' ' ' < "/proc/$pid/cmdline" | grep -q 'schedule-guard'
 }
+# cmd_449 (B3): the camp starts this loop BEFORE the guard. A guard.pid left from the last session
+# (WSL was shut down) is older than this loop's own start until the new guard writes its pid. So for a
+# short while after this loop's start such a pid is "the new guard is not up yet", not "the guard is gone".
+# Once the wait has passed (or when the pid is newer than this loop's start) a dead guard is told as before.
+guard_not_up_yet() {
+    [ -f "$STATE/loop.pid" ] || return 1
+    [ "$STATE/guard.pid" -ot "$STATE/loop.pid" ] || return 1
+    local started
+    started="$(stat -c %Y "$STATE/loop.pid" 2>/dev/null || echo 0)"
+    [ $(( $(date +%s) - started )) -lt "$GUARD_WAIT" ]
+}
 check_guard() {
     local today="$1" hm="$2"
     [ -f "$STATE/guard.pid" ] || return 0
     [ "$hm" -ge "$TARGET" ] || return 0
     guard_alive && return 0
+    guard_not_up_yet && return 0
     [ "$(cat "$STATE/guard_missing_notified" 2>/dev/null || true)" = "$today" ] && return 0
     printf '%s\n' "$today" > "$STATE/guard_missing_notified"
     log "the guard process is gone (guard.pid is stale)"
@@ -231,6 +247,10 @@ case "${1:---loop}" in
         exec 9>"$STATE/daemon.lock"
         if ! flock -n 9; then exit 0; fi
         printf 'run\n' > "$STATE/stop"   # starting a loop is the wish to run: clear an old stop request
+        # cmd_449 (B2): the heartbeat is written BEFORE loop.pid. The guard reads a heartbeat older than
+        # loop.pid as "this loop has not made a cycle yet"; written the other way round, a look between the
+        # two writes found the previous run's heartbeat (always old) beside a live pid and told "hung".
+        date +%s > "$STATE/heartbeat"
         printf '%s\n' "$$" > "$STATE/loop.pid"
         log "loop started pid=$$ default_time=$TIME interval=${INTERVAL}s"
         while true; do

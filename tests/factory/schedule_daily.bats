@@ -306,3 +306,61 @@ ran() { cat "$BASE/runs" 2>/dev/null | tr '\n' ';'; }
     ! grep -rq "topic-should-never-appear" "$SCHEDULE_DAILY_STATE"
     ! grep -rq "example-owner" "$SCHEDULE_DAILY_STATE"
 }
+
+
+# ---- cmd_449 (B2, B3): the time-keeper's start ----
+
+@test "cmd_449 B2: the loop writes its heartbeat BEFORE loop.pid (a FIFO in the heartbeat's place holds the loop back)" {
+    mkdir -p "$SCHEDULE_DAILY_STATE"
+    mkfifo "$SCHEDULE_DAILY_STATE/heartbeat"
+    SCHEDULE_DAILY_NOW="2026-12-07 08:00" "$TOOL" --loop &
+    LOOP1=$!
+    sleep 1
+    [ ! -e "$SCHEDULE_DAILY_STATE/loop.pid" ]            # still blocked on the heartbeat: loop.pid is not written yet
+    timeout 5 cat "$SCHEDULE_DAILY_STATE/heartbeat" > /dev/null
+    sleep 1
+    [ "$(cat "$SCHEDULE_DAILY_STATE/loop.pid")" = "$LOOP1" ]
+    "$TOOL" --stop
+    # the next cycle may block on the FIFO again: read it until the loop has seen the stop file and ended
+    for _ in 1 2 3 4 5 6; do
+        ps -p "$LOOP1" >/dev/null 2>&1 || break
+        timeout 2 cat "$SCHEDULE_DAILY_STATE/heartbeat" > /dev/null || true
+    done
+    wait "$LOOP1"
+}
+
+@test "cmd_449 B3: a guard.pid left by the last session is not 'the guard is gone' while the new guard is still starting" {
+    export SCHEDULE_DAILY_GUARD_WAIT_SEC=4
+    mkdir -p "$SCHEDULE_DAILY_STATE"
+    echo 999999 > "$SCHEDULE_DAILY_STATE/guard.pid"
+    touch -d "@$(( $(date +%s) - 3600 ))" "$SCHEDULE_DAILY_STATE/guard.pid"      # from before this loop's start
+    SCHEDULE_DAILY_NOW="2026-12-07 08:00" "$TOOL" --loop &
+    LOOP1=$!
+    sleep 2.5                                             # first ticks: inside the wait
+    [ "$(notices)" = "0" ]
+    sleep 4                                               # past the wait: the guard really is not there
+    [ "$(notices)" = "1" ]
+    grep -q 'schedule-guard, which watches' "$BASE/notices"
+    sleep 2
+    [ "$(notices)" = "1" ]                                # told once a day
+    "$TOOL" --stop
+    wait "$LOOP1"
+}
+
+@test "cmd_449 B3: a guard.pid written after this loop started and then dead is told at once (a guard that really died)" {
+    export SCHEDULE_DAILY_GUARD_WAIT_SEC=60
+    SCHEDULE_DAILY_NOW="2026-12-07 08:00" "$TOOL" --loop &
+    LOOP1=$!
+    sleep 1.5
+    echo 999999 > "$SCHEDULE_DAILY_STATE/guard.pid"       # newer than loop.pid, nothing lives behind it
+    sleep 2.5
+    [ "$(notices)" = "1" ]
+    grep -q 'schedule-guard, which watches' "$BASE/notices"
+    "$TOOL" --stop
+    wait "$LOOP1"
+}
+
+@test "cmd_449 B3: the settings of the wait are checked" {
+    SCHEDULE_DAILY_GUARD_WAIT_SEC=x run "$TOOL" --tick
+    [ "$status" -eq 2 ]
+}

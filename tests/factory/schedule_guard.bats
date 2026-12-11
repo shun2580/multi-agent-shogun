@@ -32,6 +32,10 @@ setup() {
     export SCHEDULE_GUARD_WAIT_SEC=0
     export SCHEDULE_GUARD_FIRST_DELAY=0
     export SCHEDULE_GUARD_INTERVAL=1
+    # cmd_449: the older tests look at a loop that started seconds ago and mean "a loop that has been running";
+    # they switch the two settle-in waits off. The tests of the waits themselves set them (see "cmd_449" below).
+    export SCHEDULE_GUARD_CATCHUP_SEC=0
+    export SCHEDULE_DAILY_GUARD_WAIT_SEC=0
 
     cat > "$BASE/reader" <<EOF
 #!/usr/bin/env bash
@@ -169,7 +173,6 @@ end_loop() {
 
 @test "an alive loop that stopped ticking (old heartbeat) is told as hung" {
     healthy_loop
-    echo 1000 > "$SCHEDULE_DAILY_STATE/heartbeat"
     # the loop rewrites the heartbeat every second: end it first so the old value stays, keep loop.pid alive via a stand-in
     end_loop
     mkdir -p "$BASE/standin"
@@ -178,7 +181,9 @@ end_loop() {
     "$BASE/standin/schedule-daily" --loop &
     STANDIN=$!
     echo "$STANDIN" > "$SCHEDULE_DAILY_STATE/loop.pid"
-    echo 1000 > "$SCHEDULE_DAILY_STATE/heartbeat"
+    # cmd_449: a loop that made at least one cycle (heartbeat newer than its loop.pid) and then stopped ticking
+    touch -d "@$(( $(date +%s) - 4000 ))" "$SCHEDULE_DAILY_STATE/loop.pid"
+    echo "$(( $(date +%s) - 3000 ))" > "$SCHEDULE_DAILY_STATE/heartbeat"
     printf 'run\n' > "$SCHEDULE_DAILY_STATE/stop"
     SCHEDULE_DAILY_NOW="2026-12-07 08:05" "$GUARD" --check
     grep -q 'is alive but has not ticked' "$BASE/notices"
@@ -397,4 +402,115 @@ registry_of() {
     [ "$(notices)" = "1" ]
     grep -q 'no run of the morning reader today (2026-12-07)' "$BASE/notices"
     end_loop
+}
+
+
+# ---- cmd_449 (B1, B2): the guard and a time-keeper that was started late (the camp was down at the reading time) ----
+# These use the real waits (the setup switched them off for the older tests above). The clock is faked
+# for the day and the minute; the age of loop.pid and of the heartbeat is the real clock (touch -d).
+
+# a stand-in for a live time-keeper (its command line carries "schedule-daily"); STANDIN is its pid
+standin_loop() {
+    mkdir -p "$BASE/standin"
+    printf '#!/usr/bin/env bash\nsleep %s\n' "${1:-6}" > "$BASE/standin/schedule-daily"
+    chmod +x "$BASE/standin/schedule-daily"
+    "$BASE/standin/schedule-daily" --loop &
+    STANDIN=$!
+    mkdir -p "$SCHEDULE_DAILY_STATE"
+    echo "$STANDIN" > "$SCHEDULE_DAILY_STATE/loop.pid"
+    printf 'run\n' > "$SCHEDULE_DAILY_STATE/stop"
+}
+ago() { echo "@$(( $(date +%s) - $1 ))"; }
+
+@test "cmd_449 B1: an evening departure (yesterday's marks, the catch-up run not made yet): the departure look and the checks stay silent, and nothing is left behind" {
+    export SCHEDULE_GUARD_CATCHUP_SEC=1200
+    registry_of peak:13:30 plain:13:30
+    mkdir -p "$SCHEDULE_DAILY_STATE"
+    echo 2026-12-06 > "$SCHEDULE_DAILY_STATE/last_run_date.peak"
+    echo 2026-12-06 > "$SCHEDULE_DAILY_STATE/last_run_date.plain"
+    echo 2026-12-06 > "$SCHEDULE_DAILY_STATE/last_run_date"
+    # a slow reader: the loop is on its first tick (the catch-up) while the guard looks
+    printf '#!/usr/bin/env bash\nsleep 3\necho run >> "%s/runs"\n' "$BASE" > "$BASE/reader"
+    SCHEDULE_DAILY_NOW="2026-12-07 18:00" "$DAILY" --loop &
+    LOOP_PID=$!
+    sleep 1.5
+    [ "$(cat "$SCHEDULE_DAILY_STATE/last_run_date.peak")" = "2026-12-06" ]      # the marks are not made yet
+    SCHEDULE_DAILY_NOW="2026-12-07 18:00" "$GUARD" --at-start
+    SCHEDULE_DAILY_NOW="2026-12-07 18:00" "$GUARD" --check
+    [ "$(notices)" = "0" ]
+    sleep 7                                                                       # two products, 3 s each
+    [ "$(cat "$SCHEDULE_DAILY_STATE/last_run_date.peak")" = "2026-12-07" ]
+    [ "$(cat "$SCHEDULE_DAILY_STATE/last_run_date.plain")" = "2026-12-07" ]
+    SCHEDULE_DAILY_NOW="2026-12-07 18:05" "$GUARD" --check
+    [ "$(notices)" = "0" ]
+    [ ! -e "$SCHEDULE_DAILY_STATE/ALERT" ]
+    end_loop
+}
+
+@test "cmd_449 B1: the catch-up run itself failing is still told at once (run-failed is not held back)" {
+    export SCHEDULE_GUARD_CATCHUP_SEC=1200
+    registry_of peak:13:30
+    echo 2 > "$BASE/reader_rc"
+    mkdir -p "$SCHEDULE_DAILY_STATE"
+    echo 2026-12-06 > "$SCHEDULE_DAILY_STATE/last_run_date.peak"
+    touch "$BASE/ntfy_fail"                  # the time-keeper's own notice is not sent: only the guard's is counted
+    SCHEDULE_DAILY_NOW="2026-12-07 18:00" "$DAILY" --loop &
+    LOOP_PID=$!
+    sleep 2.5
+    rm -f "$BASE/ntfy_fail"
+    SCHEDULE_DAILY_NOW="2026-12-07 18:00" "$GUARD" --at-start
+    [ "$(notices)" = "1" ]
+    grep -q "today's run of the reader for peak failed (exit 2)" "$BASE/notices"
+    end_loop
+}
+
+@test "cmd_449 B1: a catch-up that really never makes a mark is told once the catch-up wait has passed" {
+    export SCHEDULE_GUARD_CATCHUP_SEC=1200
+    registry_of peak:13:30
+    chmod -x "$BASE/reader"                  # the reader cannot start: the loop logs it and stamps nothing
+    mkdir -p "$SCHEDULE_DAILY_STATE"
+    echo 2026-12-06 > "$SCHEDULE_DAILY_STATE/last_run_date.peak"
+    SCHEDULE_DAILY_NOW="2026-12-07 18:00" "$DAILY" --loop &
+    LOOP_PID=$!
+    sleep 2.5
+    SCHEDULE_DAILY_NOW="2026-12-07 18:00" "$GUARD" --check
+    [ "$(notices)" = "0" ]                   # inside the wait: the catch-up may still be coming
+    touch -d "$(ago 1800)" "$SCHEDULE_DAILY_STATE/loop.pid"       # the loop has now been up for 30 minutes
+    SCHEDULE_DAILY_NOW="2026-12-07 18:30" "$GUARD" --check
+    [ "$(notices)" = "1" ]
+    grep -q 'no run of the reader for peak today (2026-12-07)' "$BASE/notices"
+    end_loop
+}
+
+@test "cmd_449 B1: a loop that has run all day with no mark is told as before (the wait only covers a young loop)" {
+    export SCHEDULE_GUARD_CATCHUP_SEC=1200
+    standin_loop 5
+    touch -d "$(ago 50000)" "$SCHEDULE_DAILY_STATE/loop.pid"
+    echo "$(date +%s)" > "$SCHEDULE_DAILY_STATE/heartbeat"
+    echo 2026-12-06 > "$SCHEDULE_DAILY_STATE/last_run_date"
+    SCHEDULE_DAILY_NOW="2026-12-07 09:30" "$GUARD" --check
+    [ "$(notices)" = "1" ]
+    grep -q 'no run of the morning reader today (2026-12-07)' "$BASE/notices"
+    wait "$STANDIN" 2>/dev/null || true
+}
+
+@test "cmd_449 B2: a restart overnight (this loop's pid is new, the heartbeat is the previous run's) is not told as hung" {
+    standin_loop 5
+    echo "$(( $(date +%s) - 32400 ))" > "$SCHEDULE_DAILY_STATE/heartbeat"      # nine hours old: the camp was down
+    echo 2026-12-07 > "$SCHEDULE_DAILY_STATE/last_run_date"
+    SCHEDULE_DAILY_NOW="2026-12-07 08:05" "$GUARD" --check
+    [ "$(notices)" = "0" ]
+    [ ! -e "$SCHEDULE_DAILY_STATE/ALERT" ]
+    wait "$STANDIN" 2>/dev/null || true
+}
+
+@test "cmd_449 B2: a loop whose cycle really stopped is told as hung, also across midnight" {
+    standin_loop 5
+    touch -d "$(ago 40000)" "$SCHEDULE_DAILY_STATE/loop.pid"                  # up since last evening
+    echo "$(( $(date +%s) - 28800 ))" > "$SCHEDULE_DAILY_STATE/heartbeat"     # last ticked 8 hours ago
+    echo 2026-12-07 > "$SCHEDULE_DAILY_STATE/last_run_date"
+    SCHEDULE_DAILY_NOW="2026-12-08 02:00" "$GUARD" --check
+    [ "$(notices)" = "1" ]
+    grep -q 'is alive but has not ticked for 288' "$BASE/notices"
+    wait "$STANDIN" 2>/dev/null || true
 }

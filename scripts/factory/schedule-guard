@@ -45,6 +45,9 @@
 #   SCHEDULE_GUARD_INTERVAL   seconds between checks of the loop            (default 300)
 #   SCHEDULE_GUARD_RETRY_MIN  minutes before retrying a notice that failed  (default 30)
 #   SCHEDULE_GUARD_WAIT_SEC   --at-start waits this long for a just-started time-keeper (default 5)
+#   SCHEDULE_GUARD_CATCHUP_SEC  seconds after the time-keeper's start during which "no run today" is not told:
+#                             its first tick is the catch-up run (it makes today's mark when it ends); the camp
+#                             looks at departure before that has ended (default 1200)
 #   SCHEDULE_GUARD_FIRST_DELAY  the loop waits this long before its first check   (default 10)
 #   SCHEDULE_GUARD_NTFY       command that sends one notice, text as $1      (default: bash scripts/ntfy.sh)
 #
@@ -61,6 +64,7 @@ TIMES_CMD="${SCHEDULE_DAILY_TIMES:-$ROOT/scripts/factory/schedule-watch}"
 STATE="${SCHEDULE_DAILY_STATE:-$ROOT/logs/schedule_daily}"
 GRACE_MIN="${SCHEDULE_GUARD_GRACE_MIN:-120}"
 HUNG_SEC="${SCHEDULE_GUARD_HUNG_SEC:-1200}"
+CATCHUP_SEC="${SCHEDULE_GUARD_CATCHUP_SEC:-1200}"
 INTERVAL="${SCHEDULE_GUARD_INTERVAL:-300}"
 RETRY_MIN="${SCHEDULE_GUARD_RETRY_MIN:-30}"
 LOG="$STATE/schedule_guard.log"
@@ -69,8 +73,8 @@ case "$TIME" in
     [0-2][0-9]:[0-5][0-9]) ;;
     *) echo "schedule-guard: SCHEDULE_DAILY_TIME must be HH:MM, got '$TIME'" >&2; exit 2 ;;
 esac
-case "$GRACE_MIN$HUNG_SEC$INTERVAL$RETRY_MIN" in
-    ''|*[!0-9]*) echo "schedule-guard: grace, hung, interval and retry must be whole numbers" >&2; exit 2 ;;
+case "$GRACE_MIN$HUNG_SEC$INTERVAL$RETRY_MIN$CATCHUP_SEC" in
+    ''|*[!0-9]*) echo "schedule-guard: grace, hung, interval, retry and catch-up must be whole numbers" >&2; exit 2 ;;
 esac
 TARGET=$((10#${TIME%:*} * 60 + 10#${TIME#*:}))   # minutes since midnight
 minutes_of() { printf '%s\n' "$((10#${1%:*} * 60 + 10#${1#*:}))"; }
@@ -125,16 +129,25 @@ product_lines() {
 
 # problems found by one look: one "kind|text" line each
 look() {
-    local today min last rc age line pid at suffix datefile rcfile what lines=()
+    local today min last rc age line pid at suffix datefile rcfile what hb started catching_up=0 lines=()
     today="$(now_date)"; min="$(now_min)"
     if [ "$(cat "$STATE/stop" 2>/dev/null || true)" = "stop" ]; then
         echo "loop-down|the time-keeper (schedule-daily) is stopped (its stop file says stop), so the products' scheduled runs are not being read"
     elif ! alive_pid loop.pid 'schedule-daily'; then
         echo "loop-down|the time-keeper (schedule-daily) has no live process, so the products' scheduled runs are not being read"
     else
+        started="$(stat -c %Y "$STATE/loop.pid" 2>/dev/null || echo 0)"
+        # cmd_449 (B1): a time-keeper that started a moment ago is still on its first tick, the catch-up run
+        # that makes today's mark (a late start after the reading time, e.g. an evening departure).
+        if [ $(( $(date +%s) - started )) -lt "$CATCHUP_SEC" ]; then catching_up=1; fi
         age=""
-        if [ -f "$STATE/heartbeat" ]; then age=$(( $(date +%s) - $(cat "$STATE/heartbeat" 2>/dev/null || echo 0) )); fi
-        if [ -z "$age" ] || [ "$age" -gt "$HUNG_SEC" ]; then
+        hb=""
+        if [ -f "$STATE/heartbeat" ]; then hb="$(cat "$STATE/heartbeat" 2>/dev/null || echo 0)"; age=$(( $(date +%s) - hb )); fi
+        # cmd_449 (B2): a heartbeat older than loop.pid is the previous run's: this loop has not made a cycle
+        # yet (the loop writes the heartbeat first now, so this only holds for a loop of the older version).
+        if [ -n "$hb" ] && [ "$hb" -lt "$started" ]; then
+            :
+        elif [ -z "$age" ] || [ "$age" -gt "$HUNG_SEC" ]; then
             echo "loop-hung|the time-keeper (schedule-daily) is alive but has not ticked for ${age:-an unknown time}s (limit ${HUNG_SEC}s)"
         fi
     fi
@@ -148,7 +161,7 @@ look() {
         fi
         last="$(cat "$datefile" 2>/dev/null || true)"
         if [ "$last" != "$today" ]; then
-            if [ "$min" -ge $(( $(minutes_of "$at") + GRACE_MIN )) ]; then
+            if [ "$catching_up" -eq 0 ] && [ "$min" -ge $(( $(minutes_of "$at") + GRACE_MIN )) ]; then
                 echo "no-run-today$suffix|no run of $what today ($today); the last was ${last:-never}; it was due at $at and ${GRACE_MIN} minutes of grace have passed"
             fi
         else
