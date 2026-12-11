@@ -215,9 +215,11 @@ while true; do
             save_last_id "$MSG_ID"
             continue
         elif [ "$APPEND_RC" -ne 0 ]; then
-            # 書けておらぬ文では id を進めぬ(次のつなぎで since= が同じ所から取り直す)
-            echo "[$(date)] [ntfy_listener] WARNING: failed to append ntfy_inbox entry" >&2
-            continue
+            # 書けておらぬ文では id を進めぬ。同じ流れで次の文 B を書いて id が B へ進むと、
+            # 書けなかった文 A を取りこぼす。ゆえに流れを断ち(break)、5 秒の後に
+            # 最後に書けた id から since= でつなぎ直して A から受け直す。
+            echo "[$(date)] [ntfy_listener] WARNING: failed to append ntfy_inbox entry; reconnecting from last stored id" >&2
+            break
         fi
         # ntfy_inbox へ書けた後にだけ id を進める
         save_last_id "$MSG_ID"

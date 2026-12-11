@@ -10,6 +10,8 @@
 #   T-SINCE-004: 壊れた id の file は初回の形(since=12h)
 #   T-SINCE-005: 既に ntfy_inbox にある id は足さず・起こさず・id だけ進める(二重を弾く)
 #   T-SINCE-006: topic・認証の値が stderr に出ない(since の行を足しても)
+#   T-SINCE-007: 1 つの流れで A(書けぬ)→B(書ける)でも id は前のまま・B を足さず・
+#                つなぎ直しは前の id から(A から受け直す)
 
 setup_file() {
     export PROJECT_ROOT="$(cd "$(dirname "$BATS_TEST_FILENAME")/../.." && pwd)"
@@ -35,8 +37,13 @@ setup() {
 
     cp "$PROJECT_ROOT/lib/ntfy_auth.sh" "$MOCK_PROJECT/lib/"
 
+    # FAIL_MSG_ID と同じ id の文を書く呼び(python3 -  と MSG_ID)だけ失敗させる仕掛け(T-SINCE-007 用)
     cat > "$MOCK_PROJECT/.venv/bin/python3" << WRAPPER
 #!/bin/sh
+if [ "\$1" = "-" ] && [ -n "\${FAIL_MSG_ID:-}" ] && [ "\${MSG_ID:-}" = "\$FAIL_MSG_ID" ]; then
+    cat > /dev/null
+    exit 1
+fi
 exec "$PROJECT_ROOT/.venv/bin/python3" "\$@"
 WRAPPER
     chmod +x "$MOCK_PROJECT/.venv/bin/python3"
@@ -149,4 +156,25 @@ write_message() {
     grep -q "subscribing" "$TEST_TMPDIR/listener_stderr.log"
     [ "$(grep -cF "$DUMMY_TOPIC" "$TEST_TMPDIR/listener_stderr.log" || true)" -eq 0 ]
     [ "$(grep -cF "$DUMMY_TOKEN" "$TEST_TMPDIR/listener_stderr.log" || true)" -eq 0 ]
+}
+
+@test "T-SINCE-007: after an unwritable message A, a writable message B in the same stream does not advance the id; reconnect resumes from the last stored id" {
+    printf 'oldID0000001\n' > "$LAST_ID_FILE"
+    {
+        printf '{"event":"message","id":"failA0000007","time":1234567890,"message":"message A cannot be stored","tags":[]}\n'
+        printf '{"event":"message","id":"goodB0000008","time":1234567891,"message":"message B can be stored","tags":[]}\n'
+    } > "$MOCK_CURL_OUTPUT"
+    export FAIL_MSG_ID="failA0000007"
+    # つなぎ直し(5 秒の後)まで見るため 8 秒走らせる
+    timeout 8 bash "$MOCK_PROJECT/ntfy_listener_test.sh" 2>"$TEST_TMPDIR/listener_stderr.log" || true
+    # id は前のまま(B へ進まぬ)
+    [ "$(cat "$LAST_ID_FILE")" = "oldID0000001" ]
+    # A は書けず、B も足さぬ(流れを断つ)・起こしも出ぬ
+    [ "$(grep -c 'message A' "$MOCK_PROJECT/queue/ntfy_inbox.yaml" || true)" -eq 0 ]
+    [ "$(grep -c 'message B' "$MOCK_PROJECT/queue/ntfy_inbox.yaml" || true)" -eq 0 ]
+    [ ! -s "$INBOX_LOG" ]
+    # つなぎ直しが起きており、どの購読も前の id から(A から受け直す)
+    [ "$(wc -l < "$CURL_ARGS_LOG")" -ge 2 ]
+    [ "$(grep -c 'since=oldID0000001' "$CURL_ARGS_LOG")" -eq "$(wc -l < "$CURL_ARGS_LOG")" ]
+    grep -q "reconnecting" "$TEST_TMPDIR/listener_stderr.log"
 }
