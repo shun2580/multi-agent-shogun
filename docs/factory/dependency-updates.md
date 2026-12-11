@@ -27,7 +27,7 @@ Security updates are not governed by `groups` or `schedule`. They arrive as one 
 | Approve | the owner | `approved` on the contract. For a large update the request to the owner uses the summary of section 4.2 |
 | Implement | an implementer | In the contract's worktree: `npm install <package>@<exact version>` (this may rewrite the range in `package.json` to `^<version>`, because the lock file fixes the version; do not change the ranges of other packages), rebuild the lock file, run `scripts/ci/test.sh`, push the contract branch, open a pull request with `Closes #N` |
 | Review | the coordinator | Same as for any contract pull request. Up to three send-backs, because there is a writer to send back to |
-| Accept | the owner | `package.json` and the lock file are on the CODEOWNERS paths, so the pull request is light, never dark. The owner approves and merges |
+| Accept | the owner | `package.json` and the lock file are on the CODEOWNERS paths, so the pull request is light, never dark. The owner approves and merges. The pull request is opened as a draft and the factory marks it ready for review after the AI review passes and the CI attestation is in |
 
 ### 2.1 Updates that cannot be installed yet
 
