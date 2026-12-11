@@ -6,12 +6,17 @@
 # FR-066: ntfy認証対応 (Bearer token / Basic auth)
 # cmd_213: topic/認証は ~/.config/multi-agent-shogun/secrets.env から読む。
 #          topic・トークンの値はログ(stderr)に出さない。
+# cmd_449: つなぎ直す時に since= を付け、落ちていた間・つなぎ直しの間の文を拾う。
+#          最後に ntfy_inbox へ書けた文の id を logs/ntfy_listener.last_id(追われぬ)に残す。
+#          id が無い・壊れておれば初回の形(since=12h。ntfy.sh の既定の預かり=12h の範囲内)。
 # ═══════════════════════════════════════════════════════════════
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 INBOX="$SCRIPT_DIR/queue/ntfy_inbox.yaml"
 LOCKFILE="${INBOX}.lock"
 CORRUPT_DIR="$SCRIPT_DIR/logs/ntfy_inbox_corrupt"
+LAST_ID_FILE="$SCRIPT_DIR/logs/ntfy_listener.last_id"
+FIRST_SINCE="12h"
 
 # ntfy_auth.sh読み込み
 # shellcheck source=../lib/ntfy_auth.sh
@@ -50,6 +55,31 @@ parse_tags() {
     "$SCRIPT_DIR/.venv/bin/python3" -c "import sys,json; print(','.join(json.load(sys.stdin).get('tags',[])))" 2>/dev/null
 }
 
+# 最後に受けた文の id を返す。file が無い・壊れている(ntfy の id の形でない)なら空=初回の形。
+# id は URL に載るゆえ [A-Za-z0-9_-]{1,64} だけを通す。
+read_last_id() {
+    local id=""
+    [ -f "$LAST_ID_FILE" ] && IFS= read -r id < "$LAST_ID_FILE" 2>/dev/null
+    if [[ "$id" =~ ^[A-Za-z0-9_-]{1,64}$ ]]; then
+        printf '%s' "$id"
+    fi
+    return 0
+}
+
+# id を file へ残す(別 file に書いて mv で置き替え)。ntfy_inbox へ書けた後にだけ呼ぶ。
+save_last_id() {
+    local id="$1" tmp
+    [[ "$id" =~ ^[A-Za-z0-9_-]{1,64}$ ]] || return 0
+    mkdir -p "$(dirname "$LAST_ID_FILE")" 2>/dev/null || return 0
+    tmp="${LAST_ID_FILE}.tmp.$$"
+    if printf '%s\n' "$id" > "$tmp" 2>/dev/null && mv -f "$tmp" "$LAST_ID_FILE" 2>/dev/null; then
+        return 0
+    fi
+    rm -f "$tmp" 2>/dev/null
+    return 0
+}
+
+# 戻り値: 0=追記した / 1=失敗 / 3=同じ id が既に ntfy_inbox にある(二重を弾いた)
 append_ntfy_inbox() {
     local msg_id="$1"
     local ts="$2"
@@ -117,6 +147,9 @@ if parse_error and os.path.exists(path):
 items = data.get("inbox")
 if not isinstance(items, list):
     items = []
+# cmd_449: since= で同じ文が戻りうる。同じ id が既にあれば足さず exit 3 (bash 側が二重と読む)。
+if entry["id"] and any(isinstance(i, dict) and i.get("id") == entry["id"] for i in items):
+    sys.exit(3)
 items.append(entry)
 data["inbox"] = items
 
@@ -145,8 +178,17 @@ PY
 echo "[$(date)] ntfy listener started — topic: <設定済み> (auth: $AUTH_LABEL)" >&2
 
 while true; do
+    # cmd_449: つなぐたびに since を決める。id があれば since=<最後の id>、無ければ since=12h。
+    LAST_ID="$(read_last_id)"
+    if [ -n "$LAST_ID" ]; then
+        SINCE="$LAST_ID"
+        echo "[$(date)] subscribing (since: last message id)" >&2
+    else
+        SINCE="$FIRST_SINCE"
+        echo "[$(date)] subscribing (since: $FIRST_SINCE)" >&2
+    fi
     # Stream new messages (long-lived connection, blocks until message arrives)
-    curl -s --no-buffer "${AUTH_ARGS[@]}" "https://ntfy.sh/$TOPIC/json" 2>/dev/null | while IFS= read -r line; do
+    curl -s --no-buffer "${AUTH_ARGS[@]}" "https://ntfy.sh/$TOPIC/json?since=$SINCE" 2>/dev/null | while IFS= read -r line; do
         # Skip keepalive pings and non-message events
         EVENT=$(echo "$line" | parse_json event)
         [ "$EVENT" != "message" ] && continue
@@ -165,10 +207,20 @@ while true; do
         echo "[$(date)] Received: $MSG" >&2
 
         # Append to inbox YAML (flock + atomic write; multiline-safe)
-        if ! append_ntfy_inbox "$MSG_ID" "$TIMESTAMP" "$MSG"; then
+        append_ntfy_inbox "$MSG_ID" "$TIMESTAMP" "$MSG"
+        APPEND_RC=$?
+        if [ "$APPEND_RC" -eq 3 ]; then
+            # 同じ id が既に ntfy_inbox にある(since= の取り直し)。足さず・起こさず、id だけ進める。
+            echo "[$(date)] [ntfy_listener] duplicate message id skipped" >&2
+            save_last_id "$MSG_ID"
+            continue
+        elif [ "$APPEND_RC" -ne 0 ]; then
+            # 書けておらぬ文では id を進めぬ(次のつなぎで since= が同じ所から取り直す)
             echo "[$(date)] [ntfy_listener] WARNING: failed to append ntfy_inbox entry" >&2
             continue
         fi
+        # ntfy_inbox へ書けた後にだけ id を進める
+        save_last_id "$MSG_ID"
 
         # Auto-reply removed — shogun replies directly after processing.
 
