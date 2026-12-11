@@ -7,9 +7,14 @@ Usage: pr-write <project_id> open <head branch> <title file> <body file> [--base
        pr-write <project_id> edit-body <PR number> <body file> [--before-push <sha> | --after-ci]
        pr-write <project_id> close <PR number> <note file>
        pr-write <project_id> edit-issue-body <issue number> <body file>
+       pr-write <project_id> ready <PR number> <head sha>
 
   open       open a pull request from the head branch into the 'default_branch'
-             of the registry. Only a contract branch is accepted as the head:
+             of the registry. The pull request is always opened as a DRAFT
+             ("draft": true is in the request, not an option: a draft is the closed
+             side, and a pull request opened by mistake is never ready for review).
+             It is read back and must show draft true. Only a contract branch is
+             accepted as the head:
              ctr-<number>-<name> (lower case letters, digits and '-'). If the body
              has 'verify-output' blocks, each head= of them must be the commit the
              head branch has on GitHub now; if not, nothing is opened.
@@ -61,6 +66,23 @@ Usage: pr-write <project_id> open <head branch> <title file> <body file> [--base
              changed after the approval is never approved by that approval: the
              label has to be set again by a person who has read the new body.
              The body must pass the same leak gate as a pull request body.
+  ready      mark a draft pull request that the GitHub App opened as ready for review
+             (the GraphQL mutation markPullRequestReadyForReview, with the identity of
+             the App). ONLY THE KARO CALLS IT, after the review (ai-review) and the CI
+             attestation (ci-attest) passed and before the owner is asked: marking it
+             ready asks the code owners for a review. The head sha is the 40 lower case
+             hexadecimal characters of the head the review and the attestation judged.
+             Nothing is sent unless all of these hold (any that fails or cannot be
+             read stops here with one 'ERROR:' line):
+               1. the pull request is open, is a draft, was opened by the App, and its
+                  head sha is the sha given;
+               2. the statuses of that head hold at least one 'ai-review' and every one
+                  of them is a success;
+               3. the same for 'ci-attest'.
+             After the write the pull request is read back: it must show draft false and
+             the same head sha (marking it ready does not change the head, so the checks
+             that already ran stay valid). If not, this fails and says that the write was
+             made; nothing is sent a second time.
 
 Comments on a pull request are not written here: the reviewer writes them with
 the result of a review (scripts/factory/request-review,
@@ -109,7 +131,7 @@ read or judged stops here (fail-closed):
 
 After the write, what was written is read back with GET: its author must be the
 GitHub App (close of a Dependabot pull request: still 'dependabot[bot]'), and the
-title, body and base (open), the base (retarget) or the body
+title, body, base and draft true (open), the base (retarget) or the body
 (edit-body, close, edit-issue-body) must be what was sent; close also expects the state 'closed'
 and merged false. If not, this fails and says that the write was made; nothing
 is sent a second time.
@@ -118,7 +140,7 @@ GitHub is read and written only through scripts/factory/gh-factory (a
 short-lived GitHub App token).
 
 On success the only line on standard output is '<number> <url>' (close:
-'<number> <url> closed'; close of a Dependabot pull request: that line, then
+'<number> <url> closed'; ready: '<number> <url> ready'; close of a Dependabot pull request: that line, then
 'body-before <sha256>' and 'body-after <sha256>', each the sha256 (hex) of the body with line
 ends as LF and without trailing newlines). edit-issue-body prints '<issue number> <sha256> approved-removed=<yes|no>': the
 sha256 (hex) of the body read back from GitHub, with line ends as LF and without
@@ -149,10 +171,15 @@ USAGE = (
     "       %(name)s <project_id> retarget <PR number> <branch>\n"
     "       %(name)s <project_id> edit-body <PR number> <body file> [--before-push <sha> | --after-ci]\n"
     "       %(name)s <project_id> close <PR number> <note file>\n"
-    "       %(name)s <project_id> edit-issue-body <issue number> <body file>"
+    "       %(name)s <project_id> edit-issue-body <issue number> <body file>\n"
+    "       %(name)s <project_id> ready <PR number> <head sha>   (karo only)"
 ) % {"name": NAME}
 # subcommand -> number of arguments after it
-COMMANDS = {"open": 3, "edit-body": 2, "close": 2, "retarget": 2, "edit-issue-body": 2}
+COMMANDS = {"open": 3, "edit-body": 2, "close": 2, "retarget": 2, "edit-issue-body": 2, "ready": 2}
+AI_REVIEW_CONTEXT = "ai-review"  # the status context scripts/factory/review-gh writes for a review
+CI_ATTEST_CONTEXT = "ci-attest"  # the status context scripts/factory/review-gh writes for the CI attestation
+READY_MUTATION = ("mutation($id: ID!) { markPullRequestReadyForReview(input: {pullRequestId: $id}) "
+                  "{ pullRequest { number isDraft } } }")
 CONTRACT_LABEL = "contract"
 APPROVED_LABEL = "approved"
 MAX_TITLE = 200  # characters
@@ -269,6 +296,8 @@ def parse_args(argv):
             raise Usage("the %s number must be a positive integer"
                     % ("issue" if command == "edit-issue-body" else "PR"))
         rest[0] = int(rest[0])
+        if command == "ready" and not SHA_RE.fullmatch(rest[1]):
+            raise Usage("the head sha must be the 40 lower case hexadecimal characters of the head that was reviewed")
         if command == "edit-body":
             rest.append(after_ci)
             rest.append(before_push)
@@ -664,7 +693,9 @@ def open_pull(project_id, owner, repo, default_branch, app_login, head, title_fi
         check_blocks_of_open(body, sha)
     path = "repos/%s/%s/pulls" % (owner, repo)
     try:
-        pull = api_write(project_id, "POST", path, {"title": title, "head": head, "base": base, "body": body})
+        # always a draft: the closed side (see 'ready')
+        pull = api_write(project_id, "POST", path,
+                         {"title": title, "head": head, "base": base, "body": body, "draft": True})
         number, url = pull.get("number"), pull.get("html_url")
         if type(number) is not int or number < 1 or not is_pull_url(url):
             raise Stop("POST %s: the response has no pull request number and URL" % path)
@@ -672,7 +703,7 @@ def open_pull(project_id, owner, repo, default_branch, app_login, head, title_fi
         raise unsure_write(reason, "the list of pull requests")
     after_write("pull request #%d was opened (%s)" % (number, url),
                 lambda: read_back(project_id, "%s/%d" % (path, number), app_login,
-                                  {"title": title, "body": body, "base": base}))
+                                  {"title": title, "body": body, "base": base, "draft": True}))
     return "%d %s" % (number, url)
 
 
@@ -706,6 +737,80 @@ def edit_body(project_id, owner, repo, app_login, number, body_file, after_ci=Fa
               "Until it is pushed the pull request does not merge on its own" % (NAME, number, before_push),
               file=sys.stderr)
     return "%d %s" % (number, url)
+
+
+def api_get_list(project_id, path):
+    """GET a path whose answer is a list of objects."""
+    what = "GET %s" % path
+    out = run_gh(project_id, ["--method", "GET", path], None, what)
+    try:
+        items = json.loads(out.decode("utf-8"))
+    except (UnicodeError, ValueError):
+        raise Stop("%s: the response is not JSON" % what)
+    if not isinstance(items, list) or not all(isinstance(item, dict) for item in items):
+        raise Stop("%s: the response is not a list of objects" % what)
+    return items
+
+
+def check_gate_statuses(project_id, owner, repo, head_sha):
+    """Stop unless the head commit has an 'ai-review' status and a 'ci-attest' status and every
+    status of each of those contexts is a success (the same reading as scripts/factory/dark-judge:
+    one that is not a success speaks against the head). Anything that cannot be read stops here."""
+    per_page = 100
+    items = api_get_list(project_id, "repos/%s/%s/commits/%s/statuses?per_page=%d" % (owner, repo, head_sha, per_page))
+    if len(items) >= per_page:
+        raise Stop("the statuses of the head commit are not all read (%d or more), so they cannot be judged"
+                   % per_page)
+    for context in (AI_REVIEW_CONTEXT, CI_ATTEST_CONTEXT):
+        states = []
+        for item in items:
+            name = item.get("context")
+            if isinstance(name, str) and name.casefold() == context:
+                state = item.get("state")
+                states.append(state if isinstance(state, str) else "unreadable")
+        if not states:
+            raise Stop("the head commit has no '%s' status: the pull request is not marked ready" % context)
+        if any(state != "success" for state in states):
+            raise Stop("the head commit has a '%s' status that is not a success: the pull request is not "
+                       "marked ready" % context)
+
+
+def ready_pull(project_id, owner, repo, app_login, number, head_sha):
+    pull, url = check_target(project_id, owner, repo, number, app_login)
+    if pull.get("draft") is not True:
+        raise Stop("pull request #%d is not a draft (or the response does not say that it is)" % number)
+    head = pull.get("head")
+    present = head.get("sha") if isinstance(head, dict) else None
+    if present != head_sha:
+        raise Stop("the head of pull request #%d is not the sha given (or cannot be read): the review and the "
+                   "attestation judged another commit" % number)
+    node_id = pull.get("node_id")
+    if not isinstance(node_id, str) or not node_id or any(c.isspace() for c in node_id):
+        raise Stop("the response for pull request #%d has no usable node id" % number)
+    check_gate_statuses(project_id, owner, repo, head_sha)
+    try:
+        answer = api_write(project_id, "POST", "graphql", {"query": READY_MUTATION, "variables": {"id": node_id}})
+        if answer.get("errors"):
+            raise Stop("POST graphql: the response has errors")
+    except Stop as reason:
+        raise unsure_write(reason, "pull request #%d" % number)
+    path = "repos/%s/%s/pulls/%d" % (owner, repo, number)
+
+    def check():
+        item = api_get(project_id, path)
+        wrong = []
+        if login_of(item) != app_login:
+            wrong.append("author")
+        if item.get("draft") is not False:
+            wrong.append("draft")
+        after = item.get("head")
+        if not isinstance(after, dict) or after.get("sha") != head_sha:
+            wrong.append("head sha")
+        if wrong:
+            raise Stop("GET %s: not as expected: %s" % (path, ", ".join(wrong)))
+
+    after_write("pull request #%d was marked ready for review (%s)" % (number, url), check)
+    return "%d %s ready" % (number, url)
 
 
 def retarget(project_id, owner, repo, default_branch, app_login, number, branch):
@@ -883,6 +988,8 @@ def pr_write(project_id, command, arguments):
         return close_pull(project_id, owner, repo, app_login, *arguments)
     if command == "edit-issue-body":
         return edit_issue_body(project_id, owner, repo, app_login, *arguments)
+    if command == "ready":
+        return ready_pull(project_id, owner, repo, app_login, *arguments)
     return edit_body(project_id, owner, repo, app_login, *arguments)
 
 

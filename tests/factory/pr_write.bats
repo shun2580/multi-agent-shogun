@@ -118,6 +118,10 @@ if args[:3] == ["api", "--method", "GET"] and len(args) == 4:
         if os.path.exists(path_of("checkruns.json")):
             answer(load("checkruns.json"))
         answer({"total_count": 0, "check_runs": []})
+    if args[3].startswith(repo + "/commits/") and args[3].endswith("/statuses?per_page=100"):
+        # the statuses of a head commit: $FAKE_API/statuses.json, a list (a missing file: none)
+        fail_if("statuses")
+        answer(load("statuses.json") if os.path.exists(path_of("statuses.json")) else [])
     if args[3] != repo + "/pulls/7":
         unexpected()
     p = load("pull.json")
@@ -132,9 +136,27 @@ if args[:2] == ["api", "--method"] and args[4:] == ["--input", "-"]:
     fail_if("write")
     if (method, path) == ("POST", repo + "/pulls"):
         p = {"number": 7, "html_url": url, "user": app, "title": sent.get("title"), "body": sent.get("body"),
+             "draft": sent.get("draft", False),
              "base": {"ref": sent.get("base"), "repo": {"full_name": "example-owner/demo-app"}}}
+        if os.path.exists(path_of("open.notdraft")):
+            p["draft"] = False  # the server did not make a draft
         save("pull.json", p)
         answer(p)
+    if (method, path) == ("POST", "graphql"):
+        # markPullRequestReadyForReview: the stored pull request becomes a non-draft
+        # ($FAKE_API/graphql.errors: an answer with errors; graphql.nochange: nothing changes;
+        # graphql.newhead: the head commit changes with it)
+        if os.path.exists(path_of("graphql.errors")):
+            answer({"data": None, "errors": [{"message": "made-up refusal"}]})
+        p = load("pull.json")
+        if sent.get("variables", {}).get("id") != p.get("node_id"):
+            answer({"data": None, "errors": [{"message": "no such node"}]})
+        if not os.path.exists(path_of("graphql.nochange")):
+            p["draft"] = False
+        if os.path.exists(path_of("graphql.newhead")):
+            p["head"] = {"sha": "e" * 40}
+        save("pull.json", p)
+        answer({"data": {"markPullRequestReadyForReview": {"pullRequest": {"number": 7, "isDraft": p["draft"]}}}})
     if (method, path) == ("PATCH", repo + "/pulls/7"):
         p = load("pull.json")
         if "base" in sent:
@@ -261,7 +283,7 @@ put_summary_only() {
     [ "$status" -eq 0 ]
     [ "$output" = "7 $PR_URL" ]
     [ -z "$stderr" ]
-    sent_is '{"title": "Add a thing", "head": "ctr-1-thing", "base": "trunk", "body": body}'
+    sent_is '{"title": "Add a thing", "head": "ctr-1-thing", "base": "trunk", "body": body, "draft": True}'
     [ "$(wc -l < "$FAKE_API/calls.log")" -eq 2 ]
     [ "$(sed -n 1p "$FAKE_API/calls.log")" = "api --method POST repos/$REPO_NAME/pulls --input -" ]
     [ "$(sed -n 2p "$FAKE_API/calls.log")" = "api --method GET repos/$REPO_NAME/pulls/7" ]
@@ -534,7 +556,7 @@ pull_with() {
     [ "$status" -eq 0 ]
     [ "$output" = "7 $PR_URL" ]
     [ -z "$stderr" ]
-    sent_is '{"title": "Add a thing", "head": "ctr-1-thing", "base": "ctr-2-other", "body": body}'
+    sent_is '{"title": "Add a thing", "head": "ctr-1-thing", "base": "ctr-2-other", "body": body, "draft": True}'
     [ "$(writes)" -eq 1 ]
     [ "$(wc -l < "$FAKE_API/calls.log")" -eq 2 ]
 }
@@ -1517,4 +1539,255 @@ sha_of_text() {
     edit_it
     [ "$status" -eq 0 ]
     [[ "$output$stderr" != *"fake_token_for_tests"* ]]
+}
+
+# ── open as a draft, and ready ───────────────────────────────────────────────
+
+@test "open asks for a draft and reads draft true back" {
+    open_it
+    [ "$status" -eq 0 ]
+    python3 - "$FAKE_API/sent.json" <<'PY'
+import json, sys
+assert json.load(open(sys.argv[1]))["draft"] is True
+PY
+    [ "$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["draft"])' "$FAKE_API/pull.json")" = "True" ]
+}
+
+@test "open fails when the pull request read back is not a draft" {
+    : > "$FAKE_API/open.notdraft"
+    open_it
+    incomplete "not as expected: draft"
+}
+
+@test "open has no option that turns the draft off" {
+    pr_write demo open ctr-1-thing "$BASE/title.txt" "$BASE/body.md" --draft=false
+    wrong_usage "after the 3 arguments of open only '--base <branch>' may follow"
+    [ ! -e "$FAKE_API/sent.json" ]
+}
+
+# draft_pull [head sha] — the stored pull request #7: a draft with a node id and the head commit
+draft_pull() {
+    pull "p['draft'] = True; p['node_id'] = 'PR_kwDOexample7'; p['head'] = {'sha': '${1:-$SHA_A}'}"
+}
+
+# gate_statuses <python list expression> — the statuses of the head commit the fake gh answers
+gate_statuses() {
+    python3 - "$FAKE_API/statuses.json" "$1" <<'PY'
+import json, sys
+path, expression = sys.argv[1:3]
+json.dump(eval(expression), open(path, "w"))
+PY
+}
+
+# both_pass — an ai-review and a ci-attest status, both a success
+both_pass() {
+    gate_statuses '[{"context": "ci-attest", "state": "success"}, {"context": "ai-review", "state": "success"}]'
+}
+
+ready_it() { pr_write demo ready 7 "${1:-$SHA_A}"; }
+
+@test "ready: with an open draft, a success of ai-review and a success of ci-attest it marks the pull request ready" {
+    draft_pull
+    both_pass
+    ready_it
+    [ "$status" -eq 0 ]
+    [ "$output" = "7 $PR_URL ready" ]
+    [ -z "$stderr" ]
+    [ "$(writes)" -eq 1 ]
+    [ "$(wc -l < "$FAKE_API/calls.log")" -eq 4 ]
+    [ "$(sed -n 1p "$FAKE_API/calls.log")" = "api --method GET repos/$REPO_NAME/pulls/7" ]
+    [ "$(sed -n 2p "$FAKE_API/calls.log")" = "api --method GET repos/$REPO_NAME/commits/$SHA_A/statuses?per_page=100" ]
+    [ "$(sed -n 3p "$FAKE_API/calls.log")" = "api --method POST graphql --input -" ]
+    [ "$(sed -n 4p "$FAKE_API/calls.log")" = "api --method GET repos/$REPO_NAME/pulls/7" ]
+    python3 - "$FAKE_API/sent.json" <<'PY'
+import json, sys
+sent = json.load(open(sys.argv[1]))
+assert sorted(sent) == ["query", "variables"], sent
+assert sent["variables"] == {"id": "PR_kwDOexample7"}, sent
+assert "markPullRequestReadyForReview" in sent["query"] and sent["query"].startswith("mutation"), sent
+PY
+    [ "$(python3 -c 'import json,sys; p=json.load(open(sys.argv[1])); print(p["draft"], p["head"]["sha"])' "$FAKE_API/pull.json")" = "False $SHA_A" ]
+}
+
+@test "ready: the context names of the statuses are read without regard to the case of the letters" {
+    draft_pull
+    gate_statuses '[{"context": "CI-Attest", "state": "success"}, {"context": "AI-review", "state": "success"}]'
+    ready_it
+    [ "$status" -eq 0 ]
+    [ "$output" = "7 $PR_URL ready" ]
+}
+
+@test "ready: a head that is not the sha given stops before anything is sent" {
+    draft_pull "$SHA_B"
+    both_pass
+    ready_it "$SHA_A"
+    stopped "is not the sha given"
+}
+
+@test "ready: a pull request that is not a draft stops" {
+    draft_pull
+    pull "p['draft'] = False; p['node_id'] = 'PR_kwDOexample7'; p['head'] = {'sha': '$SHA_A'}"
+    both_pass
+    ready_it
+    stopped "is not a draft"
+}
+
+@test "ready: a pull request whose draft state is not said stops" {
+    pull "p['node_id'] = 'PR_kwDOexample7'; p['head'] = {'sha': '$SHA_A'}"
+    both_pass
+    ready_it
+    stopped "is not a draft"
+}
+
+@test "ready: a pull request that is not open stops" {
+    pull "p['draft'] = True; p['state'] = 'closed'; p['node_id'] = 'PR_kwDOexample7'; p['head'] = {'sha': '$SHA_A'}"
+    both_pass
+    ready_it
+    stopped "is not open"
+}
+
+@test "ready: a pull request that the App did not open stops" {
+    pull "p['draft'] = True; p['user'] = {'login': 'someone', 'type': 'User'}; p['node_id'] = 'PR_kwDOexample7'; p['head'] = {'sha': '$SHA_A'}"
+    both_pass
+    ready_it
+    stopped "was not opened by"
+}
+
+@test "ready: a pull request without a node id stops" {
+    pull "p['draft'] = True; p['head'] = {'sha': '$SHA_A'}"
+    both_pass
+    ready_it
+    stopped "no usable node id"
+}
+
+@test "ready: a head without an ai-review status stops" {
+    draft_pull
+    gate_statuses '[{"context": "ci-attest", "state": "success"}]'
+    ready_it
+    stopped "has no 'ai-review' status"
+}
+
+@test "ready: a head without a ci-attest status stops" {
+    draft_pull
+    gate_statuses '[{"context": "ai-review", "state": "success"}]'
+    ready_it
+    stopped "has no 'ci-attest' status"
+}
+
+@test "ready: a head with no status at all stops" {
+    draft_pull
+    ready_it
+    stopped "has no 'ai-review' status"
+}
+
+@test "ready: an ai-review status that is not a success stops" {
+    draft_pull
+    gate_statuses '[{"context": "ci-attest", "state": "success"}, {"context": "ai-review", "state": "failure"}]'
+    ready_it
+    stopped "'ai-review' status that is not a success"
+}
+
+@test "ready: a ci-attest status that is not a success stops" {
+    draft_pull
+    gate_statuses '[{"context": "ci-attest", "state": "pending"}, {"context": "ai-review", "state": "success"}]'
+    ready_it
+    stopped "'ci-attest' status that is not a success"
+}
+
+@test "ready: an older failure of ai-review next to a success still stops" {
+    draft_pull
+    gate_statuses '[{"context": "ai-review", "state": "success"}, {"context": "ci-attest", "state": "success"}, {"context": "ai-review", "state": "failure"}]'
+    ready_it
+    stopped "'ai-review' status that is not a success"
+}
+
+@test "ready: statuses that cannot be read stop it" {
+    draft_pull
+    both_pass
+    : > "$FAKE_API/fail.statuses"
+    ready_it
+    stopped "failed (exit 1)"
+}
+
+@test "ready: a pull request that cannot be read stops it" {
+    : > "$FAKE_API/fail.get"
+    ready_it
+    stopped "failed (exit 1)"
+}
+
+@test "ready: a list of 100 statuses is not all read and stops it" {
+    draft_pull
+    gate_statuses '[{"context": "other", "state": "success"}] * 100'
+    ready_it
+    stopped "are not all read"
+}
+
+@test "ready: a wrong command line is exit 2 and nothing is called" {
+    pr_write demo ready 7
+    wrong_usage "ready takes 2 arguments (found 1)"
+    pr_write demo ready 7 abc123
+    wrong_usage "the head sha must be the 40 lower case hexadecimal characters"
+    pr_write demo ready 7 "$(repeat A 40)"
+    wrong_usage "the head sha must be the 40 lower case hexadecimal characters"
+    pr_write demo ready seven "$SHA_A"
+    wrong_usage "the PR number must be a positive integer"
+    pr_write demo ready 7 "$SHA_A" --after-ci
+    wrong_usage "may follow the last argument of edit-body only"
+}
+
+@test "ready: a project that is not a factory project stops" {
+    pr_write plain ready 7 "$SHA_A"
+    stopped "is not a factory project"
+}
+
+@test "ready: an answer of GraphQL with errors says that the write may have been made" {
+    draft_pull
+    both_pass
+    : > "$FAKE_API/graphql.errors"
+    ready_it
+    [ "$status" -eq 1 ]
+    [ -z "$output" ]
+    [[ "$stderr" == *"ERROR: pr-write: "* ]]
+    [[ "$stderr" == *"the response has errors"* ]]
+    [[ "$stderr" == *"the write may have been made"* ]]
+    [ "$(writes)" -eq 1 ]
+}
+
+@test "ready: a pull request that is still a draft when read back fails and says that the write was made" {
+    draft_pull
+    both_pass
+    : > "$FAKE_API/graphql.nochange"
+    ready_it
+    incomplete "not as expected: draft"
+    [[ "$stderr" == *"pull request #7 was marked ready for review ($PR_URL)"* ]]
+}
+
+@test "ready: a head that changed when read back fails and says that the write was made" {
+    draft_pull
+    both_pass
+    : > "$FAKE_API/graphql.newhead"
+    ready_it
+    incomplete "not as expected: head sha"
+}
+
+@test "ready: an author that is not the App when read back fails" {
+    draft_pull
+    both_pass
+    printf 'p["user"] = {"login": "example-owner", "type": "User"}\n' > "$FAKE_API/change.after"
+    ready_it
+    incomplete "not as expected: author"
+}
+
+@test "ready: a read back that cannot be read says that the write was made" {
+    draft_pull
+    both_pass
+    : > "$FAKE_API/fail.readback"
+    ready_it
+    incomplete "failed (exit 1)"
+}
+
+@test "the usage and the list of commands name ready" {
+    pr_write demo merge 7 "$BASE/body.md"
+    wrong_usage "ready"
+    [[ "$stderr" == *"pr-write <project_id> ready <PR number> <head sha>"* ]]
 }
