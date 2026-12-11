@@ -163,7 +163,11 @@ Three different numbers are kept for each contract and never added together:
   each push to a contract branch, each review that is not an approval and each close of
   a pull request without a merge. The `approved` label, the approval and the merge are
   the usual path, not the whole list. Each one is one operation, however close in time
-  to another. This is the `hands` block of the measurement output.
+  to another. This is the `hands` block of the measurement output. A review pressed after
+  its pull request was merged (a second Approve after the merge) changes nothing and is
+  not an operation: it is listed apart in `hands.after_merge` (time, review id), never in
+  `hands.value` (rules version 4). A review of a pull request that was not merged is
+  counted as before.
 - **Requests**: how many times the owner was called on to act on the contract. This is
   the `requests` block of the same output. It is not an operation: the owner may need
   one request to do three operations, or two requests to do one.

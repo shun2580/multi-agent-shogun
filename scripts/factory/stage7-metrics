@@ -41,6 +41,10 @@ rerun), an 'id' on each AI review round, each CI round and each hand, the time
 record of the AI operations file says the assistant did on the owner's account;
 they are not hands).
 
+Item per contract (rules version 4): 'hands.after_merge', the reviews of the owner that were
+submitted after their pull request was merged. They are not hands (they change nothing); each
+one is listed with its time ('at'), its kind, its review id and the time of the merge.
+
 Items per contract (version 3): 'merged_pulls', one row for each merged pull request of
 the contract with how it was merged ('merge_method': auto, human or 不明), the commit of the
 rules of the automatic merge that stood in main when it was merged ('rules_commit'), the
@@ -67,6 +71,11 @@ Counting rules (count_hands() below is the whole rule):
     the whole list. An approval and a merge made together are two. The requests
     made to the owner and the messages of the owner are not hands; they are
     counted apart ('requests' below, 'owner_messages' below).
+  - a review (an approval or another review) that was submitted after its
+    pull request was merged (later than merged_at) does not change the pull
+    request and is not a hand: it is listed apart in 'hands.after_merge', one
+    item for each, with its time and its review id. A review of a pull request
+    that was not merged is counted as before.
   - the messages of the owner's side in the inbox are counted in 'owner_messages',
     not in the hands: which message did what for which contract is not recorded
     by any machine field, so it is read from a ledger written by a person
@@ -152,7 +161,7 @@ JST = datetime.timezone(datetime.timedelta(hours=9))
 API_TIMEOUT_SECONDS = 120
 
 SCHEMA_VERSION = 4  # raise it by the rules in docs/factory/stage7-metrics.md
-RULES_VERSION = 3  # raise it when count_hands() changes what it counts, skips or merges (same document)
+RULES_VERSION = 4  # raise it when count_hands() changes what it counts, skips or merges (same document)
 UNKNOWN = "?"
 UNKNOWN_START = "不明"  # a start value that could not be read (see the 'start' item)
 START_RECORD_VERSION = 1
@@ -281,7 +290,10 @@ def count_hands(contract, github_events, message_entries):
 
     contract         issue number (int)
     github_events    [{'kind': one of GITHUB_KINDS, 'at': ISO time, 'ref': str,
-                       'id': str (optional; given back in the 'event_ids' of its hand)}]
+                       'id': str (optional; given back in the 'event_ids' of its hand),
+                       'after_merge': true (optional; only for 'approve' and 'review': the review was
+                       submitted after its pull request was merged),
+                       'review_id', 'merged_at' (optional; given back in 'after_merge')}]
                      already limited to this contract and to the approver
     message_entries  [{'id': str, 'contracts': [int], 'action': one of
                        LEDGER_ACTIONS, 'answers': str or list or None,
@@ -289,18 +301,30 @@ def count_hands(contract, github_events, message_entries):
                        UNKNOWN_START when it is not given)}]
                      may name other contracts as well; they are passed over
 
-    Returns {'total': int, 'hands': [...] (GitHub only), 'messages_total': int, 'messages': [...],
-             'not_counted': [...], 'boundary': [...]}  (the last three are about the messages)
+    Returns {'total': int, 'hands': [...] (GitHub only), 'after_merge': [...] (reviews after the
+             merge: not hands), 'messages_total': int, 'messages': [...], 'not_counted': [...],
+             'boundary': [...]}  (the last three are about the messages)
     The rules_version (RULES_VERSION) is the version of this function's rule.
     """
-    hands, messages, not_counted, boundary = [], [], [], []
+    hands, after_merge, messages, not_counted, boundary = [], [], [], [], []
 
-    # every operation that GitHub records is one hand: nothing is merged into another
+    # every operation that GitHub records is one hand: nothing is merged into another.
+    # A review submitted after the merge of its pull request is the one exception: it is
+    # listed in after_merge and is not a hand.
     items = []
     for event in github_events:
         kind = event.get("kind")
         if kind not in GITHUB_KINDS:
             raise Stop("unknown GitHub event kind: %r" % (kind,))
+        if event.get("after_merge"):
+            if kind not in ("approve", "review"):
+                raise Stop("after_merge is only for a review (approve or review), not %r" % (kind,))
+            event_id = event.get("id")
+            after_merge.append({"at": stamp(parse_time(event.get("at"))), "kind": kind,
+                                "ref": str(event.get("ref", "")), "review_id": event.get("review_id"),
+                                "merged_at": stamp_or_unknown(event.get("merged_at")),
+                                "event_ids": [event_id] if event_id else []})
+            continue
         items.append((parse_time(event.get("at")), kind, str(event.get("ref", "")), event.get("id")))
     for at, kind, ref, event_id in sorted(items, key=lambda x: x[:3]):
         hands.append({"at": stamp(at), "kind": kind, "source": "github", "ref": ref,
@@ -340,8 +364,10 @@ def count_hands(contract, github_events, message_entries):
                                 "why": "only made the contract be filed (answers no question)"})
 
     hands.sort(key=lambda h: (h["at"], h["ref"]))
+    after_merge.sort(key=lambda h: (h["at"], h["ref"], str(h["review_id"])))
     messages.sort(key=lambda m: (m["at"], m["ref"]))
-    return {"total": len(hands), "hands": hands, "messages_total": len(messages), "messages": messages,
+    return {"total": len(hands), "hands": hands, "after_merge": after_merge,
+            "messages_total": len(messages), "messages": messages,
             "not_counted": not_counted, "boundary": boundary}
 
 
@@ -484,8 +510,12 @@ def github_events_of(found, approver, ids):
         ref = "PR #%d" % p["number"]
         for r in p["_reviews"]:
             if login(r, "user") == approver:
+                late = {}
+                if p.get("merged_at") and parse_time(r["submitted_at"]) > parse_time(p["merged_at"]):
+                    # submitted after the merge: it changes nothing, count_hands() lists it apart
+                    late = {"after_merge": True, "merged_at": p["merged_at"]}
                 add("approve" if r["state"] == "APPROVED" else "review", r["submitted_at"], ref,
-                    [p["number"]], review_id=r.get("id"))
+                    [p["number"]], review_id=r.get("id"), **late)
         if p.get("merged_at") and login(p, "merged_by") == approver:
             add("merge", p["merged_at"], ref, [p["number"]],
                 merge_sha=(p.get("merge_commit_sha") or "").lower() or None)
@@ -706,8 +736,10 @@ def hands_value(found, config, ledger, messages, broken, ids, operations):
         hand["id"] = ids.make("hand", number, hand["source"], hand["kind"], hand["at"], hand["ref"])
     for message in result["messages"]:
         message["id"] = ids.make("owner_message", number, message["kind"], message["at"], message["ref"])
+    for late in result["after_merge"]:
+        late["id"] = late["event_ids"][0] if late["event_ids"] else None
     hands = {"value": result["total"], "total": result["total"], "hands": result["hands"],
-             "excluded_as_ai": excluded, "missing": []}
+             "after_merge": result["after_merge"], "excluded_as_ai": excluded, "missing": []}
     missing = []
     numbers = [number] + [p["number"] for p in found["pulls"]]
     repo_name = config["repo"].split("/")[1]
@@ -1568,6 +1600,9 @@ def render(result):
             out.append(table(["hand", "kind", "seen in", "reference", "id"],
                              [(i, x["kind"], "%s %s" % (x["source"], x["at"]), x["ref"], x["id"])
                               for i, x in enumerate(h["hands"], 1)]))
+        for x in h["after_merge"]:
+            out.append("- after the merge, not a hand: %s %s %s (%s, review %s, merged %s)"
+                       % (x["kind"], x["at"], x["ref"], x["id"], x["review_id"], x["merged_at"]))
         for x in h["excluded_as_ai"]:
             out.append("- excluded as done by the AI on the owner's account: %s %s %s (%s, record %s, basis %s)"
                        % (x["kind"], x["at"], x["ref"], x["id"], x["operation_id"], x["basis"]))

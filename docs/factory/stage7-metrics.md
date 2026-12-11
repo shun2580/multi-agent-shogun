@@ -38,6 +38,7 @@
 | 1 | 殿の側の GitHub 上の手(`approved` のラベル・承認以外の review・マージなしの close・契約の枝への push・issue の close でマージに伴わぬ物)と、台帳が分類した受け箱の指示(`origin` で `answers` の無い物は数えず・`boundary` は載せて数えず・`base` は無視・1 通は 1 契約に 1 手)。承認とマージは 300 秒以内なら 1 手。 |
 | 2 | GitHub に残る操作を 1 つずつ 1 手と数える(`approved` のラベル・PR の承認・マージ・ほかの上の種類)。承認とマージを 300 秒でまとめる窓をやめた(同じ PR の承認とマージは 2 手)。受け箱の指示の数え方は版 1 のまま。殿へのお願いの回数は手に入れず、別の欄 `requests` で数える(下の `requests`)。 |
 | 3 | 受け箱の殿の側の文を手から外し、別の欄 `owner_messages` で数える。手は「殿の名で GitHub に残る書きの操作」だけ(`approved` のラベル・PR の承認・マージ・push・承認でない review・マージなしの close は全て 1 つずつ 1 手。`approved`・承認・マージは常の道の例で、限りではない)。文の分類・数え方(`origin` で `answers` の無い物は数えず・`boundary` は載せて数えず・`base` は無視・1 通は 1 契約に 1 回)は版 2 のまま。 |
+| 4 | 上の版 3 の規則に加え、PR のマージの後(その PR の `merged_at` より後の `submitted_at`)に押された review は、承認も承認でない review も手に数えず `hands.after_merge` に 1 件ずつ並べる(マージの刻ちょうど以前・マージされておらぬ PR の review は手)。 |
 
 ## 値が取れぬ時の形
 
@@ -55,7 +56,7 @@
 | 項目 | 型 | 意味 |
 |------|----|------|
 | `schema_version` | 整数 | この書式の版(4)。最初の項目。 |
-| `rules_version` | 整数 | `count_hands()` の数え方の規則の版(3)。2 つ目の項目。版 2 で足した。 |
+| `rules_version` | 整数 | `count_hands()` の数え方の規則の版(4)。2 つ目の項目。版 2 で足した。 |
 | `project` | 文字 | 製品 id(登録簿の id)。 |
 | `repository` | 文字 | `owner/repo`。 |
 | `measured_at` | 文字 | 測った刻(ISO 8601・+09:00)。`--now` を渡せばその刻。 |
@@ -66,7 +67,7 @@
 | `later_records` | 塊 | マージ後の修正の探し方の読み(下の「マージ後の修正の探し方」)。`read`(契約の issue の一覧を読めたか)・`contract_issues`(読んだ契約の issue の数・読めねば `"不明"`)・`contracts_without_fixes_pr`(`fixes_pr` が読めなんだ契約の issue 番号の列・読めねば `"不明"`)・`pulls`(読んだ PR の数)・`why`(読めぬ訳・読めれば null)。版 3 で足した。 |
 | `contracts` | 列 | 契約ごとの塊(下)。issue 番号を渡した順。 |
 
-`--count-hands` の出力は `schema_version`・`rules_version`・`total`・`hands`・`messages_total`・`messages`・`not_counted`・`boundary` だけ。`total` と `hands` は GitHub の手だけ(`hands` の塊と同じ意味)、`messages_total`・`messages`・`not_counted`・`boundary` は受け箱の文(`owner_messages` の塊と同じ意味)。入力の `github_events[]` が `id` を、`message_entries[]` が `at`(受け箱の指示の刻)を持てば、手の `event_ids` と文の `at` に出る(持たなければ `event_ids` は空・`at` は `"不明"`)。手と文の `id` は付けぬ(`id` は製品 id を要るため、`--project` つきの計測だけが付ける)。
+`--count-hands` の出力は `schema_version`・`rules_version`・`total`・`hands`・`after_merge`・`messages_total`・`messages`・`not_counted`・`boundary` だけ。`total` と `hands` は GitHub の手だけ(`hands` の塊と同じ意味)、`messages_total`・`messages`・`not_counted`・`boundary` は受け箱の文(`owner_messages` の塊と同じ意味)。入力の `github_events[]` が `id` を、`message_entries[]` が `at`(受け箱の指示の刻)を持てば、手の `event_ids` と文の `at` に出る(持たなければ `event_ids` は空・`at` は `"不明"`)。`github_events[]` の `after_merge: true`(`approve`・`review` だけ。`review_id`・`merged_at` も付けてよい)は、手に数えず `after_merge` に出る(`event_ids`・`review_id`・`merged_at` つき。計測は PR の `merged_at` より後の review にこの印を付ける)。手と文の `id` は付けぬ(`id` は製品 id を要るため、`--project` つきの計測だけが付ける)。
 
 ### 契約の塊(`contracts[]`)
 
@@ -88,13 +89,14 @@
 
 ### `hands`
 
-殿の名(登録簿の `approver`)で GitHub に残る書きの操作。1 つずつ 1 回と数える。数える種類は `approved` のラベル・PR の承認(`approve`)・マージ(`merge`)・契約の枝への push(`push`)・承認でない review(`review`)・マージなしの close(`close`)の全部で、`approved`・承認・マージは常の道の例であって限りではない。受け箱の殿の文は入れぬ(次の `owner_messages`)。殿へのお願い(`requests`)も入れぬ。台帳にも受け箱にも頼らぬので、`value` は常に整数(GitHub が読めねば計測が止まる)。
+殿の名(登録簿の `approver`)で GitHub に残る書きの操作。1 つずつ 1 回と数える。数える種類は `approved` のラベル・PR の承認(`approve`)・マージ(`merge`)・契約の枝への push(`push`)・承認でない review(`review`)・マージなしの close(`close`)の全部で、`approved`・承認・マージは常の道の例であって限りではない。受け箱の殿の文は入れぬ(次の `owner_messages`)。殿へのお願い(`requests`)も入れぬ。**マージの後に押した review(承認も承認でない review も)は手に数えず**、別の欄 `after_merge` に 1 件ずつ並べる(その PR の `merged_at` より後の `submitted_at`。マージの刻ちょうどは手。マージされておらぬ PR の review は今までどおり手。規則の版 4)。台帳にも受け箱にも頼らぬので、`value` は常に整数(GitHub が読めねば計測が止まる)。
 
 | 項目 | 型 | 意味 |
 |------|----|------|
 | `value` | 整数 | 手の数。 |
 | `total` | 整数 | `value` と同じ(版 4 で `github_only`・`counted_so_far` は消えた。手は GitHub だけになったので同じ値になる)。 |
 | `hands[]` | 列 | 数えた手。`id`(一意の ID・下の「一意の ID」)・`at`(刻)・`kind`・`source`(`github` だけ)・`ref`・`event_ids`(その手になった GitHub の出来事の ID の列)。 |
+| `after_merge[]` | 列 | マージの後に殿の名で押された review(`kind` は `approve` か `review`)。手に数えず(`value`・`total` に入れぬ)、中身に効かぬ押し直しとして並べる。`id`(その GitHub の出来事の ID)・`at`(押した刻)・`kind`・`ref`(`PR #n`)・`review_id`(GitHub の review の番号。無ければ `null`)・`merged_at`(その PR のマージの刻)。無ければ空の列。規則の版 4 で足した(項目を足すだけなので `schema_version` は上げぬ)。AI 操作の記録に当たった review は、ここでなく `excluded_as_ai` に出る(AI の突き合わせは、マージの前後を問わず先に行う)。 |
 | `excluded_as_ai[]` | 列 | AI 操作の記録の件に当たり、「AI(画面の Claude)が所有者の口座で行った」として手から除いた GitHub の出来事。`id`(出来事の ID)・`operation_id`(当たった記録の `id`)・`kind`・`at`・`ref`(いずれも出来事の物)・`operation_at`(記録の `at`)・`basis`(記録の `basis`)。除いた物が無ければ空の列。版 2 で足した。 |
 | `missing` | 文字の列 | 常に空の列(版 3 までは `"?"` の訳が入った。形を保つために残す)。 |
 
@@ -382,3 +384,4 @@ GitHub の記録だけでは、所有者の口座の操作が所有者自身の�
 | 1 | 最初の版(版 2 の出力で番号を付けた。`count_hands()` の規則は版 1 の出力のときと同じ)。 |
 | 2 | 承認とマージを 300 秒でまとめる窓をやめ、GitHub に残る操作を 1 つずつ 1 手と数える。同じ入力でも、300 秒の内に承認とマージが続けば版 1 の 1 手が 2 手になる。受け箱の指示・AI 操作の除き方は替えず。 |
 | 3 | 受け箱の殿の側の文を手から外し、別の欄 `owner_messages` で数える。手は「殿の名で GitHub に残る書きの操作」だけで、`approved` のラベル・PR の承認・マージ・push・承認でない review・マージなしの close の全てを 1 つずつ数える(`approved`・承認・マージは常の道の例)。同じ入力から、受け箱の文が手の数に入っていた版 2 より少ない数が出る。文の分類・数え方は版 2 のまま。(「GitHub に残る操作(approved のラベル・PR の承認・マージ)」の括弧が例とも限りとも読めたので、合否が甘くならぬ側=全ての書きの操作を数える側を採った。) |
+| 4 | PR のマージの後に押された review(承認も承認でない review も。その PR の `merged_at` より後の `submitted_at`)を手に数えず、`hands.after_merge` に 1 件ずつ並べる。マージされておらぬ PR の review と、マージの前(刻ちょうどを含む)の review は今までどおり手。同じ入力から、マージ後の押し直しが手に入っていた版 3 より少ない数が出る。AI 操作の記録の突き合わせは変えず(マージ後の review にも先に当たり、当たれば `excluded_as_ai`)。出力には項目 `hands.after_merge`・`--count-hands` の `after_merge` を足した(`schema_version` は 4 のまま)。(実例: peak-sim PR #72 は 08:34:00 のマージの後 08:34:32 にもう 1 つ Approve があり、版 3 では 4 手、版 4 では 3 手と別の欄の 1 件。) |

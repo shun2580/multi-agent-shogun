@@ -557,14 +557,14 @@ ci_field() {
     field "[r for r in d['contracts'][0]['ci']['value'] if r['check']=='$1' and r['source']=='$2'][0]$3"
 }
 
-@test "rules_version: an integer right after schema_version, 3 now, in both outputs" {
+@test "rules_version: an integer right after schema_version, 4 now, in both outputs" {
     measure --ledger "$BASE/ledger.yaml" --json 5
     [ "$status" -eq 0 ]
     [ "$(field 'list(d)[:2]')" = "['schema_version', 'rules_version']" ]
-    [ "$(field 'd["rules_version"]')" = "3" ]
+    [ "$(field 'd["rules_version"]')" = "4" ]
     [ "$(field 'type(d["rules_version"]).__name__')" = "int" ]
     count '{"contract":5,"github_events":[],"message_entries":[]}'
-    [ "$(field 'd["rules_version"]')" = "3" ]
+    [ "$(field 'd["rules_version"]')" = "4" ]
 }
 
 @test "ci: each required check of the head with result, time and role from the issuer" {
@@ -695,6 +695,73 @@ d[R+"commits/'$SHA_C'/statuses"] = []'
     [ "$status" -eq 0 ]
     [ "$(field '[(h["ref"], h["at"]) for h in d["messages"]]')" = "[('m2', '2026-01-05T10:20:00+09:00'), ('m1', '不明')]" ]
     [ "$(field 'd["hands"]')" = "[]" ]
+}
+
+# a second approval of the owner, pressed after the merge of pull request 6 (merged at 02:00:00Z)
+late_review() {
+    edit_gh 'd[R+"pulls/6/reviews"][0]["id"] = 6290245000; d[R+"pulls/6/reviews"].append({"id": 6290245665, "state": "APPROVED", "user": {"login": "demo-owner"}, "submitted_at": "2026-01-05T02:00:32Z"})'
+}
+
+@test "after merge: an approval before the merge is a hand, as before" {
+    measure --ledger "$BASE/ledger.yaml" --json 5
+    [ "$status" -eq 0 ]
+    [ "$(field '[h["kind"] for h in d["contracts"][0]["hands"]["hands"]]')" = "['approved', 'approve', 'merge']" ]
+    [ "$(field 'd["contracts"][0]["hands"]["after_merge"]')" = "[]" ]
+}
+
+@test "after merge: an approval after the merge is not a hand and is listed apart with its time and review id" {
+    late_review
+    measure --ledger "$BASE/ledger.yaml" --json 5
+    [ "$status" -eq 0 ]
+    [ "$(field 'd["contracts"][0]["hands"]["value"]')" = "3" ]
+    [ "$(field 'd["contracts"][0]["hands"]["total"]')" = "3" ]
+    [ "$(field '[h["kind"] for h in d["contracts"][0]["hands"]["hands"]]')" = "['approved', 'approve', 'merge']" ]
+    [ "$(field '[(x["kind"], x["at"], x["ref"], x["review_id"], x["merged_at"]) for x in d["contracts"][0]["hands"]["after_merge"]]')" \
+        = "[('approve', '2026-01-05T11:00:32+09:00', 'PR #6', 6290245665, '2026-01-05T11:00:00+09:00')]" ]
+    # it carries the id of its GitHub event, the same in every run
+    [ "$(field 'd["contracts"][0]["hands"]["after_merge"][0]["id"].startswith("gh_event-")')" = "True" ]
+    first="$output"
+    measure --ledger "$BASE/ledger.yaml" --json 5
+    [ "$(field 'd["contracts"][0]["hands"]["after_merge"][0]["id"]')" = "$(printf '%s' "$first" | python3 -c 'import json,sys; print(json.load(sys.stdin)["contracts"][0]["hands"]["after_merge"][0]["id"])')" ]
+}
+
+@test "after merge: a review that is not an approval is listed apart too, one just at the merge time is a hand" {
+    edit_gh 'd[R+"pulls/6/reviews"].append({"id": 31, "state": "COMMENTED", "user": {"login": "demo-owner"}, "submitted_at": "2026-01-05T02:10:00Z"}); d[R+"pulls/6/reviews"].append({"id": 32, "state": "APPROVED", "user": {"login": "demo-owner"}, "submitted_at": "2026-01-05T02:00:00Z"})'
+    measure --ledger "$BASE/ledger.yaml" --json 5
+    [ "$status" -eq 0 ]
+    [ "$(field 'd["contracts"][0]["hands"]["value"]')" = "4" ]
+    [ "$(field '[(x["kind"], x["review_id"]) for x in d["contracts"][0]["hands"]["after_merge"]]')" = "[('review', 31)]" ]
+}
+
+@test "after merge: a review of a pull request that was not merged is counted as before" {
+    edit_gh 'd[R+"pulls/6"]["merged_at"] = None; d[R+"pulls/6"]["merged_by"] = None; d[R+"pulls/6/reviews"].append({"id": 6290245665, "state": "APPROVED", "user": {"login": "demo-owner"}, "submitted_at": "2026-01-05T02:00:32Z"})'
+    measure --ledger "$BASE/ledger.yaml" --json 5
+    [ "$status" -eq 0 ]
+    [ "$(field '[h["kind"] for h in d["contracts"][0]["hands"]["hands"] if h["ref"] == "PR #6"]')" = "['approve', 'approve']" ]
+    [ "$(field 'd["contracts"][0]["hands"]["after_merge"]')" = "[]" ]
+}
+
+@test "after merge: the rule of --count-hands lists it apart and does not count it" {
+    count '{"contract":5,"message_entries":[],"github_events":[{"kind":"approve","at":"2026-01-05T01:59:40Z","ref":"PR #6"},{"kind":"merge","at":"2026-01-05T02:00:00Z","ref":"PR #6"},{"kind":"approve","at":"2026-01-05T02:00:32Z","ref":"PR #6","after_merge":true,"review_id":7,"merged_at":"2026-01-05T02:00:00Z","id":"gh_event-x"}]}'
+    [ "$status" -eq 0 ]
+    [ "$(field 'd["total"]')" = "2" ]
+    [ "$(field '[h["kind"] for h in d["hands"]]')" = "['approve', 'merge']" ]
+    [ "$(field '[(x["kind"], x["review_id"], x["event_ids"]) for x in d["after_merge"]]')" = "[('approve', 7, ['gh_event-x'])]" ]
+    count '{"contract":5,"message_entries":[],"github_events":[{"kind":"merge","at":"2026-01-05T02:00:00Z","after_merge":true}]}'
+    [ "$status" -eq 1 ]
+}
+
+@test "after merge: a review after the merge that a record names is excluded as AI, not listed apart; the table shows the line otherwise" {
+    late_review
+    ops "$(op op_late pr_approval 6 2026-01-05T11:00:40+09:00 | sed "s/}\$/, review_id: '6290245665'}/")"
+    with_ops 5
+    [ "$status" -eq 0 ]
+    [ "$(field '[x["operation_id"] for x in d["contracts"][0]["hands"]["excluded_as_ai"]]')" = "['op_late']" ]
+    [ "$(field 'd["contracts"][0]["hands"]["after_merge"]')" = "[]" ]
+    [ "$(field 'd["contracts"][0]["hands"]["value"]')" = "3" ]
+    measure --ledger "$BASE/ledger.yaml" 5
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"- after the merge, not a hand: approve 2026-01-05T11:00:32+09:00 PR #6 (gh_event-"*"review 6290245665, merged 2026-01-05T11:00:00+09:00)"* ]]
 }
 
 @test "ids: each AI review round, CI round, hand and owner message has one, in the form the document gives" {
