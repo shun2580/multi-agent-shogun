@@ -827,6 +827,7 @@ V1〜V5 が殿の決めの 3 つの既定の確かめで、V6〜V9 は陣の足�
    - **16:00 からの決まり**(殿の決め factory142・2026-12-10): `approved`・PR の Approve・マージは、試しの契約に限らず全て殿が自ら行う。`lord_reports` の頼みは宛てを殿とし、「殿へのお願い」の形で、日本語の要約だけで判断できる形で出す(殿の手の目安は「殿の手の数え方」の節)。画面の Claude は読みと照らし(sha256・check・範囲)と殿への助言はしてよいが、GitHub の操作はせぬ。契約の起票は 16:00 より前でもよいが、`approved` は殿が 16:00 以後に付ける。各契約の記録として、殿の手の数(`approved`・Approve・マージほか、GitHub に残る書きの操作)と、殿へのお願いの回数(操作の数とは別の欄)と、基盤の直しが要ったか否かを `lord_reports` に 1 行ずつ残す。基盤の直しが要った件は試しから外して直し、殿に知らせる
    - マージの頼みの字(殿の手の数を目安の内に保つ読み・cmd_444・家老の決め。軍師 analysis_444hand の推し B・後から将軍と殿が覆せる): マージを頼む前に PR の reviews と mergeable_state を読み、持ち主の最後の review が `APPROVED` でその `commit_id` が今の head と同じで mergeable_state が `clean` なら、頼みは「マージだけ」とする。1 つでも外れる・読めぬ時は「Approve してマージしてください」と頼む(緩い側に倒さぬ)。守りは緩めぬ。手順は instructions/karo.md の Local additions 27 の (vi)。
    - 契約の PR は下書きで開く(殿の命 factory150・cmd_450): 契約の PR は下書きで開き、審の可・照らしの後に陣がレビュー可にしてから殿へ乞う。審と照らしは下書きのまま走り、head は変わらぬゆえレビュー可にしても `ai-review`・`ci-attest` はそのまま効く。レビュー可にする道は `pr-write ready`(呼ぶのは家老だけ。止めは PR が open・下書き・head が同じ・その head に `ai-review` と `ci-attest` の success の 3 つ)。手順は instructions/karo.md の Local additions 24〜27。
+    - 新しい製品の立ち上げの PR は、base に観点表が無く自動レビューの可(`ai-review`)が出ぬゆえ `pr-write ready` が通らず下書きのまま残る。その PR だけは殿が画面で「Ready for review」を 1 回押してからマージする(将軍の決め 2026-12-11・cmd_451。道具の関門に例外は足さず、守りは緩めぬ)。下書きの形の実の確かめ(`open` が下書きで開く・`ready` が通る)は、観点表が main に入った後の次の PR(Schema の PR)で行う。
 
 ### 殿の手の数え方(殿の決め factory143、2026-12-10。cmd_441)
 
