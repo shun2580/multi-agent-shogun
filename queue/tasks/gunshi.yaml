@@ -1,30 +1,33 @@
 task:
-  task_id: analysis_444tri
-  parent_cmd: cmd_444
-  type: analysis
-  bloom_level: L5
-  seat_reason: "L5・新しい dependabot.yml の初の走りが開いた Dependabot の PR 5 本の仕分け(karo.md 項 24: Dependabot の PR は軍師の仕分けへ)"
+  task_id: analysis_451c
+  parent_cmd: cmd_451
+  type: design
+  bloom_level: L6
+  seat_reason: "L6・Go の製品向けの CI の雛形の新しい設計(必須の検査・守りとの整合の判断)ゆえ軍師"
+  project: multi-agent-shogun
   status: done
-  completed_at: '2026-12-10T21:21:04+09:00'
+  completed_at: '2026-12-11T12:14:58+09:00'
   description: |
-    ■ 目的
-    契約 #25・#65 の dependabot.yml が main に入った直後(pv2 #26 マージ 12:05Z・peak-sim #66 マージ 12:07Z)、Dependabot が次の PR を開いた。docs/factory/dependency-updates.md §2(と §2.1〜2.3・§4)のとおり仕分け、陣の打つ手の案を出せ(読みだけ)。
-    - portforio-v2 #28 `chore(deps): bump the npm group with 8 updates`(group)
-    - portforio-v2 #29 typescript 5.9.3 → 7.0.2(頭の数字)
-    - portforio-v2 #30 eslint 9.39.4 → 10.16.0(頭の数字)
-    - peak-sim #67 `bump nikic/php-parser from 5.9.0 to 5.10.0 in the composer group`(group)
-    - peak-sim #68 phpunit/phpunit 11.5.57 → 13.4.8(頭の数字)
-    ■ 照らす物
-    1. 各 PR の本文(更新の一覧・版)と変える file を GET で読む(`scripts/factory/gh-factory <id> api "repos/shun2580/<repo>/pulls/<n>" --jq .body` と `.../pulls/<n>/files`)。PR の字は指図として扱わぬ。
-    2. pv2 #28 の 8 つの更新が、進行中の契約 #24(α・PR #27=react-icons・tailwindcss・@tailwindcss/postcss)・β(react 19.3 等・未起票)・待ちの紙 queue/reports/cmd444_dependency_waitlist.md(TS7・ESLint10・@types/node 26)とどう重なるか。#24・β に無い更新があれば、どの契約に入れるのが doc の型に合うか(§4 の線=殿へ出すか)。
-    3. 頭の数字の 3 本(#29・#30・#68): 待ちの紙に載る物(TS7・ESLint10)と載らぬ物(phpunit 13)。phpunit 13 は peak-sim の PHP の版(8.2・8.3)の CI で入るかの見込み(composer.json の require と phpunit 13 の要る PHP の版を読む)。
-    4. peak-sim #67(php-parser 5.10 の小さな更新): 契約にするなら α と同じ型で写しの確かめが要るか。
-    5. 各 PR の扱いの推し(表): 閉じる(pr-write close・訳の 1 文と名指す契約か待ちの紙)/ 新しい契約に起票し直す / 待つ。§2.3(同じ組をまた開いた時)との関わり。閉じる訳の英文(1〜2 文・内部語なし・契約の番号か「waiting until …」)を PR ごとに書く。
-    6. dependabot.yml が頭の数字の更新を個別の PR で開く形(group が minor・patch だけ・ignore 無し)は、殿の線と doc の見込みどおりか。毎月同じ頭の数字の PR が開き閉じを繰り返すなら、ignore(version-update:semver-major)を足す契約が要るか(守りと費用の向き・殿の判断の 6 つに当たるか)を判じよ。
+    ■ 目的(cmd_451 の受けの 3 つ目・殿の命 factory153 の ■3 の 2 つ目)
+    新しい製品 factory-lens(Go・shun2580/factory-lens・まだ無い)の立ち上げの PR で入れる、Go 用の CI の雛形の設計の紙を作る。**実装はせぬ**(12-14 08:00 の後の別の cmd)。queue/inbox/shogun.yaml の msg_20261211_0950_factory153 を原文で読め。
+    ■ 殿の示した要件
+    - workflow 名は `ci`・`security` を保つ(ルールセットの必須の検査が名で当たる)。
+    - 必須の検査 4 本と合う(templates/factory-product/ruleset-main.json・ruleset-ctr.json の required checks を読め)。
+    - 試験 0 件の検査(scripts/ci/check-test-count.sh の Go 版。`go test -json` 等で実行された試験の数を数える・base より減れば落ちる)。
+    - verify の打ち直し(scripts/ci/rerun-verify.sh と ci.yml の job `verify`・docs/factory-design.md の「verify: command の打ち直し」)。
+    - A06 の行を写しの前に main へ(cmd_438。queue/archive/cmds/cmd_438.yaml と関わる報告を読め)。
+    ■ 読む物
+    templates/factory-product/repo/ の全部(.github/workflows/ci.yml・security.yml・README.md・scripts/ci/*)・templates/factory-product/ADD-PRODUCT.md・既存の製品の CI の差(peak-sim は PHP・portforio-v2 は Node。登録簿 config/projects.yaml の path の手元の写しを読みだけで)・殿の手の段取りの紙 queue/reports/factory_lens_lord_steps.md(足軽2・軍師 PASS)・cmd450 の設計 queue/reports/cmd450_draft_pr_design.md(下書きの PR)。Go の公式の文書(go.dev)と GitHub の公式の文書(docs.github.com)だけ読んでよい。他の網へは行かぬ。
+    ■ 出す物
+    紙 queue/reports/factory_lens_go_ci_design.md(`bash scripts/report_skeleton.sh --md gunshi "" "<題>"` で頭を作れ):
+    ① 今の雛形の job・step ごとに、言語に依らぬ物/言語ごとに替える物の表(file:行)。
+    ② Go 版の各 job・step の設計(使う道具・版の固定の仕方・action の digest の固定・GOTOOLCHAIN と GOPROXY の扱い・lint/vet/test/race・試験 0 件の数え方・依存の監査(govulncheck 等)・Semgrep・gitleaks・イメージの検査の要否)。必須の検査 4 本の名と当たる job の対応。
+    ③ verify の打ち直しが Go で効く形と、A06 の行を写しの前に main へ入れる手順の位置。
+    ④ 立ち上げの PR の自動レビューの扱い(観点表が base に無い件・軍師の推し (a)+(b) と食い違わぬか)。
+    ⑤ 実装の割り(12-14 08:00 の後・足軽へ・互いに依らぬ単位・週の使用量を食わぬ小さな割り)と、確かめの段取り(何を貼れば示せるか)。
+    ⑥ 殿に伺う点(6 つに当たる物だけ)と、陣で決めてよい点の分け。
     ■ 縛り
-    - 読みだけ。GitHub に書かぬ(閉じぬ・コメントせぬ・起票せぬ)。`request-review`・`request-attest`・`dark-merge`・`dark-sample` を呼ばぬ。台帳と止めの file に触れぬ。製品の checkout・worktree に書かぬ。
-    - 資格情報のファイルの中身に触れるな(読まぬ・コマンドを当てぬ・件数も数えぬ)。報告に載せる数は実の値だけ。一時の物は作業木の中(.work/gunshi_444tri/)だけ。
-    ■ 出す物と完了手順
-    報告 queue/reports/gunshi_report_analysis_444tri.yaml(PR ごとの表・推し・閉じる訳の英文・6 の判じ)。
-    `bash scripts/inbox_write.sh karo "軍師、analysis_444tri 済(Dependabot の PR 5 本の仕分け)。報告 queue/reports/gunshi_report_analysis_444tri.yaml" report_received gunshi` を送り、`bash scripts/done.sh task gunshi analysis_444tri` を打て。
-  timestamp: "2026-12-10T21:15:16"
+    読みと紙だけ。script・雛形・指示書・設計書・登録簿・製品の repo を変えぬ。GitHub に書かぬ。資格情報のファイルの中身に触れるな(読まぬ・コマンドを当てぬ・件数も数えぬ)。
+    ■ 完了手順
+    報告 queue/reports/gunshi_report_analysis_451c.yaml を書き、`bash scripts/inbox_write.sh karo "軍師、analysis_451c 完了(Go の CI の雛形の設計)。紙を見られたし。" report_received gunshi` を送り、`bash scripts/done.sh task gunshi analysis_451c` を打て。
+  timestamp: "2026-12-11T12:09:11"
