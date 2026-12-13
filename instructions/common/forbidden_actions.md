@@ -109,4 +109,5 @@ queue/reports/ashigaru{YOUR_NUMBER}_report.yaml  ← Write only this
 
 ### rm の番兵(cmd_446)
 
-作業木の外への再帰の rm は、PreToolUse の番兵(`scripts/pretooluse_rm_guard.sh`・旗 `features.rm_guard_mode`=off|observe|enforce)が止める。observe の間は拒まず `logs/rm_guard.log` に WOULD-DENY を記すだけで、enforce にするのは家老が log を読んでからである。番兵は事故止めで境界ではない(script の中の rm・`find -delete` 等は見えぬ)。禁(D001・D002・D004)は変わらぬ。一時の物は作業木の中の `.work/` の下へ置け。
+作業木の外への再帰の rm は、PreToolUse の番兵(`scripts/pretooluse_rm_guard.sh`・旗 `features.rm_guard_mode`=off|observe|enforce)が止める。2026-12-14 から enforce(作業木の外への再帰の rm を拒む)である。旗を observe に戻した間は拒まず `logs/rm_guard.log` に WOULD-DENY を記すだけになる。番兵は事故止めで境界ではない(script の中の rm・`find -delete` 等は見えぬ)。禁(D001・D002・D004)は変わらぬ。一時の物は作業木の中の `.work/` の下へ置け。
+harness の scratchpad など作業木の外の一時の置き場は、片付けに rm -r を打たぬ(番兵が拒む)。一時の物は初めから作業木の中の `.work/` の下へ置け。
