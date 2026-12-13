@@ -208,6 +208,8 @@ export LOCKFILE="${INBOX}.lock"
 export IDLE_FLAG_DIR="$KG_WORK/flags"
 export METRICS_FILE="$KG_WORK/queue/metrics/${AGENT_ID}_selfwatch.yaml"
 export BUSYGUARD_STATE_DIR="$KG_WORK/logs/watcher_busy"
+# cmd_449: 試験は周期の間を大きく空けて「動き続けておる process」を真似るゆえ、起き直しの判じ(300 秒)は既定で止める。起き直しの試験(T-RS*)だけ RS_GAP=300 で戻す
+export BUSYGUARD_RESUME_GAP_SEC="${RS_GAP:-1000000}"
 export BUSYGUARD_NOTIFY_CMD="${KG_NOTIFY_CMD:-$KG_WORK/notify_copy.sh}"
 if [ "${LR_REAL:-0}" = 1 ]; then unset LORD_REPORTS_CMD; else export LORD_REPORTS_CMD="$KG_WORK/lr_stub.sh"; fi
 export TMUX_TMPDIR="$KG_WORK/tmux"

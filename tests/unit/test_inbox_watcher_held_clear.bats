@@ -89,7 +89,7 @@ put_inbox() {
 run_watcher() {
     local at="$1" snippet="$2"; shift 2
     run env HC_ROOT="$ROOT" HC_WATCHER="$WATCHER" HC_AGENT="${HC_AGENT:-ashigaru9}" \
-        INBOX_WATCHER_TEST_NOW="$((T0 + at))" "$@" bash -c 'source "$HC_ROOT/harness.sh"; '"$snippet"
+        INBOX_WATCHER_TEST_NOW="$((T0 + at))" BUSYGUARD_RESUME_GAP_SEC=1000000 "$@" bash -c 'source "$HC_ROOT/harness.sh"; '"$snippet"
     printf '%s\n' "$output"
 }
 cycle() { local at="$1"; shift; run_watcher "$at" 'process_unread timeout' "$@"; }

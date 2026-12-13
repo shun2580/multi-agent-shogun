@@ -2706,6 +2706,61 @@ BG_LR_NTFY_ATTEMPT=0
 declare -A BG_SI_SEEN=()
 BG_SI_RECHECK=0; BG_SI_NOTIFIED=0; BG_SI_EP_FIRST=0; BG_SI_ATTEMPT=0
 
+# ─── cmd_449 直し1: 止まりをまたいだ数え直し(A1 無音・A2 将軍の未読 30 分・A3 lord_reports 30 分・A4 保留 15 分) ───
+# 陣は毎日止まり(WSL を落とす)起き直す。止まっていた間の壁時計を「無音」「未読のまま」「保留のまま」に入れると、出陣の直後に誤った知らせが飛ぶ。
+# 見張り役の process の最初の周期で 1 度だけ、前の process が最後に動いておった刻(WATCHER_LAST_ALIVE)を読み、今まで 300 秒(BUSYGUARD_RESUME_GAP_SEC)
+# より空いておれば『起き直し』とし、その刻(今)を WATCHER_RESUME_EPOCH に置く。数え始めの刻が WATCHER_RESUME_EPOCH より前なら、そこへ寄せて数える
+# (知らせを消す向きは止まりの時間の分だけ。見張り役が動いておる間の無音・未読・保留は今までどおり鳴る)。
+#   最後に動いておった刻: 将軍=logs/shogun_inbox_audit の最新の日の最後の行の刻(30 秒の周期ごとに書かれる)/ 将軍以外=状態 file の last_seen
+#   起き直しの刻は <agent>.resume.state に残す(300 秒より早い 2 度目の起動でも、最初の起き直しの刻を引き継ぐ)
+#   読むだけの口: 状態 file(last_seen)・audit log は読むだけで書き換えぬ。書くのは <agent>.resume.state だけ。
+#   process の中の長い途切れ(スリープ)は扱わぬ(A6 の型。busy_guard_tick の 300 秒の数え直しは別)
+WATCHER_RESUME_CHECKED=0
+WATCHER_RESUME_EPOCH=0
+_resume_file() { echo "${BUSYGUARD_STATE_DIR}/${AGENT_ID}.resume.state"; }
+# _resume_last_alive — 前の process が最後に動いておった epoch(分からねば 0)
+_resume_last_alive() {
+    local v=0 x newest line k val f
+    if [ "$AGENT_ID" = "shogun" ]; then
+        for x in "${SCRIPT_DIR}"/logs/shogun_inbox_audit/*.log; do [ -f "$x" ] && newest=$x; done
+        if [ -n "${newest:-}" ]; then
+            line=$(tail -n 1 "$newest" 2>/dev/null || true)
+            v=$(date -d "${line%% *}" +%s 2>/dev/null || echo 0)
+        fi
+    else
+        f=$(_bg_state_file)
+        if [ -f "$f" ]; then
+            while IFS='=' read -r k val; do
+                if [ "$k" = "last_seen" ]; then v=$val; break; fi
+            done < "$f"
+        fi
+    fi
+    case "$v" in ''|*[!0-9]*) v=0 ;; esac
+    echo "$v"
+}
+# _resume_probe [今(epoch秒)] — process の最初の呼びだけが働く(2 度目以降は何もせぬ)。戻り値は常に 0
+_resume_probe() {
+    [ "${WATCHER_RESUME_CHECKED:-0}" = 1 ] && return 0
+    WATCHER_RESUME_CHECKED=1
+    local now="${1:-$(_now_epoch)}" last f v="" prev=0 tmp
+    f=$(_resume_file)
+    if [ -f "$f" ]; then read -r v < "$f" 2>/dev/null || true; fi
+    case "$v" in ''|*[!0-9]*) ;; *) prev=$v ;; esac
+    WATCHER_RESUME_EPOCH=$prev
+    last=$(_resume_last_alive)
+    if [ "$last" -gt 0 ] && [ "$((now - last))" -gt "$BUSYGUARD_RESUME_GAP_SEC" ]; then
+        WATCHER_RESUME_EPOCH=$now
+        tmp="${f}.tmp.$$"
+        if mkdir -p "$BUSYGUARD_STATE_DIR" 2>/dev/null && printf '%s\n' "$now" > "$tmp" 2>/dev/null && mv -f "$tmp" "$f" 2>/dev/null; then :; fi
+        echo "[$(date)] [RESUME] agent=$AGENT_ID gap=$((now - last))s — 見張り役が止まっておった(前に動いた刻から ${BUSYGUARD_RESUME_GAP_SEC}s 超)。無音・未読・保留の数え始めを今に寄せる" >&2
+    fi
+    return 0
+}
+# _resume_floor <数え始めの epoch> — 起き直しの刻より前なら起き直しの刻へ寄せた値を返す
+_resume_floor() {
+    if [ "${WATCHER_RESUME_EPOCH:-0}" -gt "$1" ]; then echo "$WATCHER_RESUME_EPOCH"; else echo "$1"; fi
+}
+
 _bg_load() {
     BG_BUSY_SINCE=0; BG_UNREAD_SINCE=0; BG_LAST_SEEN=0
     BG_UNREAD_NOTIFIED=0; BG_LONG_NOTIFIED=0; BG_UNREAD_ATTEMPT=0; BG_LONG_ATTEMPT=0
@@ -3009,6 +3064,7 @@ lord_reports_tick() {
     _bg_load
     local now changed=0 i id n_new=0
     now=$(_now_epoch)
+    _resume_probe "$now"   # cmd_449 直し1(A3)
     local -A present=()
     for id in "${LR_IDS[@]}"; do present[$id]=1; done
 
@@ -3048,7 +3104,7 @@ lord_reports_tick() {
         local -a aged=()
         for ((i = 0; i < ${#LR_IDS[@]}; i++)); do
             id="${LR_IDS[i]}"
-            if [ -z "${BG_LR_NTFY[$id]:-}" ] && [ $((now - LR_EPOCHS[i])) -ge $((mins * 60)) ]; then aged+=("$id"); fi
+            if [ -z "${BG_LR_NTFY[$id]:-}" ] && [ $((now - $(_resume_floor "${LR_EPOCHS[i]}"))) -ge $((mins * 60)) ]; then aged+=("$id"); fi
         done
         if [ "${#aged[@]}" -gt 0 ] \
            && { [ "${BG_LR_NTFY_ATTEMPT:-0}" -eq 0 ] || [ $((now - BG_LR_NTFY_ATTEMPT)) -ge "$BUSYGUARD_RETRY_SEC" ]; }; then
@@ -3207,6 +3263,7 @@ shogun_inbox_guard_tick() {
     [ "$AGENT_ID" = "shogun" ] || return 0
     local trig="${1:-tick}" now
     now=$(_now_epoch)
+    _resume_probe "$now"   # cmd_449 直し1: 必ず _si_audit(この周期の audit 行)より前。前の process の最後の行を読むため
     local probe_ok=1
     _si_probe || probe_ok=0
     _si_audit "$trig" "$now"
@@ -3245,7 +3302,7 @@ shogun_inbox_guard_tick() {
         else
             local oldest=$now s
             for id in "${SI_UNREAD_IDS[@]}"; do
-                s=${BG_SI_SEEN[$id]:-$now}
+                s=$(_resume_floor "${BG_SI_SEEN[$id]:-$now}")   # cmd_449 直し1(A2): 止まりの時間は未読に数えぬ
                 [ "$s" -lt "$oldest" ] && oldest=$s
             done
             local age=$((now - oldest))
@@ -3795,7 +3852,9 @@ _ai_silence_notify() {
     if [ "$hour" -lt "$SILENCE_NOTIFY_FROM_HOUR" ] || [ "$hour" -ge "$SILENCE_NOTIFY_TO_HOUR" ]; then return 0; fi
     _silence_last_lr || return 0
     last_lr=$SIL_LR_EPOCH
-    silent_sec=$((now - last_lr))
+    # cmd_449 直し1(A1): 無音は『見張り役が動いておった時間』で数える。止まりをまたいだ時は数え始めを起き直しの刻へ寄せる
+    _resume_probe "$now"
+    silent_sec=$((now - $(_resume_floor "$last_lr")))
     if [ "$silent_sec" -lt "$((SILENCE_NOTIFY_AFTER_HOURS * 3600))" ]; then return 0; fi
     # 同じ最後の lord_report には M 時間に 1 度まで。失敗の再試行は BUSYGUARD_RETRY_SEC 間隔
     if [ "${BG_AI_SIL_SENT:-0}" -gt 0 ] && [ "${BG_AI_SIL_LR:-0}" = "$last_lr" ] \
@@ -4179,6 +4238,7 @@ busy_guard_tick() {
 
     local now cls
     now=$(_now_epoch)
+    _resume_probe "$now"   # cmd_449 直し1: 状態を保存する前に(前の process の last_seen を読むため)
     cls=$(wk_screen_class empty)
 
     _bg_load
@@ -4365,7 +4425,9 @@ _held_overdue() {
     local kind="$1" now held
     _held_load "$kind" || return 0
     now=$(_now_epoch)
-    held=$((now - HP_SINCE))
+    _resume_probe "$now"
+    # cmd_449 直し1(A4): 起き直しより前の保留は、数え始めを起き直しの刻へ寄せる(保留は消さず、待機になれば送り直す。知らせは動いた時間が閾値を超えた時だけ)
+    held=$((now - $(_resume_floor "$HP_SINCE")))
     [ "$held" -ge "$HELD_NOTIFY_SEC" ] || return 0
     [ "$HP_OVERDUE_NOTIFIED" -eq 0 ] || return 0
     if [ "$HP_NOTIFY_ATTEMPT" -gt 0 ] && [ "$((now - HP_NOTIFY_ATTEMPT))" -lt "$BUSYGUARD_RETRY_SEC" ]; then return 0; fi
@@ -5185,6 +5247,9 @@ if [ "${__INBOX_WATCHER_TESTING__:-}" != "1" ]; then
 # Timeout 30s: WSL2 /mnt/c/ can miss inotify events.
 # Shorter timeout = faster escalation retry for stuck agents.
 INOTIFY_TIMEOUT="${INOTIFY_TIMEOUT:-30}"
+
+# cmd_449 直し1: 起動の直後・最初の周期の前に、起き直しか(前の process が動いておった刻から 300 秒超か)を 1 度だけ判じる
+_resume_probe "$(_now_epoch)" || true
 
 while true; do
     # Block until file is modified OR timeout
