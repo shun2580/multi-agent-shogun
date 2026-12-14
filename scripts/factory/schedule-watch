@@ -56,6 +56,19 @@ green run forgets the state, so the next red is a fresh one. Nothing is sent twi
 (running the script twice a day is safe). If ntfy fails the state is not updated, so the next run tells again.
 State: .work/schedule-watch/state.json, log: logs/schedule-watch.log (both git-ignored).
 
+The red ledger (cmd_457, flag features.schedule_red_ledger of config/settings.yaml, default off): when the flag is
+`on`, a red, a NO RUN and a NO SCHEDULE are also put into the owner's ledger with ONE call of
+`scripts/lord_reports.sh append --cmd=cmd_457 --kind=result` (a body of 3 lines in plain modern Japanese, the form
+that script checks), and the ntfy text of those three kinds is written in plain Japanese with the time (JST) of the
+run it is about and its URL. The time is the time of the RUN, never the time of the reading: a red read late (the camp
+was stopped when it happened, and the catch-up run of schedule-daily reads it after the camp woke) is told the same
+way. A red is put there once per run id; a NO RUN and a NO SCHEDULE once per day per kind. The marks of what was put
+are in logs/schedule_daily/red_ledger_sent (git-ignored). The ledger is a side road: a failed append is only logged,
+it changes neither the ntfy nor the exit status, and nothing is marked, so the next reading tries again. When the
+ntfy fails the ledger entry is still made (the mark keeps it from being doubled by the next try). `unreadable` is
+not put into the ledger. With the flag off nothing is written to the ledger and the ntfy text stays as it was.
+--dry-run prints what it would put and writes nothing.
+
 Messages and logs carry the product id, the kind, the conclusion, an age and a public GitHub URL. They never carry a
 token, the ntfy topic or the text a failed request printed (only a short reason class).
 
@@ -67,6 +80,8 @@ because it was told today, or printed by --dry-run) / 2 = wrong usage / 3 = ntfy
 
 Overrides for tests: SHOGUN_SCHEDULE_WATCH_ROOT (root of .work/ and logs/), SHOGUN_SCHEDULE_WATCH_GH (the
 gh-factory), SHOGUN_SCHEDULE_WATCH_NTFY (the ntfy script), SHOGUN_SCHEDULE_WATCH_NOW (ISO time, with Z),
+SHOGUN_SCHEDULE_WATCH_SETTINGS (the settings file that holds the flag), SHOGUN_SCHEDULE_WATCH_LORD_REPORTS (the
+lord_reports.sh),
 SHOGUN_FACTORY_REGISTRY (the registry; same variable as worktree.sh and stage7-metrics).
 """
 import argparse
@@ -86,6 +101,14 @@ ROOT = os.environ.get("SHOGUN_SCHEDULE_WATCH_ROOT") or REPO_ROOT
 GH_FACTORY = os.environ.get("SHOGUN_SCHEDULE_WATCH_GH") or os.path.join(SCRIPT_DIR, "gh-factory")
 NTFY = os.environ.get("SHOGUN_SCHEDULE_WATCH_NTFY") or os.path.join(REPO_ROOT, "scripts", "ntfy.sh")
 REGISTRY = os.environ.get("SHOGUN_FACTORY_REGISTRY") or os.path.join(REPO_ROOT, "config", "projects.yaml")
+SETTINGS = os.environ.get("SHOGUN_SCHEDULE_WATCH_SETTINGS") or os.path.join(REPO_ROOT, "config", "settings.yaml")
+LORD_REPORTS = os.environ.get("SHOGUN_SCHEDULE_WATCH_LORD_REPORTS") or os.path.join(REPO_ROOT, "scripts", "lord_reports.sh")
+LEDGER_MARKS = os.path.join(ROOT, "logs", "schedule_daily", "red_ledger_sent")
+LEDGER_CMD = "cmd_457"  # lord_reports.sh has no form for a note that belongs to no cmd; this is the cmd that added the road
+LEDGER_KINDS = ("red", "norun", "noschedule")
+CONCLUSION_JA = {"failure": "失敗", "cancelled": "中止", "timed_out": "時間切れ", "startup_failure": "開始できず",
+                 "action_required": "確認待ち", "neutral": "どちらでもない", "skipped": "飛ばされた", "stale": "古くなった"}
+JST = datetime.timezone(datetime.timedelta(hours=9))
 STATE_FILE = os.path.join(ROOT, ".work", "schedule-watch", "state.json")
 LOG_FILE = os.path.join(ROOT, "logs", "schedule-watch.log")
 
@@ -121,6 +144,23 @@ def log(line):
     stamp = datetime.datetime.now().strftime("%Y-%m-%dT%H:%M:%S")
     with open(LOG_FILE, "a", encoding="utf-8") as handle:
         handle.write("[%s] %s\n" % (stamp, line))
+
+
+def jst_text(moment):
+    """A run's time as 'YYYY-MM-DD HH:MM' in Japan time, whatever the time zone of the machine."""
+    return moment.astimezone(JST).strftime("%Y-%m-%d %H:%M")
+
+
+def red_ledger_enabled():
+    """features.schedule_red_ledger of the settings: on only when it is plainly on (YAML reads a bare `on` as True).
+    A missing file, a missing key or any other value is off (the way it was)."""
+    try:
+        with open(SETTINGS, encoding="utf-8") as handle:
+            data = yaml.safe_load(handle)
+        value = data["features"]["schedule_red_ledger"]
+    except Exception:
+        return False
+    return value is True or (isinstance(value, str) and value.strip().lower() == "on")
 
 
 def load_products(only):
@@ -280,7 +320,9 @@ def judge(entry, workflow, max_age_hours, now):
     if info["state"] != "active":
         state = str(info["state"])[:40]
         return ("norun", "norun:workflow-%s" % state,
-                "the workflow is not active (state %s); GitHub may have stopped its schedule %s" % (state, page_url))
+                "the workflow is not active (state %s); GitHub may have stopped its schedule %s" % (state, page_url),
+                {"run_time": None, "ja": "%s の毎日の検査の設定が止まっています(状態 %s)。GitHub が定期の実行を止めた可能性があります。%s"
+                 % (project, state, page_url)})
 
     branch = entry.get("default_branch")
     if not (isinstance(branch, str) and re.fullmatch(r"[A-Za-z0-9._/-]+", branch)):
@@ -291,10 +333,12 @@ def judge(entry, workflow, max_age_hours, now):
         check_read_time(on_value, read_at)
     if not declares:
         if expected:
+            blob_url = "https://github.com/%s/blob/%s/.github/workflows/%s" % (repo, branch or "HEAD", workflow)
             return ("noschedule", "noschedule:expected",
                     "%s on %s has no schedule, but the registry says it should have one (schedule_expected) %s" %
-                    (workflow, branch or "the default branch",
-                     "https://github.com/%s/blob/%s/.github/workflows/%s" % (repo, branch or "HEAD", workflow)))
+                    (workflow, branch or "the default branch", blob_url),
+                    {"run_time": None, "ja": "%s の %s から毎日の実行の設定が無くなっています(登録簿では有るはずです)。%s"
+                     % (project, workflow, blob_url)})
         return ("skipped", "", "no schedule in %s on %s; skipped" % (workflow, branch or "the default branch"))
 
     query = "?event=schedule&per_page=%d" % PER_PAGE
@@ -311,7 +355,8 @@ def judge(entry, workflow, max_age_hours, now):
         raise Unreadable("page is empty although %d runs exist" % total)
     if total == 0 and not runs:
         return ("norun", "norun:none",
-                "no schedule run has happened yet; GitHub may not have started the schedule %s" % page_url)
+                "no schedule run has happened yet; GitHub may not have started the schedule %s" % page_url,
+                {"run_time": None, "ja": "%s の毎日の検査がまだ 1 度も走っていません。%s" % (project, page_url)})
 
     for run in runs:
         for field in ("id", "status", "created_at", "html_url"):
@@ -331,15 +376,25 @@ def judge(entry, workflow, max_age_hours, now):
             raise Unreadable("a completed run has no conclusion")
         if latest["conclusion"] != "success":
             return ("red", "red:%d" % latest["id"],
-                    "the daily run ended %s %s" % (latest["conclusion"], latest["html_url"]))
+                    "the daily run ended %s %s" % (latest["conclusion"], latest["html_url"]),
+                    {"run_time": latest["_created"],
+                     "ja": "%s の main の毎日の検査が赤です(実行は %s 日本時間・結果 %s)。%s"
+                     % (project, jst_text(latest["_created"]), CONCLUSION_JA.get(latest["conclusion"], latest["conclusion"][:30]),
+                        latest["html_url"])})
 
     if newest["status"] != "completed" and newest_age > STUCK_HOURS:
         return ("norun", "norun:stuck-%d" % newest["id"],
-                "the newest daily run has not finished for %d hours %s" % (int(newest_age), newest["html_url"]))
+                "the newest daily run has not finished for %d hours %s" % (int(newest_age), newest["html_url"]),
+                {"run_time": newest["_created"],
+                 "ja": "%s の毎日の検査が %d 時間たっても終わりません(実行は %s 日本時間)。%s"
+                 % (project, int(newest_age), jst_text(newest["_created"]), newest["html_url"])})
     if newest_age > max_age_hours:
         return ("norun", "norun:%d" % newest["id"],
                 "no daily run for %d hours (limit %d); the last one is %s" %
-                (int(newest_age), int(max_age_hours), newest["html_url"]))
+                (int(newest_age), int(max_age_hours), newest["html_url"]),
+                {"run_time": newest["_created"],
+                 "ja": "%s の毎日の検査が %d 時間走っていません(最後の実行は %s 日本時間)。%s"
+                 % (project, int(newest_age), jst_text(newest["_created"]), newest["html_url"])})
     if not completed:
         return ("pending", "", "a daily run is under way %s" % newest["html_url"])
     return ("green", "", "the daily run is green %s (%d hours ago)" % (completed[0]["html_url"], int(newest_age)))
@@ -376,6 +431,60 @@ def send(message):
         log("ntfy could not be run: %s" % type(error).__name__)
         return False
     return result.returncode == 0
+
+
+LEDGER_ASK = "なし(陣が直しの契約を立てます)"
+LEDGER_URGENT = {
+    "red": "急ぎです。直るまで、毎日この赤が続きます。",
+    "norun": "急ぎです。このままだと、毎日の検査が働いていないことになります。",
+    "noschedule": "急ぎです。このままだと、毎日の検査が走りません。",
+}
+LEDGER_LABEL = {"red": "赤", "norun": "検査が走っていない", "noschedule": "定期の設定なし"}
+
+
+def ledger_body(kind, extra):
+    """The 3 lines put into the ledger (the form scripts/lord_reports.sh checks): what happened / what is asked of
+    the owner / whether it is urgent."""
+    return "%s\n頼むこと: %s\n%s" % (extra["ja"], LEDGER_ASK, LEDGER_URGENT[kind])
+
+
+def ledger_mark(project, kind, key, today):
+    """The mark that says this condition is already in the ledger: a red once per run id, the others once a day."""
+    return "%s %s" % (project, key if kind == "red" else "%s@%s" % (key, today))
+
+
+def ledger_marked(mark):
+    try:
+        with open(LEDGER_MARKS, encoding="utf-8") as handle:
+            return mark in {line.rstrip("\n") for line in handle}
+    except OSError:
+        return False
+
+
+def ledger_add(project, kind, key, extra, today, dry_run):
+    """Puts the condition into the owner's ledger once. A side road: it never raises and tells nothing to the caller
+    (a failure is logged and not marked, so the next reading tries again)."""
+    try:
+        mark = ledger_mark(project, kind, key, today)
+        if ledger_marked(mark):
+            log("%s %s: already in the ledger" % (project, kind))
+            return
+        body = ledger_body(kind, extra)
+        if dry_run:
+            log("%s %s: dry-run, would put into the ledger" % (project, kind))
+            print("DRY-RUN would put into the ledger:\n%s" % body)
+            return
+        result = subprocess.run(["bash", LORD_REPORTS, "append", "--cmd=" + LEDGER_CMD, "--kind=result"], input=body + "\n",
+                                capture_output=True, text=True, cwd=REPO_ROOT, timeout=60)
+        if result.returncode != 0:
+            log("%s %s: ledger append FAILED (exit %d; not marked)" % (project, kind, result.returncode))
+            return
+        os.makedirs(os.path.dirname(LEDGER_MARKS), exist_ok=True)
+        with open(LEDGER_MARKS, "a", encoding="utf-8") as handle:
+            handle.write(mark + "\n")
+        log("%s %s: put into the ledger" % (project, kind))
+    except Exception as error:  # a side road: whatever happens, the ntfy and the exit status stay as they are
+        log("%s %s: ledger append FAILED (%s; not marked)" % (project, kind, type(error).__name__))
 
 
 def print_times(only):
@@ -418,6 +527,7 @@ def main():
     today = now.astimezone().date()
     state = load_state()
     outcomes = []  # (kind, project, message or None, sent_flag)
+    ledger_on = red_ledger_enabled()
     any_not_green = False
     any_send_failed = False
 
@@ -452,7 +562,9 @@ def main():
                            str(problem))
             work.append((entry, verdict))
 
-    for entry, (kind, key, text) in work:
+    for entry, verdict in work:
+        kind, key, text = verdict[:3]
+        extra = verdict[3] if len(verdict) > 3 else None
         project = entry["id"]
         if kind == "skipped":
             log("%s: %s" % (project, text))
@@ -480,10 +592,18 @@ def main():
         already_today = same and previous.get("last_sent") == today.isoformat()
 
         label = {"red": "RED", "norun": "NO RUN", "unreadable": "UNREADABLE", "noschedule": "NO SCHEDULE"}[kind]
-        message = "[%s] %s daily run: %s" % (label, project, text)
-        if day_number > 1:
-            message += " (day %d)" % day_number
+        in_ledger = ledger_on and kind in LEDGER_KINDS and extra is not None
+        if in_ledger:
+            message = "【%s】%s 殿へのお願い: %s" % (LEDGER_LABEL[kind], extra["ja"], LEDGER_ASK)
+            if day_number > 1:
+                message += "(%d 日目)" % day_number
+        else:
+            message = "[%s] %s daily run: %s" % (label, project, text)
+            if day_number > 1:
+                message += " (day %d)" % day_number
         message = message[:380]
+        if in_ledger:
+            ledger_add(project, kind, key, extra, today.isoformat(), args.dry_run)
 
         if already_today:
             log("%s %s: %s (told today already; kept quiet)" % (project, kind, text))

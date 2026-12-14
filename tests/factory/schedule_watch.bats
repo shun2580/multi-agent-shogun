@@ -32,6 +32,22 @@ setup() {
     export GH_TOKEN="ghs_SECRETTOKENVALUE"
     mkdir -p "$BASE/root"
 
+    # cmd_457: the settings file and the ledger script are throwaway ones (the real settings may hold the flag on;
+    # the real ledger and the real queue are never touched). The flag is off unless a test turns it on.
+    export SHOGUN_SCHEDULE_WATCH_SETTINGS="$BASE/settings.yaml"
+    printf 'features:\n  schedule_red_ledger: off\n' > "$SHOGUN_SCHEDULE_WATCH_SETTINGS"
+    export SHOGUN_SCHEDULE_WATCH_LORD_REPORTS="$BASE/fake-lord-reports"
+    export FAKE_LR_LOG="$BASE/lr.log"
+    export FAKE_LR_BODIES="$BASE/lr_bodies.txt"
+    cat > "$SHOGUN_SCHEDULE_WATCH_LORD_REPORTS" <<'FAKELR'
+#!/usr/bin/env bash
+# A fake scripts/lord_reports.sh: logs the arguments, saves the body (stdin) between marks; fails when FAKE_LR_FAIL=1.
+printf '%s\n' "$*" >> "$FAKE_LR_LOG"
+{ echo "---BODY---"; cat; } >> "$FAKE_LR_BODIES"
+[ "${FAKE_LR_FAIL:-0}" = "1" ] && exit 1
+exit 0
+FAKELR
+
     cat > "$BASE/projects.yaml" <<'YAML'
 projects:
   - id: demo
@@ -835,4 +851,241 @@ YAML
     run --separate-stderr "$TOOL" --times
     [ "$status" -eq 4 ]
     [ -z "$output" ]
+}
+
+# --- cmd_457: the red ledger (features.schedule_red_ledger) ---------------------------------------------------------
+# The ledger script is a fake (setup) except in the last tests, which use the real scripts/lord_reports.sh on a
+# throwaway ledger file under $BASE, to prove the body passes the form check of that script.
+
+ledger_on() { printf 'features:\n  schedule_red_ledger: on\n' > "$SHOGUN_SCHEDULE_WATCH_SETTINGS"; }
+lr_count() { if [ -f "$FAKE_LR_LOG" ]; then wc -l < "$FAKE_LR_LOG"; else echo 0; fi; }
+MARKS() { echo "$SHOGUN_SCHEDULE_WATCH_ROOT/logs/schedule_daily/red_ledger_sent"; }
+
+@test "ledger on, red: ONE append (cmd_457, result) with the run time in JST and the URL; ntfy in plain Japanese with both" {
+    ledger_on
+    scenario demo red:failure
+    run "$TOOL"
+    [ "$status" -eq 1 ]
+    [ "$(lr_count)" -eq 1 ]
+    [ "$(cat "$FAKE_LR_LOG")" = "append --cmd=cmd_457 --kind=result" ]
+    # the run is 9 hours before 2026-12-06T12:00Z = 03:00Z = 12:00 JST
+    grep -q "demo の main の毎日の検査が赤です" "$FAKE_LR_BODIES"
+    grep -q "結果 失敗" "$FAKE_LR_BODIES"
+    grep -q "2026-12-06 12:00 日本時間" "$FAKE_LR_BODIES"
+    grep -q "https://github.com/example-owner/demo-app/actions/runs/203" "$FAKE_LR_BODIES"
+    grep -q "なし(陣が直しの契約を立てます)" "$FAKE_LR_BODIES"
+    [ "$(grep -v '^---BODY---$' "$FAKE_LR_BODIES" | wc -l)" -eq 3 ]
+    [ "$(ntfy_count)" -eq 1 ]
+    grep -q "【赤】" "$FAKE_NTFY_LOG"
+    grep -q "2026-12-06 12:00 日本時間" "$FAKE_NTFY_LOG"
+    grep -q "https://github.com/example-owner/demo-app/actions/runs/203" "$FAKE_NTFY_LOG"
+    ! grep -q "RED" "$FAKE_NTFY_LOG"
+    [ -s "$(MARKS)" ]
+}
+
+@test "ledger on: the same red a second time and on the next days is not put again (the ntfy repeats as day N)" {
+    ledger_on
+    scenario demo red:failure
+    run "$TOOL"
+    run "$TOOL"
+    [ "$(lr_count)" -eq 1 ]
+    SHOGUN_SCHEDULE_WATCH_NOW="2026-12-07T12:00:00Z" run "$TOOL"
+    SHOGUN_SCHEDULE_WATCH_NOW="2026-12-08T12:00:00Z" run "$TOOL"
+    [ "$(ntfy_count)" -eq 3 ]
+    tail -1 "$FAKE_NTFY_LOG" | grep -q "(3 日目)"
+    [ "$(lr_count)" -eq 1 ]
+}
+
+@test "ledger on: a different red run (a new run id) is put as a new entry" {
+    ledger_on
+    scenario demo red:failure
+    run "$TOOL"
+    [ "$(lr_count)" -eq 1 ]
+    python3 - "$FAKE_GHF_DATA" <<'PY'
+import json, sys
+path = sys.argv[1]
+data = json.load(open(path))
+key = "repos/example-owner/demo-app/actions/workflows/security.yml/runs"
+data["demo"][key]["workflow_runs"].insert(0, {"id": 204, "event": "schedule", "status": "completed", "conclusion": "failure",
+    "created_at": "2026-12-06T10:00:00Z", "html_url": "https://github.com/example-owner/demo-app/actions/runs/204"})
+data["demo"][key]["total_count"] += 1
+json.dump(data, open(path, "w"))
+PY
+    run "$TOOL"
+    [ "$(lr_count)" -eq 2 ]
+    grep -q "actions/runs/204" "$FAKE_LR_BODIES"
+}
+
+@test "ledger on, green and pending: nothing is put" {
+    ledger_on
+    scenario demo green
+    run "$TOOL"
+    [ "$status" -eq 0 ]
+    scenario demo pending
+    run "$TOOL"
+    [ "$status" -eq 0 ]
+    [ "$(lr_count)" -eq 0 ]
+    [ ! -e "$(MARKS)" ]
+}
+
+@test "ledger on, ntfy fails: the entry is made once, the next try (ntfy ok) tells again without a second entry" {
+    ledger_on
+    scenario demo red:failure
+    FAKE_NTFY_FAIL=1 run "$TOOL"
+    [ "$status" -eq 3 ]
+    [ "$(lr_count)" -eq 1 ]
+    run "$TOOL"
+    [ "$status" -eq 1 ]
+    [ "$(ntfy_count)" -eq 2 ]
+    [ "$(lr_count)" -eq 1 ]
+}
+
+@test "ledger on, the ledger fails: ntfy and exit status are as they would be (1), nothing is marked, the next reading tries again" {
+    ledger_on
+    scenario demo red:failure
+    FAKE_LR_FAIL=1 run "$TOOL"
+    [ "$status" -eq 1 ]
+    [ "$(ntfy_count)" -eq 1 ]
+    grep -q "【赤】" "$FAKE_NTFY_LOG"
+    [ ! -s "$(MARKS)" ] || ! grep -q "red:203" "$(MARKS)"
+    grep -q "ledger append FAILED" "$(LOG)"
+    [ "$(grep -c '"demo"' "$(STATE)")" -ge 1 ]
+    # the ledger and ntfy mend: the same day, the ntfy is kept quiet but the ledger now takes the entry
+    run "$TOOL"
+    [ "$status" -eq 1 ]
+    [ "$(ntfy_count)" -eq 1 ]
+    [ "$(lr_count)" -eq 2 ]
+    [ "$(grep -c "red:203" "$(MARKS)")" -eq 1 ]
+}
+
+@test "ledger on, the ledger script is missing: the same (exit 1, ntfy sent, no exception)" {
+    ledger_on
+    scenario demo red:failure
+    SHOGUN_SCHEDULE_WATCH_LORD_REPORTS="$BASE/does-not-exist" run "$TOOL"
+    [ "$status" -eq 1 ]
+    [ "$(ntfy_count)" -eq 1 ]
+    grep -q "ledger append FAILED" "$(LOG)"
+    [[ "$output" != *Traceback* ]]
+}
+
+@test "ledger off: nothing is put, the ntfy text is the old English one" {
+    scenario demo red:failure
+    run "$TOOL"
+    [ "$status" -eq 1 ]
+    [ "$(lr_count)" -eq 0 ]
+    [ ! -e "$(MARKS)" ]
+    grep -q "^\[RED\] demo daily run: the daily run ended failure https://" "$FAKE_NTFY_LOG"
+}
+
+@test "ledger flag: a missing settings file, a missing key and any other value are all off" {
+    scenario demo red:failure
+    rm -f "$SHOGUN_SCHEDULE_WATCH_SETTINGS"
+    run "$TOOL"
+    [ "$(lr_count)" -eq 0 ]
+    printf 'features:\n  other: on\n' > "$SHOGUN_SCHEDULE_WATCH_SETTINGS"
+    SHOGUN_SCHEDULE_WATCH_NOW="2026-12-07T12:00:00Z" run "$TOOL"
+    printf 'features:\n  schedule_red_ledger: maybe\n' > "$SHOGUN_SCHEDULE_WATCH_SETTINGS"
+    SHOGUN_SCHEDULE_WATCH_NOW="2026-12-08T12:00:00Z" run "$TOOL"
+    [ "$(lr_count)" -eq 0 ]
+    grep -q "RED" "$FAKE_NTFY_LOG"
+    ! grep -q "【赤】" "$FAKE_NTFY_LOG"
+}
+
+@test "ledger on, a red read late (the camp was stopped when it happened): the entry carries the RUN's time, not the reading time" {
+    ledger_on
+    scenario demo red:failure
+    # read 3 days after the run (2026-12-06 12:00 JST); the run is still the latest completed one
+    SHOGUN_SCHEDULE_WATCH_NOW="2026-12-09T14:47:00Z" run "$TOOL"
+    [ "$status" -eq 1 ]
+    [ "$(lr_count)" -eq 1 ]
+    grep -q "2026-12-06 12:00 日本時間" "$FAKE_LR_BODIES"
+    ! grep -q "2026-12-09" "$FAKE_LR_BODIES"
+    ! grep -q "2026-12-09" "$FAKE_NTFY_LOG"
+    grep -q "2026-12-06 12:00 日本時間" "$FAKE_NTFY_LOG"
+}
+
+@test "ledger on, NO RUN: put once a day; the time is the last run's; with no run at all the line says so" {
+    ledger_on
+    scenario demo old
+    run "$TOOL"
+    [ "$status" -eq 1 ]
+    [ "$(lr_count)" -eq 1 ]
+    # 40 hours before 12:00Z on 12-06 = 20:00Z on 12-04 = 05:00 JST on 12-05
+    grep -q "毎日の検査が 40 時間走っていません(最後の実行は 2026-12-05 05:00 日本時間)" "$FAKE_LR_BODIES"
+    run "$TOOL"
+    [ "$(lr_count)" -eq 1 ]
+    SHOGUN_SCHEDULE_WATCH_NOW="2026-12-07T12:00:00Z" run "$TOOL"
+    [ "$(lr_count)" -eq 2 ]
+    scenario demo none
+    run "$TOOL"
+    [ "$(lr_count)" -eq 3 ]
+    grep -q "まだ 1 度も走っていません" "$FAKE_LR_BODIES"
+}
+
+@test "ledger on, NO SCHEDULE: one entry" {
+    ledger_on
+    scenario demo none
+    set_workflow_file $'on:\n  push:\n  pull_request:\n'
+    set_expected 'schedule_expected: true'
+    run "$TOOL"
+    [ "$status" -eq 1 ]
+    [ "$(lr_count)" -eq 1 ]
+    grep -q "毎日の実行の設定が無くなっています" "$FAKE_LR_BODIES"
+    grep -q "【定期の設定なし】" "$FAKE_NTFY_LOG"
+}
+
+@test "ledger on, UNREADABLE is not put into the ledger and its ntfy stays English" {
+    ledger_on
+    scenario demo wf404
+    run "$TOOL"
+    [ "$status" -eq 1 ]
+    [ "$(lr_count)" -eq 0 ]
+    grep -q "^\[UNREADABLE\] demo daily run" "$FAKE_NTFY_LOG"
+}
+
+@test "ledger on, --dry-run: prints what it would put, writes no entry and no mark" {
+    ledger_on
+    scenario demo red:failure
+    run "$TOOL" --dry-run
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"DRY-RUN would put into the ledger"* ]]
+    [[ "$output" == *"2026-12-06 12:00 日本時間"* ]]
+    [ "$(lr_count)" -eq 0 ]
+    [ ! -e "$(MARKS)" ]
+    [ "$(ntfy_count)" -eq 0 ]
+}
+
+# with the REAL lord_reports.sh on a throwaway ledger: the body passes its form check (3 lines, 400 characters, plain words)
+real_ledger() {
+    export SHOGUN_SCHEDULE_WATCH_LORD_REPORTS="$REPO/scripts/lord_reports.sh"
+    export LORD_REPORTS_FILE="$BASE/queue/lord_reports.yaml"
+    mkdir -p "$BASE/queue"
+    git -C "$REPO" check-ignore -q "$LORD_REPORTS_FILE"
+}
+entries_in_ledger() { grep -c '^- id: lr_' "$LORD_REPORTS_FILE" 2>/dev/null || echo 0; }
+
+@test "real lord_reports.sh: a red, a NO RUN of each kind and a NO SCHEDULE all pass the form check and are written" {
+    ledger_on
+    real_ledger
+    scenario demo red:failure
+    run "$TOOL"
+    [ "$(entries_in_ledger)" -eq 1 ]
+    scenario demo old
+    run "$TOOL"
+    scenario demo none
+    run "$TOOL"
+    scenario demo stuck
+    run "$TOOL"
+    scenario demo disabled
+    run "$TOOL"
+    set_workflow_file $'on:\n  push:\n'
+    scenario demo none
+    set_workflow_file $'on:\n  push:\n'
+    set_expected 'schedule_expected: true'
+    run "$TOOL"
+    ! grep -q "ledger append FAILED" "$(LOG)"
+    [ "$(entries_in_ledger)" -eq 6 ]
+    grep -q "cmd: cmd_457" "$LORD_REPORTS_FILE"
+    grep -q "kind: result" "$LORD_REPORTS_FILE"
+    grep -q "2026-12-06 12:00 日本時間" "$LORD_REPORTS_FILE"
 }
