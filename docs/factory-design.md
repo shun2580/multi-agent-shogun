@@ -687,7 +687,7 @@ main(保護) ← ctr-<issue番号>-<短い名前>(契約1件に1本、マージ�
 | 段 | 当てはまる物 | 検査 | 赤の扱い | その他 |
 | --- | --- | --- | --- | --- |
 | 動いている | 人が使う物・殿の手元で動く物。殿のトークンを持って動く物は自分用でも入れる | 日次 | 直しの契約にすぐする | 試し用のアプリ(fixtures)の dev の依存は赤の的から外す(`composer audit --no-dev` など) |
-| 動いていない | 誰も動かしておらず、殿も保守すると表明せぬ物 | 止める | 知らせも止める | 検査や dependabot が動いている物は、殿が保守を続けるなら残し、止めたいなら止める。止め方は GitHub で archive(読みだけ)にするのが最も安い。archive するかは殿が見え方で決める(最近作った物が「もう手を入れていない」と見えるのを嫌うなら、動いていても archive せず残す。殿の決め factory175 で、factory174 を改めた)。動く物の無い repo(日次の検査も dependabot も無く、放っても知らせは鳴らぬ物)は archive の得が表示だけゆえ、殿が見え方で決める。archive した repo に陣の側の配線(登録簿・日次の見張り・赤の知らせ・依存の更新の案内など)があれば外す(外さねば archive の後に「読めない」の知らせが鳴り続ける)。完了の repo は消さぬ(ポートフォリオから見える物ゆえ)。archive は殿の手(Settings の 1 回) |
+| 動いていない | 誰も動かしておらず、殿も保守すると表明せぬ物。止める物は archive 等で止まる(殿が保守を続ける物は、検査も知らせも動いたまま) | 止める(殿が保守を続ける物は動いたまま) | 知らせも止める(殿が保守を続ける物は動いたまま) | 検査や dependabot が動いている物は、殿が保守を続けるなら残し、止めたいなら止める。止め方は GitHub で archive(読みだけ)にするのが最も安い。archive するかは殿が見え方で決める(最近作った物が「もう手を入れていない」と見えるのを嫌うなら、動いていても archive せず残す。殿の決め factory175 で、factory174 を改めた)。動く物の無い repo(日次の検査も dependabot も無く、放っても知らせは鳴らぬ物)は archive の得が表示だけゆえ、殿が見え方で決める。archive した repo に陣の側の配線(登録簿・日次の見張り・赤の知らせ・依存の更新の案内など)があれば外す(外さねば archive の後に「読めない」の知らせが鳴り続ける)。完了の repo は消さぬ(ポートフォリオから見える物ゆえ)。archive は殿の手(Settings の 1 回) |
 
 - README に「保守していない」旨の 1 行を入れる決まりは置かぬ(殿の決め factory172。factory170 の「配布物を出した repo は README に 1 行」を廃した)。archive すれば GitHub が repo の全ての頁(Releases を含む)の頭に archive の帯を出すので、それで保守の状態を示す。以後の配った物の repo も同じ
 - 動いていないが archive せぬ物(殿が手を入れる repo): go-harvester は殿の手元で常駐せぬ(動いていない)が、殿の Go の学びの場で手を入れ続けるゆえ archive せず、検査も足さぬ。表では「動いていない・殿が手を入れる」と書く(殿の決め factory171)。time-slot-reservation-api は作りかけで今は動いておらず、これからも配備する予定が無いが、殿が手を入れるゆえ同じ扱いとする(殿の決め factory172)。日次の検査や dependabot の知らせが鳴る配線が今あるかだけ確かめ、あれば止める案を添える。殿が学びを終えた時に archive を問う
@@ -697,7 +697,7 @@ main(保護) ← ctr-<issue番号>-<短い名前>(契約1件に1本、マージ�
   - 動いている: portforio-v2(公開のサイトゆえ、区切りを解く)・advisory-runbook・factory-lens・inline-paste-for-claude・zenn-content・multi-agent-shogun
   - 動いていない・殿が手を入れる(archive せず、検査も足さぬ): go-harvester・time-slot-reservation-api
   - archive した: php83-practice・bbs・game の 3 つ(古い練習の物。殿の手・2026-12-14 15:23。README に 1 行は入れぬ)
-  - archive せぬ: peak-sim(いったん archive したが、殿が 15:25 に archive を解いた)・rstools。最近作った物が「もう手を入れていない」と見えるのを殿が嫌うため。peak-sim は日次の security と dependabot が動き続ける。陣の側の peak-sim の配線外しと、据え付けの script の付け替え(peak-sim から portforio-v2 へ)は取りやめ、今のまま残す
+  - archive せぬ: peak-sim(いったん archive したが、殿が 15:25 に archive を解いた)・rstools。最近作った物が「もう手を入れていない」と見えるのを殿が嫌うため。peak-sim は日次の security と dependabot が動き続ける(殿の決め factory176・2026-12-14: 試験用のアプリ(fixtures/laravel-app)の開発用の依存だけを日次の検査の的から外し、月 1 回の dependabot でまとめて直す。実の依存(require)は今のまま日次で見る。契約にして殿の approved とマージを経る=効くのはマージの後で、それまでは今の扱い)。陣の側の peak-sim の配線外しと、据え付けの script の付け替え(peak-sim から portforio-v2 へ)は取りやめ、今のまま残す
   - 殿の決め factory175(2026-12-14): 段の決まりは「検査や dependabot が動いている物は、殿が保守を続けるなら残し、止めたいなら止める。止め方は archive が最も安い。archive するかは殿が見え方で決める」に改めた(factory174 の「archive するのは検査か dependabot が動く物だけ」を差し替え)
   - 足す検査は advisory-runbook の依存の日次の検査と dependabot の 1 契約だけ。inline-paste-for-claude は依存が無く、zenn-content は依存が記事のプレビューの道具だけゆえ、足さぬ
 - この節は段の決まりだけを記す。段に合わせた workflow の schedule・登録簿・知らせの配線の直しは、表が決まった後に、まとめられる物をまとめた契約で立てる(repo ごとに 1 契約にせぬ)
@@ -811,6 +811,8 @@ file は 1 つ(`docs/review-checklist.md`。審は base の版を読む(2026-12-
 | V7 | fork の PR の走りの承認(画面) | 「Require approval for all external contributors」 |
 | V8 | tag を守るルールセット(画面) | `v*` の作成・更新・削除を縛り、迂回は殿だけ。App の GET で Active |
 | V9 | `ci`・`security` の偽りの否の試し(軍師の申し送り。2026-12-06 に `ci-attest` を必須にした形で合・限り付き) | 書き換えた workflow の同じ名の結果で、落ちた check run を覆してマージできぬ |
+
+V2・V9 の試しの workflow 4 つ(v2-trial・v9-dup-first・v9-dup-last・v9-forge)は、試しの枝と各 1 回の走りを消して Actions の一覧から外す(殿の決め factory176・2026-12-14。App の権で消せぬ物は殿の手)。V の値・run の id はこの表と記録に残す。消しはこれから行う。
 
 V1〜V5 が殿の決めの 3 つの既定の確かめで、V6〜V9 は陣の足し。V の API の路のうち実に打ったのは V1 の路(403)と Environment の一覧だけで、他は未走。V2・V4・V4' は初の 1 回だけの確かめとする案。(2026-12-07 改め: V1〜V9 は全部合。上の状態の段)
 
