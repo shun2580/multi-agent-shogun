@@ -62,7 +62,10 @@ The red ledger (cmd_457, flag features.schedule_red_ledger of config/settings.ya
 that script checks), and the ntfy text of those three kinds is written in plain Japanese with the time (JST) of the
 run it is about and its URL. The time is the time of the RUN, never the time of the reading: a red read late (the camp
 was stopped when it happened, and the catch-up run of schedule-daily reads it after the camp woke) is told the same
-way. A red is put there once per run id; a NO RUN and a NO SCHEDULE once per day per kind. The marks of what was put
+way. A red is put there once per run id; a NO RUN and a NO SCHEDULE once per STATE, not once a day: a NO RUN is keyed
+by the id of the last run seen (a new run followed by a new NO RUN is one more entry; the same NO RUN going on for days
+is one), a NO SCHEDULE by the day the product entered it (it going on is one; the schedule coming back - a green, a
+pending, a skipped or a red run in between - and vanishing again is one more). The marks of what was put
 are in logs/schedule_daily/red_ledger_sent (git-ignored). The ledger is a side road: a failed append is only logged,
 it changes neither the ntfy nor the exit status, and nothing is marked, so the next reading tries again. When the
 ntfy fails the ledger entry is still made (the mark keeps it from being doubled by the next try). `unreadable` is
@@ -448,9 +451,35 @@ def ledger_body(kind, extra):
     return "%s\n頼むこと: %s\n%s" % (extra["ja"], LEDGER_ASK, LEDGER_URGENT[kind])
 
 
-def ledger_mark(project, kind, key, today):
-    """The mark that says this condition is already in the ledger: a red once per run id, the others once a day."""
-    return "%s %s" % (project, key if kind == "red" else "%s@%s" % (key, today))
+def ledger_mark(project, kind, key, entered):
+    """The mark that says this condition is already in the ledger. A red: once per run id. A NO RUN / NO SCHEDULE:
+    once per state, i.e. per (key, the day the product entered that state) - not once a day."""
+    return "%s %s" % (project, key if kind == "red" else "%s@%s" % (key, entered))
+
+
+def ledger_entered(state, project, kind, key, today, dry_run):
+    """The day the product entered the state (key) of a NO RUN / NO SCHEDULE. The key of a NO RUN carries the id of
+    the last run seen (norun:<run id>), so a new run followed by a new NO RUN is a new state; a NO SCHEDULE has one key,
+    so the day it was first seen is what tells the states apart. Kept in state["ledger"] (saved by main, never in a
+    dry-run); forgotten by ledger_forget when the product shows it is past the state."""
+    if kind == "red":
+        return today
+    book = state.setdefault("ledger", {})
+    if not isinstance(book, dict):
+        book = state["ledger"] = {}
+    current = book.get(project)
+    if isinstance(current, dict) and current.get("key") == key and isinstance(current.get("since"), str):
+        return current["since"]
+    if not dry_run:
+        book[project] = {"key": key, "since": today}
+    return today
+
+
+def ledger_forget(state, project):
+    """The product is past its NO RUN / NO SCHEDULE state (green, pending, skipped or red): the next one is a new state."""
+    book = state.get("ledger")
+    if isinstance(book, dict):
+        book.pop(project, None)
 
 
 def ledger_marked(mark):
@@ -461,11 +490,11 @@ def ledger_marked(mark):
         return False
 
 
-def ledger_add(project, kind, key, extra, today, dry_run):
+def ledger_add(project, kind, key, extra, entered, dry_run):
     """Puts the condition into the owner's ledger once. A side road: it never raises and tells nothing to the caller
     (a failure is logged and not marked, so the next reading tries again)."""
     try:
-        mark = ledger_mark(project, kind, key, today)
+        mark = ledger_mark(project, kind, key, entered)
         if ledger_marked(mark):
             log("%s %s: already in the ledger" % (project, kind))
             return
@@ -571,12 +600,15 @@ def main():
             print("%s: %s" % (project, text))
             if not args.dry_run:
                 state["projects"].pop(project, None)
+                ledger_forget(state, project)
             continue
         if kind in ("green", "pending"):
             log("%s %s: %s" % (project, kind, text))
             print("%s: %s" % (project, kind))
             if kind == "green" and not args.dry_run:
                 state["projects"].pop(project, None)
+            if not args.dry_run:
+                ledger_forget(state, project)
             continue
 
         any_not_green = True
@@ -602,8 +634,11 @@ def main():
             if day_number > 1:
                 message += " (day %d)" % day_number
         message = message[:380]
+        if kind == "red" and not args.dry_run:
+            ledger_forget(state, project)
         if in_ledger:
-            ledger_add(project, kind, key, extra, today.isoformat(), args.dry_run)
+            entered = ledger_entered(state, project, kind, key, today.isoformat(), args.dry_run)
+            ledger_add(project, kind, key, extra, entered, args.dry_run)
 
         if already_today:
             log("%s %s: %s (told today already; kept quiet)" % (project, kind, text))

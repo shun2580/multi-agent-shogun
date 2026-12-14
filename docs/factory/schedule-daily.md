@@ -125,7 +125,7 @@ bash scripts/factory/schedule-daily --resume   # 止めの印を戻す(終わっ
 | 載せる種類 | 赤(`red`)・走りの欠け(`norun`)・設定の欠け(`noschedule`)。`unreadable`(読めぬ)は載せぬ(ntfy だけ・英語のまま) |
 | 字 | 3 行・400 字以内・平易な現代の日本語(lord_reports の様式の検査を通る)。1 行目=どの製品の main の何が赤か・**赤の run の刻(日本時間)**と URL / 2 行目=頼むこと(「なし(陣が直しの契約を立てます)」) / 3 行目=急ぎか。ntfy の字も同じ 1 行目に刻と URL を入れた日本語になる(旗 off の間は今までの英語のまま) |
 | 刻 | **run の刻**(GitHub の `created_at` を日本時間に直した物)。読んだ刻ではない。陣が止まっていた間の赤を追い走りで読んだ時も、起きた後に同じ形で載り、刻は赤の run の刻 |
-| 重ねぬ | 赤は run の id ごとに 1 度(毎日の「N 日目」の ntfy では重ねぬ)。走りの欠け・設定の欠けは同じ種類を 1 日 1 度。印は `logs/schedule_daily/red_ledger_sent`(追われぬ所)。green は載せず、印も触れぬ |
+| 重ねぬ | 赤は run の id ごとに 1 度(毎日の「N 日目」の ntfy では重ねぬ)。走りの欠け(NO RUN)は「その製品の最後に見た run の id」ごとに 1 度(鍵 `norun:<run の id>`。新しい run が出てまた欠ければ 1 件・同じ欠けが続く間は足さぬ。run がまだ 1 つも無い・workflow が止まっている状態も、続く間は 1 件)。設定の欠け(NO SCHEDULE)は「その状態に入った日」ごとに 1 度(続く間は足さず、schedule が戻って green・走り中・赤・skipped を読んだ後にまた消えれば 1 件。読みが読めぬ(unreadable)間は戻ったと数えぬ)。入った日は `.work/schedule-watch/state.json` の `ledger` に持つ。ntfy の出し方は替えぬ。印は `logs/schedule_daily/red_ledger_sent`(追われぬ所)。green は載せず、印も触れぬ |
 | 添えの道 | 台帳への書きが失敗しても ntfy の送りも終了コードも変えぬ(失敗は log に残し、印は付けぬ=次の読みで再び試す)。ntfy が失敗した時も台帳には載せ、印が二重を防ぐ。`--dry-run` は載せる字を表に出すだけで何も書かぬ |
 | `--cmd=` の値 | `cmd_457`(台帳に cmd に依らぬ知らせの形は無い。使用量の知らせ `usage_gate.sh` が `cmd_448` を使うのと同じ作法) |
 | `schedule-guard` | 変えぬ。見張りの `run-gap`・`no-run-today` は「読み手が走らなんだ」ことの知らせで、製品の赤そのものではない。赤は陣が起きた後の追い走りで読み手が読み、上の道で台帳に載る |

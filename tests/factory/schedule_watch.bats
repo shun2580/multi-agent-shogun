@@ -1004,7 +1004,7 @@ PY
     grep -q "2026-12-06 12:00 日本時間" "$FAKE_NTFY_LOG"
 }
 
-@test "ledger on, NO RUN: put once a day; the time is the last run's; with no run at all the line says so" {
+@test "ledger on, NO RUN: the time is the last run's; with no run at all the line says so; a NO RUN going on for 3 days is ONE entry" {
     ledger_on
     scenario demo old
     run "$TOOL"
@@ -1015,11 +1015,78 @@ PY
     run "$TOOL"
     [ "$(lr_count)" -eq 1 ]
     SHOGUN_SCHEDULE_WATCH_NOW="2026-12-07T12:00:00Z" run "$TOOL"
-    [ "$(lr_count)" -eq 2 ]
+    SHOGUN_SCHEDULE_WATCH_NOW="2026-12-08T12:00:00Z" run "$TOOL"
+    [ "$(lr_count)" -eq 1 ]
+    # the ntfy still repeats as day N (it is not changed)
+    [ "$(ntfy_count)" -eq 3 ]
+    tail -1 "$FAKE_NTFY_LOG" | grep -q "(3 日目)"
+    # another state (no run at all) is another entry
     scenario demo none
     run "$TOOL"
-    [ "$(lr_count)" -eq 3 ]
+    [ "$(lr_count)" -eq 2 ]
     grep -q "まだ 1 度も走っていません" "$FAKE_LR_BODIES"
+}
+
+# add a successful scheduled run <id> created at <time> to the runs of demo
+add_run() {
+    python3 - "$FAKE_GHF_DATA" "$1" "$2" <<'PY'
+import json, sys
+path, rid, created = sys.argv[1], int(sys.argv[2]), sys.argv[3]
+data = json.load(open(path))
+key = "repos/example-owner/demo-app/actions/workflows/security.yml/runs"
+data["demo"][key]["workflow_runs"].insert(0, {"id": rid, "event": "schedule", "status": "completed", "conclusion": "success",
+    "created_at": created, "html_url": "https://github.com/example-owner/demo-app/actions/runs/%d" % rid})
+data["demo"][key]["total_count"] += 1
+json.dump(data, open(path, "w"))
+PY
+}
+
+@test "ledger on, NO RUN after a NEW run (a new last-run id) is one more entry, and then it going on is not" {
+    ledger_on
+    scenario demo old
+    run "$TOOL"
+    SHOGUN_SCHEDULE_WATCH_NOW="2026-12-07T12:00:00Z" run "$TOOL"
+    [ "$(lr_count)" -eq 1 ]
+    grep -q "norun:303@2026-12-06" "$(MARKS)"
+    # run 304 appears (and the product is read green), then no run again for more than 26 hours
+    add_run 304 "2026-12-08T06:00:00Z"
+    SHOGUN_SCHEDULE_WATCH_NOW="2026-12-08T12:00:00Z" run "$TOOL"
+    [ "$status" -eq 0 ]
+    [ "$(lr_count)" -eq 1 ]
+    SHOGUN_SCHEDULE_WATCH_NOW="2026-12-10T12:00:00Z" run "$TOOL"
+    [ "$status" -eq 1 ]
+    [ "$(lr_count)" -eq 2 ]
+    grep -q "actions/runs/304" "$FAKE_LR_BODIES"
+    SHOGUN_SCHEDULE_WATCH_NOW="2026-12-11T12:00:00Z" run "$TOOL"
+    SHOGUN_SCHEDULE_WATCH_NOW="2026-12-12T12:00:00Z" run "$TOOL"
+    [ "$(lr_count)" -eq 2 ]
+}
+
+@test "ledger on, NO RUN: a new last-run id on a later reading is one more entry even with no green read between" {
+    ledger_on
+    scenario demo old
+    run "$TOOL"
+    [ "$(lr_count)" -eq 1 ]
+    add_run 304 "2026-12-07T06:00:00Z"
+    SHOGUN_SCHEDULE_WATCH_NOW="2026-12-09T12:00:00Z" run "$TOOL"
+    [ "$status" -eq 1 ]
+    [ "$(lr_count)" -eq 2 ]
+    SHOGUN_SCHEDULE_WATCH_NOW="2026-12-10T12:00:00Z" run "$TOOL"
+    [ "$(lr_count)" -eq 2 ]
+}
+
+@test "ledger on, NO RUN, then green, then the same NO RUN again: one more entry (the product mended and fell)" {
+    ledger_on
+    scenario demo old
+    run "$TOOL"
+    [ "$(lr_count)" -eq 1 ]
+    # a green read forgets the state; the same old run read as NO RUN again is a new state (the product mended and fell)
+    scenario demo green
+    run "$TOOL"
+    [ "$status" -eq 0 ]
+    scenario demo old
+    SHOGUN_SCHEDULE_WATCH_NOW="2026-12-07T12:00:00Z" run "$TOOL"
+    [ "$(lr_count)" -eq 2 ]
 }
 
 @test "ledger on, NO SCHEDULE: one entry" {
@@ -1032,6 +1099,111 @@ PY
     [ "$(lr_count)" -eq 1 ]
     grep -q "毎日の実行の設定が無くなっています" "$FAKE_LR_BODIES"
     grep -q "【定期の設定なし】" "$FAKE_NTFY_LOG"
+}
+
+@test "ledger on, NO SCHEDULE going on for 3 days is ONE entry (the ntfy repeats as day N)" {
+    ledger_on
+    scenario demo none
+    set_workflow_file $'on:\n  push:\n  pull_request:\n'
+    set_expected 'schedule_expected: true'
+    run "$TOOL"
+    SHOGUN_SCHEDULE_WATCH_NOW="2026-12-07T12:00:00Z" run "$TOOL"
+    SHOGUN_SCHEDULE_WATCH_NOW="2026-12-08T12:00:00Z" run "$TOOL"
+    [ "$status" -eq 1 ]
+    [ "$(lr_count)" -eq 1 ]
+    [ "$(ntfy_count)" -eq 3 ]
+    tail -1 "$FAKE_NTFY_LOG" | grep -q "(3 日目)"
+    grep -q "noschedule:expected@2026-12-06" "$(MARKS)"
+}
+
+@test "ledger on, NO SCHEDULE, the schedule comes back (green), then vanishes again: one more entry" {
+    ledger_on
+    scenario demo none
+    set_workflow_file $'on:\n  push:\n'
+    set_expected 'schedule_expected: true'
+    run "$TOOL"
+    [ "$(lr_count)" -eq 1 ]
+    # the schedule is back: the default workflow of the scenario has one, and a green run
+    scenario demo green
+    SHOGUN_SCHEDULE_WATCH_NOW="2026-12-06T13:00:00Z" run "$TOOL"
+    [ "$status" -eq 0 ]
+    [ "$(lr_count)" -eq 1 ]
+    # it vanishes again
+    scenario demo none
+    set_workflow_file $'on:\n  push:\n'
+    SHOGUN_SCHEDULE_WATCH_NOW="2026-12-09T12:00:00Z" run "$TOOL"
+    [ "$status" -eq 1 ]
+    [ "$(lr_count)" -eq 2 ]
+    SHOGUN_SCHEDULE_WATCH_NOW="2026-12-10T12:00:00Z" run "$TOOL"
+    [ "$(lr_count)" -eq 2 ]
+    grep -q "noschedule:expected@2026-12-06" "$(MARKS)"
+    grep -q "noschedule:expected@2026-12-09" "$(MARKS)"
+}
+
+@test "ledger on, NO SCHEDULE, the schedule comes back but the run is pending, then vanishes again: one more entry" {
+    ledger_on
+    scenario demo none
+    set_workflow_file $'on:\n  push:\n'
+    set_expected 'schedule_expected: true'
+    run "$TOOL"
+    scenario demo pending
+    SHOGUN_SCHEDULE_WATCH_NOW="2026-12-06T13:00:00Z" run "$TOOL"
+    [ "$status" -eq 0 ]
+    scenario demo none
+    set_workflow_file $'on:\n  push:\n'
+    SHOGUN_SCHEDULE_WATCH_NOW="2026-12-08T12:00:00Z" run "$TOOL"
+    [ "$(lr_count)" -eq 2 ]
+}
+
+@test "ledger on, NO SCHEDULE with an unreadable reading between is still ONE entry" {
+    ledger_on
+    scenario demo none
+    set_workflow_file $'on:\n  push:\n'
+    set_expected 'schedule_expected: true'
+    run "$TOOL"
+    scenario demo wf404
+    SHOGUN_SCHEDULE_WATCH_NOW="2026-12-07T12:00:00Z" run "$TOOL"
+    scenario demo none
+    set_workflow_file $'on:\n  push:\n'
+    SHOGUN_SCHEDULE_WATCH_NOW="2026-12-08T12:00:00Z" run "$TOOL"
+    [ "$(lr_count)" -eq 1 ]
+}
+
+@test "ledger on, red: one entry per run id as before (the same red for 3 days is one, a red of a new run is one more)" {
+    ledger_on
+    scenario demo red:failure
+    run "$TOOL"
+    SHOGUN_SCHEDULE_WATCH_NOW="2026-12-07T12:00:00Z" run "$TOOL"
+    SHOGUN_SCHEDULE_WATCH_NOW="2026-12-08T12:00:00Z" run "$TOOL"
+    [ "$(lr_count)" -eq 1 ]
+    grep -q "demo red:203" "$(MARKS)"
+}
+
+@test "ledger off: a NO RUN and a NO SCHEDULE for 3 days put nothing and keep no ledger state" {
+    scenario demo old
+    run "$TOOL"
+    SHOGUN_SCHEDULE_WATCH_NOW="2026-12-07T12:00:00Z" run "$TOOL"
+    SHOGUN_SCHEDULE_WATCH_NOW="2026-12-08T12:00:00Z" run "$TOOL"
+    scenario demo none
+    set_workflow_file $'on:\n  push:\n'
+    set_expected 'schedule_expected: true'
+    SHOGUN_SCHEDULE_WATCH_NOW="2026-12-09T12:00:00Z" run "$TOOL"
+    [ "$(lr_count)" -eq 0 ]
+    [ ! -e "$(MARKS)" ]
+    [ "$(python3 -c 'import json,sys;print(len(json.load(open(sys.argv[1])).get("ledger",{})))' "$(STATE)")" -eq 0 ]
+    grep -q "^\[NO RUN\]\|^\[NO SCHEDULE\]" "$FAKE_NTFY_LOG"
+}
+
+@test "ledger on, --dry-run changes no ledger state (a later real run still puts the entry)" {
+    ledger_on
+    scenario demo none
+    set_workflow_file $'on:\n  push:\n'
+    set_expected 'schedule_expected: true'
+    run "$TOOL" --dry-run
+    [ ! -e "$(STATE)" ]
+    SHOGUN_SCHEDULE_WATCH_NOW="2026-12-07T12:00:00Z" run "$TOOL"
+    [ "$(lr_count)" -eq 1 ]
+    grep -q "noschedule:expected@2026-12-07" "$(MARKS)"
 }
 
 @test "ledger on, UNREADABLE is not put into the ledger and its ntfy stays English" {
