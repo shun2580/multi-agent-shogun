@@ -97,7 +97,7 @@ class_hint: light
 - **起票の前に**: `<merge_sha>` より後の main に、同じ路の変えが無いかを見る(`git log --oneline <merge_sha>..<今の main の sha> -- <路…>` が空)。空でなければ C2 は成らぬ。C2 を「戻した後に在るべき中身」の字へ書き替えてから起票するか、将軍へ上げる
 - 手元の peak-sim に origin の名で git を当てぬ。main の取り込みは登録簿の https の URL を名指し
 - 枝の手順(足軽の task に書く):
-  1. `git -C <worktree> revert --no-commit <merge_sha>`(squash の commit は親が 1 つゆえ `-m` は要らぬ)
+  1. `git -C <worktree> revert --no-commit <merge_sha>`(squash の commit は親が 1 つゆえ `-m` は要らぬ。例外: 台帳に無く `merge_commit_sha` の親が 2 つの物は `-m 1` を付ける。今あるのは factory-lens PR #2 の `c5c3d8ef` の 1 本だけ)
   2. `git -C <worktree> commit -m "chore: revert contract #<元の issue> (#<元の pr>)"` に、空行と席の `Co-Authored-By` の行を添える。`git revert` の既定の題(`Revert "…"`)は Conventional Commits でないので使わぬ
   3. C1・C2 を打って出力を貼る
 - dark-merge の squash の commit の字は固定(題 `chore: merge contract #<issue> (#<pr>)`・本文 `Closes #<issue>`)。戻しの題はこの字の `merge` を `revert` に替えた形で揃える
