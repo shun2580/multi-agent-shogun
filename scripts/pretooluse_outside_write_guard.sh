@@ -89,13 +89,13 @@ import fnmatch
 import json
 import os
 import re
-import subprocess
 import sys
 
-
-class Unreadable(Exception):
-    pass
-
+# The lexer, the command walk, the variable and cwd state, the reading of a word, the cd of the same call, the folding of
+# ".." and the work tree root are shared with pretooluse_rm_guard.sh: lib/worktree_path_lex.py (cmd_458). What is judged
+# stays here: where a write lands, by the letters of the path (no symlink is resolved).
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(sys.argv[1])), "..", "lib"))
+import worktree_path_lex as L
 
 DEV_OK = {"/dev/null", "/dev/stdout", "/dev/stderr", "/dev/stdin", "/dev/tty", "/dev/zero", "/dev/full",
           "/dev/random", "/dev/urandom"}
@@ -103,13 +103,8 @@ DEV_PREFIX = ("/dev/fd/", "/proc/self/fd/")
 DEFAULT_ALLOW = ["{root}", "~/.local/share/multi-agent-shogun", "~/worktrees", "~/.claude/projects/{slug}/memory",
                  "/tmp/claude-{uid}"]
 WRAPPERS = {"env", "command", "builtin", "nohup", "exec", "time", "sudo", "nice", "stdbuf", "setsid"}
-DECLS = {"export", "declare", "typeset", "local", "readonly"}
 WRITE_OPS = {">", ">>", ">|", "&>", "&>>"}
-SKIP_OPS = {"<", "<<", "<<-", "<<<", "<&", "<>"}
-OP_CHARS = ";&|<>"
-ASSIGN_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)=(.*)$", re.S)
-VAR_RE = re.compile(r"\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))")
-HEREDOC_RE = re.compile(r"<<(-?)[ \t]*(?:'([^'\n]*)'|\"([^\"\n]*)\"|([A-Za-z0-9_]+))")
+AMP_OPS = {">&", ">>&"}
 # stage 2: options of each command that take a value in the next word
 STAGE2_VALUE_OPTS = {
     "cp": {"-t", "-S"},
@@ -121,220 +116,11 @@ STAGE2_VALUE_OPTS = {
 }
 
 
-# ---------------------------------------------------------------- lexer
-def skip_paren(s, i):
-    """s[i] is "(" ; return the index just after its matching ")". Quotes, backticks and heredoc bodies are skipped."""
-    n = len(s)
-    depth = 0
-    pending = []  # (delimiter, strip_tabs) heredocs whose body starts after the next newline
-    while i < n:
-        c = s[i]
-        if c == "\\":
-            i += 2
-        elif c == "'":
-            k = s.find("'", i + 1)
-            i = n if k < 0 else k + 1
-        elif c == '"':
-            i += 1
-            while i < n and s[i] != '"':
-                if s[i] == "\\":
-                    i += 2
-                elif s.startswith("$(", i):
-                    i = skip_paren(s, i + 1)
-                else:
-                    i += 1
-            i += 1
-        elif c == "`":
-            k = s.find("`", i + 1)
-            i = n if k < 0 else k + 1
-        elif c == "\n" and pending:
-            i += 1
-            while pending:
-                delim, strip = pending.pop(0)
-                while i < n:
-                    e = s.find("\n", i)
-                    line = s[i:] if e < 0 else s[i:e]
-                    i = n if e < 0 else e + 1
-                    if (line.lstrip("\t") if strip else line) == delim:
-                        break
-        elif s.startswith("<<", i) and not s.startswith("<<<", i):
-            m = HEREDOC_RE.match(s, i)
-            if m:
-                pending.append((m.group(2) or m.group(3) or m.group(4), bool(m.group(1))))
-                i = m.end()
-            else:
-                i += 2
-        else:
-            if c == "(":
-                depth += 1
-            elif c == ")":
-                depth -= 1
-                if depth == 0:
-                    return i + 1
-            i += 1
-    return n
-
-
-def dollar(cmd, i):
-    """cmd[i] is "$" outside single quotes. Return (text to keep in the word, next index, kind): kind 1 = a plain variable
-    (kept as $NAME so that it can be read by its value later), kind 2 = something that cannot be read."""
-    n = len(cmd)
-    if cmd.startswith("$(", i):
-        return "", skip_paren(cmd, i + 1), 2
-    m = VAR_RE.match(cmd, i)
-    if m:
-        return m.group(0), m.end(), 1
-    if cmd.startswith("${", i):
-        k = cmd.find("}", i)
-        return "", (n if k < 0 else k + 1), 2
-    if i + 1 < n and cmd[i + 1] in "0123456789?$!@#*-":
-        return "", i + 2, 2
-    return "$", i + 1, 2
-
-
-def tokenize(cmd):
-    """Return a list of ("w", text, kind, start, end) and ("o", text, start). kind: 0 plain, 1 holds $NAME references,
-    2 cannot be read (substitution, glob, brace list, ...). Raises Unreadable on a quote that does not close."""
-    toks = []
-    n = len(cmd)
-    i = 0
-    cur = []
-    st = {"has": False, "kind": 0, "start": 0}
-    heredocs = []  # (delimiter, strip_tabs) waiting for the next newline
-    expect_delim = [None]  # strip_tabs flag while the next word is a heredoc delimiter
-
-    def flush(end):
-        if st["has"]:
-            text = "".join(cur)
-            toks.append(("w", text, st["kind"], st["start"], end))
-            if expect_delim[0] is not None:
-                heredocs.append((text, expect_delim[0]))
-                expect_delim[0] = None
-        cur.clear()
-        st["has"] = False
-        st["kind"] = 0
-
-    def begin(pos):
-        if not st["has"]:
-            st["start"] = pos
-            st["has"] = True
-
-    def mark(kind):
-        if kind > st["kind"]:
-            st["kind"] = kind
-
-    while i < n:
-        ch = cmd[i]
-        if ch in " \t":
-            flush(i)
-            i += 1
-        elif ch == "\n":
-            flush(i)
-            toks.append(("o", ";", i))
-            i += 1
-            while heredocs:
-                delim, strip = heredocs.pop(0)
-                while i < n:
-                    j = cmd.find("\n", i)
-                    line = cmd[i:] if j < 0 else cmd[i:j]
-                    i = n if j < 0 else j + 1
-                    if (line.lstrip("\t") if strip else line) == delim:
-                        break
-        elif ch == "\\":
-            if i + 1 < n and cmd[i + 1] == "\n":
-                i += 2
-                continue
-            begin(i)
-            if i + 1 < n:
-                cur.append(cmd[i + 1])
-            i += 2
-        elif ch == "'":
-            k = cmd.find("'", i + 1)
-            if k < 0:
-                raise Unreadable("quote")
-            begin(i)
-            cur.append(cmd[i + 1:k])
-            i = k + 1
-        elif ch == '"':
-            begin(i)
-            j = i + 1
-            while j < n and cmd[j] != '"':
-                c = cmd[j]
-                if c == "\\" and j + 1 < n:
-                    nxt = cmd[j + 1]
-                    cur.append(nxt if nxt in '$`"\\' else "\\" + nxt)
-                    j += 2
-                elif c == "`":
-                    k = cmd.find("`", j + 1)
-                    if k < 0:
-                        raise Unreadable("backtick")
-                    mark(2)
-                    j = k + 1
-                elif c == "$":
-                    keep, j, kind = dollar(cmd, j)
-                    cur.append(keep)
-                    mark(kind)
-                else:
-                    cur.append(c)
-                    j += 1
-            if j >= n:
-                raise Unreadable("quote")
-            i = j + 1
-        elif ch == "`":
-            k = cmd.find("`", i + 1)
-            if k < 0:
-                raise Unreadable("backtick")
-            begin(i)
-            mark(2)
-            i = k + 1
-        elif ch == "$":
-            begin(i)
-            keep, i, kind = dollar(cmd, i)
-            cur.append(keep)
-            mark(kind)
-        elif ch == "#" and not st["has"]:
-            k = cmd.find("\n", i)
-            i = n if k < 0 else k
-        elif ch in OP_CHARS:
-            flush(i)
-            j = i
-            while j < n and cmd[j] in OP_CHARS:
-                j += 1
-            op = cmd[i:j]
-            toks.append(("o", op, i))
-            if op in ("<<", "<<-"):
-                expect_delim[0] = op == "<<-"
-            i = j
-        elif ch in "()":
-            flush(i)
-            toks.append(("o", ch, i))
-            i += 1
-        else:
-            begin(i)
-            if ch in "*?[":
-                mark(2)
-            if ch == "{" and re.match(r"\{[^{}\s]*(,|\.\.)[^{}\s]*\}", cmd[i:]):
-                mark(2)
-            cur.append(ch)
-            i += 1
-    flush(n)
-    return toks
+def fold(p):
+    return re.sub(r"^/{2,}", "/", os.path.normpath(p))
 
 
 # ---------------------------------------------------------------- paths
-def find_root(cwd):
-    p = os.environ.get("CLAUDE_PROJECT_DIR")
-    if p and os.path.isdir(p):
-        return os.path.normpath(os.path.abspath(p))
-    try:
-        r = subprocess.run(["git", "-C", cwd, "rev-parse", "--show-toplevel"], capture_output=True, text=True, timeout=2)
-        if r.returncode == 0 and r.stdout.strip():
-            return os.path.normpath(r.stdout.strip())
-    except Exception:
-        pass
-    return os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(sys.argv[1])), ".."))
-
-
 def load_allow(settings, root):
     entries = None
     try:
@@ -367,238 +153,184 @@ def is_allowed(p, allow):
     return False
 
 
-def resolve(text, cwd):
-    """Absolute path of text by its letters (".." folded, symlinks NOT followed), or None when it cannot be known."""
-    if text == "":
-        return None
-    if text == "~" or text.startswith("~/"):
-        text = os.path.expanduser(text)
-    elif text.startswith("~"):
-        return None  # ~user: not read
-    if not os.path.isabs(text):
-        if cwd is None:
-            return None
-        text = os.path.join(cwd, text)
-    return re.sub(r"^/{2,}", "/", os.path.normpath(text))
-
-
 # ---------------------------------------------------------------- bash
+def after_eq(word):
+    """The word after the first = of a word that starts with a literal, or None."""
+    first = word[0]
+    if first[0] != "lit" or "=" not in first[1]:
+        return None
+    rest = first[1][first[1].index("=") + 1:]
+    return ([("lit", rest, first[2])] if rest else []) + list(word[1:])
+
+
 def bash_targets(command, cwd0, root, stage2):
     """Return (targets, unreadable): targets = list of (text, absolute path) the call would write;
     unreadable = list of texts of write targets that could not be read."""
-    toks = tokenize(command)
     found = []
     unreadable = []
-    state = {"cwd": cwd0}
-    env = {"HOME": os.path.expanduser("~"), "PWD": cwd0, "CLAUDE_PROJECT_DIR": root}
-    stack = []
-    seg = []  # words of the current simple command: (text, kind)
-    pending = None  # "w" write target next, "amp" the word after >&, "skip" a word to ignore
-    skipping = None  # "test" until a word ]] ; an int: depth of (( ... ))
-    last_word_end = -1
+    st = L.State(cwd0, {"HOME": os.path.expanduser("~"), "CLAUDE_PROJECT_DIR": root})
+    in_test = {"open": False, "skip": False}  # [[ ... ]] may span several simple commands (a || b)
 
-    def value(word):
-        text, kind = word
-        if kind == 0:
-            return text
-        if kind == 2:
+    def text(word):
+        return L.lit_text(word)
+
+    def value(word, s):
+        """The one plain value of a word, or None when it cannot be read (substitution, glob, brace list, unknown variable)."""
+        first = word[0] if word else None
+        if first and first[0] == "lit" and not first[2] and first[1].startswith("~") and first[1] != "~" \
+                and not first[1].startswith("~/"):
+            return None  # ~user: not read
+        r = L.resolve(word, s)
+        if r is None or len(r) != 1:
             return None
-        bad = []
+        plain, _pat, globby = r[0]
+        if globby or plain == "":
+            return None
+        return plain
 
-        def sub(m):
-            v = env.get(m.group(1) or m.group(2))
-            if v is None:
-                bad.append(1)
-                return ""
-            return v
-
-        out = VAR_RE.sub(sub, text)
-        return None if bad or "$" in out else out
-
-    def add(word):
-        v = value(word)
-        if v is None:
-            unreadable.append(word[0])
-            return
-        p = resolve(v, state["cwd"])
+    def add(word, s):
+        v = value(word, s)
+        p = None if v is None else L.fold_path(v, s.cwd)
         if p is None:
-            unreadable.append(word[0])
+            unreadable.append(L.show(word))
             return
         found.append((v, p))
 
-    def split_assign(word):
-        m = ASSIGN_RE.match(word[0])
-        return m.group(1), (m.group(2), word[1])
-
-    def run_segment():
-        words = list(seg)
-        seg.clear()
+    def run_cmd(words, s, prev_op, depth):
+        i = 0
+        while i < len(words) and L.unq_text(words[i]) in L.KEYWORDS:
+            i += 1
+        words = words[i:]
+        if not words:
+            return []
+        if in_test["open"]:
+            if any(L.unq_text(w) == "]]" for w in words):
+                in_test["open"] = False
+            in_test["skip"] = True
+            return []
+        if L.unq_text(words[0]) == "[[":
+            in_test["skip"] = True
+            in_test["open"] = not any(L.unq_text(w) == "]]" for w in words[1:])
+            return []
+        in_test["skip"] = False
+        j = 0
         assigns = []
-        while words and ASSIGN_RE.match(words[0][0]):
-            name, val = split_assign(words.pop(0))
-            assigns.append((name, val))
-        if not words:
+        while j < len(words) and L.is_assign(words[j]):
+            assigns.append(L.assign_value(words[j], s))
+            j += 1
+        rest = words[j:]
+        if not rest:
             for name, val in assigns:
-                env[name] = value(val)
-            return
-        while words and os.path.basename(words[0][0]) in WRAPPERS:
-            words.pop(0)
-            while words and (words[0][0].startswith("-") or ASSIGN_RE.match(words[0][0])):
-                words.pop(0)
-        if not words:
-            return
-        name = os.path.basename(words[0][0])
-        args = words[1:]
-        if name in DECLS:
+                L.apply_assign(name, val, s, False)
+            return []
+        while rest and os.path.basename(text(rest[0]) or "") in WRAPPERS:
+            rest = rest[1:]
+            while rest and ((text(rest[0]) or "").startswith("-") or L.ASSIGN_RE.match(text(rest[0]) or "")):
+                rest = rest[1:]
+        if not rest:
+            return []
+        name = os.path.basename(text(rest[0]) or "")
+        args = rest[1:]
+        if name in L.DECLS:
             for a in args:
-                m = ASSIGN_RE.match(a[0])
-                if m:
-                    env[m.group(1)] = value((m.group(2), a[1]))
-            return
+                if L.is_assign(a):
+                    n, v = L.assign_value(a, s)
+                    L.apply_assign(n, v, s, False)
+            return []
         if name == "cd":
-            plain = [a for a in args if not a[0].startswith("-") or a[0] == "-"]
-            if not plain:
-                state["cwd"] = os.path.expanduser("~")
-            elif plain[0][0] == "-":
-                state["cwd"] = None
-            else:
-                v = value(plain[0])
-                state["cwd"] = None if v is None else resolve(v, state["cwd"])
-            return
+            L.apply_cd(s, args, False, fold, home=os.path.expanduser("~"))
+            return []
         if name in ("pushd", "popd"):
-            state["cwd"] = None
-            return
+            s.cwd = None
+            return []
         if name == "tee":
             opts_done = False
             for a in args:
-                if not opts_done and a[0] == "--":
+                t = text(a)
+                if not opts_done and t == "--":
                     opts_done = True
-                elif not opts_done and a[0].startswith("-") and a[0] != "-":
+                elif not opts_done and t is not None and t.startswith("-") and t != "-":
                     continue
                 else:
-                    add(a)
-            return
+                    add(a, s)
+            return []
         if name == "rm":
             opts_done = False
             operands = []
             recursive = False
             for a in args:
-                t = a[0]
+                t = text(a)
                 if not opts_done and t == "--":
                     opts_done = True
-                elif not opts_done and t.startswith("--"):
+                elif not opts_done and t is not None and t.startswith("--"):
                     if t == "--recursive" or (len(t) > 2 and "--recursive".startswith(t) and t[2] == "r"):
                         recursive = True
-                elif not opts_done and t.startswith("-") and t != "-":
+                elif not opts_done and t is not None and t.startswith("-") and t != "-":
                     if re.search(r"[rR]", t[1:]):
                         recursive = True
                 else:
                     operands.append(a)
             if not recursive:  # a recursive rm belongs to pretooluse_rm_guard.sh
                 for a in operands:
-                    add(a)
-            return
+                    add(a, s)
+            return []
         if not stage2:
-            return
+            return []
         if name == "dd":
             for a in args:
-                if a[0].startswith("of="):
-                    add((a[0][3:], a[1]))
-            return
+                if a[0][0] == "lit" and a[0][1].startswith("of="):
+                    add(after_eq(a), s)
+            return []
         if name not in STAGE2_VALUE_OPTS:
-            return
+            return []
         value_opts = STAGE2_VALUE_OPTS[name]
         operands = []
         target_dir = None
         make_dirs = False
-        i = 0
+        k = 0
         opts_done = False
-        while i < len(args):
-            text, kind = args[i]
-            if not opts_done and text == "--":
+        while k < len(args):
+            t = text(args[k])
+            if t is None and args[k][0][0] == "lit":
+                t = args[k][0][1]  # a word that starts with a literal option and goes on with a variable
+            if not opts_done and t == "--":
                 opts_done = True
-            elif not opts_done and text.startswith("--target-directory="):
-                target_dir = (text.split("=", 1)[1], kind)
-            elif not opts_done and text == "--target-directory" and i + 1 < len(args):
-                target_dir = args[i + 1]
-                i += 1
-            elif not opts_done and text in value_opts and i + 1 < len(args):
-                if text == "-t" and name in ("cp", "mv", "install", "ln"):
-                    target_dir = args[i + 1]
-                i += 1
-            elif not opts_done and text.startswith("-") and text != "-":
-                if name == "install" and re.match(r"^-[A-Za-z]*d", text):
+            elif not opts_done and t is not None and t.startswith("--target-directory="):
+                target_dir = after_eq(args[k])
+            elif not opts_done and t == "--target-directory" and k + 1 < len(args):
+                target_dir = args[k + 1]
+                k += 1
+            elif not opts_done and t in value_opts and k + 1 < len(args):
+                if t == "-t" and name in ("cp", "mv", "install", "ln"):
+                    target_dir = args[k + 1]
+                k += 1
+            elif not opts_done and t is not None and t.startswith("-") and t != "-":
+                if name == "install" and re.match(r"^-[A-Za-z]*d", t):
                     make_dirs = True
             else:
-                operands.append(args[i])
-            i += 1
+                operands.append(args[k])
+            k += 1
         if name in ("touch", "mkdir") or (name == "install" and make_dirs):
             for a in operands:
-                add(a)
+                add(a, s)
         elif target_dir is not None:
-            add(target_dir)
+            add(target_dir, s)
         elif len(operands) >= 2:
-            add(operands[-1])
+            add(operands[-1], s)
+        return []
 
-    for idx, tok in enumerate(toks):
-        if tok[0] == "w":
-            _, text, kind, start, end = tok
-            last_word_end = end
-            if skipping is not None:
-                if skipping == "test" and text == "]]":
-                    skipping = None
-                continue
-            if pending == "w":
-                add((text, kind))
-                pending = None
-            elif pending == "amp":
-                if not (kind == 0 and re.fullmatch(r"[0-9]+-?|-", text)):
-                    add((text, kind))
-                pending = None
-            elif pending == "skip":
-                pending = None
-            else:
-                if not seg and text == "[[" and kind == 0:
-                    skipping = "test"
-                    continue
-                seg.append((text, kind))
-            continue
-        _, op, start = tok
-        if isinstance(skipping, int):
-            if op == "(":
-                skipping += 1
-            elif op == ")":
-                skipping -= 1
-                if skipping <= 0:
-                    skipping = None
-            continue
-        if skipping == "test":
-            continue
-        if pending is not None:
-            pending = None  # an operator where a target was expected: not readable
-        if op == "(" and not seg and idx + 1 < len(toks) and toks[idx + 1][0] == "o" and toks[idx + 1][1] == "(" \
-                and toks[idx + 1][2] == start + 1:
-            skipping = 2  # (( arithmetic ))
-            continue
-        is_redirect = ">" in op or op in SKIP_OPS
-        if is_redirect and seg and re.fullmatch(r"[0-9]+", seg[-1][0]) and seg[-1][1] == 0 and last_word_end == start:
-            seg.pop()  # the fd number of 2>file
+    def on_redir(op, word, s):
+        if in_test["skip"]:
+            return []
         if op in WRITE_OPS:
-            pending = "w"
-        elif op in (">&", ">>&"):
-            pending = "amp"
-        elif op in SKIP_OPS:
-            pending = "skip"
-        elif op == "(":
-            run_segment()
-            stack.append(state["cwd"])
-        elif op == ")":
-            run_segment()
-            if stack:
-                state["cwd"] = stack.pop()
-        elif ">" not in op:
-            run_segment()  # ; & | && || |& ;;
-    run_segment()
+            add(word, s)
+        elif op in AMP_OPS:
+            t = text(word)
+            if not (t is not None and re.fullmatch(r"[0-9]+-?|-", t)):
+                add(word, s)
+        return []  # < << <<< <& <> read or only duplicate a descriptor
+
+    L.analyze(command, st, run_cmd, 0, on_redir, follow_nested=False)
     return found, unreadable
 
 
@@ -619,19 +351,19 @@ def main():
     cwd = os.path.normpath(cwd if os.path.isabs(cwd) else os.path.abspath(cwd))
     candidates = []  # (path text, absolute path)
     unreadable = []
-    root = find_root(cwd)
+    root = L.find_root(cwd, sys.argv[1], fold)
     if tool in ("Write", "Edit", "MultiEdit", "NotebookEdit"):
         p = inp.get("file_path") or inp.get("notebook_path")
         if not isinstance(p, str) or not p:
             return 0
-        candidates.append((p, resolve(p, cwd)))
+        candidates.append((p, L.fold_path(p, cwd)))
     elif tool == "Bash":
         command = inp.get("command")
         if not isinstance(command, str):
             return 0
         try:
             candidates, unreadable = bash_targets(command, cwd, root, stage2)
-        except Unreadable:
+        except L.Unparsable:
             unreadable = ["(the command could not be parsed)"]
     else:
         return 0

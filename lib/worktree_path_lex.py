@@ -1,0 +1,687 @@
+"""Path and lexical analysis shared by the two "outside the work tree" guards (cmd_458, subtask_458c).
+
+  scripts/pretooluse_rm_guard.sh             a recursive rm whose target is outside the work tree (cmd_446)
+  scripts/pretooluse_outside_write_guard.sh  a Write / Edit / redirect / tee / non-recursive rm outside it (cmd_458)
+
+Both guards count as ONE guard ("outside_worktree_guard") only while they use this one module for the same
+things: the shell lexer (quotes, escapes, $(...), heredocs, redirections), the command walk (pipes, subshells,
+loop and if blocks), the variable and cwd state, the reading of a word into a value, the cd of the same call,
+the folding of "..", and the work tree root. What each guard judges stays in its own script:
+the rm guard judges what a recursive rm would remove (symlink parents ARE resolved there), the outside-write
+guard judges where a write lands by the letters of the path (symlinks are NOT resolved there: queue/inbox is
+a symlink). The rule that a recursive rm belongs to the rm guard and everything else to the outside-write guard
+is in the two scripts.
+
+Nothing here reads or writes a file of the work tree or starts a process except `git rev-parse` in find_root.
+Moved here unchanged from the rm guard: the lexer, State, resolve and the assignment helpers (the 446 tests run
+against them). Added: lex(redirects=True), analyze(), apply_cd(), fold_path(), find_root(norm=...).
+"""
+import fnmatch
+import glob
+import os
+import re
+import subprocess
+import sys
+
+
+class Unparsable(Exception):
+    pass
+
+
+SHELLS = {"bash", "sh", "zsh", "dash", "ksh", "ash"}
+KEYWORDS = {"if", "then", "else", "elif", "while", "until", "do", "!", "{", "}", "time"}
+DECLS = {"export", "declare", "typeset", "local", "readonly"}
+ASSIGN_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)(\+?)=")
+MAX_DEPTH = 8
+
+
+# ---------------------------------------------------------------- lexer
+def match_close(s, i, o, c):
+    """s[i] is the opening char o; return the index of its matching c (quotes aware)."""
+    n = len(s)
+    depth = 0
+    j = i
+    while j < n:
+        ch = s[j]
+        if ch == "\\":
+            j += 2
+            continue
+        if ch == "'":
+            k = s.find("'", j + 1)
+            if k < 0:
+                raise Unparsable("quote")
+            j = k + 1
+            continue
+        if ch == '"':
+            j += 1
+            while j < n and s[j] != '"':
+                if s[j] == "\\":
+                    j += 2
+                    continue
+                if s.startswith("$(", j):
+                    j = match_close(s, j + 1, "(", ")") + 1
+                    continue
+                j += 1
+            if j >= n:
+                raise Unparsable("quote")
+            j += 1
+            continue
+        if ch == o:
+            depth += 1
+        elif ch == c:
+            depth -= 1
+            if depth == 0:
+                return j
+        j += 1
+    raise Unparsable("unbalanced")
+
+
+def parse_dollar(s, i):
+    """s[i] == '$'. Return (piece or None, new index). None piece = a literal '$'."""
+    n = len(s)
+    if s.startswith("$((", i):
+        j = match_close(s, i + 1, "(", ")")
+        return ("unk",), j + 1
+    if s.startswith("$(", i):
+        j = match_close(s, i + 1, "(", ")")
+        return ("sub", s[i + 2:j]), j + 1
+    if s.startswith("${", i):
+        j = match_close(s, i + 1, "{", "}")
+        inner = s[i + 2:j]
+        m = re.fullmatch(r"([A-Za-z_][A-Za-z0-9_]*)(:\?.*)?", inner, re.S)
+        if m:
+            return ("var", m.group(1)), j + 1
+        return ("unk",), j + 1
+    if s.startswith("$'", i):
+        j = i + 2
+        while j < n and s[j] != "'":
+            j += 2 if s[j] == "\\" else 1
+        if j >= n:
+            raise Unparsable("quote")
+        return ("unk",), j + 1
+    m = re.compile(r"[A-Za-z_][A-Za-z0-9_]*").match(s, i + 1)
+    if m:
+        return ("var", m.group(0)), m.end()
+    if i + 1 < n and (s[i + 1].isdigit() or s[i + 1] in "@*#?$!-"):
+        return ("unk",), i + 2
+    return None, i + 1
+
+
+def parse_backtick(s, i):
+    j = i + 1
+    n = len(s)
+    while j < n and s[j] != "`":
+        j += 2 if s[j] == "\\" else 1
+    if j >= n:
+        raise Unparsable("backtick")
+    return ("sub", s[i + 1:j].replace("\\`", "`")), j + 1
+
+
+def find_subs(body):
+    """Command substitutions inside a heredoc body whose delimiter was not quoted."""
+    out = []
+    i = 0
+    n = len(body)
+    while i < n:
+        ch = body[i]
+        if ch == "\\":
+            i += 2
+            continue
+        if ch == "$" and body.startswith("$(", i) and not body.startswith("$((", i):
+            j = match_close(body, i + 1, "(", ")")
+            out.append(body[i + 2:j])
+            i = j + 1
+            continue
+        if ch == "`":
+            p, i = parse_backtick(body, i)
+            out.append(p[1])
+            continue
+        i += 1
+    return out
+
+
+def lex(s, redirects=False):
+    """Return items: ('cmd', [word...]) | ('op', str) | ('nested', str). A word is a list of pieces:
+    ('lit', text, quoted) | ('var', name, quoted) | ('sub', text) | ('unk',).
+    redirects=True (the outside-write guard) also returns ('redir', op, word) right after the command it belongs to
+    (the target word of > >> >| &> &>> >& <& < <> <<<; the rm guard leaves it False and the word is dropped), and drops
+    a bare (( ... )) arithmetic command."""
+    items = []
+    words = []
+    redirs = []
+    pieces = None
+    skip_next = None
+    hd_next = None
+    pending = []
+    line_start = 0
+    i = 0
+    n = len(s)
+
+    def addlit(text, quoted):
+        nonlocal pieces
+        if pieces is None:
+            pieces = []
+        if pieces and pieces[-1][0] == "lit" and pieces[-1][2] == quoted:
+            pieces[-1] = ("lit", pieces[-1][1] + text, quoted)
+        else:
+            pieces.append(("lit", text, quoted))
+
+    def addpiece(p, quoted=False):
+        nonlocal pieces
+        if pieces is None:
+            pieces = []
+        if p[0] == "var":
+            p = ("var", p[1], quoted)
+        pieces.append(p)
+
+    def flush_word():
+        nonlocal pieces, skip_next, hd_next
+        if pieces is None:
+            return
+        w = pieces
+        pieces = None
+        if hd_next is not None:
+            strip = hd_next
+            hd_next = None
+            quoted = any(p[0] == "lit" and p[2] for p in w)
+            delim = "".join(p[1] for p in w if p[0] == "lit")
+            pending.append((delim, strip, quoted, line_start))
+            return
+        if skip_next is not None:
+            op = skip_next
+            skip_next = None
+            if redirects:
+                redirs.append(("redir", op, w))
+            return
+        words.append(w)
+
+    def end_cmd():
+        nonlocal words
+        flush_word()
+        if words:
+            items.append(("cmd", words))
+        words = []
+        if redirs:
+            items.extend(redirs)
+            redirs.clear()
+
+    while i < n:
+        c = s[i]
+        if c == "\\":
+            if i + 1 < n and s[i + 1] == "\n":
+                i += 2
+                continue
+            if i + 1 < n:
+                addlit(s[i + 1], True)
+                i += 2
+            else:
+                addlit("\\", True)
+                i += 1
+            continue
+        if c == "'":
+            j = s.find("'", i + 1)
+            if j < 0:
+                raise Unparsable("quote")
+            addlit(s[i + 1:j], True)
+            i = j + 1
+            continue
+        if c == '"':
+            addlit("", True)
+            i += 1
+            buf = []
+            while True:
+                if i >= n:
+                    raise Unparsable("quote")
+                ch = s[i]
+                if ch == '"':
+                    i += 1
+                    break
+                if ch == "\\" and i + 1 < n and s[i + 1] in '$`"\\\n':
+                    if s[i + 1] != "\n":
+                        buf.append(s[i + 1])
+                    i += 2
+                    continue
+                if ch == "$":
+                    p, ni = parse_dollar(s, i)
+                    if p is None:
+                        buf.append("$")
+                        i += 1
+                        continue
+                    if buf:
+                        addlit("".join(buf), True)
+                        buf = []
+                    addpiece(p, True)
+                    i = ni
+                    continue
+                if ch == "`":
+                    p, ni = parse_backtick(s, i)
+                    if buf:
+                        addlit("".join(buf), True)
+                        buf = []
+                    addpiece(p, True)
+                    i = ni
+                    continue
+                buf.append(ch)
+                i += 1
+            if buf:
+                addlit("".join(buf), True)
+            continue
+        if c == "$":
+            p, ni = parse_dollar(s, i)
+            if p is None:
+                addlit("$", False)
+                i += 1
+            else:
+                addpiece(p, False)
+                i = ni
+            continue
+        if c == "`":
+            p, i = parse_backtick(s, i)
+            addpiece(p, False)
+            continue
+        if c == "#" and pieces is None:
+            j = s.find("\n", i)
+            i = n if j < 0 else j
+            continue
+        if c in " \t":
+            flush_word()
+            i += 1
+            continue
+        if c == "\n":
+            end_cmd()
+            items.append(("op", "\n"))
+            i += 1
+            for delim, strip, quoted, lcs in pending:
+                body_lines = []
+                while i < n:
+                    eol = s.find("\n", i)
+                    line = s[i:] if eol < 0 else s[i:eol]
+                    i = n if eol < 0 else eol + 1
+                    if (line.lstrip("\t") if strip else line) == delim:
+                        break
+                    body_lines.append(line)
+                body = "\n".join(body_lines)
+                shell_sink = False
+                for it in items[lcs:]:
+                    if it[0] != "cmd":
+                        continue
+                    for w in it[1]:
+                        t = "".join(p[1] for p in w if p[0] == "lit") if all(p[0] == "lit" for p in w) else None
+                        if t is not None and (os.path.basename(t) in SHELLS or t == "eval"):
+                            shell_sink = True
+                if shell_sink:
+                    items.append(("nested", body))
+                elif not quoted:
+                    for sub in find_subs(body):
+                        items.append(("nested", sub))
+            pending = []
+            line_start = len(items)
+            continue
+        if c == ";":
+            end_cmd()
+            items.append(("op", ";"))
+            i += 1
+            continue
+        if c == "&" and i + 1 < n and s[i + 1] == ">":
+            flush_word()
+            i += 2
+            op = "&>"
+            if i < n and s[i] == ">":
+                i += 1
+                op = "&>>"
+            skip_next = op
+            continue
+        if c == "&":
+            end_cmd()
+            if i + 1 < n and s[i + 1] == "&":
+                items.append(("op", "&&"))
+                i += 2
+            else:
+                items.append(("op", "&"))
+                i += 1
+            continue
+        if c == "|":
+            end_cmd()
+            if i + 1 < n and s[i + 1] == "|":
+                items.append(("op", "||"))
+                i += 2
+            elif i + 1 < n and s[i + 1] == "&":
+                items.append(("op", "|"))
+                i += 2
+            else:
+                items.append(("op", "|"))
+                i += 1
+            continue
+        if redirects and c == "(" and s.startswith("((", i) and pieces is None and not words:
+            i = match_close(s, i, "(", ")") + 1
+            continue
+        if c in "()":
+            end_cmd()
+            items.append(("op", c))
+            i += 1
+            continue
+        if c in "<>":
+            if pieces is not None and all(p[0] == "lit" and not p[2] and p[1].isdigit() for p in pieces):
+                pieces = None
+            elif pieces is not None:
+                flush_word()
+            if i + 1 < n and s[i + 1] == "(":
+                j = match_close(s, i + 1, "(", ")")
+                addpiece(("sub", s[i + 2:j]), False)
+                i = j + 1
+                continue
+            if s.startswith("<<<", i):
+                skip_next = "<<<"
+                i += 3
+                continue
+            if s.startswith("<<", i):
+                i += 2
+                strip = False
+                if i < n and s[i] == "-":
+                    strip = True
+                    i += 1
+                hd_next = strip
+                continue
+            op_start = i
+            i += 1
+            if i < n and s[i] in "&>|<" and not (c == "<" and s[i] == "<"):
+                i += 1
+            skip_next = s[op_start:i]
+            continue
+        addlit(c, False)
+        i += 1
+    end_cmd()
+    if pending:
+        raise Unparsable("heredoc without newline")
+    return items
+
+
+
+class State:
+    def __init__(self, cwd, variables=None):
+        self.cwd = cwd
+        self.vars = dict(variables or {})
+
+    def copy(self):
+        return State(self.cwd, self.vars)
+
+    def restore(self, other):
+        self.cwd = other.cwd
+        self.vars = dict(other.vars)
+
+
+def lit_text(word):
+    if all(p[0] == "lit" for p in word):
+        return "".join(p[1] for p in word)
+    return None
+
+
+def unq_text(word):
+    if len(word) == 1 and word[0][0] == "lit" and not word[0][2]:
+        return word[0][1]
+    return None
+
+
+def show(word):
+    out = []
+    for p in word:
+        if p[0] == "lit":
+            out.append(p[1])
+        elif p[0] == "var":
+            out.append("$" + p[1])
+        elif p[0] == "sub":
+            out.append("$(...)")
+        else:
+            out.append("$?")
+    t = "".join(out)
+    return t if len(t) <= 60 else t[:57] + "..."
+
+
+def brace_expand(s, limit=64):
+    m = None
+    depth = 0
+    start = -1
+    for idx, ch in enumerate(s):
+        if ch == "{":
+            if depth == 0:
+                start = idx
+            depth += 1
+        elif ch == "}" and depth > 0:
+            depth -= 1
+            if depth == 0:
+                inner = s[start + 1:idx]
+                parts = []
+                d = 0
+                cur = ""
+                for x in inner:
+                    if x == "{":
+                        d += 1
+                    elif x == "}":
+                        d -= 1
+                    if x == "," and d == 0:
+                        parts.append(cur)
+                        cur = ""
+                    else:
+                        cur += x
+                parts.append(cur)
+                if len(parts) > 1:
+                    m = (start, idx, parts)
+                    break
+                rng = re.fullmatch(r"(-?\d+)\.\.(-?\d+)", inner)
+                if rng:
+                    a, b = int(rng.group(1)), int(rng.group(2))
+                    if abs(b - a) + 1 > limit:
+                        raise Unparsable("brace range")
+                    step = 1 if b >= a else -1
+                    m = (start, idx, [str(x) for x in range(a, b + step, step)])
+                    break
+    if m is None:
+        return [s]
+    start, idx, parts = m
+    out = []
+    for p in parts:
+        for tail in brace_expand(s[idx + 1:], limit):
+            for head in brace_expand(p, limit):
+                out.append(s[:start] + head + tail)
+                if len(out) > limit:
+                    raise Unparsable("brace size")
+    return out
+
+
+def resolve(word, st):
+    """Return a list of (plain, pattern, globby) candidates, or None when it cannot be resolved."""
+    pieces = list(word)
+    if pieces and pieces[0][0] == "lit" and not pieces[0][2] and pieces[0][1].startswith("~"):
+        m = re.match(r"~[^/]*", pieces[0][1])
+        exp = os.path.expanduser(m.group(0))
+        if exp.startswith("~"):
+            return None
+        pieces[0:1] = [("lit", exp, True), ("lit", pieces[0][1][m.end():], False)]
+    alts = [("", "")]
+    globby = False
+    brace = False
+    for p in pieces:
+        k = p[0]
+        if k == "lit":
+            text, q = p[1], p[2]
+            e = glob.escape(text) if q else text
+            alts = [(x + text, y + e) for x, y in alts]
+            if not q:
+                if re.search(r"[*?\[]", text):
+                    globby = True
+                if "{" in text:
+                    brace = True
+        elif k == "var":
+            name, q = p[1], p[2]
+            if name == "PWD" and st.cwd is not None:
+                val = st.cwd
+            else:
+                val = st.vars.get(name)
+            if val is None:
+                return None
+            vals = val if isinstance(val, list) else [val]
+            for v in vals:
+                if not q and (re.search(r"\s", v) or re.search(r"[*?\[]", v)):
+                    return None
+            alts = [(x + v, y + glob.escape(v)) for x, y in alts for v in vals]
+            if len(alts) > 64:
+                return None
+        else:
+            return None
+    if brace:
+        out = []
+        try:
+            for plain, pat in alts:
+                a = brace_expand(plain)
+                b = brace_expand(pat)
+                if len(a) != len(b):
+                    return None
+                out += [(x, y, globby) for x, y in zip(a, b)]
+        except Unparsable:
+            return None
+        return out if len(out) <= 64 else None
+    return [(x, y, globby) for x, y in alts]
+
+
+def value_of(word, st):
+    r = resolve(word, st)
+    if r is None or len(r) != 1:
+        return None
+    return r[0][0]
+
+
+def value_or_list(r):
+    vals = [x[0] for x in r]
+    return vals[0] if len(vals) == 1 else vals
+
+
+
+# ---------------------------------------------------------------- assignments
+def apply_assign(name, value, st, conditional):
+    if conditional:
+        st.vars[name] = value if (name in st.vars and st.vars[name] == value) else None
+    else:
+        st.vars[name] = value
+
+
+def assign_value(word, st):
+    first = word[0]
+    m = ASSIGN_RE.match(first[1])
+    rest = first[1][m.end():]
+    w = ([("lit", rest, False)] if rest else []) + list(word[1:])
+    if m.group(2):
+        return m.group(1), None
+    if not w:
+        return m.group(1), ""
+    r = resolve(w, st)
+    if r is None:
+        return m.group(1), None
+    return m.group(1), value_or_list(r)
+
+
+def is_assign(word):
+    return word and word[0][0] == "lit" and not word[0][2] and ASSIGN_RE.match(word[0][1]) is not None
+
+
+
+# ---------------------------------------------------------------- paths and the work tree
+def fold_path(text, cwd):
+    """Absolute path of text by its letters (".." folded, symlinks NOT followed), or None when it cannot be known."""
+    if text == "":
+        return None
+    if text == "~" or text.startswith("~/"):
+        text = os.path.expanduser(text)
+    elif text.startswith("~"):
+        return None  # ~user: not read
+    if not os.path.isabs(text):
+        if cwd is None:
+            return None
+        text = os.path.join(cwd, text)
+    return re.sub(r"^/{2,}", "/", os.path.normpath(text))
+
+
+def find_root(cwd, script_path, norm=os.path.realpath):
+    """Work tree root: CLAUDE_PROJECT_DIR when set, else the git toplevel of cwd, else the repository of script_path.
+    norm is os.path.realpath for the rm guard and a letters-only fold for the outside-write guard."""
+    p = os.environ.get("CLAUDE_PROJECT_DIR")
+    if p and os.path.isdir(p):
+        return norm(os.path.abspath(p))
+    try:
+        r = subprocess.run(["git", "-C", cwd, "rev-parse", "--show-toplevel"], capture_output=True, text=True, timeout=2)
+        if r.returncode == 0 and r.stdout.strip():
+            return norm(r.stdout.strip())
+    except Exception:
+        pass
+    return norm(os.path.join(os.path.dirname(os.path.abspath(script_path)), ".."))
+
+
+def apply_cd(st, args, cond, norm, home=None):
+    """The cd of the same call. args = the words after cd. norm = realpath (rm guard) or a letters-only fold.
+    A bare cd goes to home when home is given, else the directory becomes unknown."""
+    args = [w for w in args if not (lit_text(w) or "").startswith("-") or lit_text(w) == "-"]
+    new = None
+    if not args and home is not None:
+        new = norm(home)
+    elif len(args) == 1:
+        v = value_of(args[0], st)
+        if v is not None and v != "-":
+            if os.path.isabs(v):
+                new = norm(v)
+            elif st.cwd is not None:
+                new = norm(os.path.join(st.cwd, v))
+    if cond and new != st.cwd:
+        new = None
+    st.cwd = new
+
+
+# ---------------------------------------------------------------- the command walk
+def analyze(text, st, run_cmd, depth=0, on_redir=None, follow_nested=True):
+    """Walk a command string: operators, ( ) groups, pipes (a pipeline stage cannot change the cwd or the variables
+    of the caller), do/then/case blocks (what they set is unknown afterwards) and, when follow_nested, heredoc
+    bodies that a shell runs. run_cmd(words, st, prev_op, depth) judges one simple command and returns a list
+    of reasons; on_redir(op, word, st) judges one redirection target (only when on_redir is given, lex returns them).
+    The variable named in depth: more than MAX_DEPTH levels of nesting raise Unparsable."""
+    if depth > MAX_DEPTH:
+        raise Unparsable("depth")
+    items = lex(text, redirects=on_redir is not None)
+    out = []
+    stack = []
+    blocks = []
+    prev_op = None
+    last_st = st
+    for k, it in enumerate(items):
+        if it[0] == "op":
+            op = it[1]
+            if op == "(":
+                stack.append(st.copy())
+            elif op == ")":
+                if stack:
+                    st.restore(stack.pop())
+            prev_op = op
+            last_st = st
+            continue
+        if it[0] == "nested":
+            if follow_nested:
+                out += analyze(it[1], st.copy(), run_cmd, depth + 1, on_redir, follow_nested)
+            continue
+        if it[0] == "redir":
+            out += on_redir(it[1], it[2], last_st) or []
+            continue
+        nxt = items[k + 1][1] if k + 1 < len(items) and items[k + 1][0] == "op" else None
+        piped = prev_op in ("|", "&") or nxt in ("|", "&")
+        local = st.copy() if piped else st
+        last_st = local
+        first = unq_text(it[1][0])
+        if first in ("do", "then") or (first == "case" and len(it[1]) > 1):
+            blocks.append(st.copy())
+        out += run_cmd(it[1], local, prev_op, depth)
+        if first in ("done", "fi", "esac") and blocks:
+            # what a loop body, an if branch or a case arm set may not have run: judge it as unknown afterwards
+            before = blocks.pop()
+            for name in set(st.vars) | set(before.vars):
+                if st.vars.get(name) != before.vars.get(name):
+                    st.vars[name] = None
+            if st.cwd != before.cwd:
+                st.cwd = None
+        prev_op = None
+    return out

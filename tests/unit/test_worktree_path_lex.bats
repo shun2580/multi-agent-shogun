@@ -1,0 +1,165 @@
+#!/usr/bin/env bats
+# Tests for lib/worktree_path_lex.py (subtask_458c, cmd_458): the lexer, command walk and path helpers that
+# scripts/pretooluse_rm_guard.sh and scripts/pretooluse_outside_write_guard.sh share.
+# The two guards' own tests (tests/pretooluse_rm_guard.bats, tests/unit/test_pretooluse_outside_write_guard.bats)
+# prove that what they judge did not change; these tests pin the shared parts themselves. Nothing is written.
+
+bats_require_minimum_version 1.5.0
+
+setup() {
+    REPO="$(cd "$BATS_TEST_DIRNAME/../.." && pwd)"
+    LIB="$REPO/lib"
+}
+
+# py <code>: run python (isolated) with the lib on the path; the code prints what the test compares
+py() {
+    run python3 -I -c 'import sys; sys.path.insert(0, sys.argv[1]); import worktree_path_lex as L
+'"$1" "$LIB"
+}
+
+@test "lex: the rm guard form drops a redirect target, the redirects form returns it after its command" {
+    py 'print(len(L.lex("echo a > /tmp/x"))); print([i[0] for i in L.lex("echo a > /tmp/x", redirects=True)])'
+    [ "$status" -eq 0 ]
+    [ "${lines[0]}" = "1" ]
+    [ "${lines[1]}" = "['cmd', 'redir']" ]
+}
+
+@test "lex: the redirect operators are told apart" {
+    py 'print([i[1] for i in L.lex("a > b >> c >| d &> e &>> f >&g <h <&0 <>i <<<j 2>&1", redirects=True) if i[0] == "redir"])'
+    [ "$status" -eq 0 ]
+    [ "$output" = "['>', '>>', '>|', '&>', '&>>', '>&', '<', '<&', '<>', '<<<', '>&']" ]
+}
+
+@test "lex: a descriptor number is not a word, a quoted > and a heredoc body are not redirects" {
+    py 'print(L.lex("echo a 2> x", redirects=True)[0][1] == [[("lit", "echo", False)], [("lit", "a", False)]])
+print([i[0] for i in L.lex("echo \"a > b\" ; cat <<EOT\na > b\nEOT", redirects=True) if i[0] == "redir"])'
+    [ "$status" -eq 0 ]
+    [ "${lines[0]}" = "True" ]
+    [ "${lines[1]}" = "[]" ]
+}
+
+@test "lex: a bare (( ... )) is dropped only in the redirects form" {
+    py 'print([i[0] for i in L.lex("(( a > b )); echo c", redirects=True)])
+print([i for i in L.lex("(( a > b ))") if i == ("op", "(")])'
+    [ "$status" -eq 0 ]
+    [ "${lines[0]}" = "['op', 'cmd']" ]
+    [ "${lines[1]}" = "[('op', '('), ('op', '(')]" ]
+}
+
+@test "lex: a quote that does not close raises Unparsable" {
+    py 'try:
+    L.lex("echo \"a")
+except L.Unparsable as e:
+    print("unparsable")'
+    [ "$status" -eq 0 ]
+    [ "$output" = "unparsable" ]
+}
+
+@test "resolve: a variable assigned earlier is read, an unknown one and a glob are not plain" {
+    py 'st = L.State("/w", {"A": "/x"})
+w = lambda s: L.lex("echo " + s)[0][1][1]
+print(L.resolve(w("$A/b"), st))
+print(L.resolve(w("$B/b"), st))
+print(L.resolve(w("a*"), st))
+print(L.resolve(w("$PWD/q"), st))'
+    [ "$status" -eq 0 ]
+    [ "${lines[0]}" = "[('/x/b', '/x/b', False)]" ]
+    [ "${lines[1]}" = "None" ]
+    [ "${lines[2]}" = "[('a*', 'a*', True)]" ]
+    [ "${lines[3]}" = "[('/w/q', '/w/q', False)]" ]
+}
+
+@test "fold_path: .. is folded by letters, a symlink is never followed, ~user and an empty text are unknown" {
+    py 'print(L.fold_path("a/../b", "/w")); print(L.fold_path("/w/../../x", "/anywhere")); print(L.fold_path("//t//x", "/w"))
+print(L.fold_path("~root/x", "/w")); print(L.fold_path("", "/w")); print(L.fold_path("a", None))'
+    [ "$status" -eq 0 ]
+    [ "${lines[0]}" = "/w/b" ]
+    [ "${lines[1]}" = "/x" ]
+    [ "${lines[2]}" = "/t/x" ]
+    [ "${lines[3]}" = "None" ]
+    [ "${lines[4]}" = "None" ]
+    [ "${lines[5]}" = "None" ]
+}
+
+@test "apply_cd: the norm function decides how a path is read; a bare cd, cd - and an unknown target" {
+    py 'st = L.State("/w")
+args = lambda s: L.lex("cd " + s)[0][1][1:]
+fold = lambda p: p.rstrip("/") or "/"
+L.apply_cd(st, args("sub"), False, fold); print(st.cwd)
+L.apply_cd(st, args("/abs"), False, fold); print(st.cwd)
+L.apply_cd(st, args("-"), False, fold); print(st.cwd)
+L.apply_cd(st, args(""), False, fold, home="/h"); print(st.cwd)
+L.apply_cd(st, args("$NOPE"), False, fold); print(st.cwd)
+st = L.State("/w"); L.apply_cd(st, args("/other"), True, fold); print(st.cwd)'
+    [ "$status" -eq 0 ]
+    [ "${lines[0]}" = "/w/sub" ]
+    [ "${lines[1]}" = "/abs" ]
+    [ "${lines[2]}" = "None" ]
+    [ "${lines[3]}" = "/h" ]
+    [ "${lines[4]}" = "None" ]
+    [ "${lines[5]}" = "None" ]
+}
+
+@test "analyze: a cd in a pipeline stage or a ( ) group does not leak, a loop body that cd's leaves the directory unknown" {
+    py 'seen = []
+def run_cmd(words, st, prev_op, depth):
+    while words and L.unq_text(words[0]) in L.KEYWORDS:
+        words = words[1:]
+    seen.append((L.lit_text(words[0]), st.cwd))
+    if L.lit_text(words[0]) == "cd":
+        L.apply_cd(st, words[1:], False, lambda p: p)
+    return []
+L.analyze("cd /a | cat; probe1; (cd /b; probe2); probe3; for f in 1; do cd /c; done; probe4", L.State("/w"), run_cmd)
+print([x for x in seen if x[0].startswith("probe")])'
+    [ "$status" -eq 0 ]
+    [ "$output" = "[('probe1', '/w'), ('probe2', '/b'), ('probe3', '/w'), ('probe4', None)]" ]
+}
+
+@test "analyze: a redirect is judged in the directory of its command, and heredoc bodies run by a shell are followed only on request" {
+    py 'got = []
+def run_cmd(words, st, prev_op, depth):
+    if L.lit_text(words[0]) == "cd":
+        L.apply_cd(st, words[1:], False, lambda p: p)
+    return []
+def on_redir(op, word, st):
+    got.append((op, L.lit_text(word), st.cwd)); return []
+L.analyze("cd /a && echo x > f; (cd /b) > g; bash <<EOT\necho y > h\nEOT", L.State("/w"), run_cmd, 0, on_redir, follow_nested=False)
+print(got)
+got.clear()
+L.analyze("bash <<EOT\necho y > h\nEOT", L.State("/w"), run_cmd, 0, on_redir, follow_nested=True)
+print(got)'
+    [ "$status" -eq 0 ]
+    [ "${lines[0]}" = "[('>', 'f', '/a'), ('>', 'g', '/a')]" ]
+    [ "${lines[1]}" = "[('>', 'h', '/w')]" ]
+}
+
+@test "analyze: nesting deeper than MAX_DEPTH raises Unparsable" {
+    py 'try:
+    L.analyze("echo", L.State("/w"), lambda *a: [], L.MAX_DEPTH + 1)
+except L.Unparsable:
+    print("deep")'
+    [ "$status" -eq 0 ]
+    [ "$output" = "deep" ]
+}
+
+@test "find_root: CLAUDE_PROJECT_DIR wins, then the git toplevel, norm is applied" {
+    CLAUDE_PROJECT_DIR="$REPO" py 'print(L.find_root("/", "x/y.sh", lambda p: "N:" + p))'
+    [ "$status" -eq 0 ]
+    [ "$output" = "N:$REPO" ]
+    unset CLAUDE_PROJECT_DIR
+    py 'print(L.find_root("'"$REPO"'", "x/y.sh", lambda p: "N:" + p))'
+    [ "$status" -eq 0 ]
+    [[ "$output" == N:/* ]]
+}
+
+@test "both guards import this one module" {
+    run grep -c 'import worktree_path_lex\|from worktree_path_lex import' "$REPO/scripts/pretooluse_rm_guard.sh" "$REPO/scripts/pretooluse_outside_write_guard.sh"
+    [ "${lines[0]##*:}" -ge 1 ]
+    [ "${lines[1]##*:}" -ge 1 ]
+}
+
+@test "neither guard keeps a copy of the lexer or of the command walk" {
+    run grep -c '^def lex(\|^def tokenize(\|^def match_close(\|^def skip_paren(\|^class State' "$REPO/scripts/pretooluse_rm_guard.sh" "$REPO/scripts/pretooluse_outside_write_guard.sh"
+    [ "${lines[0]##*:}" -eq 0 ]
+    [ "${lines[1]##*:}" -eq 0 ]
+}
