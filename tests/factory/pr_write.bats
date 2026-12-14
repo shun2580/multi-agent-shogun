@@ -1570,18 +1570,36 @@ draft_pull() {
     pull "p['draft'] = True; p['node_id'] = 'PR_kwDOexample7'; p['head'] = {'sha': '${1:-$SHA_A}'}"
 }
 
-# gate_statuses <python list expression> — the statuses of the head commit the fake gh answers
+# gate_statuses <python list expression> — the statuses of the head commit the fake gh answers.
+# In the expression: ai(state, minute, id[, description[, creator]]) and ci(state, minute, id)
+# make one status of ai-review / ci-attest; REVIEWER is the creator that the rules file
+# names as the reviewer.
 gate_statuses() {
-    python3 - "$FAKE_API/statuses.json" "$1" <<'PY'
-import json, sys
-path, expression = sys.argv[1:3]
+    python3 - "$FAKE_API/statuses.json" "$1" "$REPO/scripts/factory/dark-rules.yaml" <<'PY'
+import json, sys, yaml
+path, expression, rules = sys.argv[1:4]
+reviewer = yaml.safe_load(open(rules, encoding="utf-8"))["reviewer"]
+REVIEWER = {"login": reviewer["login"], "id": reviewer["user_id"], "type": "Bot"}
+
+def status(context, state, minute, ident, description, creator):
+    return {"context": context, "state": state, "description": description, "id": ident,
+            "created_at": "2026-01-01T00:%02d:00Z" % minute, "creator": creator}
+
+def ai(state, minute, ident, description=None, creator=REVIEWER):
+    if description is None:
+        description = "AI review: pass" if state == "success" else "AI review: fail"
+    return status("ai-review", state, minute, ident, description, creator)
+
+def ci(state, minute, ident):
+    return status("ci-attest", state, minute, ident, "CI attestation", REVIEWER)
+
 json.dump(eval(expression), open(path, "w"))
 PY
 }
 
 # both_pass — an ai-review and a ci-attest status, both a success
 both_pass() {
-    gate_statuses '[{"context": "ci-attest", "state": "success"}, {"context": "ai-review", "state": "success"}]'
+    gate_statuses '[ci("success", 2, 102), ai("success", 1, 101)]'
 }
 
 ready_it() { pr_write demo ready 7 "${1:-$SHA_A}"; }
@@ -1611,7 +1629,7 @@ PY
 
 @test "ready: the context names of the statuses are read without regard to the case of the letters" {
     draft_pull
-    gate_statuses '[{"context": "CI-Attest", "state": "success"}, {"context": "AI-review", "state": "success"}]'
+    gate_statuses '[dict(ci("success", 2, 102), context="CI-Attest"), dict(ai("success", 1, 101), context="AI-review")]'
     ready_it
     [ "$status" -eq 0 ]
     [ "$output" = "7 $PR_URL ready" ]
@@ -1662,14 +1680,14 @@ PY
 
 @test "ready: a head without an ai-review status stops" {
     draft_pull
-    gate_statuses '[{"context": "ci-attest", "state": "success"}]'
+    gate_statuses '[ci("success", 1, 101)]'
     ready_it
     stopped "has no 'ai-review' status"
 }
 
 @test "ready: a head without a ci-attest status stops" {
     draft_pull
-    gate_statuses '[{"context": "ai-review", "state": "success"}]'
+    gate_statuses '[ai("success", 1, 101)]'
     ready_it
     stopped "has no 'ci-attest' status"
 }
@@ -1682,23 +1700,91 @@ PY
 
 @test "ready: an ai-review status that is not a success stops" {
     draft_pull
-    gate_statuses '[{"context": "ci-attest", "state": "success"}, {"context": "ai-review", "state": "failure"}]'
+    gate_statuses '[ci("success", 2, 102), ai("failure", 1, 101)]'
     ready_it
-    stopped "'ai-review' status that is not a success"
+    stopped "latest 'ai-review' status of the head commit is not a pass"
 }
 
 @test "ready: a ci-attest status that is not a success stops" {
     draft_pull
-    gate_statuses '[{"context": "ci-attest", "state": "pending"}, {"context": "ai-review", "state": "success"}]'
+    gate_statuses '[ci("pending", 2, 102), ai("success", 1, 101)]'
     ready_it
     stopped "'ci-attest' status that is not a success"
 }
 
-@test "ready: an older failure of ai-review next to a success still stops" {
+@test "ready: older failures of ai-review followed by a pass of the same head mark it ready" {
     draft_pull
-    gate_statuses '[{"context": "ai-review", "state": "success"}, {"context": "ci-attest", "state": "success"}, {"context": "ai-review", "state": "failure"}]'
+    gate_statuses '[ai("success", 5, 105), ci("success", 6, 106), ai("error", 3, 103), ai("failure", 1, 101)]'
     ready_it
-    stopped "'ai-review' status that is not a success"
+    [ "$status" -eq 0 ]
+    [ "$output" = "7 $PR_URL ready" ]
+    [ -z "$stderr" ]
+    [ "$(writes)" -eq 1 ]
+}
+
+@test "ready: a failure of ai-review after a pass stops" {
+    draft_pull
+    gate_statuses '[ai("failure", 3, 103), ci("success", 2, 102), ai("success", 1, 101)]'
+    ready_it
+    stopped "latest 'ai-review' status of the head commit is not a pass"
+}
+
+@test "ready: a latest success of ai-review that does not say 'AI review: pass' stops" {
+    draft_pull
+    for said in '"AI review: passed"' '"AI review: pass "' '"ai review: pass"' '""' 'None'; do
+        gate_statuses "[ai('failure', 1, 101), ci('success', 2, 102), dict(ai('success', 3, 103), description=$said)]"
+        ready_it
+        stopped "latest 'ai-review' status of the head commit is not a pass"
+    done
+}
+
+@test "ready: one ai-review status that the reviewer did not write stops" {
+    draft_pull
+    for creator in 'dict(REVIEWER, login="someone[bot]")' 'dict(REVIEWER, id=REVIEWER["id"] + 1)' \
+        'dict(REVIEWER, type="User")' 'dict(REVIEWER, id=str(REVIEWER["id"]))' 'None'; do
+        # an older one, next to a later pass of the reviewer
+        gate_statuses "[ai('success', 1, 101, creator=$creator), ci('success', 2, 102), ai('success', 3, 103)]"
+        ready_it
+        stopped "that the reviewer did not write"
+    done
+}
+
+@test "ready: of two ai-review statuses of the same time the greater id is the latest (a pass)" {
+    draft_pull
+    gate_statuses '[ai("failure", 1, 101), ai("success", 1, 102), ci("success", 2, 103)]'
+    ready_it
+    [ "$status" -eq 0 ]
+    [ "$output" = "7 $PR_URL ready" ]
+}
+
+@test "ready: of two ai-review statuses of the same time the greater id is the latest (a failure)" {
+    draft_pull
+    gate_statuses '[ai("success", 1, 101), ai("failure", 1, 102), ci("success", 2, 103)]'
+    ready_it
+    stopped "latest 'ai-review' status of the head commit is not a pass"
+}
+
+@test "ready: an ai-review status whose time or id cannot be read stops" {
+    draft_pull
+    for broken in 'created_at="yesterday"' 'created_at=None' 'id="101"' 'id=None'; do
+        gate_statuses "[dict(ai('success', 1, 101), $broken), ci('success', 2, 102)]"
+        ready_it
+        stopped "the time or the id of an 'ai-review' status cannot be read"
+    done
+}
+
+@test "ready: an older ci-attest that is not a success still stops" {
+    draft_pull
+    gate_statuses '[ci("success", 3, 103), ai("success", 2, 102), ci("failure", 1, 101)]'
+    ready_it
+    stopped "'ci-attest' status that is not a success"
+}
+
+@test "ready: three ai-review statuses that are not a success stop even with a later pass" {
+    draft_pull
+    gate_statuses '[ai("failure", 1, 101), ai("error", 2, 102), ai("failure", 3, 103), ai("success", 4, 104), ci("success", 5, 105)]'
+    ready_it
+    stopped "3 'ai-review' statuses that are not a success"
 }
 
 @test "ready: statuses that cannot be read stop it" {

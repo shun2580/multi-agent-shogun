@@ -76,9 +76,17 @@ Usage: pr-write <project_id> open <head branch> <title file> <body file> [--base
              read stops here with one 'ERROR:' line):
                1. the pull request is open, is a draft, was opened by the App, and its
                   head sha is the sha given;
-               2. the statuses of that head hold at least one 'ai-review' and every one
-                  of them is a success;
-               3. the same for 'ci-attest'.
+               2. the statuses of that head hold at least one 'ai-review', and every
+                  one of them was written by the bot of the review app (login, user id
+                  and type 'Bot', the 'reviewer' of scripts/factory/dark-rules.yaml);
+               3. the latest 'ai-review' (by time, then by id) is a success whose
+                  description is exactly 'AI review: pass', and fewer than 3 of the
+                  'ai-review' statuses of that head are not a success (an older failure
+                  that a later pass of the same head followed does not stop: the
+                  description may be corrected and the review called again. Such a pull
+                  request still cannot be merged as dark);
+               4. the statuses of that head hold at least one 'ci-attest' and every one
+                  of them is a success.
              After the write the pull request is read back: it must show draft false and
              the same head sha (marking it ready does not change the head, so the checks
              that already ran stay valid). If not, this fails and says that the write was
@@ -179,6 +187,8 @@ USAGE = (
 COMMANDS = {"open": 3, "edit-body": 2, "close": 2, "retarget": 2, "edit-issue-body": 2, "ready": 2}
 AI_REVIEW_CONTEXT = "ai-review"  # the status context scripts/factory/review-gh writes for a review
 CI_ATTEST_CONTEXT = "ci-attest"  # the status context scripts/factory/review-gh writes for the CI attestation
+PASS_DESCRIPTION = "AI review: pass"  # the description of a passing review (as scripts/factory/dark-judge reads it)
+FAILED_REVIEW_LIMIT = 3  # as scripts/factory/dark-judge: this many reviews that are not a success stop
 READY_MUTATION = ("mutation($id: ID!) { markPullRequestReadyForReview(input: {pullRequestId: $id}) "
                   "{ pullRequest { number isDraft } } }")
 CONTRACT_LABEL = "contract"
@@ -195,6 +205,7 @@ BASE_ROOT = os.path.dirname(os.path.dirname(SCRIPT_DIR))
 GH_FACTORY = os.path.join(SCRIPT_DIR, "gh-factory")
 LEAK_GATE = os.path.join(BASE_ROOT, "scripts", "githooks", "common", "leak_gate.py")
 SUMMARY_GATE = os.path.join(SCRIPT_DIR, "summary_gate.py")
+DARK_RULES = os.path.join(SCRIPT_DIR, "dark-rules.yaml")  # 'reviewer': the bot that writes ai-review
 RERUN_VERIFY = os.path.join(BASE_ROOT, "templates", "factory-product", "repo", "scripts", "ci", "rerun-verify.sh")
 
 PROJECT_ID_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._-]*")
@@ -206,6 +217,8 @@ REMOTE_RE = re.compile(
 APP_LOGIN_RE = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})\[bot\]")
 BRANCH_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._/-]*")
 SHA_RE = re.compile(r"[0-9a-f]{40}")
+# the time of a status as GitHub writes it: of one fixed form, so it sorts as text
+TIMESTAMP_RE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z")
 # the opening line of a fenced block, as scripts/ci/rerun-verify.sh reads it
 FENCE_OPEN_RE = re.compile(r" {0,3}(`{3,}|~{3,})(.*)$")
 BLOCK_HEAD_RE = re.compile(r"(?:^|\s)head=(\S+)")
@@ -753,27 +766,79 @@ def api_get_list(project_id, path):
     return items
 
 
+def load_reviewer():
+    """Return (login, user id) of the bot of the review app, from the rules of dark-judge."""
+    unread = "the reviewer cannot be read from the rules file (dark-rules.yaml)"
+    try:
+        reviewer = yaml.safe_load(Path(DARK_RULES).read_text(encoding="utf-8"))["reviewer"]
+        login, user_id = reviewer["login"], reviewer["user_id"]
+    except (OSError, UnicodeError, yaml.YAMLError, KeyError, TypeError):
+        raise Stop(unread)
+    if type(login) is not str or not login or type(user_id) is not int:
+        raise Stop(unread)
+    return login, user_id
+
+
+def written_by_reviewer(status, reviewer):
+    """A status names no app, so the reviewer app is known by its bot: login, user id and type
+    (the same reading as scripts/factory/dark-judge). A creator that cannot be read is not it."""
+    creator = status.get("creator")
+    if not isinstance(creator, dict):
+        return False
+    login, user_id = reviewer
+    return (creator.get("login") == login and type(creator.get("id")) is int and creator["id"] == user_id
+            and creator.get("type") == "Bot")
+
+
+def order_of(status):
+    """The key that puts the statuses in the order they were written: the time, then the id."""
+    created, number = status.get("created_at"), status.get("id")
+    if not isinstance(created, str) or not TIMESTAMP_RE.fullmatch(created) or type(number) is not int:
+        raise Stop("the time or the id of an '%s' status cannot be read: the pull request is not marked ready"
+                   % AI_REVIEW_CONTEXT)
+    return created, number
+
+
 def check_gate_statuses(project_id, owner, repo, head_sha):
-    """Stop unless the head commit has an 'ai-review' status and a 'ci-attest' status and every
-    status of each of those contexts is a success (the same reading as scripts/factory/dark-judge:
-    one that is not a success speaks against the head). Anything that cannot be read stops here."""
+    """Stop unless the statuses of the head commit say that the review and the attestation passed.
+
+    'ai-review': at least one, every one written by the reviewer, the latest one a success that says
+    'AI review: pass', and fewer than FAILED_REVIEW_LIMIT that are not a success. An older failure
+    does not stop: the description of the pull request may be corrected and the same head reviewed
+    again (scripts/factory/dark-judge still refuses such a head, so a person merges it).
+    'ci-attest': at least one and every one a success (a failed attestation is not mended by a new
+    description). Anything that cannot be read stops here."""
     per_page = 100
     items = api_get_list(project_id, "repos/%s/%s/commits/%s/statuses?per_page=%d" % (owner, repo, head_sha, per_page))
     if len(items) >= per_page:
         raise Stop("the statuses of the head commit are not all read (%d or more), so they cannot be judged"
                    % per_page)
-    for context in (AI_REVIEW_CONTEXT, CI_ATTEST_CONTEXT):
-        states = []
-        for item in items:
-            name = item.get("context")
-            if isinstance(name, str) and name.casefold() == context:
-                state = item.get("state")
-                states.append(state if isinstance(state, str) else "unreadable")
-        if not states:
+    found = {AI_REVIEW_CONTEXT: [], CI_ATTEST_CONTEXT: []}
+    for item in items:
+        name = item.get("context")
+        if isinstance(name, str) and name.casefold() in found:
+            found[name.casefold()].append(item)
+    for context, statuses in found.items():
+        if not statuses:
             raise Stop("the head commit has no '%s' status: the pull request is not marked ready" % context)
-        if any(state != "success" for state in states):
-            raise Stop("the head commit has a '%s' status that is not a success: the pull request is not "
-                       "marked ready" % context)
+
+    reviews = found[AI_REVIEW_CONTEXT]
+    reviewer = load_reviewer()
+    if not all(written_by_reviewer(status, reviewer) for status in reviews):
+        raise Stop("the head commit has an '%s' status that the reviewer did not write: the pull request is "
+                   "not marked ready" % AI_REVIEW_CONTEXT)
+    latest = max(reviews, key=order_of)
+    if latest.get("state") != "success" or latest.get("description") != PASS_DESCRIPTION:
+        raise Stop("the latest '%s' status of the head commit is not a pass of the review: the pull request is "
+                   "not marked ready" % AI_REVIEW_CONTEXT)
+    failed = sum(1 for status in reviews if status.get("state") != "success")
+    if failed >= FAILED_REVIEW_LIMIT:
+        raise Stop("the head commit has %d '%s' statuses that are not a success (the limit is %d): the pull "
+                   "request is not marked ready" % (failed, AI_REVIEW_CONTEXT, FAILED_REVIEW_LIMIT))
+
+    if any(status.get("state") != "success" for status in found[CI_ATTEST_CONTEXT]):
+        raise Stop("the head commit has a '%s' status that is not a success: the pull request is not "
+                   "marked ready" % CI_ATTEST_CONTEXT)
 
 
 def ready_pull(project_id, owner, repo, app_login, number, head_sha):
