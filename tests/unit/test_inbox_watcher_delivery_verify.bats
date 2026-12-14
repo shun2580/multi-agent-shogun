@@ -57,6 +57,7 @@ setup() {
     ln -s "$SCRIPT_DIR/.venv" "$WORK/.venv"
     settings_drop busy_guard
     settings_drop delivery_verify
+    settings_pin_flags
     REAL_TMUX="$(command -v tmux)"
     export REAL_TMUX
     KEYLOG="$WORK/keys.log"; export KEYLOG
@@ -273,6 +274,26 @@ with open(p, "w", encoding="utf-8") as f:
 EOF
 }
 
+# settings_pin_flags — 写した settings の features の旗を、試験が当てにする値に固定する(本物の settings は替えぬ)。
+# 本物の旗を替えても結果が動かぬように: frozen_screen_notify=observe(on だと固まった画面の知らせが家老の inbox へ 1 通余分に出る)・
+# silence_notify_enabled=off(on だと待ちの分岐から殿への知らせが混じりうる)。
+settings_pin_flags() {
+    "$SCRIPT_DIR/.venv/bin/python3" - "$WORK/config/settings.yaml" <<'EOF'
+import sys, yaml
+p = sys.argv[1]
+with open(p, encoding="utf-8") as f:
+    d = yaml.safe_load(f) or {}
+feat = d.get("features")
+if not isinstance(feat, dict):
+    feat = {}
+feat["frozen_screen_notify"] = "observe"
+feat["silence_notify_enabled"] = "off"
+d["features"] = feat
+with open(p, "w", encoding="utf-8") as f:
+    yaml.safe_dump(d, f, allow_unicode=True, sort_keys=False)
+EOF
+}
+
 # settings_fresh — 試験用の settings を元の写しから作り直す(busy_guard・delivery_verify の節は無し。壊れた YAML の後の復旧にも)
 settings_fresh() {
     if [ -f "$SCRIPT_DIR/config/settings.yaml" ]; then
@@ -282,6 +303,7 @@ settings_fresh() {
     fi
     settings_drop busy_guard
     settings_drop delivery_verify
+    settings_pin_flags
 }
 
 # set_dv <mode> [<key: value>...] — delivery_verify 節を書く(例: set_dv enforce "agents: [ashigaru9]" "cu_max: 5")
