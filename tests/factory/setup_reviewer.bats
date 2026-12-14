@@ -989,6 +989,52 @@ boundary_calls() { cat "$FAKE_STATE/calls" 2>/dev/null | grep -c '^boundary: ' |
 
 # --- --check finds what is wrong ----------------------------------------
 
+# add factory products (and one that is not) to the source registry and to its installed copy
+more_products() { # <app_login line of factory-lens>
+  cat >> "$FR/config/projects.yaml" <<YAML
+  - id: portforio-v2
+    factory: true
+    remote: "https://github.com/fake-owner/fake-repo-2.git"
+    app_login: "fake-writer[bot]"
+  - id: factory-lens
+    factory: true
+    remote: "https://github.com/fake-owner/fake-repo-3.git"
+    $1
+  - id: not-a-product
+    remote: "https://github.com/fake-owner/other.git"
+YAML
+  cp "$FR/config/projects.yaml" "$ETC/projects.yaml"
+}
+
+@test "--check looks at every factory: true product of the registry copy" {
+  installed
+  more_products 'app_login: "fake-writer[bot]"'
+  : > "$BASE/api/requests.jsonl"
+  check
+  [ "$status" -eq 0 ]
+  local id
+  for id in peak-sim portforio-v2 factory-lens; do
+    [[ "$output" == *"  PASS  登録簿の写しの $id は審に使える形"* ]]
+    [[ "$output" == *"が通る: $id("* ]]
+  done
+  [[ "$output" != *"not-a-product"* ]]
+  /usr/bin/python3 - "$BASE/api/requests.jsonl" <<'PY'
+import json, sys
+seen = [json.loads(l) for l in open(sys.argv[1])]
+asked = [r["body"]["repositories"] for r in seen if r["method"] == "POST"]
+assert asked == [["fake-repo"], ["fake-repo-2"], ["fake-repo-3"]], asked
+assert [r["revoked_the_token"] for r in seen if r["method"] == "DELETE"] == [True] * 3, seen
+PY
+  no_secrets_shown
+}
+
+@test "--check names the product the review tool cannot use, and still looks at the others" {
+  installed
+  more_products '# no app_login'
+  check_fails_with "登録簿の写しが審に使えぬ: factory-lens に app_login が無い"
+  [[ "$output" == *"が通る: portforio-v2("* ]]
+}
+
 @test "--check fails when the registry copy differs from its source, and does not call the boundary script" {
   installed
   echo "# a later edit" >> "$FR/config/projects.yaml"

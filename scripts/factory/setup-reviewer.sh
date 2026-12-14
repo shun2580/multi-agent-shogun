@@ -15,8 +15,9 @@
 # 秘密鍵の中身と内部語の一覧の中身は、どこにも表示せず、ログにも一時ファイルにも写さぬ
 # (確かめは持ち主・権限・大きさ・読めることの成否だけ)。
 #
-# --check の注意: 読みだけの token(pull_requests: read)を実際に 1 度発行し、
-# 表示せず捨てて失効させる。GitHub の repo には何も書かぬ。
+# --check の注意: 読みだけの token(pull_requests: read)を、登録簿の写しの factory: true の
+# 製品ごとに実際に 1 度ずつ発行し、表示せず捨てて失効させる。GitHub の repo には何も書かぬ。
+# 発行の回数は照らす製品の数(上限は設けぬ)。1 製品の待ちは署名・発行・失効のそれぞれ 15 秒まで。
 #
 # 試験用の差し替え: 環境変数 SR_TEST_ROOT(.work/ の下の絶対路)を置くと、据え付け先の路の
 # 頭がそこになり、PATH の偽の命令が使われる。この時の発行の宛ては SR_TEST_API_BASE
@@ -318,6 +319,19 @@ if not m:
 if not (isinstance(p.get("app_login"), str) and p["app_login"]):
     sys.exit("%s に app_login が無い" % sys.argv[2])
 print(m.group(1))
+'
+
+# --check で照らす製品の id を 1 行に 1 つ出す: $2(据え付けが使う製品)と、factory: true の全て
+PRODUCTS_PY='
+import sys
+import yaml
+try:
+    with open(sys.argv[1], encoding="utf-8") as f:
+        projects = yaml.safe_load(f)["projects"]
+    ids = [str(p.get("id")) for p in projects if isinstance(p, dict) and p.get("factory") is True]
+except Exception:
+    sys.exit("登録簿を読めぬ")
+print("\n".join([sys.argv[2]] + [i for i in ids if i != sys.argv[2]]))
 '
 
 # 内部語の一覧が、審の道具と同じ読み方で読めるか(語も当たった字も出さぬ)
@@ -671,7 +685,7 @@ show_plan() {
     fi
     say "7. sudoers を置く(下書きは visudo -cf の検査に通った): $SUDOERS (0440 root)"
     sed 's/^/     | /' "$TMP/shogun-factory-review.sudoers"
-    say "8. 合否を自分で確かめる(読みだけの token を 1 度発行し、表示せず捨てて失効させる)"
+    say "8. 合否を自分で確かめる(読みだけの token を製品ごとに 1 度発行し、表示せず捨てて失効させる)"
     say ""
 }
 
@@ -1108,18 +1122,30 @@ check_sudo() {
     fi
 }
 
+# 審が使える製品を 1 つずつ照らす。発行は、審の App の導入先にその repo が無ければ通らぬ
 check_issue() {
-    local repo msg
-    if ! repo="$(as_user python3 -I -c "$REGISTRY_PY" "$REG" "$PROJECT" </dev/null 2>&1)"; then
+    local ids id
+    if ! ids="$(as_user python3 -I -c "$PRODUCTS_PY" "$REG" "$PROJECT" </dev/null 2>&1)"; then
+        ng "登録簿の写しが審に使えぬ: ${ids##*$'\n'}"
+        return 0
+    fi
+    while IFS= read -r id; do
+        check_issue_for "$id"
+    done <<<"$ids"
+}
+
+check_issue_for() {
+    local id="$1" repo msg
+    if ! repo="$(as_user python3 -I -c "$REGISTRY_PY" "$REG" "$id" </dev/null 2>&1)"; then
         ng "登録簿の写しが審に使えぬ: ${repo##*$'\n'}"
         return 0
     fi
-    pass "登録簿の写しの $PROJECT は審に使える形"
+    pass "登録簿の写しの $id は審に使える形"
     if msg="$(as_keyholder env -i PATH=/usr/bin:/bin LANG=C.UTF-8 \
         python3 -I -c "$MINT_PY" "$KEY" "$APP_ID" "$INSTALLATION_ID" "$MINT_API" "$repo" </dev/null 2>&1)"; then
-        pass "読みだけの発行(pull_requests: read)が通る(token は表示せず捨て、失効させた)"
+        pass "読みだけの発行(pull_requests: read)が通る: $id(token は表示せず捨て、失効させた)"
     else
-        ng "読みだけの発行が通らぬ: ${msg##*$'\n'}"
+        ng "読みだけの発行が通らぬ: $id: ${msg##*$'\n'}"
     fi
 }
 
