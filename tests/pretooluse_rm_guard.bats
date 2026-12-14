@@ -199,6 +199,36 @@ assert_allowed() {
     assert_denied $'cat <<EOF\n$(rm -rf /tmp/x)\nEOF'
 }
 
+@test "deny: a recursive rm inside a process substitution used as a redirection target (cmd_458e)" {
+    assert_denied 'echo a > >(rm -rf /tmp/x)'
+    assert_denied 'echo a 2> >(rm -rf /tmp/x)'
+    assert_denied 'echo a &> >(rm -rf /tmp/x)'
+    assert_denied 'exec 3> >(rm -rf /tmp/x)'
+    assert_denied 'echo a > >(sudo rm -rf /tmp/x)'
+    assert_denied "bash -c 'echo a > >(rm -rf /tmp/x)'"
+}
+
+@test "deny: a nested substitution and a cd inside the substitution are judged like the top level (cmd_458e)" {
+    assert_denied 'echo a > >(cat > >(rm -rf /tmp/x))'
+    assert_denied 'echo a > >(cd /tmp; rm -rf x)'
+    assert_denied 'echo a > >(rm -rf "$UNKNOWN_DIR")'
+}
+
+@test "pass: a rm inside a redirection-target substitution that stays in the work tree or is not recursive (cmd_458e)" {
+    assert_allowed 'echo a > >(rm -rf .work/x)'
+    assert_allowed 'echo a > >(cd .work; rm -rf x)'
+    assert_allowed 'echo a > >(cat > >(rm -rf .work/x))'
+    assert_allowed 'echo a > >(rm -f /tmp/x)'
+    assert_allowed 'echo a > >(cat)'
+    assert_allowed 'exec 3> >(rm -rf .work/x)'
+}
+
+@test "pass: rm text in a heredoc or a string next to a redirection substitution is not an rm (cmd_458e)" {
+    assert_allowed $'cat > >(cat) <<\'EOF\'\nrm -rf /tmp/x\nEOF'
+    assert_allowed $'cat <<EOF > .work/f\nrm -rf /tmp/x\nEOF'
+    assert_allowed 'echo "rm -rf /tmp/x" > >(cat)'
+}
+
 @test "deny: the reason is one line on stderr and names the rule" {
     judge 'rm -rf /tmp/x'
     [ "$status" -eq 2 ]

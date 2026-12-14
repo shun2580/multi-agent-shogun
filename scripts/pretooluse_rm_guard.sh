@@ -306,10 +306,6 @@ def dispatch(words, st, ctx, extra, depth):
 
 def run_cmd(words, st, ctx, prev_op, depth):
     out = []
-    for w in words:
-        for p in w:
-            if p[0] == "sub":
-                out += analyze(p[1], st.copy(), ctx, depth + 1)
     i = 0
     cond = prev_op == "||"
     while i < len(words):
@@ -380,7 +376,11 @@ def run_cmd(words, st, ctx, prev_op, depth):
 
 
 def analyze(text, st, ctx, depth=0):
-    return lexlib.analyze(text, st, lambda words, s, prev_op, d: run_cmd(words, s, ctx, prev_op, d), depth)
+    # walk_subs: the commands inside $(...), `...`, <(...) and >(...) of every word and of every redirection target are
+    # judged like the top level (cmd_458e); a redirection target such as the >(rm -rf x) of  echo a > >(rm -rf x)  is
+    # only seen when the lexer returns redirections, so on_redir is given although the rm guard judges no target itself.
+    return lexlib.analyze(text, st, lambda words, s, prev_op, d: run_cmd(words, s, ctx, prev_op, d), depth,
+                          on_redir=lambda op, word, s: [], walk_subs=True)
 
 
 def find_root(cwd):
