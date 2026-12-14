@@ -77,6 +77,16 @@
             "onFailure": "block"
           }
         ]
+      },
+      {
+        "matcher": "Bash|Edit|Write|MultiEdit|NotebookEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"${CLAUDE_PROJECT_DIR}\"/scripts/pretooluse_outside_write_guard.sh",
+            "timeout": 10
+          }
+        ]
       }
     ]
   },

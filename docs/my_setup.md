@@ -263,6 +263,7 @@ Claude Code・Gemini CLI・OpenCode はそれぞれ異なるインターフェ�
 | reporting_mode | **exception** | 正常完了は dashboard 記録のみ。ntfy は失敗・ブロック・caveat 付き完了・殿の裁定要のときのみ（cmd_136） |
 | git_push_block_enabled | **enforce** | PreToolUse で git push を止める。事故防止の層であり、境界は下記の資格情報の分離が担う |
 | parent_cmd_done_gate_enabled | **enforce** | 配下の task に未完了が残る cmd を done にさせない（cmd_164） |
+| outside_write_guard_mode | **off**（既定） | 作業木の外への Write・Edit・MultiEdit・NotebookEdit と、読める形の Bash のリダイレクト・tee・cp・mv 等を止める番兵 `scripts/pretooluse_outside_write_guard.sh`（cmd_458）。値は off\|observe\|enforce で、欄が無い時と未知の値も off。observe は止めずに `logs/outside_write_guard.log` に WOULD-DENY を 1 行記す。通す所は本陣の作業木（`.work/` を含む）・`~/worktrees`・Claude の memory・scratchpad（`/tmp/claude-<uid>`）で、`outside_write_guard_allow` の一覧で替えられる。番兵自身の失敗は `outside_write_guard_fail`（既定 open）。on にするのは軍師の QC の後 |
 
 - feature_freeze は無効（2026-08-05 解除）。
 
