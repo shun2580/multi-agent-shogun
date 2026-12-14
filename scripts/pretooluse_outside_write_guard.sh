@@ -28,8 +28,10 @@
 #       /tmp/claude-{uid}                the scratchpad of this user (another uid is not passed)
 #   - /dev/null /dev/stdout /dev/stderr /dev/stdin /dev/tty /dev/fd/* and the like.
 #   - a form that cannot be read: a target with $(...), `...`, a variable that was not assigned in the call, a glob or a
-#     brace list, a relative target after a cd that cannot be read, a quote that does not close, process substitution,
+#     brace list, a relative target after a cd that cannot be read, a quote that does not close,
 #     heredoc bodies, comparisons ([[ a > b ]], (( a > b ))), a command not listed above.
+#     The commands INSIDE $(...), `...`, <(...) and >(...) are walked and judged like the top level (cmd_458d), e.g.
+#     tee >(cat > /tmp/x) is judged by its > /tmp/x; only the substitution used AS a target stays unreadable.
 #     (Wrongly stopping a call is worse than missing one.) In observe mode such a target is written to the log as
 #     WOULD-DENY (unreadable), so that the unreadable forms can be counted before enforce; in enforce it passes quietly.
 #
@@ -330,7 +332,7 @@ def bash_targets(command, cwd0, root, stage2):
                 add(word, s)
         return []  # < << <<< <& <> read or only duplicate a descriptor
 
-    L.analyze(command, st, run_cmd, 0, on_redir, follow_nested=False)
+    L.analyze(command, st, run_cmd, 0, on_redir, follow_nested=False, walk_subs=True)
     return found, unreadable
 
 

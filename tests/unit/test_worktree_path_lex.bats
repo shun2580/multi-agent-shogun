@@ -133,6 +133,41 @@ print(got)'
     [ "${lines[1]}" = "[('>', 'h', '/w')]" ]
 }
 
+@test "analyze: walk_subs walks the commands inside \$( ), backticks, <( ) and >( ) of words and redirect targets; off by default" {
+    py 'def probe(walk):
+    got = []
+    def run_cmd(words, st, prev_op, depth):
+        if L.lit_text(words[0]) == "cd":
+            L.apply_cd(st, words[1:], False, lambda p: p)
+        return []
+    def on_redir(op, word, st):
+        got.append((L.lit_text(word), st.cwd)); return []
+    L.analyze("cd /a; tee >(cat > o1) $(echo x > o2) `echo y > o3` < <(echo z); echo q > >(cat > o4); echo $(cd /b); echo r > o5", L.State("/w"), run_cmd, 0, on_redir, walk_subs=walk)
+    return got
+print(probe(False))
+print(probe(True))'
+    [ "$status" -eq 0 ]
+    [ "${lines[0]}" = "[(None, '/a'), (None, '/a'), ('o5', '/a')]" ]
+    [ "${lines[1]}" = "[('o1', '/a'), ('o2', '/a'), ('o3', '/a'), (None, '/a'), ('o4', '/a'), (None, '/a'), ('o5', '/a')]" ]
+}
+
+@test "analyze: a cd inside a substitution does not leak into the caller, and the rm guard form (walk_subs off) is unchanged" {
+    py 'seen = []
+def run_cmd(words, st, prev_op, depth):
+    seen.append((L.lit_text(words[0]), st.cwd))
+    if L.lit_text(words[0]) == "cd":
+        L.apply_cd(st, words[1:], False, lambda p: p)
+    return []
+L.analyze("echo $(cd /b; probe_in); probe_out", L.State("/w"), run_cmd, walk_subs=True)
+print([x for x in seen if x[0].startswith("probe")])
+seen.clear()
+L.analyze("echo $(cd /b; probe_in); probe_out", L.State("/w"), run_cmd)
+print([x for x in seen if x[0].startswith("probe")])'
+    [ "$status" -eq 0 ]
+    [ "${lines[0]}" = "[('probe_in', '/b'), ('probe_out', '/w')]" ]
+    [ "${lines[1]}" = "[('probe_out', '/w')]" ]
+}
+
 @test "analyze: nesting deeper than MAX_DEPTH raises Unparsable" {
     py 'try:
     L.analyze("echo", L.State("/w"), lambda *a: [], L.MAX_DEPTH + 1)

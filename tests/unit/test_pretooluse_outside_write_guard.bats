@@ -106,11 +106,18 @@ assert_passed() {
     [ ! -s "$FIX/guard.log" ]
 }
 
-@test "[G1] the committed settings file has the flag off, and everything passes with it" {
-    run grep -E '^[[:space:]]*outside_write_guard_mode:[[:space:]]*off\b' "$REPO/config/settings.yaml"
-    [ "$status" -eq 0 ]
-    export OUTSIDE_WRITE_GUARD_SETTINGS="$REPO/config/settings.yaml"
-    assert_passed "$(tool_payload Write /tmp/x_unused)"
+@test "[G1] the settings file of this checkout (if any) holds a known mode word, and a write inside the tree passes with it" {
+    # The file is not tracked (a worktree has none): the flag is off, observe or enforce depending on the stage, so the
+    # test does not pin the word. A write inside the work tree passes in all three; the word is checked when the file exists.
+    S="$REPO/config/settings.yaml"
+    if [ -f "$S" ]; then
+        run grep -E '^[[:space:]]*outside_write_guard_mode:[[:space:]]*(off|observe|enforce)\b' "$S"
+        [ "$status" -eq 0 ]
+    else
+        S="$FIX/no_such_settings.yaml"
+    fi
+    export OUTSIDE_WRITE_GUARD_SETTINGS="$S"
+    assert_passed "$(tool_payload Write "$REPO/.work/cmd458_ashigaru4/x_unused.txt")"
 }
 
 @test "[G1] the env override beats the settings in both directions" {
@@ -316,6 +323,36 @@ assert_passed() {
 @test "[G7] enforce: a commit message that holds ) and > inside a heredoc in \$( ) is not read as a redirect" {
     assert_passed "$(bash_payload $'git commit -m "$(cat <<\'EOF\'\nfix: a (b) 1) c -> d > /tmp/e\nEOF\n)" -- x.md')"
     assert_passed "$(bash_payload 'git commit -m "feat: a > b" -- docs/x.md')"
+}
+
+@test "[G6] enforce: a write inside a process substitution or a command substitution is judged like the top level" {
+    assert_denied "$(bash_payload 'echo a | tee >(cat > /tmp/x)')"
+    assert_denied "$(bash_payload 'tee >(cat > /tmp/x) < /dev/null')"
+    assert_denied "$(bash_payload 'echo a > >(tee /tmp/x)')"
+    assert_denied "$(bash_payload 'cat <(echo a > /tmp/x)')"
+    assert_denied "$(bash_payload 'echo $(echo a > /tmp/x)')"
+    assert_denied "$(bash_payload 'echo `echo a > /tmp/x`')"
+    assert_denied "$(bash_payload 'X=$(echo a > /tmp/x); echo done')"
+    assert_denied "$(bash_payload 'echo a > "$(echo b > /tmp/x; echo .work/y)"')"
+    assert_denied "$(bash_payload 'cd /tmp && echo a | tee >(cat > rel.txt)')"
+    assert_denied "$(bash_payload 'echo a | tee >(tee >(cat > /tmp/x))')"
+    assert_passed "$(bash_payload 'echo a | tee >(cat > .work/x)')"
+    assert_passed "$(bash_payload 'echo $(echo a > .work/x)')"
+    assert_passed "$(bash_payload 'diff <(sort a) <(sort b)')"
+    assert_passed "$(bash_payload 'cd /tmp && echo $(cd /w 2>/dev/null; echo a) > /dev/null')"
+}
+
+@test "[G6] enforce: a cd inside a substitution does not leak out of it" {
+    assert_denied "$(bash_payload 'echo $(cd .work; echo a) > rel_after_sub.txt' /tmp)"
+    assert_passed "$(bash_payload 'cd .work && echo $(cd /tmp; echo a) > rel_after_sub.txt')"
+}
+
+@test "[G6] observe: a write inside a process substitution is recorded as WOULD-DENY and the call passes" {
+    export OUTSIDE_WRITE_GUARD_SETTINGS="$FIX/settings_observe.yaml"
+    assert_passed "$(bash_payload 'echo a | tee >(cat > /tmp/x458d)')"
+    [ "$(wc -l <"$FIX/guard.log")" -eq 1 ]
+    [ "$(grep -c 'WOULD-DENY tool=Bash' "$FIX/guard.log")" -eq 1 ]
+    grep -q '/tmp/x458d' "$FIX/guard.log"
 }
 
 @test "[G7] enforce: forms that cannot be read pass quietly (substitution, glob, brace list, unset variable, odd quote)" {

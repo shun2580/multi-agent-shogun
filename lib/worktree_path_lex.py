@@ -635,16 +635,32 @@ def apply_cd(st, args, cond, norm, home=None):
 
 
 # ---------------------------------------------------------------- the command walk
-def analyze(text, st, run_cmd, depth=0, on_redir=None, follow_nested=True):
+def sub_texts(word):
+    """The texts of the substitutions in a word: $(...), `...`, <(...) and >(...) (lex gives all four as a 'sub' piece)."""
+    return [p[1] for p in word if p[0] == "sub"]
+
+
+def analyze(text, st, run_cmd, depth=0, on_redir=None, follow_nested=True, walk_subs=False):
     """Walk a command string: operators, ( ) groups, pipes (a pipeline stage cannot change the cwd or the variables
     of the caller), do/then/case blocks (what they set is unknown afterwards) and, when follow_nested, heredoc
     bodies that a shell runs. run_cmd(words, st, prev_op, depth) judges one simple command and returns a list
     of reasons; on_redir(op, word, st) judges one redirection target (only when on_redir is given, lex returns them).
+    walk_subs=True (the outside-write guard) also walks the commands inside $(...), `...`, <(...) and >(...) of every
+    word and redirection target, on a copy of the state (a substitution runs in a subshell), with the same run_cmd and
+    on_redir; the rm guard leaves it False because its run_cmd already walks the substitutions of its words itself.
     The variable named in depth: more than MAX_DEPTH levels of nesting raise Unparsable."""
     if depth > MAX_DEPTH:
         raise Unparsable("depth")
     items = lex(text, redirects=on_redir is not None)
     out = []
+
+    def walk(word, base):
+        res = []
+        if walk_subs:
+            for sub in sub_texts(word):
+                res += analyze(sub, base.copy(), run_cmd, depth + 1, on_redir, follow_nested, walk_subs)
+        return res
+
     stack = []
     blocks = []
     prev_op = None
@@ -662,15 +678,18 @@ def analyze(text, st, run_cmd, depth=0, on_redir=None, follow_nested=True):
             continue
         if it[0] == "nested":
             if follow_nested:
-                out += analyze(it[1], st.copy(), run_cmd, depth + 1, on_redir, follow_nested)
+                out += analyze(it[1], st.copy(), run_cmd, depth + 1, on_redir, follow_nested, walk_subs)
             continue
         if it[0] == "redir":
+            out += walk(it[2], last_st)
             out += on_redir(it[1], it[2], last_st) or []
             continue
         nxt = items[k + 1][1] if k + 1 < len(items) and items[k + 1][0] == "op" else None
         piped = prev_op in ("|", "&") or nxt in ("|", "&")
         local = st.copy() if piped else st
         last_st = local
+        for w in it[1]:
+            out += walk(w, local)
         first = unq_text(it[1][0])
         if first in ("do", "then") or (first == "case" and len(it[1]) > 1):
             blocks.append(st.copy())
