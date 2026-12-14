@@ -333,7 +333,7 @@ push の後、main の `ci` と `security` の走りが success であること�
 | d | 殿 | 3 の 1 行 | 3 の合否が PASS でない |
 | e | 将軍(陣)・claude.ai の Claude | 手元の main を進め(下)、雛形を入れる契約を起票して `approved` を付ける | `approved` が無い |
 | f | 陣(push は足軽) | `assign-contract <id> <N> <短い名>` の worktree の中で、1-4 の写し・埋め・確かめ・commit。案Q の形で push し、`pr-write <id> open` で PR | 1-4 の確かめの出力が合わぬ・PR の `ci`・`security` が success でない |
-| g | claude.ai の Claude(押す前に殿の承認) | 殿の承認で PR を squash マージし、**続けて** 2-4 の `main-protection` を読み込む | マージの前に読み込まぬ(審は base の `docs/review-checklist.md` を読むため、この PR には `ai-review` を出せぬ) |
+| g | claude.ai の Claude(押す前に殿の承認) | 殿の承認で PR を squash マージし、**続けて** 2-4 の `main-protection` を読み込む | マージの前に読み込まぬ(審は base の `docs/review-checklist.md` を読むため、この PR には `ai-review` を出せぬ)。repo の設定で merge commit か rebase が許されたまま(2-3 の Pull Requests の行と合わぬ)なら押さぬ |
 | h | 陣 | 手元の main を進め(下)、`schedule_expected: true` を足す | 下の 2 つの確かめが合わぬ・fast-forward できぬ |
 | i | 殿と将軍(陣) | 4 | 4 の各節 |
 
@@ -401,10 +401,11 @@ App `shun2580-factory-reviewer` で 2-1 と同じ手。installation の ID が�
 | 同 fork の PR の走りの承認 | 「Require approval for all external contributors」 | V7 |
 | Settings → Secrets and variables → Actions | repository secrets が 0 件 | V3 |
 | Settings → Advanced Security(名は版で変わる) | Dependency graph・Dependabot alerts・security updates が入 | ― |
-| Settings → General → Pull Requests | 「Allow squash merging」が入・「Automatically delete head branches」が入 | ― |
+| Settings → General → Pull Requests | 「Allow squash merging」が入・「Allow merge commits」と「Allow rebase merging」が切・「Automatically delete head branches」が入 | ― |
 | Settings → Rules → Rulesets(target は tag) | `v*` の作成・更新・削除を縛り、迂回は殿だけ(2-6 で JSON から読み込む)〔S2〕 | V8 |
 
-- 陣の App はこれらの設定の多くを読めない(Administration の権限が要る)ため、画面で見る
+- 陣の App はこれらの設定の多くを読めない(Administration の権限が要る)ため、画面で見る。ただし Pull Requests の 4 つ(allow_squash_merge・allow_merge_commit・allow_rebase_merge・delete_branch_on_merge)は、陣が `gh-factory <id> api repos/<owner>/<repo>` で読める(2026-12-15 に 3 製品で読めた)
+- 次の製品の repo を作る命令(命令 B。正本は本陣の git で追われぬ `.work/factory-lens/command_b.sh`)を写して作る時は、merge commit と rebase を切る欄(`allow_merge_commit=false`・`allow_rebase_merge=false`)を含める
 - 秘匿値が要る製品だけ: Environment を作り、承認者(required reviewers)を殿、使える枝を main だけにする(`refs/pull/*/merge` を足さぬ)。値は殿が手で入れ、陣は名だけを書く。秘匿値を使う job は PR の code を走らせぬ。workflow が指す Environment の名の綴りは PR で見る(存在せぬ名を指すと守りの無い Environment ができる)〔S5〕。作成と値の投入は 6 つの 6。「Allow administrators to bypass configured protection rules」は切る(進め方を承認の 1 本にする。admin は戻せるゆえ境界ではない)。`prevent_self_review` は切のまま(走りを起こした本人が承認できるようにする)
 
 ### 2-4. main のルールセットを読み込む
@@ -593,6 +594,7 @@ PR の本文の file は、雛形の頭の要約の節(4 項)を埋めてから�
 - **A も B も同じ状態なら不合格**(承認 0 とコードオーナーの両立ができていない)。マージせず、殿に知らせる
 - **全ての PR に承認を要する形の製品**(CODEOWNERS に `*` の行。1-4)は、上の A の期待と上の不合格の行が当たらぬ。A も B も、4 つが success でも殿のコードオーナー承認まで `blocked`・承認の後はマージできる・commit を足すと承認が外れる。**承認の前にマージできれば不合格**
 - `gh-factory <id> api repos/<owner>/<repo>/codeowners/errors` が空であること
+- `gh-factory <id> api repos/<owner>/<repo> --jq '[.allow_squash_merge,.allow_merge_commit,.allow_rebase_merge,.delete_branch_on_merge]'` が `[true,false,false,true]`(2-3 の Pull Requests の行)
 - `gh-factory <id> api repos/<owner>/<repo>/rulesets/<番号>` で、`require_code_owner_review`・`dismiss_stale_reviews_on_push`・`require_extra_approval_for_unattributed_changes` が true・必須の 4 つと出し手が JSON のとおり・`current_user_can_bypass` が `never`
 - 殿の画面には迂回の手が出ることがある。合否は迂回を使わずに見る。マージは殿が行う(`dark-rules.yaml` に書いていない製品は、ダークの自動マージの対象でない)
 
