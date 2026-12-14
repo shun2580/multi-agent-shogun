@@ -4,6 +4,7 @@
 # 使い方:
 #   worktree.sh create <project_id> <issue番号> <短い名>
 #   worktree.sh remove <project_id> <issue番号>
+#   worktree.sh retire <project_id> <issue番号>
 #
 # 作業場所: <worktree の根>/<repo>/ctr-<issue番号>   (既定の根 /home/nishikawa/worktrees。<repo> は登録簿の path の末尾の名)
 # ブランチ: ctr-<issue番号>-<短い名>                 (default_branch の手元の先頭から切る)
@@ -28,6 +29,18 @@
 #   - worktree は git worktree remove(--force なし)で外す。rm -rf では消さぬ
 #   - ブランチは default_branch に入っておる時だけ git branch -d で消す。未マージなら残す(-D は使わぬ)
 #
+# retire(同じ issue の未マージの古い ctr の枝を、消さずに退かす。契約を作り直す時、古い枝が create を塞ぐ穴を塞ぐ):
+#   - ブランチ ctr-<issue番号>-* を、`archive-<元の名>` へ git branch -m で改名するだけ。枝は消さぬ(-d・-D は使わぬ)。
+#     改名の先は archive- で始まり ctr- で始まらぬ。push の許し(案Q)は `ctr-<N>-<名>` の形だけゆえ、退かした枝は通らぬ
+#   - 手元の ref の改名に留まる。GitHub の枝・remote には何もせぬ(fetch・push・ls-remote をせぬ。手元の ref だけで判じる)
+#   - 次のどれかなら何も改名せず非 0 で止める(複数の枝があれば、全部を確かめてから 1 本も動かさず止める):
+#       * 枝が無い
+#       * 枝がどこかの worktree(殿の作業木=製品の本体の checkout を含む)で checkout されておる
+#       * 枝が default_branch に入っておる(マージ済み。remove の道で片付く)・入っておるか判じられぬ
+#       * 改名の先の名が既にある(上書きせぬ)・名が枝の名として不正
+#   - 成功したら『何をどこへ改名したか』を 1 行ずつ標準出力に出す
+#   - 作業場所(worktree)・殿の作業木の HEAD・未 commit の file には触れぬ
+#
 # 差し替え(試験用。既定は本番の値。呼び手が変えられる=境界ではなく、試験のための手):
 #   SHOGUN_FACTORY_REGISTRY       登録簿の路。未設定なら <陣の根>/config/projects.yaml
 #   SHOGUN_FACTORY_WORKTREE_ROOT  worktree の根。未設定なら /home/nishikawa/worktrees
@@ -50,6 +63,7 @@ die() { echo "worktree.sh: ERROR: $*" >&2; exit 1; }
 usage() {
     echo "Usage: worktree.sh create <project_id> <issue番号> <短い名>" >&2
     echo "       worktree.sh remove <project_id> <issue番号>" >&2
+    echo "       worktree.sh retire <project_id> <issue番号>" >&2
     exit 2
 }
 
@@ -261,11 +275,60 @@ do_remove() {
     fi
 }
 
+do_retire() {
+    local pid="$1" issue="$2" branches br new checked
+    local -a olds=() news=()
+    validate_project_id "$pid"
+    validate_issue "$issue"
+    lookup_project "$pid"
+
+    git -C "$PROJ_PATH" rev-parse --verify --quiet "refs/heads/$DEFAULT_BRANCH" >/dev/null \
+        || die "default branch '$DEFAULT_BRANCH' does not exist locally in $PROJ_PATH; cannot judge whether the branch is merged"
+
+    branches="$(git -C "$PROJ_PATH" for-each-ref --format='%(refname:short)' "refs/heads/ctr-$issue-*")" \
+        || die "cannot list the branches of $PROJ_PATH"
+    [ -n "$branches" ] || die "no branch ctr-$issue-* exists in $PROJ_PATH (nothing to retire)"
+
+    # どこかの worktree(元の作業場所を含む)で checkout されておる枝(porcelain の 'branch refs/heads/…' の行)
+    checked="$(git -C "$PROJ_PATH" worktree list --porcelain | sed -n 's|^branch refs/heads/||p')" \
+        || die "cannot list the worktrees of $PROJ_PATH"
+
+    # 全部を確かめてから動かす(1 本でも止める訳があれば、どれも改名せぬ)
+    while IFS= read -r br; do
+        [ -n "$br" ] || continue
+        if printf '%s\n' "$checked" | grep -Fxq -- "$br"; then
+            die "branch '$br' is checked out in a worktree (the main working tree included); nothing was renamed"
+        fi
+        # 戻り値 0=入っておる / 1=入っておらぬ / それ以外=判じられぬ(止める側へ倒す)
+        git -C "$PROJ_PATH" merge-base --is-ancestor "refs/heads/$br" "refs/heads/$DEFAULT_BRANCH"
+        case $? in
+            0) die "branch '$br' is already merged into $DEFAULT_BRANCH; retire is for unmerged branches (use remove); nothing was renamed" ;;
+            1) ;;
+            *) die "cannot tell whether '$br' is merged into $DEFAULT_BRANCH; nothing was renamed" ;;
+        esac
+        new="archive-$br"
+        git -C "$PROJ_PATH" check-ref-format --branch "$new" >/dev/null 2>&1 || die "invalid archive branch name: $new; nothing was renamed"
+        if git -C "$PROJ_PATH" rev-parse --verify --quiet "refs/heads/$new" >/dev/null; then
+            die "branch '$new' already exists; not overwriting; nothing was renamed"
+        fi
+        olds+=("$br")
+        news+=("$new")
+    done <<<"$branches"
+
+    local i
+    for i in "${!olds[@]}"; do
+        git -C "$PROJ_PATH" branch -m "${olds[$i]}" "${news[$i]}" >&2 \
+            || die "git refused to rename '${olds[$i]}' to '${news[$i]}'"
+        echo "retired branch ${olds[$i]} -> ${news[$i]} (kept: NOT merged into $DEFAULT_BRANCH; local ref only, nothing deleted)"
+    done
+}
+
 [ $# -ge 1 ] || usage
 sub="$1"; shift
 case "$sub" in
     create) [ $# -eq 3 ] || usage; do_create "$1" "$2" "$3" ;;
     remove) [ $# -eq 2 ] || usage; do_remove "$1" "$2" ;;
+    retire) [ $# -eq 2 ] || usage; do_retire "$1" "$2" ;;
     -h|--help) usage ;;
     *) usage ;;
 esac

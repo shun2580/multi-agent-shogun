@@ -476,6 +476,166 @@ hook_verdict() {  # <cwd> <command>
     [ ! -e "$W7" ]
 }
 
+# ── retire: 同じ issue の未マージの古い ctr の枝を、消さずに archive- の名へ退かす ──────────────
+# 未マージの ctr-7-old を作る(worktree は外し、枝だけ残す)補助
+make_unmerged_branch() {
+    local issue="$1" name="$2" w
+    run bash "$WT" create demo "$issue" "$name"
+    [ "$status" -eq 0 ]
+    w="$BASE/root/demo-app/ctr-$issue"
+    printf 'unmerged\n' > "$w/work-$issue.txt"
+    git -C "$w" add "work-$issue.txt"
+    git -C "$w" commit -q -m "unmerged work"
+    run bash "$WT" remove demo "$issue"
+    [ "$status" -eq 0 ]
+    git -C "$DEMO" rev-parse --verify -q "refs/heads/ctr-$issue-$name" >/dev/null
+}
+
+@test "retire: 未マージの古い ctr の枝は archive- の名へ改名され、消えず・commit も残り、ctr- では始まらぬ" {
+    make_unmerged_branch 7 old-thing
+    sha="$(git -C "$DEMO" rev-parse refs/heads/ctr-7-old-thing)"
+    run --separate-stderr bash "$WT" retire demo 7
+    echo "status=$status stdout=[$output] stderr=[$stderr]"
+    [ "$status" -eq 0 ]
+    [ "$(wc -l <<<"$output")" -eq 1 ]
+    [[ "$output" == *"ctr-7-old-thing -> archive-ctr-7-old-thing"* ]]
+    ! git -C "$DEMO" rev-parse --verify -q refs/heads/ctr-7-old-thing
+    [ "$(git -C "$DEMO" rev-parse refs/heads/archive-ctr-7-old-thing)" = "$sha" ]
+    [ -z "$(git -C "$DEMO" branch --list 'ctr-*')" ]
+    # 殿の作業木は main のまま・未 commit の物も無い
+    [ "$(git -C "$DEMO" symbolic-ref --short HEAD)" = "main" ]
+    [ -z "$(git -C "$DEMO" status --porcelain)" ]
+}
+
+@test "retire の後は、同じ issue で create が通る(穴が塞がる)" {
+    make_unmerged_branch 7 old-thing
+    run bash "$WT" create demo 7 new-thing
+    [ "$status" -eq 1 ]
+    run bash "$WT" retire demo 7
+    [ "$status" -eq 0 ]
+    run bash "$WT" create demo 7 new-thing
+    echo "status=$status output=[$output]"
+    [ "$status" -eq 0 ]
+    git -C "$DEMO" rev-parse --verify -q refs/heads/ctr-7-new-thing
+    git -C "$DEMO" rev-parse --verify -q refs/heads/archive-ctr-7-old-thing
+}
+
+@test "retire: 改名の先は ctr- で始まらず、push の許しの形(ctr-<N>-<名>)に当たらぬ" {
+    make_unmerged_branch 12 old-thing
+    run bash "$WT" retire demo 12
+    [ "$status" -eq 0 ]
+    new="$(git -C "$DEMO" branch --list 'archive-*' --format='%(refname:short)')"
+    [ "$new" = "archive-ctr-12-old-thing" ]
+    # hook の FACTORY_PUSH_RE の枝の部分と同じ形(ctr-[0-9]+-[a-z0-9][a-z0-9-]*)に、先頭から当たらぬ
+    ! [[ "$new" =~ ^ctr-[0-9]+-[a-z0-9][a-z0-9-]*$ ]]
+    case "$new" in ctr-*) false ;; esac
+}
+
+@test "retire: 枝が worktree で checkout 中なら、何も改名せず止まる" {
+    run bash "$WT" create demo 7 live-thing
+    [ "$status" -eq 0 ]
+    W7="$BASE/root/demo-app/ctr-7"
+    printf 'unmerged\n' > "$W7/work.txt"
+    git -C "$W7" add work.txt
+    git -C "$W7" commit -q -m "unmerged work"
+    run --separate-stderr bash "$WT" retire demo 7
+    echo "status=$status stdout=[$output] stderr=[$stderr]"
+    [ "$status" -eq 1 ]
+    [[ "$stderr" == *"checked out in a worktree"* ]]
+    git -C "$DEMO" rev-parse --verify -q refs/heads/ctr-7-live-thing
+    ! git -C "$DEMO" rev-parse --verify -q refs/heads/archive-ctr-7-live-thing
+    [ "$(git -C "$W7" symbolic-ref --short HEAD)" = "ctr-7-live-thing" ]
+}
+
+@test "retire: 殿の作業木(元の checkout)の HEAD がその枝なら、止まって何も動かぬ" {
+    make_unmerged_branch 7 old-thing
+    git -C "$DEMO" checkout -q ctr-7-old-thing
+    printf 'dirty\n' >> "$DEMO/work-7.txt"
+    run --separate-stderr bash "$WT" retire demo 7
+    echo "status=$status stdout=[$output] stderr=[$stderr]"
+    [ "$status" -eq 1 ]
+    [[ "$stderr" == *"checked out in a worktree"* ]]
+    [ "$(git -C "$DEMO" symbolic-ref --short HEAD)" = "ctr-7-old-thing" ]
+    ! git -C "$DEMO" rev-parse --verify -q refs/heads/archive-ctr-7-old-thing
+    # 未 commit の変更も残る
+    [ "$(git -C "$DEMO" status --porcelain)" = " M work-7.txt" ]
+}
+
+@test "retire: 改名の先の名が既にあれば、上書きせず止まる" {
+    make_unmerged_branch 7 old-thing
+    git -C "$DEMO" branch archive-ctr-7-old-thing main
+    mainsha="$(git -C "$DEMO" rev-parse main)"
+    run --separate-stderr bash "$WT" retire demo 7
+    echo "status=$status stdout=[$output] stderr=[$stderr]"
+    [ "$status" -eq 1 ]
+    [[ "$stderr" == *"already exists"* ]]
+    git -C "$DEMO" rev-parse --verify -q refs/heads/ctr-7-old-thing
+    [ "$(git -C "$DEMO" rev-parse refs/heads/archive-ctr-7-old-thing)" = "$mainsha" ]
+}
+
+@test "retire: マージ済みの枝は退かさず止まる(remove の道)" {
+    run bash "$WT" create demo 7 done-thing
+    [ "$status" -eq 0 ]
+    W7="$BASE/root/demo-app/ctr-7"
+    printf 'work\n' > "$W7/work.txt"
+    git -C "$W7" add work.txt
+    git -C "$W7" commit -q -m "work"
+    git -C "$DEMO" merge -q --no-ff -m "merge ctr-7" ctr-7-done-thing
+    run bash "$WT" remove demo 7
+    [ "$status" -eq 0 ] || true
+    # remove がブランチを消す前の形を作り直す: 枝を足して、入っておる状態で試す
+    git -C "$DEMO" branch ctr-7-merged-copy main
+    run --separate-stderr bash "$WT" retire demo 7
+    echo "status=$status stdout=[$output] stderr=[$stderr]"
+    [ "$status" -eq 1 ]
+    [[ "$stderr" == *"already merged"* ]]
+    git -C "$DEMO" rev-parse --verify -q refs/heads/ctr-7-merged-copy
+    ! git -C "$DEMO" rev-parse --verify -q refs/heads/archive-ctr-7-merged-copy
+}
+
+@test "retire: 1 本が止める訳を持てば、ほかの枝も 1 本も改名されぬ" {
+    make_unmerged_branch 7 old-thing
+    git -C "$DEMO" branch ctr-7-merged-copy main
+    run bash "$WT" retire demo 7
+    [ "$status" -eq 1 ]
+    git -C "$DEMO" rev-parse --verify -q refs/heads/ctr-7-old-thing
+    git -C "$DEMO" rev-parse --verify -q refs/heads/ctr-7-merged-copy
+    [ -z "$(git -C "$DEMO" branch --list 'archive-*')" ]
+}
+
+@test "retire: 枝が無い・別の issue の枝だけ・不正な引数は止まる/使い方の誤り" {
+    make_unmerged_branch 8 other-thing
+    run --separate-stderr bash "$WT" retire demo 7
+    [ "$status" -eq 1 ]
+    [[ "$stderr" == *"no branch ctr-7-*"* ]]
+    # 別の issue の枝は動かぬ
+    git -C "$DEMO" rev-parse --verify -q refs/heads/ctr-8-other-thing
+    # ctr-70-* は issue 7 に当たらぬ
+    make_unmerged_branch 70 seventy
+    run bash "$WT" retire demo 7
+    [ "$status" -eq 1 ]
+    git -C "$DEMO" rev-parse --verify -q refs/heads/ctr-70-seventy
+    run bash "$WT" retire demo 0
+    [ "$status" -eq 1 ]
+    run bash "$WT" retire demo abc
+    [ "$status" -eq 1 ]
+    run bash "$WT" retire demo
+    [ "$status" -eq 2 ]
+    run bash "$WT" retire demo 7 extra
+    [ "$status" -eq 2 ]
+    run bash "$WT" retire nosuch 7
+    [ "$status" -eq 1 ]
+    run bash "$WT" retire plain 7
+    [ "$status" -eq 1 ]
+}
+
+@test "retire: 網に出ず・枝を消さぬ(実行の行に fetch/push/ls-remote/branch -d/-D が無い)" {
+    body="$(sed -n '/^do_retire()/,/^}/p' "$WT" | grep -v '^[[:space:]]*#' | grep -v 'die "\|echo "')"
+    [ -n "$body" ]
+    ! grep -qE 'fetch|push|ls-remote|clone|pull|branch -[dD]|branch --delete|update-ref -d|worktree remove|rm ' <<<"$body"
+    grep -q 'branch -m' <<<"$body"
+}
+
 @test "既定の値は本番(差し替えの環境変数が無ければ本番の根と陣の登録簿)" {
     grep -q 'SHOGUN_FACTORY_REGISTRY:-\$SHOGUN_ROOT/config/projects.yaml' "$WT"
     grep -q 'SHOGUN_FACTORY_WORKTREE_ROOT:-/home/nishikawa/worktrees' "$WT"
