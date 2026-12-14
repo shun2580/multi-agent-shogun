@@ -1,33 +1,38 @@
 task:
-  task_id: analysis_451c
-  parent_cmd: cmd_451
-  type: design
-  bloom_level: L6
-  seat_reason: "L6・Go の製品向けの CI の雛形の新しい設計(必須の検査・守りとの整合の判断)ゆえ軍師"
-  project: multi-agent-shogun
+  task_id: analysis_457m
+  parent_cmd: cmd_457
+  type: analysis
   status: done
-  completed_at: '2026-12-11T12:14:58+09:00'
+  completed_at: '2026-12-14T20:17:29+09:00'
+  bloom_level: L5
+  seat_reason: "L5・GitHub 上の物を消す手の前の照らし(消す一覧の正しさ・App の権で消せるか・殿の手が要る物)。消しは取り返しがつかぬゆえ軍師が先に照らす(qc_457k の注で 6 つの 1 と判じた軍師)"
   description: |
-    ■ 目的(cmd_451 の受けの 3 つ目・殿の命 factory153 の ■3 の 2 つ目)
-    新しい製品 factory-lens(Go・shun2580/factory-lens・まだ無い)の立ち上げの PR で入れる、Go 用の CI の雛形の設計の紙を作る。**実装はせぬ**(12-14 08:00 の後の別の cmd)。queue/inbox/shogun.yaml の msg_20261211_0950_factory153 を原文で読め。
-    ■ 殿の示した要件
-    - workflow 名は `ci`・`security` を保つ(ルールセットの必須の検査が名で当たる)。
-    - 必須の検査 4 本と合う(templates/factory-product/ruleset-main.json・ruleset-ctr.json の required checks を読め)。
-    - 試験 0 件の検査(scripts/ci/check-test-count.sh の Go 版。`go test -json` 等で実行された試験の数を数える・base より減れば落ちる)。
-    - verify の打ち直し(scripts/ci/rerun-verify.sh と ci.yml の job `verify`・docs/factory-design.md の「verify: command の打ち直し」)。
-    - A06 の行を写しの前に main へ(cmd_438。queue/archive/cmds/cmd_438.yaml と関わる報告を読め)。
-    ■ 読む物
-    templates/factory-product/repo/ の全部(.github/workflows/ci.yml・security.yml・README.md・scripts/ci/*)・templates/factory-product/ADD-PRODUCT.md・既存の製品の CI の差(peak-sim は PHP・portforio-v2 は Node。登録簿 config/projects.yaml の path の手元の写しを読みだけで)・殿の手の段取りの紙 queue/reports/factory_lens_lord_steps.md(足軽2・軍師 PASS)・cmd450 の設計 queue/reports/cmd450_draft_pr_design.md(下書きの PR)。Go の公式の文書(go.dev)と GitHub の公式の文書(docs.github.com)だけ読んでよい。他の網へは行かぬ。
-    ■ 出す物
-    紙 queue/reports/factory_lens_go_ci_design.md(`bash scripts/report_skeleton.sh --md gunshi "" "<題>"` で頭を作れ):
-    ① 今の雛形の job・step ごとに、言語に依らぬ物/言語ごとに替える物の表(file:行)。
-    ② Go 版の各 job・step の設計(使う道具・版の固定の仕方・action の digest の固定・GOTOOLCHAIN と GOPROXY の扱い・lint/vet/test/race・試験 0 件の数え方・依存の監査(govulncheck 等)・Semgrep・gitleaks・イメージの検査の要否)。必須の検査 4 本の名と当たる job の対応。
-    ③ verify の打ち直しが Go で効く形と、A06 の行を写しの前に main へ入れる手順の位置。
-    ④ 立ち上げの PR の自動レビューの扱い(観点表が base に無い件・軍師の推し (a)+(b) と食い違わぬか)。
-    ⑤ 実装の割り(12-14 08:00 の後・足軽へ・互いに依らぬ単位・週の使用量を食わぬ小さな割り)と、確かめの段取り(何を貼れば示せるか)。
-    ⑥ 殿に伺う点(6 つに当たる物だけ)と、陣で決めてよい点の分け。
+    ■ 目的(queue/shogun_to_karo.yaml の cmd_457 の追記 msg_20261214_factory176 の 3 つ目の ■ を原文で読め)
+    殿が lr_20261214_153443_2905 に「消してよい」と答えた: peak-sim の試しの workflow 4 つ(v2-trial・v9-dup-first・v9-dup-last・v9-forge)の**試しの枝と各 1 回の走りを消して、Actions の一覧から外す**。App の権で消せぬ物・殿の手が要る物があれば、何を・どこで押すかを 1 通にまとめて殿へ乞う。設計書の記録は残す。
+    消しは取り返しがつかぬゆえ、足軽に消させる前に、軍師が消す一覧と打ち方を照らす。**この task では何も消さぬ・GitHub に書かぬ(GET の読みだけ)。**
+    先に読め: queue/reports/ashigaru6_report_subtask_457k.yaml の B_*(4 つの workflow・枝・走りの id)・自分の queue/reports/gunshi_report_qc_457k.yaml。
+
+    ■ 照らす物(GET の出力を要約せず貼れ。読みは scripts/factory/gh-factory peak-sim api の GET だけ)
+    1. 消す一覧の確定(殿が許したのはこの 8 つだけ。他の ctr-17-* 22 本・ctr-50-probe は対象外):
+       - 枝 4 本: ctr-17-v2-token・ctr-17-v9-dup-first・ctr-17-v9-dup-last・ctr-17-v9-forge。各枝の head の sha と、その枝を head とする PR(open が無いこと・#31・#32 は closed)を貼る。
+       - 走り 4 つ: 47610965156(v2-trial)・47611469438(v9-dup-first)・47611475160(v9-dup-last)・47610965347(v9-forge)。各 workflow の id(442668128・442672043・442672119・442668130)の runs が今もこの 1 つだけか(total_count)を貼る。他に走りが在れば一覧に足すべきかを書く(殿は「各 1 回の走り」と許した。増えておれば家老へ上げる)。
+       - 4 つの workflow の file が main に無いこと(contents の GET が 404)を貼る。
+    2. 消すことで壊れる物が無いか: ルールセット(main-protection・ctr-no-force・tag-protection)がこの枝の削除を止めるか・必須の検査の名に 4 つが入らぬこと・他の枝(ctr-17-* の残り)や PR がこの 4 本の枝を base にしておらぬこと・設計書(docs/factory-design.md の V 表)と queue/reports/cmd395_v_summary.md が run の id・値を持ち、消えても記録が残ること。
+    3. App の権で消せるか(読みだけで判じる。試しに消さぬ):
+       - 枝の削除(`DELETE repos/{owner}/{repo}/git/refs/heads/<枝>`)に要る権(contents: write)と、走りの削除(`DELETE repos/{owner}/{repo}/actions/runs/<id>`)に要る権(actions: write)。この製品の App の token が何の権を持つかを、陣の道具(scripts/factory/issue-token・gh-factory の頭の注記・docs/factory/ の App の権の記)から読む。actions: write が無ければ、走りの削除は殿の手(Actions の画面で各走りの「…」→ Delete workflow run)になる。
+       - scripts/factory/gh-factory が DELETE の method を通すか(作りを読む)と、settings の deny・PreToolUse の hook が `gh-factory ... api -X DELETE ...` の形を止めるか(.claude/settings.json 等を読む)。通さぬなら、足軽が打てる形が無い旨を書く。
+       - 走りを消した後と枝を消した後に、Actions の一覧から workflow が外れるか(GitHub の公式の docs の字で判じられれば URL を添え、判じられねば「消した後に GET で確かめる」と書く)。
+    4. 打ち方の案: 足軽が打つ呼びの一覧(順・1 つずつ・各呼びの前後の GET)と、App で打てぬ物を殿へ乞う 1 通の lord_reports の下書き(平易な日本語・3 行・400 字以内・何を・どこで押すか)。殿の手の分を 1 通にまとめられる順(例: 陣が消せる物を先に消し、残りだけを殿へ)を推せ。
+
     ■ 縛り
-    読みと紙だけ。script・雛形・指示書・設計書・登録簿・製品の repo を変えぬ。GitHub に書かぬ。資格情報のファイルの中身に触れるな(読まぬ・コマンドを当てぬ・件数も数えぬ)。
-    ■ 完了手順
-    報告 queue/reports/gunshi_report_analysis_451c.yaml を書き、`bash scripts/inbox_write.sh karo "軍師、analysis_451c 完了(Go の CI の雛形の設計)。紙を見られたし。" report_received gunshi` を送り、`bash scripts/done.sh task gunshi analysis_451c` を打て。
-  timestamp: "2026-12-11T12:09:11"
+    - GitHub に書かぬ(DELETE・PATCH・POST・PUT を打たぬ)。読みは GET だけ。
+    - git は打たぬ(git config も読まぬ)。
+    - 資格情報のファイル(CLAUDE.md の『秘匿値の扱い』の置き場・gh と ssh の設定の置き場・git の全体の設定 等)の中身に触れるな(読まぬ・コマンドを当てぬ・件数も数えぬ)。App の鍵の file にも触れぬ(権は道具の字と注記から読む)。
+    - hook を外す呼びは使わぬ。一時の物は .work/… の中に置き、/tmp に書かず、rm は打たぬ。
+    - `ai-review` の status・PR のコメントを書かぬ。request-review・dark-merge・dark-sample を呼ばぬ。
+    - 時刻は date で取れ。
+
+    ■ 出す物
+    報告 queue/reports/gunshi_report_analysis_457m.yaml(`bash scripts/report_skeleton.sh` で)。消してよい一覧(8 つ)の確定・壊れる物の有無・App で消せる物と殿の手の物の分け・足軽の打ち方の案・殿への 1 通の下書き(要るなら)。
+    `bash scripts/inbox_write.sh karo "軍師、analysis_457m 完了(peak-sim の試しの枝と走りの消しの照らし)。" report_received gunshi` を送れ。
+  timestamp: "2026-12-14T20:10:54"
