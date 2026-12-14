@@ -26,7 +26,10 @@
 #                  "cat <<EOF", "[ 1 < 2 ]", "a<b && c>d", an HTML tag such as <div>, and the "mask" patterns (a regular expression
 #                  may hold (?P<name>...)), and a mention of the text "ctr_<issue number>" itself. --filed: the id must be a filed one, ctr_<number>; the placeholder id is not accepted
 #                  (for the body of a contract issue that exists).
-# --emit           runs every "run" criterion in the current checkout (the head) and prints, for each, the block that goes
+#                  The optional key "after_merge" (evidence that cannot be taken at the head of the pull request and is read
+#                  after the merge) must be a non-empty list of non-empty texts when it is there. A contract without it is judged
+#                  as before. --emit and --check do not read it.
+# --emit          runs every "run" criterion in the current checkout (the head) and prints, for each, the block that goes
 #                  into the pull request body:
 #                      ```verify-output <id> head=<40 hex> base=<40 hex> exit=<code>
 #                      <output after normalization>
@@ -509,6 +512,10 @@ def do_lint(args):
     if len(args) != 1:
         usage("--lint-contract takes one file (and --filed before it)")
     doc, criteria = load_contract(args[0], not filed)
+    if "after_merge" in doc:
+        later = doc["after_merge"]
+        if not isinstance(later, list) or not later or not all(isinstance(item, str) and item.strip() for item in later):
+            fail("after_merge must be a non-empty list of non-empty texts (leave the key out when there is nothing to read after the merge)")
     try:
         check_placeholders(doc, "", not filed)
     except ValueError as error:

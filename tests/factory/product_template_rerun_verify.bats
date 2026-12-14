@@ -726,3 +726,82 @@ echo a >&2 <&0'
     echo "$output"
     [ "$status" -eq 0 ]
 }
+
+# ── after_merge: evidence that is read after the merge ─────────────────
+
+READABLE="rerun-verify: the contract is readable: 2 criteria, 1 to rerun, 0 marked rerun: false"
+
+# after_merge <yaml of the value>: a good contract with the key after_merge added
+after_merge() {
+    contract 'echo ok'
+    printf 'after_merge:%s\n' "$1" >>"$C"
+}
+
+after_merge_refused() {
+    run rv --lint-contract "$C"
+    echo "$output"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"after_merge must be a non-empty list of non-empty texts"* ]]
+}
+
+@test "29) a contract without after_merge lints as before" {
+    contract 'echo ok'
+    run rv --lint-contract "$C"
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ "$output" = "$READABLE" ]
+}
+
+@test "30) an empty after_merge list, or the key without a value, is refused" {
+    after_merge ' []'
+    after_merge_refused
+    after_merge ''
+    after_merge_refused
+}
+
+@test "31) after_merge as a list of texts passes, filed or not, and inside an issue body" {
+    after_merge $'\n  - The check run on the merge commit of main\n  - "The run of the next day: its conclusion"'
+    run rv --lint-contract "$C"
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ "$output" = "$READABLE" ]
+    run rv --lint-contract --filed "$C"
+    [ "$status" -eq 0 ]
+    { printf 'A summary.\n\n```yaml\n'; cat "$C"; printf '```\n'; } >"$BODY"
+    run rv --lint-contract --filed "$BODY"
+    echo "$output"
+    [ "$status" -eq 0 ]
+}
+
+@test "32) after_merge with an item that is not a text, or is blank, is refused" {
+    local item
+    for item in '1' 'true' 'null' '{a: b}' '[a]' '""' '"  "' 'the check run: success'; do
+        after_merge $'\n  - a good text\n  - '"$item"
+        echo "item: $item"
+        after_merge_refused
+    done
+}
+
+@test "33) after_merge that is not a list is refused" {
+    local value
+    for value in ' a text' ' 1' ' false' ' {a: b}'; do
+        after_merge "$value"
+        echo "value: $value"
+        after_merge_refused
+    done
+}
+
+@test "34) a placeholder left in after_merge is refused by the lint" {
+    after_merge $'\n  - the run of <workflow name>'
+    lint_refuses "after_merge[1] still holds the placeholder <workflow name>"
+}
+
+@test "35) --emit and --check do not read after_merge" {
+    after_merge ' []'
+    emit
+    mkbody
+    mkjson
+    run rv --check --contract-json "$JSON"
+    echo "$output"
+    [ "$status" -eq 0 ]
+}

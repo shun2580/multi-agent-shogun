@@ -103,6 +103,12 @@ body:
         - 実行ログ
     validations:
       required: true
+  - type: textarea
+    id: after_merge
+    attributes:
+      label: after_merge
+      description: Optional list of texts, for evidence that cannot be taken at the pull request head and is read after the merge
+      render: yaml
   - type: dropdown
     id: class_hint
     attributes:
