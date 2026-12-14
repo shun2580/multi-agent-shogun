@@ -224,6 +224,8 @@ fixes_pr: []           # 直す対象の PR 番号(必須・正の整数の並�
 
 `fixes_pr` は起票の道具 `file-contract` が欠け・形の崩れ(正の整数の並びでない・重複・キーの二重・yaml の塊が 1 つでない)・要約の「直す対象」との食い違いを拒み、issue を作らぬ(fail-loud)。本文を後から `pr-write edit-issue-body` で差し替える時も同じ関数 `summary_gate.fixes_problem` で照らす(429a・429f)。製品の repo の issue form(`docs/factory/contract-issue-form.yml` の案)への写しは契約で流す(cmd_429 の外)。
 
+契約の lint(`rerun-verify.sh --lint-contract`。`file-contract` と `pr-write edit-issue-body` が書く前に内から呼ぶ)は、`run:`・`rule` 等の値に残った `<…>` の場所取りを、大小の字とも拒み、拒む時は場所(欄と字)を 1 行で示す(cmd_459・将軍の決め 2026-12-14・守りを締める向き)。`edit-issue-body` は `--filed` で id の行の穴も塞ぐ。製品の repo の `rerun-verify.sh` の写しは変えておらぬ(製品の CI へ写すなら後の契約で)。
+
 stop_when で止まった契約は、将軍が原因を分ける。契約の不備(範囲や基準が足りない)なら契約を直し、approved を外して殿の再承認を待つ(peak-sim の中身の契約なら、画面の Claude が直した契約を判じて付け直す。2026-12-06 改め。16:00 以後(殿の決め factory142)は付け直すのは殿の手で、画面の Claude は読みと助言だけ)。技術的な詰まりなら escalated を付け、将軍が推しの道で決める(殿に上げるのは 6 つに当たる時と割れた時だけ。2026-12-03 改め)。
 
 契約を起票する前に、作る者が実に満たせるかの当たりを付ける(三照らし)。試しの作り(使い捨ての写しの上)の差分から、件ごとの表(今の行・作った後の行・払いの物差し・当てる判定基準)を書き、静的な verify の command を base と試しの作りの両方で先に打ち、本文の参照と項どうしの食い違いを照らす。軍師の QC がその表と出力を見た後に起票し、approved の付け直しを減らす。作りで「字は満たすが証しが足りぬ」型が出た時は、PR の本文で証しを足し、契約は改めぬ(approved を外さぬ)。字そのものの穴は、今までどおり契約を直し approved を付け直す。(出典 cmd_397・殿の命 factory83)契約の本文の差し替えは陣が `scripts/factory/pr-write <project_id> edit-issue-body` で打ち(`approved` は道具が外す)、画面の Claude の手は `approved` を付けるだけにする(殿の命 factory82、2026-12-06)。
@@ -319,6 +321,7 @@ stop_when で止まった契約は、将軍が原因を分ける。契約の不�
 - 作業場所: 契約ごとに worktree を切る(`/home/nishikawa/worktrees/<repo>/ctr-<issue番号>`)。main への直接 commit をやめ、ブランチから PR を出す流れに変える
 - 足軽への渡し方: task 本文に worktree の絶対パスを書く。スクリプトは絶対パスで呼ぶ(相対パスで通知が飛ばなかった cmd_252 の教訓)
 - 登録簿にない製品の契約は、割り振りの段階でエラーにして止める
+- 契約を作り直す時の古い枝: 同じ issue の未マージの古い ctr の枝は `worktree.sh retire <project_id> <issue番号>` で `archive-<元の名>` へ改名して退かす(cmd_459・将軍の決め 2026-12-14)。改名だけで枝は消さず(`-d`・`-D` を使わぬ)、手元の ref に留まり GitHub の枝・remote には触れぬ(GitHub 上のデータの削除は殿の判断の範囲)。`archive-` の名は案Q の push の許し(`ctr-<N>-<名>` の形だけ)に当たらぬ。その枝の worktree がまだ在れば retire は止まる=`remove` の後に `retire` の順で打つ
 
 ## GitHub権限とルールセット
 
