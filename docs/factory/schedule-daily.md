@@ -132,6 +132,22 @@ bash scripts/factory/schedule-daily --resume   # 止めの印を戻す(終わっ
 
 旗の on は軍師の QC の後に家老が別に行う。試験は `tests/factory/schedule_watch.bats` の「ledger」の群(偽の lord_reports と、本物の `lord_reports.sh` を捨ての台帳に当てる形の両方)。
 
+### factory でない動いている repo の赤も読む(cmd_457・公開の道・旗 `features.schedule_public_watch`・既定 off)
+
+`schedule-watch` は `factory: true` の製品だけを読む(App の token で `gh-factory` を通す)。殿の手で日次の検査を入れる repo(第 1 に advisory-runbook の依存の検査)は factory でなく、App も token も無いので、このままでは赤が GitHub のメールにしか出ず、陣の目と台帳に載らぬ。そこで、認証の無い公開の API を読む枝を足した。旗を on にするまで何も読まず、何も変わらぬ。
+
+| 決め | 内容 |
+|------|------|
+| 指し方 | 追われる小さな一覧 `config/schedule_public_watch.yaml`(`repos:` の各項=`id`・`repo`(owner/name)・`workflow`(file 名)・`branch`・任意の `schedule_read_at`・`schedule_expected`(既定 true))。登録簿 `config/projects.yaml` には足さぬ(登録簿は git で追わず、/etc の写しの据え付けに殿の sudo が要る。一覧なら旗 off の commit にも旗 on にも殿の手が要らぬ)。`config/settings.yaml` も変えぬ(旗の欄が無い=off) |
+| 読み | `GET https://api.github.com/repos/<repo>/actions/workflows/<file>`・`.../contents/.github/workflows/<file>?ref=<branch>`・`.../actions/workflows/<file>/runs?event=schedule&per_page=30&branch=<branch>` の 3 回。`curl -q`(~/.curlrc を読まぬ)・`-n`/`--netrc` 無し・Authorization の字無し・token は環境から外して渡す・`--proto =https`・`--max-redirs 0`(移された repo は読めぬ扱い)。判じは製品と同じ `judge()`(green・red・NO RUN・NO SCHEDULE・pending・skipped・unreadable) |
+| 回数 | 認証の無い読みは 1 時間 60 回まで(**同じ住所の全員で共有**。同じ機械で足軽が公開 API を読めばその分も減る)。1 repo 1 日 1 回=3 回。足りぬ時(HTTP 403・429)・404・時間切れ・JSON でない答えは **unreadable**(ntfy で知らせる・黙って緑にせぬ・台帳には載せぬ) |
+| 赤の扱い | ntfy と台帳は製品と同じ形(赤は run の id ごとに 1 度・NO RUN と NO SCHEDULE は状態ごとに 1 度・刻は run の刻の日本時間と URL つき)。**台帳に載るのは `features.schedule_red_ledger` も on の時**(旗は別。公開の道の旗だけ on なら ntfy のみで、英語の字) |
+| 読む刻 | `schedule-watch --times` が一覧の repo も出す(旗 on の時だけ)ので、`schedule-daily` と `schedule-guard` は製品と同じく `--project <id>` でその刻に読む。`schedule_read_at` を持てば cron + 60 分の一致の検査も同じ |
+| 守り | 一覧の `id` が factory の製品と同じなら製品が勝ち、一覧の項は無視する。一覧が読めぬ・項が不正(repo・workflow・branch の字が不正・id が無い)は unreadable で知らせ、他の項は読む。旗が off の間は一覧を開きもせぬ |
+| 旗を on にする前に | (1) 一覧の repo の workflow が main に入っておること(入る前は 404 の unreadable が毎日鳴る)。(2) 台帳にも載せるなら `schedule_red_ledger` も on。(3) 上の 60 回の共有を踏まえ、読む刻に他の足軽が公開 API を多く叩かぬこと |
+
+試験は `tests/factory/schedule_watch.bats` の「public road」の群(偽の curl `schedule_watch_fixtures/fake-curl`)。旗の on は軍師の QC の後に家老が別に行う。
+
 ### 配線の表
 
 | 何を | どこから | 止まる道 | 起こし直る道 |

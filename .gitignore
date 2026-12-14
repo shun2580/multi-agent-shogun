@@ -113,6 +113,7 @@
 !config/model_autoupdate.yaml
 !config/self_push_guards.tsv
 !config/metrics_period.yaml
+!config/schedule_public_watch.yaml
 
 # config/settings.yaml contains secrets (ntfy_topic). Explicit deny (defense in
 # depth on top of the default whitelist exclusion) — cmd_149.
@@ -277,6 +278,7 @@ scripts/seo_qc.sh
 !tests/factory/schedule_watch_fixtures/
 !tests/factory/schedule_watch_fixtures/fake-gh-factory
 !tests/factory/schedule_watch_fixtures/fake-ntfy
+!tests/factory/schedule_watch_fixtures/fake-curl
 !tests/factory/schedule_watch_fixtures/make-data.py
 !scripts/factory/preview-install
 !tests/factory/preview_install.bats

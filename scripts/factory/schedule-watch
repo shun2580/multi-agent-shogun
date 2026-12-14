@@ -72,6 +72,21 @@ ntfy fails the ledger entry is still made (the mark keeps it from being doubled 
 not put into the ledger. With the flag off nothing is written to the ledger and the ntfy text stays as it was.
 --dry-run prints what it would put and writes nothing.
 
+The public road (cmd_457, flag features.schedule_public_watch of config/settings.yaml, default off): a repository that
+is NOT a factory product (no `factory: true`, no App, no token; e.g. a small public tool that runs a daily dependency
+audit by itself) has no reader, so its red reached nobody but the mail of GitHub. When the flag is `on`, the repositories
+listed in config/schedule_public_watch.yaml (a small tracked file: `repos:` of `id`, `repo` = owner/name, `workflow` =
+the file name, `branch`, and optionally `schedule_read_at`, `schedule_expected` (default true)) are read on the same
+terms as a product, with the one difference of the way of reading: a GET of https://api.github.com/repos/... through
+curl with NO credential (curl -q: no .curlrc; no -n/--netrc; no Authorization header; GH_TOKEN is never passed). The
+unauthenticated limit is 60 requests an hour per address: one reading of one repository takes 3 requests (the workflow,
+its file, its runs), a day reads each once. A failure of any kind (HTTP 403/429 when the limit is hit, 404, a timeout, a
+page that is not JSON) is `unreadable` (told, never green). A red, a NO RUN and a NO SCHEDULE go to ntfy and (when
+features.schedule_red_ledger is also on) to the ledger by the same rules as above, once per state. --times lists these
+repositories too (so schedule-daily and schedule-guard read them at their own time) and --project ID accepts them.
+With the flag off, or the key missing, nothing is read and nothing is listed: the script behaves as before. An id that
+is also a factory product is ignored (the product wins); a bad entry, or a list that cannot be read, is `unreadable`.
+
 Messages and logs carry the product id, the kind, the conclusion, an age and a public GitHub URL. They never carry a
 token, the ntfy topic or the text a failed request printed (only a short reason class).
 
@@ -84,7 +99,7 @@ because it was told today, or printed by --dry-run) / 2 = wrong usage / 3 = ntfy
 Overrides for tests: SHOGUN_SCHEDULE_WATCH_ROOT (root of .work/ and logs/), SHOGUN_SCHEDULE_WATCH_GH (the
 gh-factory), SHOGUN_SCHEDULE_WATCH_NTFY (the ntfy script), SHOGUN_SCHEDULE_WATCH_NOW (ISO time, with Z),
 SHOGUN_SCHEDULE_WATCH_SETTINGS (the settings file that holds the flag), SHOGUN_SCHEDULE_WATCH_LORD_REPORTS (the
-lord_reports.sh),
+lord_reports.sh), SHOGUN_SCHEDULE_WATCH_PUBLIC_LIST (the list of the public road), SHOGUN_SCHEDULE_WATCH_CURL (the curl),
 SHOGUN_FACTORY_REGISTRY (the registry; same variable as worktree.sh and stage7-metrics).
 """
 import argparse
@@ -106,6 +121,10 @@ NTFY = os.environ.get("SHOGUN_SCHEDULE_WATCH_NTFY") or os.path.join(REPO_ROOT, "
 REGISTRY = os.environ.get("SHOGUN_FACTORY_REGISTRY") or os.path.join(REPO_ROOT, "config", "projects.yaml")
 SETTINGS = os.environ.get("SHOGUN_SCHEDULE_WATCH_SETTINGS") or os.path.join(REPO_ROOT, "config", "settings.yaml")
 LORD_REPORTS = os.environ.get("SHOGUN_SCHEDULE_WATCH_LORD_REPORTS") or os.path.join(REPO_ROOT, "scripts", "lord_reports.sh")
+PUBLIC_LIST = os.environ.get("SHOGUN_SCHEDULE_WATCH_PUBLIC_LIST") or os.path.join(REPO_ROOT, "config", "schedule_public_watch.yaml")
+CURL = os.environ.get("SHOGUN_SCHEDULE_WATCH_CURL") or "curl"
+API_BASE = "https://api.github.com/"
+PUBLIC_IDS = set()  # the ids read by the public road in this run (filled by load_public)
 LEDGER_MARKS = os.path.join(ROOT, "logs", "schedule_daily", "red_ledger_sent")
 LEDGER_CMD = "cmd_457"  # lord_reports.sh has no form for a note that belongs to no cmd; this is the cmd that added the road
 LEDGER_KINDS = ("red", "norun", "noschedule")
@@ -154,16 +173,20 @@ def jst_text(moment):
     return moment.astimezone(JST).strftime("%Y-%m-%d %H:%M")
 
 
-def red_ledger_enabled():
-    """features.schedule_red_ledger of the settings: on only when it is plainly on (YAML reads a bare `on` as True).
+def feature_on(name):
+    """features.<name> of the settings: on only when it is plainly on (YAML reads a bare `on` as True).
     A missing file, a missing key or any other value is off (the way it was)."""
     try:
         with open(SETTINGS, encoding="utf-8") as handle:
             data = yaml.safe_load(handle)
-        value = data["features"]["schedule_red_ledger"]
+        value = data["features"][name]
     except Exception:
         return False
     return value is True or (isinstance(value, str) and value.strip().lower() == "on")
+
+
+def red_ledger_enabled():
+    return feature_on("schedule_red_ledger")
 
 
 def load_products(only):
@@ -184,6 +207,50 @@ def load_products(only):
     return products
 
 
+PUBLIC_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
+PUBLIC_REPO_RE = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
+PUBLIC_FILE_RE = re.compile(r"[A-Za-z0-9._-]+\.ya?ml")
+PUBLIC_BRANCH_RE = re.compile(r"[A-Za-z0-9._/-]+")
+
+
+def load_public(only, factory_ids):
+    """The repositories of the public road: (entries, problems). With the flag off (or missing) both are empty and
+    the list file is not even opened. An entry is shaped like a registry entry of a product so that judge() reads it
+    the same way; `remote` is made from `repo`. problems: short texts, each one an `unreadable` of its own."""
+    if not feature_on("schedule_public_watch"):
+        return [], []
+    try:
+        with open(PUBLIC_LIST, encoding="utf-8") as handle:
+            data = yaml.safe_load(handle)
+        repos = data["repos"]
+        if not isinstance(repos, list):
+            raise ValueError("repos is not a list")
+    except Exception:
+        return [], ["the list of the public road cannot be read"]
+    entries, problems, seen = [], [], set()
+    for item in repos:
+        ident = item.get("id") if isinstance(item, dict) else None
+        if not (isinstance(ident, str) and PUBLIC_ID_RE.fullmatch(ident)):
+            problems.append("an entry of the public road has no valid id")
+            continue
+        if ident in factory_ids or ident in seen:
+            log("%s: ignored on the public road (the id is already a product or listed twice)" % ident)
+            continue
+        seen.add(ident)
+        repo, workflow, branch = item.get("repo"), item.get("workflow"), item.get("branch")
+        if not (isinstance(repo, str) and PUBLIC_REPO_RE.fullmatch(repo) and isinstance(workflow, str)
+                and PUBLIC_FILE_RE.fullmatch(workflow) and isinstance(branch, str) and PUBLIC_BRANCH_RE.fullmatch(branch)):
+            problems.append("the entry %s of the public road has a bad repo, workflow or branch" % ident)
+            continue
+        entry = {"id": ident, "remote": "https://github.com/%s" % repo, "schedule_workflow": workflow,
+                 "default_branch": branch, "schedule_expected": item.get("schedule_expected", True), "_public": True}
+        if "schedule_read_at" in item:
+            entry["schedule_read_at"] = item["schedule_read_at"]
+        if only is None or only == ident:
+            entries.append(entry)
+    return entries, problems
+
+
 def repo_of(entry):
     match = re.fullmatch(r"https://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+?)(?:\.git)?",
                          str(entry.get("remote", "")))
@@ -192,8 +259,41 @@ def repo_of(entry):
     return match.group(1)
 
 
+def public_get(path):
+    """GET one API path with NO credential (the public road). Returns the parsed JSON; a failure is a short class."""
+    if not re.fullmatch(r"repos/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/[A-Za-z0-9_./?=&-]+", path):
+        raise Unreadable("path of the public road is not a repository path")
+    # -q first: no ~/.curlrc. No -n/--netrc, no Authorization header; --max-redirs 0: a moved repository is told, not followed.
+    command = [CURL, "-q", "-sS", "--max-time", "30", "--proto", "=https", "--max-redirs", "0",
+               "-H", "Accept: application/vnd.github+json", "-H", "X-GitHub-Api-Version: 2022-11-28",
+               "-w", "\n%{http_code}", API_BASE + path]
+    # No token of the environment reaches curl (it would not use it, but a credential is not even handed over).
+    env = {k: v for k, v in os.environ.items()
+           if k not in ("GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN", "NTFY_TOPIC")}
+    try:
+        result = subprocess.run(command, capture_output=True, text=True, timeout=GH_TIMEOUT, cwd=ROOT, env=env)
+    except subprocess.TimeoutExpired:
+        raise Unreadable("request timed out")
+    except OSError:
+        raise Unreadable("curl cannot be run")
+    body, _, code = result.stdout.rpartition("\n")
+    if result.returncode != 0 or not re.fullmatch(r"\d{3}", code):
+        raise Unreadable("request failed (exit %d)" % result.returncode)
+    if not code.startswith("2"):
+        if code in ("403", "429"):  # the usual face of the limit of 60 requests an hour per address
+            raise Unreadable("request failed (HTTP %s; the limit of unauthenticated requests may be used up)" % code)
+        raise Unreadable("request failed (HTTP %s)" % code)
+    try:
+        return json.loads(body)
+    except ValueError:
+        raise Unreadable("answer is not JSON")
+
+
 def gh_get(project, path):
-    """GET one API path through gh-factory. Returns the parsed JSON. The text of a failure is not kept."""
+    """GET one API path through gh-factory (a product) or with no credential (a repository of the public road).
+    Returns the parsed JSON. The text of a failure is not kept."""
+    if project in PUBLIC_IDS:
+        return public_get(path)
     command = [GH_FACTORY, project, "api", "--method", "GET", path]
     try:
         result = subprocess.run(command, capture_output=True, text=True, timeout=GH_TIMEOUT, cwd=ROOT)
@@ -517,13 +617,15 @@ def ledger_add(project, kind, key, extra, entered, dry_run):
 
 
 def print_times(only):
-    """--times: one `<id> <HH:MM or ->` line per factory product. Reads the registry only."""
+    """--times: one `<id> <HH:MM or ->` line per factory product (and per repository of the public road when its flag
+    is on). Reads the registry and the public list only."""
     try:
         products = load_products(only)
     except Unreadable as problem:
         print("schedule-watch: %s" % problem, file=sys.stderr)
         return 4
-    for entry in products:
+    public, _problems = load_public(only, {p.get("id") for p in products})
+    for entry in products + public:
         if not isinstance(entry.get("id"), str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", entry["id"]):
             continue
         try:
@@ -566,30 +668,39 @@ def main():
         products = None
         registry_problem = str(problem)
 
+    # The public road (flag off: nothing, and the list file is not opened).
+    factory_ids = {p.get("id") for p in (products or [])}
+    public, public_problems = load_public(args.project, factory_ids)
+    PUBLIC_IDS.update(p["id"] for p in public)
+
+    work = []
     if products is None:
-        work = [({"id": "(registry)"}, ("unreadable", "unreadable:registry", registry_problem))]
+        work.append(({"id": "(registry)"}, ("unreadable", "unreadable:registry", registry_problem)))
+        products = []
     else:
-        if args.project is not None and not products:
+        if args.project is not None and not products and not public:
             print("schedule-watch: %r is not a factory product of the registry" % args.project, file=sys.stderr)
             return 2
-        if not products:
+        if not products and not public and not public_problems:
             log("no factory product in the registry")
             print("no factory product in the registry")
             return 0
-        work = []
-        for entry in products:
-            if not isinstance(entry.get("id"), str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", entry["id"]):
-                work.append(({"id": "(bad id)"}, ("unreadable", "unreadable:registry", "a product has no valid id")))
-                continue
-            workflow = args.workflow or entry.get("schedule_workflow") or DEFAULT_WORKFLOW
-            try:
-                if not re.fullmatch(r"[A-Za-z0-9._-]+\.ya?ml", str(workflow)):
-                    raise Unreadable("schedule_workflow of the registry is not a file name")
-                verdict = judge(entry, str(workflow), args.max_age_hours, now)
-            except Unreadable as problem:
-                verdict = ("unreadable", "unreadable:%s" % re.sub(r"[^A-Za-z0-9 ()-]", "", str(problem))[:60],
-                           str(problem))
-            work.append((entry, verdict))
+    for text in public_problems:
+        work.append(({"id": "(public list)"},
+                     ("unreadable", "unreadable:%s" % re.sub(r"[^A-Za-z0-9 ()-]", "", text)[:60], text)))
+    for entry in products + public:
+        if not isinstance(entry.get("id"), str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", entry["id"]):
+            work.append(({"id": "(bad id)"}, ("unreadable", "unreadable:registry", "a product has no valid id")))
+            continue
+        workflow = args.workflow or entry.get("schedule_workflow") or DEFAULT_WORKFLOW
+        try:
+            if not re.fullmatch(r"[A-Za-z0-9._-]+\.ya?ml", str(workflow)):
+                raise Unreadable("schedule_workflow of the registry is not a file name")
+            verdict = judge(entry, str(workflow), args.max_age_hours, now)
+        except Unreadable as problem:
+            verdict = ("unreadable", "unreadable:%s" % re.sub(r"[^A-Za-z0-9 ()-]", "", str(problem))[:60],
+                       str(problem))
+        work.append((entry, verdict))
 
     for entry, verdict in work:
         kind, key, text = verdict[:3]

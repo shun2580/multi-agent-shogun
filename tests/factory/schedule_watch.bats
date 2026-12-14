@@ -27,6 +27,18 @@ setup() {
     export FAKE_GHF_DATA="$BASE/data.json"
     export FAKE_GHF_LOG="$BASE/ghf.log"
     export FAKE_NTFY_LOG="$BASE/ntfy.log"
+    # cmd_457 public road: a fake curl and a throwaway list. The flag is off unless a test turns it on.
+    export SHOGUN_SCHEDULE_WATCH_CURL="$FIXTURES/fake-curl"
+    export SHOGUN_SCHEDULE_WATCH_PUBLIC_LIST="$BASE/public.yaml"
+    export FAKE_CURL_LOG="$BASE/curl.log"
+    cat > "$BASE/public.yaml" <<'PUBYAML'
+repos:
+  - id: pubtool
+    repo: example-owner/pubtool-app
+    workflow: security.yml
+    branch: main
+    schedule_read_at: "13:45"
+PUBYAML
     # A secret that must never come out anywhere
     export NTFY_TOPIC="SECRET_TOPIC_VALUE_xyz"
     export GH_TOKEN="ghs_SECRETTOKENVALUE"
@@ -1260,4 +1272,386 @@ entries_in_ledger() { grep -c '^- id: lr_' "$LORD_REPORTS_FILE" 2>/dev/null || e
     grep -q "cmd: cmd_457" "$LORD_REPORTS_FILE"
     grep -q "kind: result" "$LORD_REPORTS_FILE"
     grep -q "2026-12-06 12:00 日本時間" "$LORD_REPORTS_FILE"
+}
+
+# ---------------------------------------------------------------------------------------------------------------
+# cmd_457 (subtask_457h): the public road - a repository that is not a factory product, read with no credential.
+# Flag features.schedule_public_watch (default off). The ledger stays under features.schedule_red_ledger.
+# ---------------------------------------------------------------------------------------------------------------
+
+public_on() { printf 'features:\n  schedule_public_watch: on\n  schedule_red_ledger: off\n' > "$SHOGUN_SCHEDULE_WATCH_SETTINGS"; }
+public_and_ledger_on() { printf 'features:\n  schedule_public_watch: on\n  schedule_red_ledger: on\n' > "$SHOGUN_SCHEDULE_WATCH_SETTINGS"; }
+curl_count() { if [ -f "$FAKE_CURL_LOG" ]; then wc -l < "$FAKE_CURL_LOG"; else echo 0; fi; }
+ghf_pubtool_calls() { if [ -f "$FAKE_GHF_LOG" ]; then grep -c 'pubtool' "$FAKE_GHF_LOG" || true; else echo 0; fi; }
+
+set_public_workflow_file() {
+    WF_TEXT="$1" python3 - "$FAKE_GHF_DATA" <<'PY'
+import base64, json, os, sys
+path = sys.argv[1]
+data = json.load(open(path))
+key = "repos/example-owner/pubtool-app/contents/.github/workflows/security.yml"
+data["pubtool"][key] = {"type": "file", "encoding": "base64",
+                        "content": base64.encodebytes(os.environ["WF_TEXT"].encode()).decode()}
+json.dump(data, open(path, "w"))
+PY
+}
+
+@test "public road, flag key missing (the default settings): nothing is read, nothing listed, even with a list and a red repo" {
+    scenario demo green
+    scenario pubtool red:failure
+    run "$TOOL"
+    [ "$status" -eq 0 ]
+    [ "$(curl_count)" -eq 0 ]
+    [ "$(ntfy_count)" -eq 0 ]
+    [ "$(ghf_pubtool_calls)" -eq 0 ]
+    run "$TOOL" --times
+    [ "$status" -eq 0 ]
+    [ "$output" = "demo -" ]
+    run "$TOOL" --project pubtool
+    [ "$status" -eq 2 ]
+    [ "$(curl_count)" -eq 0 ]
+}
+
+@test "public road, a settings file with no features block, a missing settings file and other values are all off" {
+    scenario demo green
+    scenario pubtool red:failure
+    printf 'other: 1\n' > "$SHOGUN_SCHEDULE_WATCH_SETTINGS"
+    run "$TOOL"; [ "$status" -eq 0 ]
+    printf 'features:\n  schedule_public_watch: off\n' > "$SHOGUN_SCHEDULE_WATCH_SETTINGS"
+    run "$TOOL"; [ "$status" -eq 0 ]
+    printf 'features:\n  schedule_public_watch: enforce\n' > "$SHOGUN_SCHEDULE_WATCH_SETTINGS"
+    run "$TOOL"; [ "$status" -eq 0 ]
+    printf 'features:\n  schedule_public_watch:\n' > "$SHOGUN_SCHEDULE_WATCH_SETTINGS"
+    run "$TOOL"; [ "$status" -eq 0 ]
+    rm "$SHOGUN_SCHEDULE_WATCH_SETTINGS"
+    run "$TOOL"; [ "$status" -eq 0 ]
+    [ "$(curl_count)" -eq 0 ]
+    [ "$(ntfy_count)" -eq 0 ]
+}
+
+@test "public road, flag off: a broken list file is not even opened (no problem is told)" {
+    scenario demo green
+    printf 'not: [valid' > "$SHOGUN_SCHEDULE_WATCH_PUBLIC_LIST"
+    run "$TOOL"
+    [ "$status" -eq 0 ]
+    [ "$(ntfy_count)" -eq 0 ]
+}
+
+@test "public road, flag on, green: silent, exit 0, 3 requests to the public API only, none through gh-factory" {
+    public_on
+    scenario pubtool green
+    run "$TOOL" --project pubtool
+    [ "$status" -eq 0 ]
+    [ "$(ntfy_count)" -eq 0 ]
+    [ "$(curl_count)" -eq 3 ]
+    [ "$(ghf_pubtool_calls)" -eq 0 ]
+    grep -q "pubtool green" "$(LOG)"
+    python3 - "$FAKE_CURL_LOG" <<'PY'
+import json, sys
+for line in open(sys.argv[1]):
+    url = json.loads(line)["args"][-1]
+    assert url.startswith("https://api.github.com/repos/example-owner/pubtool-app/"), url
+PY
+    grep -q 'actions/workflows/security.yml/runs?event=schedule&per_page=30&branch=main' "$FAKE_CURL_LOG"
+}
+
+@test "public road, no credential: curl -q first, no auth/netrc/config option, no Authorization header, no token in the environment" {
+    public_on
+    scenario pubtool green
+    run "$TOOL" --project pubtool
+    [ "$status" -eq 0 ]
+    python3 - "$FAKE_CURL_LOG" <<'PY'
+import json, re, sys
+lines = [json.loads(l) for l in open(sys.argv[1])]
+assert lines
+for item in lines:
+    args = item["args"]
+    assert args[0] == "-q", args
+    assert item["env_has_token"] is False
+    text = " ".join(args).lower()
+    for bad in ("authorization", "bearer", "token", "ghs_", "--netrc", "--user", "--config", "--oauth2-bearer"):
+        assert bad not in text, (bad, args)
+    for flag in ("-n", "-u", "-K", "-L", "--location"):
+        assert flag not in args, (flag, args)
+PY
+    ! grep -q "ghs_SECRETTOKENVALUE" "$FAKE_CURL_LOG" "$(LOG)"
+}
+
+@test "public road, red: ONE ntfy with the repo, the conclusion and the run URL; exit 1; flag on for the ledger NOT set -> no ledger entry" {
+    public_on
+    scenario pubtool red:failure
+    run "$TOOL" --project pubtool
+    [ "$status" -eq 1 ]
+    [ "$(ntfy_count)" -eq 1 ]
+    grep -q "RED" "$FAKE_NTFY_LOG"
+    grep -q "pubtool" "$FAKE_NTFY_LOG"
+    grep -q "failure" "$FAKE_NTFY_LOG"
+    grep -q "https://github.com/example-owner/pubtool-app/actions/runs/203" "$FAKE_NTFY_LOG"
+    [ "$(lr_count)" -eq 0 ]
+}
+
+@test "public road, red with the ledger flag on: ONE ledger entry with the run time in JST and the URL; the ntfy is in plain Japanese" {
+    public_and_ledger_on
+    scenario pubtool red:failure
+    run "$TOOL" --project pubtool
+    [ "$status" -eq 1 ]
+    [ "$(lr_count)" -eq 1 ]
+    [ "$(cat "$FAKE_LR_LOG")" = "append --cmd=cmd_457 --kind=result" ]
+    grep -q "pubtool の main の毎日の検査が赤です" "$FAKE_LR_BODIES"
+    grep -q "2026-12-06 12:00 日本時間" "$FAKE_LR_BODIES"
+    grep -q "https://github.com/example-owner/pubtool-app/actions/runs/203" "$FAKE_LR_BODIES"
+    [ "$(grep -v '^---BODY---$' "$FAKE_LR_BODIES" | wc -l)" -eq 3 ]
+    [ "$(ntfy_count)" -eq 1 ]
+    grep -q "【赤】" "$FAKE_NTFY_LOG"
+    grep -q "2026-12-06 12:00 日本時間" "$FAKE_NTFY_LOG"
+}
+
+@test "public road, the same red a second time and on the next days is NOT put again; a red of a new run id is one more" {
+    public_and_ledger_on
+    scenario pubtool red:failure
+    run "$TOOL" --project pubtool
+    run "$TOOL" --project pubtool
+    [ "$(lr_count)" -eq 1 ]
+    SHOGUN_SCHEDULE_WATCH_NOW="2026-12-07T12:00:00Z" run "$TOOL" --project pubtool
+    SHOGUN_SCHEDULE_WATCH_NOW="2026-12-08T12:00:00Z" run "$TOOL" --project pubtool
+    [ "$(lr_count)" -eq 1 ]
+    [ "$(ntfy_count)" -eq 3 ]
+    tail -1 "$FAKE_NTFY_LOG" | grep -q "(3 日目)"
+    # a new red run (another id): set the data again with a different id
+    python3 - "$FAKE_GHF_DATA" <<'PY'
+import json, sys
+path = sys.argv[1]
+data = json.load(open(path))
+key = "repos/example-owner/pubtool-app/actions/workflows/security.yml/runs"
+data["pubtool"][key]["workflow_runs"][0]["id"] = 299
+data["pubtool"][key]["workflow_runs"][0]["html_url"] = "https://github.com/example-owner/pubtool-app/actions/runs/299"
+json.dump(data, open(path, "w"))
+PY
+    SHOGUN_SCHEDULE_WATCH_NOW="2026-12-08T13:00:00Z" run "$TOOL" --project pubtool
+    [ "$(lr_count)" -eq 2 ]
+}
+
+@test "public road, green after a red forgets it: the next red is a fresh one (one more entry)" {
+    public_and_ledger_on
+    scenario pubtool red:failure
+    run "$TOOL" --project pubtool
+    [ "$(lr_count)" -eq 1 ]
+    scenario pubtool green
+    run "$TOOL" --project pubtool
+    [ "$status" -eq 0 ]
+    [ "$(lr_count)" -eq 1 ]
+    scenario pubtool red:failure
+    run "$TOOL" --project pubtool
+    [ "$status" -eq 1 ]
+    [ "$(lr_count)" -eq 1 ]
+}
+
+@test "public road, a repository with no run for 40 hours is NO RUN: told once, one ledger entry" {
+    public_and_ledger_on
+    scenario pubtool old
+    run "$TOOL" --project pubtool
+    [ "$status" -eq 1 ]
+    [ "$(ntfy_count)" -eq 1 ]
+    [ "$(lr_count)" -eq 1 ]
+    grep -q "pubtool の毎日の検査が" "$FAKE_LR_BODIES"
+    run "$TOOL" --project pubtool
+    [ "$(lr_count)" -eq 1 ]
+}
+
+@test "public road, a workflow file with no schedule is NO SCHEDULE (the list expects one): one ledger entry" {
+    public_and_ledger_on
+    scenario pubtool green
+    set_public_workflow_file $'name: x\non:\n  push:\njobs: {}\n'
+    run "$TOOL" --project pubtool
+    [ "$status" -eq 1 ]
+    grep -q "NO SCHEDULE\|定期の設定なし" "$FAKE_NTFY_LOG"
+    [ "$(lr_count)" -eq 1 ]
+}
+
+@test "public road, unreadable is never green: HTTP 403 (the limit), HTTP 404 (no workflow), a curl failure, a bad body - told, not in the ledger" {
+    public_and_ledger_on
+    scenario pubtool green
+    FAKE_CURL_STATUS=403 run "$TOOL" --project pubtool
+    [ "$status" -eq 1 ]
+    grep -q "UNREADABLE" "$FAKE_NTFY_LOG"
+    grep -q "HTTP 403" "$FAKE_NTFY_LOG"
+    rm -f "$FAKE_NTFY_LOG" "$(STATE)"
+    FAKE_CURL_STATUS=429 run "$TOOL" --project pubtool
+    [ "$status" -eq 1 ]
+    grep -q "HTTP 429" "$FAKE_NTFY_LOG"
+    rm -f "$FAKE_NTFY_LOG" "$(STATE)"
+    FAKE_CURL_EXIT=28 run "$TOOL" --project pubtool
+    [ "$status" -eq 1 ]
+    grep -q "UNREADABLE" "$FAKE_NTFY_LOG"
+    rm -f "$FAKE_NTFY_LOG" "$(STATE)"
+    scenario pubtool wf404
+    run "$TOOL" --project pubtool
+    [ "$status" -eq 1 ]
+    grep -q "HTTP 404" "$FAKE_NTFY_LOG"
+    rm -f "$FAKE_NTFY_LOG" "$(STATE)"
+    scenario pubtool runsfail
+    run "$TOOL" --project pubtool
+    [ "$status" -eq 1 ]
+    grep -q "HTTP 502" "$FAKE_NTFY_LOG"
+    ! grep -q "ghs_FAKETOKEN" "$FAKE_NTFY_LOG" "$(LOG)"
+    [ "$(lr_count)" -eq 0 ]
+}
+
+@test "public road, the answer of a request that is not JSON is unreadable" {
+    public_on
+    scenario pubtool green
+    cat > "$BASE/curl-html" <<'SH'
+#!/usr/bin/env bash
+printf '<html>oops</html>\n200'
+SH
+    chmod +x "$BASE/curl-html"
+    SHOGUN_SCHEDULE_WATCH_CURL="$BASE/curl-html" run "$TOOL" --project pubtool
+    [ "$status" -eq 1 ]
+    grep -q "answer is not JSON" "$FAKE_NTFY_LOG"
+}
+
+@test "public road, a missing curl is unreadable, not green and not an exception" {
+    public_on
+    scenario pubtool green
+    SHOGUN_SCHEDULE_WATCH_CURL="$BASE/no-such-curl" run "$TOOL" --project pubtool
+    [ "$status" -eq 1 ]
+    grep -q "curl cannot be run" "$FAKE_NTFY_LOG"
+}
+
+@test "public road, a whole run reads the factory product through gh-factory and the public repo through curl, each its own way" {
+    public_and_ledger_on
+    scenario demo red:failure
+    scenario pubtool red:failure
+    run "$TOOL"
+    [ "$status" -eq 1 ]
+    [ "$(ntfy_count)" -eq 2 ]
+    [ "$(lr_count)" -eq 2 ]
+    [ "$(curl_count)" -eq 3 ]
+    grep -q "demo" "$FAKE_GHF_LOG"
+    [ "$(ghf_pubtool_calls)" -eq 0 ]
+    ! grep -q "demo-app" "$FAKE_CURL_LOG"
+}
+
+@test "public road, the factory product behaves as before with the flag on (a green stays silent, only the public one is red)" {
+    public_on
+    scenario demo green
+    scenario pubtool red:failure
+    run "$TOOL"
+    [ "$status" -eq 1 ]
+    [ "$(ntfy_count)" -eq 1 ]
+    grep -q "pubtool" "$FAKE_NTFY_LOG"
+    ! grep -q "demo" "$FAKE_NTFY_LOG"
+}
+
+@test "public road, an id that is also a factory product is ignored (the product wins, nothing goes by curl for it)" {
+    public_on
+    cat > "$SHOGUN_SCHEDULE_WATCH_PUBLIC_LIST" <<'YAML'
+repos:
+  - id: demo
+    repo: example-owner/other-app
+    workflow: security.yml
+    branch: main
+YAML
+    scenario demo green
+    run "$TOOL"
+    [ "$status" -eq 0 ]
+    [ "$(curl_count)" -eq 0 ]
+    run "$TOOL" --times
+    [ "$output" = "demo -" ]
+}
+
+@test "public road, --times lists the public repo with its reading time (and a repo without one as -)" {
+    public_on
+    run "$TOOL" --times
+    [ "$status" -eq 0 ]
+    [ "$output" = $'demo -\npubtool 13:45' ]
+    cat > "$SHOGUN_SCHEDULE_WATCH_PUBLIC_LIST" <<'YAML'
+repos:
+  - id: pubtool
+    repo: example-owner/pubtool-app
+    workflow: security.yml
+    branch: main
+YAML
+    run "$TOOL" --times
+    [ "$output" = $'demo -\npubtool -' ]
+    [ "$(curl_count)" -eq 0 ]
+}
+
+@test "public road, --project of an unknown id is still a usage error (2) with the flag on" {
+    public_on
+    run "$TOOL" --project nothing
+    [ "$status" -eq 2 ]
+}
+
+@test "public road, schedule_read_at earlier than the cron + 60 minutes is told as unreadable (the same check as a product)" {
+    public_on
+    scenario pubtool green
+    sed -i 's/13:45/07:00/' "$SHOGUN_SCHEDULE_WATCH_PUBLIC_LIST"
+    run "$TOOL" --project pubtool
+    [ "$status" -eq 1 ]
+    grep -q "UNREADABLE" "$FAKE_NTFY_LOG"
+    grep -q "schedule_read_at" "$FAKE_NTFY_LOG"
+}
+
+@test "public road, a list that cannot be read is told (unreadable) and the factory product is still read" {
+    public_on
+    scenario demo green
+    rm "$SHOGUN_SCHEDULE_WATCH_PUBLIC_LIST"
+    run "$TOOL"
+    [ "$status" -eq 1 ]
+    [ "$(ntfy_count)" -eq 1 ]
+    grep -q "UNREADABLE" "$FAKE_NTFY_LOG"
+    grep -q "public road" "$FAKE_NTFY_LOG"
+    grep -q "demo green" "$(LOG)"
+    [ "$(curl_count)" -eq 0 ]
+}
+
+@test "public road, a bad entry (a repo with a space, a workflow with a slash, a missing id) is told and the good one is still read" {
+    public_on
+    cat > "$SHOGUN_SCHEDULE_WATCH_PUBLIC_LIST" <<'YAML'
+repos:
+  - id: bad1
+    repo: "example-owner/has space"
+    workflow: security.yml
+    branch: main
+  - id: bad2
+    repo: example-owner/x
+    workflow: ../security.yml
+    branch: main
+  - repo: example-owner/noid
+    workflow: security.yml
+    branch: main
+  - id: pubtool
+    repo: example-owner/pubtool-app
+    workflow: security.yml
+    branch: main
+YAML
+    scenario pubtool green
+    run "$TOOL"
+    [ "$status" -eq 1 ]
+    grep -q "bad1" "$FAKE_NTFY_LOG"
+    grep -q "bad2" "$FAKE_NTFY_LOG"
+    grep -q "no valid id" "$FAKE_NTFY_LOG"
+    grep -q "pubtool green" "$(LOG)"
+    [ "$(curl_count)" -eq 3 ]
+    ! grep -q "has%20space\|has space" "$FAKE_CURL_LOG"
+}
+
+@test "public road, --dry-run: prints, writes no state and no ledger entry, still reads (GET only)" {
+    public_and_ledger_on
+    scenario pubtool red:failure
+    run "$TOOL" --dry-run --project pubtool
+    [ "$status" -eq 1 ]
+    [ "$(ntfy_count)" -eq 0 ]
+    [ "$(lr_count)" -eq 0 ]
+    [ ! -e "$(STATE)" ]
+    echo "$output" | grep -q "DRY-RUN"
+}
+
+@test "public road, the message and the log never carry the token or the ntfy topic" {
+    public_and_ledger_on
+    scenario pubtool red:failure
+    run "$TOOL" --project pubtool
+    ! grep -rq "ghs_SECRETTOKENVALUE\|SECRET_TOPIC_VALUE_xyz" "$BASE/root" "$FAKE_NTFY_LOG" "$FAKE_LR_BODIES" "$FAKE_CURL_LOG"
+    ! echo "$output" | grep -q "ghs_SECRETTOKENVALUE\|SECRET_TOPIC_VALUE_xyz"
 }

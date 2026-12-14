@@ -1,0 +1,17 @@
+# The public road of scripts/factory/schedule-watch (cmd_457): repositories that are NOT factory products but run a daily
+# check of their own. Read with NO credential (a GET of the public API) and only when
+# features.schedule_public_watch of config/settings.yaml is `on` (default off; a missing key is off).
+# One entry:
+#   id                 a name; must not be the id of a factory product (the product wins)
+#   repo               owner/name of the public repository
+#   workflow           the workflow file of the daily run
+#   branch             the default branch the daily run is read on
+#   schedule_read_at   (optional) the time of day (JST, a QUOTED "HH:MM") the run is read; at least 60 minutes after the cron
+#   schedule_expected  (optional, default true) a workflow file without a schedule is told as NO SCHEDULE
+# The unauthenticated limit of GitHub is 60 requests an hour: a reading of one repository takes 3, once a day.
+repos:
+  - id: advisory-runbook
+    repo: shun2580/advisory-runbook
+    workflow: dependency-audit.yml
+    branch: main
+    schedule_read_at: "13:45"   # cron 37 3 * * * UTC = 12:37 JST (+60 min = 13:37)

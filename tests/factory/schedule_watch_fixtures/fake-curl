@@ -1,0 +1,41 @@
+#!/usr/bin/env python3
+"""A fake curl for schedule_watch.bats (the public road): answers a GET of https://api.github.com/<path> from the same
+JSON file as the fake gh-factory (FAKE_GHF_DATA: project -> path -> answer; the project is not looked at, only the path).
+
+FAKE_CURL_LOG        every call is appended here, one JSON list of arguments per line, and the credential-bearing
+                     environment is noted (`env_has_token`), so a test can show that nothing of it is sent.
+FAKE_CURL_STATUS     when set (e.g. 403), every call answers with that HTTP status and an empty body (a rate limit).
+FAKE_CURL_EXIT       when set (e.g. 28), every call exits with that status and prints nothing (a timeout).
+An answer {"__fail__": "...(HTTP nnn)"} answers with that status. Output form follows `-w '\\n%{http_code}'`.
+"""
+import json
+import os
+import re
+import sys
+
+args = sys.argv[1:]
+with open(os.environ["FAKE_CURL_LOG"], "a", encoding="utf-8") as log:
+    log.write(json.dumps({"args": args, "env_has_token": bool(os.environ.get("GH_TOKEN"))}) + "\n")
+if os.environ.get("FAKE_CURL_EXIT"):
+    sys.exit(int(os.environ["FAKE_CURL_EXIT"]))
+url = args[-1]
+prefix = "https://api.github.com/"
+if not url.startswith(prefix):
+    sys.exit("fake curl: not the api host: %r" % url)
+if os.environ.get("FAKE_CURL_STATUS"):
+    sys.stdout.write("\n%s" % os.environ["FAKE_CURL_STATUS"])
+    sys.exit(0)
+path = url[len(prefix):].split("?")[0]
+with open(os.environ["FAKE_GHF_DATA"], encoding="utf-8") as handle:
+    data = json.load(handle)
+answer = None
+for entries in data.values():
+    if path in entries:
+        answer = entries[path]
+if answer is None:
+    answer = {"__fail__": "Not Found (HTTP 404)"}
+if isinstance(answer, dict) and "__fail__" in answer:
+    code = re.search(r"HTTP (\d{3})", answer["__fail__"])
+    sys.stdout.write("{}\n%s" % (code.group(1) if code else "500"))
+    sys.exit(0)
+sys.stdout.write(json.dumps(answer) + "\n200")
