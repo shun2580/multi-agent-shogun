@@ -194,7 +194,7 @@ wanted = dict(item.split("=") for item in sys.argv[5:])
 assert text.count("\n") == 0 and text, "not exactly one line"
 out = json.loads(text)
 got = {c["id"]: c["result"] for c in out["checks"]}
-ids = "G1 G2 G3 G4 P1 P2 P3 C1 C2 N1 C3 C4 F1 F1b F1c F1d F1e F2 S1 S2 S3 S4 S5 S6 L1".split()
+ids = "G1 G2 G3 G4 P1 P2 P3 C1 C2 N1 C3 C4 C5 F1 F1b F1c F1d F1e F2 S1 S2 S3 S4 S5 S6 L1".split()
 assert [c["id"] for c in out["checks"]] == ids, "ids or order differ"
 if mode == "exact":
     full = {i: "ok" for i in ids}
@@ -1043,6 +1043,31 @@ EOF
     [ "$(grep -c '"repos/example-owner/demo-app/pulls/5"\]' "$ROOT/fake/calls.log")" -eq 5 ]
 }
 
+@test "C5: a contract with an after_merge field is never dark, whatever the field holds" {
+    local value
+    for value in '\n  - the check run on the merge commit of main' ' []' '' ' not-a-list' ' {a: 1}' ' false'; do
+        echo "--- after_merge:$value"
+        reset_github
+        mut "contract('class_hint: dark', 'class_hint: dark\nafter_merge:$value')"
+        judge
+        expect exact not_dark C5=ng
+    done
+    [[ "$output" == *"the contract has an after_merge list: a person reads it after the merge"* ]]
+}
+
+@test "C5: a contract without the field is judged as before, and one that cannot be read is no pass" {
+    judge
+    expect exact dark
+    # only the key itself counts, not a word that contains it or a text that names it
+    reset_github
+    mut 'contract("class_hint: dark", "class_hint: dark\nafter_merge_note: x\nnote: after_merge")'
+    judge
+    expect exact dark
+    breaks unreadable C5 'contract("class_hint: dark", "class_hint: dark\nafter_merge: [a]\nafter_merge: [b]")'
+    breaks unreadable C5 'r[ISSUE] = {"exit": 1}'
+    breaks ng C5 'contract("```yaml", "```text")'
+}
+
 # ----------------------------------------------------------------------- unknown fields
 
 @test "C2: a field of the contract that the tool does not know, such as fixes_pr, stops nothing" {
@@ -1393,7 +1418,7 @@ ledger_refused() {
     printf '#!/bin/sh\nexit 1\n' > "$ROOT/scripts/factory/gh-factory"
     judge
     expect exact unreadable G3=unreadable P1=unreadable P2=unreadable P3=unreadable C1=unreadable \
-        C2=unreadable C3=unreadable C4=unreadable N1=unreadable F1=unreadable F1b=unreadable \
+        C2=unreadable C3=unreadable C4=unreadable C5=unreadable N1=unreadable F1=unreadable F1b=unreadable \
         F1c=unreadable F1d=unreadable F1e=unreadable F2=unreadable S1=unreadable S2=unreadable S3=unreadable \
         S4=unreadable S5=unreadable S6=unreadable
     [ "$(value head_sha)" = null ]

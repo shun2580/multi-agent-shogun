@@ -3,7 +3,7 @@
 
 Usage: dark-judge <project_id> <pull request number>
 
-25 conditions are judged, all of them every time. The pull request is "dark"
+26 conditions are judged, all of them every time. The pull request is "dark"
 only when every one of them is ok. A condition that cannot be read, that reads
 two ways or that has an unknown shape is 'unreadable', never ok. G4 judges what
 the product is ('product_traits' of the rules): a product is never dark when its
@@ -58,7 +58,7 @@ def load_category_library(path):
 
 
 NAME = "dark-judge"
-CHECK_IDS = ("G1", "G2", "G3", "G4", "P1", "P2", "P3", "C1", "C2", "N1", "C3", "C4",
+CHECK_IDS = ("G1", "G2", "G3", "G4", "P1", "P2", "P3", "C1", "C2", "N1", "C3", "C4", "C5",
              "F1", "F1b", "F1c", "F1d", "F1e", "F2",
              "S1", "S2", "S3", "S4", "S5", "S6", "L1")
 TRAIT_KEYS = {"deploy_on_merge", "required_checks_run_tests"}
@@ -1054,6 +1054,12 @@ class Judge:
         for comment in self.get_list("issues/%d/comments" % self.contract_number()):
             if need_time(comment, "created_at") > approved_at:
                 raise Ng("the contract has a comment after the approval")
+
+    def check_C5(self):
+        # the field alone decides, whatever it holds: what it lists is read after the merge,
+        # which nobody does for a pull request that is merged unattended
+        if "after_merge" in self.contract():
+            raise Ng("the contract has an after_merge list: a person reads it after the merge")
 
     def check_F1(self):
         count = need(self.pull(), "changed_files", int)
