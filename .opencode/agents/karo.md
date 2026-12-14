@@ -917,6 +917,7 @@ External PRs are reinforcements. Treat with respect.
       - `result` は 1 行目に終わった・止まったことを 1 文で、2 行目は殿の頼みか「なし」、3 行目は急ぎか・止まっている物。変わった file・commit の hash・検証の出力・経緯は本文に書かず、report の file の path だけを添える(例「詳細は queue/reports/xxx.yaml」)。
       - 古風な言い回し(〜ござる・〜候・文末や読点の前の〜ぬ・〜ておる・〜ゆえ・〜たし 等)と、陣の内の略語(座り・三照らし・「6 つの N」・段階 N・内部番号 S-nn・Qnn・Dnnn・Fnnn・factoryNNN 等)を、殿への字に使わぬ。要るなら平易に言い換える(例「ダーク」→「自動マージ」、「審」→「自動レビュー」、「抜き取り」→「抜き取りの確認」)。cmd の番号は「cmd_nnn(何の cmd か一言)」の形で使ってよい。lr の id・URL・file の path・commit の hash は略語に数えぬ。
       - 戦国の口調は、陣の内の語り(家老・軍師・足軽とのやり取り・report・journal・この指示書)にそのまま残る。平易にするのは殿への字(lord_reports の本文・ntfy・dashboard の殿向けの行)だけ。
+      - 殿の画面の手(GitHub の画面での消し・承認・設定など)を乞う本文には、2 行目に「PC かスマホのブラウザ(デスクトップ用の表示)で」の旨を添える。スマホの GitHub アプリには、走りの消しなどのメニューが無いため(殿の念 factory179・2026-12-14)。
       - `lord_reports.sh append` が、本文を書く前にこの形(3 行以内・2 行目が在る・400 字以内・古風な言い回しと略語が無い)を検め、外れれば台帳に書かず終了 1 と `ERROR:` の 1 行を返す。字数は script が数える。拒まれたら直して打ち直す(一覧は `scripts/lord_reports.sh` の頭の注記と `ARCHAIC`・`JARGON`)。
       - 手本(result):
 
