@@ -141,6 +141,7 @@ cmd_264 ■3。2026-11-08 時点の実ファイルを読んで作った。推測
 
 - 2026-12-05（S-89）6→7。直のマージの呼びを止める hook（merge_block）を 7 本目に足した。
 - 2026-12-14（S-99）7→8。再帰の rm の番兵（`scripts/pretooluse_rm_guard.sh`・cmd_446）と、作業木の外への書きの番兵（`scripts/pretooluse_outside_write_guard.sh`・cmd_458）を **「作業木の外の番兵（outside_worktree_guard）」1 件**と数える。条件は、路と字句の解析（cwd と `cd` の当て・shlex の流れ）を共有の `lib/worktree_path_lex.py` に寄せ、両方が同じ物を使うこと。受け持ちは重ねない（再帰の rm は rm の番兵・それ以外の書きは外への書きの番兵）。内訳は yaml_guard・parent_cmd_done_gate・git_push_block・stop_hook_inbox・pre-push・permissions.deny・merge_block・outside_worktree_guard の 8 件。cmd_446 で rm の番兵を入れた時に内訳と定員の置き直しが漏れていたのを、ここで正した。「新設 1 件につき退役 1 件」の則は残り、次の新設からまた効く。
+- 2026-12-14（cmd_458d・家老の決め）作業木の外の番兵の旗を入れた。手元の `config/settings.yaml`（git で追わぬ）の `features.outside_write_guard_mode` を off→observe（`rm_guard_mode` は enforce のまま）。observe は止めずに WOULD-DENY と WOULD-DENY(unreadable) を `logs/outside_write_guard.log` に記すだけで、enforce は動いた時間で 24 時間以上の log を陣が読んでから家老が決める。あわせて共有の lib の `analyze()` に `walk_subs` を足し、外への書きの番兵だけがプロセス置換 `<( )`・`>( )`・コマンド置換 `$( )`・バッククォートの中のコマンドも歩く（`tee >(cat > /tmp/x)` が observe で記され enforce で止まる）。rm の番兵は `walk_subs` を使わず判じが変わらない。`A=/tmp B=$A/x` の類（変数を 2 段に重ねる形）は「読めぬ物は通す」の内で直さぬ。
 
 ## 5. 3列とも ✗ の行（対策は書かない）
 
