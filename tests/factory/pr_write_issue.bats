@@ -632,6 +632,28 @@ criteria_refused() {
     [[ "$stderr" != *"a-distinct-rule-text"* ]]
 }
 
+@test "rerun: a placeholder left in run: or in the rule is refused, nothing is written and approved stays" {
+    criteria_refused $'criteria:\n  - id: C1\n    rule: x\n    verify: command\n    run: |\n      want=<BLOB ID OF THE AFTER FILE>' \
+        "criteria[C1].run still holds the placeholder <BLOB ID OF THE AFTER FILE>"
+    criteria_refused $'criteria:\n  - id: C1\n    rule: fill in <the id>\n    verify: test' \
+        "criteria[C1].rule still holds the placeholder <the id>"
+}
+
+@test "rerun: an id line that went back to the placeholder is refused" {
+    { printf '%s' "$SUMMARY_CONTRACT"; printf '## 詳細\n\n```yaml\nid: ctr_<issue number>\nproduct: demo\nfixes_pr: []\n%s\n```\n' "$CRITERIA_OK"; } > "$BASE/body.md"
+    edit_issue
+    stopped "the criteria of the contract are not valid for rerun-verify"
+    [[ "$stderr" == *"no id of the form ctr_<number>"* ]]
+    [ ! -e "$FAKE_API/calls.log" ]
+    [ "$(stored 'len(p["labels"])')" -eq 2 ]
+}
+
+@test "rerun: a redirect and a comparison in run: are not read as a placeholder" {
+    { printf '%s' "$SUMMARY_CONTRACT"; printf '## 詳細\n\n```yaml\nid: ctr_5\nproduct: demo\nfixes_pr: []\ncriteria:\n  - id: C1\n    rule: x\n    verify: command\n    run: |\n      sort < in.txt > out.txt\n      [ 1 < 2 ] && echo "a<b && c>d"\n```\n'; } > "$BASE/body.md"
+    edit_issue
+    [ "$status" -eq 0 ]
+}
+
 @test "rerun: a command criterion with rerun: false and a reason is written" {
     { printf '%s' "$SUMMARY_CONTRACT"; printf '## 詳細\n\n```yaml\nid: ctr_5\nproduct: demo\nfixes_pr: []\ncriteria:\n  - id: C1\n    rule: x\n    verify: command\n    rerun: false\n    rerun_reason: it reads the CI run itself\n```\n'; } > "$BASE/body.md"
     edit_issue

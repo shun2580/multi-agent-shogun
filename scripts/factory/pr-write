@@ -105,7 +105,8 @@ checks it: the one yaml block must have the list 'fixes_pr' (distinct positive i
 [] allowed) and it must name the same pull requests as the item 直す対象 of the summary;
 if not, nothing is written (the 'approved' label stays too). Its criteria must also
 pass 'rerun-verify.sh --lint-contract' of the product template (the same check as
-scripts/factory/file-contract); if not, nothing is written, the 'approved' label stays too.
+scripts/factory/file-contract), with --filed: the id must be a filed ctr_<number> and no value may still hold a
+placeholder such as <...> or <BLOB ID>; if not, nothing is written, the 'approved' label stays too.
 
 Nothing is written unless all of the following hold; anything that cannot be
 read or judged stops here (fail-closed):
@@ -417,7 +418,7 @@ def check_rerun_fields(body_file):
     env.pop("GH_DEBUG", None)
     env.pop("DEBUG", None)
     try:
-        result = subprocess.run(["bash", RERUN_VERIFY, "--lint-contract", body_file], env=env,
+        result = subprocess.run(["bash", RERUN_VERIFY, "--lint-contract", "--filed", body_file], env=env,
                                 stdin=subprocess.DEVNULL, capture_output=True, timeout=API_TIMEOUT_SECONDS)
     except (OSError, subprocess.TimeoutExpired) as error:
         raise Stop("the check of the rerun fields cannot run: %s" % type(error).__name__)

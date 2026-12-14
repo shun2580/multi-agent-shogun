@@ -473,6 +473,20 @@ criteria_refused() {
     [[ "$stderr" != *"a-distinct-rule-text"* ]]
 }
 
+@test "rerun: a placeholder left in run: or in the rule creates nothing, and the message names the field" {
+    criteria_refused $'criteria:\n  - id: C1\n    rule: x\n    verify: command\n    run: |\n      want=<BLOB ID OF THE AFTER FILE>' \
+        "criteria[C1].run still holds the placeholder <BLOB ID OF THE AFTER FILE>"
+    criteria_refused $'criteria:\n  - id: C1\n    rule: fill in <the id>\n    verify: test' \
+        "criteria[C1].rule still holds the placeholder <the id>"
+}
+
+@test "rerun: angle brackets that are not a placeholder (a redirect, a comparison) are filed" {
+    CRITERIA_TEXT=$'criteria:\n  - id: C1\n    rule: x\n    verify: command\n    run: |\n      sort < in.txt > out.txt\n      [ 1 < 2 ] && echo "a<b && c>d"' \
+        body 'id: ctr_<issue number>'
+    file_it
+    [ "$status" -eq 0 ]
+}
+
 @test "rerun: a command criterion with rerun: false and a reason is filed" {
     CRITERIA_TEXT=$'criteria:\n  - id: C1\n    rule: x\n    verify: command\n    rerun: false\n    rerun_reason: it reads the CI run itself' \
         body 'id: ctr_<issue number>'

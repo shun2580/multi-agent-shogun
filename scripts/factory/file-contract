@@ -33,7 +33,8 @@ the placeholder line, the title and body pass the rules of
 scripts/githooks/common/leak_gate.py, and the criteria of the body pass
 'rerun-verify.sh --lint-contract' of the product template (a criterion whose
 'verify' is 'command' carries 'run:', or 'rerun: false' with a 'rerun_reason:';
-the optional 'mask' and 'timeout_minutes' are in range). The replaced body goes
+the optional 'mask' and 'timeout_minutes' are in range; no value may still hold a
+placeholder such as <...> or <BLOB ID>, except the id line). The replaced body goes
 through the leak rules before the second write. A matched text is never printed.
 
 GitHub is written through scripts/factory/gh-factory (a short-lived GitHub App

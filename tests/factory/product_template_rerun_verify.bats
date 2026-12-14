@@ -619,3 +619,110 @@ PY
     [ "$status" -eq 0 ]
     [[ "$output" == *"criterion C1: the rerun gives the pasted exit code and output"* ]]
 }
+
+# ── a draft's placeholder in angle brackets ────────────────────────────
+
+# lint_refuses <text expected in the message>: the lint of $C exits 1 and names the field
+lint_refuses() {
+    run rv --lint-contract "$C"
+    echo "$output"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"still holds the placeholder"* ]]
+    [[ "$output" == *"$1"* ]]
+}
+
+@test "23) the lint refuses a placeholder left in run:, in capitals or not, and names the field and the text" {
+    contract 'want=<BLOB ID OF THE AFTER FILE>'
+    lint_refuses "criteria[C1].run still holds the placeholder <BLOB ID OF THE AFTER FILE>"
+    contract 'echo ok
+want=<blob id>'
+    lint_refuses "criteria[C1].run line 2 still holds the placeholder <blob id>"
+    contract 'echo <...>'
+    lint_refuses "<...>"
+    contract 'echo <番号>'
+    lint_refuses "<番号>"
+    contract 'echo <名>'
+    lint_refuses "<名>"
+    # one finding: one error line
+    [ "$(printf '%s\n' "$output" | grep -c '^::error::')" -eq 1 ]
+}
+
+@test "24) the lint refuses a placeholder left in the rule and in other values" {
+    contract 'echo ok'
+    sed -i 's/^    rule: x$/    rule: fill in <the id>/' "$C"
+    lint_refuses "criteria[C1].rule still holds the placeholder <the id>"
+    contract 'echo ok'
+    printf 'intent: add <Thing>\n' >>"$C"
+    lint_refuses "intent still holds the placeholder <Thing>"
+    contract 'echo ok'
+    sed -i 's/^id: ctr_1$/id: ctr_<number>/' "$C"
+    run rv --lint-contract "$C"
+    echo "$output"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"no id of the form ctr_<number>"* ]]
+    # rerun_reason is a value too
+    printf 'id: ctr_1\ncriteria:\n  - id: C1\n    rule: x\n    verify: command\n    rerun: false\n    rerun_reason: <reason>\n' >"$C"
+    lint_refuses "criteria[C1].rerun_reason still holds the placeholder <reason>"
+}
+
+@test "25) the lint lets through angle brackets that are not a placeholder" {
+    contract 'sort < in.txt > out.txt
+cat <<HERE >o
+hello
+HERE
+cat <<-"END"
+	plain text
+END
+[ 1 < 2 ] && echo "a<b && c>d"
+if [ "$i"<"$n" ]; then :; fi
+while read -r l; do :; done <in.txt >out.txt
+diff <(echo a) <(echo b)
+echo "<div>x</div><br/><p>y</p>"
+awk "$1<$2 && $3>0" x
+echo a >&2 <&0'
+    run rv --lint-contract "$C"
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"the contract is readable"* ]]
+}
+
+@test "26) the lint does not read a mask pattern: a named group is a regular expression, not a placeholder" {
+    EXTRA="    mask: ['(?P<hash>[0-9a-f]{7})']" contract 'echo ok'
+    run rv --lint-contract "$C"
+    echo "$output"
+    [ "$status" -eq 0 ]
+}
+
+@test "27) the placeholder id is accepted for a draft and refused with --filed; a filed id passes both" {
+    contract 'echo ok'
+    sed -i 's/^id: ctr_1$/id: ctr_<issue number>/' "$C"
+    run rv --lint-contract "$C"
+    [ "$status" -eq 0 ]
+    run rv --lint-contract --filed "$C"
+    echo "$output"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"no id of the form ctr_<number>"* ]]
+    contract 'echo ok'
+    run rv --lint-contract --filed "$C"
+    [ "$status" -eq 0 ]
+    # text around the yaml block of an issue body is not read; a placeholder inside the block is
+    { printf 'A summary with <anything> in it.\n\n```yaml\n'; cat "$C"; printf '```\n'; } >"$BODY"
+    run rv --lint-contract --filed "$BODY"
+    [ "$status" -eq 0 ]
+    sed -i 's/echo ok/want=<BLOB ID>/' "$C"
+    { printf 'A summary.\n\n```yaml\n'; cat "$C"; printf '```\n'; } >"$BODY"
+    run rv --lint-contract --filed "$BODY"
+    echo "$output"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"criteria[C1].run still holds the placeholder <BLOB ID>"* ]]
+}
+
+@test "28) --emit and --check do not look for a placeholder: only the lint does" {
+    contract 'echo <name>'
+    emit
+    mkbody
+    mkjson
+    run rv --check --contract-json "$JSON"
+    echo "$output"
+    [ "$status" -eq 0 ]
+}

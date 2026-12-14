@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Reruns the commands of a contract and compares their output with what the pull request body pasted.
 #
-#   scripts/ci/rerun-verify.sh --lint-contract <contract-file>
+#   scripts/ci/rerun-verify.sh --lint-contract [--filed] <contract-file>
 #   scripts/ci/rerun-verify.sh --emit --contract <contract-file> --base-ref <commit>
 #   scripts/ci/rerun-verify.sh --check --contract-json <json-file>
 #
@@ -20,7 +20,12 @@
 # --lint-contract  checks the fields above (and that the file is a contract at all; an id line that still holds the text
 #                  "ctr_<issue number>" is accepted, for a contract that is not filed yet). The file is the issue body: it must hold
 #                  exactly one yaml block opened by a line that starts with three backticks and "yaml"; a file with no such
-#                  line is read as the yaml itself.
+#                  line is read as the yaml itself. It also refuses a value of the yaml (the id, a rule, a run:, ...) that still holds a
+#                  draft's placeholder in angle brackets, such as <...>, <number>, <BLOB ID OF THE FILE> or <名>, in capitals or
+#                  not, and names the field. Not refused: an angle bracket that is not a placeholder, as in "sort < in > out",
+#                  "cat <<EOF", "[ 1 < 2 ]", "a<b && c>d", an HTML tag such as <div>, and the "mask" patterns (a regular expression
+#                  may hold (?P<name>...)), and a mention of the text "ctr_<issue number>" itself. --filed: the id must be a filed one, ctr_<number>; the placeholder id is not accepted
+#                  (for the body of a contract issue that exists).
 # --emit           runs every "run" criterion in the current checkout (the head) and prints, for each, the block that goes
 #                  into the pull request body:
 #                      ```verify-output <id> head=<40 hex> base=<40 hex> exit=<code>
@@ -172,6 +177,51 @@ def check_mask(pattern):
     if compiled.fullmatch("") or compiled.fullmatch("abc XYZ 123 !?") or compiled.fullmatch("abc") or compiled.fullmatch("Word"):
         raise ValueError("a mask matches the empty text, any text or any word, which hides everything: %s" % clean(pattern, 60))
     return compiled
+
+
+# A draft's placeholder: "<...>", or "<" + a letter (or any non-ASCII character) + text + ">" on one line, not glued to the end of a
+# word or to another "<" (so "a<b && c>d", "<<EOF" and "< in >" are not read as one). Text that holds shell syntax (a quote, $, |, &,
+# ;, parentheses, =, a backslash) is not a placeholder. Capitals or not. An HTML tag is let through.
+PLACEHOLDER_TEXT = re.compile(
+    r"(?<![A-Za-z0-9<])<(?:\.\.\.|\u2026|[A-Za-z\u0080-\U0010ffff](?:[^<>\n$|&;()'\"`\\=]*[^\s<>$|&;()'\"`\\=])?)>"
+)
+HTML_TAGS = frozenset(
+    "a abbr b blockquote body br button code dd div dl dt em footer form h1 h2 h3 h4 h5 h6 head header hr html i img input "
+    "label li link main meta nav ol option p pre script section select small span strong style sub sup table tbody td "
+    "textarea th thead title tr u ul".split()
+)
+
+
+def find_placeholder(text):
+    """Returns (line number, the placeholder) of the first placeholder in a text, or None."""
+    for number, line in enumerate(lines_of(text), 1):
+        for found in PLACEHOLDER_TEXT.finditer(line):
+            inner = found.group(0)[1:-1]
+            if inner.rstrip("/") in HTML_TAGS:
+                continue
+            return number, found.group(0)
+    return None
+
+
+def check_placeholders(node, path, allowed_id):
+    """Raises ValueError for the first value of the contract that still holds a draft's placeholder. The "mask" patterns are
+    regular expressions and are not read."""
+    if isinstance(node, str):
+        if allowed_id and path == "id" and node == PLACEHOLDER_ID:
+            return
+        hit = find_placeholder(node.replace(PLACEHOLDER_ID, ""))  # the named id text, written as a mention, is not a slot
+        if hit:
+            number, text = hit
+            where = path if "\n" not in node.strip("\n") else "%s line %d" % (path, number)
+            raise ValueError("%s still holds the placeholder %s: write the real value" % (where, clean(text, 40)))
+    elif isinstance(node, dict):
+        for key, value in node.items():
+            if key != "mask":
+                check_placeholders(value, "%s.%s" % (path, key) if path else str(key), allowed_id)
+    elif isinstance(node, list):
+        for position, item in enumerate(node, 1):
+            label = item.get("id") if isinstance(item, dict) and isinstance(item.get("id"), str) else None
+            check_placeholders(item, "%s[%s]" % (path, label if label and ID_PATTERN.fullmatch(label) else position), allowed_id)
 
 
 def read_contract(text, placeholder_id=False):
@@ -453,9 +503,16 @@ def load_contract(path, placeholder_id=False):
 
 
 def do_lint(args):
+    filed = args[:1] == ["--filed"]
+    if filed:
+        args = args[1:]
     if len(args) != 1:
-        usage("--lint-contract takes one file")
-    _, criteria = load_contract(args[0], True)
+        usage("--lint-contract takes one file (and --filed before it)")
+    doc, criteria = load_contract(args[0], not filed)
+    try:
+        check_placeholders(doc, "", not filed)
+    except ValueError as error:
+        fail(str(error))
     runs = sum(1 for e in criteria if e["run"] is not None)
     off = sum(1 for e in criteria if e["reason"] is not None)
     print("%s: the contract is readable: %d criteria, %d to rerun, %d marked rerun: false" % (NAME, len(criteria), runs, off))
