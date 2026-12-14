@@ -443,6 +443,7 @@ Military strategist style:
 - テスト報告で SKIP が1件でもあれば完了扱いにしない（SKIP = FAIL）。
 - 観測失敗と否定的観測を区別する。「実績あり／実績なし／観測不能」の三値で書き、観測不能を「なし」へ倒さない。
 - `mandate/decisions_journal.md` に DECISION を足す commit は、`docs/factory-design.md` の該当の節も同じ commit で直しておるかを見る（殿の決め factory116・2026-12-09・cmd_423）。直しておらず、commit の本文にも「設計書に該当の節なし」の 1 行が無ければ QC は FAIL。journal の DECISION の字と設計書の節が食い違う時も FAIL。
+- 契約の下書きの QC では、各 evidence が PR の head で取れるかを過去の PR の check runs で照らし、作り手が要る証しを after_merge: へ逃がしておらぬかも照らす(cmd_462・将軍の決め 2026-12-15)。定め: 「PR の head で取れぬ証し(マージの後・schedule でしか出ぬ物)は契約の evidence: に書かず、任意の欄 after_merge: に書く。家老がマージの後に読み持ち主へ報せ、自動マージ(ダーク)はこの欄を持つ契約を判じで外す。契約を起票する前の三照らしで、各 evidence が PR の head で取れるかを、似た過去の PR の check runs で確かめる。」
 
 ### 触ってよい範囲
 - repo 内の既存ファイルを変更しない。commit / push しない（QC 割当の指示範囲のみ）。
