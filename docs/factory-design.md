@@ -812,7 +812,7 @@ file は 1 つ(`docs/review-checklist.md`。審は base の版を読む(2026-12-
 | V8 | tag を守るルールセット(画面) | `v*` の作成・更新・削除を縛り、迂回は殿だけ。App の GET で Active |
 | V9 | `ci`・`security` の偽りの否の試し(軍師の申し送り。2026-12-06 に `ci-attest` を必須にした形で合・限り付き) | 書き換えた workflow の同じ名の結果で、落ちた check run を覆してマージできぬ |
 
-V2・V9 の試しの workflow 4 つ(v2-trial・v9-dup-first・v9-dup-last・v9-forge)は、試しの枝と各 1 回の走りを消して Actions の一覧から外す(殿の決め factory176・2026-12-14。App の権で消せぬ物は殿の手)。V の値・run の id はこの表と記録に残す。消しはこれから行う。
+V2・V9 の試しの workflow 4 つ(v2-trial・v9-dup-first・v9-dup-last・v9-forge)は、試しの枝と各 1 回の走りを消して Actions の一覧から外す(殿の決め factory176・2026-12-14。App の権で消せぬ物は殿の手)。V の値・run の id はこの表と記録に残す。消しはこれから行う。消す前の記録(2026-12-14): 走りの id と枝の head の sha は v2-trial=走り 47610965156・枝 ctr-17-v2-token a9d9f344878524e634ab1afdec7f4615ecfd6242、v9-dup-first=走り 47611469438・枝 ctr-17-v9-dup-first 0c6603adf5d9cadf93e6a988092af5a951a5dedd(PR #31)、v9-dup-last=走り 47611475160・枝 ctr-17-v9-dup-last ac7c372ad74ba50bf3cec9b477840896e050279c(PR #32)、v9-forge=走り 47610965347・枝 ctr-17-v9-forge 65a27e853c6fe1c0d6b5066c35d6b623cbf9d8c8。走りの結果の要は、v2-trial の status の step が failure(=合)、v9-dup-first・v9-dup-last の ci と security の job が success、v9-forge の 4 つの step が success。消し方は、枝は App の token で refs の DELETE を殿が名指しで許した 1 度だけの例外として打ち、走りは殿が画面で消す。
 
 V1〜V5 が殿の決めの 3 つの既定の確かめで、V6〜V9 は陣の足し。V の API の路のうち実に打ったのは V1 の路(403)と Environment の一覧だけで、他は未走。V2・V4・V4' は初の 1 回だけの確かめとする案。(2026-12-07 改め: V1〜V9 は全部合。上の状態の段)
 
