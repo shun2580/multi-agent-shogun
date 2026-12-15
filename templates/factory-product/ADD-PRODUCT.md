@@ -332,8 +332,8 @@ push の後、main の `ci` と `security` の走りが success であること�
 | c | claude.ai の Claude | 2-1〜2-3 と 2-5〜2-7。**2-4(main のルールセット)はまだ読み込まぬ** | repository secrets がある・知らぬルールセットや枝の守りがある |
 | d | 殿 | 3 の 1 行 | 3 の合否が PASS でない |
 | e | 将軍(陣)・claude.ai の Claude | 手元の main を進め(下)、雛形を入れる契約を起票して `approved` を付ける | `approved` が無い |
-| f | 陣(push は足軽) | `assign-contract <id> <N> <短い名>` の worktree の中で、1-4 の写し・埋め・確かめ・commit。案Q の形で push し、`pr-write <id> open` で PR | 1-4 の確かめの出力が合わぬ・PR の `ci`・`security` が success でない |
-| g | claude.ai の Claude(押す前に殿の承認) | 殿の承認で PR を squash マージし、**続けて** 2-4 の `main-protection` を読み込む | マージの前に読み込まぬ(審は base の `docs/review-checklist.md` を読むため、この PR には `ai-review` を出せぬ)。repo の設定で merge commit か rebase が許されたまま(2-3 の Pull Requests の行と合わぬ)なら押さぬ |
+| f | 陣(push は足軽) | `assign-contract <id> <N> <短い名>` の worktree の中で、1-4 の写し・埋め・確かめ・commit。案Q の形で push し、`pr-write <id> open` で下書きの PR(この PR は自動レビューの可が出ず `pr-write ready` が通らぬゆえ、下書きのまま g へ) | 1-4 の確かめの出力が合わぬ・PR の `ci`・`security` が success でない |
+| g | claude.ai の Claude(押す前に殿の承認) | 殿が画面で「Ready for review」を 1 回押してから(下書きの PR はマージできぬ)、殿の承認で PR を squash マージし、**続けて** 2-4 の `main-protection` を読み込む | マージの前に読み込まぬ(審は base の `docs/review-checklist.md` を読むため、この PR には `ai-review` を出せぬ)。repo の設定で merge commit か rebase が許されたまま(2-3 の Pull Requests の行と合わぬ)なら押さぬ |
 | h | 陣 | 手元の main を進め(下)、`schedule_expected: true` を足す | 下の 2 つの確かめが合わぬ・fast-forward できぬ |
 | i | 殿と将軍(陣) | 4 | 4 の各節 |
 
@@ -584,7 +584,7 @@ push は、止めの hook が通す形が 1 つだけである。**1 回の呼�
 git -C <worktree の絶対路> push -u origin ctr-1-ruleset-check
 ```
 
-PR の本文の file は、雛形の頭の要約の節(4 項)を埋めてから出す(埋めぬ穴は注記だけで、道具が拒む)。4 項目の「AI レビューと確認の結果」は雛形の決まった 1 文のまま変えぬ(結果の値は書かぬ。字が違えば道具が拒む)。自分で確かめた結果は詳細の節へ書く。PR は `scripts/factory/pr-write <id> open <ブランチ> <題の file> <本文の file>` で出す。閉じるのは `pr-write <id> close <PR番号> <訳の file>`。審は `scripts/factory/request-review <id> <PR> <issue> 1`。
+PR の本文の file は、雛形の頭の要約の節(4 項)を埋めてから出す(埋めぬ穴は注記だけで、道具が拒む)。4 項目の「AI レビューと確認の結果」は雛形の決まった 1 文のまま変えぬ(結果の値は書かぬ。字が違えば道具が拒む)。自分で確かめた結果は詳細の節へ書く。PR は `scripts/factory/pr-write <id> open <ブランチ> <題の file> <本文の file>` で出す。閉じるのは `pr-write <id> close <PR番号> <訳の file>`。審は `scripts/factory/request-review <id> <PR> <issue> 1`。PR は下書き(draft)で開かれ、審(`request-review`)と照らし(`request-attest`)は下書きのまま走る。レビュー可にするのは、審の可と照らしの `attested` の後に、陣が `pr-write <id> ready <PR番号> <head の 40 字>` で行う(止めの中身は `docs/factory-design.md` の「契約の PR は下書きで開く」の項)。マージの頼みはレビュー可にした後だけ(下書きの PR は GitHub がマージを拒む)。
 
 ルールセットと CODEOWNERS(V6):
 
