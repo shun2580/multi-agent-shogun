@@ -1,6 +1,7 @@
 #!/usr/bin/python3 -I
 """pr-write: open a pull request of a factory product, change its body or base, or close it.
-It also replaces the body of a contract issue (edit-issue-body).
+It also replaces the body of a contract issue (edit-issue-body), and closes and reopens a
+pull request so that the CI runs again on the same head (recheck).
 
 Usage: pr-write <project_id> open <head branch> <title file> <body file> [--base <branch>]
        pr-write <project_id> retarget <PR number> <branch>
@@ -8,6 +9,7 @@ Usage: pr-write <project_id> open <head branch> <title file> <body file> [--base
        pr-write <project_id> close <PR number> <note file>
        pr-write <project_id> edit-issue-body <issue number> <body file>
        pr-write <project_id> ready <PR number> <head sha>
+       pr-write <project_id> recheck <PR number> <head sha>
 
   open       open a pull request from the head branch into the 'default_branch'
              of the registry. The pull request is always opened as a DRAFT
@@ -86,11 +88,37 @@ Usage: pr-write <project_id> open <head branch> <title file> <body file> [--base
                   description may be corrected and the review called again. Such a pull
                   request still cannot be merged as dark);
                4. the statuses of that head hold at least one 'ci-attest' and every one
-                  of them is a success.
+                  of them is a success;
+               5. the contract was approved before the last run of the contract check
+                  started (condition K below);
+               6. the latest 'ai-review' (a pass, see 3) was written after that
+                  approval (strictly: the same second stops).
              After the write the pull request is read back: it must show draft false and
              the same head sha (marking it ready does not change the head, so the checks
              that already ran stay valid). If not, this fails and says that the write was
              made; nothing is sent a second time.
+  recheck    close an open pull request that the GitHub App opened and reopen it at once,
+             so that the CI runs again on the same head and reads the approval of the
+             contract as it is now (the 'reopened' event). The head sha is the 40 lower
+             case hexadecimal characters of the present head. ONLY THE KARO CALLS IT.
+             Nothing is sent unless all of these hold:
+               1. the pull request is open, was opened by the App, its head branch is a
+                  contract branch and its head sha is the sha given;
+               2. the latest 'approved' event of the contract issue is 'labeled', made by
+                  the 'approver' of the registry (a User, not through a GitHub App);
+               3. the last edit of the contract issue is before that approval.
+             Sent: PATCH {"state": "closed"}, read back; PATCH {"state": "open"}, read
+             back (open, same head, same draft flag). The body and the title are never
+             sent. If the reopening fails, one line says that the pull request is left
+             closed. Running the same command again then only reopens it: a closed pull
+             request is taken only if the App closed it last (and it is not merged).
+
+Condition K (ready): A is the time of the latest 'labeled' event of the label 'approved'
+of the contract issue. S is the latest 'started_at' of the check runs of the head commit
+that are named 'contract' and were made by the app 'github-actions'. K holds only if
+A is before S (strictly). If A or S cannot be read, or the head has no such run, it stops.
+The number of the contract issue is the one that both the head branch
+(ctr-<number>-<name>) and the one closing reference of the body ('Closes #<number>') name.
 
 Comments on a pull request are not written here: the reviewer writes them with
 the result of a review (scripts/factory/request-review,
@@ -126,8 +154,9 @@ read or judged stops here (fail-closed):
   - the body (not close) begins with the summary section (see above)
   - the title and the body (close: the whole new body) pass the rules of
     scripts/githooks/common/leak_gate.py (a matched text is never printed)
-  - retarget, edit-body, close: the pull request belongs to that repository,
+  - retarget, edit-body, close, ready, recheck: the pull request belongs to that repository,
     was opened by the Bot account of that GitHub App and its state is 'open'
+    (recheck also takes one that the App itself closed last, see above)
     (close also takes one opened by the Bot account 'dependabot[bot]'; no other
     author is taken by any command)
   - retarget: the present base of the pull request can be read
@@ -149,7 +178,7 @@ GitHub is read and written only through scripts/factory/gh-factory (a
 short-lived GitHub App token).
 
 On success the only line on standard output is '<number> <url>' (close:
-'<number> <url> closed'; ready: '<number> <url> ready'; close of a Dependabot pull request: that line, then
+'<number> <url> closed'; ready: '<number> <url> ready'; recheck: '<number> rechecked <head>'; close of a Dependabot pull request: that line, then
 'body-before <sha256>' and 'body-after <sha256>', each the sha256 (hex) of the body with line
 ends as LF and without trailing newlines). edit-issue-body prints '<issue number> <sha256> approved-removed=<yes|no>': the
 sha256 (hex) of the body read back from GitHub, with line ends as LF and without
@@ -181,10 +210,11 @@ USAGE = (
     "       %(name)s <project_id> edit-body <PR number> <body file> [--before-push <sha> | --after-ci]\n"
     "       %(name)s <project_id> close <PR number> <note file>\n"
     "       %(name)s <project_id> edit-issue-body <issue number> <body file>\n"
-    "       %(name)s <project_id> ready <PR number> <head sha>   (karo only)"
+    "       %(name)s <project_id> ready <PR number> <head sha>   (karo only)\n"
+    "       %(name)s <project_id> recheck <PR number> <head sha>   (karo only)"
 ) % {"name": NAME}
 # subcommand -> number of arguments after it
-COMMANDS = {"open": 3, "edit-body": 2, "close": 2, "retarget": 2, "edit-issue-body": 2, "ready": 2}
+COMMANDS = {"open": 3, "edit-body": 2, "close": 2, "retarget": 2, "edit-issue-body": 2, "ready": 2, "recheck": 2}
 AI_REVIEW_CONTEXT = "ai-review"  # the status context scripts/factory/review-gh writes for a review
 CI_ATTEST_CONTEXT = "ci-attest"  # the status context scripts/factory/review-gh writes for the CI attestation
 PASS_DESCRIPTION = "AI review: pass"  # the description of a passing review (as scripts/factory/dark-judge reads it)
@@ -193,6 +223,15 @@ READY_MUTATION = ("mutation($id: ID!) { markPullRequestReadyForReview(input: {pu
                   "{ pullRequest { number isDraft } } }")
 CONTRACT_LABEL = "contract"
 APPROVED_LABEL = "approved"
+CONTRACT_CHECK_NAME = "contract"  # the job of the CI of a product that judges the contract
+CONTRACT_CHECK_APP = "github-actions"  # the slug of the app whose check runs those are
+# the same query as scripts/factory/dark-judge uses for the contract issue
+LAST_EDITED_QUERY = ("query($owner:String!,$repo:String!,$number:Int!){repository(owner:$owner,name:$repo)"
+                     "{issue(number:$number){lastEditedAt}}}")
+APPROVED_BEFORE_CHECK = "the contract was approved after the last run of the contract check started"
+STALE_PASS = "the latest pass of the review is older than the approval of the contract"
+PER_PAGE = 100
+MAX_PAGES = 20
 MAX_TITLE = 200  # characters
 MAX_BODY = 60000  # bytes
 MAX_NOTE = 2000  # bytes
@@ -214,6 +253,15 @@ HEAD_RE = re.compile(r"ctr-[0-9]+-[a-z0-9][a-z0-9-]*")
 REMOTE_RE = re.compile(
     r"https://github\.com/([A-Za-z0-9][A-Za-z0-9-]*)/([A-Za-z0-9._-]+?)(?:\.git)?/?"
 )
+LOGIN_RE = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})")
+CONTRACT_BRANCH_RE = re.compile(r"ctr-([1-9][0-9]{0,8})-[a-z0-9][a-z0-9-]*")
+# the closing references of a body, read as scripts/factory/dark-judge reads them
+CLOSING_RE = re.compile(
+    r"(?<![A-Za-z0-9])(?:close[sd]?|fix(?:es|ed)?|resolve[sd]?)(?:\s*:)?\s*[\[<(]?\s*"
+    r"(?:(?:[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)?#[0-9]+|GH-[0-9]+|https?://\S+)",
+    re.IGNORECASE,
+)
+CLOSES_RE = re.compile(r"Closes #([1-9][0-9]{0,8})")
 APP_LOGIN_RE = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})\[bot\]")
 BRANCH_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._/-]*")
 SHA_RE = re.compile(r"[0-9a-f]{40}")
@@ -312,14 +360,16 @@ def parse_args(argv):
         rest[0] = int(rest[0])
         if command == "ready" and not SHA_RE.fullmatch(rest[1]):
             raise Usage("the head sha must be the 40 lower case hexadecimal characters of the head that was reviewed")
+        if command == "recheck" and not SHA_RE.fullmatch(rest[1]):
+            raise Usage("the head sha must be the 40 lower case hexadecimal characters of the present head")
         if command == "edit-body":
             rest.append(after_ci)
             rest.append(before_push)
     return project_id, command, rest
 
 
-def load_project(registry, project_id):
-    """Return (owner, repo, default_branch, app_login) of a factory project."""
+def find_project(registry, project_id):
+    """Return the entry of a factory project in the registry."""
     try:
         with open(registry, encoding="utf-8") as handle:
             document = yaml.safe_load(handle)
@@ -336,6 +386,12 @@ def load_project(registry, project_id):
     project = hits[0]
     if project.get("factory") is not True:
         raise Stop("project '%s' is not a factory project (factory: true is required)" % project_id)
+    return project
+
+
+def load_project(registry, project_id):
+    """Return (owner, repo, default_branch, app_login) of a factory project."""
+    project = find_project(registry, project_id)
     remote = project.get("remote")
     match = REMOTE_RE.fullmatch(remote.strip()) if isinstance(remote, str) else None
     if match is None or match.group(2) in (".", ".."):
@@ -348,6 +404,14 @@ def load_project(registry, project_id):
         raise Stop("project '%s' has no usable 'app_login' (the GitHub App login, '<name>[bot]') in the registry"
                    % project_id)
     return match.group(1), match.group(2), branch, app_login
+
+
+def load_approver(registry, project_id):
+    """Return the 'approver' of a factory project: the login whose 'approved' label counts."""
+    approver = find_project(registry, project_id).get("approver")
+    if not isinstance(approver, str) or not LOGIN_RE.fullmatch(approver):
+        raise Stop("project '%s' has no usable 'approver' in the registry" % project_id)
+    return approver
 
 
 def read_text(path, what):
@@ -622,10 +686,10 @@ def is_pull_url(url):
     return isinstance(url, str) and url.startswith("https://") and not any(c.isspace() for c in url)
 
 
-def check_target(project_id, owner, repo, number, app_login, also_author=None):
+def check_target(project_id, owner, repo, number, app_login, also_author=None, states=("open",)):
     """Read the pull request that is about to be written to and judge it.
 
-    The author must be the App, or 'also_author' when that is given.
+    The author must be the App, or 'also_author' when that is given, and the state one of 'states'.
     Return the pull request as read and its URL.
     """
     path = "repos/%s/%s/pulls/%d" % (owner, repo, number)
@@ -641,7 +705,7 @@ def check_target(project_id, owner, repo, number, app_login, also_author=None):
     if author is None or author not in (app_login, also_author):
         raise Stop("pull request #%d was not opened by %s%s"
                    % (number, app_login, "" if also_author is None else " or " + also_author))
-    if pull.get("state") != "open":
+    if pull.get("state") not in states:
         raise Stop("pull request #%d is not open" % number)
     url = pull.get("html_url")
     if not is_pull_url(url):
@@ -799,6 +863,138 @@ def order_of(status):
     return created, number
 
 
+def api_get_pages(project_id, path):
+    """GET every page of a list of objects, or stop: a list that is not all read is never used."""
+    items = []
+    for page in range(1, MAX_PAGES + 1):
+        batch = api_get_list(project_id, "%s?per_page=%d&page=%d" % (path, PER_PAGE, page))
+        items.extend(batch)
+        if len(batch) < PER_PAGE:
+            return items
+    raise Stop("GET %s: more than %d pages" % (path, MAX_PAGES))
+
+
+def contract_number_of(pull, number):
+    """Return the number of the contract issue of a pull request: the head branch is a contract
+    branch and the one closing reference of the body names the same number (as dark-judge)."""
+    head = pull.get("head")
+    ref = head.get("ref") if isinstance(head, dict) else None
+    branch = CONTRACT_BRANCH_RE.fullmatch(ref) if isinstance(ref, str) else None
+    if branch is None:
+        raise Stop("the head branch of pull request #%d is not a contract branch (or cannot be read)" % number)
+    body = pull.get("body")
+    if not isinstance(body, (str, type(None))):
+        raise Stop("the response for pull request #%d has no usable body" % number)
+    body = body or ""
+    found = list(CLOSING_RE.finditer(body))
+    if len(found) != 1:
+        raise Stop("the description of pull request #%d needs exactly one closing reference" % number)
+    exact = CLOSES_RE.fullmatch(found[0].group(0))
+    following = body[found[0].end():found[0].end() + 1]
+    if exact is None or re.match(r"[A-Za-z0-9_]", following):
+        raise Stop("the closing reference of pull request #%d is not written 'Closes #N'" % number)
+    if int(exact.group(1)) != int(branch.group(1)):
+        raise Stop("the branch and the description of pull request #%d name different contracts" % number)
+    return int(branch.group(1))
+
+
+def time_and_id(event, what):
+    """The key that puts events in the order they happened: the time, then the id."""
+    created, number = event.get("created_at"), event.get("id")
+    if not isinstance(created, str) or not TIMESTAMP_RE.fullmatch(created) or type(number) is not int:
+        raise Stop("the time or the id of %s cannot be read" % what)
+    return created, number
+
+
+def approval_events(project_id, owner, repo, issue):
+    """The labeled and unlabeled events of 'approved' of the issue (read as dark-judge does),
+    as ((time, id), event)."""
+    history = []
+    for event in api_get_pages(project_id, "repos/%s/%s/issues/%d/events" % (owner, repo, issue)):
+        kind = event.get("event")
+        if not isinstance(kind, str):
+            raise Stop("an event of issue #%d cannot be read" % issue)
+        if kind not in ("labeled", "unlabeled"):
+            continue
+        label = event.get("label")
+        name = label.get("name") if isinstance(label, dict) else None
+        if not isinstance(name, str):
+            raise Stop("the label of an event of issue #%d cannot be read" % issue)
+        if name.lower() == APPROVED_LABEL:
+            history.append((time_and_id(event, "an '%s' event" % APPROVED_LABEL), event))
+    return history
+
+
+def last_edited(project_id, owner, repo, issue):
+    """Return the time of the last edit of the issue body, or None if it was never edited."""
+    what = "the query for the last edit of issue #%d" % issue
+    out = run_gh(project_id, ["graphql", "-f", "query=" + LAST_EDITED_QUERY, "-f", "owner=" + owner,
+                              "-f", "repo=" + repo, "-F", "number=%d" % issue], None, what)
+    answer = parse_object(out, what)
+    try:
+        if "errors" in answer:
+            raise KeyError
+        value = answer["data"]["repository"]["issue"]["lastEditedAt"]
+    except (KeyError, TypeError):
+        raise Stop("%s failed" % what)
+    if value is not None and not (isinstance(value, str) and TIMESTAMP_RE.fullmatch(value)):
+        raise Stop("%s: the time cannot be read" % what)
+    return value
+
+
+def check_approval_of_recheck(project_id, owner, repo, approver, issue):
+    """Stop unless the approval of the contract stands: the latest 'approved' event is a labeling by
+    the approver, and the body of the contract was not edited since."""
+    history = approval_events(project_id, owner, repo, issue)
+    if not history:
+        raise Stop("no event shows who approved contract #%d" % issue)
+    (approved_at, _), latest = max(history, key=lambda item: item[0])
+    if latest.get("event") != "labeled":
+        raise Stop("the approval of contract #%d was removed after it was last added" % issue)
+    actor = latest.get("actor")
+    if not isinstance(actor, dict) or actor.get("type") != "User" or actor.get("login") != approver:
+        raise Stop("the approval of contract #%d was not added by the approver" % issue)
+    if "performed_via_github_app" not in latest or latest["performed_via_github_app"] is not None:
+        raise Stop("the approval of contract #%d was added through a GitHub App (or that cannot be read)" % issue)
+    edited = last_edited(project_id, owner, repo, issue)
+    # one second is the finest time that is known, so the same second stops too
+    if edited is not None and edited >= approved_at:
+        raise Stop("contract #%d was edited after it was approved: it has to be approved again" % issue)
+
+
+def approval_time(project_id, owner, repo, issue):
+    """A of condition K: the time of the latest labeling with 'approved'."""
+    labeled = [key for key, event in approval_events(project_id, owner, repo, issue)
+               if event.get("event") == "labeled"]
+    if not labeled:
+        raise Stop("the time of the approval of contract #%d cannot be read: no event adds the label '%s'"
+                   % (issue, APPROVED_LABEL))
+    return max(labeled)[0]
+
+
+def contract_check_started(project_id, owner, repo, head_sha):
+    """S of condition K: the latest start of a run of the contract check on the head commit."""
+    path = "repos/%s/%s/commits/%s/check-runs?filter=all&per_page=%d" % (owner, repo, head_sha, PER_PAGE)
+    listing = api_get(project_id, path)
+    total, runs = listing.get("total_count"), listing.get("check_runs")
+    if type(total) is not int or not isinstance(runs, list) or total != len(runs) \
+            or not all(isinstance(run, dict) for run in runs):
+        raise Stop("the check runs of the head commit are not all read, so the contract check cannot be judged")
+    started = []
+    for run in runs:
+        app = run.get("app")
+        if run.get("name") != CONTRACT_CHECK_NAME or not isinstance(app, dict) \
+                or app.get("slug") != CONTRACT_CHECK_APP:
+            continue
+        value = run.get("started_at")
+        if not isinstance(value, str) or not TIMESTAMP_RE.fullmatch(value):
+            raise Stop("the start of a run of the contract check cannot be read")
+        started.append(value)
+    if not started:
+        raise Stop("the head commit has no run of the contract check by %s" % CONTRACT_CHECK_APP)
+    return max(started)
+
+
 def check_gate_statuses(project_id, owner, repo, head_sha):
     """Stop unless the statuses of the head commit say that the review and the attestation passed.
 
@@ -807,7 +1003,8 @@ def check_gate_statuses(project_id, owner, repo, head_sha):
     does not stop: the description of the pull request may be corrected and the same head reviewed
     again (scripts/factory/dark-judge still refuses such a head, so a person merges it).
     'ci-attest': at least one and every one a success (a failed attestation is not mended by a new
-    description). Anything that cannot be read stops here."""
+    description). Anything that cannot be read stops here.
+    Return the latest 'ai-review' status."""
     per_page = 100
     items = api_get_list(project_id, "repos/%s/%s/commits/%s/statuses?per_page=%d" % (owner, repo, head_sha, per_page))
     if len(items) >= per_page:
@@ -839,6 +1036,7 @@ def check_gate_statuses(project_id, owner, repo, head_sha):
     if any(status.get("state") != "success" for status in found[CI_ATTEST_CONTEXT]):
         raise Stop("the head commit has a '%s' status that is not a success: the pull request is not "
                    "marked ready" % CI_ATTEST_CONTEXT)
+    return latest
 
 
 def ready_pull(project_id, owner, repo, app_login, number, head_sha):
@@ -853,7 +1051,14 @@ def ready_pull(project_id, owner, repo, app_login, number, head_sha):
     node_id = pull.get("node_id")
     if not isinstance(node_id, str) or not node_id or any(c.isspace() for c in node_id):
         raise Stop("the response for pull request #%d has no usable node id" % number)
-    check_gate_statuses(project_id, owner, repo, head_sha)
+    latest = check_gate_statuses(project_id, owner, repo, head_sha)
+    issue = contract_number_of(pull, number)
+    approved_at = approval_time(project_id, owner, repo, issue)
+    # times of one fixed form sort as text; the same second is no pass
+    if not approved_at < contract_check_started(project_id, owner, repo, head_sha):
+        raise Stop(APPROVED_BEFORE_CHECK)
+    if not order_of(latest)[0] > approved_at:
+        raise Stop(STALE_PASS)
     try:
         answer = api_write(project_id, "POST", "graphql", {"query": READY_MUTATION, "variables": {"id": node_id}})
         if answer.get("errors"):
@@ -877,6 +1082,67 @@ def ready_pull(project_id, owner, repo, app_login, number, head_sha):
 
     after_write("pull request #%d was marked ready for review (%s)" % (number, url), check)
     return "%d %s ready" % (number, url)
+
+
+def closed_by_the_app(project_id, owner, repo, number, app_login):
+    """Stop unless the latest closing of the pull request was made by the App."""
+    closings = []
+    for event in api_get_pages(project_id, "repos/%s/%s/issues/%d/events" % (owner, repo, number)):
+        if event.get("event") == "closed":
+            closings.append((time_and_id(event, "a 'closed' event"), event))
+    actor = max(closings, key=lambda item: item[0])[1].get("actor") if closings else None
+    if not isinstance(actor, dict) or actor.get("type") != "Bot" or actor.get("login") != app_login:
+        raise Stop("pull request #%d is closed and was not closed last by %s" % (number, app_login))
+
+
+def recheck(project_id, owner, repo, app_login, approver, number, head_sha):
+    """Close and reopen a pull request (no body, no title): the CI runs again on the same head."""
+    pull, _ = check_target(project_id, owner, repo, number, app_login, states=("open", "closed"))
+    was_closed = pull["state"] == "closed"
+    if was_closed:
+        if pull.get("merged") is not False:
+            raise Stop("pull request #%d is merged, or the response does not say that it is not" % number)
+        closed_by_the_app(project_id, owner, repo, number, app_login)
+    head = pull.get("head")
+    if (head.get("sha") if isinstance(head, dict) else None) != head_sha:
+        raise Stop("the head of pull request #%d is not the sha given (or cannot be read)" % number)
+    draft = pull.get("draft")
+    if not isinstance(draft, bool):
+        raise Stop("the response for pull request #%d does not say whether it is a draft" % number)
+    issue = contract_number_of(pull, number)
+    check_approval_of_recheck(project_id, owner, repo, approver, issue)
+
+    path = "repos/%s/%s/pulls/%d" % (owner, repo, number)
+    if not was_closed:
+        try:
+            patch_pull(project_id, path, number, {"state": "closed"})
+            item = api_get(project_id, path)
+            if item.get("state") != "closed":
+                raise Stop("GET %s: not as expected: state (the close was sent)" % path)
+        except Stop as reason:
+            raise Stop("%s (pull request #%d may be left closed: the same recheck then reopens it)" % (reason, number))
+
+    try:
+        patch_pull(project_id, path, number, {"state": "open"})
+        item = api_get(project_id, path)
+    except Stop as reason:
+        raise Stop("pull request #%d is left closed, or its reopening cannot be confirmed: %s (run the same "
+                   "recheck again)" % (number, reason))
+    if item.get("state") != "open":
+        raise Stop("pull request #%d is left closed: GET %s: not as expected: state (run the same recheck "
+                   "again)" % (number, path))
+    after = item.get("head")
+    wrong = []
+    if login_of(item) != app_login:
+        wrong.append("author")
+    if not isinstance(after, dict) or after.get("sha") != head_sha:
+        wrong.append("head sha")
+    if item.get("draft") is not draft:
+        wrong.append("draft")
+    if wrong:
+        raise Stop("pull request #%d was closed and reopened, but GET %s is not as expected: %s (the write was "
+                   "made)" % (number, path, ", ".join(wrong)))
+    return "%d rechecked %s" % (number, head_sha)
 
 
 def retarget(project_id, owner, repo, default_branch, app_login, number, branch):
@@ -1056,6 +1322,8 @@ def pr_write(project_id, command, arguments):
         return edit_issue_body(project_id, owner, repo, app_login, *arguments)
     if command == "ready":
         return ready_pull(project_id, owner, repo, app_login, *arguments)
+    if command == "recheck":
+        return recheck(project_id, owner, repo, app_login, load_approver(registry, project_id), *arguments)
     return edit_body(project_id, owner, repo, app_login, *arguments)
 
 

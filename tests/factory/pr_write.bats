@@ -34,6 +34,7 @@ projects:
     remote: "https://github.com/$REPO_NAME.git"
     default_branch: trunk
     app_login: "$APP"
+    approver: "example-owner"
   - id: plain
     path: "$BASE/demo-app"
     factory: false
@@ -67,10 +68,14 @@ EOF
     # a read after a write; 'checkruns': the read of the check runs of a head commit).
     # $FAKE_API/checkruns.json is the answer for those check runs (a missing file:
     # none). $FAKE_API/change.after holds a python statement that
-    # changes the object p of a read after a write.
+    # changes the object p of a read after a write. Every request body is also kept, one
+    # per line, in $FAKE_API/sent.log. $FAKE_API/events.<n>.json is the list of events of
+    # issue <n> and $FAKE_API/edited.json the last edit of the contract (both may be
+    # missing: none / never edited); fail.events, fail.lastedit and fail.reopen (the PATCH
+    # that opens the pull request again) make those calls fail.
     cat > "$BASE/bin/gh" <<'EOF'
 #!/usr/bin/env python3
-import json, os, sys
+import json, os, re, sys
 api = os.environ["FAKE_API"]
 args = sys.argv[1:]
 with open(os.path.join(api, "calls.log"), "a") as log:
@@ -102,6 +107,13 @@ repo = "repos/example-owner/demo-app"
 url = "https://github.com/example-owner/demo-app/pull/7"
 app = {"login": "demo-factory-bot[bot]", "type": "Bot"}
 
+if args[:3] == ["api", "graphql", "-f"] and args[3].startswith("query=query("):
+    fail_if("lastedit")
+    value = load("edited.json") if os.path.exists(path_of("edited.json")) else None
+    if value == "ERRORS":
+        answer({"data": None, "errors": [{"message": "made-up refusal"}]})
+    answer({"data": {"repository": {"issue": {"lastEditedAt": value}}}})
+
 if args[:3] == ["api", "--method", "GET"] and len(args) == 4:
     wrote = os.path.exists(path_of("sent.json"))
     fail_if("get")
@@ -113,6 +125,13 @@ if args[:3] == ["api", "--method", "GET"] and len(args) == 4:
             sys.stderr.write("gh: Not Found (HTTP 404)\n")
             sys.exit(1)
         answer({"object": {"sha": open(path_of("ref.sha")).read().strip()}})
+    events = re.fullmatch(re.escape(repo) + r"/issues/([0-9]+)/events\?per_page=100&page=([0-9]+)", args[3])
+    if events:
+        fail_if("events")
+        name = "events.%s.json" % events.group(1)
+        items = load(name) if os.path.exists(path_of(name)) else []
+        page = int(events.group(2))
+        answer(items[(page - 1) * 100:page * 100])
     if args[3].startswith(repo + "/commits/") and args[3].endswith("/check-runs?filter=all&per_page=100"):
         fail_if("checkruns")
         if os.path.exists(path_of("checkruns.json")):
@@ -133,7 +152,11 @@ if args[:2] == ["api", "--method"] and args[4:] == ["--input", "-"]:
     method, path = args[2], args[3]
     sent = json.load(sys.stdin)
     save("sent.json", sent)
+    with open(path_of("sent.log"), "a") as log:
+        log.write(json.dumps(sent) + "\n")
     fail_if("write")
+    if sent == {"state": "open"}:
+        fail_if("reopen")
     if (method, path) == ("POST", repo + "/pulls"):
         p = {"number": 7, "html_url": url, "user": app, "title": sent.get("title"), "body": sent.get("body"),
              "draft": sent.get("draft", False),
@@ -214,7 +237,7 @@ retarget_to() { pr_write demo retarget 7 "$1"; }
 # writes — number of write requests the fake gh received
 writes() {
     [ -e "$FAKE_API/calls.log" ] || { echo 0; return; }
-    grep -c -v -- '--method GET' "$FAKE_API/calls.log" || true
+    grep -v -- '--method GET' "$FAKE_API/calls.log" | grep -c -v -- '^api graphql -f query=query(' || true
 }
 
 # stopped <text expected in the message> — exit 1, nothing written
@@ -1565,9 +1588,51 @@ PY
     [ ! -e "$FAKE_API/sent.json" ]
 }
 
-# draft_pull [head sha] — the stored pull request #7: a draft with a node id and the head commit
+# draft_pull [head sha] — the stored pull request #7: a draft with a node id, the head commit
+# of the contract branch of issue #1, approved before the contract check of the head started
+# (and before the statuses of gate_statuses)
 draft_pull() {
-    pull "p['draft'] = True; p['node_id'] = 'PR_kwDOexample7'; p['head'] = {'sha': '${1:-$SHA_A}'}"
+    pull "p['draft'] = True; p['node_id'] = 'PR_kwDOexample7'; p['head'] = {'sha': '${1:-$SHA_A}', 'ref': 'ctr-1-thing'}; p['body'] = 'Closes #1'"
+    events 1 '[lab("2025-12-31T23:00:00Z", 11)]'
+    runs '[run("2025-12-31T23:30:00Z")]'
+}
+
+# events <issue number> <python list expression> — the events of an issue. In the expression:
+# lab(time, id[, actor[, app]]) / unlab(…) add or remove the label 'approved', closed(time,
+# id, actor) closes; OWNER is the approver, APPBOT the GitHub App.
+events() {
+    python3 - "$FAKE_API/events.$1.json" "$2" "$APP" <<'PY'
+import json, sys
+path, expression, app = sys.argv[1:4]
+OWNER = {"login": "example-owner", "type": "User"}
+APPBOT = {"login": app, "type": "Bot"}
+
+def lab(time, ident, actor=OWNER, via=None, event="labeled", label="approved"):
+    return {"event": event, "id": ident, "created_at": time, "actor": actor, "label": {"name": label},
+            "performed_via_github_app": via}
+
+def unlab(time, ident, actor=OWNER):
+    return lab(time, ident, actor, event="unlabeled")
+
+def closed(time, ident, actor):
+    return {"event": "closed", "id": ident, "created_at": time, "actor": actor}
+
+json.dump(eval(expression), open(path, "w"))
+PY
+}
+
+# runs <python list expression> — the check runs of the head commit. run(started_at[, name[, slug]])
+runs() {
+    python3 - "$FAKE_API/checkruns.json" "$1" <<'PY'
+import json, sys
+path, expression = sys.argv[1:3]
+
+def run(started, name="contract", slug="github-actions"):
+    return {"name": name, "started_at": started, "app": {"slug": slug}}
+
+items = eval(expression)
+json.dump({"total_count": len(items), "check_runs": items}, open(path, "w"))
+PY
 }
 
 # gate_statuses <python list expression> — the statuses of the head commit the fake gh answers.
@@ -1612,11 +1677,13 @@ ready_it() { pr_write demo ready 7 "${1:-$SHA_A}"; }
     [ "$output" = "7 $PR_URL ready" ]
     [ -z "$stderr" ]
     [ "$(writes)" -eq 1 ]
-    [ "$(wc -l < "$FAKE_API/calls.log")" -eq 4 ]
+    [ "$(wc -l < "$FAKE_API/calls.log")" -eq 6 ]
     [ "$(sed -n 1p "$FAKE_API/calls.log")" = "api --method GET repos/$REPO_NAME/pulls/7" ]
     [ "$(sed -n 2p "$FAKE_API/calls.log")" = "api --method GET repos/$REPO_NAME/commits/$SHA_A/statuses?per_page=100" ]
-    [ "$(sed -n 3p "$FAKE_API/calls.log")" = "api --method POST graphql --input -" ]
-    [ "$(sed -n 4p "$FAKE_API/calls.log")" = "api --method GET repos/$REPO_NAME/pulls/7" ]
+    [ "$(sed -n 3p "$FAKE_API/calls.log")" = "api --method GET repos/$REPO_NAME/issues/1/events?per_page=100&page=1" ]
+    [ "$(sed -n 4p "$FAKE_API/calls.log")" = "api --method GET repos/$REPO_NAME/commits/$SHA_A/check-runs?filter=all&per_page=100" ]
+    [ "$(sed -n 5p "$FAKE_API/calls.log")" = "api --method POST graphql --input -" ]
+    [ "$(sed -n 6p "$FAKE_API/calls.log")" = "api --method GET repos/$REPO_NAME/pulls/7" ]
     python3 - "$FAKE_API/sent.json" <<'PY'
 import json, sys
 sent = json.load(open(sys.argv[1]))
@@ -1870,6 +1937,357 @@ PY
     : > "$FAKE_API/fail.readback"
     ready_it
     incomplete "failed (exit 1)"
+}
+
+# ── ready: condition K and the age of the pass ───────────────────────────────
+
+K_TEXT="the contract was approved after the last run of the contract check started"
+OLD_PASS_TEXT="the latest pass of the review is older than the approval of the contract"
+
+# at <time of the approval> <time of the start of the contract check> <time of the pass>
+at() {
+    draft_pull
+    gate_statuses "[ci('success', 2, 102), dict(ai('success', 1, 101), created_at='$3')]"
+    events 1 "[lab('$1', 11)]"
+    runs "[run('$2')]"
+}
+
+@test "ready: K holds when the approval is before the start of the contract check" {
+    at 2026-01-01T00:00:00Z 2026-01-01T00:00:01Z 2026-01-01T00:00:02Z
+    ready_it
+    [ "$status" -eq 0 ]
+}
+
+@test "ready: K stops when the approval and the start of the contract check are the same second" {
+    at 2026-01-01T00:00:01Z 2026-01-01T00:00:01Z 2026-01-01T00:00:02Z
+    ready_it
+    stopped "$K_TEXT"
+}
+
+@test "ready: K stops when the contract was approved after the contract check started" {
+    at 2026-01-01T00:00:02Z 2026-01-01T00:00:01Z 2026-01-01T00:00:03Z
+    ready_it
+    stopped "$K_TEXT"
+}
+
+@test "ready: K stops when A or S cannot be read" {
+    draft_pull
+    both_pass
+    events 1 '[]'
+    ready_it
+    stopped "the time of the approval of contract #1 cannot be read"
+    events 1 '[unlab("2025-12-31T23:00:00Z", 11)]'
+    ready_it
+    stopped "the time of the approval of contract #1 cannot be read"
+    events 1 '[lab("yesterday", 11)]'
+    ready_it
+    stopped "the time or the id of an 'approved' event cannot be read"
+    : > "$FAKE_API/fail.events"
+    ready_it
+    stopped "failed (exit 1)"
+    rm -- "${FAKE_API:?}/fail.events"
+    draft_pull
+    for none in '[]' '[run("2025-12-31T23:30:00Z", name="verify")]' '[run("2025-12-31T23:30:00Z", slug="other-app")]'; do
+        runs "$none"
+        ready_it
+        stopped "no run of the contract check"
+    done
+    for broken in None '"yesterday"'; do
+        runs "[run('2025-12-31T23:30:00Z'), run($broken)]"
+        ready_it
+        stopped "the start of a run of the contract check cannot be read"
+    done
+    : > "$FAKE_API/fail.checkruns"
+    ready_it
+    stopped "failed (exit 1)"
+}
+
+@test "ready: K takes the latest labeling, of any case, and the latest run of the contract check" {
+    at 2026-01-01T00:00:00Z 2026-01-01T00:00:01Z 2026-01-01T00:00:09Z
+    events 1 '[lab("2026-01-01T00:00:00Z", 11), lab("2026-01-01T00:00:05Z", 12, label="Approved"), lab("2026-01-01T00:00:06Z", 13, label="light")]'
+    runs '[run("2026-01-01T00:00:01Z"), run("2026-01-01T00:00:08Z", name="verify")]'
+    ready_it
+    stopped "$K_TEXT"
+    runs '[run("2026-01-01T00:00:01Z"), run("2026-01-01T00:00:06Z")]'
+    ready_it
+    [ "$status" -eq 0 ]
+}
+
+@test "ready: the events of the contract are read over more than one page" {
+    draft_pull
+    both_pass
+    events 1 '[lab("2025-12-31T22:00:00Z", n, label="x") for n in range(100)] + [lab("2025-12-31T23:00:00Z", 200)]'
+    ready_it
+    [ "$status" -eq 0 ]
+    grep -q -- 'issues/1/events?per_page=100&page=2' "$FAKE_API/calls.log"
+}
+
+@test "ready: a pass of the review after the approval marks it ready" {
+    at 2026-01-01T00:00:00Z 2026-01-01T00:00:05Z 2026-01-01T00:00:01Z
+    ready_it
+    [ "$status" -eq 0 ]
+}
+
+@test "ready: a pass of the review in the same second as the approval stops" {
+    at 2026-01-01T00:00:01Z 2026-01-01T00:00:05Z 2026-01-01T00:00:01Z
+    ready_it
+    stopped "$OLD_PASS_TEXT"
+}
+
+@test "ready: a pass of the review before the approval stops" {
+    at 2026-01-01T00:00:03Z 2026-01-01T00:00:05Z 2026-01-01T00:00:01Z
+    ready_it
+    stopped "$OLD_PASS_TEXT"
+}
+
+@test "ready: a pass of the review whose time cannot be read stops" {
+    at 2026-01-01T00:00:00Z 2026-01-01T00:00:05Z yesterday
+    ready_it
+    stopped "the time or the id of an 'ai-review' status cannot be read"
+}
+
+@test "ready: a contract approved again after the run of the contract check stops with K" {
+    # the run of the contract check read the old body; the contract was approved again later
+    at 2026-12-14T22:39:24Z 2026-12-14T15:56:02Z 2026-12-14T16:30:00Z
+    ready_it
+    stopped "$K_TEXT"
+}
+
+@test "ready: a description that names no single contract of the branch stops" {
+    draft_pull
+    both_pass
+    for change in "p['body'] = 'nothing'" "p['body'] = 'Closes #2'" "p['body'] = 'Closes #1 and fixes #2'" \
+        "p['body'] = 'closes #1'" "p['head']['ref'] = 'feature/x'"; do
+        pull "p['draft'] = True; p['node_id'] = 'PR_kwDOexample7'; p['head'] = {'sha': '$SHA_A', 'ref': 'ctr-1-thing'}; p['body'] = 'Closes #1'; $change"
+        ready_it
+        stopped "pull request #7"
+    done
+}
+
+# ── recheck: close and reopen ────────────────────────────────────────────────
+
+# open_pull_of_contract [python statement] — an open pull request of contract #1 with an approval
+open_pull_of_contract() {
+    pull "p['draft'] = False; p['head'] = {'sha': '$SHA_A', 'ref': 'ctr-1-thing'}; p['body'] = 'Closes #1'; ${1:-}"
+    events 1 '[lab("2026-01-01T00:00:00Z", 11)]'
+}
+
+recheck_it() { pr_write demo recheck 7 "${1:-$SHA_A}"; }
+
+# sent_log <line>… — the request bodies, in order, and nothing else
+sent_log() {
+    [ "$(cat "$FAKE_API/sent.log")" = "$(printf '%s\n' "$@")" ]
+}
+
+stored() {
+    python3 -c 'import json,sys; p=json.load(open(sys.argv[1])); print(eval(sys.argv[2]))' "$FAKE_API/pull.json" "$1"
+}
+
+@test "recheck: closes and reopens, sends the state only and reads both back" {
+    open_pull_of_contract
+    recheck_it
+    [ "$status" -eq 0 ]
+    [ "$output" = "7 rechecked $SHA_A" ]
+    [ -z "$stderr" ]
+    sent_log '{"state": "closed"}' '{"state": "open"}'
+    [ "$(writes)" -eq 2 ]
+    [ "$(stored 'p["state"], p["body"], p["title"], p["draft"]')" = "('open', 'Closes #1', 'Add a thing', False)" ]
+    diff <(sed 's/query=query(.*}}}/query=Q/' "$FAKE_API/calls.log") - <<EOF
+api --method GET repos/$REPO_NAME/pulls/7
+api --method GET repos/$REPO_NAME/issues/1/events?per_page=100&page=1
+api graphql -f query=Q -f owner=example-owner -f repo=demo-app -F number=1
+api --method PATCH repos/$REPO_NAME/pulls/7 --input -
+api --method GET repos/$REPO_NAME/pulls/7
+api --method PATCH repos/$REPO_NAME/pulls/7 --input -
+api --method GET repos/$REPO_NAME/pulls/7
+EOF
+}
+
+@test "recheck: a draft stays a draft" {
+    open_pull_of_contract "p['draft'] = True"
+    recheck_it
+    [ "$status" -eq 0 ]
+    [ "$(stored 'p["draft"]')" = "True" ]
+}
+
+@test "recheck: a close that does not show when read back stops before the reopening" {
+    open_pull_of_contract
+    printf 'p["state"] = "open"\n' > "$FAKE_API/change.after"
+    recheck_it
+    [ "$status" -eq 1 ]
+    [ -z "$output" ]
+    [[ "$stderr" == *"not as expected: state"* ]]
+    [[ "$stderr" == *"may be left closed"* ]]
+    sent_log '{"state": "closed"}'
+}
+
+@test "recheck: a failed close says so and does not reopen" {
+    open_pull_of_contract
+    : > "$FAKE_API/fail.write"
+    recheck_it
+    [ "$status" -eq 1 ]
+    [[ "$stderr" == *"the write may have been made"* ]]
+    [ "$(writes)" -eq 1 ]
+}
+
+@test "recheck: a reopening that fails says that the pull request is left closed, and a second run only reopens" {
+    open_pull_of_contract
+    : > "$FAKE_API/fail.reopen"
+    recheck_it
+    [ "$status" -eq 1 ]
+    [ -z "$output" ]
+    [[ "$stderr" == *"pull request #7 is left closed"* ]]
+    [ "$(printf '%s\n' "$stderr" | wc -l)" -eq 1 ]
+    [ "$(stored 'p["state"]')" = "closed" ]
+
+    rm -- "${FAKE_API:?}/fail.reopen" "${FAKE_API:?}/sent.log" "${FAKE_API:?}/sent.json"
+    events 7 '[closed("2026-01-02T00:00:00Z", 21, APPBOT)]'
+    recheck_it
+    [ "$status" -eq 0 ]
+    [ "$output" = "7 rechecked $SHA_A" ]
+    sent_log '{"state": "open"}'
+}
+
+@test "recheck: a pull request that is still closed when read back after the reopening is left closed" {
+    open_pull_of_contract
+    printf 'p["state"] = "closed"\n' > "$FAKE_API/change.after"
+    recheck_it
+    [ "$status" -eq 1 ]
+    [[ "$stderr" == *"pull request #7 is left closed"* ]]
+    sent_log '{"state": "closed"}' '{"state": "open"}'
+}
+
+@test "recheck: a head, draft flag or author that changed over the reopening fails" {
+    for pair in 'head sha|p["head"] = {"sha": "e" * 40}' 'draft|p["draft"] = True' \
+        'author|p["user"] = {"login": "example-owner", "type": "User"}'; do
+        open_pull_of_contract
+        printf 'if p["state"] == "open": %s\n' "${pair#*|}" > "$FAKE_API/change.after"
+        rm -f -- "${FAKE_API:?}/sent.log" "${FAKE_API:?}/sent.json"
+        recheck_it
+        [ "$status" -eq 1 ]
+        [ -z "$output" ]
+        [[ "$stderr" == *"not as expected: ${pair%%|*}"* ]]
+        sent_log '{"state": "closed"}' '{"state": "open"}'
+    done
+}
+
+@test "recheck: a closed pull request is taken only when the App closed it last" {
+    open_pull_of_contract "p['state'] = 'closed'"
+    for closings in '[]' '[closed("2026-01-02T00:00:00Z", 21, OWNER)]' \
+        '[closed("2026-01-02T00:00:00Z", 21, APPBOT), closed("2026-01-03T00:00:00Z", 22, OWNER)]' \
+        '[closed("2026-01-02T00:00:00Z", 21, {"login": "other-bot[bot]", "type": "Bot"})]' \
+        '[closed("2026-01-02T00:00:00Z", 21, None)]'; do
+        events 7 "$closings"
+        recheck_it
+        stopped "was not closed last by"
+    done
+}
+
+@test "recheck: a closed pull request that is merged stops" {
+    open_pull_of_contract "p['state'] = 'closed'; p['merged'] = True"
+    events 7 '[closed("2026-01-02T00:00:00Z", 21, APPBOT)]'
+    recheck_it
+    stopped "is merged"
+}
+
+@test "recheck: a closed pull request with an approval that no longer stands stays closed" {
+    open_pull_of_contract "p['state'] = 'closed'"
+    events 7 '[closed("2026-01-02T00:00:00Z", 21, APPBOT)]'
+    events 1 '[lab("2026-01-01T00:00:00Z", 11), unlab("2026-01-01T00:00:01Z", 12)]'
+    recheck_it
+    stopped "was removed after it was last added"
+}
+
+@test "recheck: the approval must be the latest labeling, by the approver, not through an App" {
+    open_pull_of_contract
+    events 1 '[]'
+    recheck_it
+    stopped "no event shows who approved"
+    events 1 '[lab("2026-01-01T00:00:00Z", 11), unlab("2026-01-01T00:00:01Z", 12)]'
+    recheck_it
+    stopped "was removed after it was last added"
+    for actor in APPBOT '{"login": "someone", "type": "User"}' '{"login": "example-owner", "type": "Bot"}' None; do
+        events 1 "[lab('2026-01-01T00:00:00Z', 11, $actor)]"
+        recheck_it
+        stopped "was not added by the approver"
+    done
+    events 1 '[lab("2026-01-01T00:00:00Z", 11, via={"slug": "x"})]'
+    recheck_it
+    stopped "added through a GitHub App"
+    events 1 '[{k: v for k, v in lab("2026-01-01T00:00:00Z", 11).items() if k != "performed_via_github_app"}]'
+    recheck_it
+    stopped "added through a GitHub App"
+}
+
+@test "recheck: a contract edited at or after its approval stops" {
+    open_pull_of_contract
+    for edited in '"2026-01-01T00:00:00Z"' '"2026-01-01T00:00:01Z"'; do
+        printf '%s' "$edited" > "$FAKE_API/edited.json"
+        recheck_it
+        stopped "was edited after it was approved"
+    done
+    for broken in '"yesterday"' '7' '"ERRORS"'; do
+        printf '%s' "$broken" > "$FAKE_API/edited.json"
+        recheck_it
+        stopped "the last edit of issue #1"
+    done
+    : > "$FAKE_API/fail.lastedit"
+    recheck_it
+    stopped "failed (exit 1)"
+}
+
+@test "recheck: a contract edited before its approval passes" {
+    open_pull_of_contract
+    printf '"2025-12-31T23:59:59Z"' > "$FAKE_API/edited.json"
+    recheck_it
+    [ "$status" -eq 0 ]
+}
+
+@test "recheck: a pull request that the App did not open stops" {
+    open_pull_of_contract "p['user'] = {'login': 'someone', 'type': 'User'}"
+    recheck_it
+    stopped "was not opened by"
+}
+
+@test "recheck: a head branch that is not a contract branch stops" {
+    open_pull_of_contract "p['head']['ref'] = 'feature/x'"
+    recheck_it
+    stopped "is not a contract branch"
+}
+
+@test "recheck: a description that names another contract stops" {
+    open_pull_of_contract "p['body'] = 'Closes #2'"
+    recheck_it
+    stopped "name different contracts"
+}
+
+@test "recheck: a head that is not the sha given stops" {
+    open_pull_of_contract
+    recheck_it "$SHA_B"
+    stopped "is not the sha given"
+}
+
+@test "recheck: a pull request whose draft state is not said stops" {
+    open_pull_of_contract "del p['draft']"
+    recheck_it
+    stopped "does not say whether it is a draft"
+}
+
+@test "recheck: a project without an approver stops before GitHub is read" {
+    sed -i '/approver:/d' "$BASE/projects.yaml"
+    recheck_it
+    stopped "no usable 'approver'"
+    [ ! -e "$FAKE_API/calls.log" ]
+}
+
+@test "recheck: a wrong command line is exit 2 and nothing is called" {
+    pr_write demo recheck 7
+    wrong_usage "recheck takes 2 arguments (found 1)"
+    pr_write demo recheck 7 abc123
+    wrong_usage "the head sha must be the 40 lower case hexadecimal characters"
+    pr_write demo recheck 7 "$SHA_A" --after-ci
+    wrong_usage "may follow the last argument of edit-body only"
+    [[ "$stderr" == *"pr-write <project_id> recheck <PR number> <head sha>"* ]]
 }
 
 @test "the usage and the list of commands name ready" {
