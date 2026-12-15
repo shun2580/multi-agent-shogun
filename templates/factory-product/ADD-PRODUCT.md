@@ -415,6 +415,8 @@ App `shun2580-factory-reviewer` で 2-1 と同じ手。installation の ID が�
 1. 新しい repo の Settings → 「Code, planning, and automation」の下の Rulesets → Rulesets〔S2〕
 2. 「New ruleset」の開き → 「Import a ruleset」→ JSON を開く → 中身を確かめて「Create」〔S2〕
 
+GitHub が本人確認(sudo モード)を求めたら、スマホの GitHub Mobile で承認できる(2026-12-15 に実に通った)。
+
 画面の値を JSON と突き合わせる。公式は、読み込んだ物が Active になるか否かを書いていない〔S2〕。
 
 | 画面の項目 | 期待 | JSON の鍵 |
