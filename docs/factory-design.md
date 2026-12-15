@@ -234,6 +234,30 @@ PR の head で取れぬ証し(マージの後・schedule でしか出ぬ物)は
 
 製品の repo への写し(issue form・rerun-verify.sh)は後の契約で流す(cmd_462)。
 
+`verify: test` の基準の evidence は、試験の全ログを求めない。決まった 1 つの絞りの呼びと、その呼びが出す物の全てと、head の commit id にする(cmd_464・将軍の決め 2026-12-15・軍師 analysis_464evid)。残す行は 6 つ。
+- 上位の試験ごとの結果の行(名指しの有無を問わぬ)
+- 落ちた・飛ばした下位の試験の行
+- package ごとの行
+- panic の行
+- `go test` の終了コード
+- 全ての深さの結果の数の行
+
+照らし方は次のとおり。
+- 基準が名指した試験と、名指しの無い試験(新しい試験・前の契約の試験)は、上位の行で見る。
+- SKIP・FAIL は、行が無いことと数の 0 で見る。
+- 下位の試験の例の集まりは、差分の試験の code で見る。
+
+PR の本文と契約を次の job へ渡す 100,000 byte の枠(`contract-of-pr.sh` の出力)は替えない(枠を広げれば、審へ渡す量の守りを緩める)。
+Go の製品の evidence の項は、下の字のまま写す(基準の名だけ替える)。他の言語の製品は、同じ 6 つを残す呼びを、その製品の初めの契約で定める。
+審が下位の行の欠けで判じかねたら、契約を改めず、PR の本文で証しを足す(上の三照らしの「字は満たすが証しが足りぬ」型)。
+
+```yaml
+evidence:
+  - |-
+    For the test criteria C4, C5, C6 and C7: the commit id of the head commit, the command below run on a checkout of that commit, and all that it prints, unedited. From the output of go test -count=1 -v ./... it keeps only the result line of each top-level test, the result line of a subtest that failed or was skipped, the line of each package, a panic, the exit status of go test and the count of the results at every level; each test that the rules of C4 to C7 name has its own --- PASS line there.
+    (GOTOOLCHAIN=local GOPROXY=off go test -count=1 -v ./... 2>&1; echo "go test exit: $?") | awk '/^ *--- PASS: /{p++} /^ *--- FAIL: /{f++} /^ *--- SKIP: /{s++} /^--- /{t++} /^--- (PASS|FAIL|SKIP): |^ +--- (FAIL|SKIP): |^(ok|FAIL|[?])([ \t]|$)|^panic: |^go test exit: /{print} END{printf "tests: %d top-level; at every level %d passed, %d failed, %d skipped\n", t, p, f, s}'
+```
+
 ### `verify: command` の打ち直し(2026-12-09 改め・cmd_430・殿の決め factory115 ④)
 
 契約の `verify: command` の基準を、製品の CI が PR の head で打ち直し、本文に貼られた出力と照らす。貼った出力の偽り(打っておらぬ出力・別の head の出力)を機械で落とすため。設計は軍師の `queue/reports/cmd430_verify_rerun_design.md`。
@@ -258,7 +282,7 @@ PR の head で取れぬ証し(マージの後・schedule でしか出ぬ物)は
 - **本文を直してから push する順**: 新しい commit を手元で作り、`--emit` でその head の塊を作り、`pr-write edit-body` で本文を替え、それから push する(`synchronize` の走りが替えた本文を API で読む)。CI は本文の直しだけでは走らぬ(`pull_request` の既定。`edited` を足すと審の照らしの縛りに触れる)ため。`pr-write edit-body` は、塊を替え、かつ新しい塊の `head=` が今の head のままの本文を拒み、`open` は塊の `head=` が開く枝の head と違えば拒む。`file-contract` と `pr-write edit-issue-body` は、起票と差し替えの前に欄を検め(`rerun-verify.sh --lint-contract`)、欄の欠けた契約を書かぬ
 - **自動マージの判じ C3 の締め**(`scripts/factory/dark-judge`): ① 基準に `rerun` の欄が 1 つでもある契約は not_dark(貼りを機械で照らせぬため)。② 本文の塊の `head=` が全て PR の今の head でなければ not_dark(読めぬ塊も)。③ 本文の最後の直しの刻(`lastEditedAt`)が、head の `ci` の check run の開始より後(同じ秒を含む)なら not_dark(CI が緑の後に、`head=` を据えたまま塊の字だけを替える直しを塞ぐ。cmd_430 の 430j で入った。正本は `dark-judge` の字)。どれも締める向きだけ。人のマージは `instructions/karo.md` の項 27 の (v) が ② と同じ照らしをする
 - **自動マージの判じ C4 の締め**(`scripts/factory/dark-judge`・2026-12-15・journal S-106): 承認の後に契約が動いておらぬことの 2 つの止め(編集・コメント)に、条件 K を足す。契約の承認が head の `contract` の check run の開始より後(同じ秒を含む)なら not_dark、読めぬ・該当の check run が無い時も通さぬ。条件の数と名は増やさぬ。定めは下の「承認を付け直した後の照らし直し」の項。
-- **雛形の PR の型の注(`verify: test` の基準・2026-12-10 cmd_445・将軍の決め)**: 注は「確かめておらぬ基準は fail」と書く一方、自動マージの判じ C3 は「本文は CI の前に完成させよ」を求める。ゆえに `verify: test` の基準は、CI の前の本文では永久に pass にできなかった(cmd_442 の PR #64)。雛形 `.github/pull_request_template.md` の注に 1 項を足し、`verify: test` の基準の result は **head の commit の写しでの手元の走りの証し(打った字・出力・その commit id)**で pass / fail を書くことにした。CI の `test` の成否は必須の検査が強いので本文に書かず、CI の後に本文を直さぬ。審の観点表(`docs/review-checklist.md`)の C5 にも同じ読みを 1 文足した(証しは head の commit のもの・CI の結果が本文に無いことを否の理由にせぬ。観点は緩めておらぬ)。製品の写し(peak-sim・portforio-v2)は今の雛形と同じ字で、写すかの判じは別に行う。
+- **雛形の PR の型の注(`verify: test` の基準・2026-12-10 cmd_445・将軍の決め)**: 注は「確かめておらぬ基準は fail」と書く一方、自動マージの判じ C3 は「本文は CI の前に完成させよ」を求める。ゆえに `verify: test` の基準は、CI の前の本文では永久に pass にできなかった(cmd_442 の PR #64)。雛形 `.github/pull_request_template.md` の注に 1 項を足し、`verify: test` の基準の result は **head の commit の写しでの手元の走りの証し(打った字・出力・その commit id)**で pass / fail を書くことにした。CI の `test` の成否は必須の検査が強いので本文に書かず、CI の後に本文を直さぬ。審の観点表(`docs/review-checklist.md`)の C5 にも同じ読みを 1 文足した(証しは head の commit のもの・CI の結果が本文に無いことを否の理由にせぬ。観点は緩めておらぬ)。打った字は、契約の evidence が呼びを名指す時はその字のまま打ち、出力はその呼びが出す物を全て貼る(試験の全ログを貼らぬ。雛形の注にも 1 文を足した。cmd_464)。製品の写し(peak-sim・portforio-v2)は今の雛形と同じ字で、写すかの判じは別に行う。
 - **`pr-write edit-body` は head の検査が走り始めた後は止まる・ただし `--before-push` の道がある**(cmd_445・足軽1 の 445a・445a2 で `--before-push` を足した): 本文を直すと C3 が ng になる(`lastEditedAt` が head の `ci` の開始より後になる)ゆえ、旗なしの `edit-body` は、PR の今の head の検査が走り始めておれば止める(push の後の本文の直しを止める)。止めを通す道は 2 つ。**(a) `--before-push <新しい head の 40 字>`**: その sha が今の head と違い、本文の `verify-output` の塊の `head=` が全てその sha なら、止めを飛ばして書き、次に push せよの NOTE を出す(正しい道=新しい commit → `--emit` → `edit-body --before-push` → push。新しい head の検査は push の後に走るので、書く時に C3 は崩れぬ)。**(b) `--after-ci`**: 人がマージする PR で、走りの後に書く道(自動マージにならぬ WARNING を出す)。2 つの旗の同時は終了 2。字の注意でなく、道具と雛形で塞ぐ。正確な字は `scripts/factory/pr-write` の頭の注を正とする。
 - **守り**: 必須の検査(`ci`・`security`・`ai-review`・`ci-attest`)・ルールセット・App の権・hook・deny・push の通し条件は替えぬ。足すのは 1 つの job の読みの権だけで、PR の head の code は今も `test.sh` で CI の中で打たれており、契約の字を打つことで CI の中でできることは増えぬ。ゆえに 6 つの 3 に当たらず、殿へ上げぬ(journal の同日の DECISION 行)。製品への写しの PR は CODEOWNERS(`/.github/`・`/scripts/ci/`)の持ち主の承認を経る(今までの道)
 - **観点表の A06 の行(2026-12-10 cmd_438・殿の命 factory138 の念)**: 雛形の製品の節の A06 の行に、`verify` の job を受ける CI の文(7 つの条件。portforio-v2 の契約で入れた字・サイト固有の頭の 1 文だけ `TODO(product)`)を書き込んだ。既にある製品へ後から写す時は、**写しの契約より前に**この行を main へ入れる契約を立てる(審は base の観点表しか読まぬ=`reviewer-interface.md` §3-3。写しの PR の中で足しても、その PR の審は古い行で `cannot decide` になり `ai-review` が failure のまま)。写しの PR を開いた後に main が進んだら、取り込みの push の後に `pulls/<番号>` の `.base.sha` が新しい main かを GET で確かめ、古ければ `request-review` を呼ばぬ(手順は `templates/factory-product/ADD-PRODUCT.md` の観点表の節。出どころ `queue/reports/cmd436_a06_analysis.md` §4)。
