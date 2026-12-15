@@ -1677,13 +1677,14 @@ ready_it() { pr_write demo ready 7 "${1:-$SHA_A}"; }
     [ "$output" = "7 $PR_URL ready" ]
     [ -z "$stderr" ]
     [ "$(writes)" -eq 1 ]
-    [ "$(wc -l < "$FAKE_API/calls.log")" -eq 6 ]
+    [ "$(wc -l < "$FAKE_API/calls.log")" -eq 7 ]
     [ "$(sed -n 1p "$FAKE_API/calls.log")" = "api --method GET repos/$REPO_NAME/pulls/7" ]
     [ "$(sed -n 2p "$FAKE_API/calls.log")" = "api --method GET repos/$REPO_NAME/commits/$SHA_A/statuses?per_page=100" ]
     [ "$(sed -n 3p "$FAKE_API/calls.log")" = "api --method GET repos/$REPO_NAME/issues/1/events?per_page=100&page=1" ]
-    [ "$(sed -n 4p "$FAKE_API/calls.log")" = "api --method GET repos/$REPO_NAME/commits/$SHA_A/check-runs?filter=all&per_page=100" ]
-    [ "$(sed -n 5p "$FAKE_API/calls.log")" = "api --method POST graphql --input -" ]
-    [ "$(sed -n 6p "$FAKE_API/calls.log")" = "api --method GET repos/$REPO_NAME/pulls/7" ]
+    [[ "$(sed -n 4p "$FAKE_API/calls.log")" == "api graphql -f query=query("*"lastEditedAt"*"number=1" ]]
+    [ "$(sed -n 5p "$FAKE_API/calls.log")" = "api --method GET repos/$REPO_NAME/commits/$SHA_A/check-runs?filter=all&per_page=100" ]
+    [ "$(sed -n 6p "$FAKE_API/calls.log")" = "api --method POST graphql --input -" ]
+    [ "$(sed -n 7p "$FAKE_API/calls.log")" = "api --method GET repos/$REPO_NAME/pulls/7" ]
     python3 - "$FAKE_API/sent.json" <<'PY'
 import json, sys
 sent = json.load(open(sys.argv[1]))
@@ -1888,6 +1889,13 @@ PY
     wrong_usage "may follow the last argument of edit-body only"
 }
 
+@test "ready: a project without an approver stops before GitHub is read" {
+    sed -i '/approver:/d' "$BASE/projects.yaml"
+    ready_it
+    stopped "no usable 'approver'"
+    [ ! -e "$FAKE_API/calls.log" ]
+}
+
 @test "ready: a project that is not a factory project stops" {
     pr_write plain ready 7 "$SHA_A"
     stopped "is not a factory project"
@@ -1975,10 +1983,10 @@ at() {
     both_pass
     events 1 '[]'
     ready_it
-    stopped "the time of the approval of contract #1 cannot be read"
+    stopped "no event shows who approved contract #1"
     events 1 '[unlab("2025-12-31T23:00:00Z", 11)]'
     ready_it
-    stopped "the time of the approval of contract #1 cannot be read"
+    stopped "was removed after it was last added"
     events 1 '[lab("yesterday", 11)]'
     ready_it
     stopped "the time or the id of an 'approved' event cannot be read"
@@ -2051,6 +2059,47 @@ at() {
     at 2026-12-14T22:39:24Z 2026-12-14T15:56:02Z 2026-12-14T16:30:00Z
     ready_it
     stopped "$K_TEXT"
+}
+
+# approved, checked and reviewed in this order: ready passes unless the approval no longer stands
+approved_checked_reviewed() {
+    at 2026-12-14T15:37:00Z 2026-12-14T15:56:00Z 2026-12-14T16:07:00Z
+}
+
+@test "ready: an approval removed after the check and the review stops before the contract is approved again" {
+    approved_checked_reviewed
+    events 1 '[lab("2026-12-14T15:37:00Z", 11), unlab("2026-12-14T16:23:00Z", 12, APPBOT)]'
+    printf '"2026-12-14T16:23:01Z"' > "$FAKE_API/edited.json"
+    ready_it
+    stopped "the approval of contract #1 was removed after it was last added"
+}
+
+@test "ready: a latest 'approved' event that is unlabeled stops" {
+    approved_checked_reviewed
+    events 1 '[lab("2026-12-14T15:37:00Z", 11), unlab("2026-12-14T16:23:00Z", 12)]'
+    ready_it
+    stopped "was removed after it was last added"
+}
+
+@test "ready: an approval that the approver did not add stops" {
+    approved_checked_reviewed
+    events 1 '[lab("2026-12-14T15:37:00Z", 11, {"login": "someone", "type": "User"})]'
+    ready_it
+    stopped "was not added by the approver"
+}
+
+@test "ready: an approval added through a GitHub App stops" {
+    approved_checked_reviewed
+    events 1 '[lab("2026-12-14T15:37:00Z", 11, via={"slug": "x"})]'
+    ready_it
+    stopped "added through a GitHub App"
+}
+
+@test "ready: a contract edited after its approval stops" {
+    approved_checked_reviewed
+    printf '"2026-12-14T16:23:00Z"' > "$FAKE_API/edited.json"
+    ready_it
+    stopped "was edited after it was approved"
 }
 
 @test "ready: a description that names no single contract of the branch stops" {

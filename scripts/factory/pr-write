@@ -89,9 +89,12 @@ Usage: pr-write <project_id> open <head branch> <title file> <body file> [--base
                   request still cannot be merged as dark);
                4. the statuses of that head hold at least one 'ci-attest' and every one
                   of them is a success;
-               5. the contract was approved before the last run of the contract check
+               5. the approval of the contract stands: the latest 'approved' event of the
+                  contract issue is 'labeled', made by the 'approver' of the registry (a
+                  User, not through a GitHub App), and the issue was last edited before it;
+               6. that approval was given before the last run of the contract check
                   started (condition K below);
-               6. the latest 'ai-review' (a pass, see 3) was written after that
+               7. the latest 'ai-review' (a pass, see 3) was written after that
                   approval (strictly: the same second stops).
              After the write the pull request is read back: it must show draft false and
              the same head sha (marking it ready does not change the head, so the checks
@@ -942,9 +945,10 @@ def last_edited(project_id, owner, repo, issue):
     return value
 
 
-def check_approval_of_recheck(project_id, owner, repo, approver, issue):
+def standing_approval(project_id, owner, repo, approver, issue):
     """Stop unless the approval of the contract stands: the latest 'approved' event is a labeling by
-    the approver, and the body of the contract was not edited since."""
+    the approver, and the body of the contract was not edited since (ready and recheck).
+    Return the time of that labeling (A of condition K)."""
     history = approval_events(project_id, owner, repo, issue)
     if not history:
         raise Stop("no event shows who approved contract #%d" % issue)
@@ -960,16 +964,7 @@ def check_approval_of_recheck(project_id, owner, repo, approver, issue):
     # one second is the finest time that is known, so the same second stops too
     if edited is not None and edited >= approved_at:
         raise Stop("contract #%d was edited after it was approved: it has to be approved again" % issue)
-
-
-def approval_time(project_id, owner, repo, issue):
-    """A of condition K: the time of the latest labeling with 'approved'."""
-    labeled = [key for key, event in approval_events(project_id, owner, repo, issue)
-               if event.get("event") == "labeled"]
-    if not labeled:
-        raise Stop("the time of the approval of contract #%d cannot be read: no event adds the label '%s'"
-                   % (issue, APPROVED_LABEL))
-    return max(labeled)[0]
+    return approved_at
 
 
 def contract_check_started(project_id, owner, repo, head_sha):
@@ -1039,7 +1034,7 @@ def check_gate_statuses(project_id, owner, repo, head_sha):
     return latest
 
 
-def ready_pull(project_id, owner, repo, app_login, number, head_sha):
+def ready_pull(project_id, owner, repo, app_login, approver, number, head_sha):
     pull, url = check_target(project_id, owner, repo, number, app_login)
     if pull.get("draft") is not True:
         raise Stop("pull request #%d is not a draft (or the response does not say that it is)" % number)
@@ -1053,7 +1048,7 @@ def ready_pull(project_id, owner, repo, app_login, number, head_sha):
         raise Stop("the response for pull request #%d has no usable node id" % number)
     latest = check_gate_statuses(project_id, owner, repo, head_sha)
     issue = contract_number_of(pull, number)
-    approved_at = approval_time(project_id, owner, repo, issue)
+    approved_at = standing_approval(project_id, owner, repo, approver, issue)
     # times of one fixed form sort as text; the same second is no pass
     if not approved_at < contract_check_started(project_id, owner, repo, head_sha):
         raise Stop(APPROVED_BEFORE_CHECK)
@@ -1110,7 +1105,7 @@ def recheck(project_id, owner, repo, app_login, approver, number, head_sha):
     if not isinstance(draft, bool):
         raise Stop("the response for pull request #%d does not say whether it is a draft" % number)
     issue = contract_number_of(pull, number)
-    check_approval_of_recheck(project_id, owner, repo, approver, issue)
+    standing_approval(project_id, owner, repo, approver, issue)
 
     path = "repos/%s/%s/pulls/%d" % (owner, repo, number)
     if not was_closed:
@@ -1321,7 +1316,7 @@ def pr_write(project_id, command, arguments):
     if command == "edit-issue-body":
         return edit_issue_body(project_id, owner, repo, app_login, *arguments)
     if command == "ready":
-        return ready_pull(project_id, owner, repo, app_login, *arguments)
+        return ready_pull(project_id, owner, repo, app_login, load_approver(registry, project_id), *arguments)
     if command == "recheck":
         return recheck(project_id, owner, repo, app_login, load_approver(registry, project_id), *arguments)
     return edit_body(project_id, owner, repo, app_login, *arguments)
