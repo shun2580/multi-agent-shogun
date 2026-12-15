@@ -87,6 +87,8 @@ STATUS_CONTEXT = "ai-review"
 ATTEST_CONTEXT = "ci-attest"
 PASS_DESCRIPTION = "AI review: pass"
 CI_CHECK_NAMES = ("ci", "security")
+CONTRACT_CHECK_NAME = "contract"
+CONTRACT_CHECK_APP = "github-actions"
 CONTRACT_LABEL = "contract"
 APPROVED_LABEL = "approved"
 BLOCKING_LABELS = ("light", "escalated")
@@ -1054,6 +1056,25 @@ class Judge:
         for comment in self.get_list("issues/%d/comments" % self.contract_number()):
             if need_time(comment, "created_at") > approved_at:
                 raise Ng("the contract has a comment after the approval")
+        self.approved_before_the_contract_check(approved_at)
+
+    def approved_before_the_contract_check(self, approved_at):
+        """The contract check of the head started after the last approval.
+
+        The check 'contract' of the CI reads the approval when it runs and is not run again by
+        a new approval, so a green run of before the approval checked another contract. The
+        start of the latest run of that name by GitHub Actions on the head must be later than the
+        approval. A missing run, or a start that cannot be read, is no pass.
+        """
+        started = []
+        for run in self.check_runs(self.head_sha()):
+            if need(run, "name", str) == CONTRACT_CHECK_NAME and need(need(run, "app", dict), "slug", str) == CONTRACT_CHECK_APP:
+                started.append(need_time(run, "started_at"))
+        if not started:
+            raise Unread("the head has no start time of a run of the contract check")
+        # one second is the finest time that is known, so the same second is no pass either
+        if approved_at >= max(started):
+            raise Ng("the contract was approved after the last run of the contract check started")
 
     def check_C5(self):
         # the field alone decides, whatever it holds: what it lists is read after the merge,

@@ -740,11 +740,11 @@ EOF
     breaks ng C3 'b(PULLQUERY)["data"]["repository"]["pullRequest"]["lastEditedAt"] = "2026-01-01T00:01:30Z"'
     # a later run of the CI that read the changed description is the one that counts
     reset_github
-    mut 'b(PULLQUERY)["data"]["repository"]["pullRequest"]["lastEditedAt"] = "2026-01-01T00:01:40Z"; b(RUNS)["check_runs"].append({"name": "ci", "status": "completed", "conclusion": "success", "started_at": "2026-01-01T00:01:50Z", "app": {"id": 333}}); b(RUNS)["total_count"] = 3'
+    mut 'b(PULLQUERY)["data"]["repository"]["pullRequest"]["lastEditedAt"] = "2026-01-01T00:01:40Z"; b(RUNS)["check_runs"].append({"name": "ci", "status": "completed", "conclusion": "success", "started_at": "2026-01-01T00:01:50Z", "app": {"id": 333}}); b(RUNS)["total_count"] = 4'
     judge
     expect exact dark
     # a run of the same name by another app does not count
-    breaks ng C3 'b(PULLQUERY)["data"]["repository"]["pullRequest"]["lastEditedAt"] = "2026-01-01T00:01:40Z"; b(RUNS)["check_runs"].append({"name": "ci", "status": "completed", "conclusion": "success", "started_at": "2026-01-01T00:01:50Z", "app": {"id": 9}}); b(RUNS)["total_count"] = 3'
+    breaks ng C3 'b(PULLQUERY)["data"]["repository"]["pullRequest"]["lastEditedAt"] = "2026-01-01T00:01:40Z"; b(RUNS)["check_runs"].append({"name": "ci", "status": "completed", "conclusion": "success", "started_at": "2026-01-01T00:01:50Z", "app": {"id": 9}}); b(RUNS)["total_count"] = 4'
 }
 
 @test "C3: a description changed before the last run of the CI is judged as before" {
@@ -784,6 +784,53 @@ EOF
     mut 'b(QUERY)["data"]["repository"]["issue"]["lastEditedAt"] = None; b(NOTES).append({"id": 1, "created_at": "2026-01-01T00:00:03Z"})'
     judge
     expect exact dark
+}
+
+# the times of a contract approved again after the run of the contract check: the check
+# started at 15:56:02, the approval was removed and added again at 22:39:24
+REAPPROVED='b(RUNS)["check_runs"][2]["started_at"] = "2026-12-14T15:56:02Z"; b(EVENTS).extend([{"id": 13, "event": "unlabeled", "created_at": "2026-12-14T22:39:00Z", "label": {"name": "approved"}}, {"id": 14, "event": "labeled", "created_at": "2026-12-14T22:39:24Z", "label": {"name": "approved"}, "actor": {"login": "example-approver", "type": "User"}, "performed_via_github_app": None}])'
+
+# contract_run <started_at> — one more run of the contract check on the head
+contract_run() {
+    printf 'b(RUNS)["check_runs"].append({"name": "contract", "status": "completed", "conclusion": "success", "started_at": "%s", "app": {"id": 333, "slug": "github-actions"}}); b(RUNS)["total_count"] = 4' "$1"
+}
+
+@test "C4: an approval after the start of the last run of the contract check is never dark" {
+    reset_github
+    mut "$REAPPROVED"
+    judge
+    expect exact not_dark C4=ng
+    [[ "$output" == *"the contract was approved after the last run of the contract check started"* ]]
+    # a label of another case is the same label
+    breaks ng C4 "$REAPPROVED"'; b(EVENTS)[-1]["label"]["name"] = "Approved"'
+}
+
+@test "C4: a run of the contract check started after the last approval is dark again" {
+    reset_github
+    mut "$REAPPROVED; $(contract_run 2026-12-14T22:41:00Z)"
+    judge
+    expect exact dark
+    # the latest start counts, whatever the order of the runs
+    reset_github
+    mut "$REAPPROVED; $(contract_run 2026-12-14T22:39:25Z)"'; b(RUNS)["check_runs"].reverse()'
+    judge
+    expect exact dark
+}
+
+@test "C4: the approval and the start of the contract check in the same second is no pass" {
+    breaks ng C4 'b(RUNS)["check_runs"][2]["started_at"] = "2026-01-01T00:00:05Z"'
+    breaks ng C4 "$REAPPROVED; $(contract_run 2026-12-14T22:39:24Z)"
+}
+
+@test "C4: no readable start of a run of the contract check is no pass" {
+    breaks unreadable C4 'b(RUNS)["check_runs"].pop(2); b(RUNS)["total_count"] = 2'
+    breaks unreadable C4 'b(RUNS)["check_runs"][2]["name"] = "lint"'
+    breaks unreadable C4 'b(RUNS)["check_runs"][2]["app"]["slug"] = "other-app"'
+    breaks unreadable C4 'del b(RUNS)["check_runs"][2]["app"]["slug"]'
+    breaks unreadable C4 'del b(RUNS)["check_runs"][2]["started_at"]'
+    breaks unreadable C4 'b(RUNS)["check_runs"][2]["started_at"] = None'
+    breaks unreadable C4 'b(RUNS)["check_runs"][2]["started_at"] = "yesterday"'
+    breaks unreadable C4 'r[RUNS] = {"exit": 1}'
 }
 
 # ----------------------------------------------------------------------- files
@@ -890,11 +937,11 @@ EOF
     breaks ng S1 'b(RUNS)["check_runs"][0]["conclusion"] = "skipped"'
     breaks ng S1 'b(RUNS)["check_runs"][0]["conclusion"] = "neutral"'
     breaks ng S1 'b(RUNS)["check_runs"][0].update(status="in_progress", conclusion=None)'
-    breaks ng S1 'b(RUNS)["check_runs"].append({"name": "ci", "status": "completed", "conclusion": "failure", "app": {"id": 9}}); b(RUNS)["total_count"] = 3'
-    breaks ng S1 'b(RUNS)["check_runs"].pop(1); b(RUNS)["total_count"] = 1'
+    breaks ng S1 'b(RUNS)["check_runs"].append({"name": "ci", "status": "completed", "conclusion": "failure", "app": {"id": 9}}); b(RUNS)["total_count"] = 4'
+    breaks ng S1 'b(RUNS)["check_runs"].pop(1); b(RUNS)["total_count"] = 2'
     breaks ng S1 'b(RUNS)["check_runs"][0]["app"]["id"] = 9'
     breaks ng S1 'b(RUNS).update(total_count=0, check_runs=[])'
-    breaks unreadable S1 'b(RUNS)["total_count"] = 3'
+    breaks unreadable S1 'b(RUNS)["total_count"] = 4'
     breaks unreadable S1 'r[RUNS]["endless"] = True'
     breaks unreadable S1 'r[RUNS] = {"exit": 1}'
 }
