@@ -55,6 +55,9 @@ the dark merge ledger:
   The dark merge ledger (`mandate/dark_ledger.yaml`) keeps the category and the rules
   commit of each new record; records made before that carry neither and read as
   `"不明"`.
+- A category that is `"不明"` or `"?"` is read by the aggregation tool as a missing value,
+  as an unknown merge method is: it reports no merge for that pull request, lists the
+  value as missing and does not stop (decided by the owner on 2026-12-16).
 
 ## 3. Manual classification ledger
 
