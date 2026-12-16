@@ -157,6 +157,13 @@ def check_record(path):
                     errors.append(
                         "unknown stage %r (allowed: %s)" % (item, ", ".join(STAGES))
                     )
+            # IMP-001 keeps two stages only while not in effect; once in effect: the one clear stage, else not passed on.
+            exempt = data.get("id") == "IMP-001" and all(
+                key in data and is_empty(data[key])
+                for key in ("effective_at", "effective_basis")
+            )
+            if len(stages) != 1 and not exempt:
+                errors.append("stages must have exactly one item (it has %d)" % len(stages))
 
     if "purpose" in data:
         purpose = data["purpose"]

@@ -17,7 +17,7 @@ an unknown field (for example a misspelled one) are both errors.
 | field | value |
 |---|---|
 | `id` | `IMP-<3 digits>`. Must equal the file name without `.md`. Must be unique. |
-| `stages` | A list of one or more stage keys (see below). |
+| `stages` | A list of exactly one stage key (see below). |
 | `purpose` | What the improvement is for. Non-empty text. |
 | `cmds` | A list of one or more ids of the commands (work orders) that carried the change. |
 | `effective_at` | When the improvement took effect: ISO 8601 with an offset, for example `2026-12-09T16:30:00+09:00`. Empty when it is not in effect yet. |
@@ -31,6 +31,14 @@ an unknown field (for example a misspelled one) are both errors.
 | `ai_review` | The AI review step. |
 | `ci` | The CI checks. |
 | `agent_implementation` | How the implementing agent works (its instructions and tooling). |
+
+A record names exactly one stage, because the input of the aggregation tool takes one
+stage per improvement.
+
+The one exception is `IMP-001`, only while its `effective_at` and `effective_basis` are both
+empty: it was written with two stages and is not in effect yet. When it takes effect it needs
+exactly one stage. If the record itself shows one main stage, fix the list to that one; if it
+does not, do not guess, and do not pass the record to the aggregation tool.
 
 ### `effective_at` and `effective_basis`
 
@@ -83,7 +91,7 @@ nothing, and needs only Python 3 and PyYAML.
 
 It reports: no front matter or unreadable front matter, a missing or unknown field, an
 `id` that differs from the file name or is malformed, a duplicate `id`, empty or unknown
-`stages`, an empty `purpose`, empty `cmds`, a malformed `effective_at`, and exactly one
+`stages`, more than one stage (except `IMP-001` as described above), an empty `purpose`, empty `cmds`, a malformed `effective_at`, and exactly one
 of `effective_at` / `effective_basis` being filled.
 
 Calling contract (other scripts rely on it):

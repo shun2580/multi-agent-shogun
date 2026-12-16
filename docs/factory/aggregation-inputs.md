@@ -21,6 +21,13 @@ One file per improvement, with a YAML front matter (`id`, `stages`, `purpose`, `
 empty `effective_at` are defined in `mandate/improvements/README.md`. Validate them with
 `python3 scripts/check_improvements.py`.
 
+Whatever turns these records into the input of the aggregation tool (no such step exists
+yet) follows two rules:
+
+- A record whose `effective_at` and `effective_basis` are both empty is not passed on: it is
+  not in effect yet.
+- A record that does not have exactly one stage is not passed on. No stage is picked by guess.
+
 ## 2. Measurement output
 
 `scripts/factory/stage7-metrics --project <product id> --json <issue number>...` prints

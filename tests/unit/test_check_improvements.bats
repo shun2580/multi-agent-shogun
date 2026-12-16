@@ -21,7 +21,6 @@ valid_rec() {
 id: $id
 stages:
   - ci
-  - ai_review
 purpose: Fail the build when no test ran.
 cmds:
   - cmd_example
@@ -223,6 +222,56 @@ run_check() {
   run_check
   [ "$status" -eq 1 ]
   [[ "$output" == *"IMP-001.md: stages must be a non-empty list"* ]]
+}
+
+# A record with two stages; with "pending" it is not in effect yet (both fields empty).
+two_stage_rec() {
+  local rec
+  rec="$(valid_rec "$1" | sed 's/^  - ci$/  - agent_implementation\n  - task_description/')"
+  if [ "${2:-}" = pending ]; then
+    rec="$(sed -e 's/^effective_at: .*/effective_at:/' -e 's/^effective_basis: .*/effective_basis:/' <<<"$rec")"
+  fi
+  printf '%s\n' "$rec"
+}
+
+@test "a new record with two stages is an error, in effect or not" {
+  local state
+  for state in "" pending; do
+    two_stage_rec IMP-003 $state > "$D/IMP-003.md"
+    run_check
+    [ "$status" -eq 1 ]
+    [ "$output" = "ERROR: $D/IMP-003.md: stages must have exactly one item (it has 2)" ]
+  done
+}
+
+@test "IMP-001 as it is now (two stages, not in effect yet) passes" {
+  two_stage_rec IMP-001 pending > "$D/IMP-001.md"
+  run_check
+  [ "$status" -eq 0 ]
+  [ "$output" = "OK: 1 improvement records" ]
+}
+
+@test "IMP-001 with effective_at or effective_basis filled and two stages is an error" {
+  local field
+  for field in effective_at effective_basis; do
+    two_stage_rec IMP-001 pending | sed "s/^$field:\$/$field: 2026-12-09T16:30:00+09:00/" > "$D/IMP-001.md"
+    grep -q "^$field: 2026" "$D/IMP-001.md"
+    run_check
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"IMP-001.md: stages must have exactly one item (it has 2)"* ]]
+  done
+  two_stage_rec IMP-001 > "$D/IMP-001.md"
+  run_check
+  [ "$status" -eq 1 ]
+  [ "$output" = "ERROR: $D/IMP-001.md: stages must have exactly one item (it has 2)" ]
+}
+
+@test "one stage passes, IMP-001 in effect included" {
+  mk_valid IMP-001
+  mk_valid IMP-002
+  run_check
+  [ "$status" -eq 0 ]
+  [ "$output" = "OK: 2 improvement records" ]
 }
 
 @test "empty purpose is an error" {
