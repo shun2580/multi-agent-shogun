@@ -4,7 +4,7 @@
 # Nothing here reaches GitHub or the network: GET requests go to a fake gh-factory that answers from files, and the
 # comparison with the product template runs templates/factory-product/repo/scripts/ci/contract-of-pr.sh against the
 # fake API on 127.0.0.1 (tests/factory/contract_of_pr_fake_api.py). Inputs are made in setup (no fixture files).
-# Work files live under .work/ (git-ignored).
+# Work files live in a git-ignored directory of this repository.
 
 bats_require_minimum_version 1.5.0
 
