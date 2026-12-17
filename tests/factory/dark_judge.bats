@@ -857,6 +857,88 @@ contract_run() {
     expect has not_ok F1=ok
 }
 
+# factory_lens <path>... — the shipped rules with the product factory-lens standing for the made-up 'demo', the
+# CODEOWNERS lines of that product that name a path of the decision, and a pull request that changes only these paths
+factory_lens() {
+    local name statements='r[FILES]["body"] = []; r[TREE]["body"]["tree"] = [{"path": "x", "mode": "040000", "type": "tree"}]; b(PR)["changed_files"] = 0;'
+    # (the reviewer, the CI app and the fourth required check are those of the made-up GitHub; the flag, the traits,
+    # the allow and deny lists and the categories are the shipped ones)
+    sed -e 's/^  factory-lens:/  demo:/' -e 's/shun2580-factory-reviewer\[bot\]/example-reviewer[bot]/' \
+        -e 's/user_id: 364679995/user_id: 111/' -e 's/app_id: 6052903/app_id: 222/' -e 's/ci_app_id: 15368/ci_app_id: 333/' \
+        -e 's/integration_id: 15368/integration_id: 333/' -e 's/integration_id: 6052903/integration_id: 222/' \
+        -e '/context: ci-attest/d' "$REPO/scripts/factory/dark-rules.yaml" > "$RULES"
+    grep -Eq '^enabled: true( |$)' "$RULES"
+    commit_rules
+    reset_github
+    for name in "$@"; do
+        statements+=" add_file(\"$name\", \"modified\", 1, 1);"
+    done
+    statements+=' contract("    - docs/*.md\n", "    - docs/*.md\n    - README.md\n    - schema/**\n    - docs/design/**\n    - internal/**\n    - main.go\n");'
+    statements+=' r[OWNERS]["text"] = "/.github/ @example-approver\n/scripts/ci/ @example-approver\n/docs/review-checklist.md @example-approver\n/docs/spec.md @example-approver\n/schema/ @example-approver\n/docs/design/ @example-approver\ngo.mod @example-approver\n"'
+    mut "$statements"
+    judge
+}
+
+@test "factory-lens (shipped rules): a pull request of README.md or docs/<name>.md only is the target of the dark merge" {
+    factory_lens README.md
+    expect exact dark
+    factory_lens docs/guide.md
+    expect exact dark
+    factory_lens README.md docs/guide.md docs/usage.md
+    expect exact dark
+}
+
+@test "factory-lens (shipped rules): code and tests (a Go test lives beside the code) are not the target" {
+    factory_lens internal/lens/lens.go
+    expect has not_dark F1=ng G2=ok G4=ok
+    factory_lens internal/lens/lens_test.go
+    expect has not_dark F1=ng
+    factory_lens README.md internal/lens/lens_test.go
+    expect has not_dark F1=ng
+    factory_lens main.go
+    expect has not_dark F1=ng
+    factory_lens docs/guide.txt
+    expect has not_dark F1=ng
+    factory_lens docs/sub/guide.md
+    expect has not_dark F1=ng
+}
+
+@test "factory-lens (shipped rules): the paths of the decision are not the target, by the rules and by the code owner" {
+    local path
+    for path in docs/spec.md DOCS/Spec.md docs/review-checklist.md docs/design/adr-1.md schema/lens.json; do
+        factory_lens "$path"
+        expect has not_dark F1=ng
+        # a change of a file of the decision beside a document stops the whole pull request
+        factory_lens README.md "$path"
+        expect has not_dark F1=ng
+    done
+    # the lines of the code owner and the denial of the rules say the same: each path has both
+    for path in docs/spec.md docs/review-checklist.md docs/design/adr-1.md schema/lens.json; do
+        factory_lens "$path"
+        expect has not_dark F1=ng F1d=ng
+    done
+    # the names that steer an agent are denied beside the allowed directory
+    factory_lens docs/CLAUDE.md
+    expect has not_dark F1=ng
+    factory_lens docs/AGENTS.md
+    expect has not_dark F1=ng
+}
+
+@test "factory-lens (shipped rules): the traits are the ones that its main was read with" {
+    factory_lens README.md
+    expect exact dark
+    grep -qxF '  factory-lens: {deploy_on_merge: false, required_checks_run_tests: true}' "$REPO/scripts/factory/dark-rules.yaml"
+    # the same line with the tests said not to run, or a deploy said to follow, is refused
+    sed -i '/^  demo: {/s/required_checks_run_tests: true/required_checks_run_tests: false/' "$RULES"
+    commit_rules
+    judge
+    expect has not_dark G4=ng
+    sed -i '/^  demo: {/s/required_checks_run_tests: false/required_checks_run_tests: true/; /^  demo: {/s/deploy_on_merge: false/deploy_on_merge: true/' "$RULES"
+    commit_rules
+    judge
+    expect has not_dark G4=ng
+}
+
 @test "F1b: only added or modified plain files" {
     breaks ng F1b 'b(FILES)[0]["status"] = "renamed"'
     breaks ng F1b 'b(FILES)[0]["status"] = "removed"'

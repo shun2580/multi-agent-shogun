@@ -237,6 +237,34 @@ else:
 '
 }
 
+@test "factory-lens: only README.md and docs/*.md are dark, a test and a denied path are outside, and the decision paths are denied" {
+    run_python '
+product = rules["products"]["factory-lens"]
+assert [e["kind"] for e in product["allow"]] == ["doc", "doc"], product["allow"]
+docs_only = [c["name"] for c in rules["categories"] if c["dark"] and c["kinds"] == ["doc"]]
+assert len(docs_only) == 1
+# (a) a document: README.md and docs/<name>.md are dark, in the category of the documents
+for a in ("README.md", "docs/guide.md", "docs/usage.md"):
+    assert lib.path_kind(a, product) == "doc", a
+    assert lib.categorize(rules, "factory-lens", files(a)) == (docs_only[0], "dark"), a
+assert lib.categorize(rules, "factory-lens", files("README.md", "docs/guide.md")) == (docs_only[0], "dark")
+# (b) code and tests (a Go test lives beside the code), even next to a document, are outside
+for names in (["internal/lens/lens.go"], ["internal/lens/lens_test.go"], ["main.go"], ["go.mod"], ["scripts/ci/test.sh"],
+              ["README.md", "internal/lens/lens_test.go"], ["tests/a_test.go"], ["docs/guide.txt"], ["docs/sub/a.md"]):
+    assert lib.categorize(rules, "factory-lens", files(*names)) == ("outside_categories", None), names
+# (c) the four paths of the decision and the names that steer an agent are denied, with the case folded
+for a in ("docs/spec.md", "DOCS/Spec.md", "docs/review-checklist.md", "docs/design/adr-1.md", "docs/design/a/b.md",
+          "schema/a.json", "schema/a/b.md", "docs/CLAUDE.md", "docs/AGENTS.md", ".claude/a.md"):
+    assert lib.path_kind(a, product) is None, a
+    assert lib.categorize(rules, "factory-lens", files("README.md", a)) == ("outside_categories", None), a
+# a directory of the denial stops at any depth, and the denial reads no glob: a literal star would match nothing
+assert lib.denied("a/schema/b.md", product) and lib.denied("a/design/b.md", product)
+assert not any("*" in item for key in ("deny_paths", "deny_names", "deny_dirs") for item in product[key])
+# the other product is untouched by this one
+assert lib.path_kind("tests/Unit/A.php", rules["products"]["peak-sim"]) == "test"
+'
+}
+
 @test "the shipped rules: the categories are well formed, and no used category names a kind that allow does not give" {
     run_python '
 lib.check_categories(rules)

@@ -21,6 +21,11 @@ product_traits:           # what each product is (G4): dark only with deploy_on_
   # portforio-v2, read 2026-12-08 at main 1c4186cd: no .github/ (no workflow, so no check runs a test) and no
   # test script in package.json; the deployment records of the repository show main going to Production (Vercel)
   portforio-v2: {deploy_on_merge: true, required_checks_run_tests: false}
+  # factory-lens, read 2026-12-17 at main 01535ee5: a push to main runs only ci.yml (on: push, lines 6-7) and
+  # security.yml (lines 8-9), and the tree has no deploy, release or pages workflow, no image definition, and the
+  # repository has no deployment record; the required check 'ci' (ci.yml lines 209-224) needs the job 'test', which
+  # runs scripts/ci/test.sh (ci.yml line 41; go test at test.sh line 34) and then fails unless one test was executed
+  factory-lens: {deploy_on_merge: false, required_checks_run_tests: true}
 products:
   peak-sim:
     allow:
@@ -30,6 +35,16 @@ products:
     deny_paths: [docs/spec.md, docs/simulator-spec.md, docs/decisions.md, docs/review-checklist.md]
     deny_names: [CLAUDE.md, AGENTS.md]
     deny_dirs: [.claude]
+  # factory-lens: only the documents (the decision of 2026-12-14); no 'test' entry, so a pull request that adds a test
+  # is never dark. deny_paths and deny_dirs read no glob: a path is an exact path, a directory a name at any depth
+  # (scripts/factory/dark_category.py, denied()). So schema/** and docs/design/** are the directories 'schema' and 'design'
+  factory-lens:
+    allow:
+      - {kind: doc, path: README.md}
+      - {kind: doc, dir: docs, recursive: false, extensions: [md]}
+    deny_paths: [docs/spec.md, docs/review-checklist.md]
+    deny_names: [CLAUDE.md, AGENTS.md]
+    deny_dirs: [schema, design, .claude]
 categories:               # what a pull request is called, by the kinds of its changed paths (scripts/factory/dark_category.py)
   # kinds: the set of the kinds of the changed paths, all of them and no other. dark: true = used by the unattended merge;
   # false = a candidate that the metrics show and nothing more (it never widens what is merged: that is 'allow' above).
