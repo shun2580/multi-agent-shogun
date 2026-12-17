@@ -939,6 +939,131 @@ factory_lens() {
     expect has not_dark G4=ng
 }
 
+# peak_sim <path>... — the shipped rules with the product peak-sim standing for the made-up 'demo', the CODEOWNERS lines
+# of that product (the owners are made up) and a pull request that changes only these paths
+peak_sim() {
+    local name statements='r[FILES]["body"] = []; r[TREE]["body"]["tree"] = [{"path": "x", "mode": "040000", "type": "tree"}]; b(PR)["changed_files"] = 0;'
+    sed -e 's/^  peak-sim:/  demo:/' -e 's/shun2580-factory-reviewer\[bot\]/example-reviewer[bot]/' \
+        -e 's/user_id: 364679995/user_id: 111/' -e 's/app_id: 6052903/app_id: 222/' -e 's/ci_app_id: 15368/ci_app_id: 333/' \
+        -e 's/integration_id: 15368/integration_id: 333/' -e 's/integration_id: 6052903/integration_id: 222/' \
+        -e '/context: ci-attest/d' "$REPO/scripts/factory/dark-rules.yaml" > "$RULES"
+    grep -Eq '^enabled: true( |$)' "$RULES"
+    commit_rules
+    reset_github
+    for name in "$@"; do
+        statements+=" add_file(\"$name\", \"modified\", 1, 0);"
+    done
+    statements+=' contract("    - docs/*.md\n", "    - docs/*.md\n    - README.md\n    - docs/**\n    - docker/**\n    - poc/**\n    - scripts/**\n    - .github/**\n    - newdir/**\n    - benchmarks/**\n    - fixtures/**\n");'
+    statements+=' r[OWNERS]["text"] = "/.github/ @example-approver\n/docs/review-checklist.md @example-approver\n/scripts/ci/ @example-approver\n/docker/Dockerfile @example-approver\n/docker/compose.yaml @example-approver\n/poc/lab/compose/Dockerfile.fpm @example-approver\n/composer.json @example-approver\n"'
+    mut "$statements"
+    judge
+}
+
+@test "peak-sim (shipped rules): a README.md of a directory that no code owner line owns is the target of the dark merge" {
+    local path
+    for path in docker/README.md poc/lab/README.md poc/runtime/README.md fixtures/laravel-app/README.md benchmarks/real-apps/README.md \
+                docs/research/lab-data/estimate/README.md docs/research/lab-data/diagnosis/backtest-5-item4/170k/README.md; do
+        peak_sim "$path"
+        expect exact dark
+    done
+    peak_sim docker/README.md README.md docs/guide.md
+    expect exact dark
+}
+
+@test "peak-sim (shipped rules): a README.md under a code owner line, or in .github, is not the target" {
+    # a directory of a code owner line: the rules do not list it, and the code owner stops it as well
+    peak_sim scripts/ci/README.md
+    expect has not_dark F1=ng F1d=ng
+    peak_sim .github/workflows/README.md
+    expect has not_dark F1=ng F1d=ng
+    peak_sim .github/README.md
+    expect has not_dark F1=ng F1d=ng
+    # beside an allowed document the whole pull request stops
+    peak_sim docker/README.md .github/workflows/README.md
+    expect has not_dark F1=ng F1d=ng
+    # a file that is not named README.md, or a README.md of a directory that the rules do not list, is not the target
+    peak_sim docker/NOTES.md
+    expect has not_dark F1=ng
+    peak_sim docker/readme.md
+    expect has not_dark F1=ng
+    peak_sim newdir/README.md
+    expect has not_dark F1=ng
+    # a code owner line of a directory that the rules list still stops the pull request (the live CODEOWNERS is read, F1d)
+    peak_sim docker/README.md
+    expect exact dark
+    mut 'r[OWNERS]["text"] += "/docker/ @example-approver\n"'
+    judge
+    expect has not_dark F1=ok F1d=ng
+}
+
+@test "peak-sim (shipped rules): what was the target before still is, and the denied paths still are not" {
+    local path
+    for path in README.md docs/guide.md docs/output-schema.md tests/Unit/a.php tests/fixtures/deep/a.json; do
+        peak_sim "$path"
+        expect exact dark
+    done
+    peak_sim README.md docs/guide.md tests/Unit/a.php
+    expect exact dark
+    for path in docs/spec.md docs/simulator-spec.md docs/decisions.md docs/review-checklist.md docs/CLAUDE.md docs/AGENTS.md docker/CLAUDE.md \
+                docs/sub/guide.md docs/research/lab-data/estimate/data.md src/a.php composer.json docker/Dockerfile; do
+        peak_sim "$path"
+        expect has not_dark F1=ng
+    done
+    # factory-lens is not widened: the decision of 2026-12-14 names README.md at the top and docs/<name>.md only
+    factory_lens docker/README.md
+    expect has not_dark F1=ng
+    factory_lens poc/lab/README.md
+    expect has not_dark F1=ng
+}
+
+@test "peak-sim (shipped rules): no README.md of the allow list has a code owner line of the live CODEOWNERS of 2026-12-17" {
+    # the CODEOWNERS of peak-sim read at main 418741ed (blob b2dbec47), the owners made up
+    local owners='/.github/ x
+/docs/review-checklist.md x
+/composer.json x
+/composer.lock x
+/fixtures/laravel-app/composer.json x
+/fixtures/laravel-app/composer.lock x
+/fixtures/laravel-app/package.json x
+/fixtures/laravel-app/package-lock.json x
+/scripts/ci/ x
+/scripts/ci/expected-diff/ x
+/docker/Dockerfile x
+/docker/compose.yaml x
+/poc/lab/compose/Dockerfile.fpm x
+/poc/lab/compose/lab.compose.yaml x
+/poc/runtime/compose/Dockerfile.measure x
+/poc/runtime/compose/measure.compose.yaml x
+/poc/runtime/compose/measure.compose.cap.yaml x
+/poc/runtime/compose/measure.leaky.compose.yaml x
+/.gitignore x
+/fixtures/laravel-app/.gitignore x
+/fixtures/laravel-app/.env.example x
+/fixtures/laravel-app/.npmrc x
+/poc/runtime/src/Capture/SecretBindings.php x
+/poc/runtime/src/Route/RequestCredentials.php x
+'
+    run python3 -I - "$REPO" "$owners" <<'PYEOF'
+import importlib.machinery, importlib.util, sys, yaml
+repo, owners = sys.argv[1], sys.argv[2]
+loader = importlib.machinery.SourceFileLoader("dj", repo + "/scripts/factory/dark-judge")
+spec = importlib.util.spec_from_loader("dj", loader)
+dj = importlib.util.module_from_spec(spec)
+loader.exec_module(dj)
+patterns = dj.codeowners_patterns(owners)
+rules = yaml.safe_load(open(repo + "/scripts/factory/dark-rules.yaml"))
+paths = [e["path"] for e in rules["products"]["peak-sim"]["allow"] if "path" in e]
+readmes = [p for p in paths if p.endswith("/README.md")]
+owned = [p for p in readmes if any(dj.codeowners_hit(p, q) for q in patterns)]
+print("README paths:", len(readmes), "owned:", owned)
+assert len(readmes) == len(set(readmes)) and len(readmes) > 50
+assert all(p.split("/")[-1] == "README.md" for p in readmes)
+assert not owned and ".github/workflows/README.md" not in readmes
+PYEOF
+    echo "$output"
+    [ "$status" -eq 0 ]
+}
+
 @test "F1b: only added or modified plain files" {
     breaks ng F1b 'b(FILES)[0]["status"] = "renamed"'
     breaks ng F1b 'b(FILES)[0]["status"] = "removed"'

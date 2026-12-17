@@ -31,6 +31,113 @@ products:
     allow:
       - {kind: test, dir: tests, recursive: true, extensions: [php, json, md, txt]}
       - {kind: doc, path: README.md}
+      # Every README.md below a directory that no line of the CODEOWNERS of peak-sim owns, one path each (a path entry names
+      # a file; the format has no form for a file name at any depth). Read 2026-12-17 at main 418741ed (CODEOWNERS blob
+      # b2dbec47): the owned README.md (.github/workflows/README.md) is left out, and so is any README.md added later;
+      # dark-judge also checks the live CODEOWNERS of the base branch (F1d), so an owner added later still stops the merge
+      - {kind: doc, path: benchmarks/real-apps/README.md}
+      - {kind: doc, path: docker/README.md}
+      - {kind: doc, path: docs/research/bagisto-prep/README.md}
+      - {kind: doc, path: docs/research/extrapolation-data-2/README.md}
+      - {kind: doc, path: docs/research/extrapolation-data-3/README.md}
+      - {kind: doc, path: docs/research/extrapolation-data-3/bookstack/README.md}
+      - {kind: doc, path: docs/research/extrapolation-data-3/fixtures/README.md}
+      - {kind: doc, path: docs/research/extrapolation-data-3/measured/README.md}
+      - {kind: doc, path: docs/research/extrapolation-data-4/bookstack/README.md}
+      - {kind: doc, path: docs/research/extrapolation-data-4/compare/README.md}
+      - {kind: doc, path: docs/research/extrapolation-data-4/fixtures/README.md}
+      - {kind: doc, path: docs/research/extrapolation-data-4/measured-240000/README.md}
+      - {kind: doc, path: docs/research/extrapolation-data-bagisto/compare/README.md}
+      - {kind: doc, path: docs/research/extrapolation-data-bagisto/measured-240000/README.md}
+      - {kind: doc, path: docs/research/extrapolation-data-bagisto/prediction/README.md}
+      - {kind: doc, path: docs/research/extrapolation-data-bagisto/prediction/arrived-list/README.md}
+      - {kind: doc, path: docs/research/lab-data/analyze-lab/README.md}
+      - {kind: doc, path: docs/research/lab-data/bagisto-b-prediction/README.md}
+      - {kind: doc, path: docs/research/lab-data/bagisto-calibration-gate/README.md}
+      - {kind: doc, path: docs/research/lab-data/bagisto-calibration-search/README.md}
+      - {kind: doc, path: docs/research/lab-data/bagisto-calibration-search/after-fix/README.md}
+      - {kind: doc, path: docs/research/lab-data/bagisto-calibration-search/gate-input-only/README.md}
+      - {kind: doc, path: docs/research/lab-data/bagisto-calibration-search/gate-input-only/cal-8/README.md}
+      - {kind: doc, path: docs/research/lab-data/bagisto-calibration-search/ten-cpus/README.md}
+      - {kind: doc, path: docs/research/lab-data/bagisto-calibration/README.md}
+      - {kind: doc, path: docs/research/lab-data/bagisto-entry-real-check-10000/README.md}
+      - {kind: doc, path: docs/research/lab-data/bagisto-entry-real-check-3000/README.md}
+      - {kind: doc, path: docs/research/lab-data/bagisto-entry-recheck-10000/README.md}
+      - {kind: doc, path: docs/research/lab-data/bagisto-entry-recheck-3000/README.md}
+      - {kind: doc, path: docs/research/lab-data/bagisto-ladder-190k/README.md}
+      - {kind: doc, path: docs/research/lab-data/bagisto-route-list/README.md}
+      - {kind: doc, path: docs/research/lab-data/build-150k/README.md}
+      - {kind: doc, path: docs/research/lab-data/build-170k/README.md}
+      - {kind: doc, path: docs/research/lab-data/build-180k/README.md}
+      - {kind: doc, path: docs/research/lab-data/build-200k/README.md}
+      - {kind: doc, path: docs/research/lab-data/build-300k/README.md}
+      - {kind: doc, path: docs/research/lab-data/build-300k/a-build/README.md}
+      - {kind: doc, path: docs/research/lab-data/build-70k-50k/README.md}
+      - {kind: doc, path: docs/research/lab-data/build-90k/README.md}
+      - {kind: doc, path: docs/research/lab-data/calibration-limits-off/README.md}
+      - {kind: doc, path: docs/research/lab-data/calibration-r4/README.md}
+      - {kind: doc, path: docs/research/lab-data/calibration/README.md}
+      - {kind: doc, path: docs/research/lab-data/diagnosis/README.md}
+      - {kind: doc, path: docs/research/lab-data/diagnosis/allocation/README.md}
+      - {kind: doc, path: docs/research/lab-data/diagnosis/app-limit-risk/README.md}
+      - {kind: doc, path: docs/research/lab-data/diagnosis/app-memory-risk/README.md}
+      - {kind: doc, path: docs/research/lab-data/diagnosis/app-placeholder-risk/README.md}
+      - {kind: doc, path: docs/research/lab-data/diagnosis/backtest-5-item4/170k/README.md}
+      - {kind: doc, path: docs/research/lab-data/diagnosis/backtest-5-item4/300k/README.md}
+      - {kind: doc, path: docs/research/lab-data/diagnosis/backtest-5-item4/90k/README.md}
+      - {kind: doc, path: docs/research/lab-data/diagnosis/backtest-5-item4/README.md}
+      - {kind: doc, path: docs/research/lab-data/diagnosis/backtest-5-item4/conditions/README.md}
+      - {kind: doc, path: docs/research/lab-data/diagnosis/backtest-5-item4/dryrun/README.md}
+      - {kind: doc, path: docs/research/lab-data/diagnosis/backtest-5-item4/trials/README.md}
+      - {kind: doc, path: docs/research/lab-data/diagnosis/no-response/README.md}
+      - {kind: doc, path: docs/research/lab-data/diagnosis/per-request/README.md}
+      - {kind: doc, path: docs/research/lab-data/diagnosis/zip-limit/README.md}
+      - {kind: doc, path: docs/research/lab-data/dryrun-22/README.md}
+      - {kind: doc, path: docs/research/lab-data/dryrun-24/README.md}
+      - {kind: doc, path: docs/research/lab-data/dryrun-2400/README.md}
+      - {kind: doc, path: docs/research/lab-data/dryrun-25/README.md}
+      - {kind: doc, path: docs/research/lab-data/dryrun-286/README.md}
+      - {kind: doc, path: docs/research/lab-data/dryrun-286/judge/README.md}
+      - {kind: doc, path: docs/research/lab-data/entry-real-check-10000/README.md}
+      - {kind: doc, path: docs/research/lab-data/estimate-10k/README.md}
+      - {kind: doc, path: docs/research/lab-data/estimate-150k/README.md}
+      - {kind: doc, path: docs/research/lab-data/estimate-170k/README.md}
+      - {kind: doc, path: docs/research/lab-data/estimate-180k/README.md}
+      - {kind: doc, path: docs/research/lab-data/estimate-300k/README.md}
+      - {kind: doc, path: docs/research/lab-data/estimate-30k/README.md}
+      - {kind: doc, path: docs/research/lab-data/estimate-50k-200k/README.md}
+      - {kind: doc, path: docs/research/lab-data/estimate-90k/README.md}
+      - {kind: doc, path: docs/research/lab-data/estimate-r2/README.md}
+      - {kind: doc, path: docs/research/lab-data/estimate-r3/README.md}
+      - {kind: doc, path: docs/research/lab-data/estimate/README.md}
+      - {kind: doc, path: docs/research/lab-data/guarded-pass-20261115/README.md}
+      - {kind: doc, path: docs/research/lab-data/ladder-170k/README.md}
+      - {kind: doc, path: docs/research/lab-data/ladder-180k/README.md}
+      - {kind: doc, path: docs/research/lab-data/ladder-180k/judge/README.md}
+      - {kind: doc, path: docs/research/lab-data/ladder-180k/resume-20261121/README.md}
+      - {kind: doc, path: docs/research/lab-data/ladder-300k/README.md}
+      - {kind: doc, path: docs/research/lab-data/ladder-90k/README.md}
+      - {kind: doc, path: docs/research/lab-data/ladder/README.md}
+      - {kind: doc, path: docs/research/lab-data/mark-150k/README.md}
+      - {kind: doc, path: docs/research/lab-data/mark-300k/README.md}
+      - {kind: doc, path: docs/research/lab-data/p4-300k/README.md}
+      - {kind: doc, path: docs/research/lab-data/prediction-before-s45/README.md}
+      - {kind: doc, path: docs/research/lab-data/recheck-70k/README.md}
+      - {kind: doc, path: docs/research/lab-data/recheck-70k/estimate-70k/README.md}
+      - {kind: doc, path: docs/research/lab-data/recheck-ladder-b/README.md}
+      - {kind: doc, path: docs/research/lab-data/recheck-mark/README.md}
+      - {kind: doc, path: docs/research/lab-data/restart-20261115/README.md}
+      - {kind: doc, path: docs/research/lab-data/score-170k/README.md}
+      - {kind: doc, path: docs/research/lab-data/score/README.md}
+      - {kind: doc, path: docs/research/outlier-causes-data/README.md}
+      - {kind: doc, path: fixtures/laravel-app/README.md}
+      - {kind: doc, path: poc/lab/README.md}
+      - {kind: doc, path: poc/lab/diagnosis/README.md}
+      - {kind: doc, path: poc/lab/load/README.md}
+      - {kind: doc, path: poc/lab/routes/README.md}
+      - {kind: doc, path: poc/lab/scenarios/README.md}
+      - {kind: doc, path: poc/lab/score/README.md}
+      - {kind: doc, path: poc/runtime/README.md}
       - {kind: doc, dir: docs, recursive: false, extensions: [md]}
     deny_paths: [docs/spec.md, docs/simulator-spec.md, docs/decisions.md, docs/review-checklist.md]
     deny_names: [CLAUDE.md, AGENTS.md]
