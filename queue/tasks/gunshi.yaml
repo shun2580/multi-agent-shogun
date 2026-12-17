@@ -1,30 +1,32 @@
 task:
-  task_id: qc_464h9
+  task_id: qc_464af
   parent_cmd: cmd_464
-  bloom_level: L4
-  type: qc
-  seat_reason: "L4・PR #6 の本文を枠に収め空の commit で走らせ直した 464h9 の点検と、審の回 4 を呼べる形かの判じ(軍師)"
-  project: factory-lens
+  type: evaluation
+  bloom_level: L5
+  seat_reason: 'L5・試運転の記録の閉じの表に足した #21→#22 の行と改めた計の照らし(閉じる前の最後の QC)'
+  project: multi-agent-shogun
   status: done
-  completed_at: '2026-12-15T21:51:46+09:00'
+  completed_at: '2026-12-17T19:53:23+09:00'
   description: |
-    ■ 点検の的
-    足軽3 の queue/reports/ashigaru3_report_subtask_464h9.yaml と queue/reports/ashigaru3_reads_subtask_464h9.txt。task は .work/karo/cmd464/464h9.yaml。前の点検は queue/reports/gunshi_report_qc_464h8.yaml(作りの直しは PASS・contract の枠で走りが落ちた)。
-    PR #6(https://github.com/shun2580/factory-lens/pull/6)の本文を、審の回ごとの commit の説明の段落を縮めて 100,000 byte の枠に収め、空の commit を案Q で押して走らせ直し、全て success の後に Checks の節を --after-ci で足した(はず)。
+    ■ 目的(queue/shogun_to_karo.yaml の cmd_464 の殿の命 factory206 の原文と将軍の添えを読め)
+    殿が factory-lens PR #22(契約 #21)を 2026-12-17 19:45:34 に Approve・19:45:44 に squash でマージした。殿の命: 試運転の記録の閉じの表に #21→#22 の 1 行を足し殿の手の計を改め、軍師 PASS の後に cmd_464 を閉じよ。
+    家老が queue/reports/factory_lens_trial_record.md を直した(今の sha256 869115b0f0d86aa3e79749e9b735769bf41fcb7b9e2aed477ae64ad619132234): 閉じの表に行 9 と「9 本の計」(27 | 14(13) | 5 | 0 | 4 | 18)・「10 本の計」(30 | 15(14) | 5 | 0 | 4 | 19)・頭の文・下の注の 0 の並び・「契約ごとの行」の行 9・出来事の控えの 1 行。前に貴殿が照らした表(qc_464ac)からの差だけを見よ。
 
-    ■ 見る所(GET で自ら確かめよ。足軽の字を鵜呑みにせぬ)
-    1. PR #6 の head・draft・本文の sha256 と byte 数。head が空の commit で、その親が ad7df92a0a841015019460bc659212e2c00b3db2、tree が同じ(作りが変わっておらぬ)こと。
-    2. 本文の差(before_r9.md と今の本文): 縮めたのは審の回ごとの段落だけで、要約の節の 4 項目めの決まった 1 文・verify-output の塊(head= が新しい head)・試験の出力・入力の字の表は残っておること。縮めた段落の主張が試験の裏付けを越えておらぬこと。古い head の字 0・内部語 0。要約の行の数が compare に合うこと。
-    3. 枠の余り: 軍師の .work/cmd464_gunshi/size.py の式で、契約 #5 の塊と今の本文から出力の byte を数え、100,000 に対する余りを貼る。
-    4. 新しい head の check runs が全て success(verify が skipped でない・contract が success)。Checks の節のリンクが GET と一致。条件 K(承認 11:19:14Z < 新しい head の contract の開始)。
-    5. 審の回 4 を呼べる形か(審の書きは契約 1 件 4 回のうち 2 回使った)。回 3 の否の訳と止めぬ見立て・軍師の見張り(表の欄の * _ ~・exit 3 の行)が全て塞がっておるかを、もう一度だけ審の目で当てよ。
+    ■ 照らす物
+    (1) 閉じの表の各計が、行 1〜9 と 6a の和と合うか(殿の手・審の回(書かれた数)・審の否・判断できず・CI の失敗・やり直し)。
+    (2) 行 9 と「契約ごとの行」の行 9 の値が GitHub の記録と合うか。自ら GET で読め(読みだけ):
+        - `scripts/factory/gh-factory factory-lens api repos/shun2580/factory-lens/pulls/22 --jq '[.merged, .merged_at, .merged_by.login, .merge_commit_sha, .changed_files] | @tsv'`
+        - `scripts/factory/gh-factory factory-lens api repos/shun2580/factory-lens/pulls/22/reviews --jq '.[] | [.user.login, .state, .submitted_at, .commit_id] | @tsv'`
+        - `scripts/factory/gh-factory factory-lens api --paginate "repos/shun2580/factory-lens/issues/21/events?per_page=100" --jq '.[] | select(.event=="labeled" or .event=="unlabeled" or .event=="closed") | [.created_at, .event, (.label.name // ""), .actor.login, .actor.type] | @tsv'`
+        - `scripts/factory/gh-factory factory-lens api --paginate "repos/shun2580/factory-lens/commits/9c43bbf47dd88ec351da2172f576109ed90bf1e0/statuses?per_page=100" --jq '.[] | [.created_at, .context, .state, .creator.login] | @tsv'`
+        - `scripts/factory/gh-factory factory-lens api "repos/shun2580/factory-lens/actions/runs?head_sha=9c43bbf47dd88ec351da2172f576109ed90bf1e0" --jq '.workflow_runs[] | [.name, .event, .conclusion, .run_attempt] | @tsv'`(CI の失敗 0 の照らし)
+        - 審の回は queue/reports/review_factory-lens_pr22.yaml と logs/review/factory-lens-pr22-r1-*.jsonl、やり直し 0 は queue/tasks の 464ae の後に PR #22 の redo が無いこと(qc_464ae の後の task)で。
+    (3) 下書きの段の軍師 FAIL(qc_464ad)をやり直しに数えておらぬ扱いが、表の注「下書きの段のやり直しは数えぬ」と合うか。
+    (4) 殿への字でなく陣の記録ゆえ口調は問わぬ。数・刻・hash の誤りだけを見よ。
 
     ■ 縛り
-    - 読みだけ。GitHub に書かぬ(読みは scripts/factory/gh-factory factory-lens api の GET)。PR・契約・worktree に触れぬ。
-    - 資格情報のファイル(CLAUDE.md の『秘匿値の扱い』の置き場・gh と ssh の設定の置き場・git の全体の設定・App の鍵 等)の中身に触れるな(読まぬ・コマンドを当てぬ・件数も数えぬ)。
-    - 一時の物は .work/cmd464_gunshi/ の下。/tmp に書かず、rm は打たぬ。前面で sleep を打たぬ。
+    読みだけ。GitHub に書かぬ・`ai-review` の status と PR のコメントを書かぬ・`scripts/factory/request-review` を呼ばぬ。試運転の記録の file は直さず、誤りは報告に場所と正しい値を書け(家老が直す)。/tmp に書かず rm を打たぬ(一時の物は .work/qc_464af_gunshi/ に)。資格情報のファイル(CLAUDE.md の『秘匿値の扱い』の置き場・gh と ssh の設定の置き場・git の全体の設定・App の鍵 等)の中身に触れるな(読まぬ・コマンドを当てぬ・件数も数えぬ)。git config を打たぬ。時刻は date で取れ。
 
     ■ 出す物
-    報告 queue/reports/gunshi_report_qc_464h9.yaml(PASS/FAIL・見た事の数と値・審の回 4 を呼んでよいか)。
-    `bash scripts/inbox_write.sh karo "軍師、subtask_464h9 の QC を終えたり。<PASS か FAIL と要点>。報告 queue/reports/gunshi_report_qc_464h9.yaml。" report_received gunshi` を送れ。
-  timestamp: "2026-12-15T21:49:51"
+    queue/reports/gunshi_report_qc_464af.yaml(qa_decision・照らした物と出力・issues_found)。`bash scripts/inbox_write.sh karo "軍師、qc_464af(試運転の記録の閉じの表の #21→#22 の行と計)を終えたり。<PASS|FAIL>。報告 queue/reports/gunshi_report_qc_464af.yaml。" report_received gunshi` を送れ。
+  timestamp: "2026-12-17T19:51:19"
