@@ -291,6 +291,12 @@ scripts/seo_qc.sh
 !tests/factory/product_template_contract_of_pr.bats
 !tests/factory/product_template_verify_wiring.bats
 !tests/factory/contract_of_pr_fake_api.py
+!scripts/factory/local-scan
+!scripts/factory/local-scan-e2e
+!scripts/factory/pr-size
+!tests/factory/local_scan.bats
+!tests/factory/pr_size.bats
+!docs/factory/local-checks.md
 
 
 # SayTask (sample template only, not actual data)
