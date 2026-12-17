@@ -405,6 +405,13 @@ EOF
     [ "$(stat -c %a "$T/ghcfg")" = "700" ]
 }
 
+@test "gh-factory: gh の利用の統計は止める(統計の子の process が token を含む環境を受けて残らぬよう)" {
+    # 親の環境が統計を有効にしていても、包みが false に直して gh へ渡す
+    GH_TELEMETRY=enabled run "$GHF" fake-product auth status
+    [ "$status" -eq 0 ]
+    grep -qx 'gh_telemetry=false' "$FAKE_GH_LOG"
+}
+
 @test "gh-factory: 既定の置き場は陣の根の .work/gh-factory/ghcfg(~/.config/gh ではない)" {
     unset SHOGUN_FACTORY_GH_CONFIG_DIR
     run "$GHF" fake-product auth status

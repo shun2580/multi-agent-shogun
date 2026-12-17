@@ -20,6 +20,8 @@
 #   - 親から継がれる GITHUB_TOKEN・GH_ENTERPRISE_TOKEN・GITHUB_ENTERPRISE_TOKEN・GH_HOST は
 #     外す(別の身元・宛先に化けさせぬ)。
 #   - 端末の問い・更新の通知は止める(GH_PROMPT_DISABLED・GH_NO_UPDATE_NOTIFIER 等)。
+#     利用の統計も止める(GH_TELEMETRY=false)。新しい gh は統計の送り手を切り離した子の process で
+#     走らせ、その子は token を含む親の環境を丸ごと受けて gh の後も残るため(上の exec の設計に反する)。
 #
 # 差し替え(試験用。ラッパーは殿と同じ利用者で動くゆえ、これは境界ではない。境界は sudo の先):
 #   SHOGUN_FACTORY_ISSUE_TOKEN_BIN   発行の実行ファイル。未設定なら本番の呼び
@@ -71,6 +73,7 @@ unset GITHUB_TOKEN GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN GH_HOST
 export GH_CONFIG_DIR="$config_dir"
 export GH_PROMPT_DISABLED=1
 export GH_NO_UPDATE_NOTIFIER=1
+export GH_TELEMETRY=false
 export GH_NO_EXTENSION_UPDATE_NOTIFIER=1
 
 # GH_TOKEN は exec する gh の環境にだけ置く(この行の代入は export ではない)

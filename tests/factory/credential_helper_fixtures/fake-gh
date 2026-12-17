@@ -17,6 +17,7 @@ log="${FAKE_GH_LOG:?FAKE_GH_LOG required}"
     fi
     echo "gh_config_dir=${GH_CONFIG_DIR:-}"
     echo "gh_prompt_disabled=${GH_PROMPT_DISABLED:-}"
+    echo "gh_telemetry=${GH_TELEMETRY-unset}"
     echo "github_token_present=$([ -n "${GITHUB_TOKEN:-}" ] && echo yes || echo no)"
     echo "gh_enterprise_token_present=$([ -n "${GH_ENTERPRISE_TOKEN:-}" ] && echo yes || echo no)"
     echo "gh_host_present=$([ -n "${GH_HOST:-}" ] && echo yes || echo no)"
