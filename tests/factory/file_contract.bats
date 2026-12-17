@@ -509,3 +509,61 @@ criteria_refused() {
     nothing_sent "the leak gate found"
     [[ "$stderr" != *"rerun-verify"* ]]
 }
+
+# yaml_bytes <n> — pad the yaml block of body.md with one comment line so that the block is exactly n bytes (UTF-8)
+yaml_bytes() {
+    python3 - "$BASE/body.md" "$1" <<'PY'
+import sys
+path, target = sys.argv[1], int(sys.argv[2])
+lines = open(path, encoding="utf-8").read().split("\n")
+start = next(i for i, l in enumerate(lines) if l == "```yaml")
+end = next(i for i in range(start + 1, len(lines)) if lines[i].startswith("```"))
+size = len("\n".join(lines[start + 1:end]).encode("utf-8"))
+fill = target - size - 3  # the new line is "# " + fill letters, and one more newline
+assert fill >= 0, size
+lines.insert(end, "# " + "a" * fill)
+open(path, "w", encoding="utf-8").write("\n".join(lines))
+block = "\n".join(lines[start + 1:end + 1])
+assert len(block.encode("utf-8")) == target
+PY
+}
+
+@test "size: a yaml block over 13000 bytes warns on stderr and is filed as before" {
+    yaml_bytes 14000
+    file_it
+    [ "$status" -eq 0 ]
+    [ "$output" = "7 https://github.com/example-owner/demo-app/issues/7" ]
+    [[ "$stderr" == "WARNING: "* ]]
+    [[ "$stderr" == *"is 14000 bytes"* ]]
+    [[ "$stderr" == *"over 13000"* ]]
+    [ "$(wc -l < "$FAKE_API/calls.log")" -eq 2 ]
+    [ "$(sent POST labels)" = '["contract"]' ]
+}
+
+@test "size: a yaml block of 13000 bytes or less does not warn" {
+    yaml_bytes 5000
+    file_it
+    [ "$status" -eq 0 ]
+    [[ "$stderr" != *"WARNING"* ]]
+}
+
+@test "size: the border is 13000 (no warning) and 13001 (warning)" {
+    yaml_bytes 13000
+    file_it
+    [ "$status" -eq 0 ]
+    [[ "$stderr" != *"WARNING"* ]]
+    body 'id: "ctr_<issue number>"   # the number of this issue'
+    yaml_bytes 13001
+    file_it
+    [ "$status" -eq 0 ]
+    [[ "$stderr" == *"WARNING: "*"13001 bytes"* ]]
+}
+
+@test "size: no warning is printed when an earlier check refuses the body" {
+    FIXES_LINE='' body 'id: ctr_<issue number>'
+    yaml_bytes 14000
+    file_it
+    [ "$status" -eq 1 ]
+    [[ "$stderr" != *"WARNING"* ]]
+    [ ! -e "$FAKE_API/calls.log" ]
+}

@@ -64,6 +64,7 @@ NAME = "file-contract"
 CONTRACT_LABEL = "contract"
 PLACEHOLDER = "ctr_<issue number>"
 API_TIMEOUT_SECONDS = 60
+YAML_WARN_BYTES = 13000  # a yaml block above this can hit the size limit of the contract check even when the body is under its own limit
 
 SCRIPT_DIR = os.path.dirname(os.path.realpath(__file__))
 BASE_ROOT = os.path.dirname(os.path.dirname(SCRIPT_DIR))
@@ -154,6 +155,25 @@ def check_summary(body):
         raise Stop("the summary check cannot judge: %s" % type(error).__name__)
     if reason:
         raise Stop("the body does not begin with a valid summary: %s" % reason)
+
+
+def warn_yaml_size(body):
+    """Print a warning (never stop) when the yaml block of the body is larger than YAML_WARN_BYTES bytes."""
+    try:
+        sys.dont_write_bytecode = True
+        spec = importlib.util.spec_from_file_location("summary_gate", SUMMARY_GATE)
+        gate = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(gate)
+        block, _ = gate._yaml_block(body)
+    except Exception:
+        return
+    if block is None:
+        return
+    size = len(block.encode("utf-8"))
+    if size > YAML_WARN_BYTES:
+        print("WARNING: %s: the yaml block of the contract is %d bytes, over %d; splitting the contract or "
+              "shortening the choice section leaves more room in the body of the pull request"
+              % (NAME, size, YAML_WARN_BYTES), file=sys.stderr)
 
 
 def check_leaks(texts):
@@ -274,6 +294,7 @@ def file_contract(project_id, title_file, body_file):
     check_fixes(body)
     check_leaks([("title", title), ("body", body)])
     check_rerun_fields(body_file)
+    warn_yaml_size(body)
 
     number, url, labels = create_issue(project_id, owner, repo, title, body)
 
