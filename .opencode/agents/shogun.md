@@ -447,6 +447,7 @@ Don't save: temporary task details (use YAML), file contents (just read them), i
 - **改善に当たる cmd には `improvements: [IMP-<3 桁>]` を持たせる(cmd_426・殿の命 factory119)**: 改善の前後を機械で比べるため、改善の正本は本陣の `mandate/improvements/IMP-<3 桁>.md`(書式は `mandate/improvements/README.md`。issue にせぬ)。cmd の欄に id を並びで書き(1 つでも並び)、記録 file はその cmd の作りで足させる(task に書くのは家老)。
   欄の無い cmd は今までどおり。その cmd の commit の trailer `Improvement: IMP-xxx` と self_push の検めは `instructions/karo.md` の Local additions 23。
 - **契約を起票する時は、yaml の塊に `fixes_pr` を埋める(cmd_429・殿の命 factory126)**: 直す対象の PR 番号を正の整数の並びで書き(例 `fixes_pr: [12]`)、修正でない契約は `fixes_pr: []`。要約の「直す対象」(`#12`・`#12・#15`・なければ「なし」)と同じ番号にする(食い違えば `file-contract` が起票の前に止める)。戻しの契約は元の PR 番号を埋める。後の修正・戻しをこの欄で拾い、「マージ後の修正」の指標に出す。
+- **契約を起票する時、`file-contract` が「契約の yaml の塊が 13,000 byte を超える」WARNING を出したら(cmd_467・将軍の決め 2026-12-17・journal S-109)**: PR の本文と契約の yaml を合わせて契約の検査の 100,000 byte の枠に収める余りが痩せる印(標準エラーの 1 行・起票は止まらず終了コードも変わらぬ)。契約を分けるか、選択の節を縮めるかを考える。分けぬなら、分けぬ訳を家老への添えに 1 行書く(本文の余りは足軽が `scripts/factory/pr-size` で前もって数える。`docs/factory/local-checks.md`)。枠(100,000)は替えぬ。
 
 ### 依存の更新の起票と殿への出し方（殿の決め factory145・cmd_444）
 - Dependabot の PR はマージせぬ。知らせとして扱い、同じ更新を契約で起票し直す。手順と契約の型の正本は `docs/factory/dependency-updates.md`、設計は `docs/factory-design.md` の「Dependabot」節。見つけるのは家老、仕分けは軍師（紙を家老へ）、起票は将軍。

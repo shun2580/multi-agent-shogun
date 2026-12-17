@@ -115,6 +115,7 @@ GitHub など外部のサービスの使い方は、業界標準のベストプ�
   - 雛形(`templates/factory-product/repo/scripts/ci/scan-images.sh`)も同じ形で殿が可とした(殿の決め factory121 の「雛形も可」)。cmd_427 で、peak-sim #49 の main に入った版(merge 6161d31)の `by_statement` と関数の差 0 にそろえ、雛形の試験 `tests/factory/product_template.bats` の 7n(既定の規則で外れた match も名指しの組なら覆う・名指しの無い id と digest の違う image は覆わぬ)と 7o(1 件抜けば落ちる・90 日を過ぎた statement は効かぬ)で示した。portforio-v2 へ写すかは、雛形の直しの後に判じる(cmd_427 では写さぬ)
   - approved は本文の sha256 の取り方の違いの確かめの後(2026-12-09 16:49 に陣が `lr` で、本文そのものの sha256 `598e5511…` を上げた)
 - 雛形の code の走査(Semgrep)は木の全体を tests/ も含めて読み、既知の指摘の例外は別の file に OpenVEX と同じ規律で置く(2026-12-06 足し: 訳が書けぬ指摘は別の file の「既知の負債」で持つ。次の項)(将軍の決め S-91、2026-12-06、後から殿が覆せる。journal の同日の RULE 行 S-91、出典 `queue/reports/gunshi_report_qc_397l.yaml`・`lr_20261206_124425_7774`、cmd_397・cmd_399)
+- 陣の手元でも、製品の `scripts/ci/scan-code.sh` をそのまま呼ぶ `scripts/factory/local-scan` で同じ Semgrep の走査を PR の前に打つ(足軽の作りの後に必須・軍師の QC で独立に打ち直す・製品の CI が最後の関門のまま。版の正本は製品の `scan-code.sh` の 1 か所で陣は版を持たぬ。将軍の決め S-109、2026-12-17、後から殿が覆せる。journal の同日の DECISION 行 S-109、正本は `docs/factory/local-checks.md`、cmd_467)
   - 穴は 2 つだった: 毎日の走りは自分との差を取り、読む file が 0 のまま緑になる/既定の無視で tests/ を読まぬ。今は走査 0 件で通る=守りが無いのと同じゆえ、全体を読む向きは締める側で、殿の判断の 6 つの 3 に当たらぬ
   - ① 毎日の走り(と手動の走り)は木の全体を読み、tests/ も含める。PR の走りは今のまま差分だけ
   - ② 例外は `.github/code-scan-exceptions.json`。status は `not_affected` だけ・訳の語は code の指摘に意味を成す 3 つ(`vulnerable_code_not_in_execute_path`・`vulnerable_code_cannot_be_controlled_by_adversary`・`inline_mitigations_already_exist`)・`impact_statement` が要り・`timestamp` から 90 日で落ちる・欠けや期限切れは落とす・CODEOWNERS の `/.github/` の下。1 entry は 1 つの指摘(rule・path・指摘の行の字)を覆い、file 全体・rule 全体は書けぬ
@@ -145,6 +146,7 @@ GitHub など外部のサービスの使い方は、業界標準のベストプ�
   - 陣の GET(21:40): Environment 0・ルールセットは `ctr-no-force`・`main-protection`・`tag-protection` の 3 つ・#17 closed
 - 改善の前後を機械で比べる入力を本陣と雛形に備えた(殿の命 factory119 と factory120、2026-12-09 16:25・16:35、journal の同日の DECISION 行、cmd_426)。改善の正本は本陣の file(`mandate/improvements/IMP-<3 桁>.md`)で、issue にせぬ。詳しくは下の「改善の前後を比べるための記録と計測」
 - 試験の無い製品(portforio-v2)の扱いは、将軍の決め shogun_decision_20261209_1700 で案 B と案 C(写さぬ・試験ができたら写す・試験の無い製品はダークにせぬ)。案 A は採らぬ(2026-12-09、cmd_426)。詳しくは同じ節
+- 手元の照らし 2 つと起票の警告を陣の手順に入れた(将軍の決め S-109、2026-12-17、journal の同日の DECISION 行 S-109、cmd_467。後から殿が覆せる。守りを締める向きだけで殿の手は増えず、6 つに当たらぬ。正本の頁は `docs/factory/local-checks.md`): ① `scripts/factory/local-scan` は作業木のその製品の `scripts/ci/scan-code.sh` をそのまま呼び(陣の側に版を持たぬ)、exit 0=通った・1=指摘・3=照らし不能・4=scanner の file の差(3 と 4 は通ったと数えぬ)。足軽が製品の契約の作りで枝を送る前と下書きの PR を開く前に必ず打ち、軍師の QC が同じ head で独立に打ち直す。落ちたらコードを直し、例外の file と負債の file には足さぬ。製品の CI が最後の関門のままで、手元の緑は CI の緑を約束せぬ。実 Semgrep の e2e は bats に入れず別の script(`local-scan-e2e`)を軍師が打つ。`--versions`(3 製品の版を並べる読み取り)は後の段で今は作らぬ ② 契約の検査の枠(100,000 byte)は替えぬ(当たったのは 33 本のうち 1 本で、証しを絞る決めの前)。案 A=本文と契約の yaml を枠の検査と同じ規則で数える `scripts/factory/pr-size`(余り 20,000 未満で警告・10,000 未満は PR を開かず縮める)を採り、足軽の作りの後と軍師の QC で打つ。案 B(`pr-write` の本文の上限を本文+契約の yaml で数える)は守りの file に触れるゆえ採らず、A が漏らした実例が出たら軍師に点検させて決め直す ③ 起票の時は `file-contract` が契約の yaml の塊 13,000 byte 超で WARNING を出し、将軍は契約を分けるか選択の節を縮めるかを考え、分けぬなら訳を家老への添えに 1 行書く ④ PHP・JS の製品は、初めの契約の下書きで `verify: test` の evidence の絞りの呼びを、Go の型と同じ 6 つを残す形でその製品の言語で定める(家老の task に書く)
 
 ### 対象範囲
 
@@ -248,6 +250,7 @@ PR の head で取れぬ証し(マージの後・schedule でしか出ぬ物)は
 - 下位の試験の例の集まりは、差分の試験の code で見る。
 
 PR の本文と契約を次の job へ渡す 100,000 byte の枠(`contract-of-pr.sh` の出力)は替えない(枠を広げれば、審へ渡す量の守りを緩める)。
+契約の検査の枠(100,000 byte)に、PR の本文と契約の yaml がどれだけ余りを残すかは、陣の手元で `scripts/factory/pr-size` が前もって数える(足軽の作りの後に必須・軍師の QC で独立に打ち直す・余り 20,000 未満で警告・10,000 未満は PR を開かず本文を縮める)。起票の時は `file-contract` が契約の yaml の塊 13,000 byte 超で WARNING を出す。枠は替えない(将軍の決め S-109、2026-12-17、正本は `docs/factory/local-checks.md`、cmd_467)。
 Go の製品の evidence の項は、下の字のまま写す(基準の名だけ替える)。他の言語の製品は、同じ 6 つを残す呼びを、その製品の初めの契約で定める。
 審が下位の行の欠けで判じかねたら、契約を改めず、PR の本文で証しを足す(上の三照らしの「字は満たすが証しが足りぬ」型)。
 
