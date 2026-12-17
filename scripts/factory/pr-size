@@ -1,0 +1,255 @@
+#!/usr/bin/env python3
+"""pr-size: count, before the check does, how much room a pull request description and its contract leave.
+
+  pr-size <project_id> <pull request number>
+  pr-size <project_id> --body-file=<file> --contract-issue=<number> [--pr-number=<n>]
+  pr-size --body-file=<file> --contract-file=<file> [--contract-issue=<n>] [--pr-number=<n>]
+
+The product's own check (templates/factory-product/repo/scripts/ci/contract-of-pr.sh, run by the contract job of its
+ci.yml) writes "applicable=true" and "contract=<base64 of one JSON line>" to a file and fails when that file is more
+than 100000 bytes. This script builds the same line from the same two inputs and says how many bytes are left.
+
+The limit and the way to count belong to the product's contract-of-pr.sh and its ci.yml. THIS SCRIPT IS ONLY A COPY THAT
+COUNTS IN ADVANCE. When the limit or the way to count changes there, change this script and tests/factory/pr_size.bats
+in the same commit (the test that runs the template script on the same input and compares the bytes fails first).
+
+The inputs
+  - the description: the pull request body read now (mode 1), or the given file (modes 2 and 3);
+  - the contract: the one yaml block of the contract issue body, taken the way contract-of-pr.sh takes it (a line that
+    starts with "```yaml" opens it, the next line that starts with "```" closes it; zero or two blocks is unreadable).
+    Mode 1 takes the contract number from the branch ctr-<N>-<name> of the pull request. Mode 2 reads the issue N.
+    Mode 3 reads the issue body (markdown, with its yaml block) from the file given as --contract-file.
+  - the head and base commit ids and the numbers are placeholders of the right length (40 characters; the numbers are
+    the real ones when known, otherwise 6 digits, a little more than the real ones). Nothing but the length matters.
+  This script does not read the yaml (it does not check the strict form or the id): it counts. A contract that the
+  product's check would refuse for another reason is not told here.
+
+Exit status
+  0  room left is 20000 bytes or more
+  5  room left is 10000 to 19999 bytes: the pull request may be opened, and the report says so
+  1  room left is under 10000 bytes (or below zero): do not open it, shorten the description
+  2  wrong way of calling
+  3  could not read (a failed GET, a missing or doubled yaml block, a file that cannot be read): it is NOT counted as
+     passed
+
+The last line is fixed: pr-size: body=<bytes> yaml=<bytes> line=<bytes> output=<bytes> limit=<bytes> room=<bytes>
+verdict=<ok|warn|shrink|unreadable> EXIT=<n>.
+
+It only reads. It writes nothing to GitHub and nothing to any file. Mode 1 and 2 read through scripts/factory/gh-factory
+with GET requests.
+
+For tests: SHOGUN_PR_SIZE_GH (the gh-factory to call) and SHOGUN_FACTORY_REGISTRY (the registry, config/projects.yaml).
+"""
+import base64
+import json
+import os
+import re
+import subprocess
+import sys
+
+SCRIPT_DIR = os.path.dirname(os.path.realpath(__file__))
+REPO_ROOT = os.path.realpath(os.path.join(SCRIPT_DIR, "..", ".."))
+GH_FACTORY = os.environ.get("SHOGUN_PR_SIZE_GH") or os.path.join(SCRIPT_DIR, "gh-factory")
+REGISTRY = os.environ.get("SHOGUN_FACTORY_REGISTRY") or os.path.join(REPO_ROOT, "config", "projects.yaml")
+
+LIMIT = 100000  # the limit of ci.yml (the contract job), in bytes of the output file
+WARN_BELOW = 20000
+SHRINK_BELOW = 10000
+PLACEHOLDER_SHA = "0" * 40
+PLACEHOLDER_NUMBER = 999999
+GH_TIMEOUT = 60
+
+PROJECT_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
+CONTRACT_BRANCH_RE = re.compile(r"ctr-([1-9][0-9]{0,8})-[A-Za-z0-9._/-]+")  # the same as contract-of-pr.sh
+NUMBER_RE = re.compile(r"[1-9][0-9]{0,8}")
+
+
+class Usage(Exception):
+    pass
+
+
+class Unreadable(Exception):
+    pass
+
+
+def say_key(parts, verdict, code):
+    print("pr-size: %s verdict=%s EXIT=%d" % (parts, verdict, code))
+
+
+def contract_block(body):
+    """The text of the one yaml block of a contract issue body (the same rule as contract-of-pr.sh)."""
+    lines = body.splitlines()
+    starts = [i for i, line in enumerate(lines) if line.startswith("```yaml")]
+    if len(starts) != 1 or lines[starts[0]].rstrip() != "```yaml":
+        raise Unreadable("the contract body does not have exactly one yaml block")
+    for end in range(starts[0] + 1, len(lines)):
+        if lines[end].startswith("```"):
+            return "\n".join(lines[starts[0] + 1: end])
+    raise Unreadable("the yaml block of the contract is not closed")
+
+
+def read_text(path, what):
+    try:
+        with open(path, "rb") as handle:
+            return handle.read().decode("utf-8")
+    except (OSError, UnicodeDecodeError):
+        raise Unreadable("%s cannot be read as text" % what)
+
+
+def repo_of(project):
+    try:
+        import yaml
+        with open(REGISTRY, encoding="utf-8") as handle:
+            doc = yaml.safe_load(handle)
+    except Exception:
+        raise Unreadable("the registry cannot be read")
+    entries = doc.get("projects") if isinstance(doc, dict) else None
+    for entry in entries if isinstance(entries, list) else []:
+        if isinstance(entry, dict) and entry.get("id") == project:
+            match = re.fullmatch(r"https://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+?)(?:\.git)?",
+                                 str(entry.get("remote", "")))
+            if not match:
+                raise Unreadable("the registry has no https://github.com remote for %s" % project)
+            return match.group(1)
+    raise Unreadable("the registry has no product %s" % project)
+
+
+def gh_get(project, path):
+    command = [GH_FACTORY, project, "api", "--method", "GET", path]
+    try:
+        result = subprocess.run(command, capture_output=True, text=True, timeout=GH_TIMEOUT, cwd=REPO_ROOT)
+    except (subprocess.TimeoutExpired, OSError):
+        raise Unreadable("the GET could not be made")
+    if result.returncode != 0:
+        raise Unreadable("the GET failed (exit %d)" % result.returncode)
+    try:
+        doc = json.loads(result.stdout)
+    except ValueError:
+        raise Unreadable("the answer is not JSON")
+    if not isinstance(doc, dict):
+        raise Unreadable("the answer is not an object")
+    return doc
+
+
+def body_of(doc, what):
+    body = doc.get("body")
+    if body is None:
+        return ""
+    if not isinstance(body, str):
+        raise Unreadable("the body of %s is not text" % what)
+    return body
+
+
+def count(pr_body, contract_text, pr_number, contract_number):
+    """The numbers the contract job of a product compares with the limit."""
+    result = {
+        "applicable": True,
+        "contract_number": contract_number,
+        "pr_number": pr_number,
+        "head_sha": PLACEHOLDER_SHA,
+        "base_sha": PLACEHOLDER_SHA,
+        "contract_yaml": contract_text,
+        "pr_body": pr_body,
+    }
+    line = json.dumps(result, sort_keys=True, ensure_ascii=False)
+    encoded = base64.b64encode(line.encode("utf-8")).decode("ascii")
+    output = "applicable=true\ncontract=%s\n" % encoded
+    return len(pr_body.encode("utf-8")), len(contract_text.encode("utf-8")), len(line.encode("utf-8")), \
+        len(output.encode("utf-8"))
+
+
+def parse(argv):
+    positional, options = [], {}
+    for arg in argv:
+        if arg in ("-h", "--help"):
+            raise Usage("help")
+        match = re.fullmatch(r"--(body-file|contract-file|contract-issue|pr-number)=(.+)", arg)
+        if match:
+            if match.group(1) in options:
+                raise Usage("%s is given twice" % match.group(1))
+            options[match.group(1)] = match.group(2)
+        elif arg.startswith("-"):
+            raise Usage("unknown option: %s" % arg)
+        else:
+            positional.append(arg)
+    for key in ("contract-issue", "pr-number"):
+        if key in options and not NUMBER_RE.fullmatch(options[key]):
+            raise Usage("--%s is not a number" % key)
+    if "contract-file" in options:  # mode 3: no network
+        if positional or "body-file" not in options:
+            raise Usage("the form is: pr-size --body-file=<file> --contract-file=<file>")
+        return "files", None, options
+    if not positional or not PROJECT_RE.fullmatch(positional[0]):
+        raise Usage("a project id is needed")
+    if len(positional) == 2 and not options:
+        if not NUMBER_RE.fullmatch(positional[1]):
+            raise Usage("the pull request number is not a number")
+        return "pull", positional[0], {"pr-number": positional[1]}
+    if len(positional) == 1 and "body-file" in options and "contract-issue" in options and "pr-number" not in options:
+        return "draft", positional[0], options
+    raise Usage("the form is: pr-size <project_id> <number> | pr-size <project_id> --body-file=<f> --contract-issue=<n>"
+                " | pr-size --body-file=<f> --contract-file=<f>")
+
+
+def run(argv):
+    mode, project, options = parse(argv)
+    if mode == "files":
+        pr_body = read_text(options["body-file"], "the description file")
+        contract_text = contract_block(read_text(options["contract-file"], "the contract file"))
+        pr_number = int(options.get("pr-number", PLACEHOLDER_NUMBER))
+        contract_number = int(options.get("contract-issue", PLACEHOLDER_NUMBER))
+    else:
+        repo = repo_of(project)
+        if mode == "pull":
+            pr_number = int(options["pr-number"])
+            pull = gh_get(project, "repos/%s/pulls/%d" % (repo, pr_number))
+            pr_body = body_of(pull, "the pull request")
+            head = pull.get("head")
+            ref = head.get("ref") if isinstance(head, dict) else None
+            match = CONTRACT_BRANCH_RE.fullmatch(ref) if isinstance(ref, str) else None
+            if match is None:
+                raise Unreadable("the branch of the pull request is not written ctr-<N>-<name>")
+            contract_number = int(match.group(1))
+        else:
+            pr_body = read_text(options["body-file"], "the description file")
+            pr_number = PLACEHOLDER_NUMBER
+            contract_number = int(options["contract-issue"])
+        issue = gh_get(project, "repos/%s/issues/%d" % (repo, contract_number))
+        contract_text = contract_block(body_of(issue, "the contract issue"))
+    body_bytes, yaml_bytes, line_bytes, output_bytes = count(pr_body, contract_text, pr_number, contract_number)
+    room = LIMIT - output_bytes
+    if room >= WARN_BELOW:
+        verdict, code = "ok", 0
+    elif room >= SHRINK_BELOW:
+        verdict, code = "warn", 5
+    else:
+        verdict, code = "shrink", 1
+    if code == 5:
+        print("pr-size: WARNING: %d bytes are left of %d. The pull request may be opened; say so in the report."
+              % (room, LIMIT))
+    elif code == 1:
+        print("pr-size: NOT ENOUGH ROOM: %d bytes are left of %d (at least %d are needed). Do not open the pull request;"
+              " shorten the description." % (room, LIMIT, SHRINK_BELOW))
+    say_key("body=%d yaml=%d line=%d output=%d limit=%d room=%d"
+            % (body_bytes, yaml_bytes, line_bytes, output_bytes, LIMIT, room), verdict, code)
+    return code
+
+
+def main():
+    try:
+        return run(sys.argv[1:])
+    except Usage as error:
+        if str(error) != "help":
+            print("pr-size: %s" % error, file=sys.stderr)
+        print("usage: pr-size <project_id> <number> | pr-size <project_id> --body-file=<file> --contract-issue=<n>"
+              " | pr-size --body-file=<file> --contract-file=<file>", file=sys.stderr)
+        say_key("", "usage", 2)
+        return 2
+    except Unreadable as error:
+        print("pr-size: could not read: %s" % error, file=sys.stderr)
+        say_key("", "unreadable", 3)
+        return 3
+
+
+if __name__ == "__main__":
+    sys.exit(main())
