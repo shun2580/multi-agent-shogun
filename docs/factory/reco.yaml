@@ -1,0 +1,276 @@
+# reco の設定(3 製品の今の設定を写したもの)。reco の版は v0.4.3 に固定。
+# 読み方: `reco plan` が GitHub の今の値と照らす。期待は差 0。apply はせぬ。
+# YAML のアンカー・エイリアスは reco が受けぬため、製品ごとに全部書く。
+# 写し元: general=製品の repo の GET /repos/{owner}/{repo}、rulesets=GET /repos/{owner}/{repo}/rulesets/{id}
+# (いずれも陣の App の身元で読んだ値。読めなかった所は各所の注に書く)。
+repositories:
+  - name: shun2580/peak-sim
+    general:
+      allow_merge_commit: false
+      allow_squash_merge: true
+      allow_rebase_merge: false
+      allow_auto_merge: false
+      allow_update_branch: false
+      delete_branch_on_merge: true
+      web_commit_signoff_required: false
+      squash_merge_commit:
+        title: COMMIT_OR_PR_TITLE
+        message: COMMIT_MESSAGES
+      merge_commit:
+        title: MERGE_MESSAGE
+        message: PR_TITLE
+    # actions: GitHub App の身元では 403 で読めなかったため写さぬ(殿の gh の身元なら読める)。
+    #   設計書(docs/factory-design.md の V1)の定めは次のとおり。実の値ではない。
+    #   actions:
+    #     workflow_permissions:
+    #       default_workflow_permissions: read
+    #       can_approve_pull_request_reviews: false
+    #     fork_pr_contributor_approval:
+    #       approval_policy: all_external_contributors
+    rulesets:
+      # 雛形 templates/factory-product/ruleset-main.json と同じ中身。
+      # bypass_actors は App の身元では GitHub が欄を返さず読めなかったため、雛形の定めを書いた(reco 側で殿の身元が照らす)。
+      # pull_request の required_reviewers は reco が書けぬ(空の既定値と同じゆえ差は出ぬ)。
+      - name: main-protection
+        target: branch
+        enforcement: active
+        conditions:
+          ref_name:
+            include: ["~DEFAULT_BRANCH"]
+            exclude: []
+        bypass_actors:
+          - actor_type: RepositoryRole
+            actor_id: 5
+            bypass_mode: always
+        rules:
+          - type: deletion
+          - type: non_fast_forward
+          - type: pull_request
+            parameters:
+              required_approving_review_count: 0
+              dismiss_stale_reviews_on_push: true
+              require_code_owner_review: true
+              require_last_push_approval: false
+              required_review_thread_resolution: false
+              allowed_merge_methods: [squash]
+              require_extra_approval_for_unattributed_changes: true
+          - type: required_status_checks
+            parameters:
+              required_status_checks:
+                - context: ci
+                  integration_id: 15368
+                - context: security
+                  integration_id: 15368
+                - context: ai-review
+                  integration_id: 6052903
+                - context: ci-attest
+                  integration_id: 6052903
+              strict_required_status_checks_policy: false
+              do_not_enforce_on_create: false
+      # 雛形 ruleset-ctr.json と同じ中身(迂回なし)。
+      - name: ctr-no-force
+        target: branch
+        enforcement: active
+        conditions:
+          ref_name:
+            include: ["refs/heads/ctr-*"]
+            exclude: []
+        bypass_actors: []
+        rules:
+          - type: non_fast_forward
+      # 雛形 ruleset-tag.json と同じ中身。bypass_actors は main-protection と同じ理由で雛形の定め。
+      - name: tag-protection
+        target: tag
+        enforcement: active
+        conditions:
+          ref_name:
+            include: ["refs/tags/v*"]
+            exclude: []
+        bypass_actors:
+          - actor_type: RepositoryRole
+            actor_id: 5
+            bypass_mode: always
+        rules:
+          - type: creation
+          - type: update
+          - type: deletion
+  - name: shun2580/portforio-v2
+    general:
+      allow_merge_commit: false
+      allow_squash_merge: true
+      allow_rebase_merge: false
+      allow_auto_merge: false
+      allow_update_branch: false
+      delete_branch_on_merge: true
+      web_commit_signoff_required: false
+      squash_merge_commit:
+        title: COMMIT_OR_PR_TITLE
+        message: COMMIT_MESSAGES
+      merge_commit:
+        title: MERGE_MESSAGE
+        message: PR_TITLE
+    # actions: GitHub App の身元では 403 で読めなかったため写さぬ(殿の gh の身元なら読める)。
+    #   設計書(docs/factory-design.md の V1)の定めは次のとおり。実の値ではない。
+    #   actions:
+    #     workflow_permissions:
+    #       default_workflow_permissions: read
+    #       can_approve_pull_request_reviews: false
+    #     fork_pr_contributor_approval:
+    #       approval_policy: all_external_contributors
+    rulesets:
+      # 雛形 templates/factory-product/ruleset-main.json と同じ中身。
+      # bypass_actors は App の身元では GitHub が欄を返さず読めなかったため、雛形の定めを書いた(reco 側で殿の身元が照らす)。
+      # pull_request の required_reviewers は reco が書けぬ(空の既定値と同じゆえ差は出ぬ)。
+      - name: main-protection
+        target: branch
+        enforcement: active
+        conditions:
+          ref_name:
+            include: ["~DEFAULT_BRANCH"]
+            exclude: []
+        bypass_actors:
+          - actor_type: RepositoryRole
+            actor_id: 5
+            bypass_mode: always
+        rules:
+          - type: deletion
+          - type: non_fast_forward
+          - type: pull_request
+            parameters:
+              required_approving_review_count: 0
+              dismiss_stale_reviews_on_push: true
+              require_code_owner_review: true
+              require_last_push_approval: false
+              required_review_thread_resolution: false
+              allowed_merge_methods: [squash]
+              require_extra_approval_for_unattributed_changes: true
+          - type: required_status_checks
+            parameters:
+              required_status_checks:
+                - context: ci
+                  integration_id: 15368
+                - context: security
+                  integration_id: 15368
+                - context: ai-review
+                  integration_id: 6052903
+                - context: ci-attest
+                  integration_id: 6052903
+              strict_required_status_checks_policy: false
+              do_not_enforce_on_create: false
+      # 雛形 ruleset-ctr.json と同じ中身(迂回なし)。
+      - name: ctr-no-force
+        target: branch
+        enforcement: active
+        conditions:
+          ref_name:
+            include: ["refs/heads/ctr-*"]
+            exclude: []
+        bypass_actors: []
+        rules:
+          - type: non_fast_forward
+      # 雛形 ruleset-tag.json と同じ中身。bypass_actors は main-protection と同じ理由で雛形の定め。
+      - name: tag-protection
+        target: tag
+        enforcement: active
+        conditions:
+          ref_name:
+            include: ["refs/tags/v*"]
+            exclude: []
+        bypass_actors:
+          - actor_type: RepositoryRole
+            actor_id: 5
+            bypass_mode: always
+        rules:
+          - type: creation
+          - type: update
+          - type: deletion
+  - name: shun2580/factory-lens
+    general:
+      allow_merge_commit: false
+      allow_squash_merge: true
+      allow_rebase_merge: false
+      allow_auto_merge: false
+      allow_update_branch: false
+      delete_branch_on_merge: true
+      web_commit_signoff_required: false
+      squash_merge_commit:
+        title: COMMIT_OR_PR_TITLE
+        message: COMMIT_MESSAGES
+      merge_commit:
+        title: MERGE_MESSAGE
+        message: PR_TITLE
+    # actions: GitHub App の身元では 403 で読めなかったため写さぬ(殿の gh の身元なら読める)。
+    #   設計書(docs/factory-design.md の V1)の定めは次のとおり。実の値ではない。
+    #   actions:
+    #     workflow_permissions:
+    #       default_workflow_permissions: read
+    #       can_approve_pull_request_reviews: false
+    #     fork_pr_contributor_approval:
+    #       approval_policy: all_external_contributors
+    rulesets:
+      # 雛形 templates/factory-product/ruleset-main.json と同じ中身。
+      # bypass_actors は App の身元では GitHub が欄を返さず読めなかったため、雛形の定めを書いた(reco 側で殿の身元が照らす)。
+      # pull_request の required_reviewers は reco が書けぬ(空の既定値と同じゆえ差は出ぬ)。
+      - name: main-protection
+        target: branch
+        enforcement: active
+        conditions:
+          ref_name:
+            include: ["~DEFAULT_BRANCH"]
+            exclude: []
+        bypass_actors:
+          - actor_type: RepositoryRole
+            actor_id: 5
+            bypass_mode: always
+        rules:
+          - type: deletion
+          - type: non_fast_forward
+          - type: pull_request
+            parameters:
+              required_approving_review_count: 0
+              dismiss_stale_reviews_on_push: true
+              require_code_owner_review: true
+              require_last_push_approval: false
+              required_review_thread_resolution: false
+              allowed_merge_methods: [squash]
+              require_extra_approval_for_unattributed_changes: true
+          - type: required_status_checks
+            parameters:
+              required_status_checks:
+                - context: ci
+                  integration_id: 15368
+                - context: security
+                  integration_id: 15368
+                - context: ai-review
+                  integration_id: 6052903
+                - context: ci-attest
+                  integration_id: 6052903
+              strict_required_status_checks_policy: false
+              do_not_enforce_on_create: false
+      # 雛形 ruleset-ctr.json と同じ中身(迂回なし)。
+      - name: ctr-no-force
+        target: branch
+        enforcement: active
+        conditions:
+          ref_name:
+            include: ["refs/heads/ctr-*"]
+            exclude: []
+        bypass_actors: []
+        rules:
+          - type: non_fast_forward
+      # 雛形 ruleset-tag.json と同じ中身。bypass_actors は main-protection と同じ理由で雛形の定め。
+      - name: tag-protection
+        target: tag
+        enforcement: active
+        conditions:
+          ref_name:
+            include: ["refs/tags/v*"]
+            exclude: []
+        bypass_actors:
+          - actor_type: RepositoryRole
+            actor_id: 5
+            bypass_mode: always
+        rules:
+          - type: creation
+          - type: update
+          - type: deletion

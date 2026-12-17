@@ -341,6 +341,7 @@ logs/
 !docs/factory/stage7-metrics.md
 !docs/factory/aggregation-inputs.md
 !docs/factory/dependency-updates.md
+!docs/factory/reco.yaml
 
 # Screenshots (masked — no secrets)
 !images/
