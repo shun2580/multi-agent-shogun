@@ -1,0 +1,95 @@
+#!/usr/bin/env bash
+# local-scan-e2e — runs local-scan against the real Semgrep on two known heads of factory-lens (by hand; not in bats)
+#
+# Usage: local-scan-e2e [<work-directory>]
+#   work-directory   where the throw-away clone is made (default: <root>/.work/local-scan-e2e). Each run makes a new
+#                    directory inside it. It must be a directory that git does not track.
+#
+# NEEDS THE NETWORK AND DOCKER: it clones https://github.com/shun2580/factory-lens.git, and the product's scan pulls the
+# Semgrep image (by digest) and fetches the rules commit from github.com/semgrep/semgrep-rules. Nothing is written to
+# GitHub, nothing is pushed, and no product checkout of this machine is touched: the clone and the linked work tree are
+# made inside the work directory. It is not a bats test because a bats skip would count as a failure.
+#
+# What it checks (the same heads CI saw):
+#   1. head 95f1996051ca662b4ee3b2d2ac1740042bea72b2 (a pull request that failed the code scan with 2 findings of
+#      rules.go.lang.correctness.permissions.incorrect-default-permission): local-scan ends 1 with findings=2
+#   2. head f099b5b9beb29ec4e110d7442ae2f16604653733 (the fix): local-scan ends 0 with findings=0
+#   3. the first head again, in a linked work tree (the shape of a contract work tree): local-scan ends 1 with findings=2
+# The base of both pull request heads was 0b77f4bf3f3f37d124b7f6b757c1aa2f386f2fce (the value CI handed to its scan).
+#
+# Exit status: 0 all three legs matched; 1 a leg did not match; 3 it could not be run (no network, no docker, no clone).
+set -u
+set -o pipefail
+export LC_ALL=C
+
+NAME="local-scan-e2e"
+SELF="$(readlink -f "${BASH_SOURCE[0]}")"
+SELF_DIR="$(dirname "$SELF")"
+SHOGUN_ROOT="$(cd "$SELF_DIR/../.." && pwd)"
+LOCAL_SCAN="$SELF_DIR/local-scan"
+
+REMOTE="https://github.com/shun2580/factory-lens.git"
+PROJECT="factory-lens"
+BASE_SHA="0b77f4bf3f3f37d124b7f6b757c1aa2f386f2fce"
+FAIL_HEAD="95f1996051ca662b4ee3b2d2ac1740042bea72b2"
+PASS_HEAD="f099b5b9beb29ec4e110d7442ae2f16604653733"
+
+die() {
+    printf '%s: %s\n' "$NAME" "$2" >&2
+    exit "$1"
+}
+
+[ "$#" -le 1 ] || die 2 "usage: $NAME [<work-directory>]"
+work="${1:-$SHOGUN_ROOT/.work/local-scan-e2e}"
+mkdir -p "$work" || die 3 "the work directory cannot be made: $work"
+work="$(cd "$work" && pwd -P)"
+git -C "$work" check-ignore -q "$work/probe" 2>/dev/null ||
+    die 3 "the work directory must be a directory that git ignores (a tracked place is refused): $work"
+run="$(mktemp -d "$work/run.XXXXXX")" || die 3 "no temporary directory in $work"
+export TMPDIR="$run"
+mkdir -p "$run/tmp"
+export LOCAL_SCAN_TMPDIR="$run/tmp"
+
+echo "$NAME: work=$run"
+git clone -q "$REMOTE" "$run/factory-lens" || die 3 "the clone of $REMOTE failed (network?)"
+clone="$run/factory-lens"
+# the two heads were heads of pull requests (they may be on no branch), so they are fetched by their ids
+for sha in "$FAIL_HEAD" "$PASS_HEAD" "$BASE_SHA"; do
+    git -C "$clone" cat-file -e "${sha}^{commit}" 2>/dev/null || git -C "$clone" fetch -q "$REMOTE" "$sha" 2>/dev/null
+    git -C "$clone" cat-file -e "${sha}^{commit}" 2>/dev/null || die 3 "the commit is not in the clone and cannot be fetched: $sha"
+done
+
+result=0
+leg() { # label head expected_exit expected_findings tree
+    local label="$1" head="$2" want_exit="$3" want_findings="$4" tree="$5" out rc found
+    echo
+    echo "==== $label: head $head, expect EXIT=$want_exit findings=$want_findings ===="
+    git -C "$tree" switch -q --detach "$head" || die 3 "cannot switch to $head"
+    out="$run/leg_$label.out"
+    "$LOCAL_SCAN" "$PROJECT" --worktree="$tree" --base="$BASE_SHA" --out="$run/leg_$label.log" >"$out" 2>&1
+    rc=$?
+    cat "$out"
+    found="$(sed -n 's/^findings=//p' "$out" | tail -n 1)"
+    if [ "$rc" -eq "$want_exit" ] && [ "$found" = "$want_findings" ]; then
+        echo "$NAME: $label OK (exit $rc, findings $found)"
+    else
+        echo "$NAME: $label MISMATCH (exit $rc, findings ${found:-?}; wanted exit $want_exit, findings $want_findings)"
+        result=1
+        [ "$rc" -ne 3 ] || result=3
+    fi
+}
+
+leg "fail-head" "$FAIL_HEAD" 1 2 "$clone"
+leg "fixed-head" "$PASS_HEAD" 0 0 "$clone"
+
+# a linked work tree, the shape of a contract work tree
+git -C "$clone" worktree add -q --detach "$run/linked" "$FAIL_HEAD" || die 3 "cannot make the linked work tree"
+leg "linked-fail-head" "$FAIL_HEAD" 1 2 "$run/linked"
+
+echo
+if [ "$result" -eq 0 ]; then
+    echo "$NAME: ALL LEGS MATCHED"
+else
+    echo "$NAME: A LEG DID NOT MATCH (exit $result)"
+fi
+exit "$result"

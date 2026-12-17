@@ -1,0 +1,359 @@
+#!/usr/bin/env bash
+# local-scan — a product's own Semgrep scan, run by hand on a work tree before CI does (factory)
+#
+# Usage: local-scan <project_id> [--worktree=<path>] [--base=<sha>] [--pr=<number>] [--out=<file>]
+#   project_id   an id of config/projects.yaml with factory: true
+#   --worktree   the work tree to scan (default: the current directory). The product's own checkout (the registry
+#                path) is refused: scan a contract work tree made by worktree.sh.
+#   --base       the commit the findings are judged against (see "base" below). Overrides the other ways.
+#   --pr         the pull request whose base is used (a read of its base.sha)
+#   --out        the file for the whole output of the scan (default: a file of the scan directory)
+#
+# What it does (it reads and runs; it writes nothing to GitHub and nothing to a product repository):
+#   1. the registry must list the project with factory: true
+#   2. the work tree must have scripts/ci/scan-code.sh; if it has none the product has no scan: stop (a missing scan is
+#      never a pass)
+#   3. base (the same value CI hands to the scan):
+#        --base                                  as given
+#        a pull request (--pr, or the open one of the branch)  its base.sha, read by a GET. CI uses the same value, so a
+#                                                 stale base.sha is kept as it is.
+#        no pull request                         the merge-base of HEAD and the default branch, from local refs only.
+#                                                 A product that has no pull request and no --base stops when its local
+#                                                 default branch cannot be trusted (peak-sim): give --base.
+#      The base must be readable (git cat-file -e), else stop.
+#   3'. the files of the scanner (scripts/ci/scan-code.sh, scripts/ci/check-code-exceptions.sh,
+#      .github/code-scan-exceptions.json, .github/code-scan-debt.json, .semgrepignore) are compared with the base. Any
+#      difference is listed, and the run ends with 4 even when the scan itself passes: a change that weakens the scan could
+#      pass by itself, so a strategist reads the difference.
+#   4. the product's own scripts/ci/scan-code.sh is called as it is (its image, rules commit and flags are the product's;
+#      this tool keeps no copy of them), with TMPDIR inside the scan directory.
+#      A linked work tree (its .git is a file) cannot be mounted into the scan's container: the scan then runs on a
+#      fresh clone of HEAD in the scan directory. A linked work tree with uncommitted changes of tracked files stops (3):
+#      commit first.
+#   5. the whole output goes to --out; the last 15 lines, then a fixed block of key lines, go to the standard output.
+#
+# Exit status:
+#   0  no finding (passed)
+#   1  a finding is not covered by an exception (failed)
+#   2  wrong usage (a bad argument, an id that is not a factory project)
+#   3  the scan could not be run: no docker, no image, no rules, an unreadable base, no scan-code.sh, a failed read of
+#      GitHub. NOT a pass: report it as "not scanned".
+#   4  the scanner's own files differ from the base. NOT a pass: the scan result is printed, a strategist judges it.
+#
+# Who runs it, and when (CI stays the last gate; a green local run does not promise a green CI):
+#   | place                                      | run it?                                  |
+#   | an implementer, after the commit, before   | required. Paste the last 15 lines, the   |
+#   | the push of a contract branch and before   | key lines and EXIT into the task proof.  |
+#   | a draft pull request is opened             |                                          |
+#   | a strategist's check                       | required: run it again at the same head  |
+#   |                                            | and compare with the pasted lines        |
+#   | the coordinator                            | does not run it; writes "run and paste"  |
+#   |                                            | in the task and reads the strategist     |
+#   | the last gate                              | unchanged: the product's CI (security)   |
+#
+# What each one does when it is not 0:
+#   | situation                                  | who  | what                                        |
+#   | exit 1                                     | implementer | fix the code so the flagged form is   |
+#   |                                            |      | gone (do not lower a mode and hope), run    |
+#   |                                            |      | again, paste the 0                          |
+#   | a fix that only changes the form a rule    | implementer, then strategist | not a fix: the      |
+#   | reads                                      |      | strategist judges it                        |
+#   | a finding that cannot be fixed             | implementer: stop, tell the coordinator | never add to |
+#   |                                            |      | the exception or debt file                  |
+#   | exit 4                                     | implementer, then strategist | paste the changed   |
+#   |                                            |      | scanner files and their difference; the     |
+#   |                                            |      | strategist judges. Never "no problem".      |
+#   | exit 3                                     | implementer | fix docker or the network and run again; |
+#   |                                            |      | never report "done" while it is not scanned |
+#   | strategist's run differs from the paste    | strategist | fail the check; compare the heads       |
+#   | local is green and CI is red               | coordinator | stop: a strategist compares the scan   |
+#   |                                            |      | file version, the base and the merge commit |
+#
+# The tool must not be run to get a green by editing the exception or debt files (the product's owner holds those).
+#
+# Replaceable for tests (a caller can change them; they are not a boundary):
+#   SHOGUN_FACTORY_REGISTRY   the registry. Default: <root>/config/projects.yaml
+#   LOCAL_SCAN_GH_FACTORY     the GitHub read wrapper. Default: gh-factory next to this file
+#   LOCAL_SCAN_TMPDIR         the scan directory. Default: <root>/.work/local-scan
+set -u
+set -o pipefail
+export LC_ALL=C
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_NAMESPACE
+
+NAME="local-scan"
+SELF="$(readlink -f "${BASH_SOURCE[0]}")"
+SELF_DIR="$(dirname "$SELF")"
+SHOGUN_ROOT="$(cd "$SELF_DIR/../.." && pwd)"
+REGISTRY="${SHOGUN_FACTORY_REGISTRY:-$SHOGUN_ROOT/config/projects.yaml}"
+GH_FACTORY="${LOCAL_SCAN_GH_FACTORY:-$SELF_DIR/gh-factory}"
+SCAN_DIR="${LOCAL_SCAN_TMPDIR:-$SHOGUN_ROOT/.work/local-scan}"
+SCANNER_FILES=(scripts/ci/scan-code.sh scripts/ci/check-code-exceptions.sh .github/code-scan-exceptions.json
+    .github/code-scan-debt.json .semgrepignore)
+# products whose local default branch cannot be trusted as a base without a pull request
+NO_LOCAL_BASE_PROJECTS=(peak-sim)
+
+die() { # exit-code message
+    printf '%s: %s\n' "$NAME" "$2" >&2
+    exit "$1"
+}
+
+usage() {
+    printf '%s: %s\n' "$NAME" "$1" >&2
+    printf 'usage: %s <project_id> [--worktree=<path>] [--base=<sha>] [--pr=<number>] [--out=<file>]\n' "$NAME" >&2
+    exit 2
+}
+
+# ---- arguments ----
+project=""
+worktree_arg=""
+base_arg=""
+pr_arg=""
+out_arg=""
+for arg in "$@"; do
+    case "$arg" in
+        --worktree=*) worktree_arg="${arg#--worktree=}" ;;
+        --base=*) base_arg="${arg#--base=}" ;;
+        --pr=*) pr_arg="${arg#--pr=}" ;;
+        --out=*) out_arg="${arg#--out=}" ;;
+        -*) usage "unknown option: $arg" ;;
+        *)
+            [ -z "$project" ] || usage "only one project id is taken"
+            project="$arg"
+            ;;
+    esac
+done
+[ -n "$project" ] || usage "the project id is required"
+[[ "$project" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$ ]] || usage "invalid project id"
+[[ "$project" != *..* ]] || usage "invalid project id"
+case "$*" in *--worktree=*) [ -n "$worktree_arg" ] || usage "--worktree is empty" ;; esac
+case "$*" in *--out=*) [ -n "$out_arg" ] || usage "--out is empty" ;; esac
+if [ -n "$base_arg" ]; then
+    [[ "$base_arg" =~ ^[0-9a-f]{7,40}$ ]] || usage "--base must be 7 to 40 lower-case hex characters"
+fi
+if [ -n "$pr_arg" ]; then
+    [[ "$pr_arg" =~ ^[1-9][0-9]{0,8}$ ]] || usage "--pr must be an integer from 1 to 999999999"
+fi
+if [ -n "$base_arg" ] && [ -n "$pr_arg" ]; then
+    usage "--base and --pr cannot be given together"
+fi
+
+# ---- 1. the registry ----
+[ -f "$REGISTRY" ] || die 3 "the registry cannot be read: $REGISTRY"
+reg="$(python3 - "$REGISTRY" "$project" <<'PY'
+import re
+import sys
+import yaml
+
+path, pid = sys.argv[1], sys.argv[2]
+try:
+    with open(path, encoding="utf-8") as handle:
+        doc = yaml.safe_load(handle)
+except Exception:
+    print("the registry cannot be read", file=sys.stderr)
+    sys.exit(4)
+projects = doc.get("projects") if isinstance(doc, dict) else None
+if not isinstance(projects, list):
+    print("the registry has no projects list", file=sys.stderr)
+    sys.exit(4)
+hit = [p for p in projects if isinstance(p, dict) and str(p.get("id")) == pid]
+if not hit:
+    print("project '%s' is not in the registry" % pid, file=sys.stderr)
+    sys.exit(3)
+entry = hit[0]
+if entry.get("factory") is not True:
+    print("project '%s' is not a factory project (factory: true is required)" % pid, file=sys.stderr)
+    sys.exit(3)
+branch = entry.get("default_branch")
+if not isinstance(branch, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._/-]*", branch) or ".." in branch:
+    print("project '%s' has no usable default_branch" % pid, file=sys.stderr)
+    sys.exit(3)
+path_value = entry.get("path")
+print(path_value.strip() if isinstance(path_value, str) else "")
+print(branch)
+match = re.fullmatch(r"https://github\.com/([A-Za-z0-9][A-Za-z0-9-]*)/([A-Za-z0-9._-]+?)(?:\.git)?/?",
+                     str(entry.get("remote")))
+print("%s/%s" % match.groups() if match and match.group(2) not in (".", "..") else "")
+PY
+)"
+reg_rc=$?
+case "$reg_rc" in
+    0) ;;
+    3) exit 2 ;;
+    *) die 3 "the registry cannot be used (see above)" ;;
+esac
+registry_path="$(printf '%s\n' "$reg" | sed -n '1p')"
+default_branch="$(printf '%s\n' "$reg" | sed -n '2p')"
+slug="$(printf '%s\n' "$reg" | sed -n '3p')"
+
+# ---- the work tree ----
+[ -n "$worktree_arg" ] || worktree_arg="$PWD"
+[ -d "$worktree_arg" ] || die 2 "the work tree is not a directory: $worktree_arg"
+wt="$(git -C "$worktree_arg" rev-parse --show-toplevel 2>/dev/null)" || die 2 "not inside a git work tree: $worktree_arg"
+wt="$(cd "$wt" && pwd -P)"
+if [ -n "$registry_path" ] && [ -d "$registry_path" ]; then
+    if [ "$(cd "$registry_path" && pwd -P)" = "$wt" ]; then
+        die 2 "that is the product's own checkout; scan a contract work tree (worktree.sh) instead: $wt"
+    fi
+fi
+head="$(git -C "$wt" rev-parse HEAD 2>/dev/null)" || die 3 "HEAD of the work tree cannot be read"
+[[ "$head" =~ ^[0-9a-f]{40}$ ]] || die 3 "HEAD of the work tree is not a commit"
+
+# ---- 2. the scan must exist ----
+[ -f "$wt/scripts/ci/scan-code.sh" ] ||
+    die 3 "NOT SCANNED: this tree has no scripts/ci/scan-code.sh (a product without a scan; not counted as passed)"
+
+# ---- GitHub read (GET only) ----
+gh_get() { # path -> JSON on stdout
+    "$GH_FACTORY" "$project" api --method GET "$1" </dev/null 2>/dev/null
+}
+json_field() { # python expression over the parsed JSON "d"
+    python3 -c '
+import json, sys
+d = json.load(sys.stdin)
+print(eval(sys.argv[1]))
+' "$1" 2>/dev/null
+}
+
+# ---- 3. base ----
+base=""
+base_source=""
+if [ -n "$base_arg" ]; then
+    base="$base_arg"
+    base_source="--base"
+else
+    pr_number="$pr_arg"
+    if [ -z "$pr_number" ] && [ -n "$slug" ]; then
+        branch_now="$(git -C "$wt" symbolic-ref --short -q HEAD 2>/dev/null || true)"
+        if [ -n "$branch_now" ]; then
+            owner="${slug%%/*}"
+            listing="$(gh_get "repos/$slug/pulls?head=$owner:$branch_now&state=open&per_page=5")" ||
+                die 3 "NOT SCANNED: the pull request of the branch could not be read from GitHub"
+            pr_number="$(printf '%s' "$listing" | json_field 'd[0]["number"] if isinstance(d, list) and d else ""')" ||
+                die 3 "NOT SCANNED: the answer of GitHub could not be read"
+        fi
+    fi
+    if [ -n "$pr_number" ]; then
+        [ -n "$slug" ] || die 3 "NOT SCANNED: the registry has no GitHub remote to read the pull request from"
+        pr_json="$(gh_get "repos/$slug/pulls/$pr_number")" ||
+            die 3 "NOT SCANNED: pull request $pr_number could not be read from GitHub"
+        base="$(printf '%s' "$pr_json" | json_field 'd["base"]["sha"]')" ||
+            die 3 "NOT SCANNED: the base of pull request $pr_number could not be read"
+        [[ "$base" =~ ^[0-9a-f]{40}$ ]] || die 3 "NOT SCANNED: the base of pull request $pr_number is not a commit id"
+        base_source="pull.base.sha of pull request $pr_number"
+    else
+        for blocked in "${NO_LOCAL_BASE_PROJECTS[@]}"; do
+            if [ "$project" = "$blocked" ]; then
+                die 3 "NOT SCANNED: $project has no pull request for this branch and its local $default_branch cannot be trusted; give --base=<sha> or --pr=<number>"
+            fi
+        done
+        base="$(git -C "$wt" merge-base HEAD "$default_branch" 2>/dev/null)" ||
+            die 3 "NOT SCANNED: no merge-base of HEAD and the local $default_branch; give --base=<sha>"
+        base_source="merge-base of HEAD and $default_branch"
+    fi
+fi
+git -C "$wt" cat-file -e "${base}^{commit}" 2>/dev/null || die 3 "NOT SCANNED: the base commit cannot be read in the work tree: $base"
+base="$(git -C "$wt" rev-parse "${base}^{commit}")"
+
+# ---- 3'. the scanner's own files against the base ----
+scanner_diff="$( {
+    git -C "$wt" diff --name-only "$base" -- "${SCANNER_FILES[@]}"
+    git -C "$wt" ls-files --others --exclude-standard -- "${SCANNER_FILES[@]}"
+} | sort -u | paste -sd, -)"
+[ -n "$scanner_diff" ] || scanner_diff="none"
+
+# ---- docker ----
+command -v docker >/dev/null 2>&1 || die 3 "NOT SCANNED: docker is not installed or not on PATH"
+docker info >/dev/null 2>&1 || die 3 "NOT SCANNED: docker does not answer (the daemon is not running, or no permission)"
+
+# ---- the scan directory and the tree to scan ----
+mkdir -p "$SCAN_DIR" || die 3 "NOT SCANNED: the scan directory cannot be made: $SCAN_DIR"
+run_dir="$(mktemp -d "$SCAN_DIR/run.XXXXXX")" || die 3 "NOT SCANNED: no temporary directory in $SCAN_DIR"
+[ -n "$out_arg" ] || out_arg="$run_dir/scan.log"
+[ ! -d "$out_arg" ] || usage "--out is a directory"
+mkdir -p "$(dirname "$out_arg")" || die 3 "NOT SCANNED: the directory of --out cannot be made"
+
+dirty="no"
+[ -z "$(git -C "$wt" status --porcelain --untracked-files=normal 2>/dev/null)" ] || dirty="yes"
+scan_tree="$wt"
+scan_mode="work tree"
+if [ -f "$wt/.git" ]; then
+    # a linked work tree: its .git file points outside the tree, so the container cannot use it
+    if [ -n "$(git -C "$wt" status --porcelain --untracked-files=no 2>/dev/null)" ]; then
+        die 3 "NOT SCANNED: this linked work tree has uncommitted changes of tracked files; commit them first (the scan runs on a clone of HEAD)"
+    fi
+    scan_tree="$run_dir/tree"
+    git clone -q --no-checkout -- "$wt" "$scan_tree" >/dev/null 2>&1 ||
+        die 3 "NOT SCANNED: a clone of the linked work tree could not be made"
+    git -C "$scan_tree" checkout -q --detach "$head" >/dev/null 2>&1 ||
+        die 3 "NOT SCANNED: HEAD could not be checked out in the clone"
+    git -C "$scan_tree" cat-file -e "${base}^{commit}" 2>/dev/null ||
+        die 3 "NOT SCANNED: the base commit is not in the clone (it is on no ref of the repository): $base"
+    scan_mode="clone of the linked work tree at HEAD"
+fi
+
+# ---- the pinned values the scan will use, for the pasted proof ----
+pin() { sed -n "s/^$1=\"\\(.*\\)\"\$/\\1/p" "$scan_tree/scripts/ci/scan-code.sh" | head -n 1; }
+scanner_image="$(pin SEMGREP_IMAGE)"
+scanner_rules="$(pin RULES_COMMIT)"
+scanner_dirs="$(sed -n 's/^RULE_DIRS=(\(.*\))$/\1/p' "$scan_tree/scripts/ci/scan-code.sh" | head -n 1)"
+
+printf '%s: project=%s tree=%s (%s)\n' "$NAME" "$project" "$wt" "$scan_mode"
+printf '%s: head=%s\n' "$NAME" "$head"
+printf '%s: base=%s (%s)\n' "$NAME" "$base" "$base_source"
+printf '%s: scanner image=%s rules_commit=%s rule_dirs=%s\n' "$NAME" "${scanner_image:-?}" "${scanner_rules:-?}" "${scanner_dirs:-?}"
+
+# ---- 4. the product's own scan, as it is ----
+mkdir -p "$run_dir/tmp"
+( cd "$scan_tree" && TMPDIR="$run_dir/tmp" bash scripts/ci/scan-code.sh --base="$base" ) >"$out_arg" 2>&1
+scan_rc=$?
+
+# ---- 5. the result ----
+findings="unknown"
+ran_line="$(grep -E '^Ran [0-9]+ rules on [0-9]+ files: [0-9]+ findings?\.' "$out_arg" | tail -n 1)"
+if [ -n "$ran_line" ]; then
+    findings="$(printf '%s' "$ran_line" | sed -E 's/^.*files: ([0-9]+) findings?\..*$/\1/')"
+fi
+
+cannot_complete=0
+if grep -qE '(the scan could not be completed|the rules could not be fetched|no such directory in the rules repository|no temporary directory|the base commit cannot be read|no rule directory is chosen)' "$out_arg"; then
+    cannot_complete=1
+fi
+
+exit_code=3
+verdict="NOT SCANNED (the scan could not be run to the end; not counted as passed)"
+case "$scan_rc" in
+    0)
+        if [ "$scanner_diff" != "none" ]; then
+            exit_code=4
+            verdict="SCANNER CHANGED (the scan itself passed, but the scanner's files differ from the base; not counted as passed: a strategist reads the difference)"
+        else
+            exit_code=0
+            verdict="PASSED"
+        fi
+        ;;
+    1)
+        if [ "$cannot_complete" -eq 1 ]; then
+            exit_code=3
+        else
+            exit_code=1
+            verdict="FAILED (a finding is not covered by an exception)"
+            [ "$scanner_diff" = "none" ] || verdict="$verdict; the scanner's files also differ from the base"
+        fi
+        ;;
+esac
+
+echo "---- last 15 lines of the scan ----"
+tail -n 15 "$out_arg"
+echo "---- key lines ----"
+printf 'project=%s\n' "$project"
+printf 'worktree=%s\n' "$wt"
+printf 'head=%s\n' "$head"
+printf 'base=%s\n' "$base"
+printf 'base_source=%s\n' "$base_source"
+printf 'scanner_diff=%s\n' "$scanner_diff"
+printf 'findings=%s\n' "$findings"
+printf 'dirty=%s\n' "$dirty"
+printf 'log=%s\n' "$out_arg"
+printf 'RESULT=%s\n' "$verdict"
+printf 'EXIT=%s\n' "$exit_code"
+exit "$exit_code"
