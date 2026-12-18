@@ -140,6 +140,8 @@ size_of() { # path → bytes (読めねば 0)
 }
 
 # ── 作業木の外の古い session を記すだけ(消さぬ・D002) ────────────────────────
+# session は SESSIONS_DIR の 2 段目の dir(<作業の dir の名>/<session> と s/<id>)。1 段目の dir は記さぬ。
+# -type d は symlink に当たらず、find は 1 段目の symlink も辿らぬ。
 record_old_sessions() {
   [ -d "$SESSIONS_DIR" ] || return 0
   local s newest sz
@@ -154,7 +156,7 @@ record_old_sessions() {
     fi
     sz=$(size_of "$s")
     rec "$s" "$sz" "消さず(作業木の外)" "古い session(最後の更新 $(date -d "@$newest" +%F 2>/dev/null || echo 不明)・${SESSION_DAYS} 日より前)。作業木の外ゆえ陣は消さぬ。殿が手元で消す"
-  done < <(find "$SESSIONS_DIR" -mindepth 1 -maxdepth 1 -print0 2>/dev/null | sort -z)
+  done < <(find "$SESSIONS_DIR" -mindepth 2 -maxdepth 2 -type d -print0 2>/dev/null | sort -z)
 }
 
 # ── 本体 ────────────────────────────────────────────────────────────────────

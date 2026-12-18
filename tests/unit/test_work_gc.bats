@@ -246,19 +246,27 @@ SH
   grep -q 'root の .work の外' "$(latest_tsv)"
 }
 
-@test "8) 古い session は tsv に記されるだけで消えぬ(新しい session は記さぬ)" {
-  mkdir -p "$WORK_GC_SESSIONS_DIR/old-session/sub" "$WORK_GC_SESSIONS_DIR/new-session"
-  echo a >"$WORK_GC_SESSIONS_DIR/old-session/sub/f"
-  echo b >"$WORK_GC_SESSIONS_DIR/new-session/f"
-  age "$WORK_GC_SESSIONS_DIR/old-session" '10 days ago'
+@test "8) 古い session(2 段目の dir)は tsv に記されるだけで消えぬ。新しい session と 1 段目の dir は記さぬ" {
+  S="$WORK_GC_SESSIONS_DIR"
+  mkdir -p "$S/-home-x-proj/old-sess/sub" "$S/-home-x-proj/new-sess" "$S/s/old-id/sub"
+  echo a >"$S/-home-x-proj/old-sess/sub/f"
+  echo b >"$S/-home-x-proj/new-sess/f"
+  echo c >"$S/s/old-id/sub/f"
+  age "$S/-home-x-proj/old-sess" '10 days ago'
+  age "$S/s/old-id" '10 days ago'
 
   run bash "$GC" --apply
   [ "$status" -eq 0 ]
-  [ -f "$WORK_GC_SESSIONS_DIR/old-session/sub/f" ]
-  [ -f "$WORK_GC_SESSIONS_DIR/new-session/f" ]
+  [ -f "$S/-home-x-proj/old-sess/sub/f" ]
+  [ -f "$S/-home-x-proj/new-sess/f" ]
+  [ -f "$S/s/old-id/sub/f" ]
   tsv="$(latest_tsv)"
-  grep -q "old-session"$'\t'"[0-9]*"$'\t'"消さず(作業木の外)" "$tsv"
-  ! grep -q 'new-session' "$tsv"
+  grep -q "$S/-home-x-proj/old-sess"$'\t'"[0-9]*"$'\t'"消さず(作業木の外)" "$tsv"
+  grep -q "$S/s/old-id"$'\t'"[0-9]*"$'\t'"消さず(作業木の外)" "$tsv"
+  ! grep -q 'new-sess' "$tsv"
+  # 1 段目の dir そのもの(-home-x-proj と s)は記さぬ
+  ! grep -q "^$S/-home-x-proj"$'\t' "$tsv"
+  ! grep -q "^$S/s"$'\t' "$tsv"
   grep -q '合計(作業木の外・消さず)' "$tsv"
 }
 
