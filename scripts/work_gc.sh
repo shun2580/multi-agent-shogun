@@ -17,7 +17,9 @@
 # 的の中で消す物(機械の 3 つの決まりだけ。中身の推しでは消さぬ):
 #   1. 名が node_modules・vendor・.venv・venv・gocache・.next の dir
 #      (git の管理下で無視されておらぬ物は残す。clone の中の追跡された vendor 等を消さぬため)
-#   2. vulnerability.db を含む dir(grype の DB。DB 以外の物が同居する dir は残す)
+#   2. vulnerability.db を含む dir(grype の DB)。中身が vulnerability.db と grype 自身の付属物
+#      (last_update_check・metadata.json・import.json)だけの時に限る。名の一覧で機械で決め、
+#      それ以外の物が 1 つでも在れば残して tsv に理由を書く
 #   3. git の clone のうち、git status --porcelain・git stash list・git log --branches --not --remotes --oneline の
 #      3 つが全て空の物。1 つでも空でなければ(確かめが失敗した時も)残し、訳を tsv に記す。
 #
@@ -294,7 +296,7 @@ collect_candidates() { # D
   # 2. vulnerability.db を含む dir(名の dir と .git の中は見ぬ)
   while IFS= read -r -d '' f; do
     x=$(dirname -- "$f")
-    other=$(find "$x" -mindepth 1 -maxdepth 1 ! \( -name 'vulnerability.db*' -o -name metadata.json -o -name import.json -o -name listing.json \) -print -quit 2>/dev/null)
+    other=$(find "$x" -mindepth 1 -maxdepth 1 ! \( -name vulnerability.db -o -name last_update_check -o -name metadata.json -o -name import.json \) -print -quit 2>/dev/null)
     if [ -n "$other" ]; then
       KEPT_NOTES+=("$x"$'\t'"vulnerability.db を含む dir だが DB 以外の物が在る(残す): $(basename -- "$other")")
     else

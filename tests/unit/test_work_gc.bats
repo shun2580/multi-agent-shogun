@@ -299,6 +299,35 @@ SH
   [ -f "$W/mix/evidence.txt" ]
 }
 
+@test "10b) grype の付属物(last_update_check・metadata.json・import.json)だけの DB の dir は消える" {
+  mkdir -p "$W/gdb/grype/db/6"
+  : >"$W/gdb/grype/db/6/vulnerability.db"
+  : >"$W/gdb/grype/db/6/last_update_check"
+  echo '{}' >"$W/gdb/grype/db/6/metadata.json"
+  echo '{}' >"$W/gdb/grype/db/6/import.json"
+  echo ev >"$W/gdb/evidence.txt"
+  age "$W/gdb" '30 days ago'
+  run bash "$GC" --apply
+  [ "$status" -eq 0 ]
+  [ ! -e "$W/gdb/grype/db/6" ]
+  [ -f "$W/gdb/evidence.txt" ]
+  grep -q $'grype/db/6\t[0-9]*\t消した\t' "$(latest_tsv)"
+}
+
+@test "10c) 付属物以外の file が 1 つ混じる DB の dir は残り、理由が tsv に出る" {
+  mkdir -p "$W/gdb2/db/6"
+  : >"$W/gdb2/db/6/vulnerability.db"
+  : >"$W/gdb2/db/6/last_update_check"
+  echo '{}' >"$W/gdb2/db/6/metadata.json"
+  echo keep >"$W/gdb2/db/6/notes.txt"
+  age "$W/gdb2" '30 days ago'
+  run bash "$GC" --apply
+  [ "$status" -eq 0 ]
+  [ -f "$W/gdb2/db/6/vulnerability.db" ]
+  [ -f "$W/gdb2/db/6/notes.txt" ]
+  grep -q $'db/6\t[0-9]*\t残した(内)\t.*DB 以外の物が在る(残す): notes.txt' "$(latest_tsv)"
+}
+
 # --- 旗と包み(skill の標準 2: 旗が off の時は本来消える物も消さず exit 0) -------------
 
 make_settings() { # $1=features の work_gc の行(空なら欄を書かぬ)
