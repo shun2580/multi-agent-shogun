@@ -255,17 +255,19 @@ EOF
   [ "$(closes answer "$A への返事。A にする。")" = closed ]
 }
 
-@test "言の一覧は固定(保留 18・済み 9)" {
+@test "言の一覧は固定(保留 18・済み 9・否定の済みの正規表現 1)" {
   got="$(python3 -I - "$SCRIPT" <<'EOF'
 import re, sys
 t = open(sys.argv[1], encoding="utf-8").read()
 for name in ("HOLD_WORDS", "DONE_WORDS"):
     body = re.search(name + r" = \((.*?)\)\n", t, re.S).group(1)
     print("|".join(re.findall(r'"([^"]*)"', body)))
+print(re.search(r'^NEG_DONE_PATTERN = r"([^"]*)"$', t, re.M).group(1))
 EOF
 )"
   [ "$got" = "待て|待ち|待つ|帰宅の後|帰宅後|後で|後ほど|保留|まだ|未だ|打っておらぬ|済んでおらぬ|済みとしない|済み としない|済みとせぬ|済み とせぬ|この後に|この後。
-打った|打ち済み|済んだ|済み|入れた|付けた|押した|Import した|据えた" ]
+打った|打ち済み|済んだ|済み|入れた|付けた|押した|Import した|据えた
+済み[\s　]*[とに][\s　]*(?:は[\s　]*)?(?:しない|せぬ|せず|しません)" ]
 }
 
 @test "保留の言はどれも、id の行に在れば answer も done も閉じぬ(済みの言と並んでも)" {
@@ -640,4 +642,12 @@ FACTORY_EOF
 @test "足した保留の言は、先の手を言わぬ「この後は」と「済み」の行を止めぬ" {
   [ "$(closes done "$A は済み。この後は陣で進めよ")" = closed ]
   [ "$(closes answer "$A は A。この後は任せる")" = closed ]
+}
+
+@test "否定の済みの言い回しの揺れは、済みの言が同じ行に在っても閉じぬ" {
+  for t in "$A は打った。H2 はこの後行い、済みとはしない" "$A を打った。済みにしない" \
+           "$A を打った。それまで済み　としない" "$A を打った。済みとしません"; do
+    [ "$(closes done "$t")" = open ] || { echo "done: $t"; false; }
+    [ "$(closes answer "$t")" = open ] || { echo "answer: $t"; false; }
+  done
 }

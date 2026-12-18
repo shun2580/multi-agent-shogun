@@ -74,6 +74,8 @@
 #   - 言の一覧は下の HOLD_WORDS・DONE_WORDS(閉じた一覧。tests/unit/test_lord_reports_answered.bats で固める)。
 #     否定の済み(「済みとしない」「済み とせぬ」等)と先の手(「この後に」「この後。」)も保留の言。
 #     「この後」だけでは読まぬ(「済んだ。この後は陣で」を止めぬため)。
+#   - 一覧と別に、言い回しの揺れる否定の済みは下の NEG_DONE_PATTERN の 1 本の正規表現で保留に読む
+#     (「済み」+空白の有無+「と」「に」+「は」の有無+「しない」「せぬ」「せず」「しません」)。同じ試験で字を固める。
 #   - 文の timestamp は使わぬ。誤る時は開きに残る側へ倒す。
 #
 # 台帳の形(queue/lord_reports.yaml・.gitignore の * で追跡外。commit しない):
@@ -146,8 +148,10 @@ LOADER = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
 HOLD_WORDS = ("待て", "待ち", "待つ", "帰宅の後", "帰宅後", "後で", "後ほど", "保留", "まだ", "未だ",
               "打っておらぬ", "済んでおらぬ",
               "済みとしない", "済み としない", "済みとせぬ", "済み とせぬ", "この後に", "この後。")
+# 否定の済みの言い回しの揺れ(閉じぬ側へだけ広がる)
+NEG_DONE_PATTERN = r"済み[\s　]*[とに][\s　]*(?:は[\s　]*)?(?:しない|せぬ|せず|しません)"
 DONE_WORDS = ("打った", "打ち済み", "済んだ", "済み", "入れた", "付けた", "押した", "Import した", "据えた")
-HOLD_RE = re.compile("|".join(map(re.escape, HOLD_WORDS)))
+HOLD_RE = re.compile("|".join([*map(re.escape, HOLD_WORDS), NEG_DONE_PATTERN]))
 # 「打ったら」「済み次第」「未済み」は済みと読まぬ。『済みではない』『打った』と言う(引用)は済みと読まぬ。鉤括弧で始まる済みの言と「わけではない」も読まぬ
 DONE_RE = re.compile("(?<![未「『])(?:%s)(?!ら|なら|次第|しだい|では|でな|わけで|」|』|と言|と書)" % "|".join(map(re.escape, DONE_WORDS)))
 ID_RE = re.compile(r"(?<![A-Za-z0-9_])lr_[0-9]{8}_[0-9]{6}_[0-9]{4}(?![A-Za-z0-9_])")
