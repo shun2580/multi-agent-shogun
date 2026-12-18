@@ -462,3 +462,12 @@ branches() { git -C "$DEMO" branch --list 'ctr-*' | wc -l | tr -d ' '; }
     [ "$status" -eq 2 ]
     [ -d "$WPATH" ]
 }
+
+@test "手順書・設計書・雛形に worktree-gc を shell の bash 経由で打てと書く字が無い(Python の script ゆえ python3 -B で直に呼ぶ)" {
+    run git -C "$REPO" grep -n -E 'bash[[:space:]]+([^[:space:]]+[[:space:]]+)*scripts/factory/worktree-gc' -- instructions docs templates
+    # git grep は当たり無しで終了 1。当たり 0 件を確かめる
+    [ "$status" -eq 1 ]
+    [ -z "$output" ]
+    run git -C "$REPO" grep -c -E 'python3 -B scripts/factory/worktree-gc' -- instructions/karo.md
+    [ "$status" -eq 0 ]
+}
