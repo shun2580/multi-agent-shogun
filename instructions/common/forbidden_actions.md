@@ -111,3 +111,7 @@ queue/reports/ashigaru{YOUR_NUMBER}_report.yaml  ← Write only this
 
 作業木の外への再帰の rm は、PreToolUse の番兵(`scripts/pretooluse_rm_guard.sh`・旗 `features.rm_guard_mode`=off|observe|enforce)が止める。2026-12-14 から enforce(作業木の外への再帰の rm を拒む)である。旗を observe に戻した間は拒まず `logs/rm_guard.log` に WOULD-DENY を記すだけになる。番兵は事故止めで境界ではない(script の中の rm・`find -delete` 等は見えぬ)。禁(D001・D002・D004)は変わらぬ。一時の物は作業木の中の `.work/` の下へ置け。
 harness の scratchpad など作業木の外の一時の置き場は、片付けに rm -r を打たぬ(番兵が拒む)。一時の物は初めから作業木の中の `.work/` の下へ置け。
+
+### D002 の例外(殿の決め 2026-12-18・worktree の外しだけ)
+
+> 陣が git worktree を外してよいのは、(i) `~/worktrees` の下にあり、(ii) 製品の clone の `git worktree list` に登録され、(iii) `scripts/factory/worktree.sh remove` を通す、の 3 つを全て満たす時だけ。`rm -rf` と `git worktree remove --force` は使わぬ。例外はこの 3 つの条件の内だけで、他の D002 の禁は変わらぬ。

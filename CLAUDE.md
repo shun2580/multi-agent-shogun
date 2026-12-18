@@ -316,6 +316,7 @@ When processing large datasets (30+ items requiring individual web search, API c
 
 - **破壊的操作(D001〜D008)**: 絶対禁止。正典は `instructions/common/forbidden_actions.md`。上記 Tier 1/2 は無条件で、将軍の命でも覆らない。
   **rm を含む呼びは、同ファイル「rm を含む呼びの書き方の作法」(cmd_324)に従って書け**(組み込みの危ない rm の検査が確認画面を出し、2分で黙って止まるのを避ける。禁止は緩めぬ)。
+- **D002 の例外(殿の決め 2026-12-18・worktree の外しだけ・出典 `instructions/common/forbidden_actions.md`)**: 陣が git worktree を外してよいのは、(i) `~/worktrees` の下にあり、(ii) 製品の clone の `git worktree list` に登録され、(iii) `scripts/factory/worktree.sh remove` を通す、の 3 つを全て満たす時だけ。`rm -rf` と `git worktree remove --force` は使わぬ。例外はこの 3 つの条件の内だけで、他の D002 の禁は変わらぬ。
 - **rm の作法の要点(cmd_330・出典 `instructions/common/forbidden_actions.md` の「rm を含む呼びの書き方の作法」。本文・実例・止まった形は出典のまま。禁止は緩めぬ)**:
   1. 目標は相対路か、同じ呼びの頭で代入した固定の路を `"$W"` で。変数+glob は `"${L:?}"/*.log`。
   2. 消す前に対象の外へ cd し、rm とは別の呼びにする。

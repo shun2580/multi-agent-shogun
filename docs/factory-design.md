@@ -357,6 +357,7 @@ evidence:
 - 足軽への渡し方: task 本文に worktree の絶対パスを書く。スクリプトは絶対パスで呼ぶ(相対パスで通知が飛ばなかった cmd_252 の教訓)
 - 登録簿にない製品の契約は、割り振りの段階でエラーにして止める
 - 契約を作り直す時の古い枝: 同じ issue の未マージの古い ctr の枝は `worktree.sh retire <project_id> <issue番号>` で `archive-<元の名>` へ改名して退かす(cmd_459・将軍の決め 2026-12-14)。改名だけで枝は消さず(`-d`・`-D` を使わぬ)、手元の ref に留まり GitHub の枝・remote には触れぬ(GitHub 上のデータの削除は殿の判断の範囲)。`archive-` の名は案Q の push の許し(`ctr-<N>-<名>` の形だけ)に当たらぬ。その枝の worktree がまだ在れば retire は止まる=`remove` の後に `retire` の順で打つ
+- マージ済みの worktree の外し(cmd_481・殿の決め 2026-12-18・D002 の例外): 陣が git worktree を外してよいのは、(i) `~/worktrees` の下にあり、(ii) 製品の clone の `git worktree list` に登録され、(iii) `scripts/factory/worktree.sh remove` を通す、の 3 つを全て満たす時だけ。`rm -rf` と `git worktree remove --force` は使わぬ。例外はこの 3 つの条件の内だけで、他の D002 の禁は変わらぬ。正典は `instructions/common/forbidden_actions.md` の「D002 の例外」
 
 ## GitHub権限とルールセット
 
