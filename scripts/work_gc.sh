@@ -1,0 +1,490 @@
+#!/bin/bash
+# work_gc.sh — .work を片づける (cmd_478・殿の命 msg_20261218_factory218)
+#
+# 作り直せる物(clone・依存・grype の DB)だけを消し、証拠(測りの出力・記録)は残す。
+#
+# Usage:
+#   bash scripts/work_gc.sh [--apply] [--days N]
+#     (既定)     見るだけ(dry-run)。何も消さず、何を消す・残すかを tsv に記すだけ。
+#     --apply    消す。消すのは root の .work の中だけ(下の「消す前の関門」)。
+#     --days N   中で一番新しい file の更新が N 日より前の dir だけを的にする(既定 7)。
+#
+# 的: .work 直下の dir で、中の一番新しい file の更新が N 日より前の物。次は除く(的にせず残す):
+#   - git worktree list に登録された路を中に含む dir(本陣と config/projects.yaml の各 repo の worktree list を読む)
+#   - queue/tasks/*.yaml で status が assigned / in_progress の task の本文に名が出る dir
+#   - _keep という file を置いた dir(殿か陣が「残す」と決めた印)
+#
+# 的の中で消す物(機械の 3 つの決まりだけ。中身の推しでは消さぬ):
+#   1. 名が node_modules・vendor・.venv・venv・gocache・.next の dir
+#      (git の管理下で無視されておらぬ物は残す。clone の中の追跡された vendor 等を消さぬため)
+#   2. vulnerability.db を含む dir(grype の DB。DB 以外の物が同居する dir は残す)
+#   3. git の clone のうち、git status --porcelain・git stash list・git log --branches --not --remotes --oneline の
+#      3 つが全て空の物。1 つでも空でなければ(確かめが失敗した時も)残し、訳を tsv に記す。
+#
+# 残った物: 環境変数 WORK_GC_ARCHIVE_DIR が在る時だけ、dir ごとに tar + zstd で固めてそこへ置く。zstd -t と
+#   tar -tf が両方通ったら元を消す。通らねば元を残して exit 非 0。WORK_GC_ARCHIVE_DIR が無ければ固めずに置く。
+#
+# 記録: logs/work_gc/<日時>.tsv に「路・大きさ(byte)・した事・理由」を 1 行ずつ、末に合計。
+#   した事: 消した・消す予定(dry-run)・固めた・固める予定(dry-run)・残した・残した(内)(的の中の残した物・合計に数えぬ)・
+#           失敗・消さず(作業木の外)
+#   行は書くたびに追記する。途中で止まっても、それまでにした事は tsv に残る(末の合計は EXIT の罠が必ず書く)。
+#
+# 作業木の外(/tmp の下)は消さぬ(D002・将軍の決め): 古い session(中で一番新しい file が 3 日より前の dir)の
+#   路・大きさ・日を、同じ tsv に「消さず(作業木の外)」と記すだけ。rm でも find -delete でも消さぬ。
+#
+# 消す前の関門: 消す的の路を realpath で解き、root の .work の下(.work 自身を除く)であることを確かめる。外なら
+#   消さず tsv に記して exit 非 0。symlink は辿らず、symlink 自体を的にもせぬ。
+#
+# 環境変数(試験のための差替口):
+#   WORK_GC_ROOT          root (既定=この script の repo の root)。.work・queue/tasks・config・logs は全てこの下。
+#   WORK_GC_SESSIONS_DIR  古い session を記録する置き場 (既定=/tmp/claude-<uid>)。試験で本物を読まぬための口。
+#   WORK_GC_SESSION_DAYS  古い session とみなす日数 (既定 3)。
+#   WORK_GC_ARCHIVE_DIR   在れば、残った dir をここへ固める (既定=無し)。
+#
+# 終了コード: 0=成功・1=失敗(消せぬ・固めが通らぬ・root の外・worktree 一覧が取れぬ等)・2=使い方の誤り・3=別の走りが動いている
+set -uo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ROOT="${WORK_GC_ROOT:-$(cd "$SCRIPT_DIR/.." && pwd)}"
+WORK="$ROOT/.work"
+LOG_DIR="$ROOT/logs/work_gc"
+SESSIONS_DIR="${WORK_GC_SESSIONS_DIR:-/tmp/claude-$(id -u)}"
+SESSION_DAYS="${WORK_GC_SESSION_DAYS:-3}"
+ARCHIVE_DIR="${WORK_GC_ARCHIVE_DIR:-}"
+
+APPLY=0
+DAYS=7
+NAMED_DIRS=(node_modules vendor .venv venv gocache .next)
+
+die_usage() { echo "work_gc.sh: $*" >&2; echo "Usage: work_gc.sh [--apply] [--days N]" >&2; exit 2; }
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --apply) APPLY=1 ;;
+    --days) shift; [ $# -gt 0 ] || die_usage "--days needs a number"; DAYS="$1" ;;
+    --days=*) DAYS="${1#--days=}" ;;
+    -h|--help) sed -n '2,45p' "${BASH_SOURCE[0]}"; exit 0 ;;
+    *) die_usage "unknown argument: $1" ;;
+  esac
+  shift
+done
+[[ "$DAYS" =~ ^[0-9]+$ ]] || die_usage "--days must be a non-negative integer: $DAYS"
+[[ "$SESSION_DAYS" =~ ^[0-9]+$ ]] || die_usage "WORK_GC_SESSION_DAYS must be a non-negative integer"
+MIN=$((DAYS * 1440))
+SESSION_MIN=$((SESSION_DAYS * 1440))
+MODE=dry-run
+[ "$APPLY" -eq 1 ] && MODE=apply
+
+# ── 記録 ────────────────────────────────────────────────────────────────────
+FAIL=0
+FINISHED=0
+SUM_DEL=0; SUM_PACK=0; SUM_KEEP=0; SUM_OUT=0
+TSV=""
+
+clean() { local s="$1"; s="${s//$'\t'/ }"; s="${s//$'\n'/ }"; printf '%s' "$s"; }
+
+rec() { # path bytes action reason
+  local path="$1" size="$2" action="$3" reason="$4"
+  [[ "$size" =~ ^[0-9]+$ ]] || size=0
+  printf '%s\t%s\t%s\t%s\n' "$(clean "$path")" "$size" "$action" "$(clean "$reason")" >>"$TSV"
+  case "$action" in
+    消した|消す予定) SUM_DEL=$((SUM_DEL + size)) ;;
+    固めた|固める予定) SUM_PACK=$((SUM_PACK + size)) ;;
+    残した) SUM_KEEP=$((SUM_KEEP + size)) ;;
+    消さず\(作業木の外\)) SUM_OUT=$((SUM_OUT + size)) ;;
+  esac
+  return 0
+}
+
+gb() { awk -v b="$1" 'BEGIN { printf "%.2f GB", b / 1073741824 }'; }
+
+finish() {
+  local rc=$?
+  [ "$FINISHED" -eq 1 ] && return 0
+  FINISHED=1
+  if [ -n "$TSV" ] && [ -d "$LOG_DIR" ]; then
+    local state=complete
+    [ "$rc" -ne 0 ] && state=incomplete
+    {
+      printf '合計(消す)\t%s\t-\t%s\n' "$SUM_DEL" "$(gb "$SUM_DEL")"
+      printf '合計(固める)\t%s\t-\t%s\n' "$SUM_PACK" "$(gb "$SUM_PACK")"
+      printf '合計(残す)\t%s\t-\t%s\n' "$SUM_KEEP" "$(gb "$SUM_KEEP")"
+      printf '合計(作業木の外・消さず)\t%s\t-\t%s\n' "$SUM_OUT" "$(gb "$SUM_OUT")"
+      printf '# end mode=%s state=%s exit=%s fail=%s\n' "$MODE" "$state" "$rc" "$FAIL"
+    } >>"$TSV"
+    echo "work_gc: $MODE 消す $(gb "$SUM_DEL")・固める $(gb "$SUM_PACK")・残す $(gb "$SUM_KEEP")・作業木の外(消さず) $(gb "$SUM_OUT") exit=$rc"
+  fi
+}
+trap finish EXIT
+trap 'exit 143' TERM
+trap 'exit 130' INT
+
+# ── 準備 ────────────────────────────────────────────────────────────────────
+mkdir -p "$LOG_DIR" || { echo "work_gc.sh: cannot create $LOG_DIR" >&2; exit 1; }
+exec 9>"$LOG_DIR/.lock"
+flock -n 9 || { echo "work_gc.sh: another run is in progress" >&2; FINISHED=1; exit 3; }
+
+TSV="$LOG_DIR/$(date +%Y%m%d_%H%M%S).tsv"
+[ -e "$TSV" ] && TSV="$LOG_DIR/$(date +%Y%m%d_%H%M%S)_$$.tsv"
+printf '# work_gc mode=%s root=%s days=%s started=%s\n' "$MODE" "$ROOT" "$DAYS" "$(date '+%Y-%m-%dT%H:%M:%S%z')" >"$TSV"
+printf '路\t大きさ(byte)\tした事\t理由\n' >>"$TSV"
+echo "tsv: $TSV"
+
+fail() { FAIL=1; echo "work_gc.sh: $*" >&2; }
+
+size_of() { # path → bytes (読めねば 0)
+  local s
+  s=$(du -sb -- "$1" 2>/dev/null | cut -f1)
+  [[ "$s" =~ ^[0-9]+$ ]] || s=0
+  printf '%s' "$s"
+}
+
+# ── 作業木の外の古い session を記すだけ(消さぬ・D002) ────────────────────────
+record_old_sessions() {
+  [ -d "$SESSIONS_DIR" ] || return 0
+  local s newest sz
+  while IFS= read -r -d '' s; do
+    [ -L "$s" ] && continue
+    [ -d "$s" ] || continue
+    if [ -n "$(find "$s" -type f -mmin "-$SESSION_MIN" -print -quit 2>/dev/null)" ]; then continue; fi
+    newest=$(find "$s" -type f -printf '%T@\n' 2>/dev/null | awk 'BEGIN{m=0}{if($1>m)m=$1}END{printf "%d", m}')
+    if [ "${newest:-0}" -eq 0 ]; then
+      newest=$(stat -c %Y -- "$s" 2>/dev/null || echo 0)
+      if [ -n "$(find "$s" -maxdepth 0 -mmin "-$SESSION_MIN" -print -quit 2>/dev/null)" ]; then continue; fi
+    fi
+    sz=$(size_of "$s")
+    rec "$s" "$sz" "消さず(作業木の外)" "古い session(最後の更新 $(date -d "@$newest" +%F 2>/dev/null || echo 不明)・${SESSION_DAYS} 日より前)。作業木の外ゆえ陣は消さぬ。殿が手元で消す"
+  done < <(find "$SESSIONS_DIR" -mindepth 1 -maxdepth 1 -print0 2>/dev/null | sort -z)
+}
+
+# ── 本体 ────────────────────────────────────────────────────────────────────
+if [ ! -d "$WORK" ]; then
+  rec "$WORK" 0 残した ".work が無い"
+  record_old_sessions
+  exit 0
+fi
+WORK_REAL=$(realpath -- "$WORK" 2>/dev/null) || { fail ".work を解けぬ: $WORK"; exit 1; }
+if [ "$WORK_REAL" = "/" ] || [ "$WORK_REAL" = "${HOME:-/nonexistent}" ] || [ -z "$WORK_REAL" ]; then
+  fail ".work の路が危うい(root か HOME): $WORK_REAL"
+  exit 1
+fi
+
+if [ -n "$ARCHIVE_DIR" ]; then
+  mkdir -p "$ARCHIVE_DIR" 2>/dev/null
+  ARCHIVE_REAL=$(realpath -- "$ARCHIVE_DIR" 2>/dev/null) || ARCHIVE_REAL=""
+  case "$ARCHIVE_REAL" in
+    ""|"$WORK_REAL"|"$WORK_REAL"/*) fail "WORK_GC_ARCHIVE_DIR が使えぬ(無い・または .work の中): $ARCHIVE_DIR"; ARCHIVE_DIR=""; ARCHIVE_BAD=1 ;;
+  esac
+fi
+ARCHIVE_BAD="${ARCHIVE_BAD:-0}"
+
+# git worktree の路(本陣と登録簿の各 repo)。取れぬ repo が在れば --apply は何も消さぬ。
+WT_PATHS=()
+WT_OK=1
+collect_worktrees() {
+  local repo="$1" out line
+  [ -e "$repo/.git" ] || return 0
+  if ! out=$(GIT_OPTIONAL_LOCKS=0 git -C "$repo" worktree list --porcelain 2>/dev/null); then
+    WT_OK=0
+    return 0
+  fi
+  while IFS= read -r line; do
+    case "$line" in
+      "worktree "*) WT_PATHS+=("$(realpath -m -- "${line#worktree }")") ;;
+    esac
+  done <<<"$out"
+}
+collect_worktrees "$ROOT"
+if [ -f "$ROOT/config/projects.yaml" ]; then
+  while IFS= read -r p; do
+    [ -n "$p" ] && [ -d "$p" ] && collect_worktrees "$p"
+  done < <(sed -n 's/^[[:space:]]*path:[[:space:]]*"\{0,1\}\([^"#]*[^"# ]\)[" ]*\(#.*\)\{0,1\}$/\1/p' "$ROOT/config/projects.yaml")
+fi
+if [ "$WT_OK" -eq 0 ]; then
+  fail "git worktree list が取れぬ repo が在る。worktree を守れぬゆえ --apply は何も消さぬ"
+fi
+
+# 進行中の task の本文(assigned / in_progress)
+ACTIVE_TXT=""
+shopt -s nullglob
+for tf in "$ROOT"/queue/tasks/*.yaml; do
+  st=$(sed -n 's/^[[:space:]]*status:[[:space:]]*"\{0,1\}\([A-Za-z_]*\).*/\1/p' "$tf" | head -n 1)
+  case "$st" in
+    assigned|in_progress) ACTIVE_TXT+=$'\n'"$(cat -- "$tf")" ;;
+  esac
+done
+shopt -u nullglob
+
+contains_worktree() { # dir
+  local d="$1" p
+  for p in "${WT_PATHS[@]+"${WT_PATHS[@]}"}"; do
+    if [ "$p" = "$d" ] || [[ "$p" == "$d"/* ]]; then return 0; fi
+  done
+  return 1
+}
+
+name_expr() { # find の式の名前部(名の dir)
+  local first=1 n
+  printf '%s\0' '('
+  for n in "${NAMED_DIRS[@]}"; do
+    [ "$first" -eq 0 ] && printf '%s\0' -o
+    printf '%s\0%s\0' -name "$n"
+    first=0
+  done
+  printf '%s\0' ')'
+}
+
+# 消す前の関門つきの消し。0=消した 1=関門で拒んだ(外・symlink) 2=消しの失敗
+safe_delete() {
+  local p="$1" real
+  [ -n "$p" ] || return 1
+  [ -L "$p" ] && return 1
+  real=$(realpath -- "$p" 2>/dev/null) || return 2
+  case "$real" in
+    "$WORK_REAL"/?*) ;;
+    *) return 1 ;;
+  esac
+  rm -rf -- "${real:?}" || return 2
+  [ -e "$real" ] && return 2
+  return 0
+}
+
+# 的の dir D の中の、消す物の候補(路を NUL 区切りで標準出力・理由は標準エラーでなく別の配列)。
+CAND_PATHS=()
+CAND_WHY=()
+KEPT_NOTES=()   # 残した的の中の物の記録(path<TAB>why)
+in_clone_top() { # D path → path の親から D まで登って .git を持つ dir を探し、在れば出す
+  local d="$1" cur
+  cur=$(dirname -- "$2")
+  while :; do
+    if [ -e "$cur/.git" ]; then printf '%s' "$cur"; return 0; fi
+    [ "$cur" = "$d" ] && break
+    cur=$(dirname -- "$cur")
+    case "$cur" in "$d"|"$d"/*) ;; *) break ;; esac
+  done
+  return 1
+}
+
+collect_candidates() { # D
+  local d="$1" x top why gitentry repo rc out f other
+  CAND_PATHS=(); CAND_WHY=(); KEPT_NOTES=()
+  local -a nexpr=()
+  while IFS= read -r -d '' x; do nexpr+=("$x"); done < <(name_expr)
+
+  # 1. 名の dir(中へ入らぬ)。D 自身が名の dir ならそれ全体。
+  case "$(basename -- "$d")" in
+    node_modules|vendor|.venv|venv|gocache|.next)
+      CAND_PATHS+=("$d"); CAND_WHY+=("名の dir $(basename -- "$d")") ;;
+  esac
+  while IFS= read -r -d '' x; do
+    if top=$(in_clone_top "$d" "$x"); then
+      GIT_OPTIONAL_LOCKS=0 git -C "$top" check-ignore -q -- "$x" 2>/dev/null; rc=$?
+      if [ "$rc" -eq 0 ]; then
+        CAND_PATHS+=("$x"); CAND_WHY+=("名の dir $(basename -- "$x")(git が無視する・作り直せる)")
+      else
+        KEPT_NOTES+=("$x"$'\t'"名の dir $(basename -- "$x") だが git の管理下で無視されておらぬか確かめられぬ(残す)")
+      fi
+    else
+      CAND_PATHS+=("$x"); CAND_WHY+=("名の dir $(basename -- "$x")")
+    fi
+  done < <(find "$d" -mindepth 1 -type d "${nexpr[@]}" -prune -print0 2>/dev/null)
+
+  # 2. vulnerability.db を含む dir(名の dir と .git の中は見ぬ)
+  while IFS= read -r -d '' f; do
+    x=$(dirname -- "$f")
+    other=$(find "$x" -mindepth 1 -maxdepth 1 ! \( -name 'vulnerability.db*' -o -name metadata.json -o -name import.json -o -name listing.json \) -print -quit 2>/dev/null)
+    if [ -n "$other" ]; then
+      KEPT_NOTES+=("$x"$'\t'"vulnerability.db を含む dir だが DB 以外の物が在る(残す): $(basename -- "$other")")
+    else
+      CAND_PATHS+=("$x"); CAND_WHY+=("vulnerability.db を含む dir(grype の DB)")
+    fi
+  done < <(find "$d" -mindepth 1 \( "${nexpr[@]}" -o -name .git \) -prune -o -type f -name vulnerability.db -print0 2>/dev/null)
+
+  # 3. git の clone(.git が dir の物だけ・名の dir の中は見ぬ)
+  while IFS= read -r -d '' gitentry; do
+    repo=$(dirname -- "$gitentry")
+    if [ ! -d "$gitentry" ]; then
+      KEPT_NOTES+=("$repo"$'\t'"git の clone でない(.git が file=linked worktree か submodule)ゆえ確かめず残す")
+      continue
+    fi
+    why=""
+    out=$(GIT_OPTIONAL_LOCKS=0 git -C "$repo" status --porcelain 2>&1); rc=$?
+    if [ "$rc" -ne 0 ]; then why="git status が失敗(確かめられぬ)"
+    elif [ -n "$out" ]; then why="変更(git status --porcelain が空でない)"; fi
+    if [ -z "$why" ]; then
+      out=$(GIT_OPTIONAL_LOCKS=0 git -C "$repo" stash list 2>&1); rc=$?
+      if [ "$rc" -ne 0 ]; then why="git stash list が失敗(確かめられぬ)"
+      elif [ -n "$out" ]; then why="stash が在る"; fi
+    fi
+    if [ -z "$why" ]; then
+      out=$(GIT_OPTIONAL_LOCKS=0 git -C "$repo" log --branches --not --remotes --oneline -n 1 2>&1); rc=$?
+      if [ "$rc" -ne 0 ]; then why="git log が失敗(確かめられぬ)"
+      elif [ -n "$out" ]; then why="push しておらぬ commit が在る"; fi
+    fi
+    if [ -z "$why" ]; then
+      CAND_PATHS+=("$repo"); CAND_WHY+=("git の clone(変更・stash・未 push の commit が全て無い)")
+    else
+      KEPT_NOTES+=("$repo"$'\t'"git の clone を残す: $why")
+    fi
+  done < <(find "$d" -mindepth 1 \( "${nexpr[@]}" \) -prune -o -name .git -print0 -prune 2>/dev/null)
+}
+
+# 候補から、他の候補の中に入る物を除く(広い物を残す)
+dedupe_candidates() {
+  local -a np=() nw=()
+  local i j keep
+  for i in "${!CAND_PATHS[@]}"; do
+    keep=1
+    for j in "${!CAND_PATHS[@]}"; do
+      [ "$i" -eq "$j" ] && continue
+      if [[ "${CAND_PATHS[$i]}" == "${CAND_PATHS[$j]}"/* ]]; then keep=0; break; fi
+      # 同じ路が 2 度出た時は添字の小さい方だけ残す
+      if [ "${CAND_PATHS[$i]}" = "${CAND_PATHS[$j]}" ] && [ "$j" -lt "$i" ]; then keep=0; break; fi
+    done
+    [ "$keep" -eq 1 ] && { np+=("${CAND_PATHS[$i]}"); nw+=("${CAND_WHY[$i]}"); }
+  done
+  CAND_PATHS=("${np[@]+"${np[@]}"}")
+  CAND_WHY=("${nw[@]+"${nw[@]}"}")
+}
+
+archive_dir() { # D → 0 / 1(固めが通らず元を残す)
+  local d="$1" name out stamp
+  name=$(basename -- "$d")
+  out="$ARCHIVE_DIR/$name.tar.zst"
+  if [ -e "$out" ]; then stamp=$(date +%Y%m%d_%H%M%S); out="$ARCHIVE_DIR/$name.$stamp.tar.zst"; fi
+  command -v zstd >/dev/null 2>&1 || { echo "zstd が無い" >&2; return 1; }
+  if ! tar -C "$WORK_REAL" -cf - -- "$name" 2>/dev/null | zstd -q -o "$out" 2>/dev/null; then
+    [ -e "$out" ] && mv -f -- "$out" "$out.broken"
+    return 1
+  fi
+  if ! zstd -t -q -- "$out" >/dev/null 2>&1 || ! tar --zstd -tf "$out" >/dev/null 2>&1; then
+    mv -f -- "$out" "$out.broken"
+    return 1
+  fi
+  return 0
+}
+
+process_target() { # D (resolved path of the entry under .work)
+  local d="$1" total del_sum=0 i p why sz rc remain
+  total=$(size_of "$d")
+  collect_candidates "$d"
+  dedupe_candidates
+
+  local whole=0
+  for i in "${!CAND_PATHS[@]}"; do
+    p="${CAND_PATHS[$i]}"; why="${CAND_WHY[$i]}"
+    sz=$(size_of "$p")
+    [ "$p" = "$d" ] && whole=1
+    if [ "$APPLY" -eq 1 ]; then
+      if [ "$WT_OK" -eq 0 ]; then
+        rec "$p" "$sz" 失敗 "worktree 一覧が取れぬゆえ消さず($why)"
+        continue
+      fi
+      safe_delete "$p"; rc=$?
+      case "$rc" in
+        0) rec "$p" "$sz" 消した "$why"; del_sum=$((del_sum + sz)) ;;
+        1) rec "$p" "$sz" 失敗 "root の .work の外か symlink ゆえ消さず($why)"; fail "拒んだ: $p(root の .work の外か symlink)" ;;
+        *) rec "$p" "$sz" 失敗 "消せなかった($why)"; fail "消せなかった: $p" ;;
+      esac
+    else
+      rec "$p" "$sz" 消す予定 "$why"
+      del_sum=$((del_sum + sz))
+    fi
+  done
+
+  # 的の中の残した物(合計には数えぬ)
+  local n kp kw
+  for n in "${KEPT_NOTES[@]+"${KEPT_NOTES[@]}"}"; do
+    kp="${n%%$'\t'*}"; kw="${n#*$'\t'}"
+    rec "$kp" "$(size_of "$kp")" "残した(内)" "$kw"
+  done
+
+  # 的の全体が消えた
+  if [ "$whole" -eq 1 ]; then
+    return 0
+  fi
+  if [ "${#CAND_PATHS[@]}" -eq 0 ] && [ "${#KEPT_NOTES[@]}" -eq 0 ]; then
+    : # 消す物も記す物も無い
+  fi
+
+  # 残った物(dir の残り)
+  remain=$((total - del_sum)); [ "$remain" -lt 0 ] && remain=0
+  if [ "$APPLY" -eq 1 ] && [ -d "$d" ] && [ -z "$(find "$d" -mindepth 1 -print -quit 2>/dev/null)" ] && [ "${#CAND_PATHS[@]}" -gt 0 ]; then
+    # 消した結果、空になった dir を片づける
+    if safe_delete "$d"; then rec "$d" 0 消した "中の物を消した結果、空になった dir"; return 0; fi
+  fi
+  if [ -n "$ARCHIVE_DIR" ]; then
+    if [ "$APPLY" -eq 1 ]; then
+      if archive_dir "$d"; then
+        safe_delete "$d"; rc=$?
+        if [ "$rc" -eq 0 ]; then
+          rec "$d" "$remain" 固めた "tar+zstd で $ARCHIVE_DIR へ固め zstd -t と tar -tf が通った上で元を消した"
+        else
+          rec "$d" "$remain" 失敗 "固めは通ったが元を消せなかった(元を残す)"; fail "元を消せなかった: $d"
+        fi
+      else
+        rec "$d" "$remain" 失敗 "固めが通らず(zstd -t か tar -tf が失敗)元を残す"; fail "固めが通らぬ: $d"
+        rec "$d" "$remain" 残した "固めが通らなかった"
+      fi
+    else
+      rec "$d" "$remain" 固める予定 "WORK_GC_ARCHIVE_DIR へ tar+zstd で固める予定"
+    fi
+  else
+    if [ "$ARCHIVE_BAD" -eq 1 ]; then
+      rec "$d" "$remain" 残した "WORK_GC_ARCHIVE_DIR が使えぬゆえ固めず"
+    else
+      rec "$d" "$remain" 残した "古いが消す決まりに当たらず・WORK_GC_ARCHIVE_DIR が無いゆえ固めず"
+    fi
+  fi
+}
+
+# ── 的を巡る ────────────────────────────────────────────────────────────────
+while IFS= read -r -d '' entry; do
+  name=$(basename -- "$entry")
+  if [ -L "$entry" ]; then
+    real=$(realpath -- "$entry" 2>/dev/null || echo "")
+    case "$real" in
+      "$WORK_REAL"/?*) rec "$entry" 0 残した "symlink(辿らず・.work の中を指す)" ;;
+      *) rec "$entry" 0 残した "symlink が root の .work の外を指す(辿らず消さず)"; fail "root の .work の外を指す symlink: $entry" ;;
+    esac
+    continue
+  fi
+  [ -d "$entry" ] || continue
+  d=$(realpath -- "$entry" 2>/dev/null) || { fail "解けぬ: $entry"; continue; }
+  case "$d" in "$WORK_REAL"/?*) ;; *) rec "$entry" 0 残した "root の .work の外"; fail "root の .work の外: $entry"; continue ;; esac
+
+  # 新しいか(中の file の更新が N 日以内)
+  young=$(find "$d" -type f -mmin "-$MIN" -print -quit 2>/dev/null); frc=$?
+  if [ -z "$young" ] && [ "$frc" -ne 0 ]; then
+    rec "$d" "$(size_of "$d")" 残した "走査できず(読めぬ所が在り、新しい file が無いと言い切れぬ)"
+    continue
+  fi
+  if [ -z "$young" ]; then
+    if [ -z "$(find "$d" -type f -print -quit 2>/dev/null)" ] && [ -n "$(find "$d" -maxdepth 0 -mmin "-$MIN" -print -quit 2>/dev/null)" ]; then
+      young="dir"
+    fi
+  fi
+  if [ -n "$young" ]; then
+    rec "$d" "$(size_of "$d")" 残した "新しい(中の更新が ${DAYS} 日以内)"
+    continue
+  fi
+  # 除く物
+  if contains_worktree "$d"; then
+    rec "$d" "$(size_of "$d")" 残した "git worktree に登録された路を含む"
+    continue
+  fi
+  if [ -e "$d/_keep" ]; then
+    rec "$d" "$(size_of "$d")" 残した "_keep の印が在る"
+    continue
+  fi
+  if [ -n "$ACTIVE_TXT" ] && grep -qF -- "$name" <<<"$ACTIVE_TXT"; then
+    rec "$d" "$(size_of "$d")" 残した "進行中(assigned / in_progress)の task の本文に名が出る"
+    continue
+  fi
+  process_target "$d"
+done < <(find "$WORK" -mindepth 1 -maxdepth 1 -print0 2>/dev/null | sort -z)
+
+record_old_sessions
+
+[ "$FAIL" -ne 0 ] && exit 1
+exit 0

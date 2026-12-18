@@ -23,6 +23,7 @@ features:
   pr_merge_block_enabled: enforce  # off|observe|enforce. scripts/pretooluse_merge_block.sh: deny direct pull request merge calls from the shell (anything but an explicit off or observe means enforce)
   silence_notify_enabled: off  # off|on(既定 off)。非終端の cmd があるのに lord_reports が 3 時間無音なら、見張り役が殿へ ntfy 1 通(JST 07〜23 時・同じ件は 6 時間に 1 度)。on にするのは別の task(家老)
   frozen_screen_notify: observe  # off|observe|on(鍵が無ければ observe)。見張り役(inbox_watcher.sh の busy_guard_tick)が、待機と判じられぬ画面が 15 分変わらず task か保留の CLI 文がある時の知らせ。observe=log の [FROZEN-SCREEN] の行だけ・on=調整役へ inbox 1 通(未読のまま 30 分で通知)。キーは送らぬ
+  work_gc: off  # off|on(既定 off・欄が無い時も空も未知の値も off)。cmd_478: on なら陣立て(shutsujin_departure.sh の STEP 3.5)が、エージェントを起こす前に scripts/work_gc.sh --apply で .work の古い作り直せる物(名の dir・grype の DB・清い clone)を消す(包み scripts/work_gc_boot.sh)。作業木の外(/tmp の下)は消さず tsv に記すだけ。on にするのは初回の実行の後に家老が別の task で行う
 auto_heal:
   silent_heal_enabled: <true|false>
   escalation_window_minutes: <integer>

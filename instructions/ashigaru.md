@@ -331,3 +331,4 @@ After task completion, check whether to echo a battle cry:
   通知が届いたら結果(exit コードと出力)を確かめて作業を続ける。この記述は稼働中の足軽には次の起動から効く。
   終了通知を受けた足軽、または見張り役の起こしを受けた足軽は、裏の処理がまだ動いているなら何も新たに始めず、計測をやり直さない。起こしの通知を `read: true` にしてから手番を終える。
 - **時間ゲートを工程に置かない**: 「N分待って判定する」を自分で始めない。待つ必要が生じたら家老へ報告する。
+- **.work の使い方(cmd_478・殿の命)**: grype の DB を .work の中に取り直さぬ(置き場は `~/.cache/grype/db` の 1 つ。`GRYPE_DB_CACHE_DIR` を `.claude/settings.json` の env で固めてある)。.work には証拠(測りの出力・記録)を置く。clone や依存は終われば消してよい物として置く。残すべき dir には `_keep` を置く。(`scripts/work_gc.sh` が、古い node_modules・grype の DB・清い clone を消し、`_keep` の dir は残す。)
