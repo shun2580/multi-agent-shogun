@@ -255,7 +255,7 @@ EOF
   [ "$(closes answer "$A への返事。A にする。")" = closed ]
 }
 
-@test "言の一覧は固定(保留 12・済み 9)" {
+@test "言の一覧は固定(保留 18・済み 9)" {
   got="$(python3 -I - "$SCRIPT" <<'EOF'
 import re, sys
 t = open(sys.argv[1], encoding="utf-8").read()
@@ -264,12 +264,12 @@ for name in ("HOLD_WORDS", "DONE_WORDS"):
     print("|".join(re.findall(r'"([^"]*)"', body)))
 EOF
 )"
-  [ "$got" = "待て|待ち|待つ|帰宅の後|帰宅後|後で|後ほど|保留|まだ|未だ|打っておらぬ|済んでおらぬ
+  [ "$got" = "待て|待ち|待つ|帰宅の後|帰宅後|後で|後ほど|保留|まだ|未だ|打っておらぬ|済んでおらぬ|済みとしない|済み としない|済みとせぬ|済み とせぬ|この後に|この後。
 打った|打ち済み|済んだ|済み|入れた|付けた|押した|Import した|据えた" ]
 }
 
 @test "保留の言はどれも、id の行に在れば answer も done も閉じぬ(済みの言と並んでも)" {
-  for w in 待て 待ち 待つ 帰宅の後 帰宅後 後で 後ほど 保留 まだ 未だ 打っておらぬ 済んでおらぬ; do
+  for w in 待て 待ち 待つ 帰宅の後 帰宅後 後で 後ほど 保留 まだ 未だ 打っておらぬ 済んでおらぬ 済みとしない "済み としない" 済みとせぬ "済み とせぬ" この後に この後。; do
     [ "$(closes answer "$A は $w")" = open ] || { echo "answer: $w"; false; }
     [ "$(closes done "$A は打った。残りは $w")" = open ] || { echo "done: $w"; false; }
   done
@@ -591,4 +591,53 @@ EOF
   run bash -c "grep -rIl 'answered_at' '$ROOT/scripts' '$ROOT/lib' | grep -v '/scripts/lord_reports\.sh$'"
   [ -z "$output" ]
   grep -q 'answered_at を何かを許す根拠にするな' "$SCRIPT"
+}
+
+# ------------------------------------------------------------ 否定の済み・先の手(cmd_489)
+
+@test "実の文: 一部だけ済み・残りは「この後に」「済み としない」の知らせでは閉じぬ" {
+  body="$(cat <<'FACTORY_EOF'
+殿の知らせ(殿が打ち、Claude が殿の代わりに書いておる)。cmd_480 の殿の手 H1(h1_paste.sh)を殿が打った。lr_20261218_132539_5695 のうち H1 の分。H2・H3(App の入れ先の追加)はこの後に殿が行い、済めば別に知らせる。それまでは 済み としない。
+■ 前後: export GH_TELEMETRY=false の後、gh auth login(SSH・鍵は Skip・期限つき token)。打った後に gh auth logout で「Revoked GitHub CLI OAuth token」=token は失効済み。
+■ 出力(殿の貼りのまま要点):
+  - 段 0: ログイン名 shun2580・repo shun2580 time-slot-reservation-api public false main・main の先頭 aa524ea1eadf8702522c875e909fedd5d43569dc・ルールセット 0・従来型の守り 404・secrets 0・ラベル 4 つとも 404・ruleset-ctr.json OK・ruleset-tag.json OK
+  - 段 1: Actions の権限 read false・外部の PR の承認 all_external_contributors・allow_squash_merge=true allow_merge_commit=false allow_rebase_merge=false delete_branch_on_merge=true・Dependabot の警告 204・自動の更新 enabled true
+  - 段 2: contract #0e8a16・approved #1d76db・light #fbca04・escalated #d93f0b を作った(色の確かめも ok)
+  - 段 3: ctr-no-force / active・tag-protection / active・ルールセットの数 2
+  - 段 4: ルールセット ctr-no-force / branch / active・tag-protection / tag / active。ラベルは上の 4 つに加え GitHub の初めからの 10(accessibility・bug・documentation・duplicate・enhancement・good first issue・help wanted・invalid・question・wontfix)。secrets(書いた後) 0。「済み。次の手はありません」で終わった。
+■ 命: 陣の側で GET で読み返し、上と合うことを確かめよ(陣の自己申告でなく実の値で)。H2・H3 の知らせを待って据え付けの続きへ。
+FACTORY_EOF
+)"
+  [ "$(P=lr_20261218_132539_5695; mk "$P" decision done; say msg_224 "$body"; lr sweep >/dev/null; open_ids)" = "lr_20261218_132539_5695 " ]
+}
+
+@test "実の文: 続く「済み: <id>」の知らせでは、本文に「済みとせぬ」「待て」が他の行に在っても閉じる" {
+  body="$(cat <<'FACTORY_EOF'
+済み: lr_20261218_132539_5695
+殿の知らせ(殿が行い、Claude が殿の代わりに書いておる)。cmd_480 の殿の手 H2・H3 を殿が行った=書き手の App と AI レビューの App の入れ先に time-slot-reservation-api を足した。H1 は factory224 のとおり済み。
+■ 命:
+  - 両 App の身元で、この repo が入れ先に入ったことを実の値で確かめよ(token が出せること・GET が通ること。自己申告で済みとせぬ)。入っておらねば殿へ上げよ。
+  - 確かめが通れば、据え付けの続き(install-guided の前の準備・factory222 の答えの実装=Semgrep の例外・nosniff と試験・image の例外・立ち上げの契約の起票の用意)を進めてよい。殿は今夜はもう作業せぬ。殿の手(H4 install-guided・H5 approved・H6 Ready・H7 マージ)が要る所に来たら、そこで止めて 1 枚にまとめ、朝に読める形で知らせよ。急ぎの知らせとせぬ。
+  - 寝ている間に殿の手が要らぬ物は進めてよい: 移行の後の確かめの紙(factory223。まだなら最初に)・cmd_481 の worktree の片づけの仕組みを動かし始める件・残った手元の ctr-* の枝は「消す候補の一覧」まで(消さぬ)。本陣の守りに触る変更は、本陣に入れる前に殿の済み/待てを求め、そこで止まれ。
+FACTORY_EOF
+)"
+  mk lr_20261218_132539_5695 decision done
+  say msg_225 "$body"
+  lr sweep >/dev/null
+  [ -z "$(open_ids)" ]
+  [ "$(field lr_20261218_132539_5695 answer_source)" = msg_225 ]
+}
+
+@test "足した保留の言の最小の例: 済みの言が同じ行に在っても閉じぬ" {
+  [ "$(closes done "$A は打った。済みとしない")" = open ]
+  [ "$(closes done "$A は打った。済み としない")" = open ]
+  [ "$(closes done "$A は打った。済みとせぬ")" = open ]
+  [ "$(closes done "$A は打った。済み とせぬ")" = open ]
+  [ "$(closes done "$A は打った。残りはこの後に行う")" = open ]
+  [ "$(closes done "$A は打った。残りはこの後。")" = open ]
+}
+
+@test "足した保留の言は、先の手を言わぬ「この後は」と「済み」の行を止めぬ" {
+  [ "$(closes done "$A は済み。この後は陣で進めよ")" = closed ]
+  [ "$(closes answer "$A は A。この後は任せる")" = closed ]
 }
