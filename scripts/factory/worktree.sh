@@ -3,7 +3,7 @@
 #
 # 使い方:
 #   worktree.sh create <project_id> <issue番号> <短い名>
-#   worktree.sh remove <project_id> <issue番号>
+#   worktree.sh remove <project_id> <issue番号> [--merged-pr-head <40字の sha>]
 #   worktree.sh retire <project_id> <issue番号>
 #
 # 作業場所: <worktree の根>/<repo>/ctr-<issue番号>   (既定の根 /home/nishikawa/worktrees。<repo> は登録簿の path の末尾の名)
@@ -27,7 +27,15 @@
 #   - 作業場所が登録された worktree であり、そのブランチが ctr-<issue番号>-* であることを確かめる
 #   - 未 commit の変更(追跡外のファイルを含む)があれば --force を使わず止める。何も消えぬ
 #   - worktree は git worktree remove(--force なし)で外す。rm -rf では消さぬ
-#   - ブランチは default_branch に入っておる時だけ git branch -d で消す。未マージなら残す(-D は使わぬ)
+#   - ブランチは default_branch に入っておる時だけ git branch -d で消す。未マージなら残す(-D は使わぬ。次の口の時だけ除く)
+#   - 口 --merged-pr-head <sha>(cmd_481): 呼び手(scripts/factory/worktree-gc)が『その枝の PR は GitHub で MERGED で、
+#     headRefOid が <sha>』と読んだ時だけ付ける。squash マージでは枝の先頭が default_branch の祖先にならず -d が断るゆえ、
+#     次の 2 つが両方揃う時に限り、worktree を外した後に git branch -D で枝を消す:
+#       (a) <sha> が 40 字の 16 進で、外す前の worktree の HEAD と一致する
+#       (b) 外す前の枝の先頭(refs/heads/<枝>)も <sha> と一致する
+#     揃わねば -D は使わず、口が無い時と同じ道(祖先なら -d・そうでなければ枝を残す)。--force は付けぬ・rm -rf は使わぬ。
+#     未 commit の変更があれば、口があっても今までどおり何も消さずに止まる。口は呼び手の申告を信じる(境界ではなく、
+#     MERGED の読みは呼び手の責め)。口の値の形が不正なら何もせず使い方の誤り(終了 2)
 #
 # retire(同じ issue の未マージの古い ctr の枝を、消さずに退かす。契約を作り直す時、古い枝が create を塞ぐ穴を塞ぐ):
 #   - ブランチ ctr-<issue番号>-* を、`archive-<元の名>` へ git branch -m で改名するだけ。枝は消さぬ(-d・-D は使わぬ)。
@@ -62,7 +70,7 @@ WORKTREE_ROOT="${SHOGUN_FACTORY_WORKTREE_ROOT:-/home/nishikawa/worktrees}"
 die() { echo "worktree.sh: ERROR: $*" >&2; exit 1; }
 usage() {
     echo "Usage: worktree.sh create <project_id> <issue番号> <短い名>" >&2
-    echo "       worktree.sh remove <project_id> <issue番号>" >&2
+    echo "       worktree.sh remove <project_id> <issue番号> [--merged-pr-head <40字の sha>]" >&2
     echo "       worktree.sh retire <project_id> <issue番号>" >&2
     exit 2
 }
@@ -224,7 +232,7 @@ do_create() {
 }
 
 do_remove() {
-    local pid="$1" issue="$2" repo wt branch dirty listed rc
+    local pid="$1" issue="$2" merged_head="${3:-}" repo wt branch dirty listed rc
     validate_project_id "$pid"
     validate_issue "$issue"
     lookup_project "$pid"
@@ -252,6 +260,18 @@ do_remove() {
     git -C "$PROJ_PATH" rev-parse --verify --quiet "refs/heads/$DEFAULT_BRANCH" >/dev/null \
         || die "default branch '$DEFAULT_BRANCH' does not exist locally in $PROJ_PATH; cannot judge whether '$branch' is merged"
 
+    # 口 --merged-pr-head: worktree の HEAD と枝の先頭の両方が申告の sha と一致する時だけ、-D を許す(外す前に調べる)
+    local confirmed=0 wt_head tip
+    if [ -n "$merged_head" ]; then
+        wt_head="$(git -C "$wt" rev-parse --verify --quiet HEAD)" || wt_head=""
+        tip="$(git -C "$PROJ_PATH" rev-parse --verify --quiet "refs/heads/$branch")" || tip=""
+        if [ -n "$wt_head" ] && [ "$wt_head" = "$merged_head" ] && [ "$tip" = "$merged_head" ]; then
+            confirmed=1
+        else
+            echo "worktree.sh: --merged-pr-head does not match the worktree HEAD / branch tip; the branch will not be force-deleted" >&2
+        fi
+    fi
+
     # マージ済みか(ブランチの先頭が default_branch の祖先か)。worktree を外す前に調べる
     local merged=0
     if git -C "$PROJ_PATH" merge-base --is-ancestor "refs/heads/$branch" "refs/heads/$DEFAULT_BRANCH"; then
@@ -270,6 +290,15 @@ do_remove() {
             exit 3
         fi
         echo "removed worktree $wt and merged branch $branch"
+    elif [ "$confirmed" -eq 1 ]; then
+        # PR は MERGED(squash 等で枝の先頭が祖先にならぬ)・HEAD と先頭が PR の headRefOid と一致。-D はここだけ
+        git -C "$PROJ_PATH" branch -D "$branch" >&2
+        rc=$?
+        if [ "$rc" -ne 0 ]; then
+            echo "worktree.sh: worktree removed, but git refused 'branch -D $branch' (kept)" >&2
+            exit 3
+        fi
+        echo "removed worktree $wt and branch $branch (PR merged; head $merged_head confirmed)"
     else
         echo "removed worktree $wt (branch $branch kept: NOT merged into $DEFAULT_BRANCH)"
     fi
@@ -327,7 +356,18 @@ do_retire() {
 sub="$1"; shift
 case "$sub" in
     create) [ $# -eq 3 ] || usage; do_create "$1" "$2" "$3" ;;
-    remove) [ $# -eq 2 ] || usage; do_remove "$1" "$2" ;;
+    remove)
+        if [ $# -eq 4 ] && [ "$3" = "--merged-pr-head" ]; then
+            case "$4" in
+                *[!0-9a-f]*|"") usage ;;
+            esac
+            [ "${#4}" -eq 40 ] || usage
+            do_remove "$1" "$2" "$4"
+        else
+            [ $# -eq 2 ] || usage
+            do_remove "$1" "$2"
+        fi
+        ;;
     retire) [ $# -eq 2 ] || usage; do_retire "$1" "$2" ;;
     -h|--help) usage ;;
     *) usage ;;

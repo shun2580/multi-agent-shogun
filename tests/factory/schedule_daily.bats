@@ -25,6 +25,9 @@ setup() {
     # the registry of the products: none by default (the reader is then run once, with no --project);
     # a test that wants products writes $SHOGUN_FACTORY_REGISTRY with registry_of
     export SHOGUN_FACTORY_REGISTRY="$BASE/projects.yaml"
+    # the public road of schedule-watch (--times lists its repositories when the real flag is on): an empty list
+    printf 'repos: []\n' > "$BASE/public_watch.yaml"
+    export SHOGUN_SCHEDULE_WATCH_PUBLIC_LIST="$BASE/public_watch.yaml"
 
     # fake reader: appends one line per run, exits with the code in $BASE/reader_rc (default 0)
     cat > "$BASE/reader" <<EOF
@@ -39,6 +42,14 @@ EOF
 printf '%s\n' "\$1" >> "$BASE/notices"
 EOF
     chmod +x "$BASE/ntfy"
+    # fake worktree-gc (cmd_481): the real one is never called (it would read the real settings and GitHub)
+    cat > "$BASE/wtgc" <<EOF
+#!/usr/bin/env bash
+echo "gc \$*" >> "$BASE/gcruns"
+exit \$(cat "$BASE/gc_rc" 2>/dev/null || echo 0)
+EOF
+    chmod +x "$BASE/wtgc"
+    export SCHEDULE_DAILY_WORKTREE_GC="$BASE/wtgc"
 }
 
 teardown() {
@@ -363,4 +374,40 @@ ran() { cat "$BASE/runs" 2>/dev/null | tr '\n' ';'; }
 @test "cmd_449 B3: the settings of the wait are checked" {
     SCHEDULE_DAILY_GUARD_WAIT_SEC=x run "$TOOL" --tick
     [ "$status" -eq 2 ]
+}
+
+# ── cmd_481: the daily pick-up of the worktrees of merged contracts ─────────────────
+gcruns() { if [ -f "$BASE/gcruns" ]; then wc -l < "$BASE/gcruns" | tr -d ' '; else echo 0; fi; }
+
+@test "cmd_481: before the set time worktree-gc is not called" {
+    SCHEDULE_DAILY_NOW="2026-12-07 07:29" run "$TOOL" --tick
+    [ "$status" -eq 0 ]
+    [ "$(gcruns)" = "0" ]
+}
+
+@test "cmd_481: at the set time worktree-gc is called once a day, with no argument, and the day is stamped" {
+    SCHEDULE_DAILY_NOW="2026-12-07 07:30" "$TOOL" --tick
+    SCHEDULE_DAILY_NOW="2026-12-07 12:00" "$TOOL" --tick
+    [ "$(gcruns)" = "1" ]
+    [ "$(cat "$BASE/gcruns")" = "gc " ]
+    [ "$(cat "$SCHEDULE_DAILY_STATE/worktree_gc_date")" = "2026-12-07" ]
+    SCHEDULE_DAILY_NOW="2026-12-08 07:30" "$TOOL" --tick
+    [ "$(gcruns)" = "2" ]
+}
+
+@test "cmd_481: a failing worktree-gc is only logged: the reader still runs and no notice is sent" {
+    echo 1 > "$BASE/gc_rc"
+    SCHEDULE_DAILY_NOW="2026-12-07 07:30" run "$TOOL" --tick
+    [ "$status" -eq 0 ]
+    [ "$(gcruns)" = "1" ]
+    [ "$(runs)" = "1" ]
+    [ "$(notices)" = "0" ]
+    grep -q 'worktree-gc finished rc=1' "$SCHEDULE_DAILY_STATE/schedule_daily.log"
+}
+
+@test "cmd_481: a worktree-gc that does not exist is skipped without a stamp and the reader still runs" {
+    SCHEDULE_DAILY_WORKTREE_GC="$BASE/none" SCHEDULE_DAILY_NOW="2026-12-07 07:30" run "$TOOL" --tick
+    [ "$status" -eq 0 ]
+    [ "$(runs)" = "1" ]
+    [ ! -e "$SCHEDULE_DAILY_STATE/worktree_gc_date" ]
 }

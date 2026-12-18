@@ -29,6 +29,9 @@ setup() {
     export SCHEDULE_DAILY_INTERVAL=1
     # no registry by default (the whole run is watched at the default time); registry_of writes one
     export SHOGUN_FACTORY_REGISTRY="$BASE/projects.yaml"
+    # the public road of schedule-watch (--times lists its repositories when the real flag is on): an empty list
+    printf 'repos: []\n' > "$BASE/public_watch.yaml"
+    export SHOGUN_SCHEDULE_WATCH_PUBLIC_LIST="$BASE/public_watch.yaml"
     export SCHEDULE_GUARD_WAIT_SEC=0
     export SCHEDULE_GUARD_FIRST_DELAY=0
     export SCHEDULE_GUARD_INTERVAL=1
@@ -36,6 +39,8 @@ setup() {
     # they switch the two settle-in waits off. The tests of the waits themselves set them (see "cmd_449" below).
     export SCHEDULE_GUARD_CATCHUP_SEC=0
     export SCHEDULE_DAILY_GUARD_WAIT_SEC=0
+    # cmd_481: the loops of these tests never call the real worktree-gc (it would read the real settings and GitHub)
+    export SCHEDULE_DAILY_WORKTREE_GC="$BASE/no-such-worktree-gc"
 
     cat > "$BASE/reader" <<EOF
 #!/usr/bin/env bash

@@ -38,6 +38,10 @@
 #   SCHEDULE_DAILY_TIMEOUT   seconds the reader may run                 (default 300)
 #   SCHEDULE_DAILY_NTFY      command that sends one notice, text as $1  (default: bash scripts/ntfy.sh)
 #   SCHEDULE_DAILY_NOW       fake clock "YYYY-MM-DD HH:MM" (tests only)
+#   SCHEDULE_DAILY_WORKTREE_GC  command that removes the worktrees of merged contracts (cmd_481; default
+#                            scripts/factory/worktree-gc). Called once a day, after SCHEDULE_DAILY_TIME, on the first tick;
+#                            it has its own flag (features.worktree_gc, off = it exits 0 at once). Its failure is only logged
+#                            (the script itself writes the dashboard line). Stamp: worktree_gc_date in the state directory.
 #   SCHEDULE_DAILY_GUARD_WAIT_SEC  seconds after this loop's start during which a guard.pid older than the
 #                            loop's own start is not called stale: a new guard has not written its pid yet
 #                            (default 120; after that a guard that is really gone is told once a day)
@@ -71,13 +75,15 @@ STATE="${SCHEDULE_DAILY_STATE:-$ROOT/logs/schedule_daily}"
 INTERVAL="${SCHEDULE_DAILY_INTERVAL:-60}"
 RTIMEOUT="${SCHEDULE_DAILY_TIMEOUT:-300}"
 GUARD_WAIT="${SCHEDULE_DAILY_GUARD_WAIT_SEC:-120}"
+WTGC="${SCHEDULE_DAILY_WORKTREE_GC:-$ROOT/scripts/factory/worktree-gc}"
+WTGC_TIMEOUT="${SCHEDULE_DAILY_WORKTREE_GC_TIMEOUT:-600}"
 LOG="$STATE/schedule_daily.log"
 
 case "$TIME" in
     [0-2][0-9]:[0-5][0-9]) ;;
     *) echo "schedule-daily: SCHEDULE_DAILY_TIME must be HH:MM, got '$TIME'" >&2; exit 2 ;;
 esac
-case "$INTERVAL$RTIMEOUT$GUARD_WAIT" in
+case "$INTERVAL$RTIMEOUT$GUARD_WAIT$WTGC_TIMEOUT" in
     *[!0-9]*) echo "schedule-daily: interval, timeout and guard wait must be whole seconds" >&2; exit 2 ;;
 esac
 TARGET=$((10#${TIME%:*} * 100 + 10#${TIME#*:}))
@@ -202,11 +208,27 @@ check_guard() {
     notify "schedule-daily: schedule-guard, which watches the morning reader of the products' scheduled runs, is not running. Start it: bash scripts/factory/schedule-guard --start" || log "notice could not be sent"
 }
 
+# cmd_481: pick up the worktrees of merged contracts that the closing step missed. Once a day, on the first tick
+# at or after the set time. The script has its own flag (off = exits 0 at once), so a stamp is set either way.
+# A failure is logged only: worktree-gc writes its own tsv and dashboard line. It never stops the reader below.
+worktree_gc_daily() {
+    local today="$1" hm="$2" rc
+    [ "$hm" -ge "$TARGET" ] || return 0
+    [ "$(cat "$STATE/worktree_gc_date" 2>/dev/null || true)" = "$today" ] && return 0
+    [ -x "$WTGC" ] || return 0
+    printf '%s\n' "$today" > "$STATE/worktree_gc_date"
+    timeout "$WTGC_TIMEOUT" "$WTGC" 8>&- 9>&- < /dev/null >> "$LOG" 2>&1
+    rc=$?
+    log "worktree-gc finished rc=$rc"
+    return 0
+}
+
 tick() {
     local today hm line pid at lines=()
     today="$(now_date)"
     hm="$(now_hm)"
     check_guard "$today" "$hm"
+    worktree_gc_daily "$today" "$hm"
     mapfile -t lines < <(product_lines)
     for line in "${lines[@]}"; do
         pid="${line%% *}"; at="${line#* }"

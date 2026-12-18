@@ -1,0 +1,438 @@
+#!/usr/bin/env python3
+"""worktree-gc: remove the worktrees of contracts whose pull request is merged (cmd_481).
+
+Usage: worktree-gc [--dry-run] [--project <id>] [--issue <N>]
+
+What it does, for each factory product of the registry (config/projects.yaml; or only --project):
+  1. List the worktrees of the product's clone (`git worktree list --porcelain`). A candidate is a worktree whose
+     path is exactly <worktree root>/<repo>/ctr-<N> (root: SHOGUN_FACTORY_WORKTREE_ROOT, default
+     /home/nishikawa/worktrees) and whose branch is ctr-<N>-<name>. Every other worktree (the clone itself, a
+     worktree outside the root, any other name) is not looked at and not recorded.
+  2. Read the pull requests of the candidate's branch through scripts/factory/gh-factory (the app's identity;
+     GET only: pulls?state=all&head=<owner>:<branch>).
+  3. Remove the worktree only when ALL of these hold; otherwise it is left and recorded:
+       - no pull request of the branch is open
+       - a pull request of the branch is MERGED (state closed + merged_at) into the registry's default_branch
+         and its head sha (headRefOid) equals the HEAD of the worktree
+       - the worktree has no uncommitted or untracked change
+     The removal itself is `scripts/factory/worktree.sh remove <project> <N> --merged-pr-head <sha>`, which keeps
+     its own guards (no --force, no rm -rf, a registered worktree under the root only) and force-deletes the
+     local branch only when the worktree HEAD and the branch tip both equal that sha.
+  4. After each product, call `git worktree prune` in its clone (dry-run: `git worktree prune --dry-run`).
+
+The flag: config/settings.yaml features.worktree_gc (off|on; a missing field, an empty or an unknown value is off).
+Off: nothing is read or removed, nothing is written, exit 0. The one exception is --dry-run, which removes nothing
+(it only reads GitHub, writes the tsv, and says what it would remove), so that the first look can be taken before
+the flag is turned on.
+
+Record: logs/worktree_gc/<time>.tsv, one line per candidate: path, PR, what was done, why. Actions:
+  外した / 外す予定(dry-run) / 残す(not merged yet: an open PR, no PR, a closed unmerged PR: normal, tsv only) /
+  外せず(a problem: merged but the HEAD differs, uncommitted changes, worktree.sh refused, GitHub unreadable) /
+  枝が残る(the worktree went but git kept the branch; worktree.sh exit 3).
+Dashboard (dashboard.md): when a real full run (no --project / --issue) finds a problem line, a marked block
+"worktree_gc 外せず N 件: <tsv>" is put right after the 最終更新 line (like work_gc); a full run with none removes
+it. A run for one contract writes the block on a problem and never clears it. A dry-run never touches it.
+
+Environment (differences for the tests; not boundaries):
+  WORKTREE_GC_ROOT               the root of the camp (default: this script's repo). settings.yaml, dashboard.md,
+                                 logs/ are under it.
+  WORKTREE_GC_GH                 the gh wrapper (default: scripts/factory/gh-factory beside this script)
+  WORKTREE_GC_WORKTREE_SH        the remover (default: scripts/factory/worktree.sh beside this script)
+  SHOGUN_FACTORY_REGISTRY        the registry (default: <root>/config/projects.yaml)
+  SHOGUN_FACTORY_WORKTREE_ROOT   the worktree root (default: /home/nishikawa/worktrees)
+
+Exit: 0 = nothing wrong (flag off, nothing to do, or only normal leaves) / 1 = at least one problem line, or GitHub
+or the registry could not be read / 2 = wrong usage / 3 = another run holds the lock for over 60 seconds.
+"""
+import datetime
+import fcntl
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+import urllib.parse
+
+SELF = os.path.realpath(__file__)
+SCRIPT_DIR = os.path.dirname(SELF)
+ROOT = os.environ.get("WORKTREE_GC_ROOT") or os.path.dirname(os.path.dirname(SCRIPT_DIR))
+GH = os.environ.get("WORKTREE_GC_GH") or os.path.join(SCRIPT_DIR, "gh-factory")
+WORKTREE_SH = os.environ.get("WORKTREE_GC_WORKTREE_SH") or os.path.join(SCRIPT_DIR, "worktree.sh")
+REGISTRY = os.environ.get("SHOGUN_FACTORY_REGISTRY") or os.path.join(ROOT, "config", "projects.yaml")
+WORKTREE_ROOT = os.environ.get("SHOGUN_FACTORY_WORKTREE_ROOT") or "/home/nishikawa/worktrees"
+SETTINGS = os.path.join(ROOT, "config", "settings.yaml")
+DASHBOARD = os.path.join(ROOT, "dashboard.md")
+LOG_DIR = os.path.join(ROOT, "logs", "worktree_gc")
+GH_TIMEOUT = 60
+GIT_TIMEOUT = 120
+MARK_START = "<!-- WORKTREE_GC_STATUS_START -->"
+MARK_END = "<!-- WORKTREE_GC_STATUS_END -->"
+
+PROJECT_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+REMOTE_RE = re.compile(r"^https://github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)\.git$")
+CTR_DIR_RE = re.compile(r"^ctr-([1-9][0-9]{0,8})$")
+BRANCH_RE = re.compile(r"^ctr-([1-9][0-9]{0,8})-[a-z0-9][a-z0-9-]*$")
+SHA_RE = re.compile(r"^[0-9a-f]{40}$")
+
+
+def usage(msg=None):
+    if msg:
+        sys.stderr.write("worktree-gc: %s\n" % msg)
+    sys.stderr.write("Usage: worktree-gc [--dry-run] [--project <id>] [--issue <N>]\n")
+    sys.exit(2)
+
+
+def flag_value():
+    """features.worktree_gc as a lowercase word; anything unreadable is ''."""
+    try:
+        with open(SETTINGS, encoding="utf-8") as f:
+            lines = f.read().splitlines()
+    except OSError:
+        return ""
+    in_features = False
+    for line in lines:
+        if re.match(r"^features:", line):
+            in_features = True
+            continue
+        if in_features and re.match(r"^[^\s#]", line):
+            in_features = False
+        if in_features:
+            m = re.match(r"^\s+worktree_gc:\s*(.*)$", line)
+            if m:
+                v = re.sub(r"\s*#.*$", "", m.group(1))
+                return re.sub(r"[\"'\s]", "", v).lower()
+    return ""
+
+
+class Unreadable(Exception):
+    pass
+
+
+def clean(text):
+    return re.sub(r"[\t\r\n]+", " ", str(text))
+
+
+def run(cmd, timeout=GIT_TIMEOUT, env=None):
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, cwd=ROOT, stdin=subprocess.DEVNULL, env=env)
+    except subprocess.TimeoutExpired:
+        return 124, "", "timed out"
+    except OSError as e:
+        return 127, "", "cannot run: %s" % e.__class__.__name__
+    return r.returncode, r.stdout, r.stderr
+
+
+def load_registry():
+    import yaml
+    try:
+        with open(REGISTRY, encoding="utf-8") as f:
+            doc = yaml.safe_load(f)
+    except Exception as e:
+        raise Unreadable("registry cannot be read: %s" % e.__class__.__name__)
+    projects = doc.get("projects") if isinstance(doc, dict) else None
+    if not isinstance(projects, list):
+        raise Unreadable("registry has no projects list")
+    out = []
+    for p in projects:
+        if not isinstance(p, dict) or p.get("factory") is not True:
+            continue
+        pid = str(p.get("id", ""))
+        if not PROJECT_RE.match(pid):
+            continue
+        path, default_branch = p.get("path"), p.get("default_branch")
+        if not (isinstance(path, str) and path.startswith("/") and isinstance(default_branch, str) and default_branch.strip()):
+            continue
+        remote = p.get("remote") if isinstance(p.get("remote"), str) else ""
+        out.append({"id": pid, "path": path.strip(), "default_branch": default_branch.strip(), "remote": remote.strip()})
+    return out
+
+
+class Recorder:
+    def __init__(self, dry):
+        self.dry = dry
+        self.path = None
+        self.problems = []   # lines for the dashboard count
+        self.unreadable = False
+
+    def open(self):
+        os.makedirs(LOG_DIR, exist_ok=True)
+        stamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
+        self.path = os.path.join(LOG_DIR, "%s.tsv" % stamp)
+        if os.path.exists(self.path):
+            self.path = os.path.join(LOG_DIR, "%s_%d.tsv" % (stamp, os.getpid()))
+        with open(self.path, "w", encoding="utf-8") as f:
+            f.write("# worktree_gc mode=%s root=%s started=%s\n" % (
+                "dry-run" if self.dry else "apply", ROOT, datetime.datetime.now().astimezone().isoformat(timespec="seconds")))
+            f.write("路\tPR\tした事\t理由\n")
+
+    def line(self, path, pr, action, reason):
+        with open(self.path, "a", encoding="utf-8") as f:
+            f.write("%s\t%s\t%s\t%s\n" % (clean(path), clean(pr), action, clean(reason)))
+        if action in ("外せず", "枝が残る"):
+            self.problems.append((path, pr, action, reason))
+
+    def end(self, rc):
+        with open(self.path, "a", encoding="utf-8") as f:
+            f.write("# end exit=%d problems=%d\n" % (rc, len(self.problems)))
+
+
+def parse_worktrees(text):
+    """[(path, branch or None)] from `git worktree list --porcelain`."""
+    items, cur = [], None
+    for line in text.splitlines():
+        if line.startswith("worktree "):
+            cur = {"path": line[len("worktree "):], "branch": None}
+            items.append(cur)
+        elif line.startswith("branch refs/heads/") and cur is not None:
+            cur["branch"] = line[len("branch refs/heads/"):]
+    return [(i["path"], i["branch"]) for i in items]
+
+
+def gh_get(project, path):
+    rc, out, err = run([GH, project, "api", "--method", "GET", path], timeout=GH_TIMEOUT)
+    if rc != 0:
+        m = re.search(r"HTTP (\d{3})", err + out)
+        raise Unreadable("GitHub cannot be read (%s)" % ("HTTP %s" % m.group(1) if m else "exit %d" % rc))
+    try:
+        return json.loads(out)
+    except ValueError:
+        raise Unreadable("GitHub's answer is not JSON")
+
+
+def read_prs(project, owner, repo, branch):
+    q = urllib.parse.quote("%s:%s" % (owner, branch), safe=":")
+    data = gh_get(project, "repos/%s/%s/pulls?state=all&head=%s&per_page=100" % (owner, repo, q))
+    if not isinstance(data, list):
+        raise Unreadable("GitHub's answer is not a list")
+    prs = []
+    for p in data:
+        if not isinstance(p, dict) or not isinstance(p.get("head"), dict) or not isinstance(p.get("base"), dict):
+            raise Unreadable("a pull request in the answer has an unknown form")
+        head_repo = p["head"].get("repo")
+        full = head_repo.get("full_name") if isinstance(head_repo, dict) else None
+        if p["head"].get("ref") != branch or full != "%s/%s" % (owner, repo):
+            continue   # a fork's branch of the same name is not this branch
+        prs.append({"number": p.get("number"), "state": p.get("state"), "merged_at": p.get("merged_at"),
+                    "head_sha": p["head"].get("sha"), "base": p["base"].get("ref")})
+    return prs
+
+
+def judge(prs, head, default_branch):
+    """(verdict, pr label, reason, sha). verdict: 'remove' | 'keep' | 'problem'."""
+    if not prs:
+        return "keep", "-", "no pull request for this branch yet", None
+    for p in prs:
+        if p["state"] == "open":
+            return "keep", "#%s" % p["number"], "pull request is open", None
+    merged = [p for p in prs if p["state"] == "closed" and p["merged_at"]]
+    if not merged:
+        return "keep", ",".join("#%s" % p["number"] for p in prs), "no merged pull request (closed without a merge)", None
+    for p in merged:
+        if p["head_sha"] == head and isinstance(p["head_sha"], str) and SHA_RE.match(p["head_sha"]):
+            if p["base"] != default_branch:
+                return "problem", "#%s" % p["number"], "merged into '%s', not the default branch '%s'" % (p["base"], default_branch), None
+            return "remove", "#%s" % p["number"], "merged and the worktree HEAD equals headRefOid", p["head_sha"]
+    p = merged[-1]
+    return "problem", "#%s" % p["number"], "merged but the worktree HEAD %s differs from headRefOid %s" % (
+        head[:12], str(p["head_sha"])[:12]), None
+
+
+def process_product(proj, rec, only_issue, dry):
+    pid, path = proj["id"], proj["path"]
+    if not os.path.isdir(path):
+        rec.line(path, "-", "外せず", "the clone of '%s' does not exist" % pid)
+        rec.unreadable = True
+        return
+    rc, out, err = run(["git", "-C", path, "worktree", "list", "--porcelain"])
+    if rc != 0:
+        rec.line(path, "-", "外せず", "git worktree list failed: %s" % err.strip()[:120])
+        rec.unreadable = True
+        return
+    repo = os.path.basename(path.rstrip("/"))
+    root_real = os.path.realpath(WORKTREE_ROOT)
+    m = REMOTE_RE.match(proj["remote"])
+    owner = m.group(1) if (m and m.group(2) == repo) else None
+
+    for wpath, branch in parse_worktrees(out):
+        real = os.path.realpath(wpath)
+        if os.path.dirname(real) != os.path.join(root_real, repo):
+            continue   # not under <root>/<repo>/: not a candidate, not recorded
+        dm = CTR_DIR_RE.match(os.path.basename(real))
+        if not dm:
+            continue
+        issue = dm.group(1)
+        if only_issue is not None and issue != only_issue:
+            continue
+        if not os.path.isdir(real):
+            continue   # the directory is already gone: only the record is left, and `git worktree prune` below clears it
+        label = real
+        bm = BRANCH_RE.match(branch or "")
+        if not bm or bm.group(1) != issue:
+            rec.line(label, "-", "外せず", "the branch is '%s', not ctr-%s-<name>" % (branch or "(detached)", issue))
+            continue
+        if owner is None:
+            rec.line(label, "-", "外せず", "the registry remote of '%s' is not https://github.com/<owner>/%s.git; GitHub cannot be asked" % (pid, repo))
+            rec.unreadable = True
+            continue
+        try:
+            prs = read_prs(pid, owner, repo, branch)
+        except Unreadable as e:
+            rec.line(label, "-", "外せず", str(e))
+            rec.unreadable = True
+            continue
+        rc, head, _ = run(["git", "-C", real, "rev-parse", "--verify", "--quiet", "HEAD"])
+        head = head.strip()
+        if rc != 0 or not SHA_RE.match(head):
+            rec.line(label, "-", "外せず", "the HEAD of the worktree cannot be read")
+            continue
+        verdict, prlabel, reason, sha = judge(prs, head, proj["default_branch"])
+        if verdict == "keep":
+            rec.line(label, prlabel, "残す", reason)
+            continue
+        if verdict == "problem":
+            rec.line(label, prlabel, "外せず", reason)
+            continue
+        rc, dirty, err = run(["git", "-C", real, "status", "--porcelain", "--untracked-files=all"])
+        if rc != 0:
+            rec.line(label, prlabel, "外せず", "the state of the worktree cannot be read")
+            continue
+        if dirty.strip():
+            rec.line(label, prlabel, "外せず", "merged, but the worktree has uncommitted or untracked changes (%d line(s))" % len(dirty.strip().splitlines()))
+            continue
+        if dry:
+            rec.line(label, prlabel, "外す予定(dry-run)", reason)
+            continue
+        # worktree.sh must read the same registry and root as this script does
+        env = dict(os.environ, SHOGUN_FACTORY_REGISTRY=REGISTRY, SHOGUN_FACTORY_WORKTREE_ROOT=WORKTREE_ROOT)
+        rc, out2, err2 = run([WORKTREE_SH, "remove", pid, issue, "--merged-pr-head", sha], env=env)
+        last = (err2.strip().splitlines() or ["(no message)"])[-1][:200]
+        if rc == 0:
+            rec.line(label, prlabel, "外した", reason)
+        elif rc == 3:
+            rec.line(label, prlabel, "枝が残る", "worktree.sh exit 3: the worktree was removed but the branch was kept (%s)" % last)
+        else:
+            rec.line(label, prlabel, "外せず", "worktree.sh exit %d: %s" % (rc, last))
+
+    # prune the records of worktrees whose directory is gone
+    if dry:
+        run(["git", "-C", path, "worktree", "prune", "--dry-run"])
+        rec.line(path, "-", "prune予定(dry-run)", "git worktree prune --dry-run was run")
+    else:
+        rc, out3, err3 = run(["git", "-C", path, "worktree", "prune"])
+        if rc != 0:
+            rec.line(path, "-", "外せず", "git worktree prune failed: %s" % err3.strip()[:120])
+        else:
+            rec.line(path, "-", "prune", "git worktree prune was run")
+
+
+def dashboard_mark(text):
+    """Put the marked block (text '' = remove it). Never raises."""
+    try:
+        if not os.path.isfile(DASHBOARD):
+            return
+        with open(DASHBOARD, encoding="utf-8") as f:
+            lines = f.read().split("\n")
+        has_block = MARK_START in lines
+        if not text and not has_block:
+            return
+        out, in_block, inserted = [], False, False
+        for line in lines:
+            if line == MARK_START:
+                in_block = True
+                continue
+            if line == MARK_END:
+                in_block = False
+                continue
+            if in_block:
+                continue
+            out.append(line)
+            if text and not inserted and line.startswith("最終更新"):
+                out += ["", MARK_START, "> 🚨 " + text, MARK_END]
+                inserted = True
+        if text and not inserted:
+            out += ["", MARK_START, "> 🚨 " + text, MARK_END]
+        tmp = DASHBOARD + ".wtgc.%d" % os.getpid()
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.write("\n".join(out))
+        os.replace(tmp, DASHBOARD)
+    except OSError:
+        return
+
+
+def main(argv):
+    dry, project, issue = False, None, None
+    i = 0
+    while i < len(argv):
+        a = argv[i]
+        if a == "--dry-run":
+            dry = True
+        elif a == "--project" and i + 1 < len(argv):
+            i += 1
+            project = argv[i]
+        elif a == "--issue" and i + 1 < len(argv):
+            i += 1
+            issue = argv[i]
+        elif a in ("-h", "--help"):
+            sys.stdout.write(__doc__)
+            return 0
+        else:
+            usage("unknown or incomplete argument: %s" % a)
+        i += 1
+    if project is not None and not PROJECT_RE.match(project):
+        usage("--project: not a valid project id")
+    if issue is not None and not re.match(r"^[1-9][0-9]{0,8}$", issue):
+        usage("--issue: a positive integer is required")
+    if issue is not None and project is None:
+        usage("--issue needs --project")
+
+    if flag_value() != "on" and not dry:
+        return 0   # the flag is off: nothing is read, removed or written
+
+    os.makedirs(LOG_DIR, exist_ok=True)
+    lock = open(os.path.join(LOG_DIR, ".lock"), "w")
+    deadline = time.time() + 60
+    while True:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            break
+        except OSError:
+            if time.time() > deadline:
+                sys.stderr.write("worktree-gc: another run holds the lock\n")
+                return 3
+            time.sleep(1)
+
+    rec = Recorder(dry)
+    rec.open()
+    print("tsv: %s" % rec.path)
+    rc = 0
+    try:
+        try:
+            products = load_registry()
+        except Unreadable as e:
+            rec.line(REGISTRY, "-", "外せず", str(e))
+            rec.unreadable = True
+            products = []
+        if project is not None:
+            products = [p for p in products if p["id"] == project]
+            if not products and not rec.unreadable:
+                rec.line(project, "-", "外せず", "'%s' is not a factory product of the registry" % project)
+                rec.unreadable = True
+        for proj in products:
+            process_product(proj, rec, issue, dry)
+    finally:
+        rc = 1 if (rec.problems or rec.unreadable) else 0
+        rec.end(rc)
+    n = len(rec.problems)
+    print("worktree_gc: %s 外せず・枝が残る %d 件 exit=%d" % ("dry-run" if dry else "apply", n, rc))
+    if not dry:
+        full = project is None and issue is None
+        if n:
+            dashboard_mark("worktree_gc 外せず %d 件: %s" % (n, rec.path))
+        elif full:
+            dashboard_mark("")
+    return rc
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

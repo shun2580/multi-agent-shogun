@@ -211,6 +211,8 @@ scripts/seo_qc.sh
 !tests/factory/issue_token_fake_api.py
 !scripts/factory/worktree.sh
 !tests/factory/worktree.bats
+!scripts/factory/worktree-gc
+!tests/factory/worktree_gc.bats
 !scripts/factory/gh-factory
 !scripts/factory/git-credential-shogun-factory
 !tests/factory/credential_helper.bats

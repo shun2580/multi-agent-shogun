@@ -654,3 +654,99 @@ make_unmerged_branch() {
     run bash -n "$WT"
     [ "$status" -eq 0 ]
 }
+
+# ── cmd_481: remove --merged-pr-head <sha>(PR が MERGED で headRefOid が一致する時だけ -D) ─────────────
+
+# 未マージ(祖先でない)の commit を 1 つ持つ worktree を作り、その HEAD を SHA7 に置く
+make_unmerged_wt() {
+    run bash "$WT" create demo 7 add-thing
+    [ "$status" -eq 0 ]
+    W7="$BASE/root/demo-app/ctr-7"
+    printf 'squashed\n' > "$W7/work.txt"
+    git -C "$W7" add work.txt
+    git -C "$W7" commit -q -m "work that main took by squash"
+    SHA7="$(git -C "$W7" rev-parse HEAD)"
+}
+
+@test "remove --merged-pr-head: HEAD と枝の先頭が申告の sha と一致すれば、祖先でなくても worktree と枝が消える(-D はここだけ)" {
+    make_unmerged_wt
+    run --separate-stderr bash "$WT" remove demo 7 --merged-pr-head "$SHA7"
+    echo "status=$status stdout=[$output] stderr=[$stderr]"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"PR merged; head $SHA7 confirmed"* ]]
+    [ ! -e "$W7" ]
+    [ -z "$(git -C "$DEMO" branch --list 'ctr-*')" ]
+    [ "$(git -C "$DEMO" worktree list | wc -l)" -eq 1 ]
+    # 製品の本体の作業木は無傷
+    [ -z "$(git -C "$DEMO" status --porcelain)" ]
+    [ ! -f "$DEMO/work.txt" ]
+}
+
+@test "remove --merged-pr-head: sha が一致せねば -D は使わず、枝と commit は残る(口が無い時と同じ)" {
+    make_unmerged_wt
+    other="$(git -C "$DEMO" rev-parse main)"
+    run --separate-stderr bash "$WT" remove demo 7 --merged-pr-head "$other"
+    echo "status=$status stdout=[$output] stderr=[$stderr]"
+    [ "$status" -eq 0 ]
+    [[ "$stderr" == *"will not be force-deleted"* ]]
+    [[ "$output" == *"kept: NOT merged"* ]]
+    [ ! -e "$W7" ]
+    [ "$(git -C "$DEMO" rev-parse refs/heads/ctr-7-add-thing)" = "$SHA7" ]
+}
+
+@test "remove --merged-pr-head: 未 commit の変更があれば口があっても止まり、何も消えぬ" {
+    make_unmerged_wt
+    printf 'dirty\n' > "$W7/loose.txt"
+    run --separate-stderr bash "$WT" remove demo 7 --merged-pr-head "$SHA7"
+    echo "status=$status stderr=[$stderr]"
+    [ "$status" -eq 1 ]
+    [[ "$stderr" == *"uncommitted or untracked"* ]]
+    [ -d "$W7" ]
+    [ -f "$W7/loose.txt" ]
+    [ "$(git -C "$DEMO" rev-parse refs/heads/ctr-7-add-thing)" = "$SHA7" ]
+}
+
+@test "remove --merged-pr-head: sha の形が不正なら何もせず終了 2(40 字の小文字 16 進だけ)" {
+    make_unmerged_wt
+    for bad in "" "abc" "${SHA7^^}" "${SHA7:0:39}" "${SHA7}0" "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz"; do
+        run --separate-stderr bash "$WT" remove demo 7 --merged-pr-head "$bad"
+        echo "bad=[$bad] status=$status"
+        [ "$status" -eq 2 ]
+    done
+    run bash "$WT" remove demo 7 --merged-pr-head
+    [ "$status" -eq 2 ]
+    run bash "$WT" remove demo 7 --unknown-option "$SHA7"
+    [ "$status" -eq 2 ]
+    [ -d "$W7" ]
+    [ "$(git -C "$DEMO" rev-parse refs/heads/ctr-7-add-thing)" = "$SHA7" ]
+}
+
+@test "remove --merged-pr-head: 祖先(通常のマージ)なら今までどおり -d で消える" {
+    run bash "$WT" create demo 7 add-thing
+    [ "$status" -eq 0 ]
+    W7="$BASE/root/demo-app/ctr-7"
+    SHA7="$(git -C "$W7" rev-parse HEAD)"
+    run --separate-stderr bash "$WT" remove demo 7 --merged-pr-head "$SHA7"
+    echo "status=$status stdout=[$output] stderr=[$stderr]"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"and merged branch ctr-7-add-thing"* ]]
+    [ -z "$(git -C "$DEMO" branch --list 'ctr-*')" ]
+}
+
+@test "remove: 口が無い呼びは未マージの枝を -D で消さぬ(口の追加後も今までの守りのまま)" {
+    make_unmerged_wt
+    run --separate-stderr bash "$WT" remove demo 7
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"kept: NOT merged"* ]]
+    [ "$(git -C "$DEMO" rev-parse refs/heads/ctr-7-add-thing)" = "$SHA7" ]
+}
+
+@test "worktree.sh の字: worktree remove に --force・-f を付けず、rm -rf を使わず、git branch -D は口の 1 か所だけ" {
+    # コメントの行を除いた、実行される行だけを見る
+    code="$(grep -v '^[[:space:]]*#' "$WT")"
+    ! grep -E -- 'worktree remove .*(--force|[[:space:]]-f[[:space:]])' <<<"$code" | grep -v -- 'die "'
+    ! grep -E -- 'rm -rf|rm -fr' <<<"$code"
+    ! grep -E -- 'git .*(-f|--force)( |$)' <<<"$code" | grep -v -- 'die "'
+    [ "$(grep -c -E -- 'branch -D' <<<"$code")" -eq 2 ]    # 実行の 1 行と、その失敗の知らせの字 1 行
+    [ "$(grep -c -E -- 'branch -D "\$branch"' <<<"$code")" -eq 1 ]
+}
