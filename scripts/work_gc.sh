@@ -14,6 +14,9 @@
 #   - queue/tasks/*.yaml で status が assigned / in_progress の task の本文に名が出る dir
 #   - _keep という file を置いた dir(殿か陣が「残す」と決めた印)
 #
+# --days より新しい dir は大きさを量らぬ(cmd_484・陣立てを速くするため)。新しい file を 1 つ見つけた所で走査を打ち切り、
+#   tsv の大きさの欄は「-」にする。「合計(残す)」はこの「-」の dir を含まず、含まぬ数を同じ行に記す。
+#
 # 的の中で消す物(機械の 3 つの決まりだけ。中身の推しでは消さぬ):
 #   1. 名が node_modules・vendor・.venv・venv・gocache・.next の dir
 #      (git の管理下で無視されておらぬ物は残す。clone の中の追跡された vendor 等を消さぬため)
@@ -65,7 +68,7 @@ while [ $# -gt 0 ]; do
     --apply) APPLY=1 ;;
     --days) shift; [ $# -gt 0 ] || die_usage "--days needs a number"; DAYS="$1" ;;
     --days=*) DAYS="${1#--days=}" ;;
-    -h|--help) sed -n '2,45p' "${BASH_SOURCE[0]}"; exit 0 ;;
+    -h|--help) sed -n '2,48p' "${BASH_SOURCE[0]}"; exit 0 ;;
     *) die_usage "unknown argument: $1" ;;
   esac
   shift
@@ -81,14 +84,17 @@ MODE=dry-run
 FAIL=0
 FINISHED=0
 SUM_DEL=0; SUM_PACK=0; SUM_KEEP=0; SUM_OUT=0
+UNMEASURED=0   # 量らずに残した dir の数(大きさの欄が「-」)
 TSV=""
 
 clean() { local s="$1"; s="${s//$'\t'/ }"; s="${s//$'\n'/ }"; printf '%s' "$s"; }
 
-rec() { # path bytes action reason
-  local path="$1" size="$2" action="$3" reason="$4"
-  [[ "$size" =~ ^[0-9]+$ ]] || size=0
-  printf '%s\t%s\t%s\t%s\n' "$(clean "$path")" "$size" "$action" "$(clean "$reason")" >>"$TSV"
+rec() { # path bytes|- action reason
+  local path="$1" size="$2" action="$3" reason="$4" shown
+  [[ "$size" =~ ^[0-9]+$ ]] || { [ "$size" = "-" ] && UNMEASURED=$((UNMEASURED + 1)); size=0; }
+  shown="$size"
+  [ "$2" = "-" ] && shown="-"
+  printf '%s\t%s\t%s\t%s\n' "$(clean "$path")" "$shown" "$action" "$(clean "$reason")" >>"$TSV"
   case "$action" in
     消した|消す予定) SUM_DEL=$((SUM_DEL + size)) ;;
     固めた|固める予定) SUM_PACK=$((SUM_PACK + size)) ;;
@@ -105,16 +111,17 @@ finish() {
   [ "$FINISHED" -eq 1 ] && return 0
   FINISHED=1
   if [ -n "$TSV" ] && [ -d "$LOG_DIR" ]; then
-    local state=complete
+    local state=complete note=""
     [ "$rc" -ne 0 ] && state=incomplete
+    [ "$UNMEASURED" -gt 0 ] && note="(量らぬ新しい dir ${UNMEASURED} 個を除く)"
     {
       printf '合計(消す)\t%s\t-\t%s\n' "$SUM_DEL" "$(gb "$SUM_DEL")"
       printf '合計(固める)\t%s\t-\t%s\n' "$SUM_PACK" "$(gb "$SUM_PACK")"
-      printf '合計(残す)\t%s\t-\t%s\n' "$SUM_KEEP" "$(gb "$SUM_KEEP")"
+      printf '合計(残す)\t%s\t-\t%s\n' "$SUM_KEEP" "$(gb "$SUM_KEEP")$note"
       printf '合計(作業木の外・消さず)\t%s\t-\t%s\n' "$SUM_OUT" "$(gb "$SUM_OUT")"
       printf '# end mode=%s state=%s exit=%s fail=%s\n' "$MODE" "$state" "$rc" "$FAIL"
     } >>"$TSV"
-    echo "work_gc: $MODE 消す $(gb "$SUM_DEL")・固める $(gb "$SUM_PACK")・残す $(gb "$SUM_KEEP")・作業木の外(消さず) $(gb "$SUM_OUT") exit=$rc"
+    echo "work_gc: $MODE 消す $(gb "$SUM_DEL")・固める $(gb "$SUM_PACK")・残す $(gb "$SUM_KEEP")$note・作業木の外(消さず) $(gb "$SUM_OUT") exit=$rc"
   fi
 }
 trap finish EXIT
@@ -469,7 +476,7 @@ while IFS= read -r -d '' entry; do
     fi
   fi
   if [ -n "$young" ]; then
-    rec "$d" "$(size_of "$d")" 残した "新しい(中の更新が ${DAYS} 日以内)"
+    rec "$d" - 残した "新しい(中の更新が ${DAYS} 日以内・大きさは量らぬ)"
     continue
   fi
   # 除く物

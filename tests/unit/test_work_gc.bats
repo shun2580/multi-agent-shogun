@@ -328,6 +328,82 @@ SH
   grep -q $'db/6\t[0-9]*\t残した(内)\t.*DB 以外の物が在る(残す): notes.txt' "$(latest_tsv)"
 }
 
+# --- cmd_484: 新しい dir は量らぬ -----------------------------------------------
+
+# find と du の呼びを 1 行ずつ記してから本物を呼ぶ偽の道具
+stub_logging_tools() {
+  local stubs="$BATS_TEST_TMPDIR/logstubs" tool real
+  mkdir -p "$stubs"
+  for tool in find du; do
+    real=$(command -v "$tool")
+    cat >"$stubs/$tool" <<SH
+#!/bin/bash
+echo "$tool \$*" >>"$BATS_TEST_TMPDIR/tool_calls"
+exec "$real" "\$@"
+SH
+    chmod +x "$stubs/$tool"
+  done
+  : >"$BATS_TEST_TMPDIR/tool_calls"
+  STUBS="$stubs"
+}
+
+@test "15) 新しい dir は新しい file 1 つで打ち切り、量らず、tsv の大きさは「-」。古い dir は今どおり量って消す" {
+  mkdir -p "$W/young1/node_modules"
+  echo new >"$W/young1/node_modules/x.js"
+  echo old >"$W/young1/old.txt"
+  touch -d '30 days ago' "$W/young1/old.txt"
+  mkdir -p "$W/young_empty"                      # file の無い新しい dir
+  mkold old1
+  stub_logging_tools
+
+  PATH="$STUBS:$PATH" run bash "$GC" --apply
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"量らぬ新しい dir 2 個を除く"* ]]
+  local calls="$BATS_TEST_TMPDIR/tool_calls" tsv
+  tsv="$(latest_tsv)"
+
+  # 新しい dir: du は呼ばず、find は -print -quit の打ち切りの 1 回だけ
+  ! grep -q "^du .*$W/young1" "$calls"
+  ! grep -q "^du .*$W/young_empty" "$calls"
+  [ "$(grep -c "^find $W/young1 " "$calls")" -eq 1 ]
+  grep -q "^find $W/young1 -type f -mmin -[0-9]* -print -quit$" "$calls"
+  grep -q "^$W/young1"$'\t'"-"$'\t'"残した"$'\t' "$tsv"
+  grep -q "^$W/young_empty"$'\t'"-"$'\t'"残した"$'\t' "$tsv"
+  [ -f "$W/young1/node_modules/x.js" ]
+
+  # 古い dir: 量って消す。大きさの欄は数字
+  grep -q "^du -sb -- $W/old1" "$calls"
+  grep -q "^$W/old1/node_modules"$'\t'"[1-9][0-9]*"$'\t'"消した"$'\t' "$tsv"
+  grep -q "^$W/old1"$'\t'"[1-9][0-9]*"$'\t'"残した"$'\t' "$tsv"
+  [ ! -e "$W/old1/node_modules" ]
+  grep -q $'^合計(残す)\t[0-9]*\t-\t.*量らぬ新しい dir 2 個を除く' "$tsv"
+}
+
+@test "15b) 新しい dir が無ければ合計に断りを書かぬ" {
+  mkold old1
+  run bash "$GC" --apply
+  [ "$status" -eq 0 ]
+  [[ "$output" != *"量らぬ"* ]]
+  ! grep -q '量らぬ' "$(latest_tsv)"
+}
+
+@test "16) 消せずに残った古い session の警告は残る(大きさつきの行と合計)。新しい dir を飛ばしても消えぬ" {
+  S="$WORK_GC_SESSIONS_DIR"
+  mkdir -p "$S/-home-x-proj/stuck/sub" "$W/young1"
+  echo left >"$S/-home-x-proj/stuck/sub/f"
+  echo new >"$W/young1/n"
+  age "$S/-home-x-proj/stuck" '10 days ago'
+  chmod a-w "$S/-home-x-proj/stuck/sub"          # 中の file を消せぬ session
+
+  run bash "$GC" --apply
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"作業木の外(消さず)"* ]]
+  tsv="$(latest_tsv)"
+  grep -q "^$S/-home-x-proj/stuck"$'\t'"[1-9][0-9]*"$'\t'"消さず(作業木の外)"$'\t' "$tsv"
+  grep -q $'^合計(作業木の外・消さず)\t[1-9]' "$tsv"
+  [ -f "$S/-home-x-proj/stuck/sub/f" ]
+}
+
 # --- 旗と包み(skill の標準 2: 旗が off の時は本来消える物も消さず exit 0) -------------
 
 make_settings() { # $1=features の work_gc の行(空なら欄を書かぬ)

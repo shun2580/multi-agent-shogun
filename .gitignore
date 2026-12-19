@@ -71,6 +71,7 @@
 !lib/quote_masking.py
 !lib/worktree_path_lex.py
 !lib/login_check.sh
+!lib/step_timing.sh
 
 # Multi-CLI: Codex auto-load file
 !AGENTS.md
@@ -188,6 +189,8 @@ scripts/seo_qc.sh
 !scripts/done.sh
 !scripts/work_gc.sh
 !scripts/work_gc_boot.sh
+!scripts/work_archive.sh
+!tests/unit/test_work_archive.bats
 !scripts/lord_reports.sh
 !scripts/push_notice.sh
 !scripts/self_push.sh

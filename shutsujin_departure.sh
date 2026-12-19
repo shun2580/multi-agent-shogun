@@ -268,6 +268,12 @@ if [ -n "$SHELL_OVERRIDE" ]; then
     fi
 fi
 
+# 段の刻を logs/shutsujin_timing/<日時>.tsv に残す (cmd_484・画面には出さぬ)
+# shellcheck source=lib/step_timing.sh
+source "$SCRIPT_DIR/lib/step_timing.sh"
+timing_init "$SCRIPT_DIR/logs/shutsujin_timing"
+timing_step "STEP 0 開幕"
+
 # ═══════════════════════════════════════════════════════════════════════════════
 # 出陣バナー表示（CC0ライセンスASCIIアート使用）
 # ───────────────────────────────────────────────────────────────────────────────
@@ -335,6 +341,7 @@ echo ""
 # ═══════════════════════════════════════════════════════════════════════════════
 # STEP 1: 既存セッションクリーンアップ
 # ═══════════════════════════════════════════════════════════════════════════════
+timing_step "STEP 1 既存の陣の撤収"
 log_info "🧹 既存の陣を撤収中..."
 tmux kill-session -t multiagent 2>/dev/null && log_info "  └─ multiagent陣、撤収完了" || log_info "  └─ multiagent陣は存在せず"
 tmux kill-session -t shogun 2>/dev/null && log_info "  └─ shogun本陣、撤収完了" || log_info "  └─ shogun本陣は存在せず"
@@ -342,6 +349,7 @@ tmux kill-session -t shogun 2>/dev/null && log_info "  └─ shogun本陣、撤
 # ═══════════════════════════════════════════════════════════════════════════════
 # STEP 1.5: 前回記録のバックアップ（--clean時のみ、内容がある場合）
 # ═══════════════════════════════════════════════════════════════════════════════
+timing_step "STEP 1.5 前回記録の控え"
 if [ "$CLEAN_MODE" = true ]; then
     BACKUP_DIR="./logs/backup_$(date '+%Y%m%d_%H%M%S')"
     NEED_BACKUP=false
@@ -373,6 +381,7 @@ fi
 # STEP 2: キューディレクトリ確保 + リセット（--clean時のみリセット）
 # ═══════════════════════════════════════════════════════════════════════════════
 
+timing_step "STEP 2 キューの確保"
 # queue ディレクトリが存在しない場合は作成（初回起動時に必要）
 [ -d ./queue/reports ] || mkdir -p ./queue/reports
 [ -d ./queue/tasks ] || mkdir -p ./queue/tasks
@@ -456,6 +465,7 @@ fi
 # ═══════════════════════════════════════════════════════════════════════════════
 # STEP 3: ダッシュボード初期化（--clean時のみ）
 # ═══════════════════════════════════════════════════════════════════════════════
+timing_step "STEP 3 ダッシュボード"
 if [ "$CLEAN_MODE" = true ]; then
     log_info "📊 戦況報告板を初期化中..."
     TIMESTAMP=$(date "+%Y-%m-%d %H:%M")
@@ -530,6 +540,7 @@ echo ""
 # scripts/work_gc.sh --apply を呼ぶ(包み scripts/work_gc_boot.sh が旗を読む)。off・欄なしは何もせぬ。
 # 失敗しても陣立ては続ける(包みが赤字の警告と dashboard.md の行を出す)。/tmp の下は消さず tsv に記すだけ。
 # ═══════════════════════════════════════════════════════════════════════════════
+timing_step "STEP 3.5 work_gc"
 if [ -f "$SCRIPT_DIR/scripts/work_gc_boot.sh" ]; then
     bash "$SCRIPT_DIR/scripts/work_gc_boot.sh" || true
     echo ""
@@ -538,6 +549,7 @@ fi
 # ═══════════════════════════════════════════════════════════════════════════════
 # STEP 4: tmux の存在確認
 # ═══════════════════════════════════════════════════════════════════════════════
+timing_step "STEP 4 tmuxの確認"
 if ! command -v tmux &> /dev/null; then
     echo ""
     echo "  ╔════════════════════════════════════════════════════════╗"
@@ -555,6 +567,7 @@ fi
 # ═══════════════════════════════════════════════════════════════════════════════
 # STEP 5: shogun セッション作成（1ペイン・window 0 を必ず確保）
 # ═══════════════════════════════════════════════════════════════════════════════
+timing_step "STEP 5 shogunセッション"
 log_war "👑 将軍の本陣を構築中..."
 
 # shogun セッションがなければ作る（-s 時もここで必ず shogun が存在するようにする）
@@ -583,6 +596,7 @@ PANE_BASE=$(tmux show-options -gv pane-base-index 2>/dev/null || echo 0)
 # ═══════════════════════════════════════════════════════════════════════════════
 # STEP 5.1: multiagent セッション作成（9ペイン：karo + ashigaru1-8）
 # ═══════════════════════════════════════════════════════════════════════════════
+timing_step "STEP 5.1 multiagentセッション"
 log_war "⚔️ 家老・足軽・軍師の陣を構築中（9名配備）..."
 
 # 最初のペイン作成
@@ -691,6 +705,7 @@ echo ""
 # ═══════════════════════════════════════════════════════════════════════════════
 # STEP 6: Claude Code 起動（-s / --setup-only のときはスキップ）
 # ═══════════════════════════════════════════════════════════════════════════════
+timing_step "STEP 6 CLI起動"
 if [ "$SETUP_ONLY" = false ]; then
     # CLI の存在チェック（Multi-CLI対応）
     if [ "$CLI_ADAPTER_LOADED" = true ]; then
@@ -710,6 +725,11 @@ if [ "$SETUP_ONLY" = false ]; then
     # 前セッションのstaleフラグをクリア
     rm -f /tmp/shogun_idle_*
     echo "idle flags cleared"
+
+    # ログインの確かめは全員で 1 度だけ。召喚の直前に裏で起こし、STEP 6.55 で受ける (cmd_484)
+    # shellcheck source=lib/login_check.sh
+    source "$SCRIPT_DIR/lib/login_check.sh"
+    login_once_start
 
     log_war "👑 全軍にエージェントCLIを召喚中..."
 
@@ -823,6 +843,7 @@ with open(f,'w') as fh: yaml.safe_dump(d, fh, default_flow_style=False, allow_un
     # ═══════════════════════════════════════════════════════════════════════════
     # STEP 6.5: 各エージェントに指示書を読み込ませる
     # ═══════════════════════════════════════════════════════════════════════════
+    timing_step "STEP 6.5 指示書と将軍の起動待ち"
     log_war "📜 各エージェントに指示書を読み込ませ中..."
     echo ""
 
@@ -906,13 +927,14 @@ NINJA_EOF
     # ═══════════════════════════════════════════════════════════════════
     # STEP 6.5: プリフライト依存検査 (inotifywait/fswatch 等)
     # ═══════════════════════════════════════════════════════════════════
+    timing_step "STEP 6.5 依存検査"
     if ! bash "$SCRIPT_DIR/scripts/preflight_check.sh"; then
         echo -e "\033[1;31m【ERROR】\033[0m 必須依存が欠落しています。上記の導入コマンドを実行後、再起動してください。"
         exit 1
     fi
 
     # ═══════════════════════════════════════════════════════════════════
-    # STEP 6.55: 出陣後ログイン状態チェック（cmd_176）
+    # STEP 6.55: 出陣後ログイン状態チェック（cmd_176・cmd_484）
     # ───────────────────────────────────────────────────────────────────
     # 実事象根拠(2026-08-26): ~/.claude/.credentials.json の mtime=14:59:45 に対し
     # 9体の起動が14:53:51〜53:5x——認証情報が書き込まれる6分前に全員が起動し、
@@ -920,47 +942,60 @@ NINJA_EOF
     # 再起動できず、殿の手元実行を要した。本stepはこの状態を機械的に検知し、
     # 次の者が手作業で気づく前に警告する(原則6: 機構へ埋めれば忘れられない)。
     #
-    # 🔴三値判定(原則1): 起動直後は画面がまだ描画されていない可能性があるため、
-    # 「Not logged in」が見つからないことを即座に「認証済み」と断定しない。
-    #   (a) authenticated: 既知の正常起動パターン("bypass permissions"、上記
-    #       将軍起動確認ループ(872〜878行目付近)と同一マーカー)を検出
-    #   (b) unauthenticated: 「Not logged in」を検出
-    #   (c) unknown: 複数回リトライしても(a)(b)いずれの判定材料も出現しない
-    #       (観測失敗をunauthenticated側へ断定しない)
+    # 見方(cmd_484): ログインは 1 度の `claude auth status`(召喚の直前に起こした物)で
+    # 判ずる。pane ごとは「CLI が起きたか」と「Not logged in が出ておらぬか」だけを、
+    # 全 pane まとめて見回す。詳しくは lib/login_check.sh。
+    #
+    # 🔴三値(原則1): 起動も Not logged in も観測できぬ pane は unknown。
+    # 観測失敗を unauthenticated 側へ断定しない。
     #
     # 🔴破壊的動作は行わない(D006絶対禁止・原則2): unauthenticated/unknown
     # いずれの場合も、該当pane・状態を標準出力へ警告表示するに留め、kill等の
     # 停止操作は一切行わない(起動プロセスは継続させる。安全側=警告のみ)。
     # ═══════════════════════════════════════════════════════════════════
+    timing_step "STEP 6.55 ログイン確認"
     log_info "🔑 全pane出陣後のログイン状態を確認中..."
-
-    # 判定関数 check_pane_login_status は lib/login_check.sh へ切り出し済み (cmd_235)。
-    # shellcheck source=lib/login_check.sh
-    source "$SCRIPT_DIR/lib/login_check.sh"
 
     _login_warn_count=0
 
-    # 将軍
-    _shogun_login_status=$(check_pane_login_status "shogun:main")
-    if [ "$_shogun_login_status" != "authenticated" ]; then
-        echo -e "\033[1;31m【警告】\033[0m 将軍(shogun:main)のログイン状態: ${_shogun_login_status}（未認証または判定不能。手動確認を推奨。プロセスは継続させます）"
+    # 全 pane(将軍 + AGENT_IDS)の名・pane・CLI を並べる(起動ループと同一のpane対応)
+    _login_names=("将軍" "${AGENT_IDS[@]}")
+    _login_targets=("shogun:main")
+    for i in "${!AGENT_IDS[@]}"; do
+        _login_targets+=("multiagent:agents.$((PANE_BASE + i))")
+    done
+    _login_pairs=()
+    _login_uses_claude=false
+    for _target in "${_login_targets[@]}"; do
+        _cli=$(tmux show-options -p -t "$_target" -v @agent_cli 2>/dev/null || true)
+        _cli="${_cli:-claude}"
+        [ "$_cli" = "claude" ] && _login_uses_claude=true
+        _login_pairs+=("$_target" "$(login_ready_pattern "$_cli")")
+    done
+
+    # 1 度だけの確かめの結果
+    login_once_result
+    if [ "$_login_uses_claude" = true ] && [ "$LOGIN_ONCE_STATUS" != "authenticated" ]; then
+        echo -e "\033[1;31m【警告】\033[0m claude のログイン状態(claude auth status): ${LOGIN_ONCE_STATUS}（未認証または判定不能。手動確認を推奨。プロセスは継続させます）"
         _login_warn_count=$((_login_warn_count + 1))
     fi
 
-    # 家老・足軽・軍師（AGENT_IDS配列は610〜621行目付近で構築済み。起動ループと同一のpane対応）
-    for i in "${!AGENT_IDS[@]}"; do
-        p=$((PANE_BASE + i))
-        _agent_login_status=$(check_pane_login_status "multiagent:agents.${p}")
-        if [ "$_agent_login_status" != "authenticated" ]; then
-            echo -e "\033[1;31m【警告】\033[0m ${AGENT_IDS[$i]}(multiagent:agents.${p})のログイン状態: ${_agent_login_status}（未認証または判定不能。手動確認を推奨。プロセスは継続させます）"
+    _login_pane_status=()
+    while IFS= read -r _status; do
+        _login_pane_status+=("$_status")
+    done < <(wait_panes_started "${_login_pairs[@]}")
+    for i in "${!_login_targets[@]}"; do
+        _status="${_login_pane_status[$i]:-unknown}"
+        if [ "$_status" != "started" ]; then
+            echo -e "\033[1;31m【警告】\033[0m ${_login_names[$i]}(${_login_targets[$i]})のログイン状態: ${_status}（未認証または判定不能。手動確認を推奨。プロセスは継続させます）"
             _login_warn_count=$((_login_warn_count + 1))
         fi
     done
 
     if [ "$_login_warn_count" -eq 0 ]; then
-        log_success "  └─ 全9paneログイン状態チェック完了（異常なし）"
+        log_success "  └─ 全${#_login_targets[@]}paneログイン状態チェック完了（異常なし）"
     else
-        log_info "  └─ ${_login_warn_count}件のpaneで未認証/判定不能を検出（上記警告参照・起動プロセスは継続）"
+        log_info "  └─ ${_login_warn_count}件の未認証/判定不能を検出（上記警告参照・起動プロセスは継続）"
     fi
     echo ""
 
@@ -973,6 +1008,7 @@ NINJA_EOF
     # 二重起動は防止済み。launcherが一つになりTOCTOUの相手が消えたため
     # flockは追加しない — 裁定書の明示的判断）。
     # ═══════════════════════════════════════════════════════════════════
+    timing_step "STEP 6.6 inbox初期化"
     log_info "📬 メールボックス監視の起動準備中..."
 
     # inbox ディレクトリ初期化（シンボリックリンク先のLinux FSに作成）
@@ -990,6 +1026,7 @@ NINJA_EOF
     # 誰も起こさないライフサイクルの穴があった。既存プロセス検出時は
     # 二重起動しない（冪等）。
     # ═══════════════════════════════════════════════════════════════════
+    timing_step "STEP 6.6.5 watcher起動"
     log_info "🛡️ watcher_supervisor.sh 起動確認中..."
     source "$SCRIPT_DIR/lib/watcher_lifecycle.sh"
     _watcher_status_line=$(start_watcher_supervisor_if_missing "$SCRIPT_DIR" "$SCRIPT_DIR/logs/watcher_supervisor.log")
@@ -1050,6 +1087,7 @@ fi
 # ═══════════════════════════════════════════════════════════════════════════════
 # STEP 6.7.5: ntfy_inbox 古メッセージ退避（7日より前のprocessed分をアーカイブ）
 # ═══════════════════════════════════════════════════════════════════════════════
+timing_step "STEP 6.7.5 ntfy_inbox退避"
 if [ -f ./queue/ntfy_inbox.yaml ]; then
     _archive_result=$(python3 -c "
 import yaml, sys
@@ -1108,6 +1146,7 @@ fi
 # ═══════════════════════════════════════════════════════════════════════════════
 # STEP 6.8: ntfy入力リスナー起動
 # ═══════════════════════════════════════════════════════════════════════════════
+timing_step "STEP 6.8 ntfyリスナー"
 # cmd_213: topic は ~/.config/multi-agent-shogun/secrets.env (NTFY_TOPIC) から読む。値はログに出さない。
 # shellcheck source=lib/ntfy_auth.sh
 source "$SCRIPT_DIR/lib/ntfy_auth.sh"
@@ -1126,20 +1165,33 @@ echo ""
 # ═══════════════════════════════════════════════════════════════════════════════
 # STEP 6.9: MCP ヘルスチェック（codex足軽のMCP初期化状態を検証）
 # ═══════════════════════════════════════════════════════════════════════════════
+timing_step "STEP 6.9 MCPヘルスチェック"
 log_info ""
 log_info "STEP 6.9: MCP ヘルスチェック..."
-log_info "  └─ 全エージェント起動完了まで10秒待機..."
-sleep 10
-if bash "$SCRIPT_DIR/scripts/mcp_health_check.sh" 2>&1 | tee -a "$SCRIPT_DIR/logs/mcp_health.log"; then
-    log_success "  └─ MCP ヘルスチェック: 全正常"
-else
-    log_error "  └─ ⚠️ MCP初期化失敗を検知。logs/mcp_health.log を確認せよ"
-    log_error "     該当エージェントを 'bash scripts/switch_cli.sh <agent>' で再起動することを推奨"
-fi
+log_info "  └─ MCP の初期化を見回し中（最大10秒）..."
+# 通るまで短い間隔で見回す (cmd_484)。対象の codex pane が無ければ 1 回目で通る。
+# 終了コードは tee に隠れぬよう先に受ける (0=正常 / 1=失敗を検知 / 2=上限まで初期化を確かめられず)
+mkdir -p "$SCRIPT_DIR/logs"
+_mcp_rc=0
+_mcp_out=$(bash "$SCRIPT_DIR/scripts/mcp_health_check.sh" --wait 10 2>&1) || _mcp_rc=$?
+printf '%s\n' "$_mcp_out" | tee -a "$SCRIPT_DIR/logs/mcp_health.log" || true
+case "$_mcp_rc" in
+    0)
+        log_success "  └─ MCP ヘルスチェック: 全正常"
+        ;;
+    2)
+        log_war "  └─ ⚠️ MCP初期化を10秒で確かめられず（判定不能）。logs/mcp_health.log を確認せよ"
+        ;;
+    *)
+        log_war "  └─ ⚠️ MCP初期化失敗を検知。logs/mcp_health.log を確認せよ"
+        log_war "     該当エージェントを 'bash scripts/switch_cli.sh <agent>' で再起動することを推奨"
+        ;;
+esac
 
 # ═══════════════════════════════════════════════════════════════════════════════
 # STEP 7: 環境確認・完了メッセージ
 # ═══════════════════════════════════════════════════════════════════════════════
+timing_step "STEP 7 環境確認"
 log_info "🔍 陣容を確認中..."
 echo ""
 echo "  ┌──────────────────────────────────────────────────────────┐"
@@ -1213,6 +1265,7 @@ echo ""
 # STEP 8: Windows Terminal 自動タブ展開（wt.exe 環境では常時実行）
 # -t フラグは後方互換のため残すが、wt.exe があれば常に自動実行する
 # wt.exe が無ければ（WSL の interop を切った環境など）-t の有無によらず手動の接続を案内する
+timing_step "STEP 8 タブ展開"
 if [ "$SETUP_ONLY" = false ] && command -v wt.exe &>/dev/null; then
     log_info "📺 Windows Terminal で multiagent タブを自動展開中..."
     wt.exe -w 0 new-tab wsl.exe -e bash -c "tmux attach-session -t multiagent" &
@@ -1224,12 +1277,25 @@ elif [ "$SETUP_ONLY" = false ] || [ "$OPEN_TERMINAL" = true ]; then
 fi
 
 # ═══════════════════════════════════════════════════════════════════════════════
+# STEP 8.5: 古い .work を D へ固める (cmd_487)
+# 裏の process で起こし、陣立ては待たぬ。週 1 度の判断・二重起こしの防ぎ・nice/ionice は script の側が持つ。
+# ═══════════════════════════════════════════════════════════════════════════════
+timing_step "STEP 8.5 古いworkの固め"
+if [ "$SETUP_ONLY" = false ] && [ -f "$SCRIPT_DIR/scripts/work_archive.sh" ]; then
+    mkdir -p "$SCRIPT_DIR/logs/work_gc" || true
+    nohup setsid bash "$SCRIPT_DIR/scripts/work_archive.sh" >>"$SCRIPT_DIR/logs/work_gc/work_archive.out" 2>&1 </dev/null &
+fi
+
+# ═══════════════════════════════════════════════════════════════════════════════
 # STEP 9: shogun セッションに自動アタッチ
 # ─────────────────────────────────────────────────────────────────────────────
 # -s / --setup-only 時はスキップ（手動起動モードのため）
 # ═══════════════════════════════════════════════════════════════════════════════
 if [ "$SETUP_ONLY" = false ]; then
+    timing_step "STEP 9 attach"
     log_info "👑 将軍の本陣に接続中..."
     sleep 1
+    timing_end
     exec tmux attach-session -t shogun
 fi
+timing_end
