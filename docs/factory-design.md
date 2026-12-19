@@ -139,6 +139,9 @@ GitHub など外部のサービスの使い方は、業界標準のベストプ�
   - 減らす契約: 負債を初めて書く時に 1 本起こし、警告のたびにまた起こして `limit` 0 まで続ける(雛形の ADD-PRODUCT.md に書いた)。足す・`limit` を上げるのは守りを緩める側(6 つの 3)
   - 直し・払いと数える物(家老の決め、2026-12-06、画面の Claude の指摘 factory81 を受けて、cmd_397): 規則が名指す危うさが code から実に消えるか、規則そのものが守りの検査を見て黙る時だけ。規則が読む形だけを変えて危うさが残る変えは直しに数えず、守りを狭める変えとする(雛形の観点表 `templates/factory-product/repo/docs/review-checklist.md` の A08)。peak-sim の観点表へ写すのは #42 の後の別の契約で
   - 黙らせた件数と訳の内訳: `scripts/ci/check-code-exceptions.sh` が成功のたびに 1 行出す(`silenced: excepted with a reason N (訳の語ごと); known debt M (limit M, until 日付)`)。初めて走査を入れる変更の説明にこの行を貼る。peak-sim の中身の判じ(137 件のうち訳を書ける物・負債に回す物)は画面の Claude
+- 枠予約 API(time-slot-reservation-api)の走査の例外(殿の決め factory222、2026-12-18、出典 `queue/archive/inbox_shogun_20261219003030.yaml` の msg_20261218_factory222、cmd_480。例外を足すのは守りを緩める向きゆえ殿が決めた)
+  - ① Semgrep の 9 件は 1 件ずつ理由つきの例外として許す。② うち本体の 2 件(`problem.go`・`slot.go`)は、製品の処理を通る全ての応答に `X-Content-Type-Options: nosniff` を付け、例外の理由に「header も付く」と書く(最初の契約に入れた=陣の決め)
+  - ③ image の Critical 5 件(4 つの statement)は 90 日ごとに見直す OpenVEX の例外として許し、直った版が出たら版を上げて例外を外す件を立てる(見張りは cmd_490 の image-watch)
 - 契約の枝 `ctr-*` に force を禁じるルールセットを足す(殿の画面の手、2026-12-06、cmd_401 の案 A・cmd_402・subtask_402a、`lord_reports` の lr_20261206_140902_2089。「殿の判断を仰ぐ 6 つ」の 3・6)
   - 事故: 殿の端末から App の身元で、契約の枝への force が通った。エージェントの rebase の後の force を必ず落とす塞ぎが要る
   - 殿が peak-sim の画面で作った: ルールセット `ctr-no-force`(id 28851296・Active・対象 `refs/heads/ctr-*`・規則は `non_fast_forward` だけ・迂回なし)。削除の禁は入れぬ(マージ後の枝の削除を妨げぬ)。家老が 2026-12-06 14:17 の GET で照らし済み
