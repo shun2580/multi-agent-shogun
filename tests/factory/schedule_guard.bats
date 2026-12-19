@@ -43,6 +43,7 @@ setup() {
     export SCHEDULE_DAILY_WORKTREE_GC="$BASE/no-such-worktree-gc"
     # cmd_485: nor the real volume alert (it would read the real settings and dashboard)
     export SCHEDULE_DAILY_VOLUME_ALERT="$BASE/no-such-volume-alert"
+    export SCHEDULE_DAILY_IMAGE_WATCH="$BASE/no-such-image-watch"
 
     cat > "$BASE/reader" <<EOF
 #!/usr/bin/env bash

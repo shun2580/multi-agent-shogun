@@ -24,6 +24,7 @@ features:
   pr_merge_block_enabled: enforce  # off|observe|enforce. scripts/pretooluse_merge_block.sh: deny direct pull request merge calls from the shell (anything but an explicit off or observe means enforce)
   silence_notify_enabled: off  # off|on(既定 off)。非終端の cmd があるのに lord_reports が 3 時間無音なら、見張り役が殿へ ntfy 1 通(JST 07〜23 時・同じ件は 6 時間に 1 度)。on にするのは別の task(家老)
   frozen_screen_notify: observe  # off|observe|on(鍵が無ければ observe)。見張り役(inbox_watcher.sh の busy_guard_tick)が、待機と判じられぬ画面が 15 分変わらず task か保留の CLI 文がある時の知らせ。observe=log の [FROZEN-SCREEN] の行だけ・on=調整役へ inbox 1 通(未読のまま 30 分で通知)。キーは送らぬ
+  image_watch: off  # off|on(既定 off・欄が無い時も空も未知の値も off)。cmd_490: on なら scripts/factory/schedule-daily が 1 日 1 度 scripts/factory/image-watch を呼び、製品の image の例外(.github/image-scan.openvex.json)が指す image より新しい版が Docker Hub に出た時と、例外の失効の 14 日前(image の例外と、コードの検査の例外 .github/code-scan-exceptions.json)に、状態ごとに 1 度だけ lord_reports の result で知らせる。on にするのは別の task(家老)
   work_gc: off  # off|on(既定 off・欄が無い時も空も未知の値も off)。cmd_478: on なら陣立て(shutsujin_departure.sh の STEP 3.5)が、エージェントを起こす前に scripts/work_gc.sh --apply で .work の古い作り直せる物(名の dir・grype の DB・清い clone)を消す(包み scripts/work_gc_boot.sh)。作業木の外(/tmp の下)は消さず tsv に記すだけ。on にするのは初回の実行の後に家老が別の task で行う
   work_archive: off  # off|on(既定 off・欄が無い時も空も未知の値も off)。cmd_487: on なら scripts/work_archive.sh が週 1 度、.work の 7 日より古い dir を D(/mnt/d/archive/work-gc)へ固め、確かめた後に元を消す(dark・shogun・karo・install-guided は固めぬ)。off なら何も読まず書かず抜ける。on にするのは殿の済みの後、初回の走りを見てから家老が別の task で行う
 auto_heal:

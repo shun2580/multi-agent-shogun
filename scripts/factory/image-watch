@@ -1,0 +1,682 @@
+#!/usr/bin/env python3
+"""image-watch: tell once when a newer image is out than the one an image-scan exception names (cmd_490, S-114),
+and when an exception of the image scan or of the code scan (Semgrep) is about to expire.
+
+Usage: image-watch [--dry-run] [--project <id>]
+
+Why: an exception of the image scan (.github/image-scan.openvex.json of a product) names an image by its digest and
+lives 90 days. Dependabot does not offer every fixed version (a newer major hides the newer version of the pinned
+major), and the 14-day warning of the check is not red, so nobody reads it. The exceptions of the code scan
+(.github/code-scan-exceptions.json) expire the same way, with the same unread warning.
+
+What it does, for each factory product of the registry (config/projects.yaml; or only --project):
+  1. Read .github/image-scan.openvex.json of the default branch through scripts/factory/gh-factory (GET only). No
+     such file (HTTP 404), or no statement: nothing to watch, nothing is said.
+  2. For each image a statement names:
+       - expiry: the statement's timestamp + 90 days is within 14 days (or past) -> tell.
+       - the pinned tag: the tracked Dockerfiles and compose files of the product are read and the `:<tag>@<digest>`
+         of that digest is taken from them.
+       - Docker Hub (the public read, no credential): the digest the pinned tag has now, and the tags of the same
+         major, same form and higher version. Either differs -> tell. A newer tag is not proof of a fix; the product's
+         image scan judges that when the pin is moved.
+  3. Read .github/code-scan-exceptions.json the same way (no such file, or no entry: nothing is said). An entry lives
+     90 days from its timestamp, counted as scripts/ci/check-code-exceptions.sh of the products does; within 14 days of
+     the last day (or past it) -> tell. Only the expiry is watched; whether an entry is still true is the check's work.
+  4. Each state (of one image, or of one entry of the code scan) is told once; logs/image_watch/state.json keeps the marks and what each said. "Told"
+     means a `result` entry in the owner's ledger (scripts/lord_reports.sh, the 3-line plain form). The new states of
+     one product and one kind go into one entry (images: the first LISTED of them by name, then the number of the rest;
+     code scan: the number of entries), so a product with many of them does not send the owner one notice each.
+A read that fails (GitHub, Docker Hub, an unreadable answer) is never silent: it is printed, the exit status is 1, and
+it is told once; the mark is dropped when that read works again, so a later failure is told again.
+
+The flag: config/settings.yaml features.image_watch (off|on; a missing field, an empty or an unknown value is off).
+Off: nothing is read, nothing is written, exit 0. The one exception is --dry-run (by hand only): it reads GitHub and
+Docker Hub, prints what it would tell, and writes neither the ledger nor the state.
+
+Network: hub.docker.com (public API) and GitHub through gh-factory. Nothing else; redirects are not followed.
+
+Environment (differences for the tests; not boundaries):
+  IMAGE_WATCH_ROOT          the root of the camp (default: this script's repo). settings.yaml, logs/, queue/ are under it.
+  IMAGE_WATCH_GH            the gh wrapper (default: scripts/factory/gh-factory beside this script)
+  IMAGE_WATCH_CURL          the curl (default: curl)
+  IMAGE_WATCH_LORD_REPORTS  the ledger script (default: scripts/lord_reports.sh of this script's repo)
+  IMAGE_WATCH_NOW           fake clock, RFC 3339 with a zone (tests only)
+  SHOGUN_FACTORY_REGISTRY   the registry (default: <root>/config/projects.yaml)
+
+Exit: 0 = everything was read (flag off, nothing to watch, or told/already told) / 1 = a read or a notice failed /
+2 = wrong usage / 3 = another run holds the lock.
+"""
+import base64
+import datetime
+import fcntl
+import hashlib
+import json
+import os
+import re
+import subprocess
+import sys
+import urllib.parse
+
+SELF = os.path.realpath(__file__)
+SCRIPT_DIR = os.path.dirname(SELF)
+REPO = os.path.dirname(os.path.dirname(SCRIPT_DIR))
+ROOT = os.environ.get("IMAGE_WATCH_ROOT") or REPO
+GH = os.environ.get("IMAGE_WATCH_GH") or os.path.join(SCRIPT_DIR, "gh-factory")
+CURL = os.environ.get("IMAGE_WATCH_CURL") or "curl"
+LORD_REPORTS = os.environ.get("IMAGE_WATCH_LORD_REPORTS") or os.path.join(REPO, "scripts", "lord_reports.sh")
+REGISTRY = os.environ.get("SHOGUN_FACTORY_REGISTRY") or os.path.join(ROOT, "config", "projects.yaml")
+SETTINGS = os.path.join(ROOT, "config", "settings.yaml")
+LOG_DIR = os.path.join(ROOT, "logs", "image_watch")
+STATE_FILE = os.path.join(LOG_DIR, "state.json")
+
+VEX_FILE = ".github/image-scan.openvex.json"
+CODE_FILE = ".github/code-scan-exceptions.json"
+LEDGER_CMD = "cmd_490"
+MAXIMUM_DAYS = 90     # the same numbers as scripts/ci/check-image-exceptions.sh and check-code-exceptions.sh
+WARNING_DAYS = 14
+GH_TIMEOUT = 60
+CURL_TIMEOUT = 30
+MAX_PAGES = 3
+MAX_PIN_FILES = 30
+LISTED = 3            # images named in one entry; the rest is a number
+HUB = "https://hub.docker.com/v2/repositories/"
+HUB_NAMES = ("docker.io", "index.docker.io", "registry-1.docker.io", "registry.hub.docker.com")
+
+PROJECT_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+REMOTE_RE = re.compile(r"^https://github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)\.git$")
+PRODUCT_RE = re.compile(r"pkg:oci/([a-z0-9][a-z0-9._-]*)@(sha256:[0-9a-f]{64})(?:\?repository_url=([a-z0-9][a-z0-9._:/-]*))?")
+MOMENT_RE = re.compile(r"\d{4}-\d{2}-\d{2}[Tt]\d{2}:\d{2}:\d{2}(\.\d+)?([Zz]|[+-]\d{2}:\d{2})")
+VERSION_RE = re.compile(r"(v?)([0-9]+(?:\.[0-9]+)*)(-[A-Za-z0-9_.-]+)?")
+HUB_PART_RE = re.compile(r"[a-z0-9][a-z0-9._-]*")
+DOCKERFILE_RE = re.compile(r"(?i)(dockerfile|containerfile)(\..+)?|.+\.dockerfile")
+
+
+class Unreadable(Exception):
+    pass
+
+
+class Missing(Exception):
+    """HTTP 404 from GitHub."""
+
+
+def out(text):
+    print("image-watch: %s" % text, flush=True)
+
+
+def clean(text):
+    return re.sub(r"[\t\r\n]+", " ", str(text))[:200]
+
+
+def moment(value):
+    if not isinstance(value, str) or not MOMENT_RE.fullmatch(value):
+        return None
+    try:
+        parsed = datetime.datetime.fromisoformat(value.replace("Z", "+00:00").replace("z", "+00:00"))
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo is not None else None
+
+
+def now():
+    fake = os.environ.get("IMAGE_WATCH_NOW")
+    if fake:
+        parsed = moment(fake)
+        if parsed is None:
+            raise SystemExit("image-watch: IMAGE_WATCH_NOW is not an RFC 3339 time with a zone")
+        return parsed
+    return datetime.datetime.now(datetime.timezone.utc)
+
+
+def flag_value():
+    """features.image_watch as a lowercase word; anything unreadable is ''."""
+    try:
+        with open(SETTINGS, encoding="utf-8") as f:
+            lines = f.read().splitlines()
+    except (OSError, UnicodeError):
+        return ""
+    in_features = False
+    for line in lines:
+        if re.match(r"^features:", line):
+            in_features = True
+            continue
+        if in_features and re.match(r"^[^\s#]", line):
+            in_features = False
+        if in_features:
+            m = re.match(r"^\s+image_watch:\s*(.*)$", line)
+            if m:
+                v = re.sub(r"\s*#.*$", "", m.group(1))
+                return re.sub(r"[\"'\s]", "", v).lower()
+    return ""
+
+
+def run(cmd, timeout, stdin_text=None, env=None):
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, cwd=ROOT, env=env,
+                           input=stdin_text if stdin_text is not None else "")
+    except subprocess.TimeoutExpired:
+        return 124, "", "timed out"
+    except (OSError, UnicodeError) as e:
+        return 127, "", "cannot run: %s" % e.__class__.__name__
+    return r.returncode, r.stdout, r.stderr
+
+
+# ---------------------------------------------------------------- reads
+
+def gh_get(project, path):
+    rc, stdout, stderr = run([GH, project, "api", "--method", "GET", path], GH_TIMEOUT)
+    if rc != 0:
+        # only gh's own line means "no such file": a failure of the wrapper (no token) may mention 404 too
+        if re.search(r"(?m)^gh: .*\(HTTP 404\)", stderr):
+            raise Missing(path)
+        m = re.search(r"HTTP (\d{3})", stderr + stdout)
+        raise Unreadable("GitHub cannot be read (%s)" % ("HTTP %s" % m.group(1) if m else "exit %d" % rc))
+    try:
+        return json.loads(stdout)
+    except ValueError:
+        raise Unreadable("GitHub's answer is not JSON")
+
+
+def gh_file(project, owner, repo, branch, path):
+    data = gh_get(project, "repos/%s/%s/contents/%s?ref=%s" % (
+        owner, repo, urllib.parse.quote(path), urllib.parse.quote(branch, safe="")))
+    if not isinstance(data, dict) or data.get("encoding") != "base64" or not isinstance(data.get("content"), str):
+        raise Unreadable("GitHub's answer for %s is not a file" % path)
+    try:
+        return base64.b64decode(data["content"]).decode("utf-8")
+    except (ValueError, UnicodeError):
+        raise Unreadable("%s cannot be decoded" % path)
+
+
+def hub_get(url):
+    if not url.startswith(HUB):
+        raise Unreadable("refusing to read an address outside Docker Hub")
+    rc, stdout, stderr = run([CURL, "-q", "-sS", "--proto", "=https", "--max-time", str(CURL_TIMEOUT),
+                              "-w", "\n%{http_code}", "--", url], CURL_TIMEOUT + 10)
+    if rc != 0:
+        raise Unreadable("Docker Hub cannot be reached (curl exit %d)" % rc)
+    body, _, code = stdout.rpartition("\n")
+    if code.strip() != "200":
+        raise Unreadable("Docker Hub answered HTTP %s" % clean(code.strip()))
+    try:
+        data = json.loads(body)
+    except ValueError:
+        raise Unreadable("Docker Hub's answer is not JSON")
+    if not isinstance(data, dict):
+        raise Unreadable("Docker Hub's answer has an unknown form")
+    return data
+
+
+def higher(pinned, candidate):
+    """candidate is a higher version of the same major and the same form (v prefix, suffix) than pinned."""
+    a, b = VERSION_RE.fullmatch(pinned), VERSION_RE.fullmatch(candidate)
+    if not a or not b or a.group(1) != b.group(1) or a.group(3) != b.group(3):
+        return False
+    x = [int(n) for n in a.group(2).split(".")]
+    y = [int(n) for n in b.group(2).split(".")]
+    # a pin of 3 or more numbers is compared with full versions; a shorter pin (3.25) only with the same length, so
+    # that the pieces the floating tag already follows (3.25.1) do not count as higher
+    if (len(x) >= 3 and len(y) < 3) or (len(x) < 3 and len(y) != len(x)):
+        return False
+    return x[0] == y[0] and y > x
+
+
+def version_key(tag):
+    return [int(n) for n in VERSION_RE.fullmatch(tag).group(2).split(".")]
+
+
+def hub_look(namespace, name, tag, pinned):
+    """(digest the tag has now, highest higher tag or None). A higher tag with the pinned digest is the same image."""
+    base = HUB + "%s/%s/tags" % (namespace, name)
+    current, best = None, None
+    version = VERSION_RE.fullmatch(tag)
+    if version:
+        numbers = version.group(2).split(".")
+        wanted = version.group(1) + numbers[0] + ("." if len(numbers) > 1 else "")
+        # an image with many variants (php) is narrowed by the suffix, so that a higher version is on the first pages
+        url = base + "?" + urllib.parse.urlencode(
+            {"page_size": "100", "ordering": "last_updated", "name": version.group(3) or wanted})
+        for _ in range(MAX_PAGES):   # newest first: a new release is on the first pages
+            data = hub_get(url)
+            results = data.get("results")
+            if not isinstance(results, list):
+                raise Unreadable("Docker Hub's list of tags has an unknown form")
+            for item in results:
+                if not isinstance(item, dict) or not isinstance(item.get("name"), str):
+                    raise Unreadable("Docker Hub's list of tags has an unknown form")
+                if item["name"] == tag:
+                    current = item.get("digest")
+                if higher(tag, item["name"]) and item.get("digest") != pinned and (best is None or version_key(item["name"]) > version_key(best)):
+                    best = item["name"]
+            url = data.get("next")
+            if not isinstance(url, str) or not url:
+                break
+    if current is None:
+        current = hub_get(base + "/" + urllib.parse.quote(tag, safe="")).get("digest")
+    if not isinstance(current, str) or not current.startswith("sha256:"):
+        raise Unreadable("Docker Hub gives no digest for the tag %s" % tag)
+    return current, best
+
+
+def pin_texts(project, owner, repo, branch):
+    """The texts of the tracked Dockerfiles and compose files of the default branch."""
+    data = gh_get(project, "repos/%s/%s/git/trees/%s?recursive=1" % (owner, repo, urllib.parse.quote(branch, safe="")))
+    tree = data.get("tree") if isinstance(data, dict) else None
+    if not isinstance(tree, list):
+        raise Unreadable("GitHub's tree has an unknown form")
+    paths = []
+    for item in tree:
+        if not isinstance(item, dict) or item.get("type") != "blob" or not isinstance(item.get("path"), str):
+            continue
+        base = item["path"].rsplit("/", 1)[-1]
+        compose = base.endswith((".yml", ".yaml")) and ("compose" in base or "override" in base)
+        if compose or DOCKERFILE_RE.fullmatch(base):
+            paths.append(item["path"])
+    if len(paths) > MAX_PIN_FILES or data.get("truncated"):
+        raise Unreadable("too many files to look for the pins in")
+    return [gh_file(project, owner, repo, branch, p) for p in sorted(paths)]
+
+
+def expanded(text):
+    """The lines of a pin file without comment lines, variables replaced by their written defaults: ${X:-default} of
+    a compose file, and ARG X=default of a Dockerfile (the same two ways scripts/ci/check-image-pins.sh reads)."""
+    lines = [line for line in text.splitlines() if not line.lstrip().startswith("#")]
+    values = {}
+    for line in lines:
+        found = re.match(r"\s*(?i:ARG)\s+([A-Za-z_][A-Za-z0-9_]*)=[\"']?([^\s\"']*)", line)
+        if found:
+            values[found.group(1)] = found.group(2)
+    out_lines = []
+    for line in lines:
+        line = re.sub(r"\$\{[A-Za-z_][A-Za-z0-9_]*:?-([^${}]*)\}", lambda m: m.group(1), line)
+        line = re.sub(r"\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?", lambda m: values.get(m.group(1), m.group(0)), line)
+        out_lines.append(line)
+    return out_lines
+
+
+def pinned_ref(texts, digest):
+    """(name, tag) of the reference `name:tag@digest` in the texts; the most exact tag when there are several."""
+    found = []
+    pattern = re.compile(r"([A-Za-z0-9_./-]+(?::[0-9]+/[A-Za-z0-9_./-]+)?):([A-Za-z0-9_][A-Za-z0-9_.-]{0,127})@" + re.escape(digest))
+    for text in texts:
+        for line in expanded(text):
+            found += pattern.findall(line)
+    if not found:
+        return None
+    return max(found, key=lambda f: (len(f[1].split(".")), len(f[1]), f))
+
+
+def repository(reference):
+    """(registry, path) of an image name; docker.io/library/<x> for a short name."""
+    parts = reference.split("/")
+    if len(parts) > 1 and ("." in parts[0] or ":" in parts[0] or parts[0] == "localhost"):
+        host, parts = parts[0], parts[1:]
+    else:
+        host = "docker.io"
+    if host in HUB_NAMES and len(parts) == 1:
+        parts = ["library"] + parts
+    return ("docker.io" if host in HUB_NAMES else host), "/".join(parts)
+
+
+def exceptions_of(text):
+    """{digest: {"repo": repository_url or None, "name": purl name, "last": the earliest last day}}."""
+    try:
+        document = json.loads(text)
+    except ValueError:
+        raise Unreadable("the exceptions document is not JSON")
+    statements = document.get("statements") if isinstance(document, dict) else None
+    if not isinstance(statements, list):
+        raise Unreadable("the exceptions document has no statements list")
+    images = {}
+    for statement in statements:
+        products = statement.get("products") if isinstance(statement, dict) else None
+        written = moment(statement.get("timestamp")) if isinstance(statement, dict) else None
+        if not isinstance(products, list) or not products or written is None:
+            raise Unreadable("a statement lacks its products or its timestamp")
+        last = written + datetime.timedelta(days=MAXIMUM_DAYS)
+        for product in products:
+            found = PRODUCT_RE.fullmatch(str(product.get("@id"))) if isinstance(product, dict) else None
+            if not found:
+                raise Unreadable("a statement names a product of an unknown form")
+            name, digest, url = found.groups()
+            image = images.setdefault(digest, {"name": name, "repo": url, "last": last})
+            image["last"] = min(image["last"], last)
+    return images
+
+
+def code_exceptions_of(text):
+    """[(identity, last moment)] of the entries of the code scan. identity is a short hash of rule, path and code."""
+    try:
+        document = json.loads(text)
+    except ValueError:
+        raise Unreadable("the exceptions of the code scan are not JSON")
+    entries = document.get("exceptions") if isinstance(document, dict) else None
+    if not isinstance(entries, list):
+        raise Unreadable("the exceptions of the code scan have no exceptions list")
+    found = []
+    for entry in entries:
+        written = moment(entry.get("timestamp")) if isinstance(entry, dict) else None
+        if written is None or not all(isinstance(entry.get(k), str) for k in ("rule", "path", "code")):
+            raise Unreadable("an entry of the code scan lacks its rule, path, code or timestamp")
+        identity = json.dumps([entry["rule"], entry["path"], entry["code"]])
+        found.append((hashlib.sha256(identity.encode("utf-8", "replace")).hexdigest()[:16],
+                      written + datetime.timedelta(days=MAXIMUM_DAYS), "%s %s" % (entry["path"], entry["rule"])))
+    return found
+
+
+def load_registry():
+    import yaml
+    try:
+        with open(REGISTRY, encoding="utf-8") as f:
+            doc = yaml.safe_load(f)
+    except Exception as e:
+        raise Unreadable("registry cannot be read: %s" % e.__class__.__name__)
+    projects = doc.get("projects") if isinstance(doc, dict) else None
+    if not isinstance(projects, list):
+        raise Unreadable("registry has no projects list")
+    return [p for p in projects if isinstance(p, dict) and p.get("factory") is True
+            and PROJECT_RE.match(str(p.get("id", "")))]
+
+
+# ---------------------------------------------------------------- notices
+
+def body(done, ask, urgent):
+    return "%s\n頼むこと: %s\n%s\n" % (done, ask, urgent)
+
+
+def listed(names):
+    names = list(dict.fromkeys(names))
+    rest = len(names) - LISTED
+    return "、".join(names[:LISTED]) + (" ほか %d 件" % rest if rest > 0 else "")
+
+
+def compose(pid, kind, items):
+    """The 3 lines of one entry. items: [{"name", "day"}]."""
+    names = listed([i["name"] for i in items])
+    day = min((i["day"] for i in items if i["day"]), default="")
+    if kind in ("codeexpiry", "codeover"):
+        early = "早い物で " if len({i["day"] for i in items}) > 1 else ""
+        if kind == "codeexpiry":
+            return body("%s のコードの検査の例外 %d 件が、%s%s に期限を迎えます(残り %d 日以内)。"
+                        % (pid, len(items), early, day, WARNING_DAYS),
+                        "なし(エージェント側が確かめ直して、コードを直すか例外を書き直します)",
+                        "急ぎです。期限を過ぎると、毎日の検査と全ての PR の検査が赤になります。")
+        return body("%s のコードの検査の例外 %d 件が、%s%s に期限を過ぎました。" % (pid, len(items), early, day),
+                    "なし(エージェント側が確かめ直して、コードを直すか例外を書き直します)",
+                    "急ぎです。このままだと、毎日の検査と全ての PR の検査が赤になります。")
+    if kind == "codefail":
+        return body("%s のコードの検査の例外の期限の見張りに、読めない物がありました。" % pid,
+                    "なし(エージェント側が訳を調べます)",
+                    "急ぎではありません。直るまで、期限が近づいても気づけない恐れがあります。")
+    if kind == "newer":
+        return body("%s の image に新しい版が出ています: %s。" % (pid, names),
+                    "なし(エージェント側が版を上げて例外を外せるかを確かめます)",
+                    "急ぎではありません。今の例外の期限は、早い物で %s です。" % day)
+    if kind == "expiry":
+        return body("%s の image の検査の例外が、%s に期限を迎えます(残り %d 日以内): %s。" % (pid, day, WARNING_DAYS, names),
+                    "なし(エージェント側が確かめ直して、版を上げるか例外を書き直します)",
+                    "急ぎです。期限を過ぎると、毎日の検査と全ての PR の検査が赤になります。")
+    if kind == "over":
+        return body("%s の image の検査の例外が、%s に期限を過ぎました: %s。" % (pid, day, names),
+                    "なし(エージェント側が確かめ直して、版を上げるか例外を書き直します)",
+                    "急ぎです。このままだと、毎日の検査と全ての PR の検査が赤になります。")
+    if kind == "nopin":
+        return body("%s の例外が指す image の固定した版が、製品の file に見つかりません: %s。" % (pid, names),
+                    "なし(エージェント側が固定と例外の食い違いを調べます)",
+                    "急ぎではありません。この image の新しい版は見張れていません。")
+    if kind == "nohub":
+        return body("%s の次の image は Docker Hub の外にあるので、新しい版を見張れません: %s。" % (pid, names),
+                    "なし(エージェント側が版を手で確かめます)",
+                    "急ぎではありません。期限の %d 日前の知らせは出ます。" % WARNING_DAYS)
+    return body("%s の image の版の見張りに、読めない物がありました: %s。" % (pid, names),
+                "なし(エージェント側が訳を調べます)",
+                "急ぎではありません。直るまで、新しい版が出ても気づけない恐れがあります。")
+
+
+class Teller:
+    """Each state once. add() collects the new states of one product; flush() puts one entry per kind into the ledger
+    and marks its states. The state file is rewritten right after each entry."""
+
+    def __init__(self, dry):
+        self.dry = dry
+        self.failed = False
+        self.told = {}
+        self.pending = {}
+        try:
+            with open(STATE_FILE, encoding="utf-8") as f:
+                told = json.load(f)["told"]
+            if not isinstance(told, dict):
+                raise ValueError("told")
+            self.told = told
+        except FileNotFoundError:
+            pass
+        except (OSError, ValueError, KeyError, TypeError):
+            out("the state file cannot be read; starting empty (a state may be told a second time): %s" % STATE_FILE)
+
+    def save(self):
+        os.makedirs(LOG_DIR, exist_ok=True)
+        tmp = STATE_FILE + ".%d" % os.getpid()
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump({"told": self.told}, f, ensure_ascii=False, indent=1, sort_keys=True)
+        os.replace(tmp, STATE_FILE)
+
+    def add(self, kind, key, name, day=""):
+        if key in self.told:
+            out("already told: %s" % key)
+            return
+        items = self.pending.setdefault(kind, {})
+        items[key] = {"name": name, "day": day}
+        out("new: %s: %s %s" % (key, name, day))
+
+    def flush(self, pid):
+        pending, self.pending = self.pending, {}
+        for kind, items in pending.items():
+            text = compose(pid, kind, list(items.values()))
+            if self.dry:
+                out("dry-run, would tell (%d state(s)):" % len(items))
+                print(text, end="", flush=True)
+                continue
+            env = dict(os.environ)
+            env.setdefault("LORD_REPORTS_FILE", os.path.join(ROOT, "queue", "lord_reports.yaml"))
+            rc, stdout, stderr = run(["bash", LORD_REPORTS, "append", "--cmd=" + LEDGER_CMD, "--kind=result"], 60,
+                                     stdin_text=text, env=env)
+            if rc != 0:
+                out("the notice could not be put into the ledger (exit %d: %s); it will be tried again" % (
+                    rc, clean(stderr.strip())))
+                print(text, end="", flush=True)
+                self.failed = True
+                continue
+            entry = clean(stdout.strip())
+            out("told (%s): %d state(s)" % (entry, len(items)))
+            stamp = now().isoformat(timespec="seconds")
+            for key, item in items.items():
+                self.told[key] = dict(item, at=stamp, entry=entry)
+            self.save()
+
+    def failure(self, project, what, label, why, kind="fail"):
+        self.failed = True
+        out("%s: %s: %s" % (project, what, clean(why)))
+        self.add(kind, "fail:%s:%s" % (project, what), label)
+
+    def recovered(self, project, what):
+        if not self.dry and self.told.pop("fail:%s:%s" % (project, what), None) is not None:
+            self.save()
+
+
+def day_of(moment_):
+    return moment_.astimezone(datetime.timezone.utc).date().isoformat()
+
+
+def expiry_state(teller, pid, path, digest, last):
+    today = now()
+    if last - today > datetime.timedelta(days=WARNING_DAYS):
+        return
+    teller.add("over" if last < today else "expiry", "expiry:%s:%s:%s" % (pid, digest, day_of(last)), path, day_of(last))
+
+
+def newer_state(teller, pid, path, tag, digest, current, best, last):
+    if current == digest and best is None:
+        return
+    what = []
+    if best is not None:
+        what.append("上の版 %s" % best)
+    if current != digest:
+        what.append("中身の作り直し")
+    teller.add("newer", "newer:%s:%s:%s:%s" % (pid, digest, current, best or "-"),
+               "%s:%s(%s)" % (path, tag, "・".join(what)), day_of(last))
+
+
+def repository_of(teller, proj):
+    """(owner, repo, default branch) of a product of the registry, or None (told)."""
+    pid = str(proj["id"])
+    remote = REMOTE_RE.match(str(proj.get("remote", "")))
+    branch = str(proj.get("default_branch") or "").strip()
+    if not remote or not branch:
+        teller.failure(pid, "registry", "登録簿のこの製品の行", "remote or default_branch of the registry is not usable")
+        return None
+    teller.recovered(pid, "registry")
+    return remote.group(1), remote.group(2), branch
+
+
+def check_code_exceptions(teller, pid, owner, repo, branch):
+    """The expiry of the exceptions of the code scan (Semgrep)."""
+    try:
+        try:
+            text = gh_file(pid, owner, repo, branch, CODE_FILE)
+        except Missing:
+            teller.recovered(pid, "code-exceptions")
+            return   # this product has no such file: nothing to watch
+        entries = code_exceptions_of(text)
+    except Unreadable as e:
+        teller.failure(pid, "code-exceptions", CODE_FILE, e, kind="codefail")
+        return
+    teller.recovered(pid, "code-exceptions")
+    out("%s: %d exception(s) of the code scan" % (pid, len(entries)))
+    today, seen = now(), {}
+    for identity, last, name in entries:
+        if last - today > datetime.timedelta(days=WARNING_DAYS):
+            continue
+        day = day_of(last)
+        # two entries for the same line are two entries: the number keeps both in the count
+        number = seen[(identity, day)] = seen.get((identity, day), 0) + 1
+        teller.add("codeover" if last < today else "codeexpiry",
+                   "codeexpiry:%s:%s:%s:%d" % (pid, identity, day, number), name, day)
+
+
+def check_images(teller, pid, owner, repo, branch):
+    try:
+        try:
+            text = gh_file(pid, owner, repo, branch, VEX_FILE)
+        except Missing:
+            teller.recovered(pid, "exceptions")
+            return   # this product has no exceptions document: nothing to watch
+        images = exceptions_of(text)
+    except Unreadable as e:
+        teller.failure(pid, "exceptions", "製品の例外の file", e)
+        return
+    teller.recovered(pid, "exceptions")
+    out("%s: %d image(s) named by the exceptions" % (pid, len(images)))
+    if not images:
+        return
+
+    try:
+        texts = pin_texts(pid, owner, repo, branch)
+    except (Unreadable, Missing) as e:
+        texts = None
+        teller.failure(pid, "pins", "固定した版を書いた file", e)
+    else:
+        teller.recovered(pid, "pins")
+
+    for digest, image in sorted(images.items()):
+        ref = pinned_ref(texts, digest) if texts is not None else None
+        source = image["repo"] or (ref[0] if ref else image["name"])
+        host, path = repository(source)
+        expiry_state(teller, pid, path, digest, image["last"])
+        if texts is None:
+            continue
+        if ref is None:
+            teller.add("nopin", "nopin:%s:%s" % (pid, digest), path)
+            continue
+        tag = ref[1]
+        parts = path.split("/")
+        if host != "docker.io" or len(parts) != 2 or not all(HUB_PART_RE.fullmatch(p) for p in parts):
+            teller.add("nohub", "nohub:%s:%s" % (pid, digest), path)
+            continue
+        mark = "hub:%s:%s" % (path, tag)   # per tag: another tag of the same repository must not drop the mark
+        try:
+            current, best = hub_look(parts[0], parts[1], tag, digest)
+        except Unreadable as e:
+            teller.failure(pid, mark, "Docker Hub の %s" % path, "%s:%s: %s" % (path, tag, e))
+            continue
+        teller.recovered(pid, mark)
+        out("%s: %s:%s digest %s, higher tag %s" % (
+            pid, path, tag, "unchanged" if current == digest else "changed", best or "none"))
+        newer_state(teller, pid, path, tag, digest, current, best, image["last"])
+
+
+def main(argv):
+    dry, project, i = False, None, 0
+    while i < len(argv):
+        a = argv[i]
+        if a == "--dry-run":
+            dry = True
+        elif a == "--project" and i + 1 < len(argv) and PROJECT_RE.match(argv[i + 1]):
+            i += 1
+            project = argv[i]
+        elif a in ("-h", "--help"):
+            sys.stdout.write(__doc__)
+            return 0
+        else:
+            sys.stderr.write("image-watch: unknown or incomplete argument: %s\n" % a)
+            sys.stderr.write("Usage: image-watch [--dry-run] [--project <id>]\n")
+            return 2
+        i += 1
+
+    if flag_value() != "on" and not dry:
+        return 0   # the flag is off: nothing is read or written
+
+    lock = None
+    if not dry:
+        os.makedirs(LOG_DIR, exist_ok=True)
+        lock = open(os.path.join(LOG_DIR, ".lock"), "w")
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            out("another run holds the lock")
+            return 3
+
+    teller = Teller(dry)
+    try:
+        products = load_registry()
+    except Unreadable as e:
+        teller.failure("factory", "registry", "製品の登録簿", e)
+        teller.flush("factory")
+        return 1
+    teller.recovered("factory", "registry")
+    if project is not None:
+        products = [p for p in products if p["id"] == project]
+        if not products:
+            out("'%s' is not a factory product of the registry" % project)
+            return 2
+    for proj in products:
+        pid, surprised = str(proj["id"]), []
+        try:
+            found = repository_of(teller, proj)
+        except Exception as e:
+            found = None
+            surprised.append(e)
+        for check in (check_images, check_code_exceptions) if found else ():
+            try:
+                check(teller, pid, *found)
+            except Exception as e:   # one surprise must not hide the other check or the other products
+                surprised.append(e)
+        if surprised:
+            teller.failure(pid, "unexpected", "この製品の情報", surprised[0].__class__.__name__)
+        else:
+            teller.recovered(pid, "unexpected")
+        teller.flush(pid)
+    out("done products=%d exit=%d" % (len(products), 1 if teller.failed else 0))
+    return 1 if teller.failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

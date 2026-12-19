@@ -58,6 +58,14 @@ exit \$(cat "$BASE/alert_rc" 2>/dev/null || echo 0)
 EOF
     chmod +x "$BASE/volalert"
     export SCHEDULE_DAILY_VOLUME_ALERT="$BASE/volalert"
+    # fake image-watch (cmd_490): the real one is never called (it would read the real settings, GitHub, Docker Hub)
+    cat > "$BASE/imgw" <<EOF
+#!/usr/bin/env bash
+echo "watch \$*" >> "$BASE/imgruns"
+exit \$(cat "$BASE/img_rc" 2>/dev/null || echo 0)
+EOF
+    chmod +x "$BASE/imgw"
+    export SCHEDULE_DAILY_IMAGE_WATCH="$BASE/imgw"
 }
 
 teardown() {
@@ -473,4 +481,25 @@ alertruns() { if [ -f "$BASE/alertruns" ]; then wc -l < "$BASE/alertruns" | tr -
     SCHEDULE_DAILY_NOW="2026-12-09 07:30" "$TOOL" --tick
     grep -q 'peak-a-dbdata' "$BASE/camp/dashboard.md"
     [ "$(grep -c 'volume-sweep-alert finished rc=0' "$SCHEDULE_DAILY_STATE/schedule_daily.log")" = "3" ]
+}
+
+# cmd_490: the image watcher is called once a day, after the set time, and its failure stops nothing
+imgruns() { if [ -f "$BASE/imgruns" ]; then wc -l < "$BASE/imgruns" | tr -d ' '; else echo 0; fi; }
+
+@test "cmd_490: the image watcher is called once a day, at or after the set time" {
+    SCHEDULE_DAILY_NOW="2026-12-07 07:29" "$TOOL" --tick
+    [ "$(imgruns)" = "0" ]
+    SCHEDULE_DAILY_NOW="2026-12-07 07:30" "$TOOL" --tick
+    SCHEDULE_DAILY_NOW="2026-12-07 12:00" "$TOOL" --tick
+    [ "$(imgruns)" = "1" ]
+    SCHEDULE_DAILY_NOW="2026-12-08 07:30" "$TOOL" --tick
+    [ "$(imgruns)" = "2" ]
+}
+
+@test "cmd_490: a failing image watcher is logged and the reader still runs" {
+    echo 1 > "$BASE/img_rc"
+    SCHEDULE_DAILY_NOW="2026-12-07 08:00" run "$TOOL" --tick
+    [ "$status" -eq 0 ]
+    [ "$(runs)" = "1" ]
+    grep -q "image-watch finished rc=1" "$SCHEDULE_DAILY_STATE/schedule_daily.log"
 }

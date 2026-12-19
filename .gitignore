@@ -216,6 +216,8 @@ scripts/seo_qc.sh
 !tests/factory/worktree.bats
 !scripts/factory/worktree-gc
 !tests/factory/worktree_gc.bats
+!scripts/factory/image-watch
+!tests/factory/image_watch.bats
 !scripts/factory/gh-factory
 !scripts/factory/git-credential-shogun-factory
 !tests/factory/credential_helper.bats

@@ -113,6 +113,15 @@ GitHub など外部のサービスの使い方は、業界標準のベストプ�
   - 範囲は名指しの (脆弱性 id, image の digest) の組だけ
   - 90 日の失効は変えぬ(各 statement の `timestamp` から 90 日)。名指しの組を 1 件抜けば CI が落ちる試し(C8)を必須とする
   - 雛形(`templates/factory-product/repo/scripts/ci/scan-images.sh`)も同じ形で殿が可とした(殿の決め factory121 の「雛形も可」)。cmd_427 で、peak-sim #49 の main に入った版(merge 6161d31)の `by_statement` と関数の差 0 にそろえ、雛形の試験 `tests/factory/product_template.bats` の 7n(既定の規則で外れた match も名指しの組なら覆う・名指しの無い id と digest の違う image は覆わぬ)と 7o(1 件抜けば落ちる・90 日を過ぎた statement は効かぬ)で示した。portforio-v2 へ写すかは、雛形の直しの後に判じる(cmd_427 では写さぬ)
+- image の走査の例外が指す image に直った版が出た時に、90 日の失効を待たずに外せるよう、見張り `scripts/factory/image-watch` を置く(将軍の決め S-114、2026-12-19、cmd_490)
+  - 訳: 今の Dependabot は `mysql` の 8.4 系の直った版を出さず(上の major があると単独の PR になる)、失効の 14 日前の警告は赤でないため誰にも届かない
+  - 読む物: factory の製品の main の `.github/image-scan.openvex.json`(`gh-factory` の GET。無い製品・statement の無い製品は飛ばす)と、固定の tag を書いた Dockerfile・compose。Docker Hub の公開の読み(認証なし)で、固定の tag の今の digest と、同じ major・同じ形のより上の tag を比べる。網の行き先は Docker Hub と GitHub の API だけ
+  - コードの検査(Semgrep)の例外も見る(2026-12-19 殿が認めた足し): main の `.github/code-scan-exceptions.json` を同じ道で読み(無い製品は飛ばす)、entry の `timestamp` から 90 日(雛形の `scripts/ci/check-code-exceptions.sh` と同じ数え方)の失効の 14 日前に、entry の状態ごとに 1 度だけ知らせる(製品ごとに件数を 1 件へまとめる)
+  - 知らせ: 違いがあるか失効の 14 日前に入れば、image の状態ごとに 1 度だけ `lord_reports` の result(製品と種類ごとに 1 件へまとめる)。dashboard の行にせぬ訳は、dashboard は読みに行く物で、今の穴(誰にも届かない)が残るため。読みの失敗も黙らず 1 度知らせ、読めたら印を消す
+  - 「新しい版が出た」は「直った」ではない。直ったかは、版を上げる契約の PR の image の走査が判じる
+  - 旗 `features.image_watch`(off|on・既定 off)。呼ぶのは `scripts/factory/schedule-daily` の 1 日 1 度の拾い。on にするのは家老(軍師の QC の PASS の後)
+  - 限り: Docker Hub の外の registry(quay.io など)は版を見張れず、その旨を 1 度知らせる。tag が作り直されやすい image(`php:8.2-cli` のような短い tag)は、作り直しのたびに新しい状態になる
+  - 案 A(`dependabot.yml` に `mysql` の major の ignore を足し 8.4 系の版を出させる)はこの cmd では入れぬ。`dependabot.yml` の blob の固定が替わるため、最初の契約の後の小さな契約の候補にする
   - approved は本文の sha256 の取り方の違いの確かめの後(2026-12-09 16:49 に陣が `lr` で、本文そのものの sha256 `598e5511…` を上げた)
 - 雛形の code の走査(Semgrep)は木の全体を tests/ も含めて読み、既知の指摘の例外は別の file に OpenVEX と同じ規律で置く(2026-12-06 足し: 訳が書けぬ指摘は別の file の「既知の負債」で持つ。次の項)(将軍の決め S-91、2026-12-06、後から殿が覆せる。journal の同日の RULE 行 S-91、出典 `queue/reports/gunshi_report_qc_397l.yaml`・`lr_20261206_124425_7774`、cmd_397・cmd_399)
 - 陣の手元でも、製品の `scripts/ci/scan-code.sh` をそのまま呼ぶ `scripts/factory/local-scan` で同じ Semgrep の走査を PR の前に打つ(足軽の作りの後に必須・軍師の QC で独立に打ち直す・製品の CI が最後の関門のまま。版の正本は製品の `scan-code.sh` の 1 か所で陣は版を持たぬ。将軍の決め S-109、2026-12-17、後から殿が覆せる。journal の同日の DECISION 行 S-109、正本は `docs/factory/local-checks.md`、cmd_467)

@@ -46,6 +46,11 @@
 #                            dashboard (cmd_485; default scripts/volume_sweep_alert.sh). Called once a day, like
 #                            worktree-gc; it has its own flag (features.volume_sweep_alert, off = it exits 0 at
 #                            once). Its failure is only logged. Stamp: volume_alert_date in the state directory.
+#   SCHEDULE_DAILY_IMAGE_WATCH  command that looks for newer images than the ones the image-scan exceptions of the
+#                            products name, and for exceptions about to expire (cmd_490; default scripts/factory/image-watch). Called once a day, after
+#                            SCHEDULE_DAILY_TIME, on the first tick; it has its own flag (features.image_watch, off = it
+#                            exits 0 at once). Its failure is only logged (the script itself tells the owner).
+#                            Stamp: image_watch_date in the state directory.
 #   SCHEDULE_DAILY_GUARD_WAIT_SEC  seconds after this loop's start during which a guard.pid older than the
 #                            loop's own start is not called stale: a new guard has not written its pid yet
 #                            (default 120; after that a guard that is really gone is told once a day)
@@ -82,13 +87,15 @@ GUARD_WAIT="${SCHEDULE_DAILY_GUARD_WAIT_SEC:-120}"
 WTGC="${SCHEDULE_DAILY_WORKTREE_GC:-$ROOT/scripts/factory/worktree-gc}"
 WTGC_TIMEOUT="${SCHEDULE_DAILY_WORKTREE_GC_TIMEOUT:-600}"
 VOLALERT="${SCHEDULE_DAILY_VOLUME_ALERT:-$ROOT/scripts/volume_sweep_alert.sh}"
+IMGW="${SCHEDULE_DAILY_IMAGE_WATCH:-$ROOT/scripts/factory/image-watch}"
+IMGW_TIMEOUT="${SCHEDULE_DAILY_IMAGE_WATCH_TIMEOUT:-300}"
 LOG="$STATE/schedule_daily.log"
 
 case "$TIME" in
     [0-2][0-9]:[0-5][0-9]) ;;
     *) echo "schedule-daily: SCHEDULE_DAILY_TIME must be HH:MM, got '$TIME'" >&2; exit 2 ;;
 esac
-case "$INTERVAL$RTIMEOUT$GUARD_WAIT$WTGC_TIMEOUT" in
+case "$INTERVAL$RTIMEOUT$GUARD_WAIT$WTGC_TIMEOUT$IMGW_TIMEOUT" in
     *[!0-9]*) echo "schedule-daily: interval, timeout and guard wait must be whole seconds" >&2; exit 2 ;;
 esac
 TARGET=$((10#${TIME%:*} * 100 + 10#${TIME#*:}))
@@ -242,6 +249,20 @@ volume_alert_daily() {
     return 0
 }
 
+# cmd_490: look for newer images than the ones the image-scan exceptions name. Same shape as worktree_gc_daily: once
+# a day, the script has its own flag, a failure is logged only and never stops the reader below.
+image_watch_daily() {
+    local today="$1" hm="$2" rc
+    [ "$hm" -ge "$TARGET" ] || return 0
+    [ "$(cat "$STATE/image_watch_date" 2>/dev/null || true)" = "$today" ] && return 0
+    [ -x "$IMGW" ] || return 0
+    printf '%s\n' "$today" > "$STATE/image_watch_date"
+    timeout "$IMGW_TIMEOUT" "$IMGW" 8>&- 9>&- < /dev/null >> "$LOG" 2>&1
+    rc=$?
+    log "image-watch finished rc=$rc"
+    return 0
+}
+
 tick() {
     local today hm line pid at lines=()
     today="$(now_date)"
@@ -249,6 +270,7 @@ tick() {
     check_guard "$today" "$hm"
     worktree_gc_daily "$today" "$hm"
     volume_alert_daily "$today" "$hm"
+    image_watch_daily "$today" "$hm"
     mapfile -t lines < <(product_lines)
     for line in "${lines[@]}"; do
         pid="${line%% *}"; at="${line#* }"
@@ -302,6 +324,6 @@ case "${1:---loop}" in
             sleep "$INTERVAL"
         done
         ;;
-    -h|--help) sed -n '2,63p' "${BASH_SOURCE[0]}" ;;
+    -h|--help) sed -n '2,75p' "${BASH_SOURCE[0]}" ;;
     *) echo "usage: schedule-daily [--loop|--tick|--force|--status|--stop|--resume]" >&2; exit 2 ;;
 esac
