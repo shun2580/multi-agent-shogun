@@ -536,7 +536,7 @@ def send(message):
     return result.returncode == 0
 
 
-LEDGER_ASK = "なし(陣が直しの契約を立てます)"
+LEDGER_ASK = "なし(エージェント側が直しの契約を立てます)"
 LEDGER_URGENT = {
     "red": "急ぎです。直るまで、毎日この赤が続きます。",
     "norun": "急ぎです。このままだと、毎日の検査が働いていないことになります。",

@@ -885,7 +885,8 @@ MARKS() { echo "$SHOGUN_SCHEDULE_WATCH_ROOT/logs/schedule_daily/red_ledger_sent"
     grep -q "結果 失敗" "$FAKE_LR_BODIES"
     grep -q "2026-12-06 12:00 日本時間" "$FAKE_LR_BODIES"
     grep -q "https://github.com/example-owner/demo-app/actions/runs/203" "$FAKE_LR_BODIES"
-    grep -q "なし(陣が直しの契約を立てます)" "$FAKE_LR_BODIES"
+    grep -q "なし(エージェント側が直しの契約を立てます)" "$FAKE_LR_BODIES"
+    ! grep -q "陣" "$FAKE_LR_BODIES" "$FAKE_NTFY_LOG" || false
     [ "$(grep -v '^---BODY---$' "$FAKE_LR_BODIES" | wc -l)" -eq 3 ]
     [ "$(ntfy_count)" -eq 1 ]
     grep -q "【赤】" "$FAKE_NTFY_LOG"
