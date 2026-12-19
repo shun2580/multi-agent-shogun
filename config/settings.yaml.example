@@ -16,6 +16,7 @@ features:
   yaml_guard_enabled: <off|observe|enforce>
   reporting_mode: <exception|verbose>
   reversibility_check_enabled: <off|observe>
+  volume_sweep_alert: off  # off|on(既定 off・欄が無い時も空も未知の値も off)。cmd_485: on なら schedule-daily が日に 1 度 scripts/volume_sweep_alert.sh を呼び、測りの片づけで消せぬ・決めが要る volume を dashboard.md の「最終更新」の下に出す
   parent_cmd_done_gate_enabled: <off|observe|enforce>
   git_push_block_enabled: <off|observe|enforce>  # scripts/pretooluse_git_push_block.sh
   git_push_fail_mode: closed  # open|closed。closed = hook の内側の失敗(時間切れを含む)や旗の読み違いで、git push に見える呼びだけを止める

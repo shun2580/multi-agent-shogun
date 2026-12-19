@@ -41,6 +41,8 @@ setup() {
     export SCHEDULE_DAILY_GUARD_WAIT_SEC=0
     # cmd_481: the loops of these tests never call the real worktree-gc (it would read the real settings and GitHub)
     export SCHEDULE_DAILY_WORKTREE_GC="$BASE/no-such-worktree-gc"
+    # cmd_485: nor the real volume alert (it would read the real settings and dashboard)
+    export SCHEDULE_DAILY_VOLUME_ALERT="$BASE/no-such-volume-alert"
 
     cat > "$BASE/reader" <<EOF
 #!/usr/bin/env bash

@@ -244,6 +244,7 @@ scripts/seo_qc.sh
 !scripts/factory/schedule-guard
 !tests/factory/schedule_guard.bats
 !docs/factory/schedule-daily.md
+!scripts/volume_sweep_alert.sh
 !tests/factory/review_gh_fake_api.py
 !scripts/factory/review-mcp
 !tests/factory/review_mcp.bats
@@ -407,6 +408,7 @@ tests/specs/osato_lms_*
 !tests/fixtures/claude_screens/*.ansi
 !tests/unit/
 !tests/unit/*.bats
+!tests/unit/test_volume_sweep_alert.bats
 !tests/integration/
 !tests/integration/*.bats
 !tests/e2e/

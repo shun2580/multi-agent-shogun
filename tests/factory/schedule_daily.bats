@@ -50,6 +50,14 @@ exit \$(cat "$BASE/gc_rc" 2>/dev/null || echo 0)
 EOF
     chmod +x "$BASE/wtgc"
     export SCHEDULE_DAILY_WORKTREE_GC="$BASE/wtgc"
+    # fake volume alert (cmd_485): the real one is never called (it would read the real settings and dashboard)
+    cat > "$BASE/volalert" <<EOF
+#!/usr/bin/env bash
+echo "alert \$*" >> "$BASE/alertruns"
+exit \$(cat "$BASE/alert_rc" 2>/dev/null || echo 0)
+EOF
+    chmod +x "$BASE/volalert"
+    export SCHEDULE_DAILY_VOLUME_ALERT="$BASE/volalert"
 }
 
 teardown() {
@@ -410,4 +418,59 @@ gcruns() { if [ -f "$BASE/gcruns" ]; then wc -l < "$BASE/gcruns" | tr -d ' '; el
     [ "$status" -eq 0 ]
     [ "$(runs)" = "1" ]
     [ ! -e "$SCHEDULE_DAILY_STATE/worktree_gc_date" ]
+}
+
+# ── cmd_485: the daily look at the measurement volumes that are still there ─────────
+
+alertruns() { if [ -f "$BASE/alertruns" ]; then wc -l < "$BASE/alertruns" | tr -d ' '; else echo 0; fi; }
+
+@test "cmd_485: before the set time the volume alert is not called" {
+    SCHEDULE_DAILY_NOW="2026-12-07 07:29" run "$TOOL" --tick
+    [ "$status" -eq 0 ]
+    [ "$(alertruns)" = "0" ]
+}
+
+@test "cmd_485: at the set time the volume alert is called once a day, with no argument, and the day is stamped" {
+    SCHEDULE_DAILY_NOW="2026-12-07 07:30" "$TOOL" --tick
+    SCHEDULE_DAILY_NOW="2026-12-07 08:00" "$TOOL" --tick
+    [ "$(alertruns)" = "1" ]
+    [ "$(cat "$BASE/alertruns")" = "alert " ]
+    [ "$(cat "$SCHEDULE_DAILY_STATE/volume_alert_date")" = "2026-12-07" ]
+    SCHEDULE_DAILY_NOW="2026-12-08 07:30" "$TOOL" --tick
+    [ "$(alertruns)" = "2" ]
+}
+
+@test "cmd_485: a failing volume alert is only logged: the reader still runs and no notice is sent" {
+    echo 1 > "$BASE/alert_rc"
+    SCHEDULE_DAILY_NOW="2026-12-07 07:30" run "$TOOL" --tick
+    [ "$status" -eq 0 ]
+    [ "$(runs)" = "1" ]
+    [ "$(notices)" = "0" ]
+    grep -q 'volume-sweep-alert finished rc=1' "$SCHEDULE_DAILY_STATE/schedule_daily.log"
+}
+
+@test "cmd_485: a volume alert that does not exist is skipped without a stamp and the reader still runs" {
+    SCHEDULE_DAILY_VOLUME_ALERT="$BASE/none" SCHEDULE_DAILY_NOW="2026-12-07 07:30" run "$TOOL" --tick
+    [ "$status" -eq 0 ]
+    [ "$(runs)" = "1" ]
+    [ ! -e "$SCHEDULE_DAILY_STATE/volume_alert_date" ]
+}
+
+@test "cmd_485: with the real script and the flag off (or absent) the board is not touched; on, it gets the line" {
+    mkdir -p "$BASE/camp/config" "$BASE/camp/logs"
+    printf '# board\n' > "$BASE/camp/dashboard.md"
+    cp "$BASE/camp/dashboard.md" "$BASE/camp/board.orig"
+    printf 'at\tpeak-a-dbdata\t1GB\tfailed\treason\n' > "$BASE/camp/logs/volume-sweep.tsv"
+    export VOLUME_SWEEP_ALERT_ROOT="$BASE/camp" PEAK_SIM_LOG_DIR="$BASE/camp/logs"
+    export SCHEDULE_DAILY_VOLUME_ALERT="$REPO/scripts/volume_sweep_alert.sh"
+    printf 'features:\n  volume_sweep_alert: off\n' > "$BASE/camp/config/settings.yaml"
+    SCHEDULE_DAILY_NOW="2026-12-07 07:30" "$TOOL" --tick
+    cmp "$BASE/camp/dashboard.md" "$BASE/camp/board.orig"
+    printf 'features:\n  work_gc: on\n' > "$BASE/camp/config/settings.yaml"
+    SCHEDULE_DAILY_NOW="2026-12-08 07:30" "$TOOL" --tick
+    cmp "$BASE/camp/dashboard.md" "$BASE/camp/board.orig"
+    printf 'features:\n  volume_sweep_alert: on\n' > "$BASE/camp/config/settings.yaml"
+    SCHEDULE_DAILY_NOW="2026-12-09 07:30" "$TOOL" --tick
+    grep -q 'peak-a-dbdata' "$BASE/camp/dashboard.md"
+    [ "$(grep -c 'volume-sweep-alert finished rc=0' "$SCHEDULE_DAILY_STATE/schedule_daily.log")" = "3" ]
 }
