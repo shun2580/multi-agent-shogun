@@ -938,6 +938,17 @@ refused_summary() {
     [ "$status" -eq 0 ]
 }
 
+@test "open: a pull request body of 60000 bytes is sent, one of 60001 is not" {
+    local head
+    head="$(printf '%s' "$SUMMARY_PULL" | wc -c)"
+    { printf '%s' "$SUMMARY_PULL"; repeat x $((60001 - head)); } > "$BASE/body.md"
+    open_it
+    stopped "longer than 60000 bytes"
+    { printf '%s' "$SUMMARY_PULL"; repeat x $((60000 - head)); } > "$BASE/body.md"
+    open_it
+    [ "$status" -eq 0 ]
+}
+
 @test "the limit of the body counts bytes, not characters" {
     repeat é 30001 > "$BASE/body.md"
     edit_it

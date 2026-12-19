@@ -277,6 +277,19 @@ stopped() {
     stopped "the body file is empty"
 }
 
+@test "edit-issue-body: a body of 65536 bytes is written, one of 65537 bytes is not" {
+    local fixed pad
+    fixed="$({ printf '%s' "$SUMMARY_CONTRACT"; yaml_block '[]'; } | wc -c)"
+    pad() { python3 -c 'import sys; sys.stdout.write("x" * int(sys.argv[1]))' "$1"; }
+    { printf '%s' "$SUMMARY_CONTRACT"; pad $((65537 - fixed)); yaml_block '[]'; } > "$BASE/body.md"
+    edit_issue
+    stopped "the body is longer than 65536 bytes"
+    { printf '%s' "$SUMMARY_CONTRACT"; pad $((65536 - fixed)); yaml_block '[]'; } > "$BASE/body.md"
+    edit_issue
+    [ "$status" -eq 0 ]
+    [ "$(stored 'p["body"]')" = "$(cat "$BASE/body.md")" ]
+}
+
 # ── the summary section at the head of the body ───────────────────────────────
 
 # not_written <text expected in the message> — stopped before anything was sent: GitHub was not called and the label stays

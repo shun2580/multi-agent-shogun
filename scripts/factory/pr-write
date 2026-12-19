@@ -130,6 +130,7 @@ docs/factory/reviewer-interface.md).
 The title file holds one line of at most 200 characters. The body file must not
 be empty and may hold at most 60000 bytes. The note file must not be empty and
 may hold at most 2000 bytes.
+The body of a contract written by edit-issue-body may hold at most 65536 bytes.
 
 A body (open, edit-body, edit-issue-body; not the note of close) must begin with
 the summary section in plain Japanese for the person who decides: the heading
@@ -237,6 +238,7 @@ PER_PAGE = 100
 MAX_PAGES = 20
 MAX_TITLE = 200  # characters
 MAX_BODY = 60000  # bytes
+MAX_ISSUE_BODY = 65536  # bytes: only for edit-issue-body (GitHub caps a body at 65536 characters; one character is at least one byte)
 MAX_NOTE = 2000  # bytes
 DEPENDABOT_LOGIN = "dependabot[bot]"  # the other author whose pull request close takes
 NOTE_SEPARATOR = "\n\n---\n\n"  # between the present body and the note of close
@@ -417,12 +419,12 @@ def load_approver(registry, project_id):
     return approver
 
 
-def read_text(path, what):
+def read_text(path, what, limit=MAX_BODY):
     try:
         # newline="" keeps the line endings of the file as they are
         with open(path, encoding="utf-8", newline="") as handle:
             # one character is at least one byte: this is enough to see 'too long'
-            return handle.read(MAX_BODY + 1)
+            return handle.read(limit + 1)
     except (OSError, UnicodeError) as error:
         raise Stop("cannot read the %s file %s: %s" % (what, path, type(error).__name__))
 
@@ -436,12 +438,12 @@ def read_title(path):
     return title
 
 
-def read_body(path):
-    body = read_text(path, "body")
+def read_body(path, limit=MAX_BODY):
+    body = read_text(path, "body", limit)
     if not body.strip():
         raise Stop("the body file is empty")
-    if len(body.encode("utf-8")) > MAX_BODY:
-        raise Stop("the body is longer than %d bytes" % MAX_BODY)
+    if len(body.encode("utf-8")) > limit:
+        raise Stop("the body is longer than %d bytes" % limit)
     return body
 
 
@@ -1259,7 +1261,7 @@ def patch_issue(project_id, path, number, body):
 
 
 def edit_issue_body(project_id, owner, repo, app_login, number, body_file):
-    body = read_body(body_file)
+    body = read_body(body_file, MAX_ISSUE_BODY)
     check_summary(body, "contract")
     check_fixes(body)
     check_leaks([("body", body)])

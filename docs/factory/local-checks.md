@@ -109,7 +109,7 @@ pr-size --body-file=<file> --contract-file=<file>                      # 網を�
 
 ## 3. file-contract の WARNING(起票の時)
 
-`scripts/factory/file-contract` は、契約の yaml の塊が **13,000 byte を超えると**、標準エラーへ `WARNING:` の 1 行を出す(起票は止まらず、終了コードも変わらない)。本文が `pr-write` の上限(60,000 byte)に届く前でも、yaml が大きいと 100,000 byte の枠に先に当たるため(PR #6 がこの型)。
+`scripts/factory/file-contract` は、契約の yaml の塊が **13,000 byte を超えると**、標準エラーへ `WARNING:` の 1 行を出す(起票は止まらず、終了コードも変わらない)。本文が `pr-write` の上限(PR の本文は 60,000 byte・契約の本文の書き戻し `edit-issue-body` は 65,536 byte)に届く前でも、yaml が大きいと 100,000 byte の枠に先に当たるため(PR #6 がこの型)。
 
 起票する将軍は、契約を分けるか、選択の節を縮めるかを考え、**分けぬなら訳を家老への添えに 1 行**書く。
 
