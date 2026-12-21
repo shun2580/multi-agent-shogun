@@ -266,14 +266,15 @@ PR の head で取れぬ証し(マージの後・schedule でしか出ぬ物)は
 
 PR の本文と契約を次の job へ渡す 100,000 byte の枠(`contract-of-pr.sh` の出力)は替えない(枠を広げれば、審へ渡す量の守りを緩める)。
 契約の検査の枠(100,000 byte)に、PR の本文と契約の yaml がどれだけ余りを残すかは、陣の手元で `scripts/factory/pr-size` が前もって数える(足軽の作りの後に必須・軍師の QC で独立に打ち直す・余り 20,000 未満で警告・10,000 未満は PR を開かず本文を縮める)。起票の時は `file-contract` が契約の yaml の塊 13,000 byte 超で WARNING を出す。枠は替えない(将軍の決め S-109、2026-12-17、正本は `docs/factory/local-checks.md`、cmd_467)。
-Go の製品の evidence の項は、下の字のまま写す(基準の名だけ替える)。他の言語の製品は、同じ 6 つを残す呼びを、その製品の次の契約で定める(S-109 で改め)。
+Go の製品の evidence の項は、下の字のまま写す(基準の名だけ替える)。呼びの `GOTOOLCHAIN` には、製品の go.mod の `go` の行の版を明に書く(下の字の `go1.27.5` は例で、製品の版に合わせる)。`local` のままでは、手元の Go が go.mod の版に満たぬと打てず、審が呼びを字のまま打つ時に止まる。CI の setup-go が同じ版を置くゆえ、明に書いても切り替えは起きぬ。
+他の言語の製品は、同じ 6 つを残す呼びを、その製品の次の契約で定める(S-109 で改め)。
 審が下位の行の欠けで判じかねたら、契約を改めず、PR の本文で証しを足す(上の三照らしの「字は満たすが証しが足りぬ」型)。
 
 ```yaml
 evidence:
   - |-
     For the test criteria C4, C5, C6 and C7: the commit id of the head commit, the command below run on a checkout of that commit, and all that it prints, unedited. From the output of go test -count=1 -v ./... it keeps only the result line of each top-level test, the result line of a subtest that failed or was skipped, the line of each package, a panic, the exit status of go test and the count of the results at every level; each test that the rules of C4 to C7 name has its own --- PASS line there.
-    (GOTOOLCHAIN=local GOPROXY=off go test -count=1 -v ./... 2>&1; echo "go test exit: $?") | awk '/^ *--- PASS: /{p++} /^ *--- FAIL: /{f++} /^ *--- SKIP: /{s++} /^--- /{t++} /^--- (PASS|FAIL|SKIP): |^ +--- (FAIL|SKIP): |^(ok|FAIL|[?])([ \t]|$)|^panic: |^go test exit: /{print} END{printf "tests: %d top-level; at every level %d passed, %d failed, %d skipped\n", t, p, f, s}'
+    (GOTOOLCHAIN=go1.27.5 GOPROXY=off go test -count=1 -v ./... 2>&1; echo "go test exit: $?") | awk '/^ *--- PASS: /{p++} /^ *--- FAIL: /{f++} /^ *--- SKIP: /{s++} /^--- /{t++} /^--- (PASS|FAIL|SKIP): |^ +--- (FAIL|SKIP): |^(ok|FAIL|[?])([ \t]|$)|^panic: |^go test exit: /{print} END{printf "tests: %d top-level; at every level %d passed, %d failed, %d skipped\n", t, p, f, s}'
 ```
 
 ### `verify: command` の打ち直し(2026-12-09 改め・cmd_430・殿の決め factory115 ④)
