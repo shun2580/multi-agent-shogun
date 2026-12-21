@@ -35,6 +35,8 @@ setup_file() {
   echo ok > "$BASE/api/mode"
   python3 "$BATS_TEST_DIRNAME/issue_token_fake_api.py" "$BASE/api" "$BASE/pub.pem" 12345 67890 \
     > "$BASE/api/server.log" 2>&1 < /dev/null 3>&- &
+  SERVER_PID=$!
+  export SERVER_PID
   disown
   local i
   for i in $(seq 100); do
@@ -221,8 +223,18 @@ PY
 
 teardown_file() {
   touch "$BASE/api/stop"
+  # the fake api polls for the stop file every 0.2 s: wait until it has exited before removing the dir
+  local i
+  for i in $(seq 50); do
+    ps -p "$SERVER_PID" > /dev/null 2>&1 || break
+    sleep 0.2
+  done
+  if ps -p "$SERVER_PID" > /dev/null 2>&1; then
+    echo "fake api (pid $SERVER_PID) did not stop; leaving $BASE in place" >&3
+    return 0
+  fi
   case "$BASE" in
-    "$REPO"/.work/_tests/setup_key_boundary_test/run.*) rm -rf -- "$BASE" ;;
+    "$REPO"/.work/_tests/setup_key_boundary_test/run.*) rm -rf -- "${BASE:?}" ;;
   esac
 }
 
