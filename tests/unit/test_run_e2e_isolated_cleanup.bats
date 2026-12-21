@@ -239,8 +239,9 @@ run_runner() { env -u TMUX -u TMUX_PANE SCRATCH_DIRFILE="$BATS_TEST_TMPDIR/dir.t
 
 @test "static: the runner never uses kill / pkill / killall / kill-server / kill-session, and does not create work dirs under /tmp" {
     local code
-    code="$(grep -v '^\s*#' "$RUNNER")"
-    ! grep -Eq '(^|[^A-Za-z_-])(kill|pkill|killall)([[:space:]]|$)' <<< "$code"
+    # コメントの行と、runner が出す文『kill is not used by design』の 1 行だけを除き、呼びの行は全て検める
+    code="$(grep -v '^\s*#' "$RUNNER" | grep -v 'kill is not used by design')"
+    ! grep -Eq '(^|[^A-Za-z_-])(kill|pkill|killall)([[:space:]]|$)' <<< "$code" || false
     ! grep -Eq 'kill-server|kill-session' <<< "$code"
     ! grep -Eq 'mktemp[^|]*/tmp' <<< "$code"
     ! grep -Eq '/tmp/e2e_iso' <<< "$code"

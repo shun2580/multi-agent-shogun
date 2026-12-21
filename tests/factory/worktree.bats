@@ -645,7 +645,9 @@ make_unmerged_branch() {
     # コメントと文言(die/echo の文面)を除いた実行の行だけを見る
     code="$(grep -v '^[[:space:]]*#' "$WT" | grep -v 'die "\|echo "')"
     ! grep -qE 'rm -rf|rm -r ' <<<"$code"
-    ! grep -qE 'branch -D' <<<"$code"
+    # -D は決め(worktree の外しの例外: --merged-pr-head が HEAD と枝の先頭に一致した時だけ)の 1 行のみ。それ以外の -D は無い
+    [ "$(grep -c -E -- 'branch -D' <<<"$code")" -eq 1 ]
+    [ "$(grep -B1 -E -- 'branch -D "\$branch"' <<<"$code" | grep -c 'confirmed" -eq 1')" -eq 1 ]
     ! grep -qE 'remove[^|]*--force|--force' <<<"$code"
     ! grep -qE 'git[^"]*(fetch|ls-remote|clone|push|pull)' <<<"$code"
 }
