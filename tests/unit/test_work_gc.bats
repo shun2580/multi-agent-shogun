@@ -404,7 +404,7 @@ SH
   [ -f "$S/-home-x-proj/stuck/sub/f" ]
 }
 
-# --- cmd_498: 新しさの判じは .git の中を見ぬ・worktree を含む dir は古さも大きさも調べぬ ----------
+# --- 新しさの判じは .git の中を見ぬ・worktree を含む dir は古さも大きさも調べぬ ----------
 
 @test "17) .git の中の刻が新しくても、作業木が古い dir は古いと判じる(pack・index の刻は作業の印でない)。清い clone は片づく" {
   mkclone stale
