@@ -16,6 +16,11 @@
 #
 # --days より新しい dir は大きさを量らぬ(cmd_484・陣立てを速くするため)。新しい file を 1 つ見つけた所で走査を打ち切り、
 #   tsv の大きさの欄は「-」にする。「合計(残す)」はこの「-」の dir を含まず、含まぬ数を同じ行に記す。
+#   worktree を含む dir も、古さを調べず大きさも量らず、「-」で残す(cmd_498。1.6GB の dir を du で量って秒を食っていた)。
+#
+# 新しさの判じは .git の中を見ぬ(cmd_498)。ローカルの clone は本陣の pack を hardlink で共有し、git は既にある物を書き直す時に
+#   pack の mtime を更新する(freshen)。plain な git status も .git/index を書き直す。いずれも作業の印でないのに、
+#   .git の中の刻で、作業が済んだ古い dir が新しく見え続けた(cmd_498 の実測は cmd354e)。作業の印は作業木の file の刻だけとする。
 #
 # 的の中で消す物(機械の 3 つの決まりだけ。中身の推しでは消さぬ):
 #   1. 名が node_modules・vendor・.venv・venv・gocache・.next の dir
@@ -68,7 +73,7 @@ while [ $# -gt 0 ]; do
     --apply) APPLY=1 ;;
     --days) shift; [ $# -gt 0 ] || die_usage "--days needs a number"; DAYS="$1" ;;
     --days=*) DAYS="${1#--days=}" ;;
-    -h|--help) sed -n '2,48p' "${BASH_SOURCE[0]}"; exit 0 ;;
+    -h|--help) sed -n '2,54p' "${BASH_SOURCE[0]}"; exit 0 ;;
     *) die_usage "unknown argument: $1" ;;
   esac
   shift
@@ -113,7 +118,7 @@ finish() {
   if [ -n "$TSV" ] && [ -d "$LOG_DIR" ]; then
     local state=complete note=""
     [ "$rc" -ne 0 ] && state=incomplete
-    [ "$UNMEASURED" -gt 0 ] && note="(量らぬ新しい dir ${UNMEASURED} 個を除く)"
+    [ "$UNMEASURED" -gt 0 ] && note="(量らぬ dir ${UNMEASURED} 個を除く)"
     {
       printf '合計(消す)\t%s\t-\t%s\n' "$SUM_DEL" "$(gb "$SUM_DEL")"
       printf '合計(固める)\t%s\t-\t%s\n' "$SUM_PACK" "$(gb "$SUM_PACK")"
@@ -464,14 +469,20 @@ while IFS= read -r -d '' entry; do
   d=$(realpath -- "$entry" 2>/dev/null) || { fail "解けぬ: $entry"; continue; }
   case "$d" in "$WORK_REAL"/?*) ;; *) rec "$entry" 0 残した "root の .work の外"; fail "root の .work の外: $entry"; continue ;; esac
 
-  # 新しいか(中の file の更新が N 日以内)
-  young=$(find "$d" -type f -mmin "-$MIN" -print -quit 2>/dev/null); frc=$?
+  # worktree を含む dir は、古さを調べず・大きさを量らず残す(新旧に依らず残す決まりゆえ、調べても結果は同じ)
+  if contains_worktree "$d"; then
+    rec "$d" - 残した "git worktree に登録された路を含む(大きさは量らぬ)"
+    continue
+  fi
+
+  # 新しいか(中の file の更新が N 日以内)。.git の中は見ぬ(clone の pack は本陣と hardlink で共有され、git の操作で刻が変わる)
+  young=$(find "$d" -mindepth 1 -name .git -prune -o -type f -mmin "-$MIN" -print -quit 2>/dev/null); frc=$?
   if [ -z "$young" ] && [ "$frc" -ne 0 ]; then
     rec "$d" "$(size_of "$d")" 残した "走査できず(読めぬ所が在り、新しい file が無いと言い切れぬ)"
     continue
   fi
   if [ -z "$young" ]; then
-    if [ -z "$(find "$d" -type f -print -quit 2>/dev/null)" ] && [ -n "$(find "$d" -maxdepth 0 -mmin "-$MIN" -print -quit 2>/dev/null)" ]; then
+    if [ -z "$(find "$d" -mindepth 1 -name .git -prune -o -type f -print -quit 2>/dev/null)" ] && [ -n "$(find "$d" -maxdepth 0 -mmin "-$MIN" -print -quit 2>/dev/null)" ]; then
       young="dir"
     fi
   fi
@@ -480,10 +491,6 @@ while IFS= read -r -d '' entry; do
     continue
   fi
   # 除く物
-  if contains_worktree "$d"; then
-    rec "$d" "$(size_of "$d")" 残した "git worktree に登録された路を含む"
-    continue
-  fi
   if [ -e "$d/_keep" ]; then
     rec "$d" "$(size_of "$d")" 残した "_keep の印が在る"
     continue

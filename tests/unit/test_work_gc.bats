@@ -358,7 +358,7 @@ SH
 
   PATH="$STUBS:$PATH" run bash "$GC" --apply
   [ "$status" -eq 0 ]
-  [[ "$output" == *"量らぬ新しい dir 2 個を除く"* ]]
+  [[ "$output" == *"量らぬ dir 2 個を除く"* ]]
   local calls="$BATS_TEST_TMPDIR/tool_calls" tsv
   tsv="$(latest_tsv)"
 
@@ -366,7 +366,7 @@ SH
   ! grep -q "^du .*$W/young1" "$calls"
   ! grep -q "^du .*$W/young_empty" "$calls"
   [ "$(grep -c "^find $W/young1 " "$calls")" -eq 1 ]
-  grep -q "^find $W/young1 -type f -mmin -[0-9]* -print -quit$" "$calls"
+  grep -q "^find $W/young1 -mindepth 1 -name .git -prune -o -type f -mmin -[0-9]* -print -quit$" "$calls"
   grep -q "^$W/young1"$'\t'"-"$'\t'"残した"$'\t' "$tsv"
   grep -q "^$W/young_empty"$'\t'"-"$'\t'"残した"$'\t' "$tsv"
   [ -f "$W/young1/node_modules/x.js" ]
@@ -376,7 +376,7 @@ SH
   grep -q "^$W/old1/node_modules"$'\t'"[1-9][0-9]*"$'\t'"消した"$'\t' "$tsv"
   grep -q "^$W/old1"$'\t'"[1-9][0-9]*"$'\t'"残した"$'\t' "$tsv"
   [ ! -e "$W/old1/node_modules" ]
-  grep -q $'^合計(残す)\t[0-9]*\t-\t.*量らぬ新しい dir 2 個を除く' "$tsv"
+  grep -q $'^合計(残す)\t[0-9]*\t-\t.*量らぬ dir 2 個を除く' "$tsv"
 }
 
 @test "15b) 新しい dir が無ければ合計に断りを書かぬ" {
@@ -402,6 +402,99 @@ SH
   grep -q "^$S/-home-x-proj/stuck"$'\t'"[1-9][0-9]*"$'\t'"消さず(作業木の外)"$'\t' "$tsv"
   grep -q $'^合計(作業木の外・消さず)\t[1-9]' "$tsv"
   [ -f "$S/-home-x-proj/stuck/sub/f" ]
+}
+
+# --- cmd_498: 新しさの判じは .git の中を見ぬ・worktree を含む dir は古さも大きさも調べぬ ----------
+
+@test "17) .git の中の刻が新しくても、作業木が古い dir は古いと判じる(pack・index の刻は作業の印でない)。清い clone は片づく" {
+  mkclone stale
+  git -C "$W/stale" gc -q
+  age "$W/stale" '30 days ago'
+  # 本陣と hardlink で共有する pack の freshen・git status の index 書き直しを真似る: .git の中だけ今の刻にする
+  find "$W/stale/.git" -type f -exec touch {} +
+  [ -n "$(find "$W/stale/.git" -type f -mmin -5 -print -quit)" ]
+  [ -z "$(find "$W/stale" -name .git -prune -o -type f -mmin -5 -print -quit)" ]
+
+  run bash "$GC"
+  [ "$status" -eq 0 ]
+  tsv="$(latest_tsv)"
+  ! grep -q "^$W/stale"$'\t'"-"$'\t' "$tsv"
+  grep -q "^$W/stale"$'\t'"[1-9][0-9]*"$'\t'"消す予定"$'\t' "$tsv"
+  [ -d "$W/stale/.git" ]
+
+  run bash "$GC" --apply
+  [ "$status" -eq 0 ]
+  [ ! -e "$W/stale" ]
+}
+
+@test "17b) 作業木に新しい file が在れば、.git の中が古くても新しい(.git を除くのは .git の中だけ)" {
+  mkclone fresh
+  age "$W/fresh" '30 days ago'
+  echo new >"$W/fresh/new.txt"
+  mkclone sub
+  mkdir -p "$W/fresh_outer"
+  mv "$W/sub" "$W/fresh_outer/sub"
+  age "$W/fresh_outer" '30 days ago'
+  echo new >"$W/fresh_outer/sub/inner_new.txt"     # 中の clone の作業木の新しい file
+
+  run bash "$GC" --apply
+  [ "$status" -eq 0 ]
+  tsv="$(latest_tsv)"
+  grep -q "^$W/fresh"$'\t'"-"$'\t'"残した"$'\t'"新しい" "$tsv"
+  grep -q "^$W/fresh_outer"$'\t'"-"$'\t'"残した"$'\t'"新しい" "$tsv"
+  [ -d "$W/fresh/.git" ]
+  [ -d "$W/fresh_outer/sub/.git" ]
+}
+
+@test "17c) file が .git の中にしか無い dir は、dir 自身の刻で判じる(新しい dir は残り、古い dir は片づく)" {
+  git init -q "$W/gitonly_new"
+  git init -q "$W/gitonly_old"
+  age "$W/gitonly_old" '30 days ago'
+  [ -n "$(find "$W/gitonly_new/.git" -type f -print -quit)" ]
+
+  run bash "$GC" --apply
+  [ "$status" -eq 0 ]
+  tsv="$(latest_tsv)"
+  grep -q "^$W/gitonly_new"$'\t'"-"$'\t'"残した"$'\t'"新しい" "$tsv"
+  [ -d "$W/gitonly_new/.git" ]
+  [ ! -e "$W/gitonly_old" ]
+}
+
+@test "18) worktree を含む dir は、新旧に依らず古さを調べず・大きさを量らず残し、tsv の大きさは「-」" {
+  local primary="$BATS_TEST_TMPDIR/primary"
+  git init -q -b main "$primary"
+  echo x >"$primary/f"
+  git -C "$primary" add f
+  git -C "$primary" -c commit.gpgsign=false commit -q -m init
+  mkdir -p "$W/wtold" "$W/wtnew"
+  git -C "$primary" worktree add -q "$W/wtold/wt" -b b_old
+  git -C "$primary" worktree add -q "$W/wtnew/wt" -b b_new
+  mkdir -p "$W/wtold/node_modules"
+  echo d >"$W/wtold/node_modules/m.js"
+  age "$W/wtold" '30 days ago'
+  mkold plainold
+  printf 'projects:\n  - id: primary\n    path: "%s"\n' "$primary" >"$R/config/projects.yaml"
+  stub_logging_tools
+
+  PATH="$STUBS:$PATH" run bash "$GC" --apply
+  [ "$status" -eq 0 ]
+  local calls="$BATS_TEST_TMPDIR/tool_calls" tsv
+  tsv="$(latest_tsv)"
+  # 両方の worktree の dir に、find も du も向けぬ
+  ! grep -q "^du .*$W/wtold" "$calls"
+  ! grep -q "^du .*$W/wtnew" "$calls"
+  ! grep -q "^find $W/wtold " "$calls"
+  ! grep -q "^find $W/wtnew " "$calls"
+  grep -q "^$W/wtold"$'\t'"-"$'\t'"残した"$'\t'".*worktree" "$tsv"
+  grep -q "^$W/wtnew"$'\t'"-"$'\t'"残した"$'\t'".*worktree" "$tsv"
+  [ -d "$W/wtold/node_modules" ]
+  [ -d "$W/wtold/wt" ]
+  [ -d "$W/wtnew/wt" ]
+  # 他の古い dir は今どおり量って片づく
+  grep -q "^du -sb -- $W/plainold" "$calls"
+  [ ! -e "$W/plainold/node_modules" ]
+  [[ "$output" == *"量らぬ dir 2 個を除く"* ]]
+  grep -q $'^合計(残す)\t[0-9]*\t-\t.*量らぬ dir 2 個を除く' "$tsv"
 }
 
 # --- 旗と包み(skill の標準 2: 旗が off の時は本来消える物も消さず exit 0) -------------
