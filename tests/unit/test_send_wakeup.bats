@@ -186,7 +186,7 @@ MOCK
     [ "$status" -eq 0 ]
 
     # No nudge send-keys should have occurred
-    ! grep -q "send-keys.*inbox" "$MOCK_LOG"
+    ! grep -q "send-keys.*inbox" "$MOCK_LOG" || false
 
     echo "$output" | grep -q "SKIP"
 }
@@ -231,8 +231,8 @@ MOCK
     [ "$status" -eq 0 ]
 
     # These should never be used
-    ! grep -q "paste-buffer" "$MOCK_LOG"
-    ! grep -q "set-buffer" "$MOCK_LOG"
+    ! grep -q "paste-buffer" "$MOCK_LOG" || false
+    ! grep -q "set-buffer" "$MOCK_LOG" || false
 
     # send-keys IS expected
     grep -q "send-keys" "$MOCK_LOG"
@@ -306,7 +306,7 @@ MOCK
     echo "$executable_lines" | grep -q "send-keys"
 
     # paste-buffer and set-buffer are NOT used
-    ! echo "$executable_lines" | grep -q "paste-buffer"
+    ! echo "$executable_lines" | grep -q "paste-buffer" || false
     ! echo "$executable_lines" | grep -q "set-buffer"
 }
 
@@ -455,7 +455,7 @@ MOCK
     [ "$status" -eq 0 ]
 
     # No tmux send-keys for /model
-    ! grep -q "send-keys.*/model" "$MOCK_LOG"
+    ! grep -q "send-keys.*/model" "$MOCK_LOG" || false
 
     # Stderr indicates skip
     echo "$output" | grep -q "not supported on codex"
@@ -478,8 +478,8 @@ MOCK
     # /clear is converted to /new after clearing stale input — no Escape or C-c sent.
     grep -q "send-keys.*C-u" "$MOCK_LOG"
     grep -q "send-keys.*/new" "$MOCK_LOG"
-    ! grep -q "send-keys.*/clear" "$MOCK_LOG"
-    ! grep -q "send-keys.*Escape" "$MOCK_LOG"
+    ! grep -q "send-keys.*/clear" "$MOCK_LOG" || false
+    ! grep -q "send-keys.*Escape" "$MOCK_LOG" || false
     ! grep -q "send-keys.*C-c" "$MOCK_LOG"
 }
 
@@ -514,7 +514,7 @@ MOCK
     '
     [ "$status" -eq 0 ]
 
-    ! grep -q "send-keys.*/model" "$MOCK_LOG"
+    ! grep -q "send-keys.*/model" "$MOCK_LOG" || false
     echo "$output" | grep -q "restart-only"
 }
 
@@ -538,7 +538,7 @@ MOCK
     '
     [ "$status" -eq 0 ]
 
-    ! grep -q "send-keys.*/model" "$MOCK_LOG"
+    ! grep -q "send-keys.*/model" "$MOCK_LOG" || false
     echo "$output" | grep -q "Antigravity model changes are restart-only"
 }
 
@@ -616,7 +616,7 @@ MOCK
 
     grep -q "send-keys.*inbox2" "$MOCK_LOG"
     # Codex: Escape escalation is suppressed (avoid interrupting work / human typing)
-    ! grep -q "send-keys.*Escape" "$MOCK_LOG"
+    ! grep -q "send-keys.*Escape" "$MOCK_LOG" || false
     ! grep -q "send-keys.*C-c" "$MOCK_LOG"
 }
 
@@ -632,7 +632,7 @@ MOCK
     [ "$status" -eq 0 ]
 
     grep -q "send-keys.*/new" "$MOCK_LOG"
-    ! grep -q "send-keys.*/clear" "$MOCK_LOG"
+    ! grep -q "send-keys.*/clear" "$MOCK_LOG" || false
     ! grep -q "send-keys.*C-c" "$MOCK_LOG"
 }
 
@@ -659,7 +659,7 @@ MOCK
     [ "$status" -eq 0 ]
 
     grep -q "send-keys.*/new" "$MOCK_LOG"
-    ! grep -q "send-keys.*/clear" "$MOCK_LOG"
+    ! grep -q "send-keys.*/clear" "$MOCK_LOG" || false
     ! grep -q "send-keys.*C-c" "$MOCK_LOG"
 }
 
@@ -754,7 +754,7 @@ PY
     [ "$status" -eq 0 ]
     echo "$output" | grep -q "OK"
 
-    ! grep -q "send-keys.*/new" "$MOCK_LOG"
+    ! grep -q "send-keys.*/new" "$MOCK_LOG" || false
     ! grep -q "send-keys.*/clear" "$MOCK_LOG"
 }
 
@@ -874,7 +874,7 @@ YAML
     grep -q "send-keys.*C-c" "$MOCK_LOG"
     grep -q "send-keys.*copilot --yolo" "$MOCK_LOG"
     # NOT /clear or /new
-    ! grep -q "send-keys.*/clear" "$MOCK_LOG"
+    ! grep -q "send-keys.*/clear" "$MOCK_LOG" || false
     ! grep -q "send-keys.*/new" "$MOCK_LOG"
 }
 
@@ -888,7 +888,7 @@ YAML
     '
     [ "$status" -eq 0 ]
 
-    ! grep -q "send-keys.*/model" "$MOCK_LOG"
+    ! grep -q "send-keys.*/model" "$MOCK_LOG" || false
     echo "$output" | grep -q "not supported on copilot"
 }
 
@@ -943,7 +943,7 @@ YAML
     [ "$status" -eq 0 ]
 
     # Should NOT show display-message path
-    ! echo "$output" | grep -q "DISPLAY"
+    ! echo "$output" | grep -q "DISPLAY" || false
 
     # Should have used send-keys
     grep -q "send-keys.*inbox2" "$MOCK_LOG"
@@ -1287,7 +1287,7 @@ YAML
     [ "$status" -eq 0 ]
 
     echo "$output" | grep -q "cli=codex"
-    ! echo "$output" | grep -q "nudge text still visible"
+    ! echo "$output" | grep -q "nudge text still visible" || false
     [ "$(grep -c "send-keys -t test:0.0 inbox1" "$MOCK_LOG")" -eq 1 ]
 }
 
@@ -1302,7 +1302,7 @@ YAML
     [ "$status" -eq 0 ]
 
     # No send-keys should have occurred
-    ! grep -q "send-keys" "$MOCK_LOG"
+    ! grep -q "send-keys" "$MOCK_LOG" || false
 
     # SKIP message in stderr
     echo "$output" | grep -q "SKIP.*karo"
@@ -1319,7 +1319,7 @@ YAML
     [ "$status" -eq 0 ]
 
     # No send-keys should have occurred
-    ! grep -q "send-keys" "$MOCK_LOG"
+    ! grep -q "send-keys" "$MOCK_LOG" || false
 
     # SKIP message in stderr
     echo "$output" | grep -q "SKIP.*gunshi"
@@ -1354,7 +1354,7 @@ YAML
     # C-u for input clear, then /new — no Escape (function removed)
     grep -q "send-keys.*C-u" "$MOCK_LOG"
     grep -q "send-keys.*/new" "$MOCK_LOG"
-    ! grep -q "send-keys.*/clear" "$MOCK_LOG"
-    ! grep -q "send-keys.*Escape" "$MOCK_LOG"
+    ! grep -q "send-keys.*/clear" "$MOCK_LOG" || false
+    ! grep -q "send-keys.*Escape" "$MOCK_LOG" || false
     ! grep -q "send-keys.*C-c" "$MOCK_LOG"
 }

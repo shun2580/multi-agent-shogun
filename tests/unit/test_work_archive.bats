@@ -314,8 +314,8 @@ SH
   mkdir "$BATS_TEST_TMPDIR/later"
   run bash "$SCRIPT"
   [ "$status" -eq 0 ]
-  ! grep -q 'work_archive' "$R/dashboard.md"
-  ! grep -q 'WORK_ARCHIVE_STATUS' "$R/dashboard.md"
+  ! grep -q 'work_archive' "$R/dashboard.md" || false
+  ! grep -q 'WORK_ARCHIVE_STATUS' "$R/dashboard.md" || false
   grep -q 'work_gc 失敗: x' "$R/dashboard.md"
   [ "$(stat -c %a "$R/dashboard.md")" = 644 ]
 }

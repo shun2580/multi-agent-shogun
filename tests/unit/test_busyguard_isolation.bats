@@ -216,7 +216,7 @@ EOF
         bgi_has_override "$BATS_TEST_DIRNAME/$f"
     done
     # 単に名を挙げるだけの bats は使用者に数えぬ
-    ! bgi_uses_watcher "$BATS_TEST_DIRNAME/test_watcher_supervisor_dedup.bats"
+    ! bgi_uses_watcher "$BATS_TEST_DIRNAME/test_watcher_supervisor_dedup.bats" || false
     ! bgi_uses_watcher "$BATS_TEST_DIRNAME/test_agent_registry.bats"
 }
 
@@ -224,6 +224,6 @@ EOF
     local top="$BATS_TEST_DIRNAME/.."
     [ -f "$top/agent_selfwatch.bats" ]
     bgi_uses_watcher "$top/agent_selfwatch.bats"
-    ! bgi_uses_watcher "$top/test_inbox_write.bats"
+    ! bgi_uses_watcher "$top/test_inbox_write.bats" || false
     ! bgi_uses_watcher "$top/test_resume_auto_heal.bats"
 }

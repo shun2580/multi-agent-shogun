@@ -418,7 +418,7 @@ EOF
     contract 'env | sort'
     emit
     cat "$BLOCKS"
-    ! grep -q 'GITHUB_TOKEN\|GH_TOKEN\|secret-token-value' "$BLOCKS"
+    ! grep -q 'GITHUB_TOKEN\|GH_TOKEN\|secret-token-value' "$BLOCKS" || false
     grep -q "^BASE=$MAIN\$" "$BLOCKS"
     grep -q "^HEAD=$HEADSHA\$" "$BLOCKS"
     grep -q '^HOME=<TMP>/home$' "$BLOCKS"

@@ -211,7 +211,7 @@ print(ms[0].get(sys.argv[2], '') if ms else '')
     [[ "$c" == *"Escape"* ]]
     [[ "$c" == *"殿へ"* ]]
     [ "$(karo_field task_id)" = "busyguard_ashigaru9" ]
-    ! grep -rqF "ZZ_FAKE_SECRET_TOPIC_9f3a" "$WORK/queue" "$WORK/logs" "$WORK/notify.out" "$WORK/driver.log"
+    ! grep -rqF "ZZ_FAKE_SECRET_TOPIC_9f3a" "$WORK/queue" "$WORK/logs" "$WORK/notify.out" "$WORK/driver.log" || false
     ! grep -qiE "topic|token|bearer|password" <<<"$c"
 }
 
@@ -273,7 +273,7 @@ print(ms[0].get(sys.argv[2], '') if ms else '')
     UK_KEEP=1 uk_run 0 "$(offs 46 120)"
     echo "--- notify.out ---"; cat "$WORK/notify.out"
     # 未読が無ければ①は出ない(②の連続60分は別物ゆえ、ここでは①の文面だけを数える)
-    ! grep -q "未読[0-9?]*件が.*分残っている" "$WORK/notify.out"
+    ! grep -q "未読[0-9?]*件が.*分残っている" "$WORK/notify.out" || false
     grep -q "^unread_karo=0$" "$WORK/logs/watcher_busy/ashigaru9.state"
     grep -q "^unread_since=0$" "$WORK/logs/watcher_busy/ashigaru9.state"
 }

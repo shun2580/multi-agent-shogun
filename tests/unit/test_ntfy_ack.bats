@@ -240,8 +240,8 @@ JSON
     run_listener_capture_stderr
     [ -s "$TEST_TMPDIR/listener_stderr.log" ]
     grep -q "ntfy listener started" "$TEST_TMPDIR/listener_stderr.log"
-    ! grep -qF "$DUMMY_TOPIC" "$TEST_TMPDIR/listener_stderr.log"
-    ! grep -qF "$DUMMY_TOKEN" "$TEST_TMPDIR/listener_stderr.log"
+    ! grep -qF "$DUMMY_TOPIC" "$TEST_TMPDIR/listener_stderr.log" || false
+    ! grep -qF "$DUMMY_TOKEN" "$TEST_TMPDIR/listener_stderr.log" || false
     # 認証方式のラベルだけは出る
     grep -q "auth: token" "$TEST_TMPDIR/listener_stderr.log"
 }

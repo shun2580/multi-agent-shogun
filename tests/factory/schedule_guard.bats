@@ -307,7 +307,7 @@ end_loop() {
     export NTFY_TOPIC="topic-should-never-appear"
     healthy_loop 2026-12-06
     SCHEDULE_DAILY_NOW="2026-12-07 09:30" "$GUARD" --check
-    ! grep -rq "topic-should-never-appear" "$SCHEDULE_DAILY_STATE" "$BASE/notices"
+    ! grep -rq "topic-should-never-appear" "$SCHEDULE_DAILY_STATE" "$BASE/notices" || false
     end_loop
 }
 

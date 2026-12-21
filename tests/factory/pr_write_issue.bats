@@ -441,7 +441,7 @@ fixes_refused() {
 }
 
 @test "fixes_pr: pr-write has no copy of the check, it calls summary_gate" {
-    ! grep -q "UniqueKeyLoader\|def fixes_pr_of\|def yaml_block" "$TOOL"
+    ! grep -q "UniqueKeyLoader\|def fixes_pr_of\|def yaml_block" "$TOOL" || false
     grep -q "gate.fixes_problem(body)" "$TOOL"
     grep -q "gate.fixes_problem(body)" "$REPO/scripts/factory/file-contract"
 }

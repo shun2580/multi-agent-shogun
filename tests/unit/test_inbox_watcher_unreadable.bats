@@ -175,7 +175,7 @@ karo_notices() {
     [ "$(ntfy_count)" -eq 1 ]
     grep -q 'queue/inbox/shogun.yaml' "$ROOT/ntfy.out"
     # no content of the inbox goes out
-    ! grep -q 'hello' "$ROOT/ntfy.out"
+    ! grep -q 'hello' "$ROOT/ntfy.out" || false
     [ "$(karo_notices)" -eq 0 ]
     [ ! -s "$ROOT/keys.log" ]
 }

@@ -66,7 +66,7 @@ EOF
   grep -q '12 月 14 日 8:00' "$NTFY_LOG"
   # the short text says "reached" (95% exactly is not "over"), the same sense as the ledger body
   grep -q '95% に達しました' "$NTFY_LOG"
-  ! grep -q '超えました' "$NTFY_LOG"
+  ! grep -q '超えました' "$NTFY_LOG" || false
   grep -q 'LR-BODY:急ぎ: .*12 月 14 日 8:00' "$LR_LOG"
   [ "$(grep -c '^LR-BODY:' "$LR_LOG")" -eq 3 ]
 }

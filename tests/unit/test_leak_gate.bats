@@ -357,7 +357,7 @@ EOF
 
 @test "25) leak_gate.py は python の構文が通り、語の一覧・利用者名・値をファイルに持たぬ" {
     python3 -I -c "import ast,sys; ast.parse(open(sys.argv[1]).read())" "$COMMON_DIR/leak_gate.py"
-    ! grep -q -i -F -- "$USER_NAME" "$COMMON_DIR/leak_gate.py"
+    ! grep -q -i -F -- "$USER_NAME" "$COMMON_DIR/leak_gate.py" || false
     ! grep -q -i -F -- "$HOST_NAME" "$COMMON_DIR/leak_gate.py"
 }
 

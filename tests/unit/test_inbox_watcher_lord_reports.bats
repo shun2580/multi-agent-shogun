@@ -698,7 +698,7 @@ screen_has() { iso_tmux capture-pane -t bgt:0.0 -p | grep -q -F -- "$1"; }
         [ "$(keys_enter)" -eq 1 ]
         [ "$(keys_total)" -eq 3 ]
         [ "$(grep -c -x 'lord_reports を確認' "$WORK/recv.log")" -eq 1 ]
-        ! grep -q 'Enter withheld' "$WORK/ticks.log"
+        ! grep -q 'Enter withheld' "$WORK/ticks.log" || false
     done
 }
 

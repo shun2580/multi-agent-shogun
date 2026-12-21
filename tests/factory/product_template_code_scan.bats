@@ -784,7 +784,7 @@ SH
     grep -q 'vulnerable_code_not_in_execute_path' "$readme"
     grep -q 'vulnerable_code_cannot_be_controlled_by_adversary' "$readme"
     grep -q 'inline_mitigations_already_exist' "$readme"
-    ! grep -q 'one of the five of OpenVEX' "$readme"
+    ! grep -q 'one of the five of OpenVEX' "$readme" || false
     # Semgrep の版を上げる時の e2e のやり直し(内部の旗・timeout は未確認)
     grep -q 'Semgrep image' "$readme"
     grep -q -- '--x-ignore-semgrepignore-files' "$readme"

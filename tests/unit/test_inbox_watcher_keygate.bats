@@ -309,9 +309,9 @@ keys_enter() { grep -c -P '^KEY\t1\t' "$KEYLOG" || true; }
     [ -n "$new_re" ]
     line='⏺ 報告を処理した。approve #8. No messages are unread.'
     printf '%s\n' "$line" | grep -qiE -- "$old_re"
-    ! printf '%s\n' "$line" | grep -qiE -- "$new_re"
+    ! printf '%s\n' "$line" | grep -qiE -- "$new_re" || false
     # C ロケールでも同じ(多バイトの印を括弧式に入れず、選び合わせで書いてあるため)
-    ! printf '%s\n' "$line" | LC_ALL=C grep -qiE -- "$new_re"
+    ! printf '%s\n' "$line" | LC_ALL=C grep -qiE -- "$new_re" || false
     for sel in ' ❯ 1. Yes' '   2. No' '   3. No, and tell Claude' '│ ❯ 1. Yes │' '> 1. Yes' '1. Yes'; do
         printf '%s\n' "$sel" | LC_ALL=C grep -qiE -- "$new_re"
         printf '%s\n' "$sel" | LC_ALL=C.UTF-8 grep -qiE -- "$new_re"
@@ -758,7 +758,7 @@ ncount() { grep -c . "$WORK/notify.out" || true; }
     grep -q "ashigaru9" "$WORK/notify.out"
     grep -q "subtask_999_A" "$WORK/notify.out"
     grep -q "確認画面" "$WORK/notify.out"
-    ! grep -rqF "ZZ_FAKE_SECRET_TOPIC_77c1" "$WORK/notify.out" "$WORK/snippet.log" "$WORK/logs"
+    ! grep -rqF "ZZ_FAKE_SECRET_TOPIC_77c1" "$WORK/notify.out" "$WORK/snippet.log" "$WORK/logs" || false
     ! grep -qiE "topic|token|bearer|password" "$WORK/notify.out"
 }
 
@@ -828,7 +828,7 @@ ncount() { grep -c . "$WORK/notify.out" || true; }
     # cmd_268: ①が30分前に殿へ出した止まりでは、60分の②は重ねて出さぬ(殿への ⏳ は1通のまま)
     tick_run 2 "3600"
     [ "$(ncount)" -eq 1 ]
-    ! grep -q "働き中のまま.*連続" "$WORK/notify.out"
+    ! grep -q "働き中のまま.*連続" "$WORK/notify.out" || false
     # 未読が無ければ②は従来どおり60分で出る(文面は『働き中のまま』)
     : > "$WORK/notify.out"; rm -f "$WORK/logs/watcher_busy/ashigaru9.state"
     tick_run 0 "0 600 1200 1800 2400 3000 3599"
@@ -853,7 +853,7 @@ ncount() { grep -c . "$WORK/notify.out" || true; }
     grep -q "ashigaru9" "$WORK/notify.out"
     grep -q "subtask_999_A" "$WORK/notify.out"
     grep -q "未読3件" "$WORK/notify.out"
-    ! grep -qiE "topic|token|bearer|password" "$WORK/notify.out"
+    ! grep -qiE "topic|token|bearer|password" "$WORK/notify.out" || false
     tick_run 3 "5399"
     [ "$(ncount)" -eq 1 ]
     tick_run 3 "5400"
@@ -1026,7 +1026,7 @@ VARY_ENV=(KG_DUMMY=1)
     echo "--- notify.out ---"; cat "$WORK/notify.out"
     [ "$(ncount)" -eq 1 ]
     grep -q "^confirm_since=$NBASE$" "$WORK/logs/watcher_busy/ashigaru9.state"
-    ! grep -q "^confirm_notified=0$" "$WORK/logs/watcher_busy/ashigaru9.state"
+    ! grep -q "^confirm_notified=0$" "$WORK/logs/watcher_busy/ashigaru9.state" || false
     start_pane idle
     tick_run 0 "350"
     [ "$(ncount)" -eq 2 ]
@@ -1204,7 +1204,7 @@ EOF
     # 落ちていない(TICKS_DONE は tick_run が確認済み)
     [ "$(grep -c '\[NOTIFY-FAIL\]' "$WORK/snippet.log")" -eq 1 ]
     grep -q "\[NOTIFY-FAIL\] kind=confirm agent=ashigaru9 rc=3" "$WORK/snippet.log"
-    ! grep -q "\[NOTIFY-OK\]" "$WORK/snippet.log"
+    ! grep -q "\[NOTIFY-OK\]" "$WORK/snippet.log" || false
     # 失敗は『送れた』と記帳されない(次の周期で再試行される)
     grep -q "^confirm_notified=0$" "$WORK/logs/watcher_busy/ashigaru9.state"
     # 300秒後に再試行(もう1回 FAIL)
@@ -1215,7 +1215,7 @@ EOF
     # 直った(成功する差替)→ [NOTIFY-OK] rc=0 を記録し、送れたと記帳
     tick_run 0 "602" BUSYGUARD_CONFIRM_GRACE_MIN=0
     grep -q "\[NOTIFY-OK\] kind=confirm agent=ashigaru9 rc=0" "$WORK/snippet.log"
-    ! grep -q "^confirm_notified=0$" "$WORK/logs/watcher_busy/ashigaru9.state"
+    ! grep -q "^confirm_notified=0$" "$WORK/logs/watcher_busy/ashigaru9.state" || false
     [ "$(ncount)" -eq 1 ]
 }
 
@@ -1235,9 +1235,9 @@ EOF
         tick_run 0 "0" KG_NOTIFY_CMD="$WORK/notify_err.sh" NTFY_TOPIC=ZZ_FAKE_SECRET_TOPIC_77c1 BUSYGUARD_CONFIRM_GRACE_MIN=0
         echo "case=$reason: $(grep '\[NOTIFY-FAIL\]' "$WORK/snippet.log")"
         grep -q "\[NOTIFY-FAIL\] kind=confirm agent=ashigaru9 rc=1 reason=$reason " "$WORK/snippet.log"
-        ! grep -q "zz_path" "$WORK/snippet.log"
-        ! grep -q "ZZ_FAKE_SECRET_TOPIC_77c1" "$WORK/snippet.log"
-        ! grep -rqF "ZZ_FAKE_SECRET_TOPIC_77c1" "$WORK/logs"
+        ! grep -q "zz_path" "$WORK/snippet.log" || false
+        ! grep -q "ZZ_FAKE_SECRET_TOPIC_77c1" "$WORK/snippet.log" || false
+        ! grep -rqF "ZZ_FAKE_SECRET_TOPIC_77c1" "$WORK/logs" || false
     done
 }
 
@@ -1268,7 +1268,7 @@ EOF
     local r="$BATS_FILE_TMPDIR/matrix/new_idle_present_startup-prompt.recv"
     echo "--- recv ---"; cat "$r"
     grep -qxF -- "$want" "$r"
-    ! grep -qi 'Keep working' "$r"
+    ! grep -qi 'Keep working' "$r" || false
     # (3) 回復の文の字は 1 か所(旧い 330 字の文は scripts/ lib/ のどこにも残らぬ)
     local left
     left=$(grep -rn 'Keep working until done' "$SCRIPT_DIR/scripts" "$SCRIPT_DIR/lib" | grep -vE ':[0-9]+:[[:space:]]*#' || true)   # コメント(経緯の注)は除く

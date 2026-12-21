@@ -237,7 +237,7 @@ PY
   from_pull="$(field_of output)"
   run --separate-stderr python3 "$TOOL" --body-file="$CASE/body.txt" --contract-file="$CASE/issue.md" --contract-issue=5 --pr-number=7
   [ "$(field_of output)" -eq "$from_pull" ]
-  ! grep -qv -e ' api --method GET repos/fake-owner/fake-repo/' "$CASE/gh.log"
+  ! grep -qv -e ' api --method GET repos/fake-owner/fake-repo/' "$CASE/gh.log" || false
   [ "$(wc -l < "$CASE/gh.log")" -eq 2 ]
 }
 

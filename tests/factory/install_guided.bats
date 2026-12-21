@@ -216,7 +216,7 @@ no_sudo_typed() { ! grep -q '^sudo ' "$LOG"; }
   run bash -c "printf 'n\n' | '$IG' run '$EXP' --result '$RES'"
   [ "$status" -eq 2 ]
   grep -q 'kb answer=\[n\]' "$LOG"
-  ! grep -q 'answer=\[y\]' "$LOG"
+  ! grep -q 'answer=\[y\]' "$LOG" || false
   # and the source has no way to type an answer
   ! grep -nE "yes \||echo y|printf 'y|input\(|stdin=subprocess\.PIPE|\.communicate\(input" "$IG"
 }
@@ -459,7 +459,7 @@ one_line_of() { printf '%s\n' "$output" | grep -m1 '^  cd ' | sed 's/^  //'; }
   run bash -c "$line --result '$RES' <<<y"
   [ "$status" -ne 0 ]
   [[ "$output" == *"FAILED"* || "$output" == *"WARNING"* || "$output" == *"失敗"* ]]
-  ! grep -qE '^(sudo|started|kb|sr)' "$LOG"
+  ! grep -qE '^(sudo|started|kb|sr)' "$LOG" || false
   [ ! -e "$RES" ]
 }
 
@@ -467,7 +467,7 @@ one_line_of() { printf '%s\n' "$output" | grep -m1 '^  cd ' | sed 's/^  //'; }
   prepare_add
   line="$(one_line_of)"
   sed -i '0,/format: 1/s//format: 2/' "$IG"
-  ! cmp -s "$IG" "$TOOL_SRC"
+  ! cmp -s "$IG" "$TOOL_SRC" || false
   run bash -c "$line --result '$RES' </dev/null"
   [ "$status" -ne 0 ]
   ! grep -qE '^(sudo|started|kb|sr)' "$LOG"

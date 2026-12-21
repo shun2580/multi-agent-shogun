@@ -438,7 +438,7 @@ EOF
     [ "$late_sha" != "$reviewed" ]
     # the remote holds the reviewed commit, not the one added during the push
     [ "$(remote_tip)" = "$reviewed" ]
-    ! git -C "$BARE" cat-file -e "$late_sha^{commit}" 2>/dev/null
+    ! git -C "$BARE" cat-file -e "$late_sha^{commit}" 2>/dev/null || false
     [ "$(tracking_tip)" = "$reviewed" ]
     [[ "$output" != *"docs: slip in during the push"* ]]
     [[ "$output" != *"guard hit:"* ]]

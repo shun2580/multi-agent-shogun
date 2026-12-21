@@ -463,15 +463,15 @@ EOF
     local body
     body="$(awk '/^_st_[a-z_]*\(\) *\{/,/^}/' "$WATCHER")"
     [ -n "$body" ]
-    ! grep -q "send-keys" <<<"$body"
+    ! grep -q "send-keys" <<<"$body" || false
     grep -q "inbox_write.sh" <<<"$body"
 }
 
 @test "T-ST-K2: 1段目の from は本人以外(inbox_watcher)で REJECT されない・type は report_received でない(info)" {
     st_run "$(steps 0 60 1200)" ST_SCHED="0:1"
     grep -q "from: inbox_watcher" "$WORK/queue/inbox/ashigaru9.yaml"
-    ! grep -q "from: ashigaru9" "$WORK/queue/inbox/ashigaru9.yaml"
-    ! grep -q "type: report_received" "$WORK/queue/inbox/ashigaru9.yaml"
+    ! grep -q "from: ashigaru9" "$WORK/queue/inbox/ashigaru9.yaml" || false
+    ! grep -q "type: report_received" "$WORK/queue/inbox/ashigaru9.yaml" || false
     ! grep -q "REJECTED" "$WORK/driver.log"
 }
 
@@ -541,8 +541,8 @@ c_cycle() {
     c_cycle inbox_watcher
     echo "--- driver.log (抜粋) ---"; grep -E "Phase|Sending /clear|STALLED" "$WORK/driver.log" | head
     echo "--- recv.log ---"; recv
-    ! recv | grep -qx "/clear"
-    ! grep -q "Sending /clear" "$WORK/driver.log"
+    ! recv | grep -qx "/clear" || false
+    ! grep -q "Sending /clear" "$WORK/driver.log" || false
     grep -q "\[STALLED-TASK\].*phase3-withheld" "$WORK/driver.log"
 }
 
@@ -630,7 +630,7 @@ EOF
 }
 
 @test "T-ST-W3: 秘匿値を書いていない(候補の見張り役・試験に ntfy の topic を含む URL・鍵の値が無い。値の置場は読まない)" {
-    ! grep -qiE 'ntfy\.sh/[A-Za-z0-9_-]{8,}' "$WATCHER" "$BATS_TEST_FILENAME"
+    ! grep -qiE 'ntfy\.sh/[A-Za-z0-9_-]{8,}' "$WATCHER" "$BATS_TEST_FILENAME" || false
     ! grep -qE 'NTFY_TOPIC''=[^ ]' "$WATCHER" "$BATS_TEST_FILENAME"
 }
 

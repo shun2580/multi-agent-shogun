@@ -104,6 +104,6 @@ EOF
   val=$(completed_value "$archived")
   [[ "$val" =~ $TS_RE ]]
   # 本体には残らず、他のブロックは無変更
-  ! grep -q 'cmd_950' "$body"
+  ! grep -q 'cmd_950' "$body" || false
   grep -q '^- id: cmd_951$' "$body"
 }

@@ -48,8 +48,8 @@ block_of() {
   [ -f "$archive" ]
   grep -q '^- id: cmd_002$' "$archive"
   grep -q '^  status: done$' "$archive"
-  ! grep -q 'status: in_progress' "$archive"
-  ! grep -q '^- id: cmd_002$' "$BODY"
+  ! grep -q 'status: in_progress' "$archive" || false
+  ! grep -q '^- id: cmd_002$' "$BODY" || false
   # 本文中の "status: pending" 文字列(インデント4)は書換対象外
   grep -q '^    status: pending と書いてあっても' "$archive"
 }
@@ -68,7 +68,7 @@ block_of() {
   run bash "$SCRIPT_PATH" cmd cmd_003
   [ "$status" -eq 0 ]
   [ -f "$DONE_ROOT/queue/archive/cmds/cmd_003.yaml" ]
-  ! grep -q 'cmd_003' "$BODY"
+  ! grep -q 'cmd_003' "$BODY" || false
   for id in cmd_001 cmd_002; do
     diff <(block_of "$id" "$BATS_TEST_TMPDIR/body.orig") <(block_of "$id" "$BODY")
   done
@@ -133,7 +133,7 @@ EOF
   run bash "$SCRIPT_PATH" report "$report"
   [ "$status" -eq 0 ]
   grep -q '^  status: done$' "$report"
-  ! grep -q 'in_progress' "$report"
+  ! grep -q 'in_progress' "$report" || false
   # archiveは書換前(in_progress)のスナップショット
   archived=$(ls "$DONE_ROOT/queue/reports/archive/"ashigaru9_report_*.yaml)
   [ -f "$archived" ]
@@ -192,8 +192,8 @@ YAML
     [ "$status" -eq 0 ]
     archive="$DONE_ROOT/queue/archive/cmds/cmd_t215.yaml"
     grep -qx "  status: $st" "$archive"
-    ! grep -qx '  status: done' "$archive"
-    ! grep -q '^- id: cmd_t215$' "$BODY"
+    ! grep -qx '  status: done' "$archive" || false
+    ! grep -q '^- id: cmd_t215$' "$BODY" || false
     [[ "$output" == *"(本体から除去済み"* ]]
     [[ "$output" == *"status 保持: $st"* ]]
     rm -f "$archive"
@@ -237,7 +237,7 @@ YAML
   [ "$status" -eq 0 ]
   archive="$DONE_ROOT/queue/archive/cmds/cmd_t215.yaml"
   grep -qx '  status: done' "$archive"
-  ! grep -q '^  status: in_progress' "$archive"
+  ! grep -q '^  status: in_progress' "$archive" || false
   # 本文中の文字列は無変更
   grep -qx '    status: done_with_caveat と書いてあっても無関係' "$archive"
   grep -qx '      status: cancelled' "$archive"
@@ -295,7 +295,7 @@ YAML
   run bash "$SCRIPT_PATH" report "$report"
   [ "$status" -eq 0 ]
   grep -qx '  status: done' "$report"
-  ! grep -q blocked "$report"
+  ! grep -q blocked "$report" || false
   [[ "$output" == *"(status: done)"* ]]
 }
 
@@ -317,8 +317,8 @@ YAML
     [ "$status" -eq 0 ]
     archive="$DONE_ROOT/queue/archive/cmds/cmd_t215.yaml"
     grep -qx "  status: $st" "$archive"
-    ! grep -qx '  status: done' "$archive"
-    ! grep -q '^- id: cmd_t215$' "$BODY"
+    ! grep -qx '  status: done' "$archive" || false
+    ! grep -q '^- id: cmd_t215$' "$BODY" || false
     [[ "$output" == *"status 保持: $st"* ]]
     rm -f "$archive"
   done
@@ -384,7 +384,7 @@ YAML
     grep -qx '  waiting_on: cmd_other' "$archive"
     [[ "$output" == *"(本体から除去済み)"* ]]
     [[ "$output" != *"status 保持"* ]]
-    ! grep -q '^- id: cmd_t403$' "$BODY"
+    ! grep -q '^- id: cmd_t403$' "$BODY" || false
     grep -q '^- id: cmd_other$' "$BODY"
     grep -qx '  waiting_on: 別の cmd' "$BODY"
     rm -f "$archive"

@@ -167,7 +167,7 @@ curls() { if [ -f "$BASE/curl_calls" ]; then wc -l < "$BASE/curl_calls" | tr -d 
     grep -q "kind: result" "$LORD_REPORTS_FILE"
     grep -q "2027-03-18" "$LORD_REPORTS_FILE"
     grep -qx " *頼むこと: なし(エージェント側が版を上げて例外を外せるかを確かめます)" "$LORD_REPORTS_FILE"
-    ! grep -q "陣が" "$LORD_REPORTS_FILE"
+    ! grep -q "陣が" "$LORD_REPORTS_FILE" || false
     run "$TOOL"
     [ "$status" -eq 0 ]
     [ "$(entries)" = "1" ]
@@ -208,7 +208,7 @@ curls() { if [ -f "$BASE/curl_calls" ]; then wc -l < "$BASE/curl_calls" | tr -d 
     [ "$(entries)" = "1" ]
     grep -q "2027-03-18 に期限を迎えます" "$LORD_REPORTS_FILE"
     grep -qx " *頼むこと: なし(エージェント側が確かめ直して、版を上げるか例外を書き直します)" "$LORD_REPORTS_FILE"
-    ! grep -q "陣が" "$LORD_REPORTS_FILE"
+    ! grep -q "陣が" "$LORD_REPORTS_FILE" || false
     IMAGE_WATCH_NOW="2027-03-10T00:00:00Z" run "$TOOL"
     IMAGE_WATCH_NOW="2027-03-20T00:00:00Z" run "$TOOL"
     [ "$(entries)" = "1" ]
@@ -225,7 +225,7 @@ curls() { if [ -f "$BASE/curl_calls" ]; then wc -l < "$BASE/curl_calls" | tr -d 
     [ "$status" -eq 1 ]
     grep -q "期限を過ぎました" "$LORD_REPORTS_FILE"
     grep -qx " *頼むこと: なし(エージェント側が確かめ直して、版を上げるか例外を書き直します)" "$LORD_REPORTS_FILE"
-    ! grep -q "陣が" "$LORD_REPORTS_FILE"
+    ! grep -q "陣が" "$LORD_REPORTS_FILE" || false
     [ "$(entries)" = "2" ]
 }
 
@@ -239,7 +239,7 @@ curls() { if [ -f "$BASE/curl_calls" ]; then wc -l < "$BASE/curl_calls" | tr -d 
     [ "$(entries)" = "1" ]
     grep -q "読めない物がありました: Docker Hub の library/mysql。" "$LORD_REPORTS_FILE"
     grep -qx " *頼むこと: なし(エージェント側が訳を調べます)" "$LORD_REPORTS_FILE"
-    ! grep -q "陣が" "$LORD_REPORTS_FILE"
+    ! grep -q "陣が" "$LORD_REPORTS_FILE" || false
     run "$TOOL"
     [ "$status" -eq 1 ]
     [ "$(entries)" = "1" ]
@@ -335,7 +335,7 @@ EOF
     [ "$(entries)" = "1" ]
     grep -q "固定した版が、製品の file に見つかりません" "$LORD_REPORTS_FILE"
     grep -qx " *頼むこと: なし(エージェント側が固定と例外の食い違いを調べます)" "$LORD_REPORTS_FILE"
-    ! grep -q "陣が" "$LORD_REPORTS_FILE"
+    ! grep -q "陣が" "$LORD_REPORTS_FILE" || false
     [ "$(curls)" = "0" ]
 }
 
@@ -347,7 +347,7 @@ EOF
     [ "$(entries)" = "1" ]
     grep -q "Docker Hub の外にある" "$LORD_REPORTS_FILE"
     grep -qx " *頼むこと: なし(エージェント側が版を手で確かめます)" "$LORD_REPORTS_FILE"
-    ! grep -q "陣が" "$LORD_REPORTS_FILE"
+    ! grep -q "陣が" "$LORD_REPORTS_FILE" || false
     [ "$(curls)" = "0" ]
 }
 
@@ -365,7 +365,7 @@ EOF
     run "$TOOL"
     [ "$status" -eq 1 ]
     [ "$(curls)" = "1" ]
-    ! grep -v '^https://hub.docker.com/v2/repositories/' "$BASE/curl_calls"
+    ! grep -v '^https://hub.docker.com/v2/repositories/' "$BASE/curl_calls" || false
     grep -q '^\["-q", "-sS", "--proto", "=https"' "$BASE/curl_args"
     ! grep -q '"-L"\|--location' "$BASE/curl_args"
 }
@@ -517,7 +517,7 @@ T1="2026-12-18T04:38:00Z"
     [ "$(entries)" = "1" ]
     grep -q "slot-api のコードの検査の例外 9 件が、2027-03-18 に期限を迎えます(残り 14 日以内)。" "$LORD_REPORTS_FILE"
     grep -qx " *頼むこと: なし(エージェント側が確かめ直して、コードを直すか例外を書き直します)" "$LORD_REPORTS_FILE"
-    ! grep -q "陣" "$LORD_REPORTS_FILE"
+    ! grep -q "陣" "$LORD_REPORTS_FILE" || false
     IMAGE_WATCH_NOW="2027-03-10T00:00:00Z" run "$TOOL"
     IMAGE_WATCH_NOW="2027-03-20T00:00:00Z" run "$TOOL"
     [ "$status" -eq 0 ]

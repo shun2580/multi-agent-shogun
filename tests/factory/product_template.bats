@@ -777,8 +777,8 @@ PY
     [ "$status" -eq 0 ]
     cat "$BATS_TEST_TMPDIR/grype.log"
     [ "$(grep -c -- ' --vex ' "$BATS_TEST_TMPDIR/grype.log")" -eq 1 ]
-    ! grep -q -- '--fail-on' "$BATS_TEST_TMPDIR/grype.log"
-    ! grep -q -- '--vex-add' "$BATS_TEST_TMPDIR/grype.log"
+    ! grep -q -- '--fail-on' "$BATS_TEST_TMPDIR/grype.log" || false
+    ! grep -q -- '--vex-add' "$BATS_TEST_TMPDIR/grype.log" || false
     cmp "$work/.github/image-scan.openvex.json" "$BATS_TEST_TMPDIR/grype.log.vex"
 }
 

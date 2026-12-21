@@ -304,7 +304,7 @@ teardown() {
     '
     [ "$status" -eq 0 ]
     echo "$output" | grep -q "\[SKIP\] Agent is busy — /clear deferred"
-    ! grep -q "send-keys.*/new" "$MOCK_LOG"
+    ! grep -q "send-keys.*/new" "$MOCK_LOG" || false
     ! grep -q "send-keys.*/clear" "$MOCK_LOG"
 }
 

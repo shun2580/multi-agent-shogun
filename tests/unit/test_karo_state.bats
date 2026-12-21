@@ -77,7 +77,7 @@ EOF
   run bash "$SCRIPT" write
   [ "$status" -eq 0 ]
   grep -q '^- id: cmd_x1$' "$STATE"
-  ! grep -q 'cmd_x2' "$STATE"
+  ! grep -q 'cmd_x2' "$STATE" || false
   grep -q 'task: subtask_x1a' "$STATE"
   grep -q 'result: 未' "$STATE"
 }

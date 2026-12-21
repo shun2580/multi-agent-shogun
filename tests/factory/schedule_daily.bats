@@ -330,7 +330,7 @@ ran() { cat "$BASE/runs" 2>/dev/null | tr '\n' ';'; }
     export NTFY_TOPIC="topic-should-never-appear"
     registry_of peak:13:30
     SCHEDULE_DAILY_NOW="2026-12-07 13:30" "$TOOL" --tick
-    ! grep -rq "topic-should-never-appear" "$SCHEDULE_DAILY_STATE"
+    ! grep -rq "topic-should-never-appear" "$SCHEDULE_DAILY_STATE" || false
     ! grep -rq "example-owner" "$SCHEDULE_DAILY_STATE"
 }
 

@@ -130,7 +130,7 @@ notices()  {
     [ "$status" -eq 0 ]
     [[ "$output" == *"[CLEAR-RESEND] agent=ashigaru9 held=90s"* ]]
     [ "$(sent /clear)" -eq 1 ]
-    ! pending clear
+    ! pending clear || false
     # the normal follow-up of a sent /clear still happens
     grep -q 'auto-recovery' "$ROOT/queue/inbox/ashigaru9.yaml"
     # the agent reads that message; nothing is left to resend
@@ -318,7 +318,7 @@ notices()  {
     cycle 0
     [ "$(sent /clear)" -eq 0 ]
     [ "$(sent '/model opus')" -eq 0 ]
-    ! pending clear
+    ! pending clear || false
     ! pending model
 }
 
@@ -377,7 +377,7 @@ notices()  {
     # the wait is over: the /clear goes out first, and wake-ups work again afterwards
     cycle 330
     [ "$(sent /clear)" -eq 1 ]
-    ! pending clear
+    ! pending clear || false
     : > "$KEYS"
     screen_idle
     touch "$ROOT/flags/shogun_idle_ashigaru9"

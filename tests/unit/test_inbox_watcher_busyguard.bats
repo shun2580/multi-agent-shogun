@@ -230,10 +230,10 @@ recv() { cat "$WORK/recv.log"; }
     echo "--- driver.log (抜粋) ---"; grep -E "BUSY-DETERMINATION|stale busy|forcing idle|Phase|SEND-KEYS|BUSY-GUARD|but agent is busy" "$WORK/driver.log" | head -30
     echo "--- recv.log ---"; recv
     [[ "$output" == *"DRIVER_DONE"* ]]
-    ! grep -q "stale busy recovery" "$WORK/driver.log"
-    ! grep -q "forcing idle flag" "$WORK/driver.log"
-    ! grep -q "ESCALATION Phase 3: Agent" "$WORK/driver.log"
-    ! grep -q "Sending /clear" "$WORK/driver.log"
+    ! grep -q "stale busy recovery" "$WORK/driver.log" || false
+    ! grep -q "forcing idle flag" "$WORK/driver.log" || false
+    ! grep -q "ESCALATION Phase 3: Agent" "$WORK/driver.log" || false
+    ! grep -q "Sending /clear" "$WORK/driver.log" || false
     # 偽ペインは何も受け取っていない(/clear も nudge も)
     [ ! -s "$WORK/recv.log" ]
     # watcher は idleフラグを強制作成していない
@@ -249,7 +249,7 @@ recv() { cat "$WORK/recv.log"; }
     echo "--- recv.log ---"; recv
     [[ "$output" == *"DRIVER_DONE"* ]]
     grep -q "Phase 3 withheld" "$WORK/driver.log"
-    ! grep -q "Sending /clear" "$WORK/driver.log"
+    ! grep -q "Sending /clear" "$WORK/driver.log" || false
     [ ! -s "$WORK/recv.log" ]
 }
 
@@ -292,7 +292,7 @@ recv() { cat "$WORK/recv.log"; }
     run_driver CYC_AGE=7200 CYC_CTX=1 CYC_INJECT=1 CYC_OFFSETS="0 600 3600 7200"
     grep -q "read: false" "$WORK/queue/inbox/ashigaru9.yaml"
     [[ "$output" == *"DRIVER_DONE"* ]]
-    ! grep -q "Sending /clear" "$WORK/driver.log"
+    ! grep -q "Sending /clear" "$WORK/driver.log" || false
     [ ! -s "$WORK/recv.log" ]
 }
 
@@ -303,7 +303,7 @@ recv() { cat "$WORK/recv.log"; }
     run_driver CYC_AGE=0 CYC_CTX=0
     echo "--- driver.log (抜粋) ---"; grep -E "BUSY-GUARD|CONTEXT-RESET|SEND-KEYS" "$WORK/driver.log" | head
     grep -q "context reset withheld" "$WORK/driver.log"
-    ! grep -q "Sending /clear before task_assigned" "$WORK/driver.log"
+    ! grep -q "Sending /clear before task_assigned" "$WORK/driver.log" || false
     # /clear は届かない(従来どおり届く短い nudge "inbox1" は非破壊ゆえ許す)
     ! recv | grep -qx "/clear"
 }
@@ -382,7 +382,7 @@ print(ms[0].get(sys.argv[2], '') if ms else '')
     grep -q "60分" "$WORK/notify.out"
     grep -q "未読" "$WORK/notify.out"
     grep -q "家老へ inbox で知らせて30分" "$WORK/notify.out"
-    ! grep -q "Sending /clear" "$WORK/driver.log"
+    ! grep -q "Sending /clear" "$WORK/driver.log" || false
     [ ! -s "$WORK/recv.log" ]
 }
 
@@ -460,8 +460,8 @@ print(ms[0].get(sys.argv[2], '') if ms else '')
     [ "$(notify_count)" -ge 1 ]
     # 家老の inbox(本物の経路で書かれる)・状態ファイル・ログ・写しのどこにも漏れぬ
     [ "$(karo_notice_count)" -eq 1 ]
-    ! grep -rqF "$fake" "$WORK/notify.out" "$WORK/driver.log" "$WORK/logs" "$WORK/queue"
-    ! grep -qiE "topic|token|bearer|password" "$WORK/notify.out"
+    ! grep -rqF "$fake" "$WORK/notify.out" "$WORK/driver.log" "$WORK/logs" "$WORK/queue" || false
+    ! grep -qiE "topic|token|bearer|password" "$WORK/notify.out" || false
     ! grep -qiE "topic|token|bearer|password" <<<"$(karo_field content)"
 }
 
@@ -477,7 +477,7 @@ print(ms[0].get(sys.argv[2], '') if ms else '')
     grep -q "30分" "$WORK/notify.out"
     grep -q "stage1-FAIL" "$WORK/driver.log"
     # 1段目が成り立たなかったので「家老へ知らせて」の文言は付かず、家老の inbox も無い
-    ! grep -q "家老へ inbox で知らせて" "$WORK/notify.out"
+    ! grep -q "家老へ inbox で知らせて" "$WORK/notify.out" || false
     [ ! -f "$WORK/queue/inbox/karo.yaml" ]
 }
 
@@ -528,7 +528,7 @@ confirm_screen() {
         if [ "$m" = confirm ]; then
             confirm_screen
         else
-            ! confirm_screen
+            ! confirm_screen || false
         fi
         iso_tmux send-keys -t bgt:0.0 C-d C-d 2>/dev/null || true
         local i
@@ -553,7 +553,7 @@ print_cfg() {
 
 @test "T-BG-S1: settings に busy_guard 鍵が無ければ既定(30/60/60)、あればその値(誤記は既定に戻る)" {
     sed -i '/^busy_guard:/,/^[a-z_]*:/{/^busy_guard:/d;/^  /d}' "$WORK/config/settings.yaml"
-    ! grep -q "^busy_guard:" "$WORK/config/settings.yaml"
+    ! grep -q "^busy_guard:" "$WORK/config/settings.yaml" || false
     print_cfg
     [ "$status" -eq 0 ]
     [ "$output" = "30 60 60" ]
@@ -588,10 +588,10 @@ EOF
     [ -s "$OLD_WATCHER" ]
     bash -n "$OLD_WATCHER"
     # 本番 .sh は旧版そのものではない(直した版が入っている)・構文が通る
-    ! cmp -s "$OLD_WATCHER" "$SCRIPT_DIR/scripts/inbox_watcher.sh"
+    ! cmp -s "$OLD_WATCHER" "$SCRIPT_DIR/scripts/inbox_watcher.sh" || false
     bash -n "$SCRIPT_DIR/scripts/inbox_watcher.sh"
     # 直した版の目印(旧版には無く、本番 .sh にある): 送信口 wk_send_keys と画面の分類 wk_screen_class
-    ! grep -q '^wk_send_keys()' "$OLD_WATCHER"
+    ! grep -q '^wk_send_keys()' "$OLD_WATCHER" || false
     grep -q '^wk_send_keys()' "$SCRIPT_DIR/scripts/inbox_watcher.sh"
     grep -q 'wk_screen_class' "$SCRIPT_DIR/scripts/inbox_watcher.sh"
     # 差替で .new が消えた(二重化していない)

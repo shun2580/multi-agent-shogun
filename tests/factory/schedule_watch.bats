@@ -892,7 +892,7 @@ MARKS() { echo "$SHOGUN_SCHEDULE_WATCH_ROOT/logs/schedule_daily/red_ledger_sent"
     grep -q "【赤】" "$FAKE_NTFY_LOG"
     grep -q "2026-12-06 12:00 日本時間" "$FAKE_NTFY_LOG"
     grep -q "https://github.com/example-owner/demo-app/actions/runs/203" "$FAKE_NTFY_LOG"
-    ! grep -q "RED" "$FAKE_NTFY_LOG"
+    ! grep -q "RED" "$FAKE_NTFY_LOG" || false
     [ -s "$(MARKS)" ]
 }
 
@@ -1012,8 +1012,8 @@ PY
     [ "$status" -eq 1 ]
     [ "$(lr_count)" -eq 1 ]
     grep -q "2026-12-06 12:00 日本時間" "$FAKE_LR_BODIES"
-    ! grep -q "2026-12-09" "$FAKE_LR_BODIES"
-    ! grep -q "2026-12-09" "$FAKE_NTFY_LOG"
+    ! grep -q "2026-12-09" "$FAKE_LR_BODIES" || false
+    ! grep -q "2026-12-09" "$FAKE_NTFY_LOG" || false
     grep -q "2026-12-06 12:00 日本時間" "$FAKE_NTFY_LOG"
 }
 
@@ -1268,7 +1268,7 @@ entries_in_ledger() { grep -c '^- id: lr_' "$LORD_REPORTS_FILE" 2>/dev/null || e
     set_workflow_file $'on:\n  push:\n'
     set_expected 'schedule_expected: true'
     run "$TOOL"
-    ! grep -q "ledger append FAILED" "$(LOG)"
+    ! grep -q "ledger append FAILED" "$(LOG)" || false
     [ "$(entries_in_ledger)" -eq 6 ]
     grep -q "cmd: cmd_457" "$LORD_REPORTS_FILE"
     grep -q "kind: result" "$LORD_REPORTS_FILE"
@@ -1494,7 +1494,7 @@ PY
     run "$TOOL" --project pubtool
     [ "$status" -eq 1 ]
     grep -q "HTTP 502" "$FAKE_NTFY_LOG"
-    ! grep -q "ghs_FAKETOKEN" "$FAKE_NTFY_LOG" "$(LOG)"
+    ! grep -q "ghs_FAKETOKEN" "$FAKE_NTFY_LOG" "$(LOG)" || false
     [ "$(lr_count)" -eq 0 ]
 }
 
@@ -1653,6 +1653,6 @@ YAML
     public_and_ledger_on
     scenario pubtool red:failure
     run "$TOOL" --project pubtool
-    ! grep -rq "ghs_SECRETTOKENVALUE\|SECRET_TOPIC_VALUE_xyz" "$BASE/root" "$FAKE_NTFY_LOG" "$FAKE_LR_BODIES" "$FAKE_CURL_LOG"
+    ! grep -rq "ghs_SECRETTOKENVALUE\|SECRET_TOPIC_VALUE_xyz" "$BASE/root" "$FAKE_NTFY_LOG" "$FAKE_LR_BODIES" "$FAKE_CURL_LOG" || false
     ! echo "$output" | grep -q "ghs_SECRETTOKENVALUE\|SECRET_TOPIC_VALUE_xyz"
 }

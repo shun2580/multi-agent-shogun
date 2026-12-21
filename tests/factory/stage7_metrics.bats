@@ -1793,7 +1793,7 @@ d[R+"pulls/6/files"] = [{"filename": "docs/guide.md", "status": "modified"}]'
     [ "$(cat_field '["use"]')" = "dark" ]
     [ "$(cat_field '["source"]')" = "ledger" ]
     [ "$(cat_field '["rules_commit"]')" = "$at" ]
-    ! grep -q 'pulls/6/files' "$FAKE_GH_LOG"
+    ! grep -q 'pulls/6/files' "$FAKE_GH_LOG" || false
     # the commit of the ledger is shown, not the commit of the time of the merge
     later="$(rules_commit "2026-01-05T10:50:00+09:00" "$(rules_b)")"
     push_main

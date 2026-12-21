@@ -109,8 +109,8 @@ ntfy_count() { grep -c . "$ROOT/ntfy.out" || true; }
 }
 
 @test "T-FZ-02: the fixture holds no local path and no user name" {
-    ! grep -aF -e "$HOME" -e "$(id -un)" "$FIXTURE"
-    ! grep -aF -e "$(basename "$PROJECT_ROOT")" "$FIXTURE"
+    ! grep -aF -e "$HOME" -e "$(id -un)" "$FIXTURE" || false
+    ! grep -aF -e "$(basename "$PROJECT_ROOT")" "$FIXTURE" || false
     grep -aq '~/projects/example' "$FIXTURE"
 }
 
@@ -261,7 +261,7 @@ assert 'queue/inbox/ashigaru4.yaml (mark read:tr' in m, m
     tick 3000
     [[ "$output" != *"[FROZEN-SCREEN]"* ]]
     [ "$(frozen_notices)" -eq 0 ]
-    ! grep -q '^fz_' "$ROOT/state/ashigaru4.state"
+    ! grep -q '^fz_' "$ROOT/state/ashigaru4.state" || false
     set_flag banana
     run_watcher 0 '_fz_mode'
     [ "$output" = "off" ]
@@ -278,10 +278,10 @@ assert 'queue/inbox/ashigaru4.yaml (mark read:tr' in m, m
     tick 0
     grep -q '^fz_since=' "$ROOT/state/ashigaru4.state"
     grep -q '^fz_sig=' "$ROOT/state/ashigaru4.state"
-    ! grep -q '^fz_sent=' "$ROOT/state/ashigaru4.state"
+    ! grep -q '^fz_sent=' "$ROOT/state/ashigaru4.state" || false
     screen_idle
     tick 60
-    ! grep -q '^fz_' "$ROOT/state/ashigaru4.state"
+    ! grep -q '^fz_' "$ROOT/state/ashigaru4.state" || false
     [ "$(ls "$ROOT/state" | grep -c -v '\.state$')" -eq 0 ]
 }
 

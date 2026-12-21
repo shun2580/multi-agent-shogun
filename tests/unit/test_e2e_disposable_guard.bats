@@ -467,7 +467,7 @@ wrap() { run "$WRAPPER" "$@"; }
     export E2E_SESSION=""
     run bash -c 'source "$1/tests/e2e/helpers/setup.bash"; teardown_e2e_session' _ "$REPO_ROOT"
     [ "$status" -eq 0 ]
-    ! grep -q 'CALL kill-session' "$FAKE_TMUX_LOG"
+    ! grep -q 'CALL kill-session' "$FAKE_TMUX_LOG" || false
     # -n ガード自体が効いている: ラッパに拒否させるまでもなく、kill-session を試みてすらいない
     ! grep -q 'kill-session' "$E2E_TMUX_WRAPPER_LOG"
 }
@@ -476,7 +476,7 @@ wrap() { run "$WRAPPER" "$@"; }
     unset E2E_SESSION
     run bash -c 'source "$1/tests/e2e/helpers/setup.bash"; teardown_e2e_session' _ "$REPO_ROOT"
     [ "$status" -eq 0 ]
-    ! grep -q 'CALL kill-session' "$FAKE_TMUX_LOG"
+    ! grep -q 'CALL kill-session' "$FAKE_TMUX_LOG" || false
     ! grep -q 'kill-session' "$E2E_TMUX_WRAPPER_LOG"
 }
 
@@ -613,9 +613,9 @@ mutate() {
 
 @test "static: e2e_bloom_routing no longer depends on a live 'multiagent' (no has-session multiagent, no list-panes -a, no trap EXIT)" {
     local f="$REPO_ROOT/tests/e2e/e2e_bloom_routing.bats"
-    ! grep -v '^\s*#' "$f" | grep -q 'has-session -t multiagent'
-    ! grep -v '^\s*#' "$f" | grep -q 'list-panes -a'
-    ! grep -v '^\s*#' "$f" | grep -q 'trap .* EXIT'
+    ! grep -v '^\s*#' "$f" | grep -q 'has-session -t multiagent' || false
+    ! grep -v '^\s*#' "$f" | grep -q 'list-panes -a' || false
+    ! grep -v '^\s*#' "$f" | grep -q 'trap .* EXIT' || false
     grep -q 'e2e_require_disposable' "$f"
 }
 
@@ -627,7 +627,7 @@ mutate() {
     local r="$REPO_ROOT/scripts/run_e2e_isolated.sh"
     [ -x "$r" ]
     bash -n "$r"
-    ! grep -v '^\s*#' "$r" | grep -Eq 'kill-server|kill-session'
+    ! grep -v '^\s*#' "$r" | grep -Eq 'kill-server|kill-session' || false
     grep -q 'unset TMUX TMUX_PANE' "$r"
     grep -q 'TMUX_TMPDIR' "$r"
 }

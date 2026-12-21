@@ -307,7 +307,7 @@ EOF
     # 認証の経緯: 最初は auth=none(401)、その後 helper の token で auth=ok。auth=bad は 0
     grep -q 'auth=none' "$T/logs/server.log"
     grep -q 'auth=ok' "$T/logs/server.log"
-    ! grep -q 'auth=bad' "$T/logs/server.log"
+    ! grep -q 'auth=bad' "$T/logs/server.log" || false
     # 発行は profile=git
     grep -qx 'project=fake-product profile=git' "$FAKE_ISSUE_DIR/calls.log"
 
@@ -399,7 +399,7 @@ EOF
     run "$GHF" fake-product auth status
     [ "$status" -eq 0 ]
     grep -qx "gh_config_dir=$T/ghcfg" "$FAKE_GH_LOG"
-    ! grep -q "gh_config_dir=.*/.config/gh" "$FAKE_GH_LOG"
+    ! grep -q "gh_config_dir=.*/.config/gh" "$FAKE_GH_LOG" || false
     grep -qx 'gh_prompt_disabled=1' "$FAKE_GH_LOG"
     [ -d "$T/ghcfg" ]
     [ "$(stat -c %a "$T/ghcfg")" = "700" ]

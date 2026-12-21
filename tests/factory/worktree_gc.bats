@@ -125,7 +125,7 @@ branches() { git -C "$DEMO" branch --list 'ctr-*' | wc -l | tr -d ' '; }
     grep -q "^$BASE/root/demo-app/ctr-7	#5	外した	" "$(tsv)"
     grep -q "	prune	" "$(tsv)"
     grep -q "^# end exit=0 problems=0" "$(tsv)"
-    ! grep -q WORKTREE_GC_STATUS "$BASE/camp/dashboard.md"
+    ! grep -q WORKTREE_GC_STATUS "$BASE/camp/dashboard.md" || false
     # 製品の本体の作業木は無傷
     [ -z "$(git -C "$DEMO" status --porcelain)" ]
     [ "$(git -C "$DEMO" rev-parse --abbrev-ref HEAD)" = "main" ]
@@ -335,7 +335,7 @@ branches() { git -C "$DEMO" branch --list 'ctr-*' | wc -l | tr -d ' '; }
     grep -q "ctr-7	#5	外す予定(dry-run)	merged and the worktree HEAD equals headRefOid" "$(tsv)"
     grep -q "ctr-8	-	残す	no pull request" "$(tsv)"
     grep -q "prune予定(dry-run)" "$(tsv)"
-    ! grep -q WORKTREE_GC_STATUS "$BASE/camp/dashboard.md"
+    ! grep -q WORKTREE_GC_STATUS "$BASE/camp/dashboard.md" || false
     # 旗 on の dry-run でも同じ
     set_flag on
     run "$GC" --dry-run
@@ -374,7 +374,7 @@ branches() { git -C "$DEMO" branch --list 'ctr-*' | wc -l | tr -d ' '; }
     run "$GC"
     [ "$status" -eq 0 ]
     [ ! -e "$BASE/root/demo-app/ctr-7" ]
-    ! grep -q WORKTREE_GC_STATUS "$BASE/camp/dashboard.md"
+    ! grep -q WORKTREE_GC_STATUS "$BASE/camp/dashboard.md" || false
     grep -q '^本文の行$' "$BASE/camp/dashboard.md"
     [ "$(grep -c '最終更新' "$BASE/camp/dashboard.md")" = "1" ]
 }
@@ -406,7 +406,7 @@ branches() { git -C "$DEMO" branch --list 'ctr-*' | wc -l | tr -d ' '; }
     [ -d "$BASE/elsewhere-ctr-8" ]
     [ -d "$BASE/root/demo-app/other-name" ]
     [ -d "$BASE/root/demo-app/ctr-11" ]
-    ! grep -q "elsewhere-ctr-8\|other-name" "$(tsv)"
+    ! grep -q "elsewhere-ctr-8\|other-name" "$(tsv)" || false
     # ctr-11 の名の下にある枝は ctr-10-*: 名と枝の番号が違うゆえ外さず記す
     [ "$status" -eq 1 ]
     grep -q "ctr-11	-	外せず	the branch is 'ctr-10-wrongdir', not ctr-11-<name>" "$(tsv)"
@@ -443,7 +443,7 @@ branches() { git -C "$DEMO" branch --list 'ctr-*' | wc -l | tr -d ' '; }
     [ -f "$BASE/gh_calls" ]
     cat "$BASE/gh_calls"
     [ "$(wc -l < "$BASE/gh_calls")" -eq 2 ]
-    ! grep -v -E '^demo api --method GET repos/example-owner/demo-app/pulls\?state=all&head=example-owner:ctr-[0-9]+-[a-z-]+&per_page=100$' "$BASE/gh_calls"
+    ! grep -v -E '^demo api --method GET repos/example-owner/demo-app/pulls\?state=all&head=example-owner:ctr-[0-9]+-[a-z-]+&per_page=100$' "$BASE/gh_calls" || false
     ! grep -E -- 'POST|PUT|PATCH|DELETE|--field|--raw-field|-f |-X ' "$BASE/gh_calls"
 }
 

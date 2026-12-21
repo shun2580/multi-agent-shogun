@@ -251,7 +251,7 @@ CURL
     [ "$status" -eq 0 ]
     grep -qF "https://ntfy.sh/$DUMMY_TOPIC" "$MOCK_PROJECT/curl_args.txt"
     [[ "$output" != *"$DUMMY_TOPIC"* ]]
-    ! grep -qF "$DUMMY_TOPIC" "$MOCK_PROJECT/logs/ntfy.log"
+    ! grep -qF "$DUMMY_TOPIC" "$MOCK_PROJECT/logs/ntfy.log" || false
 
     # dry-run経路のログにも出ない
     NTFY_DRY_RUN=1 run env -C "$MOCK_PROJECT" bash "$MOCK_PROJECT/scripts/ntfy.sh" "テスト通知"

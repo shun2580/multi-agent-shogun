@@ -1219,7 +1219,7 @@ s['judge']['object']['pr'] = 15"
     commit_rules
     dm --dry-run
     expect 0 would_merge
-    ! grep -qE 'pulls/(4|5|101)"' "$ROOT/fake/calls.jsonl"
+    ! grep -qE 'pulls/(4|5|101)"' "$ROOT/fake/calls.jsonl" || false
     write_rules true 2026-11-01T09:00:00+09:00
     commit_rules
     dm --dry-run
