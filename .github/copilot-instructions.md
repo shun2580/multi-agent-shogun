@@ -347,3 +347,4 @@ When processing large datasets (30+ items requiring individual web search, API c
   6. 殿の手が物理的に要ること(sudo・鍵・process の停止・GitHub の画面での承認)
 - **6 つとは別に残る禁**: D001〜D008(破壊的操作)は絶対禁止のままで、殿へ伺う形にしても通らぬ。他の repo の push・公開は今までどおり殿の承認を要し、殿の手で行う(F007。例外は製品の契約の枝の案Q の形だけ。上の「push承認の運用」)。
 - **秘匿値の扱い**: ntfy_topic・認証トークンなどの秘匿値は、報告・journal・ログ・commit message・task YAML・コードのどこにも値を書かない。言及は鍵名(例: `NTFY_TOPIC`)のみ。値の置場は `~/.config/multi-agent-shogun/secrets.env`(殿が手で作る。エージェントは作らず読まない)。混入確認は置場の値を `grep -F -f` で照合し、値は表示せず件数だけを見る。最後の関門は pre-push hook(`scripts/githooks/pre-push`)。
+- **殿向けの文の『契約』(殿の命 2026-12-22)**: 『契約』は仕組みの名ゆえ使ってよいが、殿向けの文で初めに出る所は『契約(イシュー)』と書く。
