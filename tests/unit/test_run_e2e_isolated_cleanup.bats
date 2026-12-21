@@ -242,9 +242,9 @@ run_runner() { env -u TMUX -u TMUX_PANE SCRATCH_DIRFILE="$BATS_TEST_TMPDIR/dir.t
     # コメントの行と、runner が出す文『kill is not used by design』の 1 行だけを除き、呼びの行は全て検める
     code="$(grep -v '^\s*#' "$RUNNER" | grep -v 'kill is not used by design')"
     ! grep -Eq '(^|[^A-Za-z_-])(kill|pkill|killall)([[:space:]]|$)' <<< "$code" || false
-    ! grep -Eq 'kill-server|kill-session' <<< "$code"
-    ! grep -Eq 'mktemp[^|]*/tmp' <<< "$code"
-    ! grep -Eq '/tmp/e2e_iso' <<< "$code"
+    ! grep -Eq 'kill-server|kill-session' <<< "$code" || false
+    ! grep -Eq 'mktemp[^|]*/tmp' <<< "$code" || false
+    ! grep -Eq '/tmp/e2e_iso' <<< "$code" || false
     # rm -rf は確認済みの置場 ($target) にだけ
     local calls n
     calls="$(grep -E 'rm -rf' <<< "$code" | grep -v 'refuse ')"

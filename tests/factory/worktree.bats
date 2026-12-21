@@ -383,8 +383,8 @@ hook_verdict() {  # <cwd> <command>
     grep -q '^> \[extensions\]' "$BASE/config.diff"
     grep -q '^>[[:space:]]*worktreeConfig = true' "$BASE/config.diff"
     # 元の作業場所の側には helper も push 先も入らぬ
-    ! git -C "$DEMO" config --local --get-all credential.helper
-    ! git -C "$DEMO" config --local --get-all remote.origin.pushurl
+    ! git -C "$DEMO" config --local --get-all credential.helper || false
+    ! git -C "$DEMO" config --local --get-all remote.origin.pushurl || false
     [ ! -e "$DEMO/.git/config.worktree" ]
 }
 
@@ -417,7 +417,7 @@ hook_verdict() {  # <cwd> <command>
     echo "no remote: status=$status stderr=[$stderr]"
     [ "$status" -eq 0 ]
     [[ "$stderr" == *"push settings not applied"* ]]
-    ! git -C "$DEMO" config --local --get extensions.worktreeConfig
+    ! git -C "$DEMO" config --local --get extensions.worktreeConfig || false
     setup_https_project
     git -C "$DEMO" remote remove origin
     run --separate-stderr bash "$WT" create demo 8 other-thing
@@ -499,7 +499,7 @@ make_unmerged_branch() {
     [ "$status" -eq 0 ]
     [ "$(wc -l <<<"$output")" -eq 1 ]
     [[ "$output" == *"ctr-7-old-thing -> archive-ctr-7-old-thing"* ]]
-    ! git -C "$DEMO" rev-parse --verify -q refs/heads/ctr-7-old-thing
+    ! git -C "$DEMO" rev-parse --verify -q refs/heads/ctr-7-old-thing || false
     [ "$(git -C "$DEMO" rev-parse refs/heads/archive-ctr-7-old-thing)" = "$sha" ]
     [ -z "$(git -C "$DEMO" branch --list 'ctr-*')" ]
     # 殿の作業木は main のまま・未 commit の物も無い
@@ -527,7 +527,7 @@ make_unmerged_branch() {
     new="$(git -C "$DEMO" branch --list 'archive-*' --format='%(refname:short)')"
     [ "$new" = "archive-ctr-12-old-thing" ]
     # hook の FACTORY_PUSH_RE の枝の部分と同じ形(ctr-[0-9]+-[a-z0-9][a-z0-9-]*)に、先頭から当たらぬ
-    ! [[ "$new" =~ ^ctr-[0-9]+-[a-z0-9][a-z0-9-]*$ ]]
+    ! [[ "$new" =~ ^ctr-[0-9]+-[a-z0-9][a-z0-9-]*$ ]] || false
     case "$new" in ctr-*) false ;; esac
 }
 
@@ -543,7 +543,7 @@ make_unmerged_branch() {
     [ "$status" -eq 1 ]
     [[ "$stderr" == *"checked out in a worktree"* ]]
     git -C "$DEMO" rev-parse --verify -q refs/heads/ctr-7-live-thing
-    ! git -C "$DEMO" rev-parse --verify -q refs/heads/archive-ctr-7-live-thing
+    ! git -C "$DEMO" rev-parse --verify -q refs/heads/archive-ctr-7-live-thing || false
     [ "$(git -C "$W7" symbolic-ref --short HEAD)" = "ctr-7-live-thing" ]
 }
 
@@ -556,7 +556,7 @@ make_unmerged_branch() {
     [ "$status" -eq 1 ]
     [[ "$stderr" == *"checked out in a worktree"* ]]
     [ "$(git -C "$DEMO" symbolic-ref --short HEAD)" = "ctr-7-old-thing" ]
-    ! git -C "$DEMO" rev-parse --verify -q refs/heads/archive-ctr-7-old-thing
+    ! git -C "$DEMO" rev-parse --verify -q refs/heads/archive-ctr-7-old-thing || false
     # 未 commit の変更も残る
     [ "$(git -C "$DEMO" status --porcelain)" = " M work-7.txt" ]
 }
@@ -632,7 +632,7 @@ make_unmerged_branch() {
 @test "retire: 網に出ず・枝を消さぬ(実行の行に fetch/push/ls-remote/branch -d/-D が無い)" {
     body="$(sed -n '/^do_retire()/,/^}/p' "$WT" | grep -v '^[[:space:]]*#' | grep -v 'die "\|echo "')"
     [ -n "$body" ]
-    ! grep -qE 'fetch|push|ls-remote|clone|pull|branch -[dD]|branch --delete|update-ref -d|worktree remove|rm ' <<<"$body"
+    ! grep -qE 'fetch|push|ls-remote|clone|pull|branch -[dD]|branch --delete|update-ref -d|worktree remove|rm ' <<<"$body" || false
     grep -q 'branch -m' <<<"$body"
 }
 
@@ -644,12 +644,12 @@ make_unmerged_branch() {
 @test "危険な呼びを含まぬ(rm -rf・branch -D・--force・fetch/ls-remote/clone)" {
     # コメントと文言(die/echo の文面)を除いた実行の行だけを見る
     code="$(grep -v '^[[:space:]]*#' "$WT" | grep -v 'die "\|echo "')"
-    ! grep -qE 'rm -rf|rm -r ' <<<"$code"
+    ! grep -qE 'rm -rf|rm -r ' <<<"$code" || false
     # -D は決め(worktree の外しの例外: --merged-pr-head が HEAD と枝の先頭に一致した時だけ)の 1 行のみ。それ以外の -D は無い
     [ "$(grep -c -E -- 'branch -D' <<<"$code")" -eq 1 ]
     [ "$(grep -B1 -E -- 'branch -D "\$branch"' <<<"$code" | grep -c 'confirmed" -eq 1')" -eq 1 ]
-    ! grep -qE 'remove[^|]*--force|--force' <<<"$code"
-    ! grep -qE 'git[^"]*(fetch|ls-remote|clone|push|pull)' <<<"$code"
+    ! grep -qE 'remove[^|]*--force|--force' <<<"$code" || false
+    ! grep -qE 'git[^"]*(fetch|ls-remote|clone|push|pull)' <<<"$code" || false
 }
 
 @test "構文チェック: bash -n" {
@@ -746,9 +746,9 @@ make_unmerged_wt() {
 @test "worktree.sh の字: worktree remove に --force・-f を付けず、rm -rf を使わず、git branch -D は口の 1 か所だけ" {
     # コメントの行を除いた、実行される行だけを見る
     code="$(grep -v '^[[:space:]]*#' "$WT")"
-    ! grep -E -- 'worktree remove .*(--force|[[:space:]]-f[[:space:]])' <<<"$code" | grep -v -- 'die "'
-    ! grep -E -- 'rm -rf|rm -fr' <<<"$code"
-    ! grep -E -- 'git .*(-f|--force)( |$)' <<<"$code" | grep -v -- 'die "'
+    ! grep -E -- 'worktree remove .*(--force|[[:space:]]-f[[:space:]])' <<<"$code" | grep -v -- 'die "' || false
+    ! grep -E -- 'rm -rf|rm -fr' <<<"$code" || false
+    ! grep -E -- 'git .*(-f|--force)( |$)' <<<"$code" | grep -v -- 'die "' || false
     [ "$(grep -c -E -- 'branch -D' <<<"$code")" -eq 2 ]    # 実行の 1 行と、その失敗の知らせの字 1 行
     [ "$(grep -c -E -- 'branch -D "\$branch"' <<<"$code")" -eq 1 ]
 }
