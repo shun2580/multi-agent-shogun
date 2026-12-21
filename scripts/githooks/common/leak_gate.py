@@ -50,6 +50,9 @@ Failing closed
     For a guarded repository, a words file that cannot be read or is empty, a registry that cannot be read,
     or a git call that fails, stops the push (exit 1).  A repository that is not guarded passes (exit 0).
 
+Diagnostic: ``leak_gate.py tree <worktree> [--words-file W]`` counts, per kind, the lines of the tracked files of a working tree
+(names holding ``.env`` and files with a NUL byte are not read); it prints the head commit and counts, never a matched text.
+
 Test doors (disclosed, not closable here): SHOGUN_PROJECTS_FILE and SHOGUN_LEAK_WORDS_FILE point the gate at
 another registry / words file, like SHOGUN_SECRETS_FILE does for the secret check.  ``--no-verify`` is
 stopped by permissions.deny, not by this file.
@@ -590,6 +593,49 @@ def cmd_scan(repo: Path, revrange: str, words: Path) -> int:
     return EXIT_BLOCK if findings else EXIT_PASS
 
 
+# ---------------------------------------------------------------- tree (diagnostic: counts only)
+
+
+def tree_counts(repo: Path, words: Path) -> int:
+    """Count, per kind, the lines of the tracked files of a working tree that the rules match.
+
+    Prints the head commit, the number of files read, the number of binary files skipped and one count per
+    kind -- never a matched text, a file name or a line.  Files whose name holds ``.env`` are not read.
+    Exit 0 when the counts were made (whatever they are), 1 when they could not be.
+    """
+    try:
+        rules = build_rules(words)
+        os.chdir(repo)
+        head = git("rev-parse", "HEAD").strip()
+        names = [n for n in git("-c", "core.quotepath=off", "ls-files", "-z").split("\0") if n]
+        counts = {KIND_WORD: 0, KIND_IDENTITY: 0, KIND_SECRET: 0}
+        files = 0
+        binary = 0
+        for name in names:
+            if ".env" in os.path.basename(name):
+                continue
+            if os.path.islink(name):
+                data = os.readlink(name).encode("utf-8", "replace")
+            elif os.path.isdir(name):
+                continue  # a submodule's directory
+            else:
+                data = Path(name).read_bytes()
+            if b"\0" in data:
+                binary += 1
+                continue
+            files += 1
+            for line in data.decode("utf-8", "replace").split("\n"):
+                for kind in {r.kind for r in hits(line, rules)}:
+                    counts[kind] += 1
+    except (GateError, OSError) as exc:
+        sys.stderr.write(f"leak_gate tree: failed ({type(exc).__name__})\n")
+        return EXIT_BLOCK
+    sys.stdout.write(f"head={head} files={files} binary_skipped={binary}\n")
+    for kind in (KIND_WORD, KIND_IDENTITY, KIND_SECRET):
+        sys.stdout.write(f"{kind}: {counts[kind]}\n")
+    return EXIT_PASS
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="leak_gate")
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -600,12 +646,17 @@ def main(argv: Sequence[str] | None = None) -> int:
     scan.add_argument("--repo", type=Path, required=True)
     scan.add_argument("--range", dest="revrange", required=True, help="a git rev-list range, e.g. 'HEAD~20..HEAD'")
     scan.add_argument("--words-file", type=Path, required=True)
+    tree = sub.add_parser("tree", help="count matching lines in the tracked files of a working tree (diagnostic; counts only)")
+    tree.add_argument("repo", type=Path, help="a git working tree")
+    tree.add_argument("--words-file", type=Path, default=None, help="default: the words file 'check' uses")
     try:
         args = parser.parse_args(argv)
     except SystemExit:
         return EXIT_USAGE
     if args.cmd == "check":
         return cmd_check(args.remote_name, args.url)
+    if args.cmd == "tree":
+        return tree_counts(args.repo, args.words_file or _words_file())
     return cmd_scan(args.repo, args.revrange, args.words_file)
 
 
