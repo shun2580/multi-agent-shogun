@@ -92,14 +92,19 @@ SUM_DEL=0; SUM_PACK=0; SUM_KEEP=0; SUM_OUT=0
 UNMEASURED=0   # 量らずに残した dir の数(大きさの欄が「-」)
 TSV=""
 
-clean() { local s="$1"; s="${s//$'\t'/ }"; s="${s//$'\n'/ }"; printf '%s' "$s"; }
+# clean は結果を CLEANED に置く(呼びのたびの subshell を避ける。tsv の 1 行ごとに 3 度呼ばれる)
+CLEANED=""
+clean() { CLEANED="$1"; CLEANED="${CLEANED//$'\t'/ }"; CLEANED="${CLEANED//$'\n'/ }"; }
 
 rec() { # path bytes|- action reason
   local path="$1" size="$2" action="$3" reason="$4" shown
   [[ "$size" =~ ^[0-9]+$ ]] || { [ "$size" = "-" ] && UNMEASURED=$((UNMEASURED + 1)); size=0; }
   shown="$size"
   [ "$2" = "-" ] && shown="-"
-  printf '%s\t%s\t%s\t%s\n' "$(clean "$path")" "$shown" "$action" "$(clean "$reason")" >>"$TSV"
+  local cpath
+  clean "$path"; cpath="$CLEANED"
+  clean "$reason"
+  printf '%s\t%s\t%s\t%s\n' "$cpath" "$shown" "$action" "$CLEANED" >>"$TSV"
   case "$action" in
     消した|消す予定) SUM_DEL=$((SUM_DEL + size)) ;;
     固めた|固める予定) SUM_PACK=$((SUM_PACK + size)) ;;
@@ -147,8 +152,8 @@ echo "tsv: $TSV"
 fail() { FAIL=1; echo "work_gc.sh: $*" >&2; }
 
 size_of() { # path → bytes (読めねば 0)
-  local s
-  s=$(du -sb -- "$1" 2>/dev/null | cut -f1)
+  local s=""
+  read -r s _ < <(du -sb -- "$1" 2>/dev/null)
   [[ "$s" =~ ^[0-9]+$ ]] || s=0
   printf '%s' "$s"
 }
@@ -158,18 +163,20 @@ size_of() { # path → bytes (読めねば 0)
 # -type d は symlink に当たらず、find は 1 段目の symlink も辿らぬ。
 record_old_sessions() {
   [ -d "$SESSIONS_DIR" ] || return 0
-  local s newest sz
+  local s newest sz nd t
   while IFS= read -r -d '' s; do
     [ -L "$s" ] && continue
     [ -d "$s" ] || continue
     if [ -n "$(find "$s" -type f -mmin "-$SESSION_MIN" -print -quit 2>/dev/null)" ]; then continue; fi
-    newest=$(find "$s" -type f -printf '%T@\n' 2>/dev/null | awk 'BEGIN{m=0}{if($1>m)m=$1}END{printf "%d", m}')
+    newest=0
+    while IFS= read -r t; do t="${t%%.*}"; [[ "$t" =~ ^[0-9]+$ ]] && [ "$t" -gt "$newest" ] && newest="$t"; done < <(find "$s" -type f -printf '%T@\n' 2>/dev/null)
     if [ "${newest:-0}" -eq 0 ]; then
       newest=$(stat -c %Y -- "$s" 2>/dev/null || echo 0)
       if [ -n "$(find "$s" -maxdepth 0 -mmin "-$SESSION_MIN" -print -quit 2>/dev/null)" ]; then continue; fi
     fi
     sz=$(size_of "$s")
-    rec "$s" "$sz" "消さず(作業木の外)" "古い session(最後の更新 $(date -d "@$newest" +%F 2>/dev/null || echo 不明)・${SESSION_DAYS} 日より前)。作業木の外ゆえ陣は消さぬ。殿が手元で消す"
+    printf -v nd '%(%F)T' "$newest" 2>/dev/null || nd=不明
+    rec "$s" "$sz" "消さず(作業木の外)" "古い session(最後の更新 ${nd}・${SESSION_DAYS} 日より前)。作業木の外ゆえ陣は消さぬ。殿が手元で消す"
   done < <(find "$SESSIONS_DIR" -mindepth 2 -maxdepth 2 -type d -print0 2>/dev/null | sort -z)
 }
 
@@ -456,7 +463,7 @@ process_target() { # D (resolved path of the entry under .work)
 
 # ── 的を巡る ────────────────────────────────────────────────────────────────
 while IFS= read -r -d '' entry; do
-  name=$(basename -- "$entry")
+  name="${entry##*/}"
   if [ -L "$entry" ]; then
     real=$(realpath -- "$entry" 2>/dev/null || echo "")
     case "$real" in
@@ -466,7 +473,7 @@ while IFS= read -r -d '' entry; do
     continue
   fi
   [ -d "$entry" ] || continue
-  d=$(realpath -- "$entry" 2>/dev/null) || { fail "解けぬ: $entry"; continue; }
+  d="$WORK_REAL/$name"   # entry は .work 直下の symlink でない dir ゆえ、realpath は WORK_REAL/name に等しい(fork を避ける)
   case "$d" in "$WORK_REAL"/?*) ;; *) rec "$entry" 0 残した "root の .work の外"; fail "root の .work の外: $entry"; continue ;; esac
 
   # worktree を含む dir は、古さを調べず・大きさを量らず残す(新旧に依らず残す決まりゆえ、調べても結果は同じ)
