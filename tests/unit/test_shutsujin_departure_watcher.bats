@@ -18,12 +18,49 @@ teardown() {
     rm -rf "$TEST_TMP"
 }
 
-# 実プロセス(watcher_supervisor.sh)のPID集合がテスト前後で変化していないことを確認する。
-# test_watcher_supervisor_dedup.bats と同じ設計思想(本番稼働中watcherとの区別)。
+# 実プロセス(watcher_supervisor.sh)がテストによって増えていない(漏れていない)ことを確認する。
+# 稼働中の本番 supervisor が一時的に fork する子や、他者の `bash -c "...pgrep -f scripts/watcher_supervisor.sh..."`
+# のような一瞬だけ現れる別物は、前後のPID集合の単純比較では「増えた」ように見える。
+# そこで数えるのは次の全てを満たす PID だけ(=テストが起こした supervisor の実体):
+#   (1) テスト開始時点(BASELINE_SUPERVISOR_PIDS)に居なかった
+#   (2) 祖先にテスト開始前の supervisor が居ない
+#   (3) コマンドラインが `bash <path>/scripts/watcher_supervisor.sh` の起動形そのもの
+#   (4) 少し待っても生きている(一時の子ではない)
 assert_no_supervisor_process_leak() {
-    local after
+    local ps_snapshot after pid cur ppid_of args seen leaked=""
+    local candidates=""
+    ps_snapshot="$(ps -eo pid=,ppid=)"
     after="$(pgrep -f 'scripts/watcher_supervisor.sh' | sort -n | tr '\n' ' ')"
-    [ "$after" = "$BASELINE_SUPERVISOR_PIDS" ]
+    for pid in $after; do
+        case " $BASELINE_SUPERVISOR_PIDS " in *" $pid "*) continue ;; esac
+        cur="$pid"
+        seen=0
+        while :; do
+            ppid_of="$(printf '%s\n' "$ps_snapshot" | awk -v p="$cur" '$1 == p { print $2; exit }')"
+            if [ -z "$ppid_of" ]; then
+                seen=1
+                break
+            fi
+            case " $BASELINE_SUPERVISOR_PIDS " in *" $ppid_of "*) seen=1; break ;; esac
+            [ "$ppid_of" -le 1 ] && break
+            cur="$ppid_of"
+        done
+        [ "$seen" -eq 1 ] && continue
+        args="$(ps -p "$pid" -o args= 2>/dev/null)"
+        [[ "$args" =~ ^(/[^[:space:]]*/)?bash[[:space:]]+[^[:space:]]*scripts/watcher_supervisor\.sh([[:space:]]|$) ]] || continue
+        candidates="$candidates $pid"
+    done
+    if [ -n "$candidates" ]; then
+        sleep 0.5
+        for pid in $candidates; do
+            args="$(ps -p "$pid" -o args= 2>/dev/null)"
+            [[ "$args" =~ scripts/watcher_supervisor\.sh ]] && leaked="$leaked $pid"
+        done
+    fi
+    if [ -n "$leaked" ]; then
+        echo "supervisor process leaked:$leaked" >&2
+        return 1
+    fi
 }
 
 run_start_supervisor_case() {
