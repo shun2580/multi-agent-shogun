@@ -27,8 +27,10 @@ setup_file() {
   export REPO
   SCRIPT="${SR_UNDER_TEST:-$REPO/scripts/factory/setup-reviewer.sh}"
   export SCRIPT
-  mkdir -p "$REPO/.work/setup_reviewer_test"
-  BASE="$(mktemp -d "$REPO/.work/setup_reviewer_test/run.XXXXXX")"
+  # the script accepts only a test root under .work/, so the run directory lives in the one
+  # .work/_tests/ directory and teardown_file removes it
+  mkdir -p "$REPO/.work/_tests/setup_reviewer_test"
+  BASE="$(mktemp -d "$REPO/.work/_tests/setup_reviewer_test/run.XXXXXX")"
   export BASE
   mkdir -p "$BASE/bin" "$BASE/api"
 
@@ -288,6 +290,9 @@ PY
 
 teardown_file() {
   touch "$BASE/api/stop"
+  case "$BASE" in
+    "$REPO"/.work/_tests/setup_reviewer_test/run.*) rm -rf -- "$BASE" ;;
+  esac
 }
 
 # a fresh fake machine (with the writer's key boundary already on it) per test

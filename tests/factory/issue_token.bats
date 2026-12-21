@@ -1,7 +1,7 @@
 #!/usr/bin/env bats
 # Tests for scripts/factory/issue-token against a fake key and a fake GitHub
 # API on 127.0.0.1. Nothing here touches a real key, the real API or the
-# network beyond loopback. Work files live under .work/ (git-ignored).
+# network beyond loopback. Work files live in the temporary directory of bats, outside the repository.
 #
 # The production script has one fixed config path and no override. To point it
 # at test fixtures, each test uses a COPY of the script in which only the
@@ -20,8 +20,8 @@ setup_file() {
   # ISSUE_TOKEN_UNDER_TEST lets a mutant be tested to prove these tests bite
   SCRIPT="${ISSUE_TOKEN_UNDER_TEST:-$REPO/scripts/factory/issue-token}"
   export SCRIPT
-  mkdir -p "$REPO/.work/cmd332a_issue_token"
-  WORK="$(mktemp -d "$REPO/.work/cmd332a_issue_token/run.XXXXXX")"
+  # the per-file temporary directory of bats: bats removes it when the run ends
+  WORK="$(mktemp -d "$BATS_FILE_TMPDIR/run.XXXXXX")"
   export WORK
   export A="$WORK/srv_a" B="$WORK/srv_b"
   mkdir -p "$A" "$B" "$WORK/bin" "$WORK/evilpy" "$WORK/evilcwd"
@@ -735,9 +735,8 @@ PY
   [ "$output" -eq 1 ]
 }
 
-@test "the fake key in use is a test key generated in this run, under .work" {
-  [[ "$WORK" == "$REPO/.work/"* ]]
+@test "the fake key in use is a test key generated in this run, outside the repository" {
+  [[ "$WORK" == "$BATS_FILE_TMPDIR/"* ]]
+  [[ "$WORK" != "$REPO/"* ]]
   [ -s "$WORK/key.pem" ]
-  run git -C "$REPO" check-ignore -q "$WORK/key.pem"
-  [ "$status" -eq 0 ]
 }

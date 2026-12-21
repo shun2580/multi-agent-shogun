@@ -1,7 +1,7 @@
 #!/usr/bin/env bats
 # Tests for scripts/factory/review-gh against a fake key and a fake GitHub API
 # on 127.0.0.1. Nothing here touches a real key, the real API, the real word
-# list or sudo. Work files live under .work/ (git-ignored).
+# list or sudo. Work files live in the temporary directory of bats, outside the repository.
 #
 # The production script has one fixed config path and no override. The tests use
 # a COPY in which only the `CONF_PATH = ...` line is rewritten, with the leak
@@ -23,8 +23,8 @@ setup_file() {
   # REVIEW_GH_UNDER_TEST lets a mutant be tested to prove these tests bite
   SCRIPT="${REVIEW_GH_UNDER_TEST:-$REPO/scripts/factory/review-gh}"
   export SCRIPT
-  mkdir -p "$REPO/.work/cmd389_review_gh"
-  WORK="$(mktemp -d "$REPO/.work/cmd389_review_gh/run.XXXXXX")"
+  # the per-file temporary directory of bats: bats removes it when the run ends
+  WORK="$(mktemp -d "$BATS_FILE_TMPDIR/run.XXXXXX")"
   export WORK
   export SRV="$WORK/srv"
   mkdir -p "$SRV" "$WORK/bin" "$WORK/evilpy" "$WORK/evilcwd"
@@ -1660,8 +1660,8 @@ PY
   [ "$(diff "$SCRIPT" "$GH" | grep -c '^<')" -eq 1 ]
   [ "$(diff "$SCRIPT" "$GH" | grep -c '^>')" -eq 1 ]
   cmp "$REPO/scripts/githooks/common/leak_gate.py" "$WORK/bin/review_leak_gate.py"
-  run git -C "$REPO" check-ignore -q "$WORK/key.pem"
-  [ "$status" -eq 0 ]
+  [[ "$WORK" == "$BATS_FILE_TMPDIR/"* ]]
+  [[ "$WORK" != "$REPO/"* ]]
 }
 
 # --- attest: is a green ci / security the work of a real run? -------------------

@@ -1,6 +1,6 @@
 #!/usr/bin/env bats
 # Tests for templates/factory-product/repo/scripts/ci/contract-of-pr.sh against a fake GitHub API on 127.0.0.1.
-# Nothing here reaches the real API, a real token or the network. Work files live under .work/ (git-ignored).
+# Nothing here reaches the real API, a real token or the network. Work files live in the temporary directory of bats, outside the repository.
 #
 # The world of one test is a python dict `w` (pulls, issues, events, graphql) that a small python snippet changes
 # before the script runs; the fake API answers from it.
@@ -18,8 +18,8 @@ setup_file() {
   # CONTRACT_OF_PR_UNDER_TEST lets a changed copy be tested, to show that these tests bite
   SCRIPT="${CONTRACT_OF_PR_UNDER_TEST:-$REPO/templates/factory-product/repo/scripts/ci/contract-of-pr.sh}"
   export SCRIPT
-  mkdir -p "$REPO/.work/cmd430_ashigaru2"
-  WORK="$(mktemp -d "$REPO/.work/cmd430_ashigaru2/run.XXXXXX")"
+  # the per-file temporary directory of bats: bats removes it when the run ends
+  WORK="$(mktemp -d "$BATS_FILE_TMPDIR/run.XXXXXX")"
   export WORK
   SRV="$WORK/srv"
   export SRV

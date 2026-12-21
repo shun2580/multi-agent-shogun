@@ -1,7 +1,7 @@
 #!/usr/bin/env bats
 # Tests for scripts/factory/review-run and the three files it starts claude
 # with, against a fake claude and a fake review-gh. Nothing here runs sudo, a
-# real claude, a real key or the network. Work files live under .work/.
+# real claude, a real key or the network. Work files live in the temporary directory of bats, outside the repository.
 #
 # The production script has one fixed config path and one fixed command for the
 # review tool, with no override. Each test uses a COPY in which only those two
@@ -18,8 +18,8 @@ setup_file() {
   export REPO
   # REVIEW_RUN_UNDER_TEST lets a mutant be tested to prove these tests bite
   export SCRIPT="${REVIEW_RUN_UNDER_TEST:-$REPO/scripts/factory/review-run}"
-  mkdir -p "$REPO/.work/cmd389s3_review_run"
-  WORK="$(mktemp -d "$REPO/.work/cmd389s3_review_run/run.XXXXXX")"
+  # the per-file temporary directory of bats: bats removes it when the run ends
+  WORK="$(mktemp -d "$BATS_FILE_TMPDIR/run.XXXXXX")"
   export WORK
 
   # ---------------- the fake claude: records what it was started with

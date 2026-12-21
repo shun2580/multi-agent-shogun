@@ -2,7 +2,7 @@
 # Tests for scripts/factory/preview-install, run as an ordinary user.
 #
 # The tool is read-only and needs no sudo. Here the installed paths are moved
-# under .work/ with --root, and the "installed" state is built by the tool itself
+# under the temporary directory of bats with --root, and the "installed" state is built by the tool itself
 # (--emit writes what the install scripts would put there now), then bent to look
 # like the state before the last install: three canonical files older and the
 # registry copy without its schedule_expected line. The result must foretell all
@@ -20,8 +20,8 @@ setup_file() {
   export REPO
   TOOL="${PI_UNDER_TEST:-$REPO/scripts/factory/preview-install}"
   export TOOL
-  mkdir -p "$REPO/.work/preview_install_test"
-  BASE="$(mktemp -d "$REPO/.work/preview_install_test/run.XXXXXX")"
+  # the per-file temporary directory of bats: bats removes it when the run ends
+  BASE="$(mktemp -d "$BATS_FILE_TMPDIR/run.XXXXXX")"
   export BASE
 }
 

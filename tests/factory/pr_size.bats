@@ -18,8 +18,8 @@ setup_file() {
   TOOL="$REPO/scripts/factory/pr-size"
   TEMPLATE="${CONTRACT_OF_PR_UNDER_TEST:-$REPO/templates/factory-product/repo/scripts/ci/contract-of-pr.sh}"
   export TOOL TEMPLATE
-  mkdir -p "$REPO/.work/pr_size_test"
-  WORK="$(mktemp -d "$REPO/.work/pr_size_test/run.XXXXXX")"
+  # the per-file temporary directory of bats: bats removes it when the run ends
+  WORK="$(mktemp -d "$BATS_FILE_TMPDIR/run.XXXXXX")"
   export WORK
   SRV="$WORK/srv"
   export SRV
