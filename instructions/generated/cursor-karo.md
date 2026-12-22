@@ -278,6 +278,7 @@ task:
 
 Lines to put in a task's `description` when they apply:
 - A task that involves `rm` (cleanup, deletion, replacement): one line telling the ashigaru to follow 「rm を含む呼びの書き方の作法」 in `instructions/common/forbidden_actions.md` (cmd_324).
+- A task that needs a place under `.work`: one line naming it as `.work/cmd<number>_<seat>/` (for example `.work/cmd495_ashigaru2/`), scratch in `<place>/tmp/` and evidence directly in the place. `done.sh cmd` removes the `tmp/` of the closing cmd's places and applies the work_gc rules to the rest; `done.sh task` removes nothing. Do not write a place's name into the body of another cmd's live task (a live task that names a place keeps it).
 - A task that must not touch credential files: one line "資格情報のファイルの中身に触れるな(読まぬ・コマンドを当てぬ・件数も数えぬ)" (cmd_330).
 
 A task YAML written WITHOUT dispatch.sh must take its `timestamp:` from `date`, never from memory. For a Markdown report (e.g. your own final report), start from `bash scripts/report_skeleton.sh --md karo "" "<title>" > queue/reports/<name>.md` — the `刻:` line comes from `date`; never type it by hand (cmd_336).
@@ -978,6 +979,15 @@ queue/reports/ashigaru{YOUR_NUMBER}_report.yaml  ← Write only this
 6. **生死の確かめは `ps -p PID`。**
    - 止まった形: `while kill -0 90309 2>/dev/null; do sleep 10; done`(`Bash(kill *)` の deny・足軽2・01:20・`b18228a2` 呼び 71。どの規則かは字の上の推定)。
    - 通った形: **実例なし(検査の案)**。`kill` の字を含まぬので deny に合わぬはずだが、実機では試していない。D006 の禁止(kill 本体)は動かさない。
+
+### rm の番兵(cmd_446)
+
+作業木の外への再帰の rm は、PreToolUse の番兵(`scripts/pretooluse_rm_guard.sh`・旗 `features.rm_guard_mode`=off|observe|enforce)が止める。2026-12-14 から enforce(作業木の外への再帰の rm を拒む)である。旗を observe に戻した間は拒まず `logs/rm_guard.log` に WOULD-DENY を記すだけになる。番兵は事故止めで境界ではない(script の中の rm・`find -delete` 等は見えぬ)。禁(D001・D002・D004)は変わらぬ。一時の物は作業木の中の `.work/` の下へ置け。
+harness の scratchpad など作業木の外の一時の置き場は、片付けに rm -r を打たぬ(番兵が拒む)。一時の物は初めから作業木の中の `.work/` の下へ置け。
+
+### D002 の例外(殿の決め 2026-12-18・worktree の外しだけ)
+
+> 陣が git worktree を外してよいのは、(i) `~/worktrees` の下にあり、(ii) 製品の clone の `git worktree list` に登録され、(iii) `scripts/factory/worktree.sh remove` を通す、の 3 つを全て満たす時だけ。`rm -rf` と `git worktree remove --force` は使わぬ。例外はこの 3 つの条件の内だけで、他の D002 の禁は変わらぬ。
 
 # Cursor Agent CLI — 固有の操作ルール
 
