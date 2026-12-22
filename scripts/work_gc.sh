@@ -27,6 +27,10 @@
 #   tsv の大きさの欄は「-」にする。「合計(残す)」はこの「-」の dir を含まず、含まぬ数を同じ行に記す。
 #   worktree を含む dir も、古さを調べず大きさも量らず、「-」で残す(1.6GB の dir を du で量って秒を食っていたため)。
 #
+# .work/local-scan(検査の道具 local-scan が走るたびに run.* を溜める置き場)は dir ごとには判じぬ。local-scan 自身は消さず・固めず、
+#   その下の run.* を 1 つずつ、上と同じ古さ(--days)で判じる。古い run.* は中身ごと消し(tsv に run.* ごとに 1 行)、
+#   新しい run.* と local-scan 自身は残す。worktree を含む・_keep・進行中の task の本文に名が出る run.* も残す。--cmd の口では見ぬ。
+#
 # 新しさの判じは .git の中を見ぬ。ローカルの clone は本陣の pack を hardlink で共有し、git は既にある物を書き直す時に
 #   pack の mtime を更新する(freshen)。plain な git status も .git/index を書き直す。いずれも作業の印でないのに、
 #   .git の中の刻で、作業が済んだ古い dir が新しく見え続けた(実測では cmd354e がそうだった)。作業の印は作業木の file の刻だけとする。
@@ -537,6 +541,72 @@ process_target() { # D [tmp_only]  (D=.work 直下の dir の解いた路。tmp_
   fi
 }
 
+# ── local-scan の run.* (手元の検査の道具が走るたびに .work/local-scan の下へ溜める) ──────────
+# .work/local-scan 自身は消さず・固めず、その下の run.* を 1 つずつ古さで判じる。古い run.* は中身ごと消す
+# (走りの出力・clone・tmp だけで、証拠は検査の報告に貼られて残る)。新しい run.* と local-scan 自身は残す。
+# 古さは .work 直下の dir と同じ判じ(.git の中の刻は見ぬ)。worktree を含む・_keep・進行中の task の本文に名が出る物は残す。
+LOCAL_SCAN_NAME="local-scan"
+
+# dir の古さ: 0=新しい(中の更新が DAYS 日以内) 1=古い 2=走査できぬ
+tree_is_young() { # D
+  local d="$1" young frc
+  young=$(find "$d" -mindepth 1 -name .git -prune -o -type f -mmin "-$MIN" -print -quit 2>/dev/null); frc=$?
+  if [ -z "$young" ] && [ "$frc" -ne 0 ]; then return 2; fi
+  if [ -z "$young" ]; then
+    if [ -z "$(find "$d" -mindepth 1 -name .git -prune -o -type f -print -quit 2>/dev/null)" ] && [ -n "$(find "$d" -maxdepth 0 -mmin "-$MIN" -print -quit 2>/dev/null)" ]; then
+      return 0
+    fi
+    return 1
+  fi
+  return 0
+}
+
+sweep_local_scan() { # D (= .work/local-scan の解いた路)
+  local d="$1" entry name r sz rc
+  while IFS= read -r -d '' entry; do
+    name="${entry##*/}"
+    [[ "$name" == run.* ]] || continue
+    if [ -L "$entry" ]; then
+      rec "$entry" 0 残した "symlink(辿らず)"
+      continue
+    fi
+    [ -d "$entry" ] || continue
+    r="$d/$name"
+    if contains_worktree "$r"; then
+      rec "$r" - 残した "git worktree に登録された路を含む(大きさは量らぬ)"
+      continue
+    fi
+    tree_is_young "$r"; rc=$?
+    case "$rc" in
+      0) rec "$r" - 残した "新しい(中の更新が ${DAYS} 日以内・大きさは量らぬ)"; continue ;;
+      2) rec "$r" "$(size_of "$r")" 残した "走査できず(読めぬ所が在り、新しい file が無いと言い切れぬ)"; continue ;;
+    esac
+    if [ -e "$r/_keep" ]; then
+      rec "$r" "$(size_of "$r")" 残した "_keep の印が在る"
+      continue
+    fi
+    if [ -n "$ACTIVE_TXT" ] && grep -qF -- "$name" <<<"$ACTIVE_TXT"; then
+      rec "$r" "$(size_of "$r")" 残した "進行中(assigned / in_progress)の task の本文に名が出る"
+      continue
+    fi
+    sz=$(real_free "$r")
+    if [ "$APPLY" -eq 1 ]; then
+      if [ "$WT_OK" -eq 0 ]; then
+        rec "$r" "$sz" 失敗 "worktree 一覧が取れぬゆえ消さず(local-scan の古い run)"
+        continue
+      fi
+      safe_delete "$r"; rc=$?
+      case "$rc" in
+        0) rec "$r" "$sz" 消した "local-scan の古い run(中の更新が ${DAYS} 日より前)" ;;
+        1) rec "$r" "$sz" 失敗 "root の .work の外か symlink ゆえ消さず(local-scan の古い run)"; fail "拒んだ: $r(root の .work の外か symlink)" ;;
+        *) rec "$r" "$sz" 失敗 "消せなかった(local-scan の古い run)"; fail "消せなかった: $r" ;;
+      esac
+    else
+      rec "$r" "$sz" 消す予定 "local-scan の古い run(中の更新が ${DAYS} 日より前)"
+    fi
+  done < <(find "$d" -mindepth 1 -maxdepth 1 -name 'run.*' -print0 2>/dev/null | sort -z)
+}
+
 # ── cmd を閉じる時: .work/cmd<番号>_<席>/ の形に厳に合う dir だけを見る ───────────────
 CMD_NAME_RE="^cmd${CMD_NUM}_(ashigaru[1-7]|gunshi|karo|shogun)$"
 sweep_cmd_dirs() {
@@ -594,6 +664,12 @@ while IFS= read -r -d '' entry; do
   [ -d "$entry" ] || continue
   d="$WORK_REAL/$name"   # entry は .work 直下の symlink でない dir ゆえ、realpath は WORK_REAL/name に等しい(fork を避ける)
   case "$d" in "$WORK_REAL"/?*) ;; *) rec "$entry" 0 残した "root の .work の外"; fail "root の .work の外: $entry"; continue ;; esac
+
+  # local-scan は dir ごと消さず・固めず、その下の run.* を 1 つずつ判じる
+  if [ "$name" = "$LOCAL_SCAN_NAME" ]; then
+    sweep_local_scan "$d"
+    continue
+  fi
 
   # worktree を含む dir は、古さを調べず・大きさを量らず残す(新旧に依らず残す決まりゆえ、調べても結果は同じ)
   if contains_worktree "$d"; then
