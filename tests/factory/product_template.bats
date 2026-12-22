@@ -1101,7 +1101,7 @@ leak_scan_tree() {
 }
 
 # ---------------------------------------------------------------------------------------------------------------------
-# 9) 試験の件数の検査(scripts/ci/check-test-count.sh): 実行された試験が 1 件以上、base の件数より減っておらぬ
+# 9) 試験の件数の検査(scripts/ci/check-test-count.sh): 実行された試験が 1 件以上、飛ばしが 0、base の件数より減っておらぬ
 # ---------------------------------------------------------------------------------------------------------------------
 
 # 件数の検査の試験用の repo を作り、path を出す。写しの test.sh は、根の spec の file(行は「run N」か「skip N」)を
@@ -1177,22 +1177,22 @@ count_check() {
     [[ "$output" == *"no test was executed (4 test cases, 4 skipped)"* ]]
 }
 
-@test "9c) 1 件でも実行されれば通る(base 無し=main への push)" {
+@test "9c) 飛ばしが無く 1 件でも実行されれば通る(base 無し=main への push)" {
     local w
     w="$(make_count_repo)"
-    commit_spec "$w" $'run 1\nskip 3\n' >/dev/null
+    commit_spec "$w" $'run 1\n' >/dev/null
     run count_check "$w"
     echo "$output"
     [ "$status" -eq 0 ]
-    [[ "$output" == *"head: 1 executed (4 test cases, 3 skipped) in 1 result file(s)"* ]]
+    [[ "$output" == *"head: 1 executed (1 test cases, 0 skipped) in 1 result file(s)"* ]]
     [[ "$output" == *"no base commit given"* ]]
 }
 
-@test "9d) base より減れば落ちる(skip を足しても実行の数が減れば落ちる)" {
+@test "9d) base より減れば落ちる" {
     local w base
     w="$(make_count_repo)"
     base="$(commit_spec "$w" $'run 3\n')"
-    commit_spec "$w" $'run 2\nskip 5\n' >/dev/null
+    commit_spec "$w" $'run 2\n' >/dev/null
     run count_check "$w" "--base=$base"
     echo "$output"
     [ "$status" -eq 1 ]
@@ -1204,7 +1204,7 @@ count_check() {
     local w base
     w="$(make_count_repo)"
     base="$(commit_spec "$w" $'run 3\n')"
-    commit_spec "$w" $'run 3\nskip 1\n' >/dev/null
+    commit_spec "$w" $'run 2\nrun 1\n' >/dev/null
     run count_check "$w" "--base=$base"
     echo "$output"
     [ "$status" -eq 0 ]
@@ -1274,15 +1274,15 @@ count_check() {
 @test "9j) 深い所にある複数の XML は足し合わせる" {
     local w
     w="$(make_count_repo)"
-    commit_spec "$w" $'run 2\nskip 1\n' >/dev/null
+    commit_spec "$w" $'run 2\n' >/dev/null
     (cd "$w" && bash scripts/ci/test.sh)
     mkdir -p "$w/test-results/deep/er"
-    printf '<testsuite name="x"><testcase name="a"/><testcase name="b"><failure/></testcase><testcase name="c"><skipped/></testcase></testsuite>' \
+    printf '<testsuite name="x"><testcase name="a"/><testcase name="b"><failure/></testcase></testsuite>' \
         >"$w/test-results/deep/er/more.xml"
     run run_check "$w" check-test-count.sh
     echo "$output"
     [ "$status" -eq 0 ]
-    [[ "$output" == *"head: 4 executed (6 test cases, 2 skipped) in 2 result file(s)"* ]]
+    [[ "$output" == *"head: 4 executed (4 test cases, 0 skipped) in 2 result file(s)"* ]]
 }
 
 @test "9k) 初めの PR: base に test.sh が無い・test.sh が結果を書かぬ時は、1 件以上だけを求めて通る(注記を出す)" {
@@ -1362,7 +1362,7 @@ count_check() {
     local w base
     w="$(make_count_repo)"
     base="$(commit_spec "$w" $'run 1\n')"
-    commit_spec "$w" $'run 1\nskip 1\n' >/dev/null
+    commit_spec "$w" $'run 2\n' >/dev/null
     run count_check "$w" "--base=$base"
     [ "$status" -eq 0 ]
     [ "$(GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 git -C "$w" worktree list | wc -l)" -eq 1 ]
@@ -1376,22 +1376,39 @@ count_check() {
     [ "$status" -eq 2 ]
 }
 
-@test "9r) 実の bats の JUnit 出力: 1 件実行なら通り、skip だけなら落ち、0 件なら落ちる" {
+@test "9r) 実の bats の JUnit 出力: 1 件実行なら通り、skip が 1 つでもあれば落ち、0 件なら落ちる" {
     local w
     w="$(make_count_repo)"
     commit_spec "$w" "" >/dev/null
     mkdir -p "$w/tests" "$w/test-results"
-    printf '%s\n' '#!/usr/bin/env bats' '@test "runs" {' '  true' '}' '@test "later" {' '  skip "later"' '}' >"$w/tests/a.bats"
+    printf '%s\n' '#!/usr/bin/env bats' '@test "runs" {' '  true' '}' >"$w/tests/a.bats"
     bats --report-formatter junit --output "$w/test-results" "$w/tests/a.bats" >/dev/null
     run run_check "$w" check-test-count.sh
     echo "$output"
     [ "$status" -eq 0 ]
+    [[ "$output" == *"head: 1 executed (1 test cases, 0 skipped) in 1 result file(s)"* ]]
+    printf '%s\n' '#!/usr/bin/env bats' '@test "runs" {' '  true' '}' '@test "later" {' '  skip "later"' '}' >"$w/tests/a.bats"
+    bats --report-formatter junit --output "$w/test-results" "$w/tests/a.bats" >/dev/null
+    run run_check "$w" check-test-count.sh
+    echo "$output"
+    [ "$status" -eq 1 ]
     [[ "$output" == *"head: 1 executed (2 test cases, 1 skipped) in 1 result file(s)"* ]]
+    [[ "$output" == *"the head has skipped tests (1 skipped test case(s), 0 skipped suite(s) with no test case)"* ]]
+    [[ "$output" == *"skipped: report.xml: a.bats later"* ]]
+    # file 全体を setup_file で飛ばしても、各 testcase に skipped が付く
+    printf '%s\n' '#!/usr/bin/env bats' 'setup_file() { skip "whole file"; }' '@test "a" {' '  true' '}' >"$w/tests/b.bats"
+    printf '%s\n' '#!/usr/bin/env bats' '@test "runs" {' '  true' '}' >"$w/tests/a.bats"
+    bats --report-formatter junit --output "$w/test-results" "$w/tests/a.bats" "$w/tests/b.bats" >/dev/null
+    run run_check "$w" check-test-count.sh
+    echo "$output"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"the head has skipped tests (1 skipped test case(s), 0 skipped suite(s) with no test case)"* ]]
     printf '%s\n' '#!/usr/bin/env bats' '@test "later" {' '  skip "later"' '}' >"$w/tests/a.bats"
     bats --report-formatter junit --output "$w/test-results" "$w/tests/a.bats" >/dev/null
     run run_check "$w" check-test-count.sh
     echo "$output"
     [ "$status" -eq 1 ]
+    [[ "$output" == *"no test was executed (1 test cases, 1 skipped)"* ]]
     : >"$w/tests/a.bats"
     bats --report-formatter junit --output "$w/test-results" "$w/tests/a.bats" >/dev/null
     run run_check "$w" check-test-count.sh
@@ -1413,8 +1430,9 @@ count_check() {
         '	<!-- tests 1 -->' '	<!-- skipped 1 -->' '</testsuites>' >"$w/test-results/node.xml"
     run run_check "$w" check-test-count.sh
     echo "$output"
-    [ "$status" -eq 0 ]
+    [ "$status" -eq 1 ]
     [[ "$output" == *"head: 1 executed (3 test cases, 2 skipped) in 2 result file(s)"* ]]
+    [[ "$output" == *"the head has skipped tests (2 skipped test case(s), 0 skipped suite(s) with no test case)"* ]]
     # pytest の 0 件の出力(testsuite だけ・testcase 無し)
     printf '%s' '<?xml version="1.0" encoding="utf-8"?><testsuites name="pytest tests"><testsuite name="pytest" errors="0" failures="0" skipped="0" tests="0" time="0.004" /></testsuites>' \
         >"$w/test-results/pytest.xml"
@@ -1504,7 +1522,7 @@ count_check() {
     [ -n "$(GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 git -C "$w" ls-tree -r --name-only "$base" test-results)" ]
     # head: 追われた結果を外す(数は同じ 3)
     rm "$w/test-results/old.xml"
-    commit_spec "$w" $'run 3\nskip 1\n' >/dev/null
+    commit_spec "$w" $'run 3\n' >/dev/null
     run count_check "$w" "--base=$base"
     echo "$output"
     [ "$status" -eq 0 ]
@@ -1518,6 +1536,147 @@ count_check() {
     echo "$output"
     [ "$status" -eq 1 ]
     [[ "$output" == *"the head executed 2 tests and the base commit 3"* ]]
+}
+
+# 件数の検査に、XML の字 1 つを結果の file として読ませる。引数: 写し、XML の字。
+check_xml() {
+    mkdir -p "$1/test-results"
+    printf '%s\n' "$2" >"$1/test-results/out.xml"
+    run run_check "$1" check-test-count.sh
+    echo "$output"
+}
+
+@test "9u) 飛ばしは 1 つでも落ちる(名を出し、base の試験は走らせぬ)" {
+    local w base
+    w="$(make_count_repo)"
+    base="$(commit_spec "$w" $'run 3\n')"
+    commit_spec "$w" $'run 5\nskip 1\n' >/dev/null
+    run count_check "$w" "--base=$base"
+    echo "$output"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"head: 5 executed (6 test cases, 1 skipped) in 1 result file(s)"* ]]
+    [[ "$output" == *"skipped: out.xml: c t6"* ]]
+    [[ "$output" == *"::error::check-test-count: the head has skipped tests (1 skipped test case(s), 0 skipped suite(s) with no test case): a check with a skipped test does not pass"* ]]
+    [[ "$output" != *"running scripts/ci/test.sh of the base commit"* ]]
+}
+
+@test "9u2) 失敗は件数の検査では実行に数え、飛ばしが混じれば落ちる" {
+    local w
+    w="$(make_count_repo)"
+    commit_spec "$w" "" >/dev/null
+    check_xml "$w" '<testsuites><testsuite name="s" failures="1" skipped="0"><testcase name="a"/><testcase name="b"><failure/></testcase><testcase name="c"><error/></testcase></testsuite></testsuites>'
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"head: 3 executed (3 test cases, 0 skipped)"* ]]
+    check_xml "$w" '<testsuites><testsuite name="s" failures="1" skipped="1"><testcase name="a"/><testcase name="b"><failure/></testcase><testcase name="c"><skipped/></testcase></testsuite></testsuites>'
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"the head has skipped tests (1 skipped test case(s), 0 skipped suite(s) with no test case)"* ]]
+}
+
+@test "9u3) base に飛ばしがあっても、head に無く実行の数が減らねば通る" {
+    local w base
+    w="$(make_count_repo)"
+    base="$(commit_spec "$w" $'run 3\nskip 2\n')"
+    commit_spec "$w" $'run 3\n' >/dev/null
+    run count_check "$w" "--base=$base"
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"base: 3 executed (5 test cases, 2 skipped) in 1 result file(s)"* ]]
+    [[ "$output" == *"ok: 3 executed at the head, 3 at the base commit"* ]]
+}
+
+@test "9v) PHPUnit の飛ばしの形(skip・incomplete・setUpBeforeClass で class ごと)は落ちる" {
+    local w
+    w="$(make_count_repo)"
+    commit_spec "$w" "" >/dev/null
+    # PHPUnit 11.5: markTestSkipped・markTestIncomplete・#[Depends]・#[Requires...] はどれも <skipped/>
+    check_xml "$w" '<testsuites><testsuite name="ATest" file="/t/ATest.php" tests="3" skipped="2"><testcase name="testRuns" class="ATest"/><testcase name="testSkip" class="ATest"><skipped/></testcase><testcase name="testIncomplete" class="ATest"><skipped/></testcase></testsuite></testsuites>'
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"the head has skipped tests (2 skipped test case(s), 0 skipped suite(s) with no test case)"* ]]
+    # setUpBeforeClass で markTestSkipped: 1 file の走り(属性も testcase も無い suite)。他の class の試験は走っている
+    check_xml "$w" '<testsuites><testsuite name="all" tests="1" skipped="0"><testsuite name="ATest" file="/t/ATest.php" tests="1" skipped="0"><testcase name="testRuns"/></testsuite><testsuite name="CTest" file="/t/CTest.php"/></testsuite></testsuites>'
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"head: 1 executed (1 test cases, 0 skipped)"* ]]
+    [[ "$output" == *"skipped: out.xml: suite CTest holds no test case"* ]]
+    [[ "$output" == *"the head has skipped tests (0 skipped test case(s), 1 skipped suite(s) with no test case)"* ]]
+    # 同じく directory の走り(tests="0" skipped="0" の suite)
+    check_xml "$w" '<testsuites><testsuite name="all" tests="1"><testsuite name="ATest" file="/t/ATest.php" tests="1"><testcase name="testRuns"/></testsuite><testsuite name="CTest" file="/t/CTest.php" tests="0" assertions="0" errors="0" failures="0" skipped="0" time="0.000000"/></testsuite></testsuites>'
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"0 skipped test case(s), 1 skipped suite(s) with no test case"* ]]
+    # data provider の入れ子の suite は testcase を持つので通る
+    check_xml "$w" '<testsuites><testsuite name="ITest" file="/t/ITest.php" tests="2"><testsuite name="ITest::testP" tests="2"><testcase name="testP with data set #0"/><testcase name="testP with data set #1"/></testsuite></testsuite></testsuites>'
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"head: 2 executed (2 test cases, 0 skipped)"* ]]
+}
+
+@test "9v2) pytest の飛ばしの形(skip・xfail・module ごと)は落ちる" {
+    local w
+    w="$(make_count_repo)"
+    commit_spec "$w" "" >/dev/null
+    local head='<testsuites name="pytest tests"><testsuite name="pytest" skipped="1" tests="2"><testcase classname="t" name="test_runs"/>'
+    check_xml "$w" "$head"'<testcase classname="t" name="test_skip"><skipped type="pytest.skip" message="later">later</skipped></testcase></testsuite></testsuites>'
+    [ "$status" -eq 1 ]
+    check_xml "$w" "$head"'<testcase classname="t" name="test_xfail"><skipped type="pytest.xfail" message="" /></testcase></testsuite></testsuites>'
+    [ "$status" -eq 1 ]
+    check_xml "$w" "$head"'<testcase classname="" name="test_b"><skipped message="collection skipped">whole module</skipped></testcase></testsuite></testsuites>'
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"the head has skipped tests (1 skipped test case(s), 0 skipped suite(s) with no test case)"* ]]
+}
+
+@test "9v3) node --test の飛ばしの形(skip・todo・describe.skip)は落ち、試験の無い suite は落とさぬ" {
+    local w
+    w="$(make_count_repo)"
+    commit_spec "$w" "" >/dev/null
+    local head='<testsuites><testcase name="runs" classname="test" file="/t/a.test.js"/>'
+    check_xml "$w" "$head"'<testcase name="skip" classname="test"><skipped type="skipped" message="true"/></testcase></testsuites>'
+    [ "$status" -eq 1 ]
+    check_xml "$w" "$head"'<testcase name="todo" classname="test"><skipped type="todo" message="true"/></testcase></testsuites>'
+    [ "$status" -eq 1 ]
+    # describe.skip は、その describe の名の testcase 1 つになる
+    check_xml "$w" "$head"'<testcase name="dskip" classname="test"><skipped type="skipped" message="true"/></testcase></testsuites>'
+    [ "$status" -eq 1 ]
+    check_xml "$w" "$head"'<testsuite name="empty" tests="0" skipped="0" disabled="0"/></testsuites>'
+    [ "$status" -eq 0 ]
+}
+
+@test "9v4) Go の JUnit の変換の出力の形(skip は落ち、試験の無い package は落とさぬ)" {
+    local w
+    w="$(make_count_repo)"
+    commit_spec "$w" "" >/dev/null
+    # gotestsum の形(message を持つ skipped)
+    check_xml "$w" '<testsuites tests="2"><testsuite tests="2" name="example.invalid/p"><testcase classname="example.invalid/p" name="TestA"></testcase><testcase classname="example.invalid/p" name="TestB/sub"><skipped message="=== RUN   TestB/sub"></skipped></testcase></testsuite></testsuites>'
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"skipped: out.xml: example.invalid/p TestB/sub"* ]]
+    # go test -json から自前で変える script の形(空の skipped)
+    check_xml "$w" '<testsuite name="go test"><testcase classname="p" name="TestA"/><testcase classname="p" name="TestB"><skipped /></testcase></testsuite>'
+    [ "$status" -eq 1 ]
+    # 試験の file の無い package は testcase の無い suite(file 属性なし)
+    check_xml "$w" '<testsuites><testsuite tests="1" name="example.invalid/p"><testcase classname="example.invalid/p" name="TestA"/></testsuite><testsuite tests="0" name="example.invalid/notests"/></testsuites>'
+    [ "$status" -eq 0 ]
+}
+
+@test "9w) suite の skipped・disabled が 0 でないのに飛ばしを持つ testcase が無ければ落ちる" {
+    local w attr
+    w="$(make_count_repo)"
+    commit_spec "$w" "" >/dev/null
+    for attr in skipped disabled; do
+        check_xml "$w" "<testsuites><testsuite name=\"s\" $attr=\"1\"><testcase name=\"a\"/></testsuite></testsuites>"
+        [ "$status" -eq 1 ]
+        [[ "$output" == *"suite s reports skipped tests that no test case names"* ]]
+        check_xml "$w" "<testsuites $attr=\"2\"><testsuite name=\"s\"><testcase name=\"a\"/></testsuite></testsuites>"
+        [ "$status" -eq 1 ]
+        check_xml "$w" "<testsuites $attr=\"0\"><testsuite name=\"s\" $attr=\"\"><testcase name=\"a\"/></testsuite></testsuites>"
+        [ "$status" -eq 0 ]
+    done
+}
+
+@test "9x) 飛ばした試験の名に改行と CI の命令の字があっても、行の頭に出ぬ" {
+    local w
+    w="$(make_count_repo)"
+    commit_spec "$w" "" >/dev/null
+    check_xml "$w" '<testsuite name="s"><testcase name="a"/><testcase classname="c" name="x&#10;::add-mask::y&#13;::stop-commands::z"><skipped/></testcase></testsuite>'
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"skipped: out.xml: c x ::add-mask::y ::stop-commands::z"* ]]
+    ! grep -qE '^[[:space:]]*::(add-mask|stop-commands)' <<<"$output"
 }
 
 @test "9t) ci.yml: test の job は履歴を全部取り、test.sh の後に件数の検査を走らせ、検査は飛ばせぬ" {
