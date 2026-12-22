@@ -240,6 +240,8 @@ scripts/seo_qc.sh
 !scripts/factory/summary_gate.py
 !tests/factory/pr_write.bats
 !tests/factory/pr_write_issue.bats
+!scripts/factory/standing_contract.py
+!tests/factory/standing_contract_world.py
 !scripts/factory/review-gh
 !tests/factory/review_gh.bats
 !scripts/factory/schedule-daily
@@ -270,6 +272,7 @@ scripts/seo_qc.sh
 !tests/factory/product_template.bats
 !tests/factory/product_template_code_scan.bats
 !tests/factory/product_template_nosem.bats
+!tests/factory/standing_contract_cases.yaml
 !scripts/factory/dark-judge
 !scripts/factory/dark-rules.yaml
 !scripts/factory/dark-merge

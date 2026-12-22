@@ -1,0 +1,50 @@
+# The shared readings of a standing approval. Every gate that reads one (the CI contract check, pr-write,
+# assign-contract, dark-judge) is to give the same answer for each case, so that they cannot drift apart.
+#
+# The good pair, which each gate builds with its own fake:
+#   - the standing contract M: an open issue of the same repository with the labels contract and approved, approved last
+#     by the approver (a user, not through an App), not edited since; its yaml has id ctr_<M>, standing_for deps_only,
+#     the product of the dependency contract, two criteria (C1, then C2) and a scope that allows composer.lock
+#   - the dependency contract N: an open issue with the label contract and no label approved; its yaml has id ctr_<N>,
+#     standing_approval <M>, the same product and the same two criteria, and no after_merge
+#
+# A case changes the good pair and says what the gate must do (expect: pass | stop).
+#   standing:
+#     issue: missing | pull_request | closed
+#     labels: the labels the issue has instead
+#     approval: removed (the newest event of the label approved is "unlabeled") | bot | app | other_user
+#     edited: after | same_second | before (the last edit, compared with the time of the approval)
+#     set / drop: keys of the yaml block of M
+#   dependency:
+#     set / drop: keys of the yaml block of N (the value self means the number of N itself)
+#     criteria: one_letter (one letter of a rule differs) | reordered | added (one more criterion)
+cases:
+  - {name: good_pair, expect: pass}
+  - {name: standing_edited_before_the_approval, standing: {edited: before}, expect: pass}
+
+  - {name: standing_missing, standing: {issue: missing}, expect: stop}
+  - {name: standing_is_a_pull_request, standing: {issue: pull_request}, expect: stop}
+  - {name: standing_closed, standing: {issue: closed}, expect: stop}
+  - {name: standing_without_contract_label, standing: {labels: [approved]}, expect: stop}
+  - {name: standing_without_approved_label, standing: {labels: [contract]}, expect: stop}
+  - {name: standing_approval_removed, standing: {approval: removed}, expect: stop}
+  - {name: standing_approved_by_a_bot, standing: {approval: bot}, expect: stop}
+  - {name: standing_approved_through_an_app, standing: {approval: app}, expect: stop}
+  - {name: standing_approved_by_another_user, standing: {approval: other_user}, expect: stop}
+  - {name: standing_edited_after_the_approval, standing: {edited: after}, expect: stop}
+  - {name: standing_edited_in_the_second_of_the_approval, standing: {edited: same_second}, expect: stop}
+  - {name: standing_with_another_id, standing: {set: {id: ctr_999}}, expect: stop}
+  - {name: standing_without_standing_for, standing: {drop: [standing_for]}, expect: stop}
+  - {name: standing_for_something_else, standing: {set: {standing_for: everything}}, expect: stop}
+  - {name: standing_of_another_product, standing: {set: {product: another-product}}, expect: stop}
+  - {name: standing_that_names_a_standing_approval, standing: {set: {standing_approval: 999}}, expect: stop}
+
+  - {name: key_is_text, dependency: {set: {standing_approval: "40"}}, expect: stop}
+  - {name: key_is_true, dependency: {set: {standing_approval: true}}, expect: stop}
+  - {name: key_is_zero, dependency: {set: {standing_approval: 0}}, expect: stop}
+  - {name: key_is_its_own_number, dependency: {set: {standing_approval: self}}, expect: stop}
+  - {name: dependency_has_both_keys, dependency: {set: {standing_for: deps_only}}, expect: stop}
+  - {name: criteria_differ_by_one_letter, dependency: {criteria: one_letter}, expect: stop}
+  - {name: criteria_in_another_order, dependency: {criteria: reordered}, expect: stop}
+  - {name: criteria_with_one_more, dependency: {criteria: added}, expect: stop}
+  - {name: dependency_with_after_merge, dependency: {set: {after_merge: [read the run of main]}}, expect: stop}
