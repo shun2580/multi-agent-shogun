@@ -821,13 +821,19 @@ def read_pages(registry, tail, key, total_key):
     return body, items
 
 
-def commits_after(registry, merge_sha, merged_at):
-    """(sha, commit time) of the merge commit and of every commit after it on the first-parent line."""
+def default_head(registry):
+    """The commit at the head of the default branch."""
     branch = urllib.parse.quote(registry["default_branch"], safe="")
     _, head = api_get(registry["id"], api_path(registry, "commits/%s" % branch))
     head_sha = head.get("sha") if isinstance(head, dict) else None
     if not is_sha(head_sha):
         raise Unreadable("cannot read the head of the default branch")
+    return head_sha
+
+
+def commits_after(registry, merge_sha, merged_at):
+    """(sha, commit time) of the merge commit and of every commit after it on the first-parent line."""
+    head_sha = default_head(registry)
     later = []
     if head_sha != merge_sha:
         body, items = read_pages(registry, "compare/%s...%s" % (merge_sha, head_sha), "commits", "total_commits")
@@ -853,19 +859,53 @@ def commits_after(registry, merge_sha, merged_at):
     return [(merge_sha, merged_at)] + later[::-1]
 
 
+def read_check_runs(registry, sha):
+    """Every check run of one commit; one without a name or an app makes the whole list unreadable."""
+    _, runs = read_pages(registry, "commits/%s/check-runs?filter=all" % sha, "check_runs", "total_count")
+    for run in runs:
+        if not isinstance(run, dict) or not isinstance(run.get("name"), str) or not isinstance(run.get("app"), dict):
+            raise Unreadable("a check run of %s cannot be read" % sha[:8])
+    return runs
+
+
+def runs_named(runs, name, ci_app_id):
+    return [run for run in runs if run["name"] == name and run["app"].get("id") == ci_app_id]
+
+
+def require_green_head(registry, ci_app_id):
+    """Before a dependency merge: the newest run of each watched check on the default branch is a success.
+
+    The age of the head does not matter: 'watch' looks only at the merges of the last 24 hours,
+    and the next dependency merge comes after them. Raise Stopped on anything else, also on what
+    cannot be read. No flag is cut: once the branch is green again a later run goes on.
+    """
+    try:
+        sha = default_head(registry)
+        runs = read_check_runs(registry, sha)
+    except Unreadable as error:
+        raise Stopped("the checks of the default branch cannot be read: %s" % error)
+    for name in WATCH_CHECKS:
+        mine = [(parse_time(run.get("started_at"), GITHUB_TIME_RE), run)
+                for run in runs_named(runs, name, ci_app_id)]
+        if not mine:
+            raise Stopped("the head %s of the default branch has no '%s' check run" % (sha[:8], name))
+        # without a start the newest run cannot be told (a queued one may have none)
+        if any(started is None for started, _ in mine):
+            raise Stopped("a '%s' run on the head %s of the default branch has no start" % (name, sha[:8]))
+        newest = max(started for started, _ in mine)
+        for started, run in mine:
+            if started == newest and (run.get("status"), run.get("conclusion")) != ("completed", "success"):
+                raise Stopped("the newest '%s' run on the head %s of the default branch is not a success"
+                              % (name, sha[:8]))
+
+
 def judge_commit(registry, ci_app_id, sha, committed, now):
     """Return (failures, pending) of the watched check runs of one commit, or raise Unreadable."""
-    _, runs = read_pages(registry, "commits/%s/check-runs?filter=all" % sha, "check_runs", "total_count")
+    runs = read_check_runs(registry, sha)
     grace = datetime.timedelta(hours=WATCH_GRACE_HOURS)
     failed, pending = [], []
     for name in WATCH_CHECKS:
-        mine = []
-        for run in runs:
-            if not isinstance(run, dict) or not isinstance(run.get("name"), str) \
-                    or not isinstance(run.get("app"), dict):
-                raise Unreadable("a check run of %s cannot be read" % sha[:8])
-            if run["name"] == name and run["app"].get("id") == ci_app_id:
-                mine.append(run)
+        mine = runs_named(runs, name, ci_app_id)
         if not mine:
             if now - committed >= grace:
                 raise Unreadable("%s has no '%s' check run" % (sha[:8], name))

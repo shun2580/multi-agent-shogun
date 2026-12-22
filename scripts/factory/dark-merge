@@ -15,8 +15,10 @@ The order, and any doubt stops before the merge call:
      file is the tracked one in HEAD with 'enabled: true' and lists the project,
      the paths the pull request changes at the judged head fit a category of the
      rules that the dark merge uses (dark_category.py; a path outside the allowed
-     ones, a category that is only a candidate, no category at all: stop), and
-     there is no stop file
+     ones, a category that is only a candidate, no category at all: stop), for
+     a dependency change the newest 'ci' and 'security' run of the CI app on the
+     head of the default branch is a success (however old the head is; anything
+     else stops and cuts nothing), and there is no stop file
   5. --dry-run ends here and writes nothing
   6. the merge call, once, bound to the judged head, squash, with a commit
      title and message made only from the judged numbers
@@ -144,6 +146,9 @@ def check_before_merge(lib, registry, answer):
     base = body.get("merge_base_commit")
     category = lib.merge_category(registry, rules, answer["pr"], answer["head_sha"],
                                   lambda: base.get("sha") if isinstance(base, dict) else None)
+    # the watch of step 2 ends after 24 hours; a red default branch holds the next dependency merge for good
+    if category["category"] == lib.DEPS_CATEGORY:
+        lib.require_green_head(registry, rules["ci_app_id"])
     if lib.stop_present():
         raise lib.Stopped("the stop file is in place")
     return category

@@ -1855,6 +1855,68 @@ s['compare'] = {'behind_by': 0, 'merge_base_commit': {'sha': '$BASE_SHA'}}
 s['files_pages'] = [[{'filename': 'composer.lock', 'status': 'modified'}]]
 lock = lambda v: {'packages': [{'name': 'a/b', 'version': v}], 'packages-dev': [{'name': 'c/d', 'version': '2.1.0'}]}
 s['contents'] = {'$BASE_SHA': {'composer.lock': lock('1.0.0')}, '$HEAD_SHA': {'composer.lock': lock('1.0.1')}}"
+    # the default branch is at the merge base and its checks passed
+    state "s['head'] = '$BASE_SHA'"
+    checks "$BASE_SHA" success success
+}
+
+# old_dep_merge — a read dependency merge of 25 hours ago: the watch does not look at it any more
+old_dep_merge() {
+    dep_ledger '25 hours' 'e[0].update(result="ok", result_basis="msg_1")'
+}
+
+@test "dark-merge: a red or unreadable default branch holds a dependency merge long after the last one, and cuts no flag" {
+    local name setup
+    while IFS='|' read -r name setup; do
+        fresh
+        lock_world
+        old_dep_merge
+        eval "$setup"
+        dm
+        expect 1 stopped "$name" || return 1
+        [[ "$(field reason)" == *"default branch"* ]] || { show "$name"; return 1; }
+        [ ! -e "$STOP" ] || { show "$name"; return 1; }
+        no_write "$name" || return 1
+    done <<'EOF'
+ci failed|checks "$BASE_SHA" failure success
+security failed|checks "$BASE_SHA" success failure
+ci skipped|checks "$BASE_SHA" skipped success
+still running|checks "$BASE_SHA" success running
+queued without a start|checks "$BASE_SHA" running success; state "s['check_runs']['$BASE_SHA'][0].update(status='queued', started_at=None)"
+no run|checks "$BASE_SHA" - -
+one of the two missing|checks "$BASE_SHA" success -
+runs of another app only|checks "$BASE_SHA" success success 99
+the check runs cannot be read|state "s['fail'] = ['check-runs']"
+the head cannot be read|state "s['fail'] = ['^commits/main$']"
+a newer red run after a green one|STARTED="$(ago '1 hour')" checks "$BASE_SHA" success success; state "s['check_runs']['$BASE_SHA'].append(dict(s['check_runs']['$BASE_SHA'][0], conclusion='failure', started_at='$(ago '1 minute')'))"
+EOF
+}
+
+@test "dark-merge: a dry run of a dependency merge on a red default branch says stopped too" {
+    lock_world
+    old_dep_merge
+    checks "$BASE_SHA" failure success
+    dm --dry-run
+    expect 1 stopped
+    [[ "$(field reason)" == *"'ci' run"*"is not a success"* ]]
+    [ ! -e "$STOP" ]
+    no_write
+}
+
+@test "dark-merge: a newer green run after a red one lets the dependency merge go on" {
+    lock_world
+    old_dep_merge
+    state "s['check_runs']['$BASE_SHA'].append(dict(s['check_runs']['$BASE_SHA'][0], conclusion='failure', started_at='$(ago '1 hour')'))"
+    dm
+    expect 0 merged
+}
+
+@test "dark-merge: a change of tests does not ask for a green default branch" {
+    old_dep_merge
+    state "s['head'] = '$MERGE_SHA'"
+    checks "$MERGE_SHA" failure failure
+    dm
+    expect 0 merged
 }
 
 @test "dark-merge: a dependency merge records the parts and versions on one line, is sampled, and can be watched" {

@@ -554,3 +554,15 @@ darkruns() { if [ -f "$BASE/darkruns" ]; then wc -l < "$BASE/darkruns" | tr -d '
     [ "$(notices)" = "1" ]
     grep -q '自動マージを止めました' "$BASE/notices"
 }
+
+@test "dark watch: a stop file that could not be written is not told as a stop" {
+    registry_of "demo:07:30"
+    printf 'features:\n  dark_watch: on\n' > "$BASE/settings.yaml"
+    echo 1 > "$BASE/dark_rc"
+    printf 'watch: demo PR #3 url red: x\nstop: COULD NOT write the stop file\n' > "$BASE/dark_out"
+    SCHEDULE_DAILY_NOW="2026-12-07 07:30" run "$TOOL" --tick
+    [ "$status" -eq 0 ]
+    [ "$(notices)" = "1" ]
+    grep -q '止めの file を書けず、自動マージは止まっていません' "$BASE/notices"
+    ! grep -q '止めました' "$BASE/notices"
+}
