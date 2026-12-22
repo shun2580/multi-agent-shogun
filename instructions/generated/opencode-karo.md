@@ -333,7 +333,7 @@ task:
 # rm を含む作業(掃除・消去・差し替え)の task は、description に「instructions/common/forbidden_actions.md の『rm を含む呼びの書き方の作法』に従え」の 1 行を入れる(cmd_324)。
 # 資格情報のファイルに触れさせぬ task は、description に「資格情報のファイルの中身に触れるな(読まぬ・コマンドを当てぬ・件数も数えぬ)」の 1 行を入れる(cmd_330・本文は下の Local additions 項 22)。
 # 置き場: 足軽に .work の置き場が要る task は、description に置き場を `.work/cmd<番号>_<席>/`(例 `.work/cmd495_ashigaru2/`)の形で指す。使い捨ては `<置き場>/tmp/`・証拠は置き場の直下と書く。cmd を閉じる時(`done.sh cmd`)に閉じる cmd の置き場の `tmp/` が丸ごと消え、残りは work_gc の決まりで見られる。
-#   置き場の名(`cmd<番号>_<席>`)を、閉じる cmd 以外の cmd の動く task の本文に書かぬ(進行中の task の本文に名が出る置き場は、閉じる時に残る)。
+#   置き場の名(`cmd<番号>_<席>`)が動く(assigned / in_progress)task の本文に出る置き場は、閉じる cmd 自身の task であっても、閉じる時に残る(`done.sh cmd` は配下の task の終わりを見ぬ)。cmd は配下の task が全て done になってから閉じよ。
 # 完了手順(cmd_222): 足軽は報告後 `bash scripts/done.sh task ashigaru{N} <task_id>` で自分のstatusをdoneにする
 #   (ashigaru.md step 6。手Editしない)。inbox_writeのreport_received(報告がdone)でも自動で閉じる。
 #   task本文の末尾に完了手順を書く場合は上の1操作を指せ(『status: doneに書き換えよ』とは書かない)。

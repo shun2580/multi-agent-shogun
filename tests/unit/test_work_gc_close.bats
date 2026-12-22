@@ -163,20 +163,28 @@ close_cmd() { run bash "$R/scripts/done.sh" cmd "$1"; }
 
 # --- 6: tasks naming a dir -------------------------------------------------------
 
-@test "6) a live task of ANOTHER cmd that names the dir keeps it; the closing cmd's own task does not" {
+@test "6) a live task that names the dir keeps it, whether of another cmd or of the closing cmd; only the closing cmd's reason is marked" {
   mkplace cmd900_ashigaru1
   mkplace cmd900_ashigaru2
+  mkplace cmd900_ashigaru5
   mktask ashigaru3 cmd_901 in_progress "reads .work/cmd900_ashigaru1/evidence.txt"
   mktask ashigaru4 cmd_900 assigned "writes into .work/cmd900_ashigaru2/tmp/"
+  # a task of the closing cmd that is already done does not hold its dir
+  mktask ashigaru6 cmd_900 done "wrote into .work/cmd900_ashigaru5/tmp/"
   close_cmd cmd_900
   [ "$status" -eq 0 ]
   # named by another cmd's live task → kept whole
   [ -f "$W/cmd900_ashigaru1/tmp/sub/scratch.txt" ]
   [ -f "$W/cmd900_ashigaru1/node_modules/pkg/index.js" ]
-  # named only by the closing cmd's own task → swept
-  [ ! -e "$W/cmd900_ashigaru2/tmp" ]
-  [ -f "$W/cmd900_ashigaru2/evidence.txt" ]
+  # named by the closing cmd's own task that is still assigned → kept whole too (the close came early)
+  [ -f "$W/cmd900_ashigaru2/tmp/sub/scratch.txt" ]
+  [ -f "$W/cmd900_ashigaru2/node_modules/pkg/index.js" ]
+  # named only by a finished task → swept
+  [ ! -e "$W/cmd900_ashigaru5/tmp" ]
+  [ -f "$W/cmd900_ashigaru5/evidence.txt" ]
   grep -q '別の cmd の進行中' "$(latest_tsv)"
+  grep -F "cmd900_ashigaru2" "$(latest_tsv)" | grep -q '閉じる cmd の task が assigned / in_progress のまま'
+  ! grep -F "cmd900_ashigaru1" "$(latest_tsv)" | grep -q '閉じる cmd の task が'
 }
 
 # --- 7: worktrees -----------------------------------------------------------------

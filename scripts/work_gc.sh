@@ -13,7 +13,9 @@
 #                番号の違う dir と形に合わぬ dir には触れぬ)。日数の待ちは無い(--days とは併せられぬ)。
 #                その dir の tmp/ は丸ごと消し、それ以外は下の「的の中で消す物」の決まりのまま(証拠・_keep・worktree は残す)。
 #                _keep の在る dir は tmp/ も含めて何も消さぬ。worktree を含む dir は、worktree を含まぬ tmp/ だけ消す。
-#                進行中の task の本文に名が出る dir は残すが、閉じる cmd 自身(parent_cmd が cmd_<N>)の task は数えぬ。
+#                進行中(assigned / in_progress)の task の本文に名が出る dir は、閉じる cmd 自身の task でも残す
+#                (done.sh cmd は配下の task の終わりを見ぬ。閉じが早ければ動く足軽の tmp/ を消しうるゆえ)。
+#                閉じる cmd の task が動いたままで残した時は、その旨を tsv に記す(閉じが早かったと気づけるように)。
 #                固めず(WORK_GC_ARCHIVE_DIR は見ぬ)・作業木の外の古い session も記さぬ。他の走りが動いていれば最大 120 秒待つ。
 #
 # 的: .work 直下の dir で、中の一番新しい file の更新が N 日より前の物。次は除く(的にせず残す):
@@ -271,16 +273,18 @@ fi
 
 # 進行中の task の本文(assigned / in_progress)
 ACTIVE_TXT=""
+CLOSING_ACTIVE_TXT=""   # ACTIVE_TXT のうち、閉じる cmd 自身(parent_cmd が cmd_<N>)の task の本文(残した理由を分けて記すため)
 shopt -s nullglob
 for tf in "$ROOT"/queue/tasks/*.yaml; do
   st=$(sed -n 's/^[[:space:]]*status:[[:space:]]*"\{0,1\}\([A-Za-z_]*\).*/\1/p' "$tf" | head -n 1)
-  if [ "$CMD_MODE" -eq 1 ]; then
-    # 閉じる cmd 自身の task は数えぬ(その task の本文に dir の名が書かれていても、cmd を閉じた後は残す訳にならぬ)
-    pc=$(sed -n 's/^[[:space:]]*parent_cmd:[[:space:]]*"\{0,1\}\([A-Za-z0-9_]*\).*/\1/p' "$tf" | head -n 1)
-    [ "$pc" = "cmd_$CMD_NUM" ] && continue
-  fi
   case "$st" in
-    assigned|in_progress) ACTIVE_TXT+=$'\n'"$(cat -- "$tf")" ;;
+    assigned|in_progress)
+      ACTIVE_TXT+=$'\n'"$(cat -- "$tf")"
+      if [ "$CMD_MODE" -eq 1 ]; then
+        pc=$(sed -n 's/^[[:space:]]*parent_cmd:[[:space:]]*"\{0,1\}\([A-Za-z0-9_]*\).*/\1/p' "$tf" | head -n 1)
+        [ "$pc" = "cmd_$CMD_NUM" ] && CLOSING_ACTIVE_TXT+=$'\n'"$(cat -- "$tf")"
+      fi
+      ;;
   esac
 done
 shopt -u nullglob
@@ -555,7 +559,11 @@ sweep_cmd_dirs() {
       continue
     fi
     if [ -n "$ACTIVE_TXT" ] && grep -qF -- "$name" <<<"$ACTIVE_TXT"; then
-      rec "$d" "$(size_of "$d")" 残した "別の cmd の進行中(assigned / in_progress)の task の本文に名が出る"
+      if [ -n "$CLOSING_ACTIVE_TXT" ] && grep -qF -- "$name" <<<"$CLOSING_ACTIVE_TXT"; then
+        rec "$d" "$(size_of "$d")" 残した "閉じる cmd の task が assigned / in_progress のまま本文に名が出る(cmd の閉じが早い。task が終われば日数の待ちの走りが拾う)"
+      else
+        rec "$d" "$(size_of "$d")" 残した "別の cmd の進行中(assigned / in_progress)の task の本文に名が出る"
+      fi
       continue
     fi
     if contains_worktree "$d"; then
