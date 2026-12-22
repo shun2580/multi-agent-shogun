@@ -190,6 +190,8 @@ task:
   timestamp: "2026-01-25T12:00:00"  # dispatch.sh overwrites with `date` on delivery. Do not type by hand (may be omitted)
 # rm を含む作業(掃除・消去・差し替え)の task は、description に「instructions/common/forbidden_actions.md の『rm を含む呼びの書き方の作法』に従え」の 1 行を入れる(cmd_324)。
 # 資格情報のファイルに触れさせぬ task は、description に「資格情報のファイルの中身に触れるな(読まぬ・コマンドを当てぬ・件数も数えぬ)」の 1 行を入れる(cmd_330・本文は下の Local additions 項 22)。
+# 置き場: 足軽に .work の置き場が要る task は、description に置き場を `.work/cmd<番号>_<席>/`(例 `.work/cmd495_ashigaru2/`)の形で指す。使い捨ては `<置き場>/tmp/`・証拠は置き場の直下と書く。cmd を閉じる時(`done.sh cmd`)に閉じる cmd の置き場の `tmp/` が丸ごと消え、残りは work_gc の決まりで見られる。
+#   置き場の名(`cmd<番号>_<席>`)を、閉じる cmd 以外の cmd の動く task の本文に書かぬ(進行中の task の本文に名が出る置き場は、閉じる時に残る)。
 # 完了手順(cmd_222): 足軽は報告後 `bash scripts/done.sh task ashigaru{N} <task_id>` で自分のstatusをdoneにする
 #   (ashigaru.md step 6。手Editしない)。inbox_writeのreport_received(報告がdone)でも自動で閉じる。
 #   task本文の末尾に完了手順を書く場合は上の1操作を指せ(『status: doneに書き換えよ』とは書かない)。
@@ -847,6 +849,7 @@ External PRs are reinforcements. Treat with respect.
 7. **完了手順**: cmdを完了にするときは `bash scripts/done.sh cmd <cmd_id>` を実行する
    (`status: done` への更新とarchiveへの移管が1操作。手でstatusを書き換えて放置しない)。
    report YAMLの完了は `bash scripts/done.sh report <report_file>`。
+   cmdを閉じる(`done.sh cmd`)と、archive へ移した後に `scripts/work_gc_boot.sh --cmd <番号>` が自動で走り、その cmd の `.work/cmd<番号>_<席>/` の `tmp/` を丸ごと消し、それ以外は `scripts/work_gc.sh` の決まりで片づける(旗 `features.work_gc` が on の時だけ。手で呼ぶ要は無い)。片づけに失敗しても cmd は閉じる。失敗は `logs/work_gc/` の tsv と dashboard.md の「work_gc 失敗(cmd<番号> を閉じる時)」の行に出るので、その行が出たら tsv を読んで原因を直す。足軽・軍師が task を閉じる時(`done.sh task`)には何も消えぬ。
    cmdを終端(項13の値のどれでも。`done` だけでなく `done_with_caveat`・`cancelled_<理由>`・`superseded_<理由>`・`failed_<理由>` も)にするときは、必ず `bash scripts/done.sh cmd <cmd_id>` でarchive(`queue/archive/cmds/`)へ移す。statusを手で書き換えて `queue/shogun_to_karo.yaml` の本体に残さぬ。
    `done_with_caveat` で閉じるcmdのcaveatが後に残る仕事なら、移す前に `mandate/open_caveats.md` へ1行の残り物(何が・どこに・何をすれば閉じるか)として記す。
    cmdを閉じた後に `grep -n "^  status: " queue/shogun_to_karo.yaml` を見て、終端の値のcmdが本体に残っておらぬかを確かめる。

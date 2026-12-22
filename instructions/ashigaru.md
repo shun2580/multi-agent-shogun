@@ -332,3 +332,5 @@ After task completion, check whether to echo a battle cry:
   終了通知を受けた足軽、または見張り役の起こしを受けた足軽は、裏の処理がまだ動いているなら何も新たに始めず、計測をやり直さない。起こしの通知を `read: true` にしてから手番を終える。
 - **時間ゲートを工程に置かない**: 「N分待って判定する」を自分で始めない。待つ必要が生じたら家老へ報告する。
 - **.work の使い方(cmd_478・殿の命)**: grype の DB を .work の中に取り直さぬ(置き場は `~/.cache/grype/db` の 1 つ。`GRYPE_DB_CACHE_DIR` を `.claude/settings.json` の env で固めてある)。.work には証拠(測りの出力・記録)を置く。clone や依存は終われば消してよい物として置く。残すべき dir には `_keep` を置く。(`scripts/work_gc.sh` が、古い node_modules・grype の DB・清い clone を消し、`_keep` の dir は残す。)
+  - **置き場と使い捨て**: 置き場は task が指す `.work/cmd<番号>_<席>/`(例 `.work/cmd495_ashigaru2/`)。**使い捨て(試しの出力・途中の file・一時の clone や依存)は `<置き場>/tmp/` に置け。** 親の cmd が閉じる時(家老の `done.sh cmd`)に、その cmd の置き場の `tmp/` が丸ごと消える。証拠(測りの出力・記録)は `tmp/` に置かず、置き場の直下に置く(`tmp/` の外の物は消えぬ。ただし置き場の中の node_modules・grype の DB・清い clone は、閉じる時に今までの決まりで消える)。置き場に残したい物がある時は置き場に `_keep` を置く(`_keep` の在る置き場は `tmp/` も消えぬ)。task が置き場を指さぬ時は、勝手に `.work/` 直下へ新しい名の dir を作らず、家老へ問え。足軽自身は rm を打たず、片づけは閉じる時の仕組みに任せる(誤って作った物は名を報告に書くだけ)。
+  - task を閉じる時(`done.sh task`)には何も消えぬ。消えるのは cmd を閉じる時だけ。

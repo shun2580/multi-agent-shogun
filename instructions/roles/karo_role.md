@@ -86,6 +86,7 @@ task:
 
 Lines to put in a task's `description` when they apply:
 - A task that involves `rm` (cleanup, deletion, replacement): one line telling the ashigaru to follow 「rm を含む呼びの書き方の作法」 in `instructions/common/forbidden_actions.md` (cmd_324).
+- A task that needs a place under `.work`: one line naming it as `.work/cmd<number>_<seat>/` (for example `.work/cmd495_ashigaru2/`), scratch in `<place>/tmp/` and evidence directly in the place. `done.sh cmd` removes the `tmp/` of the closing cmd's places and applies the work_gc rules to the rest; `done.sh task` removes nothing. Do not write a place's name into the body of another cmd's live task (a live task that names a place keeps it).
 - A task that must not touch credential files: one line "資格情報のファイルの中身に触れるな(読まぬ・コマンドを当てぬ・件数も数えぬ)" (cmd_330).
 
 A task YAML written WITHOUT dispatch.sh must take its `timestamp:` from `date`, never from memory. For a Markdown report (e.g. your own final report), start from `bash scripts/report_skeleton.sh --md karo "" "<title>" > queue/reports/<name>.md` — the `刻:` line comes from `date`; never type it by hand (cmd_336).
