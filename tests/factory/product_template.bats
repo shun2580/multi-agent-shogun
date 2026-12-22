@@ -1393,7 +1393,7 @@ count_check() {
     echo "$output"
     [ "$status" -eq 1 ]
     [[ "$output" == *"head: 1 executed (2 test cases, 1 skipped) in 1 result file(s)"* ]]
-    [[ "$output" == *"the head has skipped tests (1 skipped test case(s), 0 skipped suite(s) with no test case)"* ]]
+    [[ "$output" == *"the head has skipped tests (1 skipped test case(s), 0 skipped suite(s) with no test case of their own)"* ]]
     [[ "$output" == *"skipped: report.xml: a.bats later"* ]]
     # file 全体を setup_file で飛ばしても、各 testcase に skipped が付く
     printf '%s\n' '#!/usr/bin/env bats' 'setup_file() { skip "whole file"; }' '@test "a" {' '  true' '}' >"$w/tests/b.bats"
@@ -1402,7 +1402,7 @@ count_check() {
     run run_check "$w" check-test-count.sh
     echo "$output"
     [ "$status" -eq 1 ]
-    [[ "$output" == *"the head has skipped tests (1 skipped test case(s), 0 skipped suite(s) with no test case)"* ]]
+    [[ "$output" == *"the head has skipped tests (1 skipped test case(s), 0 skipped suite(s) with no test case of their own)"* ]]
     printf '%s\n' '#!/usr/bin/env bats' '@test "later" {' '  skip "later"' '}' >"$w/tests/a.bats"
     bats --report-formatter junit --output "$w/test-results" "$w/tests/a.bats" >/dev/null
     run run_check "$w" check-test-count.sh
@@ -1432,7 +1432,7 @@ count_check() {
     echo "$output"
     [ "$status" -eq 1 ]
     [[ "$output" == *"head: 1 executed (3 test cases, 2 skipped) in 2 result file(s)"* ]]
-    [[ "$output" == *"the head has skipped tests (2 skipped test case(s), 0 skipped suite(s) with no test case)"* ]]
+    [[ "$output" == *"the head has skipped tests (2 skipped test case(s), 0 skipped suite(s) with no test case of their own)"* ]]
     # pytest の 0 件の出力(testsuite だけ・testcase 無し)
     printf '%s' '<?xml version="1.0" encoding="utf-8"?><testsuites name="pytest tests"><testsuite name="pytest" errors="0" failures="0" skipped="0" tests="0" time="0.004" /></testsuites>' \
         >"$w/test-results/pytest.xml"
@@ -1556,7 +1556,7 @@ check_xml() {
     [ "$status" -eq 1 ]
     [[ "$output" == *"head: 5 executed (6 test cases, 1 skipped) in 1 result file(s)"* ]]
     [[ "$output" == *"skipped: out.xml: c t6"* ]]
-    [[ "$output" == *"::error::check-test-count: the head has skipped tests (1 skipped test case(s), 0 skipped suite(s) with no test case): a check with a skipped test does not pass"* ]]
+    [[ "$output" == *"::error::check-test-count: the head has skipped tests (1 skipped test case(s), 0 skipped suite(s) with no test case of their own): a check with a skipped test does not pass"* ]]
     [[ "$output" != *"running scripts/ci/test.sh of the base commit"* ]]
 }
 
@@ -1569,7 +1569,7 @@ check_xml() {
     [[ "$output" == *"head: 3 executed (3 test cases, 0 skipped)"* ]]
     check_xml "$w" '<testsuites><testsuite name="s" failures="1" skipped="1"><testcase name="a"/><testcase name="b"><failure/></testcase><testcase name="c"><skipped/></testcase></testsuite></testsuites>'
     [ "$status" -eq 1 ]
-    [[ "$output" == *"the head has skipped tests (1 skipped test case(s), 0 skipped suite(s) with no test case)"* ]]
+    [[ "$output" == *"the head has skipped tests (1 skipped test case(s), 0 skipped suite(s) with no test case of their own)"* ]]
 }
 
 @test "9u3) base に飛ばしがあっても、head に無く実行の数が減らねば通る" {
@@ -1591,21 +1591,53 @@ check_xml() {
     # PHPUnit 11.5: markTestSkipped・markTestIncomplete・#[Depends]・#[Requires...] はどれも <skipped/>
     check_xml "$w" '<testsuites><testsuite name="ATest" file="/t/ATest.php" tests="3" skipped="2"><testcase name="testRuns" class="ATest"/><testcase name="testSkip" class="ATest"><skipped/></testcase><testcase name="testIncomplete" class="ATest"><skipped/></testcase></testsuite></testsuites>'
     [ "$status" -eq 1 ]
-    [[ "$output" == *"the head has skipped tests (2 skipped test case(s), 0 skipped suite(s) with no test case)"* ]]
+    [[ "$output" == *"the head has skipped tests (2 skipped test case(s), 0 skipped suite(s) with no test case of their own)"* ]]
     # setUpBeforeClass で markTestSkipped: 1 file の走り(属性も testcase も無い suite)。他の class の試験は走っている
-    check_xml "$w" '<testsuites><testsuite name="all" tests="1" skipped="0"><testsuite name="ATest" file="/t/ATest.php" tests="1" skipped="0"><testcase name="testRuns"/></testsuite><testsuite name="CTest" file="/t/CTest.php"/></testsuite></testsuites>'
+    check_xml "$w" '<testsuites><testsuite name="all" tests="1" skipped="0"><testsuite name="ATest" file="/t/ATest.php" tests="1" skipped="0"><testcase name="testRuns" class="ATest"/></testsuite><testsuite name="CTest" file="/t/CTest.php"/></testsuite></testsuites>'
     [ "$status" -eq 1 ]
     [[ "$output" == *"head: 1 executed (1 test cases, 0 skipped)"* ]]
-    [[ "$output" == *"skipped: out.xml: suite CTest holds no test case"* ]]
-    [[ "$output" == *"the head has skipped tests (0 skipped test case(s), 1 skipped suite(s) with no test case)"* ]]
+    [[ "$output" == *"skipped: out.xml: suite CTest holds no test case of its class"* ]]
+    [[ "$output" == *"the head has skipped tests (0 skipped test case(s), 1 skipped suite(s) with no test case of their own)"* ]]
     # 同じく directory の走り(tests="0" skipped="0" の suite)
-    check_xml "$w" '<testsuites><testsuite name="all" tests="1"><testsuite name="ATest" file="/t/ATest.php" tests="1"><testcase name="testRuns"/></testsuite><testsuite name="CTest" file="/t/CTest.php" tests="0" assertions="0" errors="0" failures="0" skipped="0" time="0.000000"/></testsuite></testsuites>'
+    check_xml "$w" '<testsuites><testsuite name="all" tests="1"><testsuite name="ATest" file="/t/ATest.php" tests="1"><testcase name="testRuns" class="ATest"/></testsuite><testsuite name="CTest" file="/t/CTest.php" tests="0" assertions="0" errors="0" failures="0" skipped="0" time="0.000000"/></testsuite></testsuites>'
     [ "$status" -eq 1 ]
     [[ "$output" == *"0 skipped test case(s), 1 skipped suite(s) with no test case"* ]]
     # data provider の入れ子の suite は testcase を持つので通る
-    check_xml "$w" '<testsuites><testsuite name="ITest" file="/t/ITest.php" tests="2"><testsuite name="ITest::testP" tests="2"><testcase name="testP with data set #0"/><testcase name="testP with data set #1"/></testsuite></testsuite></testsuites>'
+    check_xml "$w" '<testsuites><testsuite name="ITest" file="/t/ITest.php" tests="2"><testsuite name="ITest::testP" tests="2"><testcase name="testP with data set #0" class="ITest"/><testcase name="testP with data set #1" class="ITest"/></testsuite></testsuite></testsuites>'
     [ "$status" -eq 0 ]
     [[ "$output" == *"head: 2 executed (2 test cases, 0 skipped)"* ]]
+
+    # class ごとの飛ばしの後に別の class が走ると、PHPUnit は飛ばした suite を閉じず、次の class の suite を中へ入れ子で書く。
+    # 下の 4 つは PHPUnit 11.5.57 の実の出力の形(属性は判じに使う物だけを残した)。
+    local ran_a ran_c
+    ran_a='<testsuite name="AOkTest" file="/t/AOkTest.php" tests="1" skipped="0"><testcase name="testR" file="/t/AOkTest.php" class="AOkTest" classname="AOkTest"/></testsuite>'
+    ran_c='<testsuite name="COkTest" file="/t/COkTest.php" tests="3" skipped="0"><testsuite name="COkTest::testP" tests="2" skipped="0"><testcase name="testP with data set #0" file="/t/COkTest.php" class="COkTest" classname="COkTest"/><testcase name="testP with data set #1" file="/t/COkTest.php" class="COkTest" classname="COkTest"/></testsuite><testcase name="testR" file="/t/COkTest.php" class="COkTest" classname="COkTest"/></testsuite>'
+    # 飛ばした class が初め
+    check_xml "$w" '<testsuites><testsuite name="CLI Arguments"><testsuite name="BSkipTest" file="/t/BSkipTest.php" tests="3" skipped="0">'"$ran_c"'</testsuite></testsuite></testsuites>'
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"head: 3 executed (3 test cases, 0 skipped)"* ]]
+    [[ "$output" == *"skipped: out.xml: suite BSkipTest holds no test case of its class"* ]]
+    [[ "$output" == *"0 skipped test case(s), 1 skipped suite(s) with no test case of their own"* ]]
+    # 中
+    check_xml "$w" '<testsuites><testsuite name="CLI Arguments">'"$ran_a"'<testsuite name="BSkipTest" file="/t/BSkipTest.php" tests="3" skipped="0">'"$ran_c"'</testsuite></testsuite></testsuites>'
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"skipped: out.xml: suite BSkipTest holds no test case of its class"* ]]
+    [[ "$output" == *"0 skipped test case(s), 1 skipped suite(s) with no test case of their own"* ]]
+    # 2 つ続き(1 つ目の suite は属性を持たず、2 つ目を中に持つ)
+    check_xml "$w" '<testsuites><testsuite name="CLI Arguments"><testsuite name="ASkipTest" file="/t/ASkipTest.php"><testsuite name="BSkipTest" file="/t/BSkipTest.php" tests="3" skipped="0">'"$ran_c"'</testsuite></testsuite></testsuite></testsuites>'
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"skipped: out.xml: suite ASkipTest holds no test case of its class"* ]]
+    [[ "$output" == *"skipped: out.xml: suite BSkipTest holds no test case of its class"* ]]
+    [[ "$output" == *"0 skipped test case(s), 2 skipped suite(s) with no test case of their own"* ]]
+    # 最後
+    check_xml "$w" '<testsuites><testsuite name="CLI Arguments">'"$ran_a"'<testsuite name="BSkipTest" file="/t/BSkipTest.php" tests="0" assertions="0" errors="0" failures="0" skipped="0" time="0.000000"/></testsuite></testsuites>'
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"skipped: out.xml: suite BSkipTest holds no test case of its class"* ]]
+    [[ "$output" == *"0 skipped test case(s), 1 skipped suite(s) with no test case of their own"* ]]
+    # 全ての class が走った並び(名前空間つきの class)は通る
+    check_xml "$w" '<testsuites><testsuite name="CLI Arguments">'"$ran_a"'<testsuite name="Tests\Unit\DTest" file="/t/DTest.php" tests="1"><testcase name="testR" file="/t/DTest.php" class="Tests\Unit\DTest" classname="Tests.Unit.DTest"/></testsuite>'"$ran_c"'</testsuite></testsuites>'
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"head: 5 executed (5 test cases, 0 skipped)"* ]]
 }
 
 @test "9v2) pytest の飛ばしの形(skip・xfail・module ごと)は落ちる" {
@@ -1619,7 +1651,7 @@ check_xml() {
     [ "$status" -eq 1 ]
     check_xml "$w" "$head"'<testcase classname="" name="test_b"><skipped message="collection skipped">whole module</skipped></testcase></testsuite></testsuites>'
     [ "$status" -eq 1 ]
-    [[ "$output" == *"the head has skipped tests (1 skipped test case(s), 0 skipped suite(s) with no test case)"* ]]
+    [[ "$output" == *"the head has skipped tests (1 skipped test case(s), 0 skipped suite(s) with no test case of their own)"* ]]
 }
 
 @test "9v3) node --test の飛ばしの形(skip・todo・describe.skip)は落ち、試験の無い suite は落とさぬ" {

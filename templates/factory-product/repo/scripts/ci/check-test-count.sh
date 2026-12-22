@@ -16,8 +16,10 @@
 #     write an expected failure, a "todo" or an incomplete test this way too: they count as skipped;
 #   * a <testsuite> or <testsuites> whose "skipped" or "disabled" attribute is not 0 although no <testcase> under it has
 #     a <skipped> child;
-#   * a <testsuite> with a "file" attribute that names a PHP file and no <testcase> under it: PHPUnit writes a test class
-#     that is skipped in setUpBeforeClass() this way, and nothing else in the file says it was skipped.
+#   * a <testsuite> with a "file" attribute that names a PHP file and no <testcase> under it whose "class" attribute is
+#     the suite's name: PHPUnit writes a test class that is skipped in setUpBeforeClass() this way, and nothing else in the
+#     file says it was skipped. PHPUnit does not close that suite before the next class, so the suite of the skipped class
+#     can hold the suites and test cases of the classes that ran after it.
 #
 # It fails when git tracks any file under test-results/ (a result file committed by mistake would be counted in a fresh
 # clone even if no test ran; keep test-results/ in .gitignore), when git cannot be asked (not a git repository, or no git),
@@ -128,9 +130,11 @@ for path in paths:
         if reports_skips(suite) and not any(child.tag == "skipped" for case in inner for child in case):
             hidden += 1
             note(shown, "suite %s reports skipped tests that no test case names" % name)
-        elif suite.tag == "testsuite" and suite.get("file", "").endswith(".php") and not inner:
+        elif (suite.tag == "testsuite" and suite.get("file", "").endswith(".php")
+              and not any(case.get("class") == name for case in inner)):
+            # One such suite is one test class. The test cases of other classes under it do not count (see the head).
             hidden += 1
-            note(shown, "suite %s holds no test case (a class skipped in setUpBeforeClass is written this way)" % name)
+            note(shown, "suite %s holds no test case of its class (a class skipped in setUpBeforeClass is written this way)" % name)
 
 print(len(paths), cases, skipped, cases - skipped, hidden)
 for line in found[:20]:
@@ -164,7 +168,7 @@ fi
 if [ "$head_skipped" -gt 0 ] || [ "$head_hidden" -gt 0 ]; then
     # The prefix keeps a name from the result files from being read as a command of the CI runner.
     tail -n +2 <<<"$head_count" | sed 's/^/  skipped: /' >&2
-    fail "the head has skipped tests ($head_skipped skipped test case(s), $head_hidden skipped suite(s) with no test case): a check with a skipped test does not pass"
+    fail "the head has skipped tests ($head_skipped skipped test case(s), $head_hidden skipped suite(s) with no test case of their own): a check with a skipped test does not pass"
 fi
 
 if [ -z "$base" ]; then
