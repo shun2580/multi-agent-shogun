@@ -72,7 +72,9 @@ EOF
     # per line, in $FAKE_API/sent.log. $FAKE_API/events.<n>.json is the list of events of
     # issue <n> and $FAKE_API/edited.json the last edit of the contract (both may be
     # missing: none / never edited); fail.events, fail.lastedit and fail.reopen (the PATCH
-    # that opens the pull request again) make those calls fail.
+    # that opens the pull request again) make those calls fail. $FAKE_API/issue.<n>.json is
+    # issue <n> (a missing file: a 404; fail.issue: the read fails) and
+    # $FAKE_API/edited.<n>.json, when it is there, the last edit of issue <n>.
     cat > "$BASE/bin/gh" <<'EOF'
 #!/usr/bin/env python3
 import json, os, re, sys
@@ -109,7 +111,10 @@ app = {"login": "demo-factory-bot[bot]", "type": "Bot"}
 
 if args[:3] == ["api", "graphql", "-f"] and args[3].startswith("query=query("):
     fail_if("lastedit")
-    value = load("edited.json") if os.path.exists(path_of("edited.json")) else None
+    name = "edited.%s.json" % args[-1].split("=")[1]
+    if not os.path.exists(path_of(name)):
+        name = "edited.json"
+    value = load(name) if os.path.exists(path_of(name)) else None
     if value == "ERRORS":
         answer({"data": None, "errors": [{"message": "made-up refusal"}]})
     answer({"data": {"repository": {"issue": {"lastEditedAt": value}}}})
@@ -125,6 +130,14 @@ if args[:3] == ["api", "--method", "GET"] and len(args) == 4:
             sys.stderr.write("gh: Not Found (HTTP 404)\n")
             sys.exit(1)
         answer({"object": {"sha": open(path_of("ref.sha")).read().strip()}})
+    issue = re.fullmatch(re.escape(repo) + r"/issues/([0-9]+)", args[3])
+    if issue:
+        fail_if("issue")
+        name = "issue.%s.json" % issue.group(1)
+        if not os.path.exists(path_of(name)):
+            sys.stderr.write("gh: Not Found (HTTP 404)\n")
+            sys.exit(1)
+        answer(load(name))
     events = re.fullmatch(re.escape(repo) + r"/issues/([0-9]+)/events\?per_page=100&page=([0-9]+)", args[3])
     if events:
         fail_if("events")
@@ -200,6 +213,8 @@ EOF
     put_body '## Change\n\nAdds a thing.\n'
     printf 'Closed: replaced by another change.\n' > "$BASE/note.md"
     pull
+    # contract #1 of the branch ctr-1-thing: a contract with its own approval
+    contract_body 1 $'id: ctr_1\nproduct: demo'
 }
 
 teardown() {
@@ -207,6 +222,17 @@ teardown() {
     if [ -n "${BASE:-}" ] && [ -d "$BASE" ]; then
         rm -rf -- "${BASE:?}"
     fi
+}
+
+# contract_body <issue number> <yaml> — issue <n> as the API returns it, its body one yaml block
+contract_body() {
+    python3 - "$FAKE_API/issue.$1.json" "$1" "$2" <<'PY'
+import json, sys
+path, number, text = sys.argv[1:4]
+json.dump({"number": int(number), "state": "open", "labels": [{"name": "contract"}],
+           "repository_url": "https://api.github.com/repos/example-owner/demo-app",
+           "body": "## Summary\n\n```yaml\n%s\n```\n" % text}, open(path, "w"))
+PY
 }
 
 # pull [python statement changing p] — write the stored pull request #7
@@ -1688,14 +1714,15 @@ ready_it() { pr_write demo ready 7 "${1:-$SHA_A}"; }
     [ "$output" = "7 $PR_URL ready" ]
     [ -z "$stderr" ]
     [ "$(writes)" -eq 1 ]
-    [ "$(wc -l < "$FAKE_API/calls.log")" -eq 7 ]
+    [ "$(wc -l < "$FAKE_API/calls.log")" -eq 8 ]
     [ "$(sed -n 1p "$FAKE_API/calls.log")" = "api --method GET repos/$REPO_NAME/pulls/7" ]
     [ "$(sed -n 2p "$FAKE_API/calls.log")" = "api --method GET repos/$REPO_NAME/commits/$SHA_A/statuses?per_page=100" ]
-    [ "$(sed -n 3p "$FAKE_API/calls.log")" = "api --method GET repos/$REPO_NAME/issues/1/events?per_page=100&page=1" ]
-    [[ "$(sed -n 4p "$FAKE_API/calls.log")" == "api graphql -f query=query("*"lastEditedAt"*"number=1" ]]
-    [ "$(sed -n 5p "$FAKE_API/calls.log")" = "api --method GET repos/$REPO_NAME/commits/$SHA_A/check-runs?filter=all&per_page=100" ]
-    [ "$(sed -n 6p "$FAKE_API/calls.log")" = "api --method POST graphql --input -" ]
-    [ "$(sed -n 7p "$FAKE_API/calls.log")" = "api --method GET repos/$REPO_NAME/pulls/7" ]
+    [ "$(sed -n 3p "$FAKE_API/calls.log")" = "api --method GET repos/$REPO_NAME/issues/1" ]
+    [ "$(sed -n 4p "$FAKE_API/calls.log")" = "api --method GET repos/$REPO_NAME/issues/1/events?per_page=100&page=1" ]
+    [[ "$(sed -n 5p "$FAKE_API/calls.log")" == "api graphql -f query=query("*"lastEditedAt"*"number=1" ]]
+    [ "$(sed -n 6p "$FAKE_API/calls.log")" = "api --method GET repos/$REPO_NAME/commits/$SHA_A/check-runs?filter=all&per_page=100" ]
+    [ "$(sed -n 7p "$FAKE_API/calls.log")" = "api --method POST graphql --input -" ]
+    [ "$(sed -n 8p "$FAKE_API/calls.log")" = "api --method GET repos/$REPO_NAME/pulls/7" ]
     python3 - "$FAKE_API/sent.json" <<'PY'
 import json, sys
 sent = json.load(open(sys.argv[1]))
@@ -2154,6 +2181,7 @@ stored() {
     [ "$(stored 'p["state"], p["body"], p["title"], p["draft"]')" = "('open', 'Closes #1', 'Add a thing', False)" ]
     diff <(sed 's/query=query(.*}}}/query=Q/' "$FAKE_API/calls.log") - <<EOF
 api --method GET repos/$REPO_NAME/pulls/7
+api --method GET repos/$REPO_NAME/issues/1
 api --method GET repos/$REPO_NAME/issues/1/events?per_page=100&page=1
 api graphql -f query=Q -f owner=example-owner -f repo=demo-app -F number=1
 api --method PATCH repos/$REPO_NAME/pulls/7 --input -
@@ -2354,4 +2382,229 @@ EOF
     pr_write demo merge 7 "$BASE/body.md"
     wrong_usage "ready"
     [[ "$stderr" == *"pr-write <project_id> ready <PR number> <head sha>"* ]]
+}
+
+# ── standing contracts: a dependency contract without an approval of its own ─────
+
+CASES_REL=tests/factory/standing_contract_cases.yaml
+
+# world <case> — the issues of one case: the dependency contract #1 and the standing contract #5
+world() {
+    python3 "$REPO/tests/factory/standing_contract_world.py" "$REPO/$CASES_REL" "$1" "$FAKE_API" \
+        1 5 example-owner demo
+}
+
+# names <pass|stop> — the names of the cases of the shared table
+names() {
+    python3 "$REPO/tests/factory/standing_contract_world.py" "$REPO/$CASES_REL" --names "$1"
+}
+
+# standing_ready [approved at] [check started] [pass minute] — a draft to be marked ready: the
+# contract check after the approval of #5 (00:00:10) and the pass of the review after it
+standing_ready() {
+    draft_pull
+    [ -z "${1:-}" ] || events 5 "[lab('$1', 1)]"
+    runs "[run('${2:-2026-01-01T00:00:20Z}')]"
+    gate_statuses "[ci('success', 2, 102), ai('success', ${3:-1}, 101)]"
+}
+
+# expected <case> — a text of the reason that pr-write gives for a case that stops
+expected() {
+    case $1 in
+        standing_missing) echo "failed (exit 1)" ;;
+        standing_is_a_pull_request) echo "#5 is a pull request" ;;
+        standing_closed) echo "#5 is not open" ;;
+        standing_without_contract_label) echo "does not have the 'contract' label" ;;
+        standing_without_approved_label) echo "does not have the 'approved' label" ;;
+        standing_approval_removed) echo "contract #5 was removed" ;;
+        standing_approved_by_a_bot | standing_approved_by_another_user) echo "#5 was not added by the approver" ;;
+        standing_approved_through_an_app) echo "#5 was added through a GitHub App" ;;
+        standing_edited_after_the_approval | standing_edited_in_the_second_of_the_approval)
+            echo "contract #5 was edited after it was approved" ;;
+        standing_with_another_id | standing_without_standing_for | standing_for_something_else | \
+            standing_of_another_product | standing_that_names_a_standing_approval)
+            echo "#5 is not the standing contract of this product" ;;
+        key_is_text | key_is_true | key_is_zero | key_is_its_own_number) echo "does not name another issue" ;;
+        dependency_has_both_keys) echo "a standing contract is not the contract of a change" ;;
+        criteria_*) echo "are not those of the standing contract #5" ;;
+        dependency_with_after_merge) echo "has an 'after_merge' list" ;;
+        *) echo "no expected text for $1" ;;
+    esac
+}
+
+@test "standing table: ready marks every case that passes" {
+    local name
+    for name in $(names pass); do
+        echo "case $name"
+        rm -f -- "${FAKE_API:?}/sent.json" "${FAKE_API:?}/calls.log"
+        standing_ready
+        world "$name"
+        ready_it
+        [ "$status" -eq 0 ]
+        [ "$output" = "7 $PR_URL ready" ]
+    done
+}
+
+@test "standing table: ready stops every case that stops, for its reason" {
+    local name count=0
+    for name in $(names stop); do
+        echo "case $name"
+        rm -f -- "${FAKE_API:?}/calls.log"
+        standing_ready
+        world "$name"
+        ready_it
+        stopped "$(expected "$name")"
+        count=$((count + 1))
+    done
+    [ "$count" -ge 20 ]
+}
+
+@test "standing table: recheck closes and reopens every case that passes" {
+    local name
+    for name in $(names pass); do
+        echo "case $name"
+        rm -f -- "${FAKE_API:?}/sent.json" "${FAKE_API:?}/sent.log" "${FAKE_API:?}/calls.log"
+        open_pull_of_contract
+        world "$name"
+        recheck_it
+        [ "$status" -eq 0 ]
+        sent_log '{"state": "closed"}' '{"state": "open"}'
+    done
+}
+
+@test "standing table: recheck stops every case that stops, for its reason" {
+    local name
+    for name in $(names stop); do
+        echo "case $name"
+        rm -f -- "${FAKE_API:?}/calls.log"
+        open_pull_of_contract
+        world "$name"
+        recheck_it
+        stopped "$(expected "$name")"
+    done
+}
+
+@test "standing: ready reads the approval of the standing contract and never that of the contract" {
+    standing_ready
+    world good_pair
+    ready_it
+    [ "$status" -eq 0 ]
+    diff <(sed 's/query=query(.*}}}/query=Q/' "$FAKE_API/calls.log") - <<EOF
+api --method GET repos/$REPO_NAME/pulls/7
+api --method GET repos/$REPO_NAME/commits/$SHA_A/statuses?per_page=100
+api --method GET repos/$REPO_NAME/issues/1
+api --method GET repos/$REPO_NAME/issues/5
+api --method GET repos/$REPO_NAME/issues/5/events?per_page=100&page=1
+api graphql -f query=Q -f owner=example-owner -f repo=demo-app -F number=5
+api --method GET repos/$REPO_NAME/commits/$SHA_A/check-runs?filter=all&per_page=100
+api graphql -f query=Q -f owner=example-owner -f repo=demo-app -F number=1
+api --method POST graphql --input -
+api --method GET repos/$REPO_NAME/pulls/7
+EOF
+}
+
+@test "standing: ready wants the approval before the contract check, strictly" {
+    standing_ready
+    world good_pair
+    for approved in 2026-01-01T00:00:20Z 2026-01-01T00:00:21Z; do
+        events 5 "[lab('$approved', 1)]"
+        ready_it
+        stopped "the standing contract was approved after the last run of the contract check started"
+    done
+}
+
+@test "standing: ready stops for a contract edited in or after the second of the contract check" {
+    standing_ready
+    world good_pair
+    for edited in 2026-01-01T00:00:20Z 2026-01-01T00:00:21Z; do
+        printf '"%s"' "$edited" > "$FAKE_API/edited.1.json"
+        ready_it
+        stopped "contract #1 was edited after the last run of the contract check started"
+    done
+}
+
+@test "standing: ready wants the pass of the review after the approval and after the last edit, strictly" {
+    local old="the latest pass of the review is older than the approval of the standing contract or"
+    standing_ready "" 2026-01-01T00:02:00Z 1
+    world good_pair
+    # the pass (00:01:00) in the second of the approval, then before it
+    for approved in 2026-01-01T00:01:00Z 2026-01-01T00:01:30Z; do
+        events 5 "[lab('$approved', 1)]"
+        ready_it
+        stopped "$old"
+    done
+    # the contract edited in the second of the pass, then after it (both before the contract check)
+    events 5 "[lab('2026-01-01T00:00:10Z', 1)]"
+    for edited in 2026-01-01T00:01:00Z 2026-01-01T00:01:30Z; do
+        printf '"%s"' "$edited" > "$FAKE_API/edited.1.json"
+        ready_it
+        stopped "$old"
+    done
+    # edited before the pass: it is marked
+    printf '"2026-01-01T00:00:59Z"' > "$FAKE_API/edited.1.json"
+    ready_it
+    [ "$status" -eq 0 ]
+}
+
+@test "standing: a standing contract is never the contract of a pull request (ready and recheck)" {
+    world good_pair
+    pull "p['draft'] = True; p['node_id'] = 'PR_kwDOexample7'; p['head'] = {'sha': '$SHA_A', 'ref': 'ctr-5-x'}; p['body'] = 'Closes #5'"
+    events 5 '[lab("2025-12-31T23:00:00Z", 11)]'
+    runs '[run("2025-12-31T23:30:00Z")]'
+    both_pass
+    ready_it
+    stopped "a standing contract is not the contract of a change"
+    pull "p['draft'] = False; p['head'] = {'sha': '$SHA_A', 'ref': 'ctr-5-x'}; p['body'] = 'Closes #5'"
+    recheck_it
+    stopped "a standing contract is not the contract of a change"
+}
+
+@test "standing: an escalated standing or dependency contract stops" {
+    standing_ready
+    world good_pair
+    sed -i 's/{"name": "approved"}/{"name": "approved"}, {"name": "Escalated"}/' "$FAKE_API/issue.5.json"
+    ready_it
+    stopped "the standing contract #5 has the 'escalated' label"
+    world good_pair
+    sed -i 's/{"name": "contract"}/{"name": "contract"}, {"name": "escalated"}/' "$FAKE_API/issue.1.json"
+    ready_it
+    stopped "contract #1 has the 'escalated' label"
+}
+
+@test "standing: a contract issue that cannot be read stops ready and recheck" {
+    draft_pull
+    both_pass
+    : > "$FAKE_API/fail.issue"
+    ready_it
+    stopped "failed (exit 1)"
+    open_pull_of_contract
+    recheck_it
+    stopped "failed (exit 1)"
+    rm -- "${FAKE_API:?}/fail.issue"
+    sed -i 's/"number": 1/"number": 2/' "$FAKE_API/issue.1.json"
+    draft_pull
+    ready_it
+    stopped "is not issue #1"
+}
+
+@test "standing: an unreadable yaml that names a standing approval stops, one that does not is read as before" {
+    draft_pull
+    both_pass
+    contract_body 1 $'id: ctr_1\nid: ctr_1\nstanding_approval: 5'
+    ready_it
+    stopped "mentions a standing approval, but its yaml cannot be read strictly"
+    contract_body 1 $'standing_for: deps_only\nstanding_for: deps_only'
+    ready_it
+    stopped "mentions a standing approval, but its yaml cannot be read strictly"
+    contract_body 1 $'id: ctr_1\nid: ctr_1'
+    ready_it
+    [ "$status" -eq 0 ]
+}
+
+@test "standing: ready stops for a base that is not the default branch" {
+    standing_ready
+    world good_pair
+    python3 -c 'import json,sys; p=json.load(open(sys.argv[1])); p["base"]["ref"]="ctr-9-other"; json.dump(p, open(sys.argv[1], "w"))' "$FAKE_API/pull.json"
+    ready_it
+    stopped "is not the 'default_branch' of the registry"
 }

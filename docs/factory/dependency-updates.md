@@ -195,6 +195,17 @@ Decided by the owner on 2026-12-22: the two lock files of peak-sim, patch and mi
 
 A standing approval contract for the product states the scope of 7.1 and the fixed text of the criteria. The owner puts `approved` on it once. A dependency contract in scope names it and needs no `approved` of its own. The judge checks that the named contract is open, that the `approved` label was put by the registered approver and has not been removed, and that the criteria of the dependency contract are the same text as the standing one. Removing the label stops every unattended dependency merge of that product.
 
+The dependency contract names the standing contract with `standing_approval: <issue number>` in its yaml, and the standing contract says `standing_for: deps_only`. A contract without the key `standing_approval` is read as before, and a contract with `standing_for` is never the contract of a pull request. Besides the judge, the following read the standing approval, and they read it the same way: the standing contract is an open issue of the same repository with the labels `contract` and `approved` and not `escalated`; `approved` was put by the owner (the registered approver), not through an App, and not removed since; the body was not edited since (the same second does not pass); its yaml is that of the same product; the criteria of the dependency contract are the same text; the dependency contract has no `after_merge`. The cases they share are in `tests/factory/standing_contract_cases.yaml`.
+
+| Where | What it reads in addition |
+| --- | --- |
+| CI check `contract` (`contract-of-pr.sh` of the product template) | Every file of the pull request is modified and is one of the lock files the standing contract allows |
+| `pr-write ready` | The base of the pull request is the default branch; the approval of the standing contract is before the start of the `contract` check; the dependency contract was last edited before that start; the latest passing review is later than both the approval and that edit |
+| `pr-write recheck` | Nothing: it is the way to have the CI and the review read again |
+| `assign-contract` | The `scope.allow` of the dependency contract is inside that of the standing contract |
+
+A dependency pull request the judge finds out of scope is not handed to the owner as it is: the key is removed from its contract (`pr-write edit-issue-body`), the owner approves that contract, and it goes the normal way (`recheck`, review, attestation, `ready`).
+
 Removing `approved` from the standing contract stops new CI runs and the factory's tools. It does not undo a check that has already passed: a pull request whose checks are green stays green on GitHub. To stop completely, also close the open dependency pull requests with `scripts/factory/pr-write <id> close <PR number> <note file>`.
 
 ### 7.3 Gates
@@ -220,7 +231,7 @@ All of them hold, or the pull request goes the normal way to the owner.
 ### 7.5 Before it is switched on
 
 1. The pieces above are built.
-2. The judge is run as a dry run on each in-scope pull request, after its review and attestation, until there are four of them, while the owner merges as before. The conditions for the CODEOWNERS paths and the form of approval cannot pass yet; every other condition is compared with the real result (the review and main after the merge). The number of disagreements must be zero.
+2. The judge is run as a dry run on each in-scope pull request, after its review and attestation, until there are four of them, while the owner merges as before. Three conditions cannot pass yet and are expected to be `ng`: the CODEOWNERS paths (F1d), the form of approval (C1) and the dependency switch (G1). Every other condition is compared with the real result (the review and main after the merge). The number of disagreements must be zero.
 3. The owner is shown the table and gives the word to switch on.
 4. After the pieces are built, a contract removes the two lock lines from the CODEOWNERS of peak-sim and the standing approval contract is filed. Neither is filed before that: the guard is not loosened while the unattended merge is still being built. The order is:
    1. The contract that teaches the CI script of the product (taken from the template) to read a standing approval is merged.

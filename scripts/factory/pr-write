@@ -96,6 +96,8 @@ Usage: pr-write <project_id> open <head branch> <title file> <body file> [--base
                   started (condition K below);
                7. the latest 'ai-review' (a pass, see 3) was written after that
                   approval (strictly: the same second stops).
+             For a contract that names a standing contract, 5 to 7 are read as under
+             'Standing contract' below.
              After the write the pull request is read back: it must show draft false and
              the same head sha (marking it ready does not change the head, so the checks
              that already ran stay valid). If not, this fails and says that the write was
@@ -110,6 +112,8 @@ Usage: pr-write <project_id> open <head branch> <title file> <body file> [--base
                2. the latest 'approved' event of the contract issue is 'labeled', made by
                   the 'approver' of the registry (a User, not through a GitHub App);
                3. the last edit of the contract issue is before that approval.
+             For a contract that names a standing contract, 2 and 3 are read as under
+             'Standing contract' below (condition K is not looked at).
              Sent: PATCH {"state": "closed"}, read back; PATCH {"state": "open"}, read
              back (open, same head, same draft flag). The body and the title are never
              sent. If the reopening fails, one line says that the pull request is left
@@ -122,6 +126,25 @@ that are named 'contract' and were made by the app 'github-actions'. K holds onl
 A is before S (strictly). If A or S cannot be read, or the head has no such run, it stops.
 The number of the contract issue is the one that both the head branch
 (ctr-<number>-<name>) and the one closing reference of the body ('Closes #<number>') name.
+
+Standing contract (ready, recheck). The yaml block of the contract issue is read first: a
+contract with 'standing_for' is never the contract of a pull request, and one with
+'standing_approval: <M>' is a dependency contract that has no 'approved' label of its own
+(its own approval is not looked at); without these keys, 5 to 7 above hold as written.
+For a dependency contract all of this must hold (scripts/factory/standing_contract.py):
+  R1  #M is an open issue of the repository with the labels 'contract' and 'approved',
+      not escalated
+  R2  the latest 'approved' event of #M is 'labeled', by the approver (a User, not through
+      a GitHub App)
+  R3  #M was last edited before that approval (A)
+  R4  the yaml of #M has id ctr_<M>, 'standing_for: deps_only' and the project as 'product';
+      the contract has id ctr_<number> and the same 'product'
+  R5  the criteria of the contract are those of #M, word for word
+  R6  the contract has no 'after_merge'
+  and #<number> itself is an open issue with the 'contract' label.
+ready also needs: the base of the pull request is the 'default_branch' of the registry,
+A before S (strictly), the last edit of the contract before S (strictly), and the latest pass
+of the review later than both A and that edit (strictly).
 
 Comments on a pull request are not written here: the reviewer writes them with
 the result of a review (scripts/factory/request-review,
@@ -234,6 +257,9 @@ LAST_EDITED_QUERY = ("query($owner:String!,$repo:String!,$number:Int!){repositor
                      "{issue(number:$number){lastEditedAt}}}")
 APPROVED_BEFORE_CHECK = "the contract was approved after the last run of the contract check started"
 STALE_PASS = "the latest pass of the review is older than the approval of the contract"
+STANDING_BEFORE_CHECK = "the standing contract was approved after the last run of the contract check started"
+STALE_PASS_STANDING = ("the latest pass of the review is older than the approval of the standing contract or "
+                       "the last edit of the contract")
 PER_PAGE = 100
 MAX_PAGES = 20
 MAX_TITLE = 200  # characters
@@ -249,6 +275,7 @@ BASE_ROOT = os.path.dirname(os.path.dirname(SCRIPT_DIR))
 GH_FACTORY = os.path.join(SCRIPT_DIR, "gh-factory")
 LEAK_GATE = os.path.join(BASE_ROOT, "scripts", "githooks", "common", "leak_gate.py")
 SUMMARY_GATE = os.path.join(SCRIPT_DIR, "summary_gate.py")
+STANDING_CONTRACT = os.path.join(SCRIPT_DIR, "standing_contract.py")
 DARK_RULES = os.path.join(SCRIPT_DIR, "dark-rules.yaml")  # 'reviewer': the bot that writes ai-review
 RERUN_VERIFY = os.path.join(BASE_ROOT, "templates", "factory-product", "repo", "scripts", "ci", "rerun-verify.sh")
 
@@ -969,6 +996,55 @@ def standing_approval(project_id, owner, repo, approver, issue):
     return approved_at
 
 
+def load_standing():
+    """Return scripts/factory/standing_contract.py as a module."""
+    try:
+        sys.dont_write_bytecode = True
+        spec = importlib.util.spec_from_file_location("standing_contract", STANDING_CONTRACT)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+    except Exception as error:
+        raise Stop("the reading of standing contracts cannot be loaded: %s" % type(error).__name__)
+    return module
+
+
+def contract_issue(project_id, owner, repo, number):
+    """Return the issue #number as read, its body a text or None."""
+    path = "repos/%s/%s/issues/%d" % (owner, repo, number)
+    issue = api_get(project_id, path)
+    if issue.get("number") != number:
+        raise Stop("the response for %s is not issue #%d" % (path, number))
+    if not isinstance(issue.get("body"), (str, type(None))):
+        raise Stop("the response for %s has no usable body" % path)
+    return issue
+
+
+def dependency_contract(project_id, owner, repo, standing, number):
+    """Return the yaml of contract #number if it names a standing contract, else None."""
+    issue = contract_issue(project_id, owner, repo, number)
+    try:
+        doc = standing.dependency_doc(issue.get("body"))
+        if doc is not None:
+            standing.check_dependency_issue(issue, number, owner, repo)
+    except standing.Refused as reason:
+        raise Stop(str(reason))
+    return doc
+
+
+def standing_reading(project_id, owner, repo, approver, standing, number, doc):
+    """R1 to R6 for the dependency contract #number with the yaml 'doc'. Return A, the time of the
+    approval of the standing contract it names."""
+    try:
+        other = standing.standing_number(doc, number)
+        issue = contract_issue(project_id, owner, repo, other)
+        standing.check_standing_issue(issue, other, owner, repo)
+        approved_at = standing_approval(project_id, owner, repo, approver, other)
+        standing.check_pair(doc, number, issue.get("body"), other, project_id)
+    except standing.Refused as reason:
+        raise Stop(str(reason))
+    return approved_at
+
+
 def contract_check_started(project_id, owner, repo, head_sha):
     """S of condition K: the latest start of a run of the contract check on the head commit."""
     path = "repos/%s/%s/commits/%s/check-runs?filter=all&per_page=%d" % (owner, repo, head_sha, PER_PAGE)
@@ -1036,7 +1112,7 @@ def check_gate_statuses(project_id, owner, repo, head_sha):
     return latest
 
 
-def ready_pull(project_id, owner, repo, app_login, approver, number, head_sha):
+def ready_pull(project_id, owner, repo, default_branch, app_login, approver, number, head_sha):
     pull, url = check_target(project_id, owner, repo, number, app_login)
     if pull.get("draft") is not True:
         raise Stop("pull request #%d is not a draft (or the response does not say that it is)" % number)
@@ -1050,12 +1126,30 @@ def ready_pull(project_id, owner, repo, app_login, approver, number, head_sha):
         raise Stop("the response for pull request #%d has no usable node id" % number)
     latest = check_gate_statuses(project_id, owner, repo, head_sha)
     issue = contract_number_of(pull, number)
-    approved_at = standing_approval(project_id, owner, repo, approver, issue)
+    standing = load_standing()
+    doc = dependency_contract(project_id, owner, repo, standing, issue)
     # times of one fixed form sort as text; the same second is no pass
-    if not approved_at < contract_check_started(project_id, owner, repo, head_sha):
-        raise Stop(APPROVED_BEFORE_CHECK)
-    if not order_of(latest)[0] > approved_at:
-        raise Stop(STALE_PASS)
+    if doc is None:
+        approved_at = standing_approval(project_id, owner, repo, approver, issue)
+        if not approved_at < contract_check_started(project_id, owner, repo, head_sha):
+            raise Stop(APPROVED_BEFORE_CHECK)
+        if not order_of(latest)[0] > approved_at:
+            raise Stop(STALE_PASS)
+    else:
+        # a difference against another branch could show the lock files only and bring more on merging
+        if base_of(pull) != default_branch:
+            raise Stop("the base of pull request #%d is not the 'default_branch' of the registry: a dependency "
+                       "contract is read for that branch only" % number)
+        # the contract has no approval of its own: nothing may have moved it after the CI and the review
+        approved_at = standing_reading(project_id, owner, repo, approver, standing, issue, doc)
+        started = contract_check_started(project_id, owner, repo, head_sha)
+        if not approved_at < started:
+            raise Stop(STANDING_BEFORE_CHECK)
+        edited = last_edited(project_id, owner, repo, issue)
+        if edited is not None and not edited < started:
+            raise Stop("contract #%d was edited after the last run of the contract check started" % issue)
+        if not order_of(latest)[0] > max(approved_at, edited or approved_at):
+            raise Stop(STALE_PASS_STANDING)
     try:
         answer = api_write(project_id, "POST", "graphql", {"query": READY_MUTATION, "variables": {"id": node_id}})
         if answer.get("errors"):
@@ -1107,7 +1201,12 @@ def recheck(project_id, owner, repo, app_login, approver, number, head_sha):
     if not isinstance(draft, bool):
         raise Stop("the response for pull request #%d does not say whether it is a draft" % number)
     issue = contract_number_of(pull, number)
-    standing_approval(project_id, owner, repo, approver, issue)
+    standing = load_standing()
+    doc = dependency_contract(project_id, owner, repo, standing, issue)
+    if doc is None:
+        standing_approval(project_id, owner, repo, approver, issue)
+    else:
+        standing_reading(project_id, owner, repo, approver, standing, issue, doc)
 
     path = "repos/%s/%s/pulls/%d" % (owner, repo, number)
     if not was_closed:
@@ -1318,7 +1417,8 @@ def pr_write(project_id, command, arguments):
     if command == "edit-issue-body":
         return edit_issue_body(project_id, owner, repo, app_login, *arguments)
     if command == "ready":
-        return ready_pull(project_id, owner, repo, app_login, load_approver(registry, project_id), *arguments)
+        return ready_pull(project_id, owner, repo, base, app_login, load_approver(registry, project_id),
+                          *arguments)
     if command == "recheck":
         return recheck(project_id, owner, repo, app_login, load_approver(registry, project_id), *arguments)
     return edit_body(project_id, owner, repo, app_login, *arguments)

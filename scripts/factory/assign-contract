@@ -16,8 +16,25 @@ all of the following hold; anything that cannot be read or judged stops here
     'labeled', its actor is a User whose login equals the approver, and it was
     not performed through a GitHub App
 
+Standing contract. The yaml block of the issue body is read first: a contract
+with 'standing_for' is never assigned (it is not the contract of a change), and
+one with 'standing_approval: <M>' is a dependency contract. It needs no
+'approved' label of its own (the two conditions above on 'approved' are not
+looked at); instead all of this must hold (scripts/factory/standing_contract.py;
+without these keys nothing changes):
+  - issue #M is an open issue of the repository with the labels 'contract' and
+    'approved', not escalated; the contract itself is not escalated either
+  - the latest 'approved' event of #M is 'labeled', by the approver (a User, not
+    through a GitHub App), and #M was not edited since (strictly)
+  - the yaml of #M has id ctr_<M>, 'standing_for: deps_only' and the project as
+    'product'; the contract has id ctr_<number>, the same 'product', the same
+    'criteria' word for word and no 'after_merge'
+  - every entry of scope.allow of the contract is one of #M, and those of #M
+    name single files
+
 GitHub is read through scripts/factory/gh-factory (a short-lived GitHub App
-token), with GET requests only. This script writes nothing to GitHub.
+token), with GET requests only, except that the time of the last edit of a
+standing contract is a GraphQL query. This script writes nothing to GitHub.
 
 Start record. When the approval check has passed, and before the worktree is
 created, one record of how the contract was started is written, so that a
@@ -61,6 +78,7 @@ error) / 2 = wrong usage.
 """
 import datetime
 import hashlib
+import importlib.util
 import json
 import os
 import re
@@ -80,6 +98,10 @@ SCRIPT_DIR = os.path.dirname(os.path.realpath(__file__))
 SHOGUN_ROOT = os.path.dirname(os.path.dirname(SCRIPT_DIR))
 GH_FACTORY = os.path.join(SCRIPT_DIR, "gh-factory")
 WORKTREE_SH = os.path.join(SCRIPT_DIR, "worktree.sh")
+STANDING_CONTRACT = os.path.join(SCRIPT_DIR, "standing_contract.py")
+# the same query as scripts/factory/dark-judge uses for the contract issue
+LAST_EDITED_QUERY = ("query($owner:String!,$repo:String!,$number:Int!){repository(owner:$owner,name:$repo)"
+                     "{issue(number:$number){lastEditedAt}}}")
 
 PROJECT_ID_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._-]*")
 ISSUE_RE = re.compile(r"[1-9][0-9]{0,8}")
@@ -147,11 +169,17 @@ def one_line(text, limit=300):
 
 def api_get(project_id, path):
     """GET one API path through gh-factory. Return (has_next_page, parsed body)."""
+    return read_api(project_id, ["--method", "GET", path], path)
+
+
+def read_api(project_id, args, path):
+    """One read through 'gh api --include'; 'path' names it in the messages. Return
+    (has_next_page, parsed body)."""
     env = dict(os.environ)
     # debug output of gh would mix request details into the messages
     env.pop("GH_DEBUG", None)
     env.pop("DEBUG", None)
-    command = [GH_FACTORY, project_id, "api", "--include", "--method", "GET", path]
+    command = [GH_FACTORY, project_id, "api", "--include"] + args
     try:
         result = subprocess.run(command, env=env, stdin=subprocess.DEVNULL,
                                 capture_output=True, timeout=API_TIMEOUT_SECONDS)
@@ -185,6 +213,7 @@ def label_name(label):
 
 
 def check_issue(project_id, owner, repo, number):
+    """Return the issue, open and with the 'contract' label, and the set of its label names."""
     path = "repos/%s/%s/issues/%d" % (owner, repo, number)
     _, issue = api_get(project_id, path)
     if not isinstance(issue, dict) or issue.get("number") != number:
@@ -201,9 +230,13 @@ def check_issue(project_id, owner, repo, number):
     if not isinstance(labels, list):
         raise Stop("issue #%d has no readable label list" % number)
     names = {label_name(label) for label in labels}
-    for wanted in (CONTRACT_LABEL, APPROVED_LABEL):
-        if wanted not in names:
-            raise Stop("issue #%d does not have the '%s' label" % (number, wanted))
+    check_label(names, number, CONTRACT_LABEL)
+    return issue, names
+
+
+def check_label(names, number, wanted):
+    if wanted not in names:
+        raise Stop("issue #%d does not have the '%s' label" % (number, wanted))
 
 
 def read_events(project_id, owner, repo, number):
@@ -221,6 +254,7 @@ def read_events(project_id, owner, repo, number):
 
 
 def check_approval(events, number, approver):
+    """Stop unless the approval stands. Return the 'labeled' event that gave it."""
     history = []
     for event in events:
         kind = event.get("event")
@@ -249,6 +283,76 @@ def check_approval(events, number, approver):
         raise Stop("'%s' was added by %r, who is not the approver" % (APPROVED_LABEL, actor.get("login")))
     if latest.get("performed_via_github_app") is not None:
         raise Stop("'%s' was added through a GitHub App, not by the approver directly" % APPROVED_LABEL)
+    return latest
+
+
+def load_standing():
+    """Return scripts/factory/standing_contract.py as a module."""
+    try:
+        sys.dont_write_bytecode = True
+        spec = importlib.util.spec_from_file_location("standing_contract", STANDING_CONTRACT)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+    except Exception as error:
+        raise Stop("the reading of standing contracts cannot be loaded: %s" % type(error).__name__)
+    return module
+
+
+def last_edited(project_id, owner, repo, number):
+    """Return the time of the last edit of the issue body, or None if it was never edited."""
+    what = "the query for the last edit of issue #%d" % number
+    _, answer = read_api(project_id, ["graphql", "-f", "query=" + LAST_EDITED_QUERY, "-f", "owner=" + owner,
+                                      "-f", "repo=" + repo, "-F", "number=%d" % number], what)
+    try:
+        if "errors" in answer:
+            raise KeyError
+        value = answer["data"]["repository"]["issue"]["lastEditedAt"]
+    except (KeyError, TypeError):
+        raise Stop("%s failed" % what)
+    if value is not None and not (isinstance(value, str) and TIMESTAMP_RE.fullmatch(value)):
+        raise Stop("%s: the time cannot be read" % what)
+    return value
+
+
+def check_standing(project_id, owner, repo, approver, number, standing, doc):
+    """Stop unless the dependency contract #number (yaml 'doc') may rely on the standing
+    contract it names."""
+    other = standing.standing_number(doc, number)
+    _, issue = api_get(project_id, "repos/%s/%s/issues/%d" % (owner, repo, other))
+    standing.check_standing_issue(issue, other, owner, repo)
+    approval = check_approval(read_events(project_id, owner, repo, other), other, approver)
+    if "performed_via_github_app" not in approval:
+        raise Stop("it cannot be read whether '%s' of issue #%d was added through a GitHub App"
+                   % (APPROVED_LABEL, other))
+    edited = last_edited(project_id, owner, repo, other)
+    # one second is the finest time that is known, so the same second stops too
+    if edited is not None and edited >= approval["created_at"]:
+        raise Stop("issue #%d was edited after it was approved: it has to be approved again" % other)
+    body = issue.get("body")
+    if not isinstance(body, (str, type(None))):
+        raise Stop("issue #%d has no usable body" % other)
+    base = standing.check_pair(doc, number, body, other, project_id)
+    standing.check_scope(doc, base)
+
+
+def check_contract(project_id, owner, repo, approver, number):
+    """Stop unless the contract #number is approved: by its own 'approved' label, or, for a
+    dependency contract, by that of the standing contract it names."""
+    issue, names = check_issue(project_id, owner, repo, number)
+    standing = load_standing()
+    body = issue.get("body")
+    if not isinstance(body, (str, type(None))):
+        raise Stop("issue #%d has no usable body" % number)
+    try:
+        doc = standing.dependency_doc(body)
+        if doc is not None:
+            standing.check_dependency_issue(issue, number, owner, repo)
+            check_standing(project_id, owner, repo, approver, number, standing, doc)
+            return
+    except standing.Refused as reason:
+        raise Stop(str(reason))
+    check_label(names, number, APPROVED_LABEL)
+    check_approval(read_events(project_id, owner, repo, number), number, approver)
 
 
 def read_head():
@@ -356,8 +460,7 @@ def assign(project_id, issue, short_name):
     registry = os.environ.get("SHOGUN_FACTORY_REGISTRY") \
         or os.path.join(SHOGUN_ROOT, "config", "projects.yaml")
     owner, repo, approver = load_project(registry, project_id)
-    check_issue(project_id, owner, repo, number)
-    check_approval(read_events(project_id, owner, repo, number), number, approver)
+    check_contract(project_id, owner, repo, approver, number)
     print("%s: start record written: %s" % (NAME, write_start_record(project_id, number)),
           file=sys.stderr)
     return create_worktree(project_id, number, short_name)

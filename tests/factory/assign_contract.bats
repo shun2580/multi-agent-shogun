@@ -86,14 +86,32 @@ EOF
 #!/usr/bin/env bash
 echo "fake_token_for_tests"
 EOF
-    # fake gh: serves $FAKE_API/issue.json and $FAKE_API/events.<page>.json
+    # fake gh: serves $FAKE_API/issue.json and $FAKE_API/events.<page>.json of issue 7, and for any
+    # other issue <n> $FAKE_API/issue.<n>.json, $FAKE_API/events.<n>.json (one page) and the last
+    # edit $FAKE_API/edited.<n>.json (a GraphQL query; a missing file: a 502, 'ERRORS': errors)
     cat > "$BASE/bin/gh" <<'EOF'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "$FAKE_API/calls.log"
-[ "$1 $2 $3 $4" = "api --include --method GET" ] || { echo "fake gh: unexpected call: $*" >&2; exit 64; }
-path="$5"
 link=""
+if [[ "$1 $2 $3 $4 $5" == "api --include graphql -f query=query("*"lastEditedAt"* ]]; then
+    path="graphql"
+    file="$FAKE_API/edited.${!#}"
+    file="${file/edited.number=/edited.}.json"
+    if [ -f "$file" ]; then
+        printf 'HTTP/2.0 200 OK\n\r\n'
+        if [ "$(cat "$file")" = '"ERRORS"' ]; then
+            printf '{"data":null,"errors":[{"message":"made-up refusal"}]}'
+        else
+            printf '{"data":{"repository":{"issue":{"lastEditedAt":%s}}}}' "$(cat "$file")"
+        fi
+        exit 0
+    fi
+else
+    [ "$1 $2 $3 $4" = "api --include --method GET" ] || { echo "fake gh: unexpected call: $*" >&2; exit 64; }
+    path="$5"
+fi
 case "$path" in
+    graphql) ;;
     repos/example-owner/demo-app/issues/7) file="$FAKE_API/issue.json" ;;
     "repos/example-owner/demo-app/issues/7/events?per_page=100&page="*)
         page="${path##*page=}"
@@ -105,6 +123,11 @@ case "$path" in
             link='Link: <https://api.example.invalid/x?page=0>; rel="next", <https://api.example.invalid/x?page=0>; rel="last"'
         fi
         ;;
+    "repos/example-owner/demo-app/issues/"[0-9]*"/events?per_page=100&page=1")
+        number="${path#repos/example-owner/demo-app/issues/}"
+        file="$FAKE_API/events.${number%%/*}.json"
+        ;;
+    repos/example-owner/demo-app/issues/[0-9]*) file="$FAKE_API/issue.${path##*/}.json" ;;
     *) echo "fake gh: unknown path: $path" >&2; exit 64 ;;
 esac
 if [ ! -f "$file" ]; then
@@ -505,4 +528,176 @@ FAKE
     assign
     stopped "cannot write the start record"
     [[ "$stderr" == *"no worktree is created"* ]]
+}
+
+# ------------------------------------------------------------ standing contracts
+
+CASES_REL=tests/factory/standing_contract_cases.yaml
+
+# world <case> — the issues of one case: the dependency contract #7 and the standing contract #5
+world() {
+    python3 "$REPO/tests/factory/standing_contract_world.py" "$REPO/$CASES_REL" "$1" "$BASE/api" \
+        7 5 example-approver demo
+    # the fake serves issue 7 and its events under the names of the other tests
+    cp "$BASE/api/issue.7.json" "$BASE/api/issue.json"
+    cp "$BASE/api/events.7.json" "$BASE/api/events.1.json"
+}
+
+# names <pass|stop> — the names of the cases of the shared table
+names() {
+    python3 "$REPO/tests/factory/standing_contract_world.py" "$REPO/$CASES_REL" --names "$1"
+}
+
+# body_change <issue number> <python statement changing b> — the body of an issue of the world
+body_change() {
+    local file="$BASE/api/issue.$1.json"
+    [ "$1" -ne 7 ] || file="$BASE/api/issue.json"
+    python3 - "$file" "$2" <<'PY'
+import json, sys
+path, change = sys.argv[1:3]
+issue = json.load(open(path))
+b = issue["body"]
+exec(change)
+issue["body"] = b
+json.dump(issue, open(path, "w"))
+PY
+}
+
+# removed_worktree — so that the next case may create it again
+removed_worktree() {
+    git -C "$DEMO" worktree remove "$BASE/root/demo-app/ctr-7"
+    git -C "$DEMO" branch -q -D ctr-7-add-thing
+}
+
+# expected <case> — a text of the reason that assign-contract gives for a case that stops
+expected() {
+    case $1 in
+        standing_missing) echo "cannot read repos/example-owner/demo-app/issues/5" ;;
+        standing_is_a_pull_request) echo "#5 is a pull request" ;;
+        standing_closed) echo "#5 is not open" ;;
+        standing_without_contract_label) echo "does not have the 'contract' label" ;;
+        standing_without_approved_label) echo "does not have the 'approved' label" ;;
+        standing_approval_removed) echo "was removed after it was last added to issue #5" ;;
+        standing_approved_by_a_bot) echo "not by a user" ;;
+        standing_approved_through_an_app) echo "through a GitHub App" ;;
+        standing_approved_by_another_user) echo "who is not the approver" ;;
+        standing_edited_after_the_approval | standing_edited_in_the_second_of_the_approval)
+            echo "issue #5 was edited after it was approved" ;;
+        standing_with_another_id | standing_without_standing_for | standing_for_something_else | \
+            standing_of_another_product | standing_that_names_a_standing_approval)
+            echo "#5 is not the standing contract of this product" ;;
+        key_is_text | key_is_true | key_is_zero | key_is_its_own_number) echo "does not name another issue" ;;
+        dependency_has_both_keys) echo "a standing contract is not the contract of a change" ;;
+        criteria_*) echo "are not those of the standing contract #5" ;;
+        dependency_with_after_merge) echo "has an 'after_merge' list" ;;
+        *) echo "no expected text for $1" ;;
+    esac
+}
+
+@test "standing table: every case that passes starts the contract, without its own approval" {
+    local name
+    for name in $(names pass); do
+        echo "case $name"
+        world "$name"
+        : > "$BASE/api/calls.log"
+        assign
+        passed
+        # its own events are never read
+        run ! grep -F 'issues/7/events' "$BASE/api/calls.log"
+        # reads only: GET requests and the query for the last edit of #5
+        run ! grep -v -E '^api --include (--method GET |graphql -f query=query\()' "$BASE/api/calls.log"
+        removed_worktree
+    done
+}
+
+@test "standing table: every case that stops, stops for its reason" {
+    local name count=0
+    for name in $(names stop); do
+        echo "case $name"
+        world "$name"
+        assign
+        stopped "$(expected "$name")"
+        count=$((count + 1))
+    done
+    [ "$count" -ge 20 ]
+    [ ! -e "$BASE/stage7" ]
+}
+
+@test "standing: the scope of the contract has to be inside that of the standing contract" {
+    world good_pair
+    body_change 7 'b = b.replace("- composer.lock\n", "- composer.lock\n  - package-lock.json\n")'
+    assign
+    stopped "scope.allow of the contract is not inside"
+    world good_pair
+    body_change 7 'b = b.replace("- composer.lock\n", "- \"**\"\n")'
+    assign
+    stopped "scope.allow of the contract is not inside"
+    world good_pair
+    body_change 7 'b = b.replace("allow:\n  - composer.lock\n", "allow: []\n")'
+    assign
+    stopped "scope.allow of the contract cannot be read"
+    world good_pair
+    body_change 5 'b = b.replace("- composer.lock\n", "- \"**\"\n")'
+    body_change 7 'b = b.replace("- composer.lock\n", "- \"**\"\n")'
+    assign
+    stopped "must name single files"
+}
+
+@test "standing: an entry of the standing scope that the contract leaves out is no stop" {
+    world good_pair
+    body_change 5 'b = b.replace("- composer.lock\n", "- composer.lock\n  - fixtures/app/composer.lock\n")'
+    assign
+    passed
+}
+
+@test "standing: an approval of the standing contract without the App field stops" {
+    world good_pair
+    sed -i 's/, "performed_via_github_app": null//' "$BASE/api/events.5.json"
+    assign
+    stopped "it cannot be read whether 'approved' of issue #5"
+}
+
+@test "standing: a last edit that cannot be read stops" {
+    world good_pair
+    rm -- "${BASE:?}/api/edited.5.json"
+    assign
+    stopped "cannot read the query for the last edit of issue #5"
+    printf '"ERRORS"' > "$BASE/api/edited.5.json"
+    assign
+    stopped "the query for the last edit of issue #5 failed"
+    printf '"yesterday"' > "$BASE/api/edited.5.json"
+    assign
+    stopped "the time cannot be read"
+}
+
+@test "standing: a standing contract is never assigned, even with its own approval" {
+    world good_pair
+    body_change 7 'b = b.replace("standing_approval: 5\n", "standing_for: deps_only\n")'
+    sed -i 's/{"name": "contract"}/{"name": "contract"}, {"name": "approved"}/' "$BASE/api/issue.json"
+    events 1 "$(ev 1 labeled approved example-approver)"
+    assign
+    stopped "a standing contract is not the contract of a change"
+}
+
+@test "standing: an escalated standing or dependency contract stops" {
+    world good_pair
+    sed -i 's/{"name": "approved"}/{"name": "approved"}, {"name": "Escalated"}/' "$BASE/api/issue.5.json"
+    assign
+    stopped "the standing contract #5 has the 'escalated' label"
+    world good_pair
+    sed -i 's/{"name": "contract"}/{"name": "contract"}, {"name": "escalated"}/' "$BASE/api/issue.json"
+    assign
+    stopped "contract #7 has the 'escalated' label"
+}
+
+@test "standing: an unreadable yaml that names a standing approval stops even with its own approval" {
+    events 1 "$(ev 1 labeled approved example-approver)"
+    python3 - "$BASE/api/issue.json" <<'PY'
+import json, sys
+issue = json.load(open(sys.argv[1]))
+issue["body"] = "```yaml\nid: ctr_7\nid: ctr_7\nstanding_approval: 5\n```\n"
+json.dump(issue, open(sys.argv[1], "w"))
+PY
+    assign
+    stopped "mentions a standing approval, but its yaml cannot be read strictly"
 }
