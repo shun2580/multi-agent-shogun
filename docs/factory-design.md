@@ -702,7 +702,7 @@ main(保護) ← ctr-<issue番号>-<短い名前>(契約1件に1本、マージ�
 | 層 | 何を止めるか | 置き場 | 失敗したとき |
 | --- | --- | --- | --- |
 | permissions.deny | 秘匿値・殿の鍵(`~/.ssh`)・gh の置き場の読み取り、危険なコマンド(既存の deny。鍵と gh は cmd_330 で追加) | `.claude/settings.json` | その場で止める |
-| PreToolUse hook | push の止めなど(既存) | `.claude/settings.json` | その場で止める |
+| PreToolUse hook | push の止めなど(既存)、足軽の席の rm の止め(既定は記録だけ。止めへの切り替えは `docs/factory/ashigaru-rm-guard.md`) | `.claude/settings.json` | その場で止める |
 | pre-push(既存) | 秘匿値を含む commit の push | `~/.config/git/hooks`(全リポジトリ共通) | push を止める |
 | CI 必須チェック `security` | 秘匿値、コードの脆弱性(静的解析)、依存関係の既知の脆弱性 | 製品リポジトリの GitHub Actions | PR をマージ不可にし、足軽へ差し戻す |
 | AI レビュー(審) | 機械で判定できない観点: 認可の抜け、入力の検証、外部への送信、危険な既定値 | 観点表のセキュリティ項目 | 否として差し戻す |
