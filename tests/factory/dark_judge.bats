@@ -733,6 +733,26 @@ EOF
     expect exact dark
 }
 
+@test "C3: a verify-output block with an exit code other than 0 is never dark" {
+    breaks ng C3 'b(PR)["body"] += "\n```verify-output C1 head=" + H + " base=" + "3" * 40 + " exit=1\n1\n```\n"'
+    # one block of two is enough, wherever it stands
+    breaks ng C3 'b(PR)["body"] += "\n```verify-output C1 head=" + H + " base=" + "3" * 40 + " exit=127\n1\n```\n\n```verify-output C2 head=" + H + " base=" + "3" * 40 + " exit=0\n1\n```\n"'
+}
+
+@test "C3: verify-output blocks that all have the exit code 0 are judged as before" {
+    reset_github
+    mut 'b(PR)["body"] += "\n```verify-output C1 head=" + H + " base=" + "3" * 40 + " exit=0\n1\n```\n\n```verify-output C2 head=" + H + " base=" + "3" * 40 + " exit=0\n1\n```\n"'
+    judge
+    expect exact dark
+}
+
+@test "C3: a verify-output block whose exit code cannot be read is never dark" {
+    local field
+    for field in '' ' exit=' ' exit=x' ' exit=-1' ' exit=00' ' exit=0 exit=1'; do
+        breaks ng C3 'b(PR)["body"] += "\n```verify-output C1 head=" + H + " base=" + "3" * 40 + "'"$field"'\n1\n```\n"'
+    done
+}
+
 @test "C3: a description changed after the last run of the CI is never dark" {
     # the time of the last edit against the start of the last run of the CI on the head
     breaks ng C3 'b(PULLQUERY)["data"]["repository"]["pullRequest"]["lastEditedAt"] = "2026-01-01T00:01:31Z"'
