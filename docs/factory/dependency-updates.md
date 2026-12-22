@@ -195,6 +195,8 @@ Decided by the owner on 2026-12-22: the two lock files of peak-sim, patch and mi
 
 A standing approval contract for the product states the scope of 7.1 and the fixed text of the criteria. The owner puts `approved` on it once. A dependency contract in scope names it and needs no `approved` of its own. The judge checks that the named contract is open, that the `approved` label was put by the registered approver and has not been removed, and that the criteria of the dependency contract are the same text as the standing one. Removing the label stops every unattended dependency merge of that product.
 
+Removing `approved` from the standing contract stops new CI runs and the factory's tools. It does not undo a check that has already passed: a pull request whose checks are green stays green on GitHub. To stop completely, also close the open dependency pull requests with `scripts/factory/pr-write <id> close <PR number> <note file>`.
+
 ### 7.3 Gates
 
 All of them hold, or the pull request goes the normal way to the owner.
@@ -220,4 +222,11 @@ All of them hold, or the pull request goes the normal way to the owner.
 1. The pieces above are built.
 2. The judge is run as a dry run on each in-scope pull request, after its review and attestation, until there are four of them, while the owner merges as before. The conditions for the CODEOWNERS paths and the form of approval cannot pass yet; every other condition is compared with the real result (the review and main after the merge). The number of disagreements must be zero.
 3. The owner is shown the table and gives the word to switch on.
-4. After the pieces are built, a contract removes the two lock lines from the CODEOWNERS of peak-sim and the standing approval contract is filed. Neither is filed before that: the guard is not loosened while the unattended merge is still being built.
+4. After the pieces are built, a contract removes the two lock lines from the CODEOWNERS of peak-sim and the standing approval contract is filed. Neither is filed before that: the guard is not loosened while the unattended merge is still being built. The order is:
+   1. The contract that teaches the CI script of the product (taken from the template) to read a standing approval is merged.
+   2. The owner gives the word to switch on (step 3).
+   3. The contract that removes the two CODEOWNERS lines is merged.
+   4. The owner puts `approved` on the standing approval contract.
+   5. The dependency switch is turned on.
+
+   Do not ask for `approved` on the standing approval contract before the CI contract is merged. Until then the CI of the product reads that contract as an ordinary approved contract, which would pass a change to any file.
