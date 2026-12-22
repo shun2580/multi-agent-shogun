@@ -4,6 +4,7 @@
 It serves <root>/fake/state.json and appends every call to <root>/fake/calls.jsonl.
 Nothing leaves the machine.
 """
+import base64
 import json
 import os
 import re
@@ -59,6 +60,20 @@ if method == "GET":
         respond("200 OK", state["pulls"][match.group(1)])
     if re.fullmatch(r"compare/main\.\.\.[0-9a-f]{40}", tail):
         respond("200 OK", state["compare"])
+    # the reads of the watch after a dependency merge, and of the lock files
+    if tail == "commits/main" and "head" in state:
+        respond("200 OK", {"sha": state["head"]})
+    if re.fullmatch(r"compare/[0-9a-f]{40}\.\.\.[0-9a-f]{40}\?per_page=100&page=1", tail) and "since" in state:
+        respond("200 OK", state["since"])
+    match = re.fullmatch(r"commits/([0-9a-f]{40})/check-runs\?filter=all&per_page=100&page=1", tail)
+    if match and match.group(1) in state.get("check_runs", {}):
+        runs = state["check_runs"][match.group(1)]
+        respond("200 OK", {"total_count": len(runs), "check_runs": runs})
+    match = re.fullmatch(r"contents/([A-Za-z0-9_./-]+)\?ref=([0-9a-f]{40})", tail)
+    if match and match.group(1) in state.get("contents", {}).get(match.group(2), {}):
+        document = state["contents"][match.group(2)][match.group(1)]
+        respond("200 OK", {"type": "file", "encoding": "base64",
+                           "content": base64.b64encode(json.dumps(document).encode("utf-8")).decode("ascii")})
     respond("404 Not Found", {"message": "Not Found"}, code=1)
 
 match = re.fullmatch(r"pulls/([0-9]+)/merge", tail)

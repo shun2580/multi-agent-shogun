@@ -51,6 +51,13 @@
 #                            SCHEDULE_DAILY_TIME, on the first tick; it has its own flag (features.image_watch, off = it
 #                            exits 0 at once). Its failure is only logged (the script itself tells the owner).
 #                            Stamp: image_watch_date in the state directory.
+#   SCHEDULE_DAILY_DARK_WATCH  command that looks at the default branch of a product after its automatic dependency
+#                            merges (default scripts/factory/dark-sample, called as `watch <project>`). Called after the
+#                            reader of that product, so once a day after the product's own scheduled run. Only when
+#                            features.dark_watch of the settings is on (off or absent = never called; dark-merge does the
+#                            same look before every automatic merge whatever this flag says). One notice when it says it
+#                            cut the flag; anything else it prints is only logged.
+#   SCHEDULE_DAILY_SETTINGS  the settings file that holds that flag      (default <repo>/config/settings.yaml)
 #   SCHEDULE_DAILY_GUARD_WAIT_SEC  seconds after this loop's start during which a guard.pid older than the
 #                            loop's own start is not called stale: a new guard has not written its pid yet
 #                            (default 120; after that a guard that is really gone is told once a day)
@@ -89,6 +96,8 @@ WTGC_TIMEOUT="${SCHEDULE_DAILY_WORKTREE_GC_TIMEOUT:-600}"
 VOLALERT="${SCHEDULE_DAILY_VOLUME_ALERT:-$ROOT/scripts/volume_sweep_alert.sh}"
 IMGW="${SCHEDULE_DAILY_IMAGE_WATCH:-$ROOT/scripts/factory/image-watch}"
 IMGW_TIMEOUT="${SCHEDULE_DAILY_IMAGE_WATCH_TIMEOUT:-300}"
+DARKW="${SCHEDULE_DAILY_DARK_WATCH:-$ROOT/scripts/factory/dark-sample}"
+SETTINGS="${SCHEDULE_DAILY_SETTINGS:-$ROOT/config/settings.yaml}"
 LOG="$STATE/schedule_daily.log"
 
 case "$TIME" in
@@ -149,6 +158,37 @@ last_date_of() {
 }
 last_date() { cat "$STATE/last_run_date" 2>/dev/null || true; }
 
+# The look after the automatic dependency merges of one product. Its own flag: only a plain 'on' runs it.
+dark_watch_on() {
+    [ -f "$SETTINGS" ] || return 1
+    [ "$(awk '
+        /^features:/ { f = 1; next }
+        f && /^[^[:space:]#]/ { f = 0 }
+        f && /^[[:space:]]+dark_watch:/ {
+            sub(/^[[:space:]]+dark_watch:[[:space:]]*/, "")
+            sub(/[[:space:]]*#.*$/, "")
+            gsub(/["\047[:space:]]/, "")
+            print
+            exit
+        }
+    ' "$SETTINGS" 2>/dev/null)" = "on" ]
+}
+dark_watch() {
+    # $1 = the product id ("-" = no product to look at)
+    local pid="$1" out rc
+    [ "$pid" != "-" ] || return 0
+    dark_watch_on || return 0
+    [ -x "$DARKW" ] || { log "dark watch not found or not executable: $DARKW"; return 0; }
+    out="$(timeout "$RTIMEOUT" "$DARKW" watch "$pid" 8>&- 9>&- < /dev/null 2>&1)"
+    rc=$?
+    [ -z "$out" ] || printf '%s\n' "$out" >> "$LOG"
+    log "dark watch finished rc=$rc product=$pid"
+    if printf '%s\n' "$out" | grep -q '^stop: '; then
+        notify "依存の自動マージの後の見張り($pid): main の検査が赤か読めないため、自動マージを止めました。記録は logs/schedule_daily/schedule_daily.log です。" || log "notice could not be sent"
+    fi
+    return 0
+}
+
 run_reader() {
     # $1 = the product id ("-" = no --project), $2 = its reading time (for the log).
     # One reader at a time. fd 8 is the run lock and is not handed on to the reader (8>&-).
@@ -185,6 +225,7 @@ run_reader() {
             ;;
     esac
     flock -u 8 2>/dev/null || true
+    dark_watch "$pid"
     return 0
 }
 
