@@ -1318,8 +1318,11 @@ class Judge:
             raise Ng("the description was edited after the last run of the CI started")
 
     def output_blocks_name_the_head(self):
-        """Every verify-output block of the description names the head of the pull request now.
+        """Every verify-output block of the description names the head of the pull request now
+        and has the exit code 0.
 
+        The CI only compares a pasted exit code with the one of its rerun, so a green run does
+        not show that a criterion passed: a block with another exit code is left to a person.
         The CI reruns the commands of the contract against the blocks that the description
         holds when it runs. A description changed afterwards, without a push, could name
         another head and leave an output that the CI never checked. The fences are read as
@@ -1345,6 +1348,8 @@ class Judge:
                     raise Ng("a verify-output block of the description cannot be read")
                 if header.group(2) != head:
                     raise Ng("a verify-output block of the description names another head than the pull request")
+                if header.group(4) != "0":
+                    raise Ng("a verify-output block of the description has an exit code other than 0")
             i = end + 1
 
     def check_C4(self):
