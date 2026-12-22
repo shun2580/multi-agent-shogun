@@ -2428,6 +2428,8 @@ expected() {
         dependency_has_both_keys) echo "a standing contract is not the contract of a change" ;;
         criteria_*) echo "are not those of the standing contract #5" ;;
         dependency_with_after_merge) echo "has an 'after_merge' list" ;;
+        dependency_of_another_product) echo "is not that of the standing contract" ;;
+        dependency_with_another_id) echo "does not match the issue" ;;
         *) echo "no expected text for $1" ;;
     esac
 }

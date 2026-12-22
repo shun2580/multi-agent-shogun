@@ -204,6 +204,8 @@ The dependency contract names the standing contract with `standing_approval: <is
 | `pr-write recheck` | Nothing: it is the way to have the CI and the review read again |
 | `assign-contract` | The `scope.allow` of the dependency contract is inside that of the standing contract |
 
+The `evidence` of a contract in scope does not ask for the URL of the CI run of the head. The judge and the CI attestation read that the required checks `ci` and `security` are green on that head. Adding the URL to the pull request body after the run has passed is an edit of the body that the judge stops on (C3). The body is not edited after a push; see item 25 of `instructions/karo.md`.
+
 A dependency pull request the judge finds out of scope is not handed to the owner as it is: the key is removed from its contract (`pr-write edit-issue-body`), the owner approves that contract, and it goes the normal way (`recheck`, review, attestation, `ready`).
 
 Removing `approved` from the standing contract stops new CI runs and the factory's tools. It does not undo a check that has already passed: a pull request whose checks are green stays green on GitHub. To stop completely, also close the open dependency pull requests with `scripts/factory/pr-write <id> close <PR number> <note file>`.
@@ -231,7 +233,7 @@ All of them hold, or the pull request goes the normal way to the owner.
 ### 7.5 Before it is switched on
 
 1. The pieces above are built.
-2. The judge is run as a dry run on each in-scope pull request, after its review and attestation, until there are four of them, while the owner merges as before. Three conditions cannot pass yet and are expected to be `ng`: the CODEOWNERS paths (F1d), the form of approval (C1) and the dependency switch (G1). Every other condition is compared with the real result (the review and main after the merge). The number of disagreements must be zero.
+2. The judge is run as a dry run on each in-scope pull request, after its review and attestation, until there are four of them, while the owner merges as before. Run it after the pull request is marked ready for review and before the owner's Approve: a draft is `ng` on P1, and a pull request with a review is `ng` on P3. Four conditions cannot pass yet and are expected to be `ng`: the CODEOWNERS paths (F1d), the form of approval (C1), the dependency switch (G1) and the mergeable state of GitHub (S6, which is not `clean` while the code owner's approval is required). Every other condition is compared with the real result (the review and main after the merge). The number of disagreements must be zero.
 3. The owner is shown the table and gives the word to switch on.
 4. After the pieces are built, a contract removes the two lock lines from the CODEOWNERS of peak-sim and the standing approval contract is filed. Neither is filed before that: the guard is not loosened while the unattended merge is still being built. The order is:
    1. The contract that teaches the CI script of the product (taken from the template) to read a standing approval is merged.
