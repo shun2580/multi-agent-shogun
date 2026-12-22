@@ -1932,6 +1932,9 @@ EOF
     deps_case ng D2 'A1["type"] = "composer-plugin"; set_locks()'
     deps_case ng D2 'A1["bin"] = ["run"]; set_locks()'
     deps_case ng D2 'A1["replace"] = {"vendor/b": "*"}; set_locks()'
+    deps_case ng D2 'A1["dist"]["mirrors"] = [{"url": "https://evil.example/%package%/%reference%.%type%", "preferred": True}]; set_locks()'
+    deps_case ng D2 'A1["source"]["mirrors"] = [{"url": "https://evil.example/%package%.git", "preferred": True}]; set_locks()'
+    deps_case ng D2 'A1["transport-options"] = {"ssl": {"verify_peer": False}}; set_locks()'
     deps_case unreadable D2 'del A1["dist"]; set_locks()'
     deps_case ng D2 'b(FILES)[0]["status"] = "added"'
 }

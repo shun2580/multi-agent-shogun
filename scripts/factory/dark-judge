@@ -126,7 +126,11 @@ ADVISORY_RE = re.compile(
 PACKAGE_VERSION_RE = re.compile(r"v?([0-9]+)\.([0-9]+)\.([0-9]+)")
 # keys of the entry of a raised package that an update may not change (a new kind of package, a command or
 # the replacement of another package would run or shadow code that the versions alone do not show)
-FIXED_ENTRY_KEYS = ("type", "bin", "replace", "provide", "notification-url")
+FIXED_ENTRY_KEYS = ("type", "bin", "replace", "provide", "notification-url", "transport-options")
+# the only keys that the source and the archive of a raised package may hold: Composer reads others
+# (such as 'mirrors') that fetch the package from another place than the address that is checked
+SOURCE_KEYS = frozenset(("type", "url", "reference"))
+DIST_KEYS = frozenset(("type", "url", "reference", "shasum"))
 LOCK_LISTS = ("packages", "packages-dev")
 LAST_EDITED_QUERY = ("query($owner:String!,$repo:String!,$number:Int!){repository(owner:$owner,name:$repo)"
                      "{issue(number:$number){lastEditedAt}}}")
@@ -598,6 +602,9 @@ def check_origin(name, old, new, hosts):
     """The package comes from the same repository as before, by https, from a known host."""
     old_source, new_source = need(old, "source", dict), need(new, "source", dict)
     old_dist, new_dist = need(old, "dist", dict), need(new, "dist", dict)
+    for place, allowed in ((new_source, SOURCE_KEYS), (new_dist, DIST_KEYS)):
+        if not set(place) <= allowed:
+            raise Ng("%s has a key in its source or archive that the rules do not know" % name)
     for before, after in ((old_source, new_source), (old_dist, new_dist)):
         if need(before, "type", str) != need(after, "type", str):
             raise Ng("the kind of source of %s changed" % name)
