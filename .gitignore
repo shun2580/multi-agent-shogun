@@ -180,6 +180,7 @@ scripts/seo_qc.sh
 !scripts/pretooluse_merge_block.sh
 !scripts/pretooluse_outside_write_guard.sh
 !scripts/pretooluse_rm_guard.sh
+!scripts/pretooluse_ashigaru_rm_guard.sh
 !scripts/pretooluse_yaml_guard.sh
 !scripts/auto_merge_short_lived.sh
 !scripts/setup_cron.sh
@@ -344,6 +345,7 @@ logs/
 !docs/factory/ruleset-main-protection.md
 !docs/factory/add-product.md
 !docs/factory/self-push.md
+!docs/factory/ashigaru-rm-guard.md
 !docs/factory/ruleset-self-push.json
 !docs/factory/reviewer-interface.md
 !docs/factory/setup-reviewer.md
@@ -402,6 +404,7 @@ tests/specs/osato_lms_*
 !tests/
 !tests/*.bats
 !tests/pretooluse_rm_guard.bats
+!tests/pretooluse_ashigaru_rm_guard.bats
 !tests/*.sh
 !tests/fixtures/
 !tests/fixtures/*.yaml
