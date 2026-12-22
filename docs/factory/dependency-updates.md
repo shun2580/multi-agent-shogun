@@ -25,9 +25,9 @@ Security updates are not governed by `groups` or `schedule`. They arrive as one 
 | Sort | the analyst, read only | From the diff of `package.json` (not from the table in the pull request body), split the updates into small and large (section 4). Read why CI or the preview fails. Group packages that must move together (for example `react`, `react-dom` and their type packages). Write the result as a report for the coordinator |
 | File | the orchestrator | File the contracts with `file-contract` (section 3). Put all small updates in one contract. Put each large update in its own contract, with peer-linked packages in one. At the same time close the Dependabot pull request with `scripts/factory/pr-write <id> close <PR number> <note file>`, with one sentence of reason and the contract numbers; the note is added to the end of the pull request body, not written as a comment |
 | Approve | the owner | `approved` on the contract. For a large update the request to the owner uses the summary of section 4.2 |
-| Implement | an implementer | In the contract's worktree: `npm install <package>@<exact version>` (this may rewrite the range in `package.json` to `^<version>`, because the lock file fixes the version; do not change the ranges of other packages), rebuild the lock file, run `scripts/ci/test.sh`, push the contract branch, open a pull request with `Closes #N` |
+| Implement | an implementer | In the contract's worktree: `npm install <package>@<exact version>` (this may rewrite the range in `package.json` to `^<version>`, because the lock file fixes the version; do not change the ranges of other packages), rebuild the lock file, run `scripts/ci/test.sh`, push the contract branch, open a pull request with `Closes #N`. The body carries the change notes section from the start (section 3.2) |
 | Review | the coordinator | Same as for any contract pull request. Up to three send-backs, because there is a writer to send back to |
-| Accept | the owner | `package.json` and the lock file are on the CODEOWNERS paths, so the pull request is light, never dark. The owner approves and merges. The pull request is opened as a draft and the factory marks it ready for review after the AI review passes and the CI attestation is in |
+| Accept | the owner | `package.json` and the lock file are on the CODEOWNERS paths, so the pull request is light, never dark, except in the scope of section 7 once that is switched on. The owner approves and merges. The pull request is opened as a draft and the factory marks it ready for review after the AI review passes and the CI attestation is in |
 
 ### 2.1 Updates that cannot be installed yet
 
@@ -50,6 +50,8 @@ The daily `security` run on main stays red when the audit finds a high or critic
 After the grouped pull request is closed, Dependabot may open the same set again. Treat it the same way: name the existing contract in the closing note.
 
 ## 3. Contract for a dependency update
+
+The example below is an npm product. It is the shape for every dependency update outside the scope of section 7; the differences inside that scope are in 3.1.
 
 ```yaml
 intent: Raise <package> from <old> to <new> (from Dependabot pull request #<n>; reason: <why, or the advisory id>)
@@ -98,7 +100,34 @@ Rules of the form:
 - `eslint.config.*` and `scripts/ci/**` are in `deny`, never in `allow`. An implementer must not be able to make lint pass by loosening the lint configuration or the checks.
 - The Dependabot pull request is not merged, so it is not the thing to fix: `fixes_pr` stays empty and its number is written in `intent`.
 - Install an exact version (`<package>@<version>`), not a range, so the lock file matches the contract.
-- A `verify: command` criterion always carries either `run:` or both `rerun: false` and `rerun_reason:` (`scripts/ci/rerun-verify.sh --lint-contract` refuses the contract otherwise, and `file-contract` runs that check before filing). C1 is rerun by CI on the head. C2 and C3 are `rerun: false`: the verify job only checks out the head, it does not install packages or set up what `scripts/ci/test.sh` needs, and the answer of the audit changes from day to day with the advisory database. The same commands run on the same head in the required `ci` check (tests) and the `security` check (audit). A contract with any `rerun: false` criterion is never judged dark; a dependency contract is light, so this costs nothing.
+- A `verify: command` criterion always carries either `run:` or both `rerun: false` and `rerun_reason:` (`scripts/ci/rerun-verify.sh --lint-contract` refuses the contract otherwise, and `file-contract` runs that check before filing). C1 is rerun by CI on the head. C2 and C3 are `rerun: false`: the verify job only checks out the head, it does not install packages or set up what `scripts/ci/test.sh` needs, and the answer of the audit changes from day to day with the advisory database. The same commands run on the same head in the required `ci` check (tests) and the `security` check (audit). A contract with any `rerun: false` criterion is never judged dark. A dependency contract outside the scope of section 7 is light, so this costs nothing. Inside that scope, the judge accepts such criteria for the category `deps_only` only (section 7).
+
+### 3.1 `class_hint`
+
+| Update | `class_hint` | Approval |
+| --- | --- | --- |
+| Inside the scope of section 7 | `dark` | After the switch is on, the contract names the standing approval contract of the product and carries no `approved` label of its own. Until then it carries its own `approved` |
+| Everything else | `light` | The owner's `approved` label on the contract |
+
+While section 7 is switched off, an in-scope contract may already say `dark`, so that the dry run of 7.5 judges the same conditions. The hint changes nothing by itself: the pull request still touches CODEOWNERS paths, and the owner approves and merges it as in section 2.
+
+### 3.2 Change notes in the pull request body
+
+Every pull request of a dependency update, inside or outside the scope of section 7, has this section from the start. The writer fills it; it is not added after a review asks for it.
+
+```markdown
+## Changes in the updated packages
+
+| package | from | to | release notes | what changes for the calls the product makes |
+| --- | --- | --- | --- | --- |
+| <name> | <old> | <new> | <URL> | <the changes that touch what the product uses; "none" if there are none> |
+
+Calls the product makes: <command that searched for them, and its output>
+```
+
+- One row for each package whose version changes in the lock file, including the packages that moved only because another one needed them. The versions are written as they are in the lock file.
+- The URL is the release notes of that version. When the upstream repository is on GitHub, read them with a GET of the GitHub API; do not open other outside pages for it.
+- If the notes of a package cannot be read, say so in its row. Do not write "none" for notes that were not read. Inside the scope of section 7 such a pull request is not merged unattended.
 
 ## 4. Which updates go to the owner
 
@@ -131,7 +160,7 @@ How to undo: one contract that reverts this change.
 
 - They go through contracts, with criteria C1 to C3 and the `stop_when` lines above.
 - Review and attestation stay required. The `security` checks (dependency audit, lock file check) stay required.
-- They are not dark. The dependency files are on the CODEOWNERS paths. Making them dark is a loosening of a guard and needs the owner's decision.
+- They are not dark. The dependency files are on the CODEOWNERS paths. Making them dark is a loosening of a guard and needs the owner's decision. The owner has made that decision for one scope only (section 7); every other product and every manifest file stays as above.
 - A product whose preview is not a required check needs the preview's success as evidence before the owner approves.
 
 ## 5. Differences between products
@@ -147,3 +176,48 @@ A product that has no `dependabot.yml` gets one from the template, by a contract
 ## 6. What is not changed
 
 - The reviewer still accepts pull requests whose author is `dependabot[bot]`, and `contract-of-pr.sh` still lets a pull request that is not a contract pass with "nothing to attest". If the owner approves and merges a Dependabot pull request by hand, it goes in without a contract. This is an owner's operation and is accepted. Closing it would need a change to a CI file, which is a contract and an owner's operation.
+
+## 7. Unattended merge of lock-only updates (peak-sim)
+
+Decided by the owner on 2026-12-22: the two lock files of peak-sim, patch and minor updates, approved once by a standing contract. **Switched off.** Until it is switched on, the procedure of sections 2 to 5 applies unchanged, including to these two files.
+
+### 7.1 What is in scope
+
+| In scope | Out of scope |
+| --- | --- |
+| peak-sim only | Every other product (portforio-v2 deploys to production; factory-lens has no outside packages; time-slot-reservation-api has a `*` line in CODEOWNERS) |
+| `composer.lock` and `fixtures/laravel-app/composer.lock`, and no other file in the same pull request | `composer.json` and every other manifest, `package-lock.json`, images, `github-actions`, language versions, code, tests, documents, exception files of the security checks |
+| Patch and minor | Major, and for `0.x` the second number |
+| Packages that are none of the following | `laravel/framework`, `vlucas/phpdotenv`, and any package for authentication, encryption, a database driver or loading secrets |
+| A contract filed by section 3 | A Dependabot pull request itself (still a notice), and a contract with `after_merge` |
+
+### 7.2 Approval
+
+A standing approval contract for the product states the scope of 7.1 and the fixed text of the criteria. The owner puts `approved` on it once. A dependency contract in scope names it and needs no `approved` of its own. The judge checks that the named contract is open, that the `approved` label was put by the registered approver and has not been removed, and that the criteria of the dependency contract are the same text as the standing one. Removing the label stops every unattended dependency merge of that product.
+
+### 7.3 Gates
+
+All of them hold, or the pull request goes the normal way to the owner.
+
+| Gate | Rule |
+| --- | --- |
+| Wait after publication | 7 days for a version update, 3 days for a security update (the contract names the advisory id). Counted from `published-time` of each raised package in the lock file of the head. A package whose time cannot be read stops the merge |
+| Lock content | Only the two files changed; every raised package is named in the contract's `intent` or required by one that is; no package is added or removed; each step is patch or minor; the host of `dist.url` and `source.url` is the same as before or on the fixed list; no excluded package is raised; no `scripts` or `repositories` field changed |
+| Tests | The required checks pass with no skipped test |
+| Security | The dependency and image checks of `security` pass |
+| AI review | The change notes section of 3.2 is present and its versions match the lock diff. The reviewer reads it and fails the pull request when a change touches a function or a setting the product uses; "cannot decide" does not pass |
+| Rate | One dependency merge per product in 24 hours, so that a red main can be traced to one update |
+
+### 7.4 After the merge
+
+- For 24 hours, the `ci` and `security` runs on main from the merge commit on are watched. A failure, or a run that cannot be read, switches the unattended merge off. Switching it on again needs the owner's word.
+- The ledger records the category `deps_only` and the raised packages with their versions.
+- The first 3 merges of this category in a product are all read by the reader of the samples. After that it joins the normal sampling of one in ten.
+- To undo an update, one contract reverts it.
+
+### 7.5 Before it is switched on
+
+1. The pieces above are built.
+2. The judge is run as a dry run on each in-scope pull request, after its review and attestation, until there are four of them, while the owner merges as before. The conditions for the CODEOWNERS paths and the form of approval cannot pass yet; every other condition is compared with the real result (the review and main after the merge). The number of disagreements must be zero.
+3. The owner is shown the table and gives the word to switch on.
+4. After the pieces are built, a contract removes the two lock lines from the CODEOWNERS of peak-sim and the standing approval contract is filed. Neither is filed before that: the guard is not loosened while the unattended merge is still being built.

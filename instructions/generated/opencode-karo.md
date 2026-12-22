@@ -1111,6 +1111,7 @@ External PRs are reinforcements. Treat with respect.
     - **L6 の後に消した物(cmd_390)**: `instructions/gunshi.md` の「PR のレビューの手順」の手順と、`scripts/factory/ai-review` の書きの道は消した。この項の「L5 の後の形」より上の行のうち軍師への配り・軍師の手順・`ai-review` の呼びの字は効かぬ(「L5 の後の形」が引く行は、レビューする者を審と読む)。項 25 の PR のコメントの字も、書くのは審だけと読む。軍師の形へ戻すには、`docs/factory/setup-reviewer.md` の「戻し方」の手の前に、消した commit と `WRITE_PATH_RETIRED` を真にした commit を、後の方から順に revert する。
     - **配り**: PR 1 件につきレビューの task を 1 件、`bash scripts/dispatch.sh gunshi --type=clear_command` で配る(差し戻し後の再レビューも配り直す)。task には project・PR 番号・契約の issue 番号・レビューの回(1〜)を書く。書き手の作業の経緯や足軽の報告は task に写さぬ。`/clear` は軍師の途中の仕事を消すゆえ、軍師の前の task が済んでから配る。
     - **対象**: 作成者がその製品の GitHub App の PR だけ(S-75)。Dependabot の PR に `request-review` を呼ばず、見つけたら軍師の仕分けへ(依存の更新は契約で起票し直し、元の PR を閉じる。`docs/factory/dependency-updates.md`)。人・fork の PR は軍師に読ませず、ライトとして受け入れの判断へ回す。
+    - **依存の更新の PR の本文**: 依存の更新の契約の task には「PR の本文に初めから `docs/factory/dependency-updates.md` の 3.2 節の変更点の節を置く」の 1 行を書く。
     - **可(pass)**: 受け入れの流れ(`docs/factory-design.md` の「AIレビューと受け入れ」)へ進める。
     - **否(fail)**: 書き手の足軽へ差し戻す(上流「Redo Protocol」の redo)。差し戻しは PR 1 件につき 3 回まで(書き手を替えても通して数える。項 3 の再割当ても内数)。**4 回目の否**(=上限を超えた)は差し戻さず、将軍へ上げる。
     - **判断できず(unsure)・対象外**: 差し戻さず、将軍へ上げる。
