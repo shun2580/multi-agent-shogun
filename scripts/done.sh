@@ -27,6 +27,11 @@
 #   scripts/usage_gate.sh record-close --id=<id> を呼ぶ。最善の努め: 失敗しても出力せず、閉じる手は今のまま。旗 features.usage_gate が
 #   off (既定) の時は gate 側が何もせぬ。$DONE_ROOT/scripts/usage_gate.sh が無ければ呼ばぬ (試験の一時 root は記録を作らぬ)。
 #
+# 閉じた cmd の .work の片づけ: cmd を done にして archive へ移した後に、scripts/work_gc_boot.sh --cmd <番号> を呼ぶ。
+#   片づける決まりは work_gc.sh の 1 か所だけ (この script は消す決まりを持たぬ。呼ぶだけ)。旗 features.work_gc が on の時だけ働く。
+#   失敗しても cmd の閉じは変えぬ (終了コードは 0 のまま。失敗は logs/work_gc/ の tsv と dashboard.md の印に出る)。
+#   done.sh task・report は何も片づけぬ。$DONE_ROOT/scripts/work_gc_boot.sh が無ければ呼ばぬ (試験の一時 root)。
+#
 # cmd の移管先: $DONE_ROOT/queue/archive/cmds/<cmd_id>.yaml  (`commands:` 配下の1要素。status: done 済み)
 # 手順: (1) archive先へ書込・検証 → (2) 本体からブロック除去。失敗時は本体を壊さず exit 非0 (部分成功を残さない)。
 set -euo pipefail
@@ -46,6 +51,17 @@ usage_record_close() {
   local gate="$DONE_ROOT/scripts/usage_gate.sh"
   [[ -f "$gate" ]] || return 0
   bash "$gate" record-close --id="$1" >/dev/null 2>&1 || true
+  return 0
+}
+
+# 閉じた cmd の .work の片づけ。$1=cmd の id。何があっても 0 で返る (閉じは既に済んでおり、ここの失敗で止めぬ)。
+work_gc_close() {
+  local boot="$DONE_ROOT/scripts/work_gc_boot.sh" num="${1#cmd_}"
+  [[ -f "$boot" ]] || return 0
+  [[ "$num" =~ ^[0-9]+$ ]] || return 0
+  if ! WORK_GC_ROOT="$DONE_ROOT" bash "$boot" --cmd "$num"; then
+    echo "done.sh: WARNING: work_gc の片づけを呼べなかった ($1)。cmd は閉じた。" >&2
+  fi
   return 0
 }
 
@@ -213,6 +229,7 @@ cmd_done() {
     usage_record_close "$id"
     echo "done: $id → $archive_file (本体から除去済み)"
   fi
+  work_gc_close "$id"
 }
 
 report_done() {
