@@ -6,6 +6,7 @@ Usage: dark-sample result <project> <n> ok|ng <message id>
        dark-sample adopt <project> <pr>
        dark-sample audit <project>
        dark-sample verify <project>
+       dark-sample watch <project>
 
   result    record the answer for a sampled, unread entry (never rewritten).
             'ng' cuts the flag.
@@ -25,6 +26,15 @@ Usage: dark-sample result <project> <n> ok|ng <message id>
             unless the rules file is the tracked one in HEAD.
   verify    recompute the sampling from the merge_sha values of the ledger and
             compare. Writes nothing.
+  watch     look at the default branch after the dependency merges (category
+            'deps_only') of the last 24 hours: the 'ci' and 'security' check runs
+            of the CI app on the merge commit and on every commit that came after
+            it on the first-parent line. One that did not succeed, or anything
+            that cannot be read, cuts the flag. A run that is not finished (or
+            not there yet) less than 2 hours after it started (after the commit)
+            is 'pending': exit 1, the flag is not cut. dark-merge does the same
+            look, for every project, before the judge is asked. Refused unless
+            the rules file is the tracked one in HEAD. GitHub is only read.
 
 The ledger is mandate/dark_ledger.yaml. An entry of record version 2 has
 'record_version', 'category' (the name of a category of the rules, see
@@ -35,6 +45,10 @@ merge; an entry recorded by 'adopt' with the rules at the moment of the adoption
 rules file is looked up. An older entry has none of the three and reads as
 'unknown'; it is never rewritten. After an entry of version 2 no older one may
 follow, and an entry of version 2 without a category of the right form is refused.
+An entry of the category 'deps_only', and no other, has 'upgrades': one line that
+names the parts of the lock files the merge changed and their versions.
+The first 3 'deps_only' entries of a project are all sampled; every entry also
+takes part in the draw of one in 10 (see 'verify').
 "Cutting the flag" appends one line to
 the stop file .work/dark/STOP; the rules file is never rewritten. No path can
 be replaced through the environment. This file is also loaded by dark-merge,
@@ -44,6 +58,7 @@ script. Nothing is committed.
 Exit status: 0 = done, clean, matching / 1 = refused, found, mismatch or
 unreadable / 2 = wrong usage.
 """
+import base64
 import datetime
 import fcntl
 import hashlib
@@ -75,6 +90,16 @@ MAX_PAGES = 20
 API_TIMEOUT_SECONDS = 60
 GIT_TIMEOUT_SECONDS = 60
 GROUP_SIZE = 10
+# the dependency merges: their category, how many of the first are all sampled, and what 'watch' reads
+DEPS_CATEGORY = "deps_only"
+DEPS_ALL_SAMPLED = 3
+WATCH_HOURS = 24
+WATCH_GRACE_HOURS = 2
+WATCH_CHECKS = ("ci", "security")
+LOCK_NAME = "composer.lock"  # the only dependency file whose parts can be read
+MAX_UPGRADES_LENGTH = 4000
+PART_RE = re.compile(r"[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}")
+VERSION_RE = re.compile(r"[A-Za-z0-9._+#/~^-]{1,100}")
 
 SCRIPT_DIR = os.path.dirname(os.path.realpath(__file__))
 dark_category = load_category_library(os.path.join(SCRIPT_DIR, "dark_category.py"))
@@ -105,7 +130,7 @@ RULES_KEYS = {"version", "enabled", "audit_since", "daily_merge_limit", "reviewe
               "ci_app_id", "required_checks", "product_traits", "products", "categories"}
 PRODUCT_KEYS = {"allow", "deny_paths", "deny_names", "deny_dirs"}
 # only to name candidate categories (dark_category.py); it never allows a path
-OPTIONAL_PRODUCT_KEYS = {"candidate_paths"}
+OPTIONAL_PRODUCT_KEYS = {"candidate_paths", "dependencies"}
 # judged by dark-judge (G4); read here only so that both readers refuse the same files
 TRAIT_KEYS = {"deploy_on_merge", "required_checks_run_tests"}
 ENTRY_KEYS = ("n", "project", "pr", "issue", "head_sha", "merge_sha", "merged_at",
@@ -119,6 +144,8 @@ ADOPTED_KEYS = ("adopted", "adopted_at")
 # ledger, every later one must be of version 2 as well
 RECORD_KEYS = ("record_version", "category", "category_rules_commit")
 RECORD_VERSION = 2
+# only on an entry of DEPS_CATEGORY, and always there
+DEPS_KEYS = ("upgrades",)
 UNKNOWN_CATEGORY = "unknown"
 MAX_FILES = 100
 # a closing word followed by an issue reference, read widely (the closed side).
@@ -240,7 +267,7 @@ def is_text_list(value):
 
 def check_allow(rule):
     need(isinstance(rule, dict), "allow entry")
-    need(rule.get("kind") in ("test", "doc"), "allow kind")
+    need(rule.get("kind") in ("test", "doc", "dep"), "allow kind")
     if set(rule) == {"kind", "path"}:
         need(isinstance(rule["path"], str) and rule["path"], "allow path")
         return
@@ -277,7 +304,7 @@ def check_rules(rules):
     products = rules["products"]
     need(isinstance(products, dict), "products")
     for product in products.values():
-        need(isinstance(product, dict) and set(product) in (PRODUCT_KEYS, PRODUCT_KEYS | OPTIONAL_PRODUCT_KEYS),
+        need(isinstance(product, dict) and PRODUCT_KEYS <= set(product) <= PRODUCT_KEYS | OPTIONAL_PRODUCT_KEYS,
              "product")
         need(isinstance(product["allow"], list) and product["allow"], "allow list")
         for rule in product["allow"]:
@@ -471,8 +498,71 @@ def head_commit():
     return found
 
 
-def merge_category(registry, rules, number, head_sha):
+def read_lock_parts(registry, path, ref):
+    """{part name: version} of a composer.lock at that commit, read whole or not at all."""
+    where = api_path(registry, "contents/%s?ref=%s" % (urllib.parse.quote(path), ref))
+    _, body = api_get(registry["id"], where)
+    if not isinstance(body, dict) or body.get("type") != "file" or body.get("encoding") != "base64" \
+            or not isinstance(body.get("content"), str):
+        raise Unreadable("cannot read %s: not a base64 file" % where)
+    try:
+        document = strict_json(base64.b64decode("".join(body["content"].split()), validate=True).decode("utf-8"))
+        lists = [document["packages"], document["packages-dev"]]
+        if not all(isinstance(items, list) for items in lists):
+            raise ValueError("not a list")
+        found = {}
+        for item in lists[0] + lists[1]:
+            name, version = item["name"], item["version"]
+            if not PART_RE.fullmatch(name) or not VERSION_RE.fullmatch(version) or name in found:
+                raise ValueError("bad part")
+            found[name] = version
+    except (KeyError, TypeError, ValueError, RecursionError):  # UnicodeError is a ValueError
+        raise Unreadable("cannot read %s: not a lock file of the expected form" % where)
+    return found
+
+
+def read_upgrades(registry, paths, base_sha, head_sha):
+    """One line that names the parts that changed, per lock file, between two commits."""
+    if not is_sha(base_sha):
+        raise Unreadable("cannot tell the base commit of the dependency change")
+    lines = []
+    for path in sorted(paths):
+        if path.rsplit("/", 1)[-1] != LOCK_NAME:
+            raise Stopped("the parts of the dependency file %s cannot be read" % one_line(path, 100))
+        before = read_lock_parts(registry, path, base_sha)
+        after = read_lock_parts(registry, path, head_sha)
+        changes = []
+        for name in sorted(set(before) | set(after)):
+            if name not in after:
+                changes.append("-%s %s" % (name, before[name]))
+            elif name not in before:
+                changes.append("+%s %s" % (name, after[name]))
+            elif before[name] != after[name]:
+                changes.append("%s %s->%s" % (name, before[name], after[name]))
+        if not changes:
+            raise Stopped("no part changed its version in %s" % one_line(path, 100))
+        lines.append("%s: %s" % (path, ", ".join(changes)))
+    line = "; ".join(lines)
+    if len(line) > MAX_UPGRADES_LENGTH:
+        raise Stopped("too many changed parts to record on one line")
+    return line
+
+
+def read_merge_parent(registry, merge_sha):
+    """The first parent of a merge commit: the default branch as it was before the merge."""
+    _, body = api_get(registry["id"], api_path(registry, "git/commits/%s" % merge_sha))
+    parents = body.get("parents") if isinstance(body, dict) else None
+    if not isinstance(parents, list) or not parents or not isinstance(parents[0], dict) \
+            or not is_sha(parents[0].get("sha")):
+        raise Unreadable("the parent of the merge commit cannot be read")
+    return parents[0]["sha"]
+
+
+def merge_category(registry, rules, number, head_sha, base_of):
     """The ledger fields that name the category of a merge, or Stopped/Unreadable.
+
+    base_of() gives the commit the change is compared with; it is asked only for a dependency
+    change, whose entry also says which parts went from which version to which.
 
     The categories are those of the rules just read (the caller has required them to be the
     tracked ones in HEAD); only a category the dark merge uses passes. Nothing here changes
@@ -489,7 +579,10 @@ def merge_category(registry, rules, number, head_sha):
         raise Stopped("the changed paths fit no category of the rules")
     if use != "dark":
         raise Stopped("the category '%s' is a candidate that the dark merge does not use" % category)
-    return {"record_version": RECORD_VERSION, "category": category, "category_rules_commit": head_commit()}
+    fields = {"record_version": RECORD_VERSION, "category": category, "category_rules_commit": head_commit()}
+    if category == DEPS_CATEGORY:
+        fields["upgrades"] = read_upgrades(registry, names, base_of(), head_sha)
+    return fields
 
 
 # --- ledger ------------------------------------------------------------------
@@ -506,6 +599,9 @@ def entry_category(entry):
 def check_entry(entry):
     shapes = [set(ENTRY_KEYS), set(ENTRY_KEYS + ADOPTED_KEYS),
               set(ENTRY_KEYS + RECORD_KEYS), set(ENTRY_KEYS + ADOPTED_KEYS + RECORD_KEYS)]
+    if isinstance(entry, dict) and entry.get("category") == DEPS_CATEGORY:
+        shapes = [set(ENTRY_KEYS + RECORD_KEYS + DEPS_KEYS),
+                  set(ENTRY_KEYS + ADOPTED_KEYS + RECORD_KEYS + DEPS_KEYS)]
     if not isinstance(entry, dict) or set(entry) not in shapes:
         raise Unreadable("a ledger entry does not have exactly the %d fields (%d when adopted, "
                          "%d more from record version 2)"
@@ -515,6 +611,10 @@ def check_entry(entry):
                                       or not dark_category.is_category_name(entry["category"])
                                       or not is_sha(entry["category_rules_commit"])):
         raise Unreadable("a ledger entry has a bad record version, category or category_rules_commit")
+    if "upgrades" in entry:
+        line = entry["upgrades"]
+        if not isinstance(line, str) or not line or len(line) > MAX_UPGRADES_LENGTH or not line.isprintable():
+            raise Unreadable("a ledger entry has a bad upgrades line")
     if "adopted" in entry:
         origin = (entry["adopted"] is True
                   and parse_time(entry["adopted_at"], OFFSET_TIME_RE) is not None
@@ -692,6 +792,203 @@ def audit_notice(registry, number):
         registry["id"], number, pr_url(registry, number))
 
 
+# --- watch after a dependency merge ------------------------------------------
+
+def now_utc():
+    return datetime.datetime.now(datetime.timezone.utc)
+
+
+def recent_dependency_entries(entries, project_id, now):
+    since = now - datetime.timedelta(hours=WATCH_HOURS)
+    return [e for e in entries
+            if e["project"] == project_id and entry_category(e) == DEPS_CATEGORY
+            and parse_time(e["merged_at"], GITHUB_TIME_RE) >= since]
+
+
+def read_pages(registry, tail, key, total_key):
+    """Every item of body[key] of a paged answer that also says how many there are; all or nothing."""
+    items, body = [], None
+    for page in range(1, MAX_PAGES + 1):
+        path = api_path(registry, "%s%sper_page=%d&page=%d" % (tail, "&" if "?" in tail else "?", PER_PAGE, page))
+        _, body = api_get(registry["id"], path)
+        if not isinstance(body, dict) or not isinstance(body.get(key), list) or type(body.get(total_key)) is not int:
+            raise Unreadable("cannot read %s: a bad list" % path)
+        items.extend(body[key])
+        if len(items) >= body[total_key] or not body[key]:
+            break
+    if body is None or len(items) != body[total_key]:
+        raise Unreadable("cannot read %s: the list is not whole" % tail)
+    return body, items
+
+
+def default_head(registry):
+    """The commit at the head of the default branch."""
+    branch = urllib.parse.quote(registry["default_branch"], safe="")
+    _, head = api_get(registry["id"], api_path(registry, "commits/%s" % branch))
+    head_sha = head.get("sha") if isinstance(head, dict) else None
+    if not is_sha(head_sha):
+        raise Unreadable("cannot read the head of the default branch")
+    return head_sha
+
+
+def commits_after(registry, merge_sha, merged_at):
+    """(sha, commit time) of the merge commit and of every commit after it on the first-parent line."""
+    head_sha = default_head(registry)
+    later = []
+    if head_sha != merge_sha:
+        body, items = read_pages(registry, "compare/%s...%s" % (merge_sha, head_sha), "commits", "total_commits")
+        if body.get("status") != "ahead":
+            raise Unreadable("the merge commit is not behind the head of the default branch")
+        found = {}
+        for item in items:
+            try:
+                sha, parent = item["sha"], item["parents"][0]["sha"]
+                committed = parse_time(item["commit"]["committer"]["date"], GITHUB_TIME_RE)
+            except (KeyError, IndexError, TypeError):
+                committed = None
+            if committed is None or not is_sha(sha) or not is_sha(parent):
+                raise Unreadable("a commit after the merge cannot be read")
+            found[sha] = (parent, committed)
+        sha = head_sha
+        while sha != merge_sha:
+            if sha not in found:
+                raise Unreadable("the merge commit is not on the first-parent line of the default branch")
+            parent, committed = found.pop(sha)
+            later.append((sha, committed))
+            sha = parent
+    return [(merge_sha, merged_at)] + later[::-1]
+
+
+def read_check_runs(registry, sha):
+    """Every check run of one commit; one without a name or an app makes the whole list unreadable."""
+    _, runs = read_pages(registry, "commits/%s/check-runs?filter=all" % sha, "check_runs", "total_count")
+    for run in runs:
+        if not isinstance(run, dict) or not isinstance(run.get("name"), str) or not isinstance(run.get("app"), dict):
+            raise Unreadable("a check run of %s cannot be read" % sha[:8])
+    return runs
+
+
+def runs_named(runs, name, ci_app_id):
+    return [run for run in runs if run["name"] == name and run["app"].get("id") == ci_app_id]
+
+
+def require_green_head(registry, ci_app_id):
+    """Before a dependency merge: the newest run of each watched check on the default branch is a success.
+
+    The age of the head does not matter: 'watch' looks only at the merges of the last 24 hours,
+    and the next dependency merge comes after them. Raise Stopped on anything else, also on what
+    cannot be read. No flag is cut: once the branch is green again a later run goes on.
+    """
+    try:
+        sha = default_head(registry)
+        runs = read_check_runs(registry, sha)
+    except Unreadable as error:
+        raise Stopped("the checks of the default branch cannot be read: %s" % error)
+    for name in WATCH_CHECKS:
+        mine = [(parse_time(run.get("started_at"), GITHUB_TIME_RE), run)
+                for run in runs_named(runs, name, ci_app_id)]
+        if not mine:
+            raise Stopped("the head %s of the default branch has no '%s' check run" % (sha[:8], name))
+        # without a start the newest run cannot be told (a queued one may have none)
+        if any(started is None for started, _ in mine):
+            raise Stopped("a '%s' run on the head %s of the default branch has no start" % (name, sha[:8]))
+        newest = max(started for started, _ in mine)
+        for started, run in mine:
+            if started == newest and (run.get("status"), run.get("conclusion")) != ("completed", "success"):
+                raise Stopped("the newest '%s' run on the head %s of the default branch is not a success"
+                              % (name, sha[:8]))
+
+
+def judge_commit(registry, ci_app_id, sha, committed, now):
+    """Return (failures, pending) of the watched check runs of one commit, or raise Unreadable."""
+    runs = read_check_runs(registry, sha)
+    grace = datetime.timedelta(hours=WATCH_GRACE_HOURS)
+    failed, pending = [], []
+    for name in WATCH_CHECKS:
+        mine = runs_named(runs, name, ci_app_id)
+        if not mine:
+            if now - committed >= grace:
+                raise Unreadable("%s has no '%s' check run" % (sha[:8], name))
+            pending.append("%s has no '%s' check run yet" % (sha[:8], name))
+        for run in mine:
+            status = run.get("status")
+            if status == "completed":
+                if run.get("conclusion") != "success":
+                    failed.append("'%s' of %s ended %s" % (name, sha[:8], one_line(run.get("conclusion"), 30)))
+                continue
+            # a queued run may have no start yet; then the time of the commit counts
+            started = committed if run.get("started_at") is None else parse_time(run["started_at"], GITHUB_TIME_RE)
+            if not isinstance(status, str) or started is None or now - started >= grace:
+                raise Unreadable("'%s' of %s has not finished" % (name, sha[:8]))
+            pending.append("'%s' of %s is not finished" % (name, sha[:8]))
+    return failed, pending
+
+
+def watch_entry(registry, ci_app_id, entry, now):
+    """Return ('clean' | 'pending' | 'red' | 'unreadable', why)."""
+    failed, pending, unread = [], [], None
+    try:
+        merged_at = parse_time(entry["merged_at"], GITHUB_TIME_RE)
+        for sha, committed in commits_after(registry, entry["merge_sha"], merged_at):
+            try:
+                found, waiting = judge_commit(registry, ci_app_id, sha, committed, now)
+            except Unreadable as error:  # keep looking: a red one says more
+                unread = unread or str(error)
+                continue
+            failed.extend(found)
+            pending.extend(waiting)
+    except Unreadable as error:
+        unread = str(error)
+    if failed:
+        return "red", "; ".join(failed[:3])
+    if unread is not None:
+        return "unreadable", unread
+    if pending:
+        return "pending", "; ".join(pending[:3])
+    return "clean", ""
+
+
+def watch(rules, entries, project_ids, write=True):
+    """Look after the recent dependency merges of those projects; cut the flag on red or unreadable.
+
+    Return (verdict, how many entries were looked at, notice lines). The verdict is 'clean',
+    'pending' or 'bad'. With write False nothing is written. The caller holds the lock.
+    """
+    now = now_utc()
+    looked, notices, bad, waiting = 0, [], [], False
+    for project_id in project_ids:
+        recent = recent_dependency_entries(entries, project_id, now)
+        if not recent:
+            continue
+        looked += len(recent)
+        try:
+            registry, problem = load_registry(project_id), None
+        except Unreadable as error:
+            registry, problem = None, str(error)
+        for entry in recent:
+            if registry is None:
+                state, why, url = "unreadable", problem, ""
+            else:
+                state, why = watch_entry(registry, rules["ci_app_id"], entry, now)
+                url = pr_url(registry, entry["pr"])
+            if state == "clean":
+                continue
+            notices.append(one_line("watch: %s PR #%d %s %s: %s" % (project_id, entry["pr"], url, state, why)))
+            if state == "pending":
+                waiting = True
+            else:
+                bad.append("%s PR #%d %s (%s)" % (project_id, entry["pr"], state, why))
+    if not bad:
+        return ("pending" if waiting else "clean"), looked, notices
+    if not write:
+        notices.append("stop: dry run, the stop file was not written")
+    elif cut_flag("watch: after a dependency merge: %s" % ", ".join(bad)):
+        notices.append("stop: the flag was cut by the watch after a dependency merge")
+    else:
+        notices.append("stop: COULD NOT write the stop file")
+    return "bad", looked, notices
+
+
 # --- sampling ----------------------------------------------------------------
 
 def sampled_number(k, shas):
@@ -702,8 +999,10 @@ def sampled_number(k, shas):
 
 
 def expected_samples(entries, project_id):
-    """Return {n: sample} as recomputed from the merge_sha values."""
+    """Return {n: sample} as recomputed from the merge_sha and category values."""
     shas = {e["n"]: e["merge_sha"] for e in entries if e["project"] == project_id}
+    dependency = sorted(e["n"] for e in entries
+                        if e["project"] == project_id and entry_category(e) == DEPS_CATEGORY)
     expected = {n: ("yes" if n == 1 else "pending") for n in shas}
     k = 0
     while 2 + GROUP_SIZE * k + GROUP_SIZE - 1 <= len(shas):
@@ -712,6 +1011,9 @@ def expected_samples(entries, project_id):
         for n in group:
             expected[n] = "yes" if n == drawn else "no"
         k += 1
+    # the first dependency merges are all read, on top of the draw
+    for n in dependency[:DEPS_ALL_SAMPLED]:
+        expected[n] = "yes"
     return expected
 
 
@@ -725,7 +1027,7 @@ def sampling_mismatches(entries, project_id):
 
 
 def add_entry(entries, fields):
-    """Return (new entries, the new entry, newly sampled entry or None, older unread)."""
+    """Return (new entries, the new entry, the newly sampled entries, older unread)."""
     if type(fields.get("record_version")) is not int or fields["record_version"] != RECORD_VERSION \
             or not dark_category.is_category_name(fields.get("category")) \
             or not is_sha(fields.get("category_rules_commit")):
@@ -740,7 +1042,7 @@ def add_entry(entries, fields):
     entry["sample"] = "pending"
     updated.append(entry)
     expected = expected_samples(updated, project_id)
-    drawn = None
+    drawn = []
     for item in updated:
         if item["project"] != project_id or item["sample"] == expected[item["n"]]:
             continue
@@ -750,11 +1052,11 @@ def add_entry(entries, fields):
         item["sample"] = expected[item["n"]]
         if item["sample"] == "yes":
             item["result"] = "unread"
-            drawn = item
+            drawn.append(item)
     older = []
-    if drawn is not None:
+    if drawn:
         older = [e for e in updated
-                 if e["project"] == project_id and e is not drawn and e["result"] == "unread"]
+                 if e["project"] == project_id and e not in drawn and e["result"] == "unread"]
     return updated, entry, drawn, older
 
 
@@ -847,15 +1149,17 @@ def command_adopt(project_id, number):
         fields.update(project=project_id, pr=number,
                       issue=read_merged_issue(registry, number, fields["merge_sha"]),
                       judged_at=None, rules_commit=None, adopted=True, adopted_at=now_jst())
-        fields.update(merge_category(registry, rules, number, fields["head_sha"]))
+        merge_sha = fields["merge_sha"]
+        fields.update(merge_category(registry, rules, number, fields["head_sha"],
+                                     lambda: read_merge_parent(registry, merge_sha)))
         updated, entry, drawn, older = add_entry(entries, fields)
         # the flag goes first: once the audit is clean again it must not be on by itself
         if not cut_flag("adopt: %s PR #%d was recorded after the fact" % (project_id, number)):
             raise Stopped("cannot write the stop file")
         write_ledger(updated)
     print("adopt: %s #%d recorded PR #%d %s" % (project_id, entry["n"], number, pr_url(registry, number)))
-    if drawn is not None:
-        print("sample: %s #%d %s" % (project_id, drawn["n"], pr_url(registry, drawn["pr"])))
+    for item in drawn:
+        print("sample: %s #%d %s" % (project_id, item["n"], pr_url(registry, item["pr"])))
     if older:
         print("sample: %s has unread samples (%s) at the next draw"
               % (project_id, ", ".join("#%d" % e["n"] for e in older)))
@@ -878,6 +1182,20 @@ def command_audit(project_id):
     for number in found:
         print(audit_notice(registry, number))
     print("stop: the flag was cut" if cut else "stop: COULD NOT write the stop file")
+    return 1
+
+
+def command_watch(project_id):
+    load_registry(project_id)
+    data, rules = load_rules()
+    require_committed_rules(data)
+    with take_lock():
+        verdict, looked, notices = watch(rules, read_ledger(), [project_id])
+    for line in notices:
+        print(line)
+    if verdict == "clean":
+        print("watch: %s clean (%d dependency merges in the last %d hours)" % (project_id, looked, WATCH_HOURS))
+        return 0
     return 1
 
 
@@ -904,6 +1222,8 @@ def parse_arguments(arguments):
         return lambda: command_audit(project_id)
     if command == "verify" and not rest:
         return lambda: command_verify(project_id)
+    if command == "watch" and not rest:
+        return lambda: command_watch(project_id)
     if command == "adopt" and len(rest) == 1 and NUMBER_RE.fullmatch(rest[0]):
         return lambda: command_adopt(project_id, int(rest[0]))
     if command == "result" and len(rest) == 3 and NUMBER_RE.fullmatch(rest[0]) \
@@ -923,7 +1243,8 @@ def main(argv):
             "       %s reported <project> <n> <lord report id>\n"
             "       %s adopt <project> <pr>\n"
             "       %s audit <project>\n"
-            "       %s verify <project>\n" % ((NAME,) * 5))
+            "       %s verify <project>\n"
+            "       %s watch <project>\n" % ((NAME,) * 6))
         return 2
     try:
         return run()

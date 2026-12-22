@@ -58,6 +58,17 @@ exit \$(cat "$BASE/alert_rc" 2>/dev/null || echo 0)
 EOF
     chmod +x "$BASE/volalert"
     export SCHEDULE_DAILY_VOLUME_ALERT="$BASE/volalert"
+    # fake look after the dependency merges, and a settings file without its flag (the real ones are never read)
+    cat > "$BASE/darkwatch" <<EOF
+#!/usr/bin/env bash
+echo "\$*" >> "$BASE/darkruns"
+cat "$BASE/dark_out" 2>/dev/null
+exit \$(cat "$BASE/dark_rc" 2>/dev/null || echo 0)
+EOF
+    chmod +x "$BASE/darkwatch"
+    export SCHEDULE_DAILY_DARK_WATCH="$BASE/darkwatch"
+    printf 'features:\n' > "$BASE/settings.yaml"
+    export SCHEDULE_DAILY_SETTINGS="$BASE/settings.yaml"
     # fake image-watch (cmd_490): the real one is never called (it would read the real settings, GitHub, Docker Hub)
     cat > "$BASE/imgw" <<EOF
 #!/usr/bin/env bash
@@ -502,4 +513,56 @@ imgruns() { if [ -f "$BASE/imgruns" ]; then wc -l < "$BASE/imgruns" | tr -d ' ';
     [ "$status" -eq 0 ]
     [ "$(runs)" = "1" ]
     grep -q "image-watch finished rc=1" "$SCHEDULE_DAILY_STATE/schedule_daily.log"
+}
+
+# the look after the automatic dependency merges: after the reader of each product, only when its flag is on
+darkruns() { if [ -f "$BASE/darkruns" ]; then wc -l < "$BASE/darkruns" | tr -d ' '; else echo 0; fi; }
+
+@test "dark watch: with the flag off or absent it is never called" {
+    registry_of "demo:07:30"
+    local setting
+    for setting in 'features:\n' 'features:\n  dark_watch: off\n' 'features:\n  dark_watch: yes\n' 'other:\n  dark_watch: on\n'; do
+        printf "$setting" > "$BASE/settings.yaml"
+        rm -f -- "${SCHEDULE_DAILY_STATE:?}/last_run_date.demo"
+        SCHEDULE_DAILY_NOW="2026-12-07 07:30" "$TOOL" --tick
+    done
+    [ "$(darkruns)" = "0" ]
+}
+
+@test "dark watch: on, it is called once a day for each product after its reader; a clean or pending look tells nobody" {
+    registry_of "demo:07:30" "later:13:30"
+    printf 'features:\n  dark_watch: on  # after the merges\n' > "$BASE/settings.yaml"
+    SCHEDULE_DAILY_NOW="2026-12-07 07:30" "$TOOL" --tick
+    SCHEDULE_DAILY_NOW="2026-12-07 08:00" "$TOOL" --tick
+    [ "$(cat "$BASE/darkruns")" = "watch demo" ]
+    echo 1 > "$BASE/dark_rc"
+    echo 'watch: later PR #3 https://example.invalid pending: not finished' > "$BASE/dark_out"
+    SCHEDULE_DAILY_NOW="2026-12-07 13:30" "$TOOL" --tick
+    [ "$(darkruns)" = "2" ]
+    [ "$(notices)" = "0" ]
+    grep -q 'dark watch finished rc=1 product=later' "$SCHEDULE_DAILY_STATE/schedule_daily.log"
+    grep -q 'watch: later PR #3' "$SCHEDULE_DAILY_STATE/schedule_daily.log"
+}
+
+@test "dark watch: a look that cut the flag sends one notice" {
+    registry_of "demo:07:30"
+    printf 'features:\n  dark_watch: on\n' > "$BASE/settings.yaml"
+    echo 1 > "$BASE/dark_rc"
+    printf 'watch: demo PR #3 url red: x\nstop: the flag was cut by the watch after a dependency merge\n' > "$BASE/dark_out"
+    SCHEDULE_DAILY_NOW="2026-12-07 07:30" run "$TOOL" --tick
+    [ "$status" -eq 0 ]
+    [ "$(notices)" = "1" ]
+    grep -q '自動マージを止めました' "$BASE/notices"
+}
+
+@test "dark watch: a stop file that could not be written is not told as a stop" {
+    registry_of "demo:07:30"
+    printf 'features:\n  dark_watch: on\n' > "$BASE/settings.yaml"
+    echo 1 > "$BASE/dark_rc"
+    printf 'watch: demo PR #3 url red: x\nstop: COULD NOT write the stop file\n' > "$BASE/dark_out"
+    SCHEDULE_DAILY_NOW="2026-12-07 07:30" run "$TOOL" --tick
+    [ "$status" -eq 0 ]
+    [ "$(notices)" = "1" ]
+    grep -q '止めの file を書けず、自動マージは止まっていません' "$BASE/notices"
+    ! grep -q '止めました' "$BASE/notices"
 }
