@@ -4,7 +4,10 @@
 Usage: dark-judge <project_id> <pull request number>
 
 26 conditions are judged, all of them every time. The pull request is "dark"
-only when every one of them is ok. A condition that cannot be read, that reads
+only when every one of them is ok. A pull request that changes only paths of the
+kind 'dep' of the product (a lock-only dependency update) gets four more, D1 to
+D4; for it C1, C3 and C4 read the approval of a standing contract (below), and
+it is never dark while 'dependencies.enabled' of the product is not true. A condition that cannot be read, that reads
 two ways or that has an unknown shape is 'unreadable', never ok. G4 judges what
 the product is ('product_traits' of the rules): a product is never dark when its
 required checks run no automatic test, when a merge goes to production or when
@@ -30,6 +33,22 @@ below are the only things judged:
   mandate/dark_ledger.yaml          the merges made so far
   .work/dark/STOP                   the stop file
   config/projects.yaml              the registry
+
+A dependency contract has no 'approved' label of its own. Its yaml names the
+standing contract ('standing_approval: <issue number>') of the product, which the
+approver approved once: its yaml has 'standing_for: deps_only' and the 'criteria'
+that a dependency contract must repeat word for word. A contract with
+'standing_for' is never the contract of a pull request, and 'standing_approval'
+is only for a lock-only dependency update (both are C1).
+
+  D1  every raised package was published long enough ago ('published-time' of
+      the lock at the head): the days of the rules, the shorter ones when the
+      intent of the contract names an advisory
+  D2  the change of the lock files is only patch and minor steps of packages
+      that the contract names or that one of those requires, and nothing else moves
+  D3  the description has the section 'Changes in the updated packages' with one
+      row for each raised package, the versions as in the lock
+  D4  no dependency update of the product was merged in the last 24 hours
 
 All paths are taken from the real path of this script; no environment variable
 replaces them. This is a step of the procedure, not a security boundary.
@@ -61,6 +80,7 @@ NAME = "dark-judge"
 CHECK_IDS = ("G1", "G2", "G3", "G4", "P1", "P2", "P3", "C1", "C2", "N1", "C3", "C4", "C5",
              "F1", "F1b", "F1c", "F1d", "F1e", "F2",
              "S1", "S2", "S3", "S4", "S5", "S6", "L1")
+DEP_CHECK_IDS = ("D1", "D2", "D3", "D4")  # only for a lock-only dependency update
 TRAIT_KEYS = {"deploy_on_merge", "required_checks_run_tests"}
 
 SCRIPT_DIR = os.path.dirname(os.path.realpath(__file__))
@@ -81,6 +101,10 @@ MAX_COMMITS = 250
 MERGEABLE_RETRIES = 3
 MERGEABLE_WAIT_SECONDS = 5
 FAILED_REVIEW_LIMIT = 3
+DEPS_CATEGORY = "deps_only"  # the category of a merged dependency update, as the ledger records it
+DEPS_PER_HOURS = 24
+STANDING_FOR = "deps_only"
+CHANGES_HEADING = "## Changes in the updated packages"
 MAX_NOTE = 300
 
 STATUS_CONTEXT = "ai-review"
@@ -96,6 +120,18 @@ BASE_CHANGE_EVENTS = ("base_ref_changed", "automatic_base_change_succeeded",
                       "automatic_base_change_failed")
 FORCE_PUSH_EVENT = "head_ref_force_pushed"
 CRITERIA_VERIFIERS = ("test", "command")
+ADVISORY_RE = re.compile(
+    r"(?<![A-Za-z0-9])(?:GHSA(?:-[0-9a-z]{4}){3}|PKSA(?:-[0-9a-z]{4}){3}|CVE-[0-9]{4}-[0-9]{4,})(?![A-Za-z0-9])",
+    re.IGNORECASE)
+PACKAGE_VERSION_RE = re.compile(r"v?([0-9]+)\.([0-9]+)\.([0-9]+)")
+# keys of the entry of a raised package that an update may not change (a new kind of package, a command or
+# the replacement of another package would run or shadow code that the versions alone do not show)
+FIXED_ENTRY_KEYS = ("type", "bin", "replace", "provide", "notification-url", "transport-options")
+# the only keys that the source and the archive of a raised package may hold: Composer reads others
+# (such as 'mirrors') that fetch the package from another place than the address that is checked
+SOURCE_KEYS = frozenset(("type", "url", "reference"))
+DIST_KEYS = frozenset(("type", "url", "reference", "shasum"))
+LOCK_LISTS = ("packages", "packages-dev")
 LAST_EDITED_QUERY = ("query($owner:String!,$repo:String!,$number:Int!){repository(owner:$owner,name:$repo)"
                      "{issue(number:$number){lastEditedAt}}}")
 PULL_EDITED_QUERY = ("query($owner:String!,$repo:String!,$number:Int!){repository(owner:$owner,name:$repo)"
@@ -250,10 +286,12 @@ def is_text_list(value):
 
 
 def is_allow_entry(entry):
-    if type(entry) is not dict or entry.get("kind") not in ("test", "doc"):
+    if type(entry) is not dict or entry.get("kind") not in ("test", "doc", "dep"):
         return False
     if set(entry) == {"kind", "path"}:
         return type(entry["path"]) is str and bool(entry["path"])
+    if entry["kind"] == "dep":
+        return False  # a lock file is named one by one
     if set(entry) != {"kind", "dir", "recursive", "extensions"}:
         return False
     directory = entry["dir"]
@@ -262,6 +300,17 @@ def is_allow_entry(entry):
             and type(entry["recursive"]) is bool
             and is_text_list(entry["extensions"])
             and not any("." in ext or "/" in ext for ext in entry["extensions"]))
+
+
+def is_dependency_entry(value):
+    if type(value) is not dict or set(value) != {"enabled", "cooldown_days", "hosts", "excluded"}:
+        return False
+    days = value["cooldown_days"]
+    return (type(value["enabled"]) is bool
+            and type(days) is dict and set(days) == {"version", "security"}
+            and all(type(d) is int and d > 0 for d in days.values())
+            and is_text_list(value["hosts"]) and bool(value["hosts"])
+            and is_text_list(value["excluded"]))
 
 
 def check_rules(doc):
@@ -313,7 +362,7 @@ def check_rules(doc):
     for product in doc["products"].values():
         base = {"allow", "deny_paths", "deny_names", "deny_dirs"}
         # 'candidate_paths' is read only to name candidate categories, never to allow a path
-        if type(product) is not dict or set(product) not in (base, base | {"candidate_paths"}):
+        if type(product) is not dict or not base <= set(product) <= base | {"candidate_paths", "dependencies"}:
             wrong("product entry")
         if type(product["allow"]) is not list or not product["allow"] \
                 or not all(is_allow_entry(entry) for entry in product["allow"]):
@@ -321,6 +370,11 @@ def check_rules(doc):
         for key in ("deny_paths", "deny_names", "deny_dirs"):
             if not is_text_list(product[key]):
                 wrong(key)
+        if "dependencies" in product:
+            if not is_dependency_entry(product["dependencies"]):
+                wrong("dependencies")
+        elif any(entry["kind"] == "dep" for entry in product["allow"]):
+            wrong("dep path without dependencies")
     try:
         dark_category.check_categories(doc)
     except ValueError:
@@ -407,6 +461,9 @@ ADOPTED_KEYS = {"adopted", "adopted_at"}
 # version 2 no older one may follow
 RECORD_KEYS = {"record_version", "category", "category_rules_commit"}
 RECORD_VERSION = 2
+# an entry of DEPS_CATEGORY, and no other, has one line that says which packages went up
+DEPS_KEYS = {"upgrades"}
+MAX_UPGRADES_LENGTH = 4000
 
 
 def check_ledger(doc):
@@ -419,10 +476,17 @@ def check_ledger(doc):
     numbers, pulls = {}, set()
     versioned = False
     for entry in doc["entries"]:
-        if type(entry) is not dict or set(entry) not in (
-                LEDGER_KEYS, LEDGER_KEYS | ADOPTED_KEYS, LEDGER_KEYS | RECORD_KEYS,
-                LEDGER_KEYS | ADOPTED_KEYS | RECORD_KEYS):
+        if type(entry) is dict and entry.get("category") == DEPS_CATEGORY:
+            shapes = (LEDGER_KEYS | RECORD_KEYS | DEPS_KEYS, LEDGER_KEYS | ADOPTED_KEYS | RECORD_KEYS | DEPS_KEYS)
+        else:
+            shapes = (LEDGER_KEYS, LEDGER_KEYS | ADOPTED_KEYS, LEDGER_KEYS | RECORD_KEYS,
+                      LEDGER_KEYS | ADOPTED_KEYS | RECORD_KEYS)
+        if type(entry) is not dict or set(entry) not in shapes:
             wrong("entry")
+        if "upgrades" in entry:
+            line = entry["upgrades"]
+            if type(line) is not str or not line or len(line) > MAX_UPGRADES_LENGTH or not line.isprintable():
+                wrong("upgrades")
         if "record_version" in entry:
             versioned = True
             if type(entry["record_version"]) is not int or entry["record_version"] != RECORD_VERSION:
@@ -472,6 +536,137 @@ def check_ledger(doc):
     if any(seen != set(range(1, len(seen) + 1)) for seen in numbers.values()):
         wrong("numbering")
     return doc["entries"]
+
+
+# ----------------------------------------------------------------- dependencies
+def same_text(a, b):
+    """Two parsed yaml values are the same: same types, same keys, same order of lists."""
+    if type(a) is not type(b):
+        return False
+    if type(a) is dict:
+        return set(a) == set(b) and all(same_text(a[k], b[k]) for k in a)
+    if type(a) is list:
+        return len(a) == len(b) and all(same_text(x, y) for x, y in zip(a, b))
+    return a == b
+
+
+def read_lock(raw):
+    """The packages of a composer.lock: ({list: {name: entry}}, the other top keys)."""
+    try:
+        doc = strict_json(raw.decode("utf-8"))
+    except (UnicodeError, ValueError, RecursionError):
+        raise Unread("a lock file is not strict JSON")
+    if type(doc) is not dict:
+        raise Unread("a lock file is not an object")
+    lists = {}
+    for key in LOCK_LISTS:
+        entries = {}
+        for entry in need(doc, key, list):
+            name = need(entry, "name", str)
+            need(entry, "version", str)
+            if name in entries:
+                raise Unread("a lock file lists a package twice")
+            entries[name] = entry
+        lists[key] = entries
+    if set(lists["packages"]) & set(lists["packages-dev"]):
+        raise Unread("a lock file lists a package twice")
+    return lists, {k: v for k, v in doc.items() if k not in LOCK_LISTS}
+
+
+def version_numbers(value):
+    found = PACKAGE_VERSION_RE.fullmatch(value)
+    return None if found is None else tuple(int(n) for n in found.groups())
+
+
+def check_step(name, old, new):
+    """Ng unless new is a later patch or minor release of old (for 0.x: a later patch)."""
+    before, after = version_numbers(old), version_numbers(new)
+    if before is None or after is None:
+        raise Ng("the version of %s is not of the form N.N.N" % name)
+    if after <= before:
+        raise Ng("%s is not raised" % name)
+    if after[0] != before[0] or (before[0] == 0 and after[1] != before[1]):
+        raise Ng("%s is raised by a major step" % name)
+
+
+def split_url(value):
+    if type(value) is not str:
+        raise Unread("a source of a package has no address")
+    found = re.fullmatch(r"https://([^/?#]+)(/[^?#]*)", value)
+    if found is None:
+        raise Ng("an address of a package is not a plain https address")
+    return found.group(1), found.group(2)
+
+
+def check_origin(name, old, new, hosts):
+    """The package comes from the same repository as before, by https, from a known host."""
+    old_source, new_source = need(old, "source", dict), need(new, "source", dict)
+    old_dist, new_dist = need(old, "dist", dict), need(new, "dist", dict)
+    for place, allowed in ((new_source, SOURCE_KEYS), (new_dist, DIST_KEYS)):
+        if not set(place) <= allowed:
+            raise Ng("%s has a key in its source or archive that the rules do not know" % name)
+    for before, after in ((old_source, new_source), (old_dist, new_dist)):
+        if need(before, "type", str) != need(after, "type", str):
+            raise Ng("the kind of source of %s changed" % name)
+    if need(old_source, "url", str) != need(new_source, "url", str):
+        raise Ng("the repository of %s changed" % name)
+    old_host, old_path = split_url(need(old_dist, "url", str))
+    new_host, new_path = split_url(need(new_dist, "url", str))
+    for host in (split_url(new_source["url"])[0], new_host):
+        if host not in hosts and host != old_host:
+            raise Ng("%s comes from a host that the rules do not list" % name)
+    reference = need(new_dist, "reference", str)
+    if old_path.rsplit("/", 1)[0] != new_path.rsplit("/", 1)[0]:
+        raise Ng("the archive of %s comes from another place than before" % name)
+    if new_path.rsplit("/", 1)[1] != reference or need(new_source, "reference", str) != reference:
+        raise Ng("the archive and the repository of %s name different commits" % name)
+
+
+def names_package(text, name):
+    return re.search(r"(?<![A-Za-z0-9_./-])%s(?![A-Za-z0-9_/-]|\.[A-Za-z0-9])" % re.escape(name),
+                     text) is not None
+
+
+def outside_fences(text):
+    """The lines of a description that are not inside a fenced block."""
+    lines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    i = 0
+    while i < len(lines):
+        opener = FENCE_OPEN_RE.fullmatch(lines[i])
+        if not opener or (opener.group(1)[0] == "`" and "`" in opener.group(2)):
+            yield lines[i]
+            i += 1
+            continue
+        fence = opener.group(1)
+        closer = re.compile(" {0,3}" + re.escape(fence[0]) + "{" + str(len(fence)) + ",}[ \\t]*")
+        i += 1
+        while i < len(lines) and not closer.fullmatch(lines[i]):
+            i += 1
+        i += 1
+
+
+def change_rows(body):
+    """The rows of the table of the change notes: (name, from, to, notes address, what changes)."""
+    found, collecting, section = 0, False, []
+    for line in outside_fences(body):
+        if line.startswith("## "):
+            collecting = line.rstrip() == CHANGES_HEADING
+            found += collecting
+        elif collecting:
+            section.append(line)
+    if found != 1:
+        raise Ng("the description needs exactly one section '%s'" % CHANGES_HEADING[3:])
+    rows = []
+    for line in section:
+        if not line.strip().startswith("|"):
+            continue
+        cells = [cell.strip() for cell in line.strip().strip("|").split("|")]
+        if cells[0].strip("`").lower() == "package" or (cells[0] and set(cells[0]) <= set("-: ")):
+            continue
+        if len(cells) != 5:
+            raise Ng("a row of the change notes does not have five columns")
+        rows.append((cells[0].strip("`"), cells[1].strip("`"), cells[2].strip("`"), cells[3], cells[4]))
+    return rows
 
 
 # ---------------------------------------------------------------------- judge
@@ -759,7 +954,10 @@ class Judge:
 
     def contract(self):
         """The one yaml block of the contract issue."""
-        body = need(self.issue(), "body", str, NONE) or ""
+        return self.yaml_block(self.issue())
+
+    def yaml_block(self, issue):
+        body = need(issue, "body", str, NONE) or ""
         lines = body.splitlines()
         starts = [i for i, line in enumerate(lines) if line.startswith("```yaml")]
         if len(starts) != 1 or lines[starts[0]].rstrip() != "```yaml":
@@ -777,10 +975,10 @@ class Judge:
             raise Unread("the contract yaml is not a mapping")
         return doc
 
-    def approval_events(self):
+    def approval_events(self, number=None):
         """The labeled and unlabeled events of 'approved', as (time, id, event)."""
         history = []
-        for event in self.get_list("issues/%d/events" % self.contract_number()):
+        for event in self.get_list("issues/%d/events" % (number or self.contract_number())):
             kind = need(event, "event", str)
             if kind not in ("labeled", "unlabeled"):
                 continue
@@ -789,8 +987,8 @@ class Judge:
             history.append((need_time(event, "created_at"), need(event, "id", int), event))
         return history
 
-    def last_edited(self):
-        number = self.contract_number()
+    def last_edited(self, number=None):
+        number = number or self.contract_number()
         owner, repo = self.repository()
         arguments = ["api", "--include", "graphql", "-f", "query=" + LAST_EDITED_QUERY,
                      "-f", "owner=" + owner, "-f", "repo=" + repo, "-F", "number=%d" % number]
@@ -831,6 +1029,112 @@ class Judge:
             return items
         return self.once("files", read)
 
+    # ------------------------------------------------------------ dependencies
+    def deps_only(self):
+        """Every changed path is of the kind 'dep'. No file is read for a product without such paths."""
+        product = self.rules()["products"].get(self.project)
+        if product is None or not any(entry["kind"] == "dep" for entry in product["allow"]):
+            return False
+        files = self.files()
+        return bool(files) and all(path_kind(f["filename"], product) == "dep" for f in files)
+
+    def file_at(self, path, ref):
+        answer = self.get_once("contents/%s?ref=%s" % (path, ref))
+        if need(answer, "type", str) != "file" or need(answer, "encoding", str) != "base64":
+            raise Unread("%s cannot be read at %s" % (path, ref))
+        try:
+            return base64.b64decode("".join(need(answer, "content", str).split()), validate=True)
+        except ValueError:
+            raise Unread("%s cannot be decoded" % path)
+
+    def lock_pairs(self):
+        """(path, lock at the base branch, lock at the head) of every changed lock file."""
+        def read():
+            pairs = []
+            for item in self.files():
+                path = item["filename"]
+                if item["status"] != "modified":
+                    raise Ng("a lock file is not simply modified")
+                pairs.append((path, read_lock(self.file_at(path, self.default_branch())),
+                              read_lock(self.file_at(path, self.head_sha()))))
+            return pairs
+        return self.once("locks", read)
+
+    def raised_packages(self):
+        """(path, name, old version, new entry) of every package whose version moved in a lock file."""
+        raised = []
+        for path, (base, _), (head, _) in self.lock_pairs():
+            for key in LOCK_LISTS:
+                for name, entry in sorted(head[key].items()):
+                    old = base[key].get(name)
+                    if old is not None and old["version"] != entry["version"]:
+                        raised.append((path, name, old["version"], entry))
+        if not raised:
+            raise Ng("no package is raised")
+        return raised
+
+    def intent(self):
+        return need(self.contract(), "intent", str)
+
+    def standing(self):
+        """(approved_at, contract yaml) of the standing contract the dependency contract names.
+
+        The approval is that of the registry's approver, not through an App, the newest event of
+        the label is a labeling and the body was not edited since.
+        """
+        def read():
+            number = self.contract().get("standing_approval")
+            if type(number) is not int or number < 1 or number == self.contract_number():
+                raise Ng("the contract names no standing approval contract")
+            issue = self.get_once("issues/%d" % number)
+            if need(issue, "number", int) != number:
+                raise Unread("the answer is not the standing contract issue")
+            self.check_contract_issue(issue, "the standing contract")
+            names = label_names(issue)
+            if APPROVED_LABEL not in names:
+                raise Ng("the standing contract does not have the 'approved' label")
+            approved_at = self.approval_time(number, "the standing contract")
+            edited = self.last_edited(number)
+            # one second is the finest time that is known, so the same second is no pass either
+            if edited is not None and edited >= approved_at:
+                raise Ng("the standing contract was edited after it was approved")
+            doc = self.yaml_block(issue)
+            if doc.get("id") != "ctr_%d" % number or doc.get("product") != self.project \
+                    or doc.get("standing_for") != STANDING_FOR or "standing_approval" in doc:
+                raise Ng("the named issue is not the standing contract of this product")
+            return approved_at, doc
+        return self.once("standing", read)
+
+    def check_contract_issue(self, issue, what):
+        owner, repo = self.repository()
+        if not need(issue, "repository_url", str).lower().endswith(("/repos/%s/%s" % (owner, repo)).lower()):
+            raise Ng("%s does not belong to the repository" % what)
+        if "pull_request" in issue:
+            raise Ng("%s is a pull request" % what)
+        if need(issue, "state", str) != "open":
+            raise Ng("%s is not open" % what)
+        names = label_names(issue)
+        if CONTRACT_LABEL not in names:
+            raise Ng("%s does not have the '%s' label" % (what, CONTRACT_LABEL))
+        if "escalated" in names:
+            raise Ng("%s has the 'escalated' label" % what)
+
+    def approval_time(self, number, what):
+        """The time of the newest labeling with 'approved' by the approver, who still stands."""
+        approver = self.registry_value("approver", LOGIN_RE)
+        history = self.approval_events(number)
+        if not history:
+            raise Unread("no event shows who approved %s" % what)
+        latest = max(history, key=lambda item: item[:2])[2]
+        if latest["event"] != "labeled":
+            raise Ng("the approval of %s was removed after it was last added" % what)
+        actor = need(latest, "actor", dict)
+        if need(actor, "type", str) != "User" or need(actor, "login", str) != approver:
+            raise Ng("the approval of %s was not added by the approver" % what)
+        if need(latest, "performed_via_github_app", dict, NONE) is not None:
+            raise Ng("the approval of %s was added through a GitHub App" % what)
+        return need_time(latest, "created_at")
+
     # ------------------------------------------------------------- conditions
     def check_G1(self):
         if self.stop_present():
@@ -842,6 +1146,8 @@ class Judge:
             raise Unread("the commit of the rules cannot be read")
         if not self.rules_are_committed(raw):
             raise Unread("the rules file is not tracked or differs from HEAD")
+        if self.deps_only() and self.product_rules()["dependencies"]["enabled"] is not True:
+            raise Ng("the flag of the dependency updates is off")
 
     def check_G2(self):
         self.registry_entry()
@@ -937,31 +1243,26 @@ class Judge:
         if number != self.contract_number():
             raise Unread("no single contract number was established (see N1)")
         issue = self.issue()
-        owner, repo = self.repository()
-        if not need(issue, "repository_url", str).lower().endswith(("/repos/%s/%s" % (owner, repo)).lower()):
-            raise Ng("the contract issue does not belong to the repository")
-        if "pull_request" in issue:
-            raise Ng("the contract number is a pull request")
-        if need(issue, "state", str) != "open":
-            raise Ng("the contract issue is not open")
-        names = label_names(issue)
-        for wanted in (CONTRACT_LABEL, APPROVED_LABEL):
-            if wanted not in names:
-                raise Ng("the contract issue does not have the '%s' label" % wanted)
-        if "escalated" in names:
-            raise Ng("the contract issue has the 'escalated' label")
-        approver = self.registry_value("approver", LOGIN_RE)
-        history = self.approval_events()
-        if not history:
-            raise Unread("no event shows who approved the contract")
-        latest = max(history, key=lambda item: item[:2])[2]
-        if latest["event"] != "labeled":
-            raise Ng("the approval was removed after it was last added")
-        actor = need(latest, "actor", dict)
-        if need(actor, "type", str) != "User" or need(actor, "login", str) != approver:
-            raise Ng("the approval was not added by the approver")
-        if need(latest, "performed_via_github_app", dict, NONE) is not None:
-            raise Ng("the approval was added through a GitHub App")
+        self.check_contract_issue(issue, "the contract issue")
+        try:
+            doc = self.contract()
+        except (Ng, Unread):
+            doc = {}  # a body without a readable yaml is stopped by C2, N1 and C3
+        # a standing contract (with or without the other key) is never the contract of a change
+        if "standing_for" in doc:
+            raise Ng("a standing contract is not the contract of a pull request")
+        if "standing_approval" in doc and not self.deps_only():
+            raise Ng("only a lock-only dependency update may name a standing contract")
+        if self.deps_only():
+            # the approval is the one of the standing contract; its criteria are repeated word for word
+            _, standing = self.standing()
+            criteria = self.contract().get("criteria")
+            if type(criteria) is not list or not criteria or not same_text(criteria, standing.get("criteria")):
+                raise Ng("the criteria are not those of the standing contract")
+            return
+        if APPROVED_LABEL not in label_names(issue):
+            raise Ng("the contract issue does not have the '%s' label" % APPROVED_LABEL)
+        self.approval_time(number, "the contract")
 
     def check_C2(self):
         doc = self.contract()
@@ -989,7 +1290,8 @@ class Judge:
                 raise Ng("a criterion is not verified by a test or a command")
         # a criterion whose command is not rerun by the CI leaves the pasted output unchecked
         # by a machine, so a person must look at it: it is never merged unattended
-        if any("rerun" in item for item in criteria):
+        # (the criteria of a dependency update are those the approver approved in the standing contract)
+        if any("rerun" in item for item in criteria) and not self.deps_only():
             raise Ng("a criterion is marked as not rerun, so its output is not checked by a rerun")
         self.output_blocks_name_the_head()
         self.description_not_edited_after_ci()
@@ -1046,6 +1348,11 @@ class Judge:
             i = end + 1
 
     def check_C4(self):
+        # a dependency contract without a standing contract has its own approval (C1 is not ok then);
+        # it is read as any other, so that a trial run shows whether it moved
+        if self.deps_only() and "standing_approval" in self.contract():
+            self.dependency_contract_did_not_move()
+            return
         labeled = [item[0] for item in self.approval_events() if item[2]["event"] == "labeled"]
         if not labeled:
             raise Unread("no event shows when the contract was approved")
@@ -1058,6 +1365,29 @@ class Judge:
                 raise Ng("the contract has a comment after the approval")
         self.approved_before_the_contract_check(approved_at)
 
+    def dependency_contract_did_not_move(self):
+        """The dependency contract has no approval: nothing moved it after the contract check started."""
+        approved_at, _ = self.standing()
+        started = self.contract_check_started()
+        if approved_at >= started:
+            raise Ng("the standing contract was approved after the last run of the contract check started")
+        edited = self.last_edited()
+        if edited is not None and edited >= started:
+            raise Ng("the contract was edited after the last run of the contract check started")
+        for comment in self.get_list("issues/%d/comments" % self.contract_number()):
+            if need_time(comment, "created_at") >= started:
+                raise Ng("the contract has a comment after the last run of the contract check started")
+
+    def contract_check_started(self):
+        """The start of the latest run of the contract check of GitHub Actions on the head."""
+        started = []
+        for run in self.check_runs(self.head_sha()):
+            if need(run, "name", str) == CONTRACT_CHECK_NAME and need(need(run, "app", dict), "slug", str) == CONTRACT_CHECK_APP:
+                started.append(need_time(run, "started_at"))
+        if not started:
+            raise Unread("the head has no start time of a run of the contract check")
+        return max(started)
+
     def approved_before_the_contract_check(self, approved_at):
         """The contract check of the head started after the last approval.
 
@@ -1066,14 +1396,8 @@ class Judge:
         start of the latest run of that name by GitHub Actions on the head must be later than the
         approval. A missing run, or a start that cannot be read, is no pass.
         """
-        started = []
-        for run in self.check_runs(self.head_sha()):
-            if need(run, "name", str) == CONTRACT_CHECK_NAME and need(need(run, "app", dict), "slug", str) == CONTRACT_CHECK_APP:
-                started.append(need_time(run, "started_at"))
-        if not started:
-            raise Unread("the head has no start time of a run of the contract check")
         # one second is the finest time that is known, so the same second is no pass either
-        if approved_at >= max(started):
+        if approved_at >= self.contract_check_started():
             raise Ng("the contract was approved after the last run of the contract check started")
 
     def check_C5(self):
@@ -1088,8 +1412,11 @@ class Judge:
             raise Ng("the pull request changes no file or more than %d files" % MAX_FILES)
         files = self.files()
         product = self.product_rules()
-        if any(path_kind(f["filename"], product) is None for f in files):
+        kinds = {path_kind(f["filename"], product) for f in files}
+        if None in kinds:
             raise Ng("a changed path is outside the allowed paths")
+        if "dep" in kinds and kinds != {"dep"}:
+            raise Ng("a lock file is changed together with another path")
 
     def check_F1b(self):
         files = self.files()
@@ -1236,6 +1563,84 @@ class Judge:
         if state != "clean":
             raise Ng("the mergeable state is not clean")
 
+    def check_D1(self):
+        days = self.product_rules()["dependencies"]["cooldown_days"]
+        wait = days["security"] if ADVISORY_RE.search(self.intent()) else days["version"]
+        now = datetime.datetime.now(datetime.timezone.utc)
+        for _, name, _, entry in self.raised_packages():
+            value = need(entry, "published-time", str)
+            try:
+                published = aware_time(value)
+            except ValueError:
+                raise Unread("the publication time of %s cannot be read" % name)
+            if now - published < datetime.timedelta(days=wait):
+                raise Ng("%s was published less than %d days ago" % (name, wait))
+
+    def check_D2(self):
+        dependencies = self.product_rules()["dependencies"]
+        excluded = {name.casefold() for name in dependencies["excluded"]}
+        requires = {}
+        for path, (base, base_rest), (head, head_rest) in self.lock_pairs():
+            # 'plugin-api-version' is only the version of the tool that wrote the file
+            ignored = {"plugin-api-version"}
+            if not same_text({k: v for k, v in base_rest.items() if k not in ignored},
+                             {k: v for k, v in head_rest.items() if k not in ignored}):
+                raise Ng("%s differs outside the package lists" % path)
+            for key in LOCK_LISTS:
+                if set(base[key]) != set(head[key]):
+                    raise Ng("a package is added to or removed from %s" % path)
+                for name, entry in head[key].items():
+                    old = base[key][name]
+                    requires.setdefault((path, name), set()).update(need(entry, "require", dict)
+                                                                    if "require" in entry else {})
+                    if old["version"] == entry["version"]:
+                        if not same_text(old, entry):
+                            raise Ng("%s changed without a new version" % name)
+                        continue
+                    check_step(name, old["version"], entry["version"])
+                    if name.casefold() in excluded:
+                        raise Ng("%s is not raised unattended" % name)
+                    for fixed in FIXED_ENTRY_KEYS:
+                        if not same_text(old.get(fixed), entry.get(fixed)):
+                            raise Ng("'%s' of %s changed" % (fixed, name))
+                    check_origin(name, old, entry, dependencies["hosts"])
+        intent = self.intent()
+        raised = self.raised_packages()
+        for path in {item[0] for item in raised}:
+            names = {item[1] for item in raised if item[0] == path}
+            wanted = [name for name in names if names_package(intent, name)]
+            reached = set()
+            while wanted:
+                name = wanted.pop()
+                if name in reached:
+                    continue
+                reached.add(name)
+                wanted.extend(requires.get((path, name), ()))
+            unnamed = sorted(names - reached)
+            if unnamed:
+                raise Ng("%s is raised but neither named by the contract nor required by a named package"
+                         % unnamed[0])
+
+    def check_D3(self):
+        rows = change_rows(need(self.pull(), "body", str, NONE) or "")
+        wanted = {(name, old, entry["version"]) for _, name, old, entry in self.raised_packages()}
+        found = {(name, old, new) for name, old, new, _, _ in rows}
+        if len(rows) != len(found) or found != wanted:
+            raise Ng("the rows of the change notes are not the raised packages with their versions")
+        for name, _, _, address, changes in rows:
+            if "https://" not in address:
+                raise Ng("the change notes of %s have no address" % name)
+            if not changes:
+                raise Ng("the change notes of %s do not say what changes" % name)
+
+    def check_D4(self):
+        _, doc = read_yaml_file(LEDGER_PATH, "the ledger")
+        now = datetime.datetime.now(JST)
+        for entry in check_ledger(doc):
+            if entry["project"] == self.project and entry.get("category") == DEPS_CATEGORY \
+                    and now - aware_time(entry["merged_at"]) < datetime.timedelta(hours=DEPS_PER_HOURS):
+                raise Ng("a dependency update of the product was merged in the last %d hours" % DEPS_PER_HOURS)
+
     def check_L1(self):
         limit = self.rules()["daily_merge_limit"]
         _, doc = read_yaml_file(LEDGER_PATH, "the ledger")
@@ -1263,7 +1668,11 @@ class Judge:
             self.rules_commit = self.read_rules_commit()
         except Unread:
             self.rules_commit = None
-        for check_id in [c for c in CHECK_IDS if c != "S4"] + ["S4"]:
+        try:
+            extra = DEP_CHECK_IDS if self.deps_only() else ()
+        except Exception:
+            extra = ()  # the files cannot be read: the conditions that read them are not ok
+        for check_id in [c for c in CHECK_IDS if c != "S4"] + list(extra) + ["S4"]:
             self.results[check_id] = self.evaluate(check_id)
 
     def known(self, reader):
@@ -1286,7 +1695,8 @@ def report(project, pr, judge):
         base = judge.known(judge.base_ref) if "pull" in judge.memo else None
         reviewed = judge.reviewed_sha if results["S3"][0] == "ok" else None
         rules_commit = judge.rules_commit
-    outcomes = {results[c][0] for c in CHECK_IDS}
+    ids = list(CHECK_IDS) + [c for c in DEP_CHECK_IDS if c in results]
+    outcomes = {results[c][0] for c in ids}
     verdict = "not_dark" if "ng" in outcomes else "unreadable" if outcomes != {"ok"} else "dark"
     return {
         "version": 1, "tool": NAME, "project": project, "pr": pr,
@@ -1295,7 +1705,7 @@ def report(project, pr, judge):
         "rules_commit": rules_commit,
         "judged_at": datetime.datetime.now(JST).strftime("%Y-%m-%dT%H:%M:%S+09:00"),
         "checks": [{"id": c, "result": results[c][0], "note": " ".join(results[c][1].split())[:MAX_NOTE]}
-                   for c in CHECK_IDS],
+                   for c in ids],
     }
 
 
