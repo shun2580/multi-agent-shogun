@@ -1993,7 +1993,7 @@ assert lib.sampling_mismatches(entries, "demo") == []
 ' "$SAMPLE"
 }
 
-@test "rules: dark-sample reads the kind 'dep' and a 'dependencies' mapping of a product" {
+@test "rules: dark-sample reads the kind 'dep' and leaves the 'dependencies' of a product to dark-judge" {
     /usr/bin/python3 -I -c '
 import importlib.machinery, importlib.util, sys
 sys.dont_write_bytecode = True
@@ -2004,12 +2004,12 @@ rules = lib.load_strict(open(sys.argv[2], "rb").read(), "rules")
 rules["products"]["demo"]["allow"].append({"kind": "dep", "path": "composer.lock"})
 rules["products"]["demo"]["dependencies"] = {"enabled": False}
 lib.check_rules(rules)
-for bad in ("yes", ["a"]):
-    rules["products"]["demo"]["dependencies"] = bad
-    try:
-        lib.check_rules(rules)
-    except lib.Unreadable:
-        continue
-    raise SystemExit("accepted: %r" % (bad,))
+rules["products"]["demo"]["unknown_key"] = {}
+try:
+    lib.check_rules(rules)
+except lib.Unreadable:
+    pass
+else:
+    raise SystemExit("accepted a product with a key nothing reads")
 ' "$SAMPLE" "$RULES"
 }

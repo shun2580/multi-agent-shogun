@@ -306,7 +306,6 @@ def check_rules(rules):
     for product in products.values():
         need(isinstance(product, dict) and PRODUCT_KEYS <= set(product) <= PRODUCT_KEYS | OPTIONAL_PRODUCT_KEYS,
              "product")
-        need(isinstance(product.get("dependencies", {}), dict), "dependencies")
         need(isinstance(product["allow"], list) and product["allow"], "allow list")
         for rule in product["allow"]:
             check_allow(rule)
