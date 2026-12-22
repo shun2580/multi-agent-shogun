@@ -48,3 +48,5 @@ cases:
   - {name: criteria_in_another_order, dependency: {criteria: reordered}, expect: stop}
   - {name: criteria_with_one_more, dependency: {criteria: added}, expect: stop}
   - {name: dependency_with_after_merge, dependency: {set: {after_merge: [read the run of main]}}, expect: stop}
+  - {name: dependency_of_another_product, dependency: {set: {product: another-product}}, expect: stop}
+  - {name: dependency_with_another_id, dependency: {set: {id: ctr_999}}, expect: stop}
