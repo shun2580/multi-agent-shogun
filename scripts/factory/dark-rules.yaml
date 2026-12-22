@@ -139,9 +139,22 @@ products:
       - {kind: doc, path: poc/lab/score/README.md}
       - {kind: doc, path: poc/runtime/README.md}
       - {kind: doc, dir: docs, recursive: false, extensions: [md]}
+      # The two lock files of the dependency updates, one path each (no directory form for 'dep'). A pull request
+      # that changes only these is a dependency update: the conditions D1 to D4 of dark-judge apply to it
+      - {kind: dep, path: composer.lock}
+      - {kind: dep, path: fixtures/laravel-app/composer.lock}
     deny_paths: [docs/spec.md, docs/simulator-spec.md, docs/decisions.md, docs/review-checklist.md]
     deny_names: [CLAUDE.md, AGENTS.md]
     deny_dirs: [.claude]
+    dependencies:
+      enabled: false              # the unattended merge of lock-only updates: off until the owner says otherwise
+      # days since a version was published ('published-time' of the lock) before it may be merged; the shorter time is
+      # for a contract whose intent names an advisory (GHSA, PKSA or CVE)
+      cooldown_days: {version: 7, security: 3}
+      # the hosts of the archive and the repository of every package of the two lock files, read 2026-12-23
+      hosts: [api.github.com, github.com]
+      # packages that are never raised unattended (authentication, encryption, database and secrets are inside them)
+      excluded: [laravel/framework, vlucas/phpdotenv]
   # factory-lens: only the documents (the decision of 2026-12-14); no 'test' entry, so a pull request that adds a test
   # is never dark. deny_paths and deny_dirs read no glob: a path is an exact path, a directory a name at any depth
   # (scripts/factory/dark_category.py, denied()). So schema/** and docs/design/** are the directories 'schema' and 'design'
@@ -158,3 +171,4 @@ categories:               # what a pull request is called, by the kinds of its c
   - {name: tests_only, dark: true, kinds: [test]}
   - {name: docs_only, dark: true, kinds: [doc]}
   - {name: tests_and_docs, dark: true, kinds: [test, doc]}
+  - {name: deps_only, dark: true, kinds: [dep]}

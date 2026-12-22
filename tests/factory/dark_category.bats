@@ -298,3 +298,41 @@ assert not calls & {"open", "exec", "eval", "compile", "__import__", "print", "i
     [ ! -x "$LIB" ]
     [ -z "$(head -c2 "$LIB" | grep -F '#!' || true)" ]
 }
+
+@test "dep: a lock path is of the kind 'dep' alone, and only a lock-only change is deps_only" {
+    run_python '
+product = rules["products"]["peak-sim"]
+for path in ("composer.lock", "fixtures/laravel-app/composer.lock"):
+    assert lib.path_kind(path, product) == "dep", path
+for path in ("composer.json", "fixtures/laravel-app/composer.json", "fixtures/laravel-app/package-lock.json",
+             "poc/composer.lock", "Composer.lock"):
+    assert lib.path_kind(path, product) is None, path
+assert lib.categorize(rules, "peak-sim", files("composer.lock")) == ("deps_only", "dark")
+assert lib.categorize(rules, "peak-sim", files("composer.lock", "fixtures/laravel-app/composer.lock")) == ("deps_only", "dark")
+for names in (("composer.lock", "README.md"), ("composer.lock", "tests/Unit/A.php"), ("composer.lock", "composer.json")):
+    assert lib.categorize(rules, "peak-sim", files(*names)) == (lib.OUTSIDE, None), names
+# no other product has a dep path
+assert [n for n, p in rules["products"].items() if any(e["kind"] == "dep" for e in p["allow"])] == ["peak-sim"]
+# a path that is a dep entry and an entry of another kind has no kind
+mixed = {"allow": [{"kind": "dep", "path": "docs/a.lock"}, {"kind": "doc", "dir": "docs", "recursive": False, "extensions": ["lock"]}],
+         "deny_paths": [], "deny_names": [], "deny_dirs": []}
+assert lib.path_kind("docs/a.lock", mixed) is None
+'
+}
+
+@test "dep: a used category with 'dep' has no other kind" {
+    run_python '
+import copy
+r = copy.deepcopy(synthetic)
+r["products"]["demo"]["allow"].append({"kind": "dep", "path": "composer.lock"})
+r["categories"].append({"name": "deps_only", "dark": True, "kinds": ["dep"]})
+lib.check_categories(r)
+r["categories"].append({"name": "deps_and_docs", "dark": True, "kinds": ["dep", "doc"]})
+try:
+    lib.check_categories(r)
+except ValueError:
+    pass
+else:
+    raise SystemExit("a used category that mixes dep was accepted")
+'
+}

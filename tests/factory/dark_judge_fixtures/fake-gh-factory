@@ -41,6 +41,9 @@ elif rest[:3] == ["api", "--include", "graphql"] and rest[3:] == [
         "-f", "query=" + QUERY, "-f", "owner=example-owner", "-f", "repo=demo-app", "-F", "number=7"]:
     key = "graphql"
 elif rest[:3] == ["api", "--include", "graphql"] and rest[3:] == [
+        "-f", "query=" + QUERY, "-f", "owner=example-owner", "-f", "repo=demo-app", "-F", "number=8"]:
+    key = "graphql_standing"  # the standing contract of the dependency updates
+elif rest[:3] == ["api", "--include", "graphql"] and rest[3:] == [
         "-f", "query=" + PULL_QUERY, "-f", "owner=example-owner", "-f", "repo=demo-app", "-F", "number=5"]:
     key = "graphql_pull"
 else:
