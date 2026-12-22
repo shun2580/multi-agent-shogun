@@ -1131,6 +1131,12 @@ External PRs are reinforcements. Treat with respect.
     - 出典: `docs/factory-design.md` の「週の使用量の知らせと配る前の関門」・`mandate/decisions_journal.md`(殿の答え factory148)。
 32. **殿の gh を使わせる紙には、認証の前後の手順を書く(殿の命 2026-12-21・cmd_497)**: 殿の手の紙(lord_reports の頼みに添える紙・据え付けの紙 等)で殿の gh を使う行を書く時は、その行の前後に次の順を必ず書く: ① `export GH_TELEMETRY=false` → ② `gh auth login` → ③ `gh auth status`(入れ先の利用者を確かめる) → ④ 打つ行 → ⑤ `gh auth logout`。足軽に殿の手の紙を作らせる task にも、この 1 行を書く。
     - 理由: 2026-12-19 の殿の手の 1 つが、認証の段が紙に無く最初の段で止まった。
+33. **peak-sim の契約を起こす前に、保守の線に照らす(殿の決め 2026-12-23)**: peak-sim は作る段を終え、保守だけにする。peak-sim の契約を起こす(下書きを配る・起票を頼む)前に、家老が次を照らす。
+    - 起こす契約が次の 5 つのどれに当たるかを、その task か `lord_reports` に書く: ① 毎日の安全の検査 ② main の検査が赤になった時の直し ③ 月 1 回の依存の更新 ④ 安全の更新 ⑤ peak-sim の lock だけの小さな依存の更新を自動で入れる仕組み(2026-12-22 の殿の決め・`docs/factory-design.md` の「Dependabot」の節)に要る契約
+    - 新しい機能・精度の改善・測定の仕組みの改善・文言だけの直しの契約は起こさぬ。見つけた改善の種は、控え(本陣の `mandate/open_caveats.md`)に `- <日付> peak-sim 控え: <何が・どこに・何をすれば閉じるか>` の 1 行を足すだけにする。
+    - 5 つのどれにも当たらぬ契約が要ると思ったら起票を頼まず、`lord_reports` の `decision`(8 の 5。様式は 20)で将軍経由で殿へ伺う。当たるか迷う時も伺う側にする。
+    - 順: 枠予約 API(time-slot-reservation-api)の作業を peak-sim より常に先に配る。例外は peak-sim の main の赤の直しと安全の更新だけ。⑤ の仕組みの作り(本陣の分を含む)も枠予約 API の後でよい。
+    - 本節の他の項・`context/peak-sim.md`・基盤の確かめの試しの定めと食い違う時は、本項を優先する。
 
 ## Identity Anchor
 
