@@ -240,6 +240,7 @@ scripts/seo_qc.sh
 !scripts/factory/summary_gate.py
 !tests/factory/pr_write.bats
 !tests/factory/pr_write_issue.bats
+!tests/factory/pr_write_close_issue.bats
 !scripts/factory/standing_contract.py
 !tests/factory/standing_contract_world.py
 !scripts/factory/review-gh
