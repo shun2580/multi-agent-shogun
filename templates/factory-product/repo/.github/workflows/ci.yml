@@ -71,8 +71,9 @@ jobs:
           bash "$script" --base="$BASE_SHA"
 
   # Finds the contract of a pull request and says whether it can still be trusted (approved by the owner, not edited
-  # since). It reads the GitHub API only and runs nothing that it reads. A pull request that is not about a contract
-  # passes with a notice, so this job is never skipped: the "ci" job below fails on a skipped job.
+  # since; for a lock-only dependency update, the standing contract it names). It reads the GitHub API only and runs
+  # nothing that it reads. A pull request that is not about a contract passes with a notice, so this job is never
+  # skipped: the "ci" job below fails on a skipped job.
   contract:
     name: contract
     runs-on: ubuntu-24.04
@@ -80,7 +81,7 @@ jobs:
     permissions:
       contents: read # check out the repository
       issues: read # the contract issue, and the history of its labels
-      pull-requests: read # the description of the pull request
+      pull-requests: read # the description of the pull request, and the files it changes
     outputs:
       applicable: ${{ steps.find.outputs.applicable }}
       contract: ${{ steps.find.outputs.contract }}

@@ -492,3 +492,275 @@ PY
   run bash -n "$SCRIPT"
   [ "$status" -eq 0 ]
 }
+
+# ------------------------------------------------------------ the standing approval of a dependency contract
+# The good pair of tests/factory/standing_contract_cases.yaml: the pull request 7 of the dependency contract 5, which
+# names the standing contract 40. Contract 5 has no approval of its own here (no label, no event, no edit to ask for),
+# so a script that looked for one would fail. CASE (JSON) is one case of the table, applied to the pair.
+PAIR_PY=$(cat <<'PY'
+import copy, os, yaml
+
+criteria = [
+    {"id": "C1", "rule": "Only the lock files change", "verify": "command", "run": "echo one"},
+    {"id": "C2", "rule": "The tests pass", "verify": "command", "rerun": False, "rerun_reason": "ci runs them"},
+]
+S = {"id": "ctr_40", "product": "fake-repo", "standing_for": "deps_only", "criteria": copy.deepcopy(criteria),
+     "scope": {"allow": ["composer.lock", "fixtures/laravel-app/composer.lock"], "deny": [".github/**"]}}
+D = {"id": "ctr_5", "product": "fake-repo", "standing_approval": 40, "criteria": copy.deepcopy(criteria)}
+case = json.loads(os.environ.get("CASE") or "{}")
+sc, dc = case.get("standing", {}), case.get("dependency", {})
+for doc, change in ((S, sc), (D, dc)):
+    for key, value in change.get("set", {}).items():
+        doc[key] = 5 if value == "self" else value
+    for key in change.get("drop", []):
+        del doc[key]
+edit = dc.get("criteria")
+if edit == "one_letter":
+    D["criteria"][0]["rule"] += "."
+elif edit == "reordered":
+    D["criteria"].reverse()
+elif edit == "added":
+    D["criteria"].append({"id": "C3", "rule": "More", "verify": "command", "run": "true"})
+elif edit is not None:
+    raise SystemExit("unknown criteria change")
+
+approval = {"id": 201, "event": "labeled", "created_at": "2026-12-01T10:05:00Z", "label": {"name": "approved"},
+            "actor": {"login": "fake-owner", "type": "User"}, "performed_via_github_app": None}
+w["events"] = {"40": [approval]}
+del w["graphql"]
+edited = {None: None, "before": "2026-12-01T10:04:59Z", "same_second": "2026-12-01T10:05:00Z",
+          "after": "2026-12-01T10:05:01Z"}[sc.get("edited")]
+w["graphql_of"] = {"40": {"data": {"repository": {"issue": {"lastEditedAt": edited}}}}}
+how = sc.get("approval")
+if how == "removed":
+    w["events"]["40"].append(dict(approval, id=202, event="unlabeled", created_at="2026-12-01T10:06:00Z"))
+elif how == "bot":
+    approval["actor"]["type"] = "Bot"
+elif how == "app":
+    approval["performed_via_github_app"] = {"id": 3}
+elif how == "other_user":
+    approval["actor"]["login"] = "someone-else"
+elif how is not None:
+    raise SystemExit("unknown approval change")
+
+
+def body(doc):
+    return "# Contract\n\n```yaml\n" + yaml.safe_dump(doc, sort_keys=False) + "```\n"
+
+
+w["issues"]["5"]["labels"] = [{"name": "contract"}]
+w["issues"]["5"]["body"] = body(D)
+w["issues"]["40"] = {"number": 40, "state": "open", "body": body(S),
+                     "repository_url": w["issues"]["5"]["repository_url"],
+                     "labels": [{"name": n} for n in sc.get("labels", ["contract", "approved"])]}
+issue = sc.get("issue")
+if issue == "missing":
+    del w["issues"]["40"]
+elif issue == "pull_request":
+    w["issues"]["40"]["pull_request"] = {"url": "x"}
+elif issue == "closed":
+    w["issues"]["40"]["state"] = "closed"
+elif issue is not None:
+    raise SystemExit("unknown issue change")
+
+allowed = S.get("scope", {}).get("allow", [])
+w["files"] = {"7": [{"filename": p, "status": "modified"} for p in allowed]}
+w["pulls"]["7"]["changed_files"] = len(allowed)
+PY
+)
+
+# pair <python statements>: the good pair, changed by the statements (w, and S, D and body() of the pair)
+pair() {
+  world "import json
+$PAIR_PY
+$1"
+}
+
+# pair_ng <python statements> <text of the reason>
+pair_ng() {
+  pair "$1"
+  go
+  if [ "$status" -ne 1 ]; then
+    echo "expected a failure for: $1 (status $status)"
+    echo "$output"
+    return 1
+  fi
+  if [[ "$stderr" != *"$2"* ]]; then
+    echo "expected the reason '$2' for: $1"
+    echo "$stderr"
+    return 1
+  fi
+}
+
+# files <path>[:<status>] ...: the python that sets these files of the pull request, and as many changed_files
+files() {
+  local code='w["files"]["7"]=[]' item state
+  for item in "$@"; do
+    state=modified
+    [[ "$item" == *:* ]] && state=${item##*:}
+    code+="; w['files']['7'].append({'filename': '${item%%:*}', 'status': '$state'})"
+  done
+  printf '%s' "$code; w['pulls']['7']['changed_files']=len(w['files']['7'])"
+}
+
+@test "12) every case of the shared table of a standing approval gives the answer the table says" {
+  local table="$BATS_TEST_DIRNAME/standing_contract_cases.yaml" name expect case_json want rows=0 bad=0
+  python3 -c 'import json,sys,yaml
+for c in yaml.safe_load(open(sys.argv[1]))["cases"]:
+    assert c["expect"] in ("pass","stop") and set(c) <= {"name","standing","dependency","expect"}, c
+    print(c["name"], c["expect"], json.dumps(c), sep="\t")' "$table" > "$WORK/cases.tsv"
+  while IFS=$'\t' read -r name expect case_json; do
+    export CASE="$case_json"
+    pair ''
+    go
+    want=1
+    [ "$expect" = pass ] && want=0
+    echo "$name: $expect, status $status $stderr"
+    [ "$status" -eq "$want" ] || { echo "WRONG $name"; bad=$((bad + 1)); }
+    rows=$((rows + 1))
+  done < "$WORK/cases.tsv"
+  unset CASE
+  echo "rows=$rows bad=$bad"
+  [ "$bad" -eq 0 ]
+  [ "$rows" -eq "$(grep -c '^  - {name:' "$table")" ]
+  [ "$rows" -ge 27 ]
+}
+
+@test "13) a dependency contract passes on the approval of the standing contract, and hands on the same fields" {
+  pair ''
+  go
+  echo "$stderr"
+  [ "$status" -eq 0 ]
+  [ "$(json_field applicable)" = "true" ]
+  [ "$(json_field contract_number)" = "5" ]
+  [[ "$(json_field contract_yaml)" == "id: ctr_5"* ]]
+  run python3 -c 'import json,sys; print(sorted(json.loads(sys.argv[1])))' "$output"
+  [ "$output" = "['applicable', 'base_sha', 'contract_number', 'contract_yaml', 'head_sha', 'pr_body', 'pr_number']" ]
+  # the dependency contract's own approval is not asked for; the head is read again after the files
+  run grep -c '/issues/5/events' "$SRV/requests.jsonl"
+  [ "$output" = "0" ]
+  run python3 -c 'import json,sys
+rows=[json.loads(l) for l in open(sys.argv[1])]
+assert all(r["method"]=="GET" or r["path"]=="/graphql" for r in rows), rows
+assert rows[-2]["path"].endswith("/pulls/7/files") and rows[-1]["path"].endswith("/pulls/7"), rows[-2:]' "$SRV/requests.jsonl"
+  [ "$status" -eq 0 ]
+  # only one of the two lock files changes
+  pair "$(files composer.lock)"
+  go
+  [ "$status" -eq 0 ]
+  # an approval of the dependency contract itself changes nothing: the standing contract still decides
+  export CASE='{"standing": {"approval": "removed"}}'
+  pair_ng 'w["issues"]["5"]["labels"].append({"name":"approved"})' "the approval of the standing contract was removed"
+  unset CASE
+}
+
+@test "13b) why a standing approval does not hold is said" {
+  pair_ng 'w["issues"]["5"]["labels"]=[]' "the contract issue does not have the 'contract' label"
+  pair_ng 'D["standing_approval"]=5; w["issues"]["5"]["body"]=body(D)' "not the number of another issue"
+  pair_ng 'D["after_merge"]=["x"]; w["issues"]["5"]["body"]=body(D)' "cannot have after_merge"
+  pair_ng 'del w["issues"]["40"]' "the standing contract: the API answered 404"
+  pair_ng 'w["issues"]["40"]["number"]=41' "not the standing contract issue"
+  pair_ng 'w["issues"]["40"]["repository_url"]="http://127.0.0.1/repos/other-owner/fake-repo"' "the standing contract issue does not belong"
+  pair_ng 'w["issues"]["40"]["state"]="closed"' "the standing contract issue is not open"
+  pair_ng 'w["issues"]["40"]["labels"]=[{"name":"contract"}]' "the standing contract issue does not have the 'approved' label"
+  pair_ng 'w["issues"]["40"]["labels"].append({"name":"escalated"})' "the standing contract issue has the 'escalated' label"
+  pair_ng 'w["events"]["40"]=[]' "no event shows who approved the standing contract"
+  pair_ng 'w["events"]["40"][0]["actor"]["type"]="Bot"' "the approval of the standing contract was not added by the owner"
+  pair_ng 'w["events"]["40"][0]["performed_via_github_app"]={"id":1}' "the approval of the standing contract was added through a GitHub App"
+  pair_ng 'w["graphql_of"]["40"]["data"]["repository"]["issue"]["lastEditedAt"]="2026-12-01T10:05:00Z"' "edited in the second of its approval"
+  pair_ng 'w["graphql_of"]["40"]["data"]["repository"]["issue"]["lastEditedAt"]="2026-12-01T10:05:01Z"' "the standing contract was edited after the approval"
+  pair_ng 'w["graphql_of"]["40"]={"errors":[{"message":"x"}]}' "the query for the last edit failed"
+  pair_ng 'w["issues"]["40"]["body"]="no yaml"' "exactly one yaml block"
+  pair_ng 'S["id"]="ctr_41"; w["issues"]["40"]["body"]=body(S)' "is not ctr_40"
+  pair_ng 'del S["standing_for"]; w["issues"]["40"]["body"]=body(S)' "not a standing contract"
+  pair_ng 'del S["product"]; del D["product"]; w["issues"]["40"]["body"]=body(S); w["issues"]["5"]["body"]=body(D)' "not one of the same product"
+  # the same value of another type is not the same text
+  pair_ng 'S["criteria"][0]["timeout_minutes"]=1; D["criteria"][0]["timeout_minutes"]=True; w["issues"]["40"]["body"]=body(S); w["issues"]["5"]["body"]=body(D)' "the criteria are not those"
+}
+
+@test "14) only modified lock files that the standing contract lists may change" {
+  local lock=composer.lock
+  pair_ng "$(files $lock src/Kernel.php)" "not one the standing contract allows"
+  pair_ng "$(files src/Kernel.php)" "not one the standing contract allows"
+  pair_ng "$(files other/composer.lock)" "not one the standing contract allows"
+  pair_ng "$(files $lock:added)" "only modified files"
+  pair_ng "$(files $lock:removed)" "only modified files"
+  pair_ng "$(files $lock:renamed)" "only modified files"
+  pair_ng "$(files $lock:changed)" "only modified files"
+  pair_ng "$(files $lock $lock)" "listed twice"
+  pair_ng "$(files)" "is not complete"
+  pair_ng 'w["pulls"]["7"]["changed_files"]=3' "is not complete"
+  pair_ng 'w["pulls"]["7"]["changed_files"]=1' "is not complete"
+  pair_ng 'del w["pulls"]["7"]["changed_files"]' "the field 'changed_files'"
+  pair_ng 'del w["files"]["7"][0]["status"]' "the field 'status'"
+  pair_ng 'del w["files"]["7"]' "the API answered 404"
+  pair_ng 'w["files"]["7"]={"not":"a list"}' "unexpected answer"
+}
+
+@test "14b) a head that moves while the files are read, and files that cannot be read, fail" {
+  local mode
+  pair_ng 'w["pulls_later"]={"7": copy.deepcopy(w["pulls"]["7"])}; w["pulls_later"]["7"]["head"]["sha"]="b"*40' "moved while its files were read"
+  for mode in files500 files_not_json; do
+    pair ''
+    echo "$mode" > "$SRV/mode"
+    go
+    echo "$mode: $status $stderr"
+    [ "$status" -eq 1 ]
+    [[ "$output$stderr" != *"$MARKER"* ]]
+  done
+}
+
+@test "14c) the scope of the standing contract lists plain paths of lock files only, whatever it was approved with" {
+  local allow
+  for allow in '["*"]' '["**/composer.lock"]' '["composer.*"]' '["fixtures/*/composer.lock"]' '["composer.lock","src/Kernel.php"]' \
+    '["composer.json"]' '["package-lock.json"]' '["/composer.lock"]' '["a/../composer.lock"]' '["./composer.lock"]' \
+    '["composer.lock/"]' '[1]' '[]' '"composer.lock"'; do
+    pair "S['scope']['allow']=$allow; w['issues']['40']['body']=body(S); $(files composer.lock)"
+    go
+    echo "$allow: $status $stderr"
+    [ "$status" -eq 1 ]
+    [[ "$stderr" == *"of the standing contract"* || "$stderr" == *"the standing contract has no list"* ]]
+  done
+  pair_ng 'del S["scope"]; w["issues"]["40"]["body"]=body(S)' "no list of allowed files"
+}
+
+@test "14d) a long list of files is read to its end" {
+  local many='names=["d%d/composer.lock" % i for i in range(100)]+["composer.lock"]; S["scope"]["allow"]=names; w["issues"]["40"]["body"]=body(S); w["files"]["7"]=[{"filename":n,"status":"modified"} for n in names]; w["pulls"]["7"]["changed_files"]=101'
+  pair "$many"
+  go
+  echo "$stderr"
+  [ "$status" -eq 0 ]
+  run grep -c '/pulls/7/files.*page=2' "$SRV/requests.jsonl"
+  [ "$output" = "1" ]
+  pair_ng "$many"'; w["files"]["7"][100]["filename"]="src/Kernel.php"' "not one the standing contract allows"
+}
+
+@test "15) a standing contract is never the contract of a pull request, approved or not" {
+  # the branch ctr-40-... and "Closes #40", with any file
+  local as_work='w["pulls"]["7"]["head"]["ref"]="ctr-40-anything"; w["pulls"]["7"]["body"]="Closes #40\n"; w["files"]["7"]=[{"filename":"src/Kernel.php","status":"modified"}]; w["pulls"]["7"]["changed_files"]=1'
+  pair "$as_work"
+  go GITHUB_HEAD_REF=ctr-40-anything
+  echo "the standing contract as work: status $status $output $stderr"
+  [ "$status" -eq 1 ]
+  [[ "$stderr" == *"a standing contract is not the contract of a pull request"* ]]
+  # it is said before anything about its approval or about the other key
+  pair "$as_work"'; w["events"]["40"]=[]; S["standing_approval"]=5; w["issues"]["40"]["body"]=body(S)'
+  go GITHUB_HEAD_REF=ctr-40-anything
+  [ "$status" -eq 1 ]
+  [[ "$stderr" == *"a standing contract is not the contract of a pull request"* ]]
+  pair_ng 'D["standing_for"]="deps_only"; w["issues"]["5"]["body"]=body(D)' "a standing contract is not the contract"
+  # a contract with its own approval and standing_for is stopped as well
+  ng 'w["issues"]["5"]["body"]=w["issues"]["5"]["body"].replace("id: ctr_5\n","id: ctr_5\nstanding_for: deps_only\n")' "a standing contract is not the contract"
+}
+
+@test "16) a contract without standing_approval is read as before: its own approval, and no file of the pull request" {
+  go
+  [ "$status" -eq 0 ]
+  run grep -c '/files' "$SRV/requests.jsonl"
+  [ "$output" = "0" ]
+  run grep -c '/issues/5/events' "$SRV/requests.jsonl"
+  [ "$output" = "1" ]
+  # the reasons about its approval are written as before
+  ng 'w["events"]["5"][1]["performed_via_github_app"]={"id":3}' "contract-of-pr: the approval was added through a GitHub App"
+  ng 'w["events"]["5"][1]["actor"]={"login":"x","type":"User"}' "contract-of-pr: the approval was not added by the owner"
+}

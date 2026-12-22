@@ -6,14 +6,16 @@
 Listens on 127.0.0.1 (random port, written to <state_dir>/port). It reads nothing else than <state_dir>/world.json, which
 the tests rewrite, and the words in <state_dir>/mode.
 
-  GET  /repos/<owner>/<repo>/pulls/<n>               world["pulls"][<n>]
+  GET  /repos/<owner>/<repo>/pulls/<n>               world["pulls"][<n>]; world["pulls_later"][<n>], when there is one, once
+                                                     requests.jsonl holds a request for the files
+  GET  /repos/<owner>/<repo>/pulls/<n>/files         world["files"][<n>] (a list), in pages of per_page items
   GET  /repos/<owner>/<repo>/issues/<n>              world["issues"][<n>]
   GET  /repos/<owner>/<repo>/issues/<n>/events       world["events"][<n>] (a list), in pages of per_page items
-  POST /graphql                                      world["graphql"]
+  POST /graphql                                      world["graphql_of"][<variables.number>], else world["graphql"]
 
 A request without the header "Authorization: Bearer <FAKE_TOKEN>" gets 401. A missing entry gets 404. Modes (words):
 pull500, pull_not_json, pull_redirect, issue500, issue_not_json, events500, events_not_json, events_endless (every page
-is full, for ever), graphql500, graphql_not_json. Every request adds one line to <state_dir>/requests.jsonl: the method,
+is full, for ever), files500, files_not_json, graphql500, graphql_not_json. Every request adds one line to <state_dir>/requests.jsonl: the method,
 the path, the query and the kind of the credential (never the credential itself).
 
 It stops by itself when <state_dir>/stop exists (or after 300 s), so a test never has to kill anything.
@@ -44,6 +46,11 @@ def modes():
             return set(handle.read().split())
     except OSError:
         return set()
+
+
+def files_were_read():
+    with open(in_state("requests.jsonl")) as handle:
+        return any(json.loads(line)["path"].endswith("/files") for line in handle)
 
 
 def load_world():
@@ -94,14 +101,24 @@ class Handler(BaseHTTPRequestHandler):
             return self.fail(404)
         return self.send(200, doc)
 
+    def page(self, items, query):
+        query = urllib.parse.parse_qs(query)
+        per_page = int(query.get("per_page", ["30"])[0])
+        page = int(query.get("page", ["1"])[0])
+        if type(items) is list:
+            return items[(page - 1) * per_page: page * per_page]
+        return items
+
     def do_POST(self):
-        self.rfile.read(int(self.headers.get("Content-Length", "0")))
+        raw = self.rfile.read(int(self.headers.get("Content-Length", "0")))
         rec = self.record()
         if rec["auth"] != "token":
             return self.fail(401)
         if rec["path"] != "/graphql":
             return self.fail(404)
-        return self.answer("graphql", load_world().get("graphql"), modes())
+        world = load_world()
+        number = str(json.loads(raw)["variables"]["number"])
+        return self.answer("graphql", world.get("graphql_of", {}).get(number, world.get("graphql")), modes())
 
     def do_GET(self):
         rec = self.record()
@@ -114,7 +131,13 @@ class Handler(BaseHTTPRequestHandler):
         if found:
             if "pull_redirect" in m:
                 return self.send(302, {"message": "moved"}, location="http://127.0.0.1:9/elsewhere")
-            return self.answer("pull", world.get("pulls", {}).get(found.group(1)), m)
+            pulls = world.get("pulls", {})
+            if found.group(1) in world.get("pulls_later", {}) and files_were_read():
+                pulls = world["pulls_later"]
+            return self.answer("pull", pulls.get(found.group(1)), m)
+        found = re.match(r"^/repos/[^/]+/[^/]+/pulls/(\d+)/files$", path)
+        if found:
+            return self.answer("files", self.page(world.get("files", {}).get(found.group(1)), rec["query"]), m)
         found = re.match(r"^/repos/[^/]+/[^/]+/issues/(\d+)$", path)
         if found:
             return self.answer("issue", world.get("issues", {}).get(found.group(1)), m)
@@ -125,10 +148,7 @@ class Handler(BaseHTTPRequestHandler):
             page = int(query.get("page", ["1"])[0])
             if "events_endless" in m:
                 return self.send(200, [{"event": "commented", "id": page * 1000 + i} for i in range(per_page)])
-            events = world.get("events", {}).get(found.group(1))
-            if events is not None and type(events) is list:
-                events = events[(page - 1) * per_page: page * per_page]
-            return self.answer("events", events, m)
+            return self.answer("events", self.page(world.get("events", {}).get(found.group(1)), rec["query"]), m)
         return self.fail(404)
 
 
