@@ -51,6 +51,27 @@ if [ "${__INBOX_WATCHER_TESTING__:-}" != "1" ]; then
         exit 1
     fi
 
+    # One watcher per agent and pane. watcher_supervisor.sh and switch_cli.sh can both start
+    # one within the same few seconds, and two of them type the same command into the pane twice.
+    # The lock is held on fd 8 for the life of this process. A command that can outlive this
+    # process (the file watch, switch_cli.sh) has to be run with 8>&-.
+    # The key uses the tmux pane id, so two spellings of one pane share it, while a watcher left
+    # on another pane does not keep the right one from starting.
+    # The short wait covers a child of a watcher that was stopped a moment ago.
+    _ws_pane="$(timeout 2 tmux display-message -p -t "$PANE_TARGET" '#{pane_id}' 2>/dev/null || true)"
+    _ws_dir="$SCRIPT_DIR/logs/watcher_single"
+    _ws_lock="$_ws_dir/${AGENT_ID}${_ws_pane:+_${_ws_pane#%}}.lock"
+    if command -v flock >/dev/null 2>&1 && mkdir -p "$_ws_dir" 2>/dev/null && { : >> "$_ws_lock"; } 2>/dev/null; then
+        exec 8>>"$_ws_lock"
+        if ! flock -w "${WATCHER_SINGLE_WAIT_SEC:-5}" 8; then
+            echo "[$(date)] [WATCHER-SINGLE] agent=$AGENT_ID pane=$PANE_TARGET pid=$$ — a watcher already runs, exiting" >&2
+            exit 0
+        fi
+    else
+        echo "[$(date)] [WATCHER-SINGLE] WARN agent=$AGENT_ID — no single-instance lock (flock missing or $_ws_lock not writable)" >&2
+    fi
+    unset _ws_pane _ws_dir _ws_lock
+
     # Initialize inbox if not exists
     if [ ! -f "$INBOX" ]; then
         mkdir -p "$(dirname "$INBOX")"
@@ -1942,7 +1963,7 @@ send_cli_command() {
         local restart_args="${cmd#__CLI_RESTART__:}"
         echo "[$(date)] [CLI-RESTART] Delegating to switch_cli.sh for $AGENT_ID: ${restart_args}" >&2
         local restart_rc=0
-        if bash "${SCRIPT_DIR}/scripts/switch_cli.sh" "$AGENT_ID" $restart_args 2>&1 | while IFS= read -r line; do  # SCRIPT_DIR=project_root
+        if bash "${SCRIPT_DIR}/scripts/switch_cli.sh" "$AGENT_ID" $restart_args 2>&1 8>&- | while IFS= read -r line; do  # SCRIPT_DIR=project_root
             echo "[$(date)] [switch_cli] $line" >&2
         done; then restart_rc=${PIPESTATUS[0]}; else restart_rc=${PIPESTATUS[0]}; fi
         # Update effective CLI type after restart
@@ -5236,7 +5257,7 @@ check_and_heal_dead_cli() {
 
     LAST_HEAL_TS=$now
     DEAD_CLI_STREAK=0
-    bash "${SCRIPT_DIR}/scripts/switch_cli.sh" "$AGENT_ID" 2>&1 | while IFS= read -r line; do
+    bash "${SCRIPT_DIR}/scripts/switch_cli.sh" "$AGENT_ID" 2>&1 8>&- | while IFS= read -r line; do
         echo "[$(date)] [switch_cli] $line" >&2
     done
     return 0
@@ -5259,13 +5280,13 @@ while true; do
         # macOS: fswatch -1 exits after one event. Use timeout for safety net.
         # gtimeout (from coreutils) or perl fallback for macOS timeout
         if command -v gtimeout &>/dev/null; then
-            gtimeout "$INOTIFY_TIMEOUT" fswatch -1 --event Updated --event Renamed "$INBOX" 2>/dev/null
+            gtimeout "$INOTIFY_TIMEOUT" fswatch -1 --event Updated --event Renamed "$INBOX" 2>/dev/null 8>&-
             rc=$?
             # gtimeout returns 124 on timeout
             if [ "$rc" -eq 124 ]; then rc=2; else rc=0; fi
         else
             # Fallback: use background fswatch + sleep timeout
-            fswatch -1 --event Updated --event Renamed "$INBOX" &>/dev/null &
+            fswatch -1 --event Updated --event Renamed "$INBOX" &>/dev/null 8>&- &
             FSWATCH_PID=$!
             WAITED=0
             while [ "$WAITED" -lt "$INOTIFY_TIMEOUT" ] && kill -0 "$FSWATCH_PID" 2>/dev/null; do
@@ -5283,7 +5304,7 @@ while true; do
         fi
     else
         # Linux: inotifywait (original behavior)
-        inotifywait -q -t "$INOTIFY_TIMEOUT" -e modify -e close_write "$INBOX" 2>/dev/null
+        inotifywait -q -t "$INOTIFY_TIMEOUT" -e modify -e close_write "$INBOX" 2>/dev/null 8>&-
         rc=$?
     fi
     set -e
