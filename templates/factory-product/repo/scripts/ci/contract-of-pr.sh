@@ -20,6 +20,21 @@
 #   - The issue was not edited after that approval. Approving again after an edit is what makes a contract valid again.
 #   - The issue body has exactly one yaml block, strictly written (no duplicate keys, no anchors), a mapping whose id is
 #     ctr_<N> and whose criteria is a list that is not empty.
+#   - The yaml block has no key "standing_for": a standing contract is never the contract of a pull request.
+#
+# A contract whose yaml block has "standing_approval: <M>" (a dependency update) is not read for its own "approved"
+# label and approval. The approval is the one of the standing contract #M, and all of these must hold besides the
+# lines above (the label "contract", open, the closing line, the yaml):
+#   - M is a positive whole number that is not N, and N has no "after_merge".
+#   - Issue #M is an open issue (not a pull request) of this repository with the labels contract and approved and without
+#     the label escalated; the newest event of approved is "labeled" by the owner as above, and #M was edited before it
+#     (the same second does not pass).
+#   - The yaml of #M has id ctr_<M>, "standing_for: deps_only", the same product as N, no "standing_approval", and the
+#     same criteria as N (same types, order and text).
+#   - Every file the pull request changes is modified (not added, removed or renamed) and is listed, as written, in
+#     scope.allow of #M. Each entry of that list is a path without a glob whose file name is in LOCK_FILE_NAMES
+#     below. The list of files has as many entries as changed_files says, and the head is read again after it.
+# A contract without that key is read as above, and no file of the pull request is read for it.
 #
 # A pull request that is not about a contract passes with a notice (nothing to check) only when its branch does not start
 # with "ctr-" and its author is the owner of the repository or dependabot[bot]; a push (to main) has no pull request and
@@ -88,6 +103,15 @@ PAGE = 100
 MAX_PAGES = 10
 MAX_ANSWER = 8 * 1024 * 1024
 MAX_OUTPUT = 900_000  # a step output is limited to 1 MB
+STANDING_KEY = "standing_approval"
+STANDING_FOR_KEY = "standing_for"
+STANDING_FOR = "deps_only"
+# a standing contract with this label was stopped on a problem: its approval is not used while the label is there
+STOPPED_LABEL = "escalated"
+# the only file names a standing approval can be used for. It is this script, taken from the base commit, that says so
+# and not the standing contract, so a change of this list needs the owner's review
+LOCK_FILE_NAMES = ("composer.lock",)
+GLOB_CHARS = "*?[]{}\\"
 
 SHA_RE = re.compile(r"[0-9a-f]{40}")
 OWNER_RE = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})")
@@ -297,11 +321,25 @@ def contract_block(body):
     raise Stop("the yaml block of the contract is not closed")
 
 
-def check_contract_yaml(text, number):
+def load_yaml(text):
     try:
-        doc = yaml.load(text, Loader=StrictLoader)  # a second document raises
+        return yaml.load(text, Loader=StrictLoader)  # a second document raises
     except (yaml.YAMLError, ValueError, TypeError, RecursionError):
         raise Stop("the contract yaml cannot be read strictly")
+
+
+def peek_yaml(body):
+    """The yaml mapping of an issue body, or None. Only used to choose how the contract is read: what cannot be read
+    here is read again, and fails, on the usual way."""
+    try:
+        doc = load_yaml(contract_block(body))
+    except Stop:
+        return None
+    return doc if type(doc) is dict else None
+
+
+def check_contract_yaml(text, number):
+    doc = load_yaml(text)
     if type(doc) is not dict:
         raise Stop("the contract yaml is not a mapping")
     if doc.get("id") != "ctr_%d" % number:
@@ -309,6 +347,33 @@ def check_contract_yaml(text, number):
     criteria = doc.get("criteria")
     if type(criteria) is not list or not criteria:
         raise Stop("the contract has no list of criteria")
+    return doc
+
+
+def same_text(a, b):
+    """Two parsed yaml values are the same: same types, same keys, same order of lists."""
+    if type(a) is not type(b):
+        return False
+    if type(a) is dict:
+        return set(a) == set(b) and all(same_text(a[k], b[k]) for k in a)
+    if type(a) is list:
+        return len(a) == len(b) and all(same_text(x, y) for x, y in zip(a, b))
+    return a == b
+
+
+def lock_paths(doc):
+    """The paths scope.allow of a standing contract names: written out, each with the name of a lock file."""
+    scope = doc.get("scope")
+    allow = scope.get("allow") if type(scope) is dict else None
+    if type(allow) is not list or not allow:
+        raise Stop("the standing contract has no list of allowed files")
+    for path in allow:
+        if type(path) is not str or any(c in GLOB_CHARS for c in path):
+            raise Stop("an allowed path of the standing contract is not a plain path")
+        parts = path.split("/")
+        if any(part in ("", ".", "..") for part in parts) or parts[-1] not in LOCK_FILE_NAMES:
+            raise Stop("an allowed path of the standing contract is not a lock file")
+    return set(allow)
 
 
 def label_names(issue):
@@ -318,9 +383,9 @@ def label_names(issue):
     return names
 
 
-def latest_approval(api, number):
+def latest_approval(api, number, what):
     history = []
-    for event in api.pages("issues/%d/events" % number, "the events of the contract"):
+    for event in api.pages("issues/%d/events" % number, "the events of %s" % what):
         kind = need(event, "event", str)
         if kind not in ("labeled", "unlabeled"):
             continue
@@ -328,9 +393,103 @@ def latest_approval(api, number):
             continue
         history.append((need_time(event, "created_at"), need(event, "id", int), event))
     if not history:
-        raise Stop("no event shows who approved the contract")
+        raise Stop("no event shows who approved %s" % what)
     when, _, event = max(history, key=lambda item: item[:2])
     return when, event
+
+
+def read_issue(api, repository, number, what):
+    """An open issue of this repository that is not a pull request."""
+    issue = api.get("issues/%d" % number, what)
+    if need_number(issue, "number") != number:
+        raise Stop("the answer is not %s issue" % what)
+    if not need(issue, "repository_url", str).lower().endswith("/repos/%s" % repository.lower()):
+        raise Stop("%s issue does not belong to the repository" % what)
+    if "pull_request" in issue:
+        raise Stop("%s number is a pull request" % what)
+    if need(issue, "state", str) != "open":
+        raise Stop("%s issue is not open" % what)
+    return issue
+
+
+def need_labels(issue, what, wanted):
+    names = label_names(issue)
+    for label in wanted:
+        if label not in names:
+            raise Stop("%s issue does not have the '%s' label" % (what, label))
+
+
+def check_approval(api, repository, owner, number, what):
+    """The owner approved the issue, and it was not edited since. Returns the time of the approval and the time of
+    the last edit (None when never edited)."""
+    approved_at, approval = latest_approval(api, number, what)
+    # the reasons about a contract's own approval are written without naming it
+    the_approval = "the approval" if what == "the contract" else "the approval of %s" % what
+    if need(approval, "event", str) != "labeled":
+        raise Stop("%s was removed after it was last added" % the_approval)
+    actor = need(approval, "actor", dict)
+    if need(actor, "type", str) != "User" or need(actor, "login", str).lower() != owner.lower():
+        raise Stop("%s was not added by the owner of the repository" % the_approval)
+    if need(approval, "performed_via_github_app", dict, NONE) is not None:
+        raise Stop("%s was added through a GitHub App" % the_approval)
+
+    owner_name, repo_name = repository.split("/")
+    answer = api.graphql({"owner": owner_name, "repo": repo_name, "number": number}, "the last edit of %s" % what)
+    if type(answer) is not dict or "errors" in answer:
+        raise Stop("the query for the last edit failed")
+    found = need(need(need(answer, "data", dict), "repository", dict), "issue", dict)
+    edited = need(found, "lastEditedAt", str, NONE)
+    edited_at = None if edited is None else need_time(found, "lastEditedAt")
+    if edited_at is not None and edited_at > approved_at:
+        raise Stop("%s was edited after the approval: approve it again" % what)
+    return approved_at, edited_at
+
+
+def check_standing(api, repository, owner, contract, doc):
+    """The approval of the standing contract the dependency contract names stands. Returns the files it allows."""
+    number = doc[STANDING_KEY]
+    if type(number) is not int or number < 1 or number == contract:
+        raise Stop("standing_approval is not the number of another issue")
+    if "after_merge" in doc:
+        raise Stop("a contract with a standing approval cannot have after_merge")
+    what = "the standing contract"
+    issue = read_issue(api, repository, number, what)
+    need_labels(issue, what, (CONTRACT_LABEL, APPROVED_LABEL))
+    if STOPPED_LABEL in label_names(issue):
+        raise Stop("the standing contract issue has the '%s' label" % STOPPED_LABEL)
+    approved_at, edited_at = check_approval(api, repository, owner, number, what)
+    # one second is the finest time that is known, so the same second is no pass here
+    if edited_at is not None and edited_at >= approved_at:
+        raise Stop("the standing contract was edited in the second of its approval: approve it again")
+    standing = check_contract_yaml(contract_block(need(issue, "body", str, NONE) or ""), number)
+    if standing.get(STANDING_FOR_KEY) != STANDING_FOR or STANDING_KEY in standing:
+        raise Stop("the named issue is not a standing contract")
+    product = doc.get("product")
+    if type(product) is not str or not product or standing.get("product") != product:
+        raise Stop("the standing contract is not one of the same product")
+    if not same_text(doc["criteria"], standing["criteria"]):
+        raise Stop("the criteria are not those of the standing contract")
+    return lock_paths(standing)
+
+
+def check_files(api, number, head_sha, allowed):
+    """Every file the pull request changes is a modified one of the allowed paths."""
+    files = api.pages("pulls/%d/files" % number, "the files of the pull request")
+    pull = api.get("pulls/%d" % number, "the pull request")
+    if need_sha(need(pull, "head", dict), "sha") != head_sha:
+        raise Stop("the head of the pull request moved while its files were read")
+    if not files or len(files) != need(pull, "changed_files", int):
+        raise Stop("the list of the files of the pull request is not complete")
+    seen = set()
+    for item in files:
+        name = need(item, "filename", str)
+        if need(item, "status", str) != "modified":
+            raise Stop("a standing approval allows only modified files")
+        if name not in allowed:
+            raise Stop("a changed file is not one the standing contract allows")
+        if name in seen:
+            raise Stop("a changed file is listed twice")
+        seen.add(name)
 
 
 def run():
@@ -394,40 +553,21 @@ def run():
     if closing_number(body) != contract:
         raise Stop("the branch and the description name different contracts")
 
-    issue = api.get("issues/%d" % contract, "the contract")
-    if need_number(issue, "number") != contract:
-        raise Stop("the answer is not the contract issue")
-    if not need(issue, "repository_url", str).lower().endswith("/repos/%s" % repository.lower()):
-        raise Stop("the contract issue does not belong to the repository")
-    if "pull_request" in issue:
-        raise Stop("the contract number is a pull request")
-    if need(issue, "state", str) != "open":
-        raise Stop("the contract issue is not open")
-    names = label_names(issue)
-    for wanted in (CONTRACT_LABEL, APPROVED_LABEL):
-        if wanted not in names:
-            raise Stop("the contract issue does not have the '%s' label" % wanted)
-
-    approved_at, approval = latest_approval(api, contract)
-    if need(approval, "event", str) != "labeled":
-        raise Stop("the approval was removed after it was last added")
-    actor = need(approval, "actor", dict)
-    if need(actor, "type", str) != "User" or need(actor, "login", str).lower() != owner.lower():
-        raise Stop("the approval was not added by the owner of the repository")
-    if need(approval, "performed_via_github_app", dict, NONE) is not None:
-        raise Stop("the approval was added through a GitHub App")
-
-    owner_name, repo_name = repository.split("/")
-    answer = api.graphql({"owner": owner_name, "repo": repo_name, "number": contract}, "the last edit of the contract")
-    if type(answer) is not dict or "errors" in answer:
-        raise Stop("the query for the last edit failed")
-    found = need(need(need(answer, "data", dict), "repository", dict), "issue", dict)
-    edited = need(found, "lastEditedAt", str, NONE)
-    if edited is not None and need_time(found, "lastEditedAt") > approved_at:
-        raise Stop("the contract was edited after the approval: approve it again")
-
-    text = contract_block(need(issue, "body", str, NONE) or "")
-    check_contract_yaml(text, contract)
+    issue = read_issue(api, repository, contract, "the contract")
+    body_of_contract = issue.get("body")
+    doc = peek_yaml(body_of_contract) if type(body_of_contract) is str else None
+    if doc is not None and STANDING_FOR_KEY in doc:
+        raise Stop("a standing contract is not the contract of a pull request")
+    if doc is not None and STANDING_KEY in doc:
+        need_labels(issue, "the contract", (CONTRACT_LABEL,))
+        text = contract_block(body_of_contract)
+        doc = check_contract_yaml(text, contract)
+        check_files(api, number, event_head, check_standing(api, repository, owner, contract, doc))
+    else:
+        need_labels(issue, "the contract", (CONTRACT_LABEL, APPROVED_LABEL))
+        check_approval(api, repository, owner, contract, "the contract")
+        text = contract_block(need(issue, "body", str, NONE) or "")
+        check_contract_yaml(text, contract)
     return {
         "applicable": True,
         "contract_number": contract,

@@ -270,6 +270,7 @@ scripts/seo_qc.sh
 !tests/factory/product_template.bats
 !tests/factory/product_template_code_scan.bats
 !tests/factory/product_template_nosem.bats
+!tests/factory/standing_contract_cases.yaml
 !scripts/factory/dark-judge
 !scripts/factory/dark-rules.yaml
 !scripts/factory/dark-merge
