@@ -1,13 +1,15 @@
 #!/usr/bin/python3 -I
 """pr-write: open a pull request of a factory product, change its body or base, or close it.
-It also replaces the body of a contract issue (edit-issue-body), and closes and reopens a
-pull request so that the CI runs again on the same head (recheck).
+It also replaces the body of a contract issue (edit-issue-body), closes a contract issue that
+was filed again as another contract (close-issue), and closes and reopens a pull request so
+that the CI runs again on the same head (recheck).
 
 Usage: pr-write <project_id> open <head branch> <title file> <body file> [--base <branch>]
        pr-write <project_id> retarget <PR number> <branch>
        pr-write <project_id> edit-body <PR number> <body file> [--before-push <sha> | --after-ci]
        pr-write <project_id> close <PR number> <note file>
        pr-write <project_id> edit-issue-body <issue number> <body file>
+       pr-write <project_id> close-issue <issue number> <superseding issue number> <note file>
        pr-write <project_id> ready <PR number> <head sha>
        pr-write <project_id> recheck <PR number> <head sha>
 
@@ -68,6 +70,31 @@ Usage: pr-write <project_id> open <head branch> <title file> <body file> [--base
              changed after the approval is never approved by that approval: the
              label has to be set again by a person who has read the new body.
              The body must pass the same leak gate as a pull request body.
+  close-issue
+             close an open contract issue that the GitHub App created because it was
+             filed again as another contract: the second number. The reason is written as
+             ONE comment on the issue: the note file, then a blank line and the fixed line
+             'Superseded by #<superseding issue number>.' (the number is built from the
+             argument, never read from the note). The issue is then set to state 'closed'
+             with state_reason 'not_planned'. The request holds these two fields only: the
+             body, the title and the labels are never sent, so the text that was approved
+             stays as it is. Nothing is written unless all of these hold (any that fails
+             or cannot be read stops here with one 'ERROR:' line and nothing is written):
+               1. the issue to close is open, is not a pull request, was created by the
+                  App and has the 'contract' label (upper or lower case);
+               2. the superseding issue exists, is not a pull request, has the 'contract'
+                  label (upper or lower case) and is another number than the issue to close;
+               3. a pull request of this repository, from a branch of this repository
+                  whose name starts 'ctr-<superseding number>-', is open or merged (a
+                  pull request that was closed without a merge does not count);
+               4. the note file is not empty and passes the same leak gate as a pull
+                  request body (the comment as a whole is judged).
+             Run again after a failure, with the same note file: when a comment of the App
+             on the issue already holds exactly the text that would be written, it is used
+             and no second comment is written. After the writes the issue is read back:
+             state, state_reason, the comment (its author and text) and the sha256 of the
+             body, which must be the sha256 read before the close. If the comment was
+             written and the close then fails, the URL of the comment is on standard error.
   ready      mark a draft pull request that the GitHub App opened as ready for review
              (the GraphQL mutation markPullRequestReadyForReview, with the identity of
              the App). ONLY THE KARO CALLS IT, after the review (ai-review) and the CI
@@ -151,7 +178,7 @@ the result of a review (scripts/factory/request-review,
 docs/factory/reviewer-interface.md).
 
 The title file holds one line of at most 200 characters. The body file must not
-be empty and may hold at most 60000 bytes. The note file must not be empty and
+be empty and may hold at most 60000 bytes. The note file (close, close-issue) must not be empty and
 may hold at most 2000 bytes.
 The body of a contract written by edit-issue-body may hold at most 65536 bytes.
 
@@ -193,6 +220,7 @@ read or judged stops here (fail-closed):
   - edit-issue-body: the issue belongs to that repository, is not a pull
     request, was created by the Bot account of that GitHub App, is open and has
     the 'contract' label
+  - close-issue: the four conditions listed under close-issue above
 
 After the write, what was written is read back with GET: its author must be the
 GitHub App (close of a Dependabot pull request: still 'dependabot[bot]'), and the
@@ -210,6 +238,8 @@ On success the only line on standard output is '<number> <url>' (close:
 ends as LF and without trailing newlines). edit-issue-body prints '<issue number> <sha256> approved-removed=<yes|no>': the
 sha256 (hex) of the body read back from GitHub, with line ends as LF and without
 trailing newlines, which is also the sha256 of the body file in that form.
+close-issue prints '<number> closed not_planned superseded-by=<superseding number> comment=<URL of the
+comment> body-unchanged=yes' (a body that is not the same as before the close fails instead).
 retarget prints two lines instead: 'before <branch>'
 and 'after <branch>' (the base before the change and the base read back).
 
@@ -237,11 +267,12 @@ USAGE = (
     "       %(name)s <project_id> edit-body <PR number> <body file> [--before-push <sha> | --after-ci]\n"
     "       %(name)s <project_id> close <PR number> <note file>\n"
     "       %(name)s <project_id> edit-issue-body <issue number> <body file>\n"
+    "       %(name)s <project_id> close-issue <issue number> <superseding issue number> <note file>\n"
     "       %(name)s <project_id> ready <PR number> <head sha>   (karo only)\n"
     "       %(name)s <project_id> recheck <PR number> <head sha>   (karo only)"
 ) % {"name": NAME}
 # subcommand -> number of arguments after it
-COMMANDS = {"open": 3, "edit-body": 2, "close": 2, "retarget": 2, "edit-issue-body": 2, "ready": 2, "recheck": 2}
+COMMANDS = {"open": 3, "edit-body": 2, "close": 2, "retarget": 2, "edit-issue-body": 2, "close-issue": 3, "ready": 2, "recheck": 2}
 AI_REVIEW_CONTEXT = "ai-review"  # the status context scripts/factory/review-gh writes for a review
 CI_ATTEST_CONTEXT = "ci-attest"  # the status context scripts/factory/review-gh writes for the CI attestation
 PASS_DESCRIPTION = "AI review: pass"  # the description of a passing review (as scripts/factory/dark-judge reads it)
@@ -388,8 +419,12 @@ def parse_args(argv):
     else:
         if not PR_NUMBER_RE.fullmatch(rest[0]):
             raise Usage("the %s number must be a positive integer"
-                    % ("issue" if command == "edit-issue-body" else "PR"))
+                    % ("issue" if command in ("edit-issue-body", "close-issue") else "PR"))
         rest[0] = int(rest[0])
+        if command == "close-issue":
+            if not PR_NUMBER_RE.fullmatch(rest[1]):
+                raise Usage("the superseding issue number must be a positive integer")
+            rest[1] = int(rest[1])
         if command == "ready" and not SHA_RE.fullmatch(rest[1]):
             raise Usage("the head sha must be the 40 lower case hexadecimal characters of the head that was reviewed")
         if command == "recheck" and not SHA_RE.fullmatch(rest[1]):
@@ -899,7 +934,8 @@ def api_get_pages(project_id, path):
     """GET every page of a list of objects, or stop: a list that is not all read is never used."""
     items = []
     for page in range(1, MAX_PAGES + 1):
-        batch = api_get_list(project_id, "%s?per_page=%d&page=%d" % (path, PER_PAGE, page))
+        joint = "&" if "?" in path else "?"
+        batch = api_get_list(project_id, "%s%sper_page=%d&page=%d" % (path, joint, PER_PAGE, page))
         items.extend(batch)
         if len(batch) < PER_PAGE:
             return items
@@ -1404,6 +1440,140 @@ def edit_issue_body(project_id, owner, repo, app_login, number, body_file):
     return "%d %s approved-removed=%s" % (number, digest[0], "yes" if removed else "no")
 
 
+SUPERSEDED_LINE = "Superseded by #%d."  # the fixed line that ends the comment of close-issue
+CLOSE_REASON = "not_planned"
+
+
+def check_contract_issue(project_id, owner, repo, number, what):
+    """GET an issue and stop unless it is an issue (not a pull request) of the repository that has
+    the 'contract' label in upper or lower case. Return the issue as read, its URL and its label names."""
+    path = "repos/%s/%s/issues/%d" % (owner, repo, number)
+    issue = api_get(project_id, path)
+    if issue.get("number") != number:
+        raise Stop("the response for %s is not issue #%d" % (path, number))
+    url = issue.get("html_url")
+    prefix = "https://github.com/%s/%s/issues/%d" % (owner, repo, number)
+    if not isinstance(url, str) or url.lower() != prefix.lower():
+        raise Stop("%s #%d does not belong to %s/%s (or the response has no usable URL)"
+                   % (what, number, owner, repo))
+    if "pull_request" in issue:
+        raise Stop("#%d is a pull request, not an issue" % number)
+    names = label_names(issue)
+    if names is None:
+        raise Stop("the labels of %s #%d cannot be read" % (what, number))
+    if CONTRACT_LABEL not in {name.lower() for name in names}:
+        raise Stop("%s #%d does not have the '%s' label" % (what, number, CONTRACT_LABEL))
+    return issue, url
+
+
+def check_superseding_pull(project_id, owner, repo, superseding):
+    """Stop unless a pull request of this repository, from a branch of this repository named
+    ctr-<superseding>-..., is open or merged. Return its number."""
+    prefix = "ctr-%d-" % superseding
+    full = ("%s/%s" % (owner, repo)).lower()
+    found = []
+    for pull in api_get_pages(project_id, "repos/%s/%s/pulls?state=all" % (owner, repo)):
+        head, base = pull.get("head"), pull.get("base")
+        ref = head.get("ref") if isinstance(head, dict) else None
+        if not isinstance(ref, str) or not ref.startswith(prefix):
+            continue
+        # a branch of a fork that has this name is not the contract branch
+        head_repo = head.get("repo") if isinstance(head, dict) else None
+        base_repo = base.get("repo") if isinstance(base, dict) else None
+        head_name = head_repo.get("full_name") if isinstance(head_repo, dict) else None
+        base_name = base_repo.get("full_name") if isinstance(base_repo, dict) else None
+        if not isinstance(head_name, str) or not isinstance(base_name, str) \
+                or head_name.lower() != full or base_name.lower() != full:
+            continue
+        state, merged_at, number = pull.get("state"), pull.get("merged_at"), pull.get("number")
+        if type(number) is not int:
+            raise Stop("a pull request of the list cannot be read")
+        if state == "open" or (state == "closed" and isinstance(merged_at, str) and merged_at):
+            found.append(number)
+    if not found:
+        raise Stop("no pull request from a branch 'ctr-%d-...' is open or merged: contract #%d is not "
+                   "a contract that was started again" % (superseding, superseding))
+    return min(found)
+
+
+def existing_comment(project_id, owner, repo, app_login, number, text):
+    """Return the comment of the App on the issue that holds exactly this text, or None."""
+    for comment in api_get_pages(project_id, "repos/%s/%s/issues/%d/comments" % (owner, repo, number)):
+        if login_of(comment) == app_login and same_text(comment.get("body"), text):
+            return comment
+    return None
+
+
+def comment_facts(comment, number):
+    """Return (id, URL) of a comment as read, or stop."""
+    ident, url = comment.get("id"), comment.get("html_url")
+    prefix = "https://github.com/"
+    if type(ident) is not int or ident < 1 or not isinstance(url, str) or not url.startswith(prefix) \
+            or any(c.isspace() for c in url):
+        raise Stop("the comment of issue #%d has no usable id and URL" % number)
+    return ident, url
+
+
+def close_issue(project_id, owner, repo, app_login, number, superseding, note_file):
+    note = read_note(note_file)
+    if superseding == number:
+        raise Stop("the superseding issue is the issue to close: it has to be another number")
+    comment = note.rstrip("\n") + "\n\n" + SUPERSEDED_LINE % superseding
+    check_leaks([("comment", comment)])
+    issue, url = check_contract_issue(project_id, owner, repo, number, "issue")
+    if login_of(issue) != app_login:
+        raise Stop("issue #%d was not created by %s" % (number, app_login))
+    if issue.get("state") != "open":
+        raise Stop("issue #%d is not open" % number)
+    before = issue.get("body")
+    if not isinstance(before, (str, type(None))):
+        raise Stop("the response for issue #%d has no usable body" % number)
+    digest = sha256_of(before or "")
+    check_contract_issue(project_id, owner, repo, superseding, "the superseding issue")
+    check_superseding_pull(project_id, owner, repo, superseding)
+    path = "repos/%s/%s/issues/%d" % (owner, repo, number)
+    written = existing_comment(project_id, owner, repo, app_login, number, comment)
+    if written is None:
+        try:
+            written = api_write(project_id, "POST", path + "/comments", {"body": comment})
+            comment_facts(written, number)
+        except Stop as reason:
+            raise unsure_write(reason, "the comments of issue #%d" % number)
+    comment_id, comment_url = comment_facts(written, number)
+    try:
+        answer = api_write(project_id, "PATCH", path, {"state": "closed", "state_reason": CLOSE_REASON})
+        if answer.get("number") != number:
+            raise Stop("PATCH %s: the response is not issue #%d" % (path, number))
+    except Stop as reason:
+        raise Stop("%s (the comment is on the issue: %s; the issue may not be closed: check issue #%d, then run "
+                   "the same command again with the same note file: the comment is not written twice)"
+                   % (reason, comment_url, number))
+
+    def check():
+        item = api_get(project_id, path)
+        wrong = []
+        if login_of(item) != app_login:
+            wrong.append("author")
+        if item.get("state") != "closed":
+            wrong.append("state")
+        if item.get("state_reason") != CLOSE_REASON:
+            wrong.append("state_reason")
+        read = item.get("body")
+        if not isinstance(read, (str, type(None))) or sha256_of(read or "") != digest:
+            wrong.append("body (not the body as it was before the close)")
+        posted = api_get(project_id, "repos/%s/%s/issues/comments/%d" % (owner, repo, comment_id))
+        if login_of(posted) != app_login:
+            wrong.append("comment author")
+        if not same_text(posted.get("body"), comment):
+            wrong.append("comment text")
+        if wrong:
+            raise Stop("GET %s: not as expected: %s" % (path, ", ".join(wrong)))
+
+    after_write("issue #%d was closed (%s), comment %s" % (number, url, comment_url), check)
+    return "%d closed %s superseded-by=%d comment=%s body-unchanged=yes" % (
+        number, CLOSE_REASON, superseding, comment_url)
+
+
 def pr_write(project_id, command, arguments):
     registry = os.environ.get("SHOGUN_FACTORY_REGISTRY") \
         or os.path.join(BASE_ROOT, "config", "projects.yaml")
@@ -1416,6 +1586,8 @@ def pr_write(project_id, command, arguments):
         return close_pull(project_id, owner, repo, app_login, *arguments)
     if command == "edit-issue-body":
         return edit_issue_body(project_id, owner, repo, app_login, *arguments)
+    if command == "close-issue":
+        return close_issue(project_id, owner, repo, app_login, *arguments)
     if command == "ready":
         return ready_pull(project_id, owner, repo, base, app_login, load_approver(registry, project_id),
                           *arguments)

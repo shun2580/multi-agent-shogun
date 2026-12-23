@@ -398,7 +398,7 @@ evidence:
 | Workflows | Read and write(殿の決め 2026-12-07 factory89 ①・付与 15:51 JST・発行の script の頼みは 2026-12-07 19:56 に据え付け済み。頼むのは `factory: true` の製品の `git` の発行だけで、本陣と `gh` の発行は頼まぬ) | `.github/workflows/` を変える製品の契約の枝を案Q の形で押す。その PR は code owner の承認までマージできぬ(経緯: 前は「付与しない」=CIの定義をエージェントが書き換えられないようにする。段階 6 でも付けぬ=殿の決め B1、2026-12-03) |
 | Administration | 付与しない | ルールセットを外せないようにする |
 
-製品の PR を開く・本文を直すのは `scripts/factory/pr-write`(open・edit-body)を通し、送る前に題と本文へ内部語の関門(`scripts/githooks/common/leak_gate.py`)を当てる。`gh-factory` の api を直に使って書かない。閉じるのは `pr-write <id> close <PR番号> <訳の file>`(訳は本文の末尾に足して関門を通す。コメントにせぬ)。陣は PR のコメントと `ai-review` の status を書かない。どちらも書くのは審の App だけとする(L5 から。家老が `scripts/factory/request-review` で起こす審が書く。`docs/factory/reviewer-interface.md`)。`pr-write comment` は今の手順では使わず、要る時は将軍の決めを経る(2026-12-04)。
+製品の PR を開く・本文を直すのは `scripts/factory/pr-write`(open・edit-body)を通し、送る前に題と本文へ内部語の関門(`scripts/githooks/common/leak_gate.py`)を当てる。`gh-factory` の api を直に使って書かない。閉じるのは `pr-write <id> close <PR番号> <訳の file>`(訳は本文の末尾に足して関門を通す。コメントにせぬ)。契約(イシュー)を、起こし直した先の契約を名指して閉じるのは `pr-write <id> close-issue <issue番号> <先の契約の issue番号> <訳の file>`(cmd_508。止め=閉じるイシューが open・contract・App の作・先の契約が contract で別の番号・先の契約に頭の枝 `ctr-<先の番号>-` の PR が open か merged。書き=訳と決まった 1 行 `Superseded by #<先の番号>.` のコメントを 1 つ → イシューを `closed`・`not_planned` にする(PATCH は state と state_reason だけで、殿が approved を付けた本文は書き換えぬ)→ 読み返しで本文の sha256 が閉じる前と同じと確かめ、1 行 `<番号> closed not_planned superseded-by=<先の番号> comment=<URL> body-unchanged=yes` を出す。コメントの後に閉じが落ちた時は、同じ訳の file で打ち直す=同じコメントは 2 つ書かぬ)。陣は PR のコメントと `ai-review` の status を書かない。どちらも書くのは審の App だけとする(L5 から。家老が `scripts/factory/request-review` で起こす審が書く。`docs/factory/reviewer-interface.md`)。`pr-write comment` は今の手順では使わず、要る時は将軍の決めを経る(2026-12-04)。
 
 ### トークンの扱い
 

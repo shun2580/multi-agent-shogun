@@ -5,9 +5,18 @@
 #
 # Usage:
 #   bash scripts/work_gc.sh [--apply] [--days N]
+#   bash scripts/work_gc.sh [--apply] --cmd <番号>
 #     (既定)     見るだけ(dry-run)。何も消さず、何を消す・残すかを tsv に記すだけ。
 #     --apply    消す。消すのは root の .work の中だけ(下の「消す前の関門」)。
 #     --days N   中で一番新しい file の更新が N 日より前の dir だけを的にする(既定 7)。
+#     --cmd N    cmd を閉じる時の口。的は .work/cmd<N>_<席>/ の形に厳に合う dir だけ(席=ashigaru1〜7・gunshi・karo・shogun。
+#                番号の違う dir と形に合わぬ dir には触れぬ)。日数の待ちは無い(--days とは併せられぬ)。
+#                その dir の tmp/ は丸ごと消し、それ以外は下の「的の中で消す物」の決まりのまま(証拠・_keep・worktree は残す)。
+#                _keep の在る dir は tmp/ も含めて何も消さぬ。worktree を含む dir は、worktree を含まぬ tmp/ だけ消す。
+#                進行中(assigned / in_progress)の task の本文に名が出る dir は、閉じる cmd 自身の task でも残す
+#                (done.sh cmd は配下の task の終わりを見ぬ。閉じが早ければ動く足軽の tmp/ を消しうるゆえ)。
+#                閉じる cmd の task が動いたままで残した時は、その旨を tsv に記す(閉じが早かったと気づけるように)。
+#                固めず(WORK_GC_ARCHIVE_DIR は見ぬ)・作業木の外の古い session も記さぬ。他の走りが動いていれば最大 120 秒待つ。
 #
 # 的: .work 直下の dir で、中の一番新しい file の更新が N 日より前の物。次は除く(的にせず残す):
 #   - git worktree list に登録された路を中に含む dir(本陣と config/projects.yaml の各 repo の worktree list を読む)
@@ -45,6 +54,10 @@
 # 消す前の関門: 消す的の路を realpath で解き、root の .work の下(.work 自身を除く)であることを確かめる。外なら
 #   消さず tsv に記して exit 非 0。symlink は辿らず、symlink 自体を的にもせぬ。
 #
+# 消す量の数え方: 消した・消す予定の行の大きさは、hardlink を除いた実の空き(その dir の中の file のうち、全ての link が
+#   消す物の中に在る物だけの byte)。ローカルの clone は本陣の pack を hardlink で共有し、du の値は実の空きより大きく出るため。
+#   残した行の大きさは今までどおり du -sb。
+#
 # 環境変数(試験のための差替口):
 #   WORK_GC_ROOT          root (既定=この script の repo の root)。.work・queue/tasks・config・logs は全てこの下。
 #   WORK_GC_SESSIONS_DIR  古い session を記録する置き場 (既定=/tmp/claude-<uid>)。試験で本物を読まぬための口。
@@ -64,22 +77,35 @@ ARCHIVE_DIR="${WORK_GC_ARCHIVE_DIR:-}"
 
 APPLY=0
 DAYS=7
+DAYS_GIVEN=0
+CMD_NUM=""
 NAMED_DIRS=(node_modules vendor .venv venv gocache .next)
 
-die_usage() { echo "work_gc.sh: $*" >&2; echo "Usage: work_gc.sh [--apply] [--days N]" >&2; exit 2; }
+die_usage() { echo "work_gc.sh: $*" >&2; echo "Usage: work_gc.sh [--apply] [--days N] | work_gc.sh [--apply] --cmd <番号>" >&2; exit 2; }
 
 while [ $# -gt 0 ]; do
   case "$1" in
     --apply) APPLY=1 ;;
-    --days) shift; [ $# -gt 0 ] || die_usage "--days needs a number"; DAYS="$1" ;;
-    --days=*) DAYS="${1#--days=}" ;;
-    -h|--help) sed -n '2,54p' "${BASH_SOURCE[0]}"; exit 0 ;;
+    --days) shift; [ $# -gt 0 ] || die_usage "--days needs a number"; DAYS="$1"; DAYS_GIVEN=1 ;;
+    --days=*) DAYS="${1#--days=}"; DAYS_GIVEN=1 ;;
+    --cmd) shift; [ $# -gt 0 ] || die_usage "--cmd needs a number"; CMD_NUM="$1" ;;
+    --cmd=*) CMD_NUM="${1#--cmd=}" ;;
+    -h|--help) sed -n '2,64p' "${BASH_SOURCE[0]}"; exit 0 ;;
     *) die_usage "unknown argument: $1" ;;
   esac
   shift
 done
 [[ "$DAYS" =~ ^[0-9]+$ ]] || die_usage "--days must be a non-negative integer: $DAYS"
 [[ "$SESSION_DAYS" =~ ^[0-9]+$ ]] || die_usage "WORK_GC_SESSION_DAYS must be a non-negative integer"
+CMD_MODE=0
+if [ -n "$CMD_NUM" ]; then
+  CMD_NUM="${CMD_NUM#cmd_}"
+  [[ "$CMD_NUM" =~ ^[0-9]+$ ]] || die_usage "--cmd must be a number (e.g. 505 or cmd_505): $CMD_NUM"
+  [ "$DAYS_GIVEN" -eq 0 ] || die_usage "--cmd has no waiting days; do not combine it with --days"
+  CMD_MODE=1
+  ARCHIVE_DIR=""
+  DAYS=0
+fi
 MIN=$((DAYS * 1440))
 SESSION_MIN=$((SESSION_DAYS * 1440))
 MODE=dry-run
@@ -141,11 +167,19 @@ trap 'exit 130' INT
 # ── 準備 ────────────────────────────────────────────────────────────────────
 mkdir -p "$LOG_DIR" || { echo "work_gc.sh: cannot create $LOG_DIR" >&2; exit 1; }
 exec 9>"$LOG_DIR/.lock"
-flock -n 9 || { echo "work_gc.sh: another run is in progress" >&2; FINISHED=1; exit 3; }
+if [ "$CMD_MODE" -eq 1 ]; then
+  flock -w 120 9 || { echo "work_gc.sh: another run is still in progress after 120 s" >&2; FINISHED=1; exit 3; }
+else
+  flock -n 9 || { echo "work_gc.sh: another run is in progress" >&2; FINISHED=1; exit 3; }
+fi
 
 TSV="$LOG_DIR/$(date +%Y%m%d_%H%M%S).tsv"
 [ -e "$TSV" ] && TSV="$LOG_DIR/$(date +%Y%m%d_%H%M%S)_$$.tsv"
-printf '# work_gc mode=%s root=%s days=%s started=%s\n' "$MODE" "$ROOT" "$DAYS" "$(date '+%Y-%m-%dT%H:%M:%S%z')" >"$TSV"
+if [ "$CMD_MODE" -eq 1 ]; then
+  printf '# work_gc mode=%s root=%s cmd=%s started=%s\n' "$MODE" "$ROOT" "$CMD_NUM" "$(date '+%Y-%m-%dT%H:%M:%S%z')" >"$TSV"
+else
+  printf '# work_gc mode=%s root=%s days=%s started=%s\n' "$MODE" "$ROOT" "$DAYS" "$(date '+%Y-%m-%dT%H:%M:%S%z')" >"$TSV"
+fi
 printf '路\t大きさ(byte)\tした事\t理由\n' >>"$TSV"
 echo "tsv: $TSV"
 
@@ -158,10 +192,20 @@ size_of() { # path → bytes (読めねば 0)
   printf '%s' "$s"
 }
 
+# 消した時に実際に空く byte(hardlink を除く)。dir の中の file を (device:inode) ごとにまとめ、その inode の link の数が
+# 「この dir の中で見つかった数」以下の物(=全ての link が消す物の中に在る物)だけ数える。外にも link が在れば空かぬ。
+real_free() { # path → bytes
+  local s
+  s=$(find "$1" -type f -printf '%D:%i %n %s\n' 2>/dev/null | awk '{ c[$1]++; n[$1] = $2; sz[$1] = $3 } END { t = 0; for (k in c) if (c[k] >= n[k]) t += sz[k]; print t + 0 }')
+  [[ "$s" =~ ^[0-9]+$ ]] || s=0
+  printf '%s' "$s"
+}
+
 # ── 作業木の外の古い session を記すだけ(消さぬ・D002) ────────────────────────
 # session は SESSIONS_DIR の 2 段目の dir(<作業の dir の名>/<session> と s/<id>)。1 段目の dir は記さぬ。
 # -type d は symlink に当たらず、find は 1 段目の symlink も辿らぬ。
 record_old_sessions() {
+  [ "$CMD_MODE" -eq 1 ] && return 0   # cmd を閉じる時の口は作業木の外を見ぬ
   [ -d "$SESSIONS_DIR" ] || return 0
   local s newest sz nd t
   while IFS= read -r -d '' s; do
@@ -229,11 +273,18 @@ fi
 
 # 進行中の task の本文(assigned / in_progress)
 ACTIVE_TXT=""
+CLOSING_ACTIVE_TXT=""   # ACTIVE_TXT のうち、閉じる cmd 自身(parent_cmd が cmd_<N>)の task の本文(残した理由を分けて記すため)
 shopt -s nullglob
 for tf in "$ROOT"/queue/tasks/*.yaml; do
   st=$(sed -n 's/^[[:space:]]*status:[[:space:]]*"\{0,1\}\([A-Za-z_]*\).*/\1/p' "$tf" | head -n 1)
   case "$st" in
-    assigned|in_progress) ACTIVE_TXT+=$'\n'"$(cat -- "$tf")" ;;
+    assigned|in_progress)
+      ACTIVE_TXT+=$'\n'"$(cat -- "$tf")"
+      if [ "$CMD_MODE" -eq 1 ]; then
+        pc=$(sed -n 's/^[[:space:]]*parent_cmd:[[:space:]]*"\{0,1\}\([A-Za-z0-9_]*\).*/\1/p' "$tf" | head -n 1)
+        [ "$pc" = "cmd_$CMD_NUM" ] && CLOSING_ACTIVE_TXT+=$'\n'"$(cat -- "$tf")"
+      fi
+      ;;
   esac
 done
 shopt -u nullglob
@@ -387,16 +438,37 @@ archive_dir() { # D → 0 / 1(固めが通らず元を残す)
   return 0
 }
 
-process_target() { # D (resolved path of the entry under .work)
-  local d="$1" total del_sum=0 i p why sz rc remain
-  total=$(size_of "$d")
-  collect_candidates "$d"
-  dedupe_candidates
+# cmd を閉じる時: dir D の tmp/ を消す候補に足す(丸ごと消す)。tmp が symlink か、worktree を含む時は足さず残す。
+add_tmp_candidate() { # D
+  local t="$1/tmp"
+  [ -e "$t" ] || [ -L "$t" ] || return 0
+  if [ -L "$t" ]; then
+    KEPT_NOTES+=("$t"$'\t'"tmp が symlink ゆえ辿らず残す")
+  elif [ ! -d "$t" ]; then
+    KEPT_NOTES+=("$t"$'\t'"tmp が dir でないゆえ残す")
+  elif contains_worktree "$t"; then
+    KEPT_NOTES+=("$t"$'\t'"tmp の中に git worktree に登録された路が在るゆえ残す")
+  else
+    CAND_PATHS+=("$t"); CAND_WHY+=("使い捨ての tmp/(cmd を閉じる時に丸ごと消す)")
+  fi
+}
+
+process_target() { # D [tmp_only]  (D=.work 直下の dir の解いた路。tmp_only=1 は tmp/ だけを見る=worktree を含む dir)
+  local d="$1" tmp_only="${2:-0}" total=0 del_sum=0 i p why sz rc remain
+  if [ "$tmp_only" -eq 1 ]; then
+    CAND_PATHS=(); CAND_WHY=(); KEPT_NOTES=()
+    add_tmp_candidate "$d"
+  else
+    total=$(size_of "$d")
+    collect_candidates "$d"
+    [ "$CMD_MODE" -eq 1 ] && add_tmp_candidate "$d"
+    dedupe_candidates
+  fi
 
   local whole=0
   for i in "${!CAND_PATHS[@]}"; do
     p="${CAND_PATHS[$i]}"; why="${CAND_WHY[$i]}"
-    sz=$(size_of "$p")
+    sz=$(real_free "$p")
     [ "$p" = "$d" ] && whole=1
     if [ "$APPLY" -eq 1 ]; then
       if [ "$WT_OK" -eq 0 ]; then
@@ -426,6 +498,8 @@ process_target() { # D (resolved path of the entry under .work)
   if [ "$whole" -eq 1 ]; then
     return 0
   fi
+  # worktree を含む dir は tmp/ だけ見る(残りは呼び元が「残した」と記す)
+  [ "$tmp_only" -eq 1 ] && return 0
   if [ "${#CAND_PATHS[@]}" -eq 0 ] && [ "${#KEPT_NOTES[@]}" -eq 0 ]; then
     : # 消す物も記す物も無い
   fi
@@ -455,11 +529,56 @@ process_target() { # D (resolved path of the entry under .work)
   else
     if [ "$ARCHIVE_BAD" -eq 1 ]; then
       rec "$d" "$remain" 残した "WORK_GC_ARCHIVE_DIR が使えぬゆえ固めず"
+    elif [ "$CMD_MODE" -eq 1 ]; then
+      rec "$d" "$remain" 残した "cmd を閉じる時の片づけ: tmp/ と作り直せる物だけ消した。残りは証拠として残す"
     else
       rec "$d" "$remain" 残した "古いが消す決まりに当たらず・WORK_GC_ARCHIVE_DIR が無いゆえ固めず"
     fi
   fi
 }
+
+# ── cmd を閉じる時: .work/cmd<番号>_<席>/ の形に厳に合う dir だけを見る ───────────────
+CMD_NAME_RE="^cmd${CMD_NUM}_(ashigaru[1-7]|gunshi|karo|shogun)$"
+sweep_cmd_dirs() {
+  local entry name real d
+  while IFS= read -r -d '' entry; do
+    name="${entry##*/}"
+    [[ "$name" =~ $CMD_NAME_RE ]] || continue
+    if [ -L "$entry" ]; then
+      real=$(realpath -- "$entry" 2>/dev/null || echo "")
+      case "$real" in
+        "$WORK_REAL"/?*) rec "$entry" 0 残した "symlink(辿らず・.work の中を指す)" ;;
+        *) rec "$entry" 0 残した "symlink が root の .work の外を指す(辿らず消さず)"; fail "root の .work の外を指す symlink: $entry" ;;
+      esac
+      continue
+    fi
+    [ -d "$entry" ] || continue
+    d="$WORK_REAL/$name"
+    if [ -e "$d/_keep" ]; then
+      rec "$d" "$(size_of "$d")" 残した "_keep の印が在る(tmp/ も消さぬ)"
+      continue
+    fi
+    if [ -n "$ACTIVE_TXT" ] && grep -qF -- "$name" <<<"$ACTIVE_TXT"; then
+      if [ -n "$CLOSING_ACTIVE_TXT" ] && grep -qF -- "$name" <<<"$CLOSING_ACTIVE_TXT"; then
+        rec "$d" "$(size_of "$d")" 残した "閉じる cmd の task が assigned / in_progress のまま本文に名が出る(cmd の閉じが早い。task が終われば日数の待ちの走りが拾う)"
+      else
+        rec "$d" "$(size_of "$d")" 残した "別の cmd の進行中(assigned / in_progress)の task の本文に名が出る"
+      fi
+      continue
+    fi
+    if contains_worktree "$d"; then
+      process_target "$d" 1
+      rec "$d" - 残した "git worktree に登録された路を含む(tmp/ の外は触れず・大きさは量らぬ)"
+      continue
+    fi
+    process_target "$d"
+  done < <(find "$WORK" -mindepth 1 -maxdepth 1 -name "cmd${CMD_NUM}_*" -print0 2>/dev/null | sort -z)
+}
+if [ "$CMD_MODE" -eq 1 ]; then
+  sweep_cmd_dirs
+  [ "$FAIL" -ne 0 ] && exit 1
+  exit 0
+fi
 
 # ── 的を巡る ────────────────────────────────────────────────────────────────
 while IFS= read -r -d '' entry; do
