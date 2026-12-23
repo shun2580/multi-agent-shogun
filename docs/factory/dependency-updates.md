@@ -106,7 +106,7 @@ Rules of the form:
 
 | Update | `class_hint` | Approval |
 | --- | --- | --- |
-| Inside the scope of section 7 | `dark` | After the switch is on, the contract names the standing approval contract of the product and carries no `approved` label of its own. Until then it carries its own `approved` |
+| Inside the scope of section 7 | `dark` | Once the standing approval contract of the product carries `approved` (7.5), the contract names it and carries no `approved` label of its own. Until then it carries its own `approved` |
 | Everything else | `light` | The owner's `approved` label on the contract |
 
 While section 7 is switched off, an in-scope contract may already say `dark`, so that the dry run of 7.5 judges the same conditions. The hint changes nothing by itself: the pull request still touches CODEOWNERS paths, and the owner approves and merges it as in section 2.
@@ -179,7 +179,7 @@ A product that has no `dependabot.yml` gets one from the template, by a contract
 
 ## 7. Unattended merge of lock-only updates (peak-sim)
 
-Decided by the owner on 2026-12-22: the two lock files of peak-sim, patch and minor updates, approved once by a standing contract. **Switched off.** Until it is switched on, the procedure of sections 2 to 5 applies unchanged, including to these two files.
+Decided by the owner on 2026-12-22: the two lock files of peak-sim, patch and minor updates, approved once by a standing contract. **Switched off.** Until it is switched on, the owner approves and merges these pull requests as in sections 2 to 5, including the ones that change these two files; the one difference is the approval of the contract (3.1).
 
 ### 7.1 What is in scope
 
@@ -232,14 +232,23 @@ All of them hold, or the pull request goes the normal way to the owner.
 
 ### 7.5 Before it is switched on
 
-1. The pieces above are built.
-2. The judge is run as a dry run on each in-scope pull request, after its review and attestation, until there are four of them, while the owner merges as before. Run it after the pull request is marked ready for review and before the owner's Approve: a draft is `ng` on P1, and a pull request with a review is `ng` on P3. Four conditions cannot pass yet and are expected to be `ng`: the CODEOWNERS paths (F1d), the form of approval (C1), the dependency switch (G1) and the mergeable state of GitHub (S6, which is not `clean` while the code owner's approval is required). Every other condition is compared with the real result (the review and main after the merge). The number of disagreements must be zero.
-3. The owner is shown the table and gives the word to switch on.
-4. After the pieces are built, a contract removes the two lock lines from the CODEOWNERS of peak-sim and the standing approval contract is filed. Neither is filed before that: the guard is not loosened while the unattended merge is still being built. The order is:
-   1. The contract that teaches the CI script of the product (taken from the template) to read a standing approval is merged.
-   2. The owner gives the word to switch on (step 3).
-   3. The contract that removes the two CODEOWNERS lines is merged.
-   4. The owner puts `approved` on the standing approval contract.
-   5. The dependency switch is turned on.
+The pieces above are built first. Then the judge is confirmed in two parts, which together stand for a dry run on four new pull requests (the owner's decision of 2026-12-23): a recount of four past pull requests of the scope, and one new pull request. The number of disagreements on the new one must be zero.
 
-   Do not ask for `approved` on the standing approval contract before the CI contract is merged. Until then the CI of the product reads that contract as an ordinary approved contract, which would pass a change to any file.
+**The recount.** peak-sim #54, #70, #74 and #95 were judged again as they were before their merge. Apart from the conditions that cannot pass on a merged pull request, it gave 3 disagreements in 2 pull requests: C3 on #54 and on #95 (the body was edited after the CI run), and C4 on #54 (the `contract` check did not exist yet). All three stop a pull request that was merged without harm; none lets through one that should have been stopped. #70 and #74 had no disagreement.
+
+**The new pull request.** It is filed by the corrected procedure (7.2) with the new form of contract, which names the standing approval contract, and it is judged by the real `dark-judge` while the switch is off. The owner merges it as before.
+
+- Run the judge after the pull request is marked ready for review and before the owner's Approve: a draft is `ng` on P1, and a pull request with a review is `ng` on P3.
+- Write down the expected result before the run. Four conditions cannot pass yet and are expected to be `ng`: the CODEOWNERS paths (F1d), the review that GitHub requests from the code owner of those paths (P2), the dependency switch (G1) and the mergeable state of GitHub (S6, which is not `clean` while the code owner's approval is required). The form of approval (C1) is expected to be `ok`, because the standing approval contract carries `approved` by then.
+- Every other condition is compared with the real result (the review and main after the merge).
+- A stop on any condition outside the expectation written beforehand means: fix the cause and confirm again with the next pull request.
+
+The order is:
+
+1. The contract that teaches the CI script of the product (taken from the template) to read a standing approval is merged (done: peak-sim #98).
+2. The standing approval contract is filed, and the owner puts `approved` on it. From then on the CI of the product reads this approval even while the switch is off. The two lock lines stay in the CODEOWNERS of peak-sim until step 4, so nothing is merged without the owner's Approve.
+3. The next dependency update is filed with the new form of contract and judged as above, with the switch off.
+4. The owner is asked for the word to switch on, with one page that shows the 3 disagreements of the recount, the result of the new pull request, and the correction of how the standing approval is stopped (7.2: removing `approved` does not undo a check that has passed). With that word, the contract that removes the two CODEOWNERS lines is merged.
+5. The dependency switch is turned on. The first 3 merges after that are all read, and a single finding switches it off.
+
+Do not ask for `approved` on the standing approval contract before the CI contract is merged. Until then the CI of the product reads that contract as an ordinary approved contract, which would pass a change to any file. The contract that removes the CODEOWNERS lines is not filed before the new pull request has been judged: the guard is not loosened while the unattended merge is still being confirmed.
