@@ -210,6 +210,25 @@ SH
   grep -q $'old1\t[0-9]*\t失敗\t固め(tar か zstd)が失敗' "$(latest_tsv)"
 }
 
+@test "3f) 固め終えた後に変わった dir(tar は終了 0)は元を残し、古くなった固め物を捨てる" {
+  mkold old1
+  local real; real=$(command -v zstd)
+  # 固める呼び(-o)が終わった後に、元へ file を足す(tar は読み終えておる)
+  cat >"$STUBS/zstd" <<SH
+#!/bin/bash
+"$real" "\$@"; rc=\$?
+for a in "\$@"; do [ "\$a" = "-o" ] && echo new >'$W/old1/late.txt'; done
+exit \$rc
+SH
+  chmod +x "$STUBS/zstd"
+  PATH="$STUBS:$PATH" run bash "$SCRIPT"
+  [ "$status" -eq 0 ]
+  [ -f "$W/old1/sub/evidence.txt" ]
+  [ -f "$W/old1/late.txt" ]
+  [ -z "$(find "$D" -type f -print -quit)" ]
+  grep -q '固めている間に変わった(固めた物は捨てた): 新しい' "$(latest_tsv)"
+}
+
 @test "3c) 始めから当たる dir(新しい・worktree・_keep・task の名・symlink)は的にせぬ。done の task は守らぬ" {
   mkdir -p "$W/young"
   echo y >"$W/young/y"
