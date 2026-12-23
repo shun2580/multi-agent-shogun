@@ -78,7 +78,7 @@ iso_socket() {
 }
 
 summarize_log() {
-    [ -s "$E2E_TMUX_WRAPPER_LOG" ] || { echo "[e2e-wrapper] no write-command attempts recorded"; return 0; }
+    [ -s "${E2E_TMUX_WRAPPER_LOG:-}" ] || { echo "[e2e-wrapper] no write-command attempts recorded"; return 0; }
     awk '
         { dec=$3; sub_=$4; n[dec]++; k[dec" "sub_]++ }
         END {
@@ -197,6 +197,12 @@ main() {
     [ -n "$REPO_ROOT" ] && [ "$REPO_ROOT" != "/" ] && [ -f "$REPO_ROOT/scripts/run_e2e_isolated.sh" ] \
         || die "cannot determine the repo root"
     [ ! -L "$ISO_PARENT" ] || die "$ISO_PARENT is a symlink — refusing"
+    # unix ソケットのパス長の上限(約107)。越えると tmux が起動せぬ。置場を作る前に止める(11 = "/iso.XXXXXX")
+    local iso_len=$(( ${#ISO_PARENT} + 11 ))
+    [ "$(( iso_len + 24 ))" -le 104 ] || die "work dir path too long for a unix socket ($iso_len chars): $ISO_PARENT/iso.XXXXXX"
+    # nonce も置場を作る前に作る(目印を書く前に終わると、置場が「目印が無い」で残るため)
+    NONCE="$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')"
+    [ -n "$NONCE" ] || die "cannot generate nonce"
     mkdir -p "$ISO_PARENT" || die "cannot create $ISO_PARENT"
     chmod 700 "$ISO_PARENT"
     ISO_DIR="$(mktemp -d "$ISO_PARENT/iso.XXXXXX")" || { ISO_DIR=""; die "mktemp failed"; }
@@ -207,11 +213,7 @@ main() {
     trap 'on_signal 129' HUP
     chmod 700 "$ISO_DIR"
     ISO_DIR="$(cd -P "$ISO_DIR" && pwd -P)"
-    NONCE="$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')"
-    [ -n "$NONCE" ] || die "cannot generate nonce"
     KEEP_FILE="$ISO_DIR/.keeper_alive"
-    # unix ソケットのパス長の上限(約107)。越えると tmux が起動せぬ
-    [ "$(( ${#ISO_DIR} + 24 ))" -le 104 ] || die "work dir path too long for a unix socket (${#ISO_DIR} chars): $ISO_DIR"
 
     {
         echo "dir=$ISO_DIR"
