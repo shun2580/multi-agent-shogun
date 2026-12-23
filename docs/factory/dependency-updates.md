@@ -22,25 +22,26 @@ Security updates are not governed by `groups` or `schedule`. They arrive as one 
 | Step | Who | What |
 | --- | --- | --- |
 | Find | the coordinator, daily | For each product, list the open pull requests whose author is `dependabot[bot]` (a GET only). Do not call `request-review` on them |
-| Sort | the analyst, read only | From the diff of `package.json` (not from the table in the pull request body), split the updates into small and large (section 4). Read why CI or the preview fails. Group packages that must move together (for example `react`, `react-dom` and their type packages). Write the result as a report for the coordinator |
-| File | the orchestrator | File the contracts with `file-contract` (section 3). Put all small updates in one contract. Put each large update in its own contract, with peer-linked packages in one. At the same time close the Dependabot pull request with `scripts/factory/pr-write <id> close <PR number> <note file>`, with one sentence of reason and the contract numbers; the note is added to the end of the pull request body, not written as a comment |
-| Approve | the owner | `approved` on the contract. For a large update the request to the owner uses the summary of section 4.2 |
-| Implement | an implementer | In the contract's worktree: `npm install <package>@<exact version>` (this may rewrite the range in `package.json` to `^<version>`, because the lock file fixes the version; do not change the ranges of other packages), rebuild the lock file, run `scripts/ci/test.sh`, push the contract branch, open a pull request with `Closes #N`. The body carries the change notes section from the start (section 3.2) |
+| Sort | the analyst, read only | From the diff of the manifest and lock files (`package.json`, `go.mod`, `composer.json` and their locks; not from the table in the pull request body), list what each update raises. Group packages that must move together (for example `react`, `react-dom` and their type packages). Say for each whether it shares a contract (2.4) and whether it is large (4.1). Read why CI or the preview fails. Write the result as a report for the coordinator |
+| Try | the coordinator arranges it, the analyst confirms | Before filing, build each planned contract in its bundled form on a throwaway copy of `main` and run the checks of the product (2.5) |
+| File | the orchestrator | File the contracts with `file-contract` (section 3), as many as 2.4 says and no more, and only what passed the trial. At the same time close the Dependabot pull request with `scripts/factory/pr-write <id> close <PR number> <note file>`, with one sentence of reason and the contract numbers; the note is added to the end of the pull request body, not written as a comment |
+| Approve | the owner | `approved` on the contract. The request to the owner uses the summary of section 4.2; when the contract holds a large update it is a decision with options |
+| Implement | an implementer | In the contract's worktree: each package of the contract at its exact version, for npm `npm install <package>@<exact version>` (this may rewrite the range in `package.json` to `^<version>`, because the lock file fixes the version; do not change the ranges of other packages), rebuild the lock file, run `scripts/ci/test.sh`, push the contract branch, open a pull request with `Closes #N`. The body carries the change notes section from the start (section 3.2). A part that cannot go in as the contract says is not left out to go on with the rest (2.5) |
 | Review | the coordinator | Same as for any contract pull request. Up to three send-backs, because there is a writer to send back to |
 | Accept | the owner | `package.json` and the lock file are on the CODEOWNERS paths, so the pull request is light, never dark, except in the scope of section 7 once that is switched on. The owner approves and merges. The pull request is opened as a draft and the factory marks it ready for review after the AI review passes and the CI attestation is in |
 
 ### 2.1 Updates that cannot be installed yet
 
-If a large update cannot be installed because a package it depends on does not support it yet (for example a linter plugin that does not accept a new TypeScript major), do not file a contract. Record in the sorting report: waiting, why, and what must support it before it can go in. File it when that support exists.
+If an update cannot be installed because a package it depends on does not support it yet (for example a linter plugin that does not accept a new TypeScript major), do not put it in a contract. Record in the sorting report: waiting, why, and what must support it before it can go in. File it when that support exists.
 
-When Dependabot opens a new version of an update that is waiting, read the CI result and the peer dependency lines of `npm ci` in that pull request. If they are clean, file a contract for it. If they are not, close the pull request with `scripts/factory/pr-write <id> close`, naming the reason from the waiting record in the closing note.
+When Dependabot opens a new version of an update that is waiting, read the CI result and the peer dependency lines of `npm ci` in that pull request. If they are clean, put it in a contract by 2.4. If they are not, close the pull request with `scripts/factory/pr-write <id> close`, naming the reason from the waiting record in the closing note.
 
 ### 2.2 Security updates and normal updates
 
 | | Normal (version updates) | Security updates |
 | --- | --- | --- |
 | Arrival | Monthly, grouped | One pull request per package, when it appears |
-| Filing | At the next stopping point | The same day. The third line of the message to the owner says it is urgent, and a push notification is sent |
+| Filing | At the next stopping point | The same day, without waiting for the preparation of any other update; other updates that are ready by then may go in the same contract (2.4). The third line of the message to the owner says it is urgent, and a push notification is sent |
 | Line | Section 4 | Section 4. A large update has no "do not install" answer: the options are "install" or "an exception with an expiry" |
 
 The daily `security` run on main stays red when the audit finds a high or critical advisory. That is a second signal besides the pull request.
@@ -49,17 +50,47 @@ The daily `security` run on main stays red when the audit finds a high or critic
 
 After the grouped pull request is closed, Dependabot may open the same set again. Treat it the same way: name the existing contract in the closing note.
 
+### 2.4 Which updates share a contract
+
+The updates of one product that are there at the same time (the open Dependabot pull requests that one sorting report covers) are filed as **one** contract, large ones included. Whether an update is large (4.1) decides how the owner is asked, not how many contracts there are.
+
+An update gets a contract of its own only when one of these three holds. Packages that must move together go in the same contract.
+
+| Case | What it is |
+| --- | --- |
+| Major update | The leading number of the version goes up; for `0.x`, the second number. A Go module whose path goes from `/v3` to `/v4` is a major update. One exception, for `0.x` only: a `0.x` package that only the tests use stays in the shared contract when it needs no code change and the checks pass with it. A leading number that goes up from 1 or more is a major update also for a package that only the tests use |
+| Needs a code change | Something other than the lines that name a version (manifests, lock files, image lines, action lines) has to change |
+| Core component of the product | The database driver (the package that opens the connection to the database); the framework the product is built on (for example `next`, `react`, `react-dom`, `laravel/framework`); the version of the runtime, which means the language and its toolchain (Go, Node with `@types/node`, PHP), the base images of the product's own build (`Dockerfile`), and the database server, wherever its version is named. Any level of update counts, a patch included |
+
+Not core components: an image that only the development compose file or the tests start, other than the database server (for example the login server of the development setup); a GitHub Action; a test tool. The other two cases still apply to them.
+
+**What is judged.** The packages an update raises by name (in the Dependabot pull request or in `intent`). A package that moves, appears or disappears in the lock file only because a raised one needs it goes with that one and is not judged by itself, unless what the product ships is built from it: then it is judged like a raised one.
+
+**A package that only the tests use** is one that what the product ships is not built from and that takes no part in building it. The sorting report names the command that showed it: the modules of the shipped program (`go list -deps` of the main packages for Go, `npm ls <package> --omit=dev` for npm, `packages` versus `packages-dev` of `composer.lock`) and a search for where the code imports it. A compiler, a bundler or a CSS processor is not a test tool although it is a development dependency.
+
+**Section 7.** Updates inside the scope of 7.1 form their own contract and never share one with an update outside it: the first go by the standing approval (7.2), the others need the owner's `approved` on their own contract. Packages that must move together and include one out of scope are all out of scope.
+
+**Security updates.** A security update is not held back for the preparation of another update. It is filed the same day with whatever is ready then, urgent or not. An update is ready when it has been sorted, has passed the trial in the form it is filed in (2.5) and, inside the scope of section 7, is past the wait of 7.3. What is not ready goes in a later contract. A security update that falls into one of the three cases gets its own contract, the same day.
+
+### 2.5 Trial before filing, and no change after `approved`
+
+- Before filing, each contract is built in its bundled form on a throwaway copy of `main`, and the checks of the product are run (`scripts/ci/test.sh`, and the dependency audit where the advisory database can be reached). A check that cannot be run there is named in the sorting report; it runs on the pull request.
+- A part that fails the trial is taken out before filing: it gets a contract of its own if a code change makes it pass, or a waiting record (2.1) if it cannot go in yet. The trial is run again on the rest. Only what passed is filed.
+- After `approved`, what the contract installs is not changed. If one part stops (it cannot go in as the contract says: a `stop_when` line holds, or a check or a review could only pass with a change of the contract), the work stops and goes to the orchestrator, who is asked how the contract is filed again; the new contract needs its own `approved`. The part is not left out to go on with the rest. A send-back that can be fixed within the contract as written is not such a stop.
+- This does not change the limit on reviews per contract, or the rule that the owner's record is obtained before a stopped contract is continued (`instructions/karo.md`, Local additions 24 and 34).
+- This is about what the contract installs. Removing `standing_approval` from a contract the judge finds out of scope (7.2) changes how it is approved, not what it installs.
+
 ## 3. Contract for a dependency update
 
 The example below is an npm product. It is the shape for every dependency update outside the scope of section 7; the differences inside that scope are in 3.1.
 
 ```yaml
-intent: Raise <package> from <old> to <new> (from Dependabot pull request #<n>; reason: <why, or the advisory id>)
+intent: Raise <package> from <old> to <new>, <package> from <old> to <new> (from Dependabot pull requests #<n>, #<m>; reason: <why, or the advisory ids>)   # every raised package, one contract (2.4)
 criteria:
   - id: C1
-    rule: The version of <package> in package.json and package-lock.json is <new>
+    rule: The version of each package in intent, in package.json and package-lock.json, is the <new> written there
     verify: command
-    run: npm ls <package> --package-lock-only --depth=0   # CI reruns it on the head and compares the output with the pull request body
+    run: npm ls <package> <package> --package-lock-only --depth=0   # CI reruns it on the head and compares the output with the pull request body
   - id: C2
     rule: The product's checks (install, lint, build) pass
     verify: command   # bash scripts/ci/test.sh exits 0
@@ -70,7 +101,7 @@ criteria:
     verify: command   # npm audit --package-lock-only --audit-level=high
     rerun: false
     rerun_reason: the audit answer changes from day to day with the advisory database; the required security check runs the audit on the same head
-  - id: C4            # only for a large update of a product with a preview deployment
+  - id: C4            # only when the contract holds a large update and the product has a preview deployment
     rule: The main pages open in the preview and the layout is not broken
     verify: manual
 scope:
@@ -85,6 +116,7 @@ scope:
 stop_when:
   - A change outside the scope is needed besides the version update
   - A peer dependency conflict can only be passed with --force, --legacy-peer-deps or overrides
+  - One of the packages cannot go in as the contract says (do not leave it out and go on; the contract is filed again)
   - The same criterion fails three times in a row
 evidence:
   - Output of scripts/ci/test.sh
@@ -97,6 +129,7 @@ fixes_pr: []
 Rules of the form:
 
 - `stop_when` must contain the peer conflict line. A peer conflict hidden with `--force`, `--legacy-peer-deps` or `overrides` makes the checks pass while the tree is inconsistent.
+- `stop_when` must contain the line for a part that cannot go in (2.5).
 - `eslint.config.*` and `scripts/ci/**` are in `deny`, never in `allow`. An implementer must not be able to make lint pass by loosening the lint configuration or the checks.
 - The Dependabot pull request is not merged, so it is not the thing to fix: `fixes_pr` stays empty and its number is written in `intent`.
 - Install an exact version (`<package>@<version>`), not a range, so the lock file matches the contract.
@@ -133,6 +166,8 @@ Calls the product makes: <command that searched for them, and its output>
 
 ### 4.1 The line
 
+This line decides how the owner is asked: a decision with options, or a request to approve. It does not decide how many contracts are filed (2.4): for example, a minor update of a production package that is not a core component is large here and still shares its contract.
+
 An update is large when any of these holds:
 
 1. The leading number of the version goes up (for `0.x`, the second number).
@@ -142,19 +177,29 @@ An update is large when any of these holds:
 
 Everything else is small. The line is about the nature of the change, not the number of packages: ten patch updates are lighter than one major update.
 
-The owner's decision is folded into one `approved`, so the number of operations does not grow. The only difference between a large and a small update is the message: for a large one it is a decision with options, for a small one it is a request to approve.
+The owner's decision is folded into one `approved`, so the number of operations does not grow. A contract is large when any update in it is large. The only difference between a large and a small contract is the message: for a large one it is a decision with options, for a small one it is a request to approve.
 
 ### 4.2 Summary for the owner
 
-The first lines of the contract body and the message to the owner use this form, in plain language and without abbreviations:
+The contract body begins with the summary of `docs/factory-design.md` (the section on the lead summary of a body): the same four items, with their Japanese labels and in their order (what changes, why, what to watch, the pull requests it fixes), in plain language and without abbreviations. A contract with more than one update is read part by part:
+
+- What changes: one or two lines: how many updates, which of them are large, and that only version lines change (when so).
+- What to watch: whether production, a guard, personal data or cost is touched; then one bullet for each package raised by name, with what it is, from and to, what changes for the user, what was checked and what happens if it is not installed; then one bullet that says how many packages only moved with them (they are listed in the detail and in the table of 3.2), and how to undo.
+
+For example (the labels are written in Japanese in a real body):
 
 ```
-What: <package> goes from <old> to <new> (<what it is used for>).
-What changes: <what the owner will notice; "the code of the pages does not change" if so>.
-Checked: install, lint, build and the audit pass; I looked at the main pages in the preview. <preview URL>
-If not installed: <what happens; "nothing, the current version has no known advisory" if so>.
-How to undo: one contract that reverts this change.
+What changes:  3 updates of <product> in one contract; 1 is large (<a>). Only version lines change.
+Why:           <why now; which are security updates>
+What to watch: <production / guards / personal data / cost: touched or not>
+  - <a> <old> -> <new> (<what it is used for>): <what the owner will notice; "nothing" if so>. Checked: <what was run>. If not installed: <what happens>.
+  - <b> <old> -> <new> (<used for>): <...>. Checked: <...>. If not installed: <...>.
+  - <c> <old> -> <new> (<used for>, security): <...>. Checked: <...>. If not installed: not an option; "install" or an exception with an expiry.
+  - <n> more packages only moved with them (listed in the detail). Undo: one contract that reverts this one. To leave one out, say so before approval; the contract is then filed again.
+Fixes:         none
 ```
+
+The message to the owner keeps the three lines and the length limit of the report form (`instructions/shogun.md`): line 1 names how many updates came and each large one with from, to and what changes, and only counts the small ones; line 2 says what to do, what was checked, what happens if it is not installed and how to undo; line 3 says whether it is urgent. The part-by-part detail is in the contract body, not in the message.
 
 ### 4.3 Guards for small updates
 
@@ -167,7 +212,7 @@ How to undo: one contract that reverts this change.
 
 | | Product with a production deployment | Product without one |
 | --- | --- | --- |
-| Large update | The owner decides | Decided by the owner's agent on the screen, when the owner has delegated that. The operations (`approved`, approve, merge) are the owner's |
+| A contract that holds a large update | The owner decides | Decided by the owner's agent on the screen, when the owner has delegated that. The operations (`approved`, approve, merge) are the owner's |
 | Preview | Required as evidence (C4) | None |
 | Frequency | Monthly | Monthly |
 
