@@ -237,6 +237,25 @@ run_runner() { env -u TMUX -u TMUX_PANE SCRATCH_DIRFILE="$BATS_TEST_TMPDIR/dir.t
     [ ! -e "$d" ]
 }
 
+@test "runner: a path too long for a unix socket → one clear line, non-zero, no work dir left, tmux not called" {
+    local long="$BATS_TEST_TMPDIR/$(printf 'x%.0s' {1..100})/repo"
+    mkdir -p "$long/scripts" "$long/tests/e2e/helpers/bin"
+    cp "$RUNNER" "$long/scripts/"
+    cp "$REPO_ROOT/tests/e2e/helpers/bin/tmux" "$long/tests/e2e/helpers/bin/"
+    # 偽の tmux(呼ばれたら記録する)。実の tmux には届かぬ
+    local fake="$BATS_TEST_TMPDIR/fakebin" log="$BATS_TEST_TMPDIR/tmux_calls.log"
+    mkdir -p "$fake"; : > "$log"
+    printf '#!/bin/sh\necho "$*" >> "%s"\necho "no server running" >&2\nexit 1\n' "$log" > "$fake/tmux"
+    chmod +x "$fake/tmux"
+
+    run env -u TMUX -u TMUX_PANE -u E2E_TMUX_WRAPPER_LOG PATH="$fake:$PATH" bash "$long/scripts/run_e2e_isolated.sh"
+    [ "$status" -eq 2 ]
+    [ "${#lines[@]}" -eq 1 ]
+    [[ "$output" == "run_e2e_isolated: work dir path too long for a unix socket"* ]]
+    [ -z "$(find "$long" -name 'iso.*' -print -quit)" ]
+    [ ! -s "$log" ]
+}
+
 @test "static: the runner never uses kill / pkill / killall / kill-server / kill-session, and does not create work dirs under /tmp" {
     local code
     # コメントの行と、runner が出す文『kill is not used by design』の 1 行だけを除き、呼びの行は全て検める
