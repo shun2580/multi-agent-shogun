@@ -25,6 +25,7 @@
 #       新しい file が無い・進行中の task の本文に名が出ぬ・worktree の路を含まぬ・_keep が無い
 #     上の固めぬ名の一覧に当たる dir は、4 つより先に残す。
 #   - 固め先の上に仮の名で書き、zstd -t と tar -tf が通った後に本当の名へ移し、その後に元を消す。
+#   - 固める時の tar が終了 1(読む間に変わった)なら固め物を捨てて元を残す(失敗に数えぬ・次の回に固め直す)。
 #
 # 記録: logs/work_gc/archive_<日時>.tsv(路・大きさ(byte)・した事・理由、末に合計)。
 #   失敗した時は dashboard.md の「最終更新」の行の直後に 1 行を書き、次に成功した走りが消す。
@@ -356,7 +357,15 @@ archive_one() { # D
   [ -e "$out" ] && out="${out%.tar.zst}_$$.tar.zst"
   tmp="$out$PARTIAL_SUFFIX"
 
-  if ! tar -C "$WORK_REAL" -cf - -- "$name" 2>/dev/null | zstd -q -f -o "$tmp" 2>/dev/null; then
+  tar -C "$WORK_REAL" -cf - -- "$name" 2>/dev/null | zstd -q -f -o "$tmp" 2>/dev/null
+  local pipe_rc=("${PIPESTATUS[@]}")
+  # 固める時の tar の終了 1 は「読む間に変わった」。固め物は中身が合わぬゆえ捨て、元を残す(失敗には数えぬ)
+  if [ "${pipe_rc[0]}" -eq 1 ] && [ "${pipe_rc[1]}" -eq 0 ]; then
+    rm -f -- "$tmp"
+    rec "$d" "$sz" 残した "固めている間に変わった(固めた物は捨てた): tar が読む間の変化を知らせた(終了 1)"
+    return 0
+  fi
+  if [ "${pipe_rc[0]}" -ne 0 ] || [ "${pipe_rc[1]}" -ne 0 ]; then
     keep_after_failure "$d" "$sz" "固め(tar か zstd)が失敗" "$tmp"; return 0
   fi
   if ! zstd -t -q -- "$tmp" >/dev/null 2>&1; then
