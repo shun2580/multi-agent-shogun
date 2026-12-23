@@ -667,6 +667,11 @@ criteria_refused() {
     [ "$status" -eq 0 ]
 }
 
+@test "rerun: a recursive grep that nothing sorts is refused, nothing is written and approved stays" {
+    criteria_refused $'criteria:\n  - id: C1\n    rule: x\n    verify: command\n    run: grep -rn x internal cmd' \
+        "criterion C1: run: prints in an order that differs between machines (a recursive grep): grep -rn x internal cmd"
+}
+
 @test "rerun: a command criterion with rerun: false and a reason is written" {
     { printf '%s' "$SUMMARY_CONTRACT"; printf '## 詳細\n\n```yaml\nid: ctr_5\nproduct: demo\nfixes_pr: []\ncriteria:\n  - id: C1\n    rule: x\n    verify: command\n    rerun: false\n    rerun_reason: it reads the CI run itself\n```\n'; } > "$BASE/body.md"
     edit_issue

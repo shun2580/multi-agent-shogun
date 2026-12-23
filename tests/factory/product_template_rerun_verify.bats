@@ -805,3 +805,101 @@ after_merge_refused() {
     echo "$output"
     [ "$status" -eq 0 ]
 }
+
+# ── a run: whose output order differs between machines ─────────────────
+
+# order_refuses <run text> [<command text in the message>]: the lint of a contract with this run: exits 1
+order_refuses() {
+    contract "$1"
+    run rv --lint-contract "$C"
+    echo "run: $1 => $output"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"criterion C1: run: prints in an order that differs between machines"* ]]
+    [[ "$output" == *"${2:-$1}"* ]]
+    [[ "$output" == *"git grep or git ls-files, or pipe into | LC_ALL=C sort"* ]]
+}
+
+# order_accepts <run text>
+order_accepts() {
+    contract "$1"
+    run rv --lint-contract "$C"
+    echo "run: $1 => $output"
+    [ "$status" -eq 0 ]
+}
+
+# The run: of a filed contract whose pasted output CI could not repeat, and the same run: after the fix.
+ROUTES_HEAD="grep -nE 'NewQueryService|queries: ' cmd/api/main.go
+f='internal/repository/reader.go internal/usecase/query.go'
+ls \$f && { grep -nE 'FOR (UPDATE|SHARE)|BeginTx' \$f; [ \$? -eq 1 ] && echo 'no lock'; }"
+
+@test "36) the run: of a real contract is refused before the fix and accepted after it" {
+    local before="grep -rn 'Protected(\"GET ' --include='*.go' --exclude='*_test.go' internal cmd"
+    order_refuses "$before
+$ROUTES_HEAD" "(a recursive grep): $before --"
+    [ "$(printf '%s\n' "$output" | grep -c '^::error::')" -eq 1 ]
+    order_accepts "git grep -n 'Protected(\"GET ' -- 'internal/*.go' 'cmd/*.go' ':!*_test.go'
+$ROUTES_HEAD"
+}
+
+@test "37) the lint refuses a walk whose order can reach the output" {
+    local run
+    for run in \
+        'grep -r x .' 'grep -R x .' 'grep -nr x .' 'grep x . --recursive' 'egrep -r x .' 'fgrep -rl x .' 'rgrep x .' \
+        'grep -rc x .' 'grep -d recurse x .' 'LC_ALL=C grep -rn x .' 'env A=1 timeout 10 find .' \
+        "find . -name '*.go'" 'ls -U' 'ls -lt docs' 'rg -n x src' \
+        "awk '{a[\$1]=1} END {for (k in a) print k}' a.txt"; do
+        order_refuses "$run"
+    done
+    # in a pipeline the message names the command that walks
+    order_refuses 'find . | head -3 | sort' 'find .'
+    order_refuses 'grep -r x . | uniq | sort' 'grep -r x .'
+    order_refuses 'find . | sort -R' 'find .'
+    order_refuses 'find . | sort -s -k1,1' 'find .'
+    order_refuses 'git ls-files | xargs -P4 -n1 sha256sum' 'xargs -P4 -n1 sha256sum'
+    order_refuses '! grep -rn x .' 'grep -rn x .'
+    order_refuses 'echo "$(grep -rl x .)"' 'grep -rl x .'
+    order_refuses 'for f in $(find .); do echo "$f"; done' 'find .'
+    order_refuses 'while read -r f; do echo "$f"; done < <(find .)' 'find .'
+    order_refuses 'echo $(find .) | sort' 'find .'
+    order_refuses 'bash -c "grep -r x ."' 'grep -r x .'
+    order_refuses 'ls a.txt | xargs grep -r x' 'xargs grep -r x'
+    order_refuses 'echo ok
+find . |
+  grep go' 'find .'
+    order_refuses 'grep -rn x \
+  internal cmd' 'grep -rn x internal cmd'
+}
+
+@test "38) the lint lets through what cannot change the output, and text that is not a command" {
+    local run
+    for run in \
+        "git grep -n 'grep -r'" 'git ls-files | grep x' "grep -n 'grep -r' a.txt" 'grep -e -r a.txt' "echo 'find .' # grep -r x ." \
+        'grep -rq x .' 'grep -c x a.txt' 'grep -r x . >/dev/null' 'find . -maxdepth 0' 'ls -R' 'ls *.txt' \
+        'grep -rn x . | LC_ALL=C sort' 'find . -type f | sort | head -1' 'grep -rl x . | wc -l' 'find . | grep -q .' \
+        'find . | grep go | sed s/a/b/ | sort -u' '(cd a && find . -type f) | sort' '{ grep -r a .; find .; } | sort' \
+        'for f in $(find .); do echo "$f"; done | sort' 'find . | while read -r f; do echo "$f"; done | sort' \
+        'test -z "$(find . -name a)"' '[ -n "$(grep -rl x .)" ] && echo yes' 'echo "$(find . | sort)"' 'sort <(find .)' \
+        'rg --sort path x .' 'cat a.txt | rg x' "awk '{a[\$1]=1} END {for (k in a) print k}' a.txt | sort"; do
+        order_accepts "$run"
+    done
+    order_accepts 'cat <<"HERE"
+find .
+$(find .)
+HERE'
+    order_accepts 'grep -rn x . |
+  # the order is made here
+  sort'
+}
+
+@test "39) --emit and --check do not look at the order: a filed contract with a recursive grep still runs" {
+    contract "grep -rn o --include='*.txt' ."
+    emit
+    mkbody
+    mkjson
+    run rv --check --contract-json "$JSON"
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"ok: 1 criterion(s) rerun"* ]]
+    run rv --lint-contract "$C"
+    [ "$status" -eq 1 ]
+}
