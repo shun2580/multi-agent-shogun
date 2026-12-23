@@ -29,6 +29,8 @@
 #                  The optional key "after_merge" (evidence that cannot be taken at the head of the pull request and is read
 #                  after the merge) must be a non-empty list of non-empty texts when it is there. A contract without it is judged
 #                  as before. --emit and --check do not read it.
+#                  It also refuses a run: that prints in an order that differs between machines (a recursive grep, find, ...
+#                  that nothing sorts); the line drawn is written above check_order below. --emit and --check do not look.
 # --emit          runs every "run" criterion in the current checkout (the head) and prints, for each, the block that goes
 #                  into the pull request body:
 #                      ```verify-output <id> head=<40 hex> base=<40 hex> exit=<code>
@@ -307,6 +309,657 @@ def read_contract(text, placeholder_id=False):
     return doc, result
 
 
+# ------------------------------------------------------------------ run: texts whose output order differs between machines
+# Only --lint-contract reads this (a filed contract and an open pull request are never failed by it).
+# A contract's output is compared as a whole, so a command that walks directories in the order the file system gives them
+# may print the same lines in another order in CI than on the machine that filed the contract.
+#
+# Refused, unless the order cannot reach the output:
+#   recursive grep (grep, egrep, fgrep with -r, -R, --recursive, --dereference-recursive or -d recurse; rgrep), also when
+#   run by xargs, by "bash -c" or behind env, command, nice, nohup, time, timeout or stdbuf; find; rg without "--sort path"
+#   (when it is not reading a pipe); ls with -U, -f, -t or --sort=none|time; xargs -P other than 1; an awk program that
+#   walks an array with "for (k in a)" and neither sorts it nor pipes its own output to sort.
+# The order cannot reach the output when:
+#   a later stage of the same pipeline (or of a group or loop around the command) is "sort" (not -m, -c, -C, -R, -s, and
+#   not -u with a key option), "wc" without a file, or "grep -q"/"grep -c" that is not recursive; and no "head", "tail",
+#   "uniq" or "grep -m" stands before it (they keep other lines when the order changes);
+#   the command is quiet ("grep -q", "rg -q"), its standard output goes to /dev/null, or "find -maxdepth 0";
+#   it is in $( ) after "-z" or "-n" of test, [ or [[ (only empty or not is read), or in <( ) that sort or wc reads.
+# The text of a $( ) is judged on its own: a sort outside it does not count, because the substitution may join the lines.
+#
+# Where the line is drawn: a wrong refusal costs one edit before the contract is filed; a miss costs a new approval after
+# CI fails. So a form that cannot be judged from the text (a path that is in fact one file, an output that is expected to
+# be empty) is refused. Refused although the output may be stable: "grep -r pattern one-file"; "! grep -r ..."; output
+# sent to a file and sorted later; x=$(find .) sorted where $x is used; "for (k in a)" that only adds up numbers.
+# Missed on purpose: a command name in a variable, an alias or a function, "eval", a script file or "bash <<EOF"; awk -f;
+# du, tar, cp -v, rm -rv, chmod -Rv; ls -S; "&" jobs and test runners that run in parallel; listings made by another
+# language (os.listdir, os.walk, glob, Path.rglob); "read" or "sed 1q" after a walk. Not refused because the order is
+# fixed: git grep, git ls-files, git diff, ls, ls -R, shell globs, diff -r.
+MAX_NESTING = 40
+ASSIGNMENT = re.compile(r"[A-Za-z_]\w*(\[[^\]]*\])?\+?=")
+OPERATORS = ("&>>", ";;&", "<<<", "<<-", "&&", "||", ";;", ";&", "|&", "<<", ">>", "<&", ">&", ">|", "<>", "&>", ";", "&", "|", "(", ")", "<", ">")
+REDIRECTS = ("&>>", "<<<", "<<-", "<<", ">>", "<&", ">&", ">|", "<>", "&>", "<", ">")
+AWK_FOR_IN = re.compile(r"\bfor\s*\(\s*[A-Za-z_]\w*\s+in\s+[A-Za-z_]")
+AWK_SORTS = re.compile(r"sorted_in|\basorti?\b|\|\s*\"[^\"]*\bsort\b")
+
+
+class Word:
+    def __init__(self):
+        self.text = ""  # quotes removed; a substitution is left as $() or <()
+        self.quoted = False
+        self.subs = []  # ("$" or "<", list of pipelines)
+
+
+class Token:
+    def __init__(self, kind, value, start, end, fd=""):
+        self.kind, self.value, self.start, self.end, self.fd = kind, value, start, end, fd
+
+
+class Stage:
+    """One command of a pipeline: a simple command (words) or a compound one (body: a list of pipelines)."""
+
+    def __init__(self):
+        self.words = []
+        self.redirs = []  # (operator, file descriptor, Word)
+        self.body = None
+        self.loop_words = []
+        self.text = ""
+
+
+class ShellReader:
+    """Reads enough of bash to know the commands, their pipelines, groups and substitutions. It never fails on a syntax
+    that bash itself would refuse: the text is then read as far as it goes."""
+
+    def __init__(self, text, depth=0):
+        if depth > MAX_NESTING:
+            raise ValueError("run: is nested too deeply to be checked")
+        self.s, self.i, self.n, self.depth = text, 0, len(text), depth
+        self.peeked, self.heredocs, self.last_end = None, [], 0
+
+    # -- tokens
+    def lex(self):
+        s = self.s
+        while self.i < self.n:
+            if s[self.i] in " \t\r":
+                self.i += 1
+            elif s.startswith("\\\n", self.i):
+                self.i += 2
+            elif s[self.i] == "#":
+                end = s.find("\n", self.i)
+                self.i = self.n if end < 0 else end
+            else:
+                break
+        start = self.i
+        if start >= self.n:
+            return Token("eof", "", start, start)
+        if s[start] == "\n":
+            self.i += 1
+            self.read_heredocs()
+            return Token("op", "\n", start, start + 1)
+        fd = ""
+        number = re.compile(r"[0-9]+(?=[<>])").match(s, start)
+        if number:
+            fd = number.group(0)
+            self.i = number.end()
+        if not s.startswith(("<(", ">("), self.i):
+            for op in OPERATORS:
+                if s.startswith(op, self.i):
+                    self.i += len(op)
+                    return Token("op", op, start, self.i, fd)
+        word = self.read_word()
+        if self.i == start:  # nothing can be read here: step over it
+            self.i += 1
+        return Token("word", word, start, self.i)
+
+    def peek(self):
+        if self.peeked is None:
+            self.peeked = self.lex()
+        return self.peeked
+
+    def next(self):
+        token = self.peek()
+        self.peeked = None
+        if token.kind != "eof":
+            self.last_end = token.end
+        return token
+
+    def is_op(self, token, *values):
+        return token.kind == "op" and token.value in values
+
+    def is_word(self, token, *values):
+        return token.kind == "word" and not token.value.quoted and not token.value.subs and token.value.text in values
+
+    def skip(self, *values):
+        while self.is_op(self.peek(), *values):
+            self.next()
+
+    # -- words
+    def read_word(self):
+        s, word, buf = self.s, Word(), []
+        while self.i < self.n:
+            c = s[self.i]
+            if c in " \t\r\n;&|)":
+                break
+            if c in "<>":
+                if buf or not s.startswith("(", self.i + 1):
+                    break
+                self.i += 2
+                word.subs.append(("<", self.sub_list()))
+                buf.append("<()")
+            elif c == "(":
+                head = "".join(buf)
+                if ASSIGNMENT.fullmatch(head):  # an array: name=( words )
+                    self.i += 1
+                    self.array(word)
+                elif head and head[-1] in "@?*+!":  # an extended glob
+                    self.parens()
+                else:
+                    break
+            elif c == "\\":
+                if not s.startswith("\n", self.i + 1):
+                    buf.append(s[self.i + 1 : self.i + 2])
+                    word.quoted = True
+                self.i += 2
+            elif c == "'":
+                end = s.find("'", self.i + 1)
+                end = self.n if end < 0 else end
+                buf.append(s[self.i + 1 : end])
+                self.i = end + 1
+                word.quoted = True
+            elif c == '"':
+                self.i += 1
+                self.double_quoted(word, buf)
+            elif c == "$":
+                self.dollar(word, buf, False)
+            elif c == "`":
+                self.backtick(word)
+                buf.append("$()")
+            else:
+                buf.append(c)
+                self.i += 1
+        word.text = "".join(buf)
+        return word
+
+    def double_quoted(self, word, buf):
+        s = self.s
+        word.quoted = True
+        while self.i < self.n:
+            c = s[self.i]
+            if c == '"':
+                self.i += 1
+                return
+            if c == "\\" and s[self.i + 1 : self.i + 2] in ("$", "`", '"', "\\", "\n"):
+                buf.append(s[self.i + 1 : self.i + 2].replace("\n", ""))
+                self.i += 2
+            elif c == "$":
+                self.dollar(word, buf, True)
+            elif c == "`":
+                self.backtick(word)
+                buf.append("$()")
+            else:
+                buf.append(c)
+                self.i += 1
+
+    def dollar(self, word, buf, inside_quotes):
+        s = self.s
+        if s.startswith("$((", self.i):
+            self.i += 1
+            self.parens()
+            buf.append("$(())")
+        elif s.startswith("$(", self.i):
+            self.i += 2
+            word.subs.append(("$", self.sub_list()))
+            buf.append("$()")
+        elif s.startswith("${", self.i):
+            self.i += 2
+            self.braced(word)
+            buf.append("${}")
+        elif s.startswith("$'", self.i) and not inside_quotes:
+            self.i += 2
+            while self.i < self.n and s[self.i] != "'":
+                step = 2 if s[self.i] == "\\" else 1
+                buf.append(s[self.i : self.i + step])
+                self.i += step
+            self.i += 1
+            word.quoted = True
+        else:
+            buf.append("$")
+            self.i += 1
+
+    def braced(self, word):
+        s, ignored = self.s, []
+        while self.i < self.n:
+            c = s[self.i]
+            if c == "}":
+                self.i += 1
+                return
+            if c == "\\":
+                self.i += 2
+            elif c == "'":
+                end = s.find("'", self.i + 1)
+                self.i = self.n if end < 0 else end + 1
+            elif c == '"':
+                self.i += 1
+                self.double_quoted(word, ignored)
+            elif c == "$":
+                self.dollar(word, ignored, False)
+            elif c == "`":
+                self.backtick(word)
+            else:
+                self.i += 1
+
+    def parens(self):
+        """Skips a balanced ( ) that starts here (arithmetic, an extended glob)."""
+        level = 0
+        while self.i < self.n:
+            c = self.s[self.i]
+            self.i += 1
+            if c == "(":
+                level += 1
+            elif c == ")":
+                level -= 1
+                if level <= 0:
+                    return
+
+    def array(self, word):
+        while True:
+            self.skip("\n")
+            token = self.next()
+            if token.kind != "word":
+                return
+            word.subs.extend(token.value.subs)
+
+    def backtick(self, word):
+        s, inner = self.s, []
+        self.i += 1
+        while self.i < self.n and s[self.i] != "`":
+            if s[self.i] == "\\" and s[self.i + 1 : self.i + 2] in ("`", "$", "\\"):
+                self.i += 1
+            inner.append(s[self.i : self.i + 1])
+            self.i += 1
+        self.i += 1
+        word.subs.append(("$", ShellReader("".join(inner), self.depth + 1).parse_list(())))
+
+    def sub_list(self):
+        saved, self.heredocs = self.heredocs, []
+        self.depth += 1
+        if self.depth > MAX_NESTING:
+            raise ValueError("run: is nested too deeply to be checked")
+        result = self.parse_list((")",))
+        self.next()
+        self.depth -= 1
+        self.heredocs = saved
+        return result
+
+    def read_heredocs(self):
+        """The bodies of the here documents are data. Only the substitutions of an unquoted one run."""
+        waiting, self.heredocs = self.heredocs, []
+        for delimiter, strip_tabs, quoted, holder in waiting:
+            body = []
+            while self.i < self.n:
+                end = self.s.find("\n", self.i)
+                end = self.n if end < 0 else end
+                line = self.s[self.i : end]
+                self.i = end + 1
+                if (line.lstrip("\t") if strip_tabs else line) == delimiter:
+                    break
+                body.append(line)
+            if quoted:
+                continue
+            reader = ShellReader("\n".join(body), self.depth + 1)
+            while reader.i < reader.n:
+                c = reader.s[reader.i]
+                if c == "\\":
+                    reader.i += 2
+                elif c == "$":
+                    reader.dollar(holder, [], True)
+                elif c == "`":
+                    reader.backtick(holder)
+                else:
+                    reader.i += 1
+
+    # -- commands
+    def parse_list(self, stops):
+        """Pipelines up to one of the stop operators or reserved words, which is left to be read by the caller."""
+        result = []
+        while True:
+            token = self.peek()
+            if token.kind == "eof" or self.is_op(token, *stops) or self.is_word(token, *stops):
+                return result
+            if self.is_op(token, "\n", ";", "&", "&&", "||", ";;", ";&", ";;&", ")", "|", "|&"):
+                self.next()
+                continue
+            result.append(self.parse_pipeline())
+
+    def parse_pipeline(self):
+        stages = [self.parse_command()]
+        while self.is_op(self.peek(), "|", "|&"):
+            self.next()
+            self.skip("\n")
+            stages.append(self.parse_command())
+        return stages
+
+    def redirect(self, stage):
+        operator = self.next()
+        if not self.peek().kind == "word":
+            return
+        target = self.next().value
+        if operator.value in ("<<", "<<-"):
+            holder = Word()
+            self.heredocs.append((target.text, operator.value == "<<-", target.quoted, holder))
+            target = holder
+        stage.redirs.append((operator.value, operator.fd, target))
+
+    def parse_command(self):
+        stage = Stage()
+        while self.is_word(self.peek(), "!", "time"):
+            if self.next().value.text == "time" and self.is_word(self.peek(), "-p"):
+                self.next()
+        token = self.peek()
+        start = token.start
+        if self.is_op(token, "("):
+            self.next()
+            if self.s.startswith("(", self.i):  # (( arithmetic ))
+                self.i = token.start
+                self.parens()
+                stage.body = []
+            else:
+                stage.body = self.parse_list((")",))
+                self.next()
+        elif self.is_word(token, "{"):
+            self.next()
+            stage.body = self.parse_list(("}",))
+            self.next()
+        elif self.is_word(token, "if"):
+            self.next()
+            stage.body = []
+            while True:
+                stage.body += self.parse_list(("then", "elif", "else", "fi"))
+                end = self.next()
+                if end.kind == "eof" or self.is_word(end, "fi"):
+                    break
+        elif self.is_word(token, "while", "until"):
+            self.next()
+            stage.body = self.parse_list(("do",))
+            self.next()
+            stage.body += self.parse_list(("done",))
+            self.next()
+        elif self.is_word(token, "for", "select"):
+            self.next()
+            if self.is_op(self.peek(), "("):
+                self.i = self.peek().start
+                self.peeked = None
+                self.parens()
+            else:
+                self.next()
+            self.skip("\n")
+            if self.is_word(self.peek(), "in"):
+                self.next()
+                while self.peek().kind == "word":
+                    stage.loop_words.append(self.next().value)
+            self.skip("\n", ";")
+            if self.is_word(self.peek(), "do", "{"):
+                self.next()
+            stage.body = self.parse_list(("done", "}"))
+            self.next()
+        elif self.is_word(token, "case"):
+            self.next()
+            self.next()
+            self.skip("\n")
+            if self.is_word(self.peek(), "in"):
+                self.next()
+            stage.body = []
+            while True:
+                self.skip("\n")
+                first = self.next()
+                if first.kind == "eof" or self.is_word(first, "esac"):
+                    break
+                while first.kind != "eof" and not self.is_op(first, ")"):
+                    first = self.next()
+                stage.body += self.parse_list((";;", ";&", ";;&", "esac"))
+                self.skip(";;", ";&", ";;&")
+        elif self.is_word(token, "function"):
+            self.next()
+            self.next()
+            self.skip("(", ")", "\n")
+            return self.parse_command()
+        elif self.is_word(token, "[["):
+            while True:
+                part = self.next()
+                if part.kind == "eof":
+                    break
+                if part.kind == "word":
+                    stage.words.append(part.value)
+                    if self.is_word(part, "]]"):
+                        break
+        if stage.body is not None or stage.words:
+            while self.peek().kind == "op" and self.peek().value in REDIRECTS:
+                self.redirect(stage)
+        else:
+            while True:
+                part = self.peek()
+                if part.kind == "word":
+                    stage.words.append(self.next().value)
+                elif part.kind == "op" and part.value in REDIRECTS:
+                    self.redirect(stage)
+                elif self.is_op(part, "(") and len(stage.words) == 1:  # name() { ... }
+                    self.next()
+                    self.skip(")", "\n")
+                    return self.parse_command()
+                else:
+                    break
+        stage.text = self.s[start : max(start, self.last_end)]
+        return stage
+
+
+def command_of(words):
+    """Returns (name, arguments) of the command a simple command runs, behind assignments and simple wrappers."""
+    i, n = 0, len(words)
+    while i < n:
+        if ASSIGNMENT.match(words[i]):
+            i += 1
+            continue
+        name = os.path.basename(words[i])
+        rest = words[i + 1 :]
+        if name not in ("command", "builtin", "exec", "nohup", "env", "nice", "timeout", "stdbuf"):
+            return name, rest
+        if name == "command" and rest[:1] in (["-v"], ["-V"]):
+            return name, rest
+        i += 1
+        takes_value = {"env": ("-u", "-C"), "nice": ("-n",), "timeout": ("-s", "-k"), "stdbuf": ("-i", "-o", "-e"), "exec": ("-a",)}
+        while i < n and words[i].startswith("-"):
+            i += 2 if words[i] in takes_value.get(name, ()) else 1
+        if name == "timeout":
+            i += 1  # the duration
+    return "", []
+
+
+def options(args, with_value="", long_with_value=()):
+    """Returns (set of short option letters, {letter: value}, {long option: value}, operands), GNU style."""
+    letters, values, longs, operands = set(), {}, {}, []
+    i = 0
+    while i < len(args):
+        arg = args[i]
+        i += 1
+        if arg == "--":
+            operands += args[i:]
+            break
+        if arg.startswith("--"):
+            name, equals, value = arg.partition("=")
+            if not equals and name in long_with_value and i < len(args):
+                value = args[i]
+                i += 1
+            longs[name] = value
+        elif len(arg) > 1 and arg.startswith("-"):
+            for position in range(1, len(arg)):
+                letters.add(arg[position])
+                if arg[position] in with_value:
+                    value = arg[position + 1 :]
+                    if not value and i < len(args):
+                        value = args[i]
+                        i += 1
+                    values[arg[position]] = value
+                    break
+        else:
+            operands.append(arg)
+    return letters, values, longs, operands
+
+
+GREPS = ("grep", "egrep", "fgrep", "rgrep")
+
+
+def grep_options(name, args):
+    letters, values, longs, _ = options(
+        args,
+        "efmABCdD",
+        ("--regexp", "--file", "--max-count", "--after-context", "--before-context", "--context", "--directories", "--devices", "--include", "--exclude", "--exclude-dir", "--label"),
+    )
+    recursive = (
+        name == "rgrep"
+        or bool(letters & {"r", "R"})
+        or "--recursive" in longs
+        or "--dereference-recursive" in longs
+        or values.get("d") == "recurse"
+        or longs.get("--directories") == "recurse"
+    )
+    return {
+        "recursive": recursive,
+        "quiet": "q" in letters or "--quiet" in longs or "--silent" in longs,
+        "count": "c" in letters or "--count" in longs,
+        "max": "m" in letters or "--max-count" in longs,
+    }
+
+
+def walks(name, args, reads_pipe):
+    """What makes the output order of one command differ between machines, or None."""
+    if name in GREPS:
+        found = grep_options(name, args)
+        return "a recursive grep" if found["recursive"] and not found["quiet"] else None
+    if name == "find":
+        single = any(a == "-maxdepth" and args[i + 1 : i + 2] == ["0"] for i, a in enumerate(args))
+        return None if single else "find"
+    if name == "rg":
+        letters, _, longs, operands = options(args, "eftgjABCmMrdET", ("--sort", "--sortr", "--regexp", "--file", "--type", "--glob", "--max-depth"))
+        if "q" in letters or "--quiet" in longs or "--sort-files" in longs or "path" in (longs.get("--sort"), longs.get("--sortr")):
+            return None
+        patterns = 0 if {"e", "f"} & letters or "--files" in longs else 1
+        return None if reads_pipe and len(operands) <= patterns else "rg"
+    if name == "ls":
+        letters, _, longs, _ = options(args, "ITw", ("--ignore", "--tabsize", "--width"))
+        return "ls -U, -f or -t" if letters & {"U", "f", "t"} or longs.get("--sort") in ("none", "time") else None
+    if name in ("awk", "gawk", "mawk", "nawk"):
+        program = " ".join(args)
+        return "awk for (k in a)" if AWK_FOR_IN.search(program) and not AWK_SORTS.search(program) else None
+    if name == "xargs":
+        i, processes = 0, None
+        while i < len(args) and len(args[i]) > 1 and args[i].startswith("-"):
+            arg = args[i]
+            i += 1
+            if arg == "--":
+                break
+            if arg.startswith("--"):
+                option, equals, value = arg.partition("=")
+                if not equals and option in ("--max-args", "--max-procs", "--delimiter", "--arg-file", "--max-chars"):
+                    value = args[i] if i < len(args) else ""
+                    i += 1
+                if option == "--max-procs":
+                    processes = value
+                continue
+            for position in range(1, len(arg)):
+                if arg[position] in "nPdEaLsI":
+                    value = arg[position + 1 :]
+                    if not value:
+                        value = args[i] if i < len(args) else ""
+                        i += 1
+                    if arg[position] == "P":
+                        processes = value
+                    break
+        if processes is not None and processes != "1":
+            return "xargs -P"
+        return walks(*command_of(args[i:]), reads_pipe=False)
+    return None
+
+
+def after_stages(stages, ordered):
+    """True when the order of what goes into these later stages cannot be seen after them."""
+    for stage in stages:
+        if stage.body is not None:
+            continue
+        name, args = command_of([w.text for w in stage.words])
+        if name == "sort":
+            letters, _, longs, _ = options(args, "kotST", ("--key", "--output", "--field-separator", "--sort", "--buffer-size"))
+            keeps = letters & set("mcCRs") or {"--merge", "--check", "--random-sort", "--stable"} & set(longs) or longs.get("--sort") == "random"
+            unique_by_key = ("u" in letters or "--unique" in longs) and (letters & set("kbdfghiMnV") or "--key" in longs)
+            if not keeps and not unique_by_key:
+                return True
+        elif name == "wc":
+            if not options(args)[3]:
+                return True
+        elif name in GREPS:
+            found = grep_options(name, args)
+            if not found["recursive"] and (found["quiet"] or found["count"]):
+                return True
+            if found["max"]:
+                return False
+        elif name in ("head", "tail", "uniq"):
+            return False
+    return ordered
+
+
+def find_walk(pipelines, ordered):
+    """Returns (command text, what it is) of the first command whose order can reach the output, or None.
+    ordered: the order of what these pipelines print is already taken care of by what surrounds them."""
+    for stages in pipelines:
+        for position, stage in enumerate(stages):
+            safe = after_stages(stages[position + 1 :], ordered)
+            if any(op in (">", ">>", ">|", "&>", "&>>") and fd in ("", "1") and word.text == "/dev/null" for op, fd, word in stage.redirs):
+                safe = True
+            texts = [w.text for w in stage.words]
+            name, args = command_of(texts)
+            inner = []  # (list of pipelines, ordered)
+            if stage.body is not None:
+                inner.append((stage.body, safe))
+                inner += [(sub, safe) for word in stage.loop_words for _, sub in word.subs]
+                inner += [(sub, safe) for _, _, word in stage.redirs for _, sub in word.subs]
+            else:
+                kind = walks(name, args, position > 0 or any(op in ("<", "<<", "<<-", "<<<") for op, _, _ in stage.redirs))
+                if kind and not safe:
+                    return stage.text, kind
+                if name in ("bash", "sh", "dash", "zsh"):
+                    letters, _, _, operands = options(args, "oO")
+                    if "c" in letters and operands:
+                        inner.append((ShellReader(operands[0], 1).parse_list(()), safe))
+                sorts = name in ("sort", "wc")
+                for index, word in enumerate(stage.words):
+                    empty_test = bool(texts) and texts[0] in ("test", "[", "[[") and index > 0 and texts[index - 1] in ("-z", "-n")
+                    inner += [(sub, empty_test or (how == "<" and sorts)) for how, sub in word.subs]
+                inner += [(sub, sorts and op in ("<", "<<<")) for op, _, word in stage.redirs for _, sub in word.subs]
+            for sub, sub_ordered in inner:
+                hit = find_walk(sub, sub_ordered)
+                if hit:
+                    return hit
+    return None
+
+
+def check_order(criteria):
+    """Raises ValueError for the first run: whose output can come in another order on another machine."""
+    for entry in criteria:
+        if entry["run"] is None:
+            continue
+        try:
+            hit = find_walk(ShellReader(entry["run"]).parse_list(()), False)
+        except RecursionError:
+            raise ValueError("criterion %s: run: is nested too deeply to be checked" % entry["id"])
+        except ValueError as error:
+            raise ValueError("criterion %s: %s" % (entry["id"], error))
+        if hit:
+            text, kind = hit
+            raise ValueError(
+                "criterion %s: run: prints in an order that differs between machines (%s): %s -- use git grep or git ls-files, or pipe into | LC_ALL=C sort"
+                % (entry["id"], kind, clean(" ".join(text.replace("\\\n", " ").split()), 200))
+            )
+
+
 # ------------------------------------------------------------------ git
 def git(root, *args):
     done = subprocess.run(
@@ -518,6 +1171,7 @@ def do_lint(args):
             fail("after_merge must be a non-empty list of non-empty texts (leave the key out when there is nothing to read after the merge)")
     try:
         check_placeholders(doc, "", not filed)
+        check_order(criteria)
     except ValueError as error:
         fail(str(error))
     runs = sum(1 for e in criteria if e["run"] is not None)
