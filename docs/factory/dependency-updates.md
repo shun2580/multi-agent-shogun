@@ -246,7 +246,7 @@ The pieces above are built first. Then the judge is confirmed in two parts, whic
 The order is:
 
 1. The contract that teaches the CI script of the product (taken from the template) to read a standing approval is merged (done: peak-sim #98).
-2. The standing approval contract is filed, and the owner puts `approved` on it. From then on the CI of the product reads this approval even while the switch is off. The two lock lines stay in the CODEOWNERS of peak-sim until step 4, so nothing is merged without the owner's Approve.
+2. The standing approval contract is filed, and the owner puts `approved` on it. From then on the CI of the product reads this approval even while the switch is off. The two lock lines stay in the CODEOWNERS of peak-sim until step 4, so a pull request that changes a lock file is not merged without the owner's Approve.
 3. The next dependency update is filed with the new form of contract and judged as above, with the switch off.
 4. The owner is asked for the word to switch on, with one page that shows the 3 disagreements of the recount, the result of the new pull request, and the correction of how the standing approval is stopped (7.2: removing `approved` does not undo a check that has passed). With that word, the contract that removes the two CODEOWNERS lines is merged.
 5. The dependency switch is turned on. The first 3 merges after that are all read, and a single finding switches it off.
