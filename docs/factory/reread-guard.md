@@ -58,7 +58,7 @@ The env `REREAD_GUARD_DIR` moves them (for tests).
 
 ## When it lets calls through
 
-Each of these passes and is written to the log:
+Each of these passes. All but the first are written to the log: a script that cannot start, or is stopped at its time limit, cannot write a line itself.
 
 - the script fails, or runs out of its time limit;
 - the hook input does not have the expected shape;
@@ -104,6 +104,12 @@ About 30 compactions of the guarded seat after the flag is turned on, count agai
 compactions after which the seat made other calls before it had read its instructions to the last line. Compare with the
 numbers before the guard: 5 of 132 compactions, and 5 of 55 since 2026-12-15. Add the result to
 `mandate/improvements/IMP-003.md`.
+
+A miss is a compaction after which the seat made four or more calls that were not Reads of its instructions before the Read results had covered every line. A seat that read the whole file with a shell command is listed apart. Counted this way by hand-checked records, the numbers before the guard are 5 of 55 since 2026-12-15.
+
+The 5 of 132 over all records is the number of compactions after which the seat started without reading its
+instructions at all. One more time, on 2026-11-02, it read only the head of the file and stopped; that is counted
+apart.
 
 ## Tests
 

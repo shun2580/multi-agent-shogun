@@ -1164,7 +1164,7 @@ External PRs are reinforcements. Treat with respect.
 35. **compaction・/clear の後は、指示書を読み終えるまで他の呼びが拒まれる(cmd_526・将軍の決め 2026-12-24。旗が on になるまでは効かぬ)**: hook は `scripts/pretooluse_reread_guard.sh`、旗は `config/settings.yaml` の `features.reread_guard`(欄が無い・`off` の間は何も拒まぬ。家老に効かせる値は `karo`)。
     - **拒まれぬ呼び**: `instructions/karo.md` の Read・`memory/MEMORY.md` の Read・身元の確かめの 1 文(`tmux display-message -t "$TMUX_PANE" -p '#{@agent_id}'`。別の命令を継ぎ足すと拒まれる)。
     - **拒まれたら**: 拒みの字が示す範囲(offset と limit)を Read する。分けて読んでよい。`cat`・`sed` で読んだ分は数えぬ。指示書の全行に届くと印が外れ、次の呼びから通る。同じ印で 5 回拒んだ後(6 回目)からは通るが、通っても指示書は読み終える。
-    - **詰まった時の戻し方**: 家老の席が止まった時は、家老でなく他の席か殿が `config/settings.yaml` の `features.reread_guard` を `off` にする(この 1 手だけ。次の呼びから効き、起こし直しは要らぬ)。拒まれる間、家老自身はこの file を直せぬ。
+    - **詰まった時の戻し方**: 家老の席が止まった時は、家老でなく将軍(か殿)が `config/settings.yaml` の `features.reread_guard` を `off` にする(この 1 手だけ。次の呼びから効き、起こし直しは要らぬ)。拒まれる間、家老自身はこの file を直せぬ。
     - **抜けを疑った時**: 申し出る前に、`logs/session_start_hook.log` の自分の区切り(`matcher=compact` か `clear`)の刻と、抜けたと思う作業の刻を照らす。compaction の後に上に見える作業は、多くは区切りより前に済ませた物。
     - **数え直し**: 旗を on にした後、compaction 30 回ほどで抜けの数を数え直し、`mandate/improvements/IMP-003.md` に足す(入れる前の数: compaction 132 回のうち 5 回・12-15 以後は 55 回のうち 5 回)。
     - 出典: `docs/factory/reread-guard.md`・`docs/factory-design.md` の「読み直しの前の呼びを拒む hook」・`mandate/decisions_journal.md`(cmd_526)。
