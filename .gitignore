@@ -179,6 +179,7 @@ scripts/seo_qc.sh
 !scripts/pretooluse_git_push_block.sh
 !scripts/pretooluse_merge_block.sh
 !scripts/pretooluse_outside_write_guard.sh
+!scripts/pretooluse_reread_guard.sh
 !scripts/pretooluse_rm_guard.sh
 !scripts/pretooluse_ashigaru_rm_guard.sh
 !scripts/pretooluse_yaml_guard.sh
@@ -358,6 +359,7 @@ logs/
 !docs/factory/aggregation-inputs.md
 !docs/factory/dependency-updates.md
 !docs/factory/reco.yaml
+!docs/factory/reread-guard.md
 
 # Screenshots (masked — no secrets)
 !images/
