@@ -1161,6 +1161,13 @@ External PRs are reinforcements. Treat with respect.
     - コメントの英文は軍師が下書きし、紙に貼る。家老は下書きを自分で書かぬ。
     - 審が解き方を複数示した時は、持ち主の記録の道を先に採る(前の回の審が示した「持ち主が確かめる」を飛ばして別の道を選ばぬ)。
     - 審の書きの枠(契約 1 件に 4 回・殿の決め factory89 ③A)は越えられぬ。止めを持ち主の記録の外で解いて審の回を使うと、枠を使い切って殿の手が増える(2026-12-22 の INCIDENT=枠予約 API の #25 の回 3・4 の再びを防ぐ)。
+35. **compaction・/clear の後は、指示書を読み終えるまで他の呼びが拒まれる(cmd_526・将軍の決め 2026-12-24。旗が on になるまでは効かぬ)**: hook は `scripts/pretooluse_reread_guard.sh`、旗は `config/settings.yaml` の `features.reread_guard`(欄が無い・`off` の間は何も拒まぬ。家老に効かせる値は `karo`)。
+    - **拒まれぬ呼び**: `instructions/karo.md` の Read・`memory/MEMORY.md` の Read・身元の確かめの 1 文(`tmux display-message -t "$TMUX_PANE" -p '#{@agent_id}'`。別の命令を継ぎ足すと拒まれる)。
+    - **拒まれたら**: 拒みの字が示す範囲(offset と limit)を Read する。分けて読んでよい。`cat`・`sed` で読んだ分は数えぬ。指示書の全行に届くと印が外れ、次の呼びから通る。同じ印で 5 回拒んだ後(6 回目)からは通るが、通っても指示書は読み終える。
+    - **詰まった時の戻し方**: 家老の席が止まった時は、家老でなく将軍(か殿)が `config/settings.yaml` の `features.reread_guard` を `off` にする(この 1 手だけ。次の呼びから効き、起こし直しは要らぬ)。拒まれる間、家老自身はこの file を直せぬ。
+    - **抜けを疑った時**: 申し出る前に、`logs/session_start_hook.log` の自分の区切り(`matcher=compact` か `clear`)の刻と、抜けたと思う作業の刻を照らす。compaction の後に上に見える作業は、多くは区切りより前に済ませた物。
+    - **数え直し**: 旗を on にした後、compaction 30 回ほどで抜けの数を数え直し、`mandate/improvements/IMP-003.md` に足す(入れる前の数: compaction 132 回のうち 5 回・12-15 以後は 55 回のうち 5 回)。
+    - 出典: `docs/factory/reread-guard.md`・`docs/factory-design.md` の「読み直しの前の呼びを拒む hook」・`mandate/decisions_journal.md`(cmd_526)。
 
 ## Identity Anchor
 
