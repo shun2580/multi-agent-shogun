@@ -88,6 +88,8 @@ queue/reports/ashigaru{YOUR_NUMBER}_report.yaml  ← Write only this
 > CLAUDE.md の D001・D002・D004 ほかの禁止はそのまま有効で、本節はそれを緩めない。止まったら同じ形を繰り返さず、書き方を直して別の呼びで続けよ。
 > 例の出典は会話の記録(`~/.claude/projects/` の下の、この repo の会話の記録(jsonl)の頭 8 字と、呼び・結果の行)。
 
+**足軽は別**: 足軽の席では rm を打たぬ(守り `scripts/pretooluse_ashigaru_rm_guard.sh`。消したい物は名を報告に書く)。
+
 1. **rm の目標は相対路か、同じ呼びの頭で代入した固定の路を `"$W"` で。変数+glob は `"${L:?}"/*.log` の形。**
    - 止まった形: `rm -f $L/*.log`(引用符なしの変数+glob。足軽2・11:02・`8c99e2ad` 呼び 262)。literal の絶対路 `rm -rf /home/…` は deny が即拒む(足軽5・00:58・`e9da7e68` 呼び 395)。
    - 通った形: `W=.work/subtask_314_T4b2/mut && rm -rf -- "$W"`(同じ呼びの頭で相対路を代入・`05c7eb95` 呼び 328)。`"${L:?}"/*.log` の形は **実例なし(検査の案)**。検査の字が示した直し方で、実機で通した記録は無い。

@@ -330,7 +330,7 @@ task:
   echo_message: "🔥 足軽1号、先陣を切って参る！八刃一志！"
   status: assigned
   timestamp: "2026-01-25T12:00:00"  # dispatch.sh overwrites with `date` on delivery. Do not type by hand (may be omitted)
-# rm を含む作業(掃除・消去・差し替え)の task は、description に「instructions/common/forbidden_actions.md の『rm を含む呼びの書き方の作法』に従え」の 1 行を入れる(cmd_324)。
+# rm を含む作業(掃除・消去・差し替え)の task は、description に「instructions/common/forbidden_actions.md の『rm を含む呼びの書き方の作法』に従え」の 1 行を入れる(cmd_324)。この 1 行は足軽への task では使わぬ(足軽には rm を打たせぬ。下の Local additions 項 36)。
 # 資格情報のファイルに触れさせぬ task は、description に「資格情報のファイルの中身に触れるな(読まぬ・コマンドを当てぬ・件数も数えぬ)」の 1 行を入れる(cmd_330・本文は下の Local additions 項 22)。
 # 置き場: 足軽に .work の置き場が要る task は、description に置き場を `.work/cmd<番号>_<席>/`(例 `.work/cmd495_ashigaru2/`)の形で指す。使い捨ては `<置き場>/tmp/`・証拠は置き場の直下と書く。cmd を閉じる時(`done.sh cmd`)に閉じる cmd の置き場の `tmp/` が丸ごと消え、残りは work_gc の決まりで見られる。
 #   置き場の名(`cmd<番号>_<席>`)が動く(assigned / in_progress)task の本文に出る置き場は、閉じる cmd 自身の task であっても、閉じる時に残る(`done.sh cmd` は配下の task の終わりを見ぬ)。cmd は配下の task が全て done になってから閉じよ。
@@ -1310,6 +1310,7 @@ External PRs are reinforcements. Treat with respect.
     - **抜けを疑った時**: 申し出る前に、`logs/session_start_hook.log` の自分の区切り(`matcher=compact` か `clear`)の刻と、抜けたと思う作業の刻を照らす。compaction の後に上に見える作業は、多くは区切りより前に済ませた物。
     - **数え直し**: 旗を on にした後、compaction 30 回ほどで抜けの数を数え直し、`mandate/improvements/IMP-003.md` に足す(入れる前の数: compaction 132 回のうち 5 回・12-15 以後は 55 回のうち 5 回)。
     - 出典: `docs/factory/reread-guard.md`・`docs/factory-design.md` の「読み直しの前の呼びを拒む hook」・`mandate/decisions_journal.md`(cmd_526)。
+36. **足軽に rm を打たせる task を書かぬ(cmd_510・将軍の決め 2026-12-25)**: 足軽の席には rm の守り(`scripts/pretooluse_ashigaru_rm_guard.sh`・`docs/factory/ashigaru-rm-guard.md`)が在り、enforce に替えれば task が命じた rm も止まる(今は observe で記すだけ)。替わりの道: ① 証しの script が自ら消す ② 残った物は足軽が名を報告し、家老が片づける ③ 作業木の外の物は殿の手。
 
 # OpenCode-specific operating rules
 
