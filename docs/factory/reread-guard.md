@@ -98,6 +98,8 @@ in a throwaway seat, never in a seat that is at work, and see that:
 The env `REREAD_GUARD` and `REREAD_GUARD_DIR`, set only for the throwaway process, keep the file flag off and the marks
 apart from the real ones. Close the throwaway seat with `/exit`.
 
+Set `IDLE_FLAG_DIR` to a scratch directory and `SHOGUN_SECRETS_FILE` to a path that does not exist as well. A throwaway seat that carries the name of a real seat would otherwise remove or place the idle flag of that seat, and could send a notification.
+
 ## Recount after it is on
 
 About 30 compactions of the guarded seat after the flag is turned on, count again, from the session records, the
