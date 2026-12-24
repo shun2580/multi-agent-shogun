@@ -46,6 +46,14 @@ print([i for i in L.lex("(( a > b ))") if i == ("op", "(")])'
     [ "${lines[1]}" = "[('op', '('), ('op', '(')]" ]
 }
 
+@test "lex: by default any shell on the heredoc line makes its body shell text, heredoc_owner_only asks the reader" {
+    py 'for s in ("bash x; cat <<EOF\necho a\nEOF\n", "cat <<EOF | tee f | bash\necho a\nEOF\n"):
+    print([i[0] for i in L.lex(s)].count("nested"), [i[0] for i in L.lex(s, heredoc_owner_only=True)].count("nested"))'
+    [ "$status" -eq 0 ]
+    [ "${lines[0]}" = "1 0" ]
+    [ "${lines[1]}" = "1 1" ]
+}
+
 @test "lex: a quote that does not close raises Unparsable" {
     py 'try:
     L.lex("echo \"a")

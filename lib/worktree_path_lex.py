@@ -32,6 +32,9 @@ SHELLS = {"bash", "sh", "zsh", "dash", "ksh", "ash"}
 KEYWORDS = {"if", "then", "else", "elif", "while", "until", "do", "!", "{", "}", "time"}
 DECLS = {"export", "declare", "typeset", "local", "readonly"}
 ASSIGN_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)(\+?)=")
+# first words that open or close a group or a block, or re-point descriptors: see heredoc_readers()
+BLOCK_WORDS = {"{", "}", "do", "done", "then", "else", "elif", "fi", "if", "while", "until", "for", "case", "esac",
+               "select", "coproc", "function", "exec"}
 MAX_DEPTH = 8
 
 
@@ -140,12 +143,56 @@ def find_subs(body):
     return out
 
 
-def lex(s, redirects=False):
+def runs_shell(words):
+    """True when one of the words of a command is a shell or eval."""
+    for w in words:
+        t = "".join(p[1] for p in w if p[0] == "lit") if all(p[0] == "lit" for p in w) else None
+        if t is not None and (os.path.basename(t) in SHELLS or t == "eval"):
+            return True
+    return False
+
+
+def heredoc_readers(items, start, owner):
+    """The commands a heredoc can reach: items[owner], the one it is written on, and the ones a | leads to from there.
+    items[start:] is the line that opens it. None when this cannot be told (a group or a block on the line, exec, a |
+    that ends the line, no command, a command name that is not plain text): the caller then looks at the whole line."""
+    for it in items[start:]:
+        if it[0] == "op" and it[1] in ("(", ")"):
+            return None
+        if it[0] == "cmd":
+            for w in it[1]:
+                t = unq_text(w)
+                if t in BLOCK_WORDS:
+                    return None
+                if t not in ("!", "time"):
+                    break
+    readers = []
+    k = owner
+    while k < len(items) and items[k][0] == "cmd":
+        words = items[k][1]
+        name = next((w for w in words if not is_assign(w)), None)
+        if name is None or lit_text(name) is None:
+            return None
+        readers.append(words)
+        k += 1
+        while k < len(items) and items[k][0] == "redir":
+            k += 1
+        if k >= len(items) or items[k] != ("op", "|"):
+            return readers
+        k += 1
+    return None
+
+
+def lex(s, redirects=False, heredoc_owner_only=False):
     """Return items: ('cmd', [word...]) | ('op', str) | ('nested', str). A word is a list of pieces:
     ('lit', text, quoted) | ('var', name, quoted) | ('sub', text) | ('unk',).
     redirects=True (the outside-write guard) also returns ('redir', op, word) right after the command it belongs to
     (the target word of > >> >| &> &>> >& <& < <> <<<; the rm guard leaves it False and the word is dropped), and drops
-    a bare (( ... )) arithmetic command."""
+    a bare (( ... )) arithmetic command.
+    A heredoc body becomes ('nested', body) when it is shell text. By default that is when any command on the line that
+    opens it is a shell or eval. heredoc_owner_only=True (the ashigaru rm guard) asks only the command that reads the
+    heredoc and the ones it is piped into, and falls back to the default when heredoc_readers() cannot tell them or the
+    line writes into a >(...)."""
     items = []
     words = []
     redirs = []
@@ -154,6 +201,7 @@ def lex(s, redirects=False):
     hd_next = None
     pending = []
     line_start = 0
+    line_procsub = False
     i = 0
     n = len(s)
 
@@ -185,7 +233,7 @@ def lex(s, redirects=False):
             hd_next = None
             quoted = any(p[0] == "lit" and p[2] for p in w)
             delim = "".join(p[1] for p in w if p[0] == "lit")
-            pending.append((delim, strip, quoted, line_start))
+            pending.append((delim, strip, quoted, line_start, len(items)))  # len(items): where its command will be
             return
         if skip_next is not None:
             op = skip_next
@@ -291,7 +339,7 @@ def lex(s, redirects=False):
             end_cmd()
             items.append(("op", "\n"))
             i += 1
-            for delim, strip, quoted, lcs in pending:
+            for delim, strip, quoted, lcs, owner in pending:
                 body_lines = []
                 while i < n:
                     eol = s.find("\n", i)
@@ -301,21 +349,19 @@ def lex(s, redirects=False):
                         break
                     body_lines.append(line)
                 body = "\n".join(body_lines)
-                shell_sink = False
-                for it in items[lcs:]:
-                    if it[0] != "cmd":
-                        continue
-                    for w in it[1]:
-                        t = "".join(p[1] for p in w if p[0] == "lit") if all(p[0] == "lit" for p in w) else None
-                        if t is not None and (os.path.basename(t) in SHELLS or t == "eval"):
-                            shell_sink = True
-                if shell_sink:
+                readers = None
+                if heredoc_owner_only and not line_procsub:
+                    readers = heredoc_readers(items, lcs, owner)
+                if readers is None:
+                    readers = [it[1] for it in items[lcs:] if it[0] == "cmd"]
+                if any(runs_shell(words) for words in readers):
                     items.append(("nested", body))
                 elif not quoted:
                     for sub in find_subs(body):
                         items.append(("nested", sub))
             pending = []
             line_start = len(items)
+            line_procsub = False
             continue
         if c == ";":
             end_cmd()
@@ -366,6 +412,8 @@ def lex(s, redirects=False):
             elif pieces is not None:
                 flush_word()
             if i + 1 < n and s[i + 1] == "(":
+                if c == ">":
+                    line_procsub = True
                 j = match_close(s, i + 1, "(", ")")
                 addpiece(("sub", s[i + 2:j]), False)
                 i = j + 1
@@ -640,7 +688,7 @@ def sub_texts(word):
     return [p[1] for p in word if p[0] == "sub"]
 
 
-def analyze(text, st, run_cmd, depth=0, on_redir=None, follow_nested=True, walk_subs=False):
+def analyze(text, st, run_cmd, depth=0, on_redir=None, follow_nested=True, walk_subs=False, heredoc_owner_only=False):
     """Walk a command string: operators, ( ) groups, pipes (a pipeline stage cannot change the cwd or the variables
     of the caller), do/then/case blocks (what they set is unknown afterwards) and, when follow_nested, heredoc
     bodies that a shell runs. run_cmd(words, st, prev_op, depth) judges one simple command and returns a list
@@ -648,17 +696,19 @@ def analyze(text, st, run_cmd, depth=0, on_redir=None, follow_nested=True, walk_
     walk_subs=True (the outside-write guard) also walks the commands inside $(...), `...`, <(...) and >(...) of every
     word and redirection target, on a copy of the state (a substitution runs in a subshell), with the same run_cmd and
     on_redir; the rm guard leaves it False because its run_cmd already walks the substitutions of its words itself.
+    heredoc_owner_only is handed to every lex, also of nested texts (see lex).
     The variable named in depth: more than MAX_DEPTH levels of nesting raise Unparsable."""
     if depth > MAX_DEPTH:
         raise Unparsable("depth")
-    items = lex(text, redirects=on_redir is not None)
+    items = lex(text, redirects=on_redir is not None, heredoc_owner_only=heredoc_owner_only)
     out = []
 
     def walk(word, base):
         res = []
         if walk_subs:
             for sub in sub_texts(word):
-                res += analyze(sub, base.copy(), run_cmd, depth + 1, on_redir, follow_nested, walk_subs)
+                res += analyze(sub, base.copy(), run_cmd, depth + 1, on_redir, follow_nested, walk_subs,
+                               heredoc_owner_only)
         return res
 
     stack = []
@@ -678,7 +728,8 @@ def analyze(text, st, run_cmd, depth=0, on_redir=None, follow_nested=True, walk_
             continue
         if it[0] == "nested":
             if follow_nested:
-                out += analyze(it[1], st.copy(), run_cmd, depth + 1, on_redir, follow_nested, walk_subs)
+                out += analyze(it[1], st.copy(), run_cmd, depth + 1, on_redir, follow_nested, walk_subs,
+                               heredoc_owner_only)
             continue
         if it[0] == "redir":
             out += walk(it[2], last_st)

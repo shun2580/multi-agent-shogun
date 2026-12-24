@@ -296,8 +296,9 @@ def run_cmd(words, st, ctx, prev_op, depth):
 def analyze(text, st, ctx, depth=0):
     # walk_subs: the commands inside $(...), `...`, <(...) and >(...) of every word and of every redirection target are
     # judged like the top level; on_redir is given so that a redirection target such as >(rm x) is walked.
+    # heredoc_owner_only: a heredoc body is shell text only when its reader is a shell, not any shell on the line.
     return lexlib.analyze(text, st, lambda words, s, prev_op, d: run_cmd(words, s, ctx, prev_op, d), depth,
-                          on_redir=lambda op, word, s: [], walk_subs=True)
+                          on_redir=lambda op, word, s: [], walk_subs=True, heredoc_owner_only=True)
 
 
 def main():

@@ -15,6 +15,10 @@ scripts, their flags and their tests are separate; only the lexer `lib/worktree_
   `SEAT-UNKNOWN` line is logged. A wrong guess must never stop a karo call.
 - Forms seen: a plain rm, rm joined by `;` `&&` `||` `|`, wrapped by `sudo`/`env`/`command`/`nice`/`timeout`,
   `bash -c '…'`, `eval '…'`, `xargs rm`, `find -exec rm`, a heredoc body run by a shell, `$(…)` inside another command.
+- A heredoc body is read as shell text only when the command that reads it, or a command it is piped into, is a shell or
+  `eval`; a shell elsewhere on the same line does not count. When the reader cannot be told (a group or a block on the
+  line, `exec`, a pipe that ends the line, a command name held in a variable, a `>(…)`), the whole line is looked at, as
+  the two other guards that share the lexer still always do.
 - Passed: a call without rm, and an rm that only stands inside a string (`echo "rm -rf /"`, `grep "rm -rf" f`).
 - **`git rm` is passed (decision).** It edits the tracked tree and is recoverable from git; the guard is aimed at the
   habit of deleting a temporary file, which `git rm` is not. If a task must not touch tracked files, say so in the task.
@@ -43,6 +47,12 @@ The path can be replaced with `ASHIGARU_RM_GUARD_LOG` (tests do).
 2. After the ashigaru have worked for a while, karo reads `logs/ashigaru_rm_guard.log`. Every `WOULD-DENY` must be a
    real rm typed from an ashigaru seat. If a call that has no rm in it was logged, or a seat other than an
    ashigaru was logged, do not switch: fix the guard first. Count of mistaken hits must be 0.
+   - A call that `bash -n` rejects as a syntax error is not counted as a mistaken hit. It is counted separately, and
+     the word to the owner before switching gives both numbers.
+   - Conditions for switching: the heredoc reading above is merged into `main`; a replay of the recorded calls since
+     2026-12-08 shows no heredoc of another command read as shell text and no missed rm; and the live log of the next 2
+     to 3 days (only days on which the fleet is running) shows no such hit either. Even then karo does not switch: it
+     raises it to the shogun first, and the flag is changed only after the owner has been told.
 3. karo sets `features.ashigaru_rm_guard_mode: enforce` in `config/settings.yaml`. It is read at each call; no restart.
 4. To go back, set it to `observe` or `off` (one line). Nothing else needs to change.
 

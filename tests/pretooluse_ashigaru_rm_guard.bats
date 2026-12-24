@@ -275,6 +275,59 @@ assert_observed() {
     [ "$status" -eq 0 ]
 }
 
+# ───────────────────────── who reads a heredoc ─────────────────────────
+#
+# A heredoc body is shell text only when the command that reads it, or a command it is piped into, is a shell. A shell
+# somewhere else on the same line does not count. When the reader cannot be told, the whole line is looked at.
+
+@test "heredoc: a shell elsewhere on the line does not turn a python body into shell text" {
+    assert_allowed "$(cat <<'CMD'
+bash scripts/report_skeleton.sh a b > f && python3 -I - <<'EOF'
+summary = "commit 0, rm 0"
+quote = '\''
+EOF
+CMD
+)"
+}
+
+@test "heredoc: a written text with an rm line passes when the shell on the line does not read it" {
+    assert_allowed $'bash s.sh; cat > f <<\'EOF\'\nrm -f a\nEOF'
+    assert_allowed $'cat <<\'EOF\' > f; bash s.sh\nrm -f a\nEOF'
+    assert_allowed $'cat <<\'EOF\' | grep a && bash s.sh\nrm -f a\nEOF'
+}
+
+@test "heredoc: the narrow reading also holds inside bash -c, \$(...) and an outer heredoc" {
+    assert_allowed "$(cat <<'CMD'
+bash -c 'bash s.sh; cat > f <<EOF
+rm -f a
+EOF
+'
+CMD
+)"
+    assert_allowed $'echo $(bash s.sh; cat <<\'EOF\'\nrm -f a\nEOF\n)'
+    assert_allowed $'bash <<\'OUT\'\nbash s.sh; cat > f <<\'IN\'\nrm -f a\nIN\nOUT'
+}
+
+@test "heredoc: still denied when a shell reads it, directly or through pipes" {
+    assert_denied $'cat <<EOF | bash\nrm x\nEOF'
+    assert_denied $'cat <<EOF | tee f | bash\nrm x\nEOF'
+    assert_denied $'cat <<EOF 2>/dev/null | sudo bash -s\nrm x\nEOF'
+    assert_denied $'bash s.sh; bash <<EOF\nrm x\nEOF'
+    assert_denied $'cat <<A; bash <<B\ntext\nA\nrm x\nB'
+}
+
+@test "heredoc: the whole line is looked at when the reader cannot be told" {
+    assert_denied $'while read -r l; do bash -c "$l"; done <<EOF\nrm x\nEOF'
+    assert_denied $'{ cat <<EOF; } | bash\nrm x\nEOF'
+    assert_denied $'(cat <<EOF) | sh\nrm x\nEOF'
+    assert_denied $'if true; then cat <<EOF; fi | bash\nrm x\nEOF'
+    assert_denied $'cat <<EOF | while read -r l; do bash -c "$l"; done\nrm x\nEOF'
+    assert_denied $'exec 3<<EOF; bash <&3\nrm x\nEOF'
+    assert_denied $'bash s.sh; cat <<EOF |\nrm x\nEOF\nbash'
+    assert_denied $'B=/bin/bash; $B <<EOF\nrm x\nEOF'
+    assert_denied $'bash s.sh; cat <<EOF > >(cat)\nrm x\nEOF'
+}
+
 # ───────────────────────── the checker itself breaks ─────────────────────────
 
 @test "checker broken: enforce refuses a call with the word rm, passes one without" {
