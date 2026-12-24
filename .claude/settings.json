@@ -109,6 +109,27 @@
             "timeout": 5
           }
         ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"${CLAUDE_PROJECT_DIR}\"/scripts/pretooluse_reread_guard.sh pre || exit 0",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "Read",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"${CLAUDE_PROJECT_DIR}\"/scripts/pretooluse_reread_guard.sh post || exit 0",
+            "timeout": 5
+          }
+        ]
       }
     ]
   },

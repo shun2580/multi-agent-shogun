@@ -54,11 +54,25 @@ mkdir -p "$LOG_DIR" || true
 echo "[$(date -Iseconds)] $AGENT_ID session_start_hook fired matcher=${MATCHER}" \
     >> "$LOG_DIR/session_start_hook.log" || true
 
+# cmd_526: compaction / clear の後、旗 features.reread_guard に在る席へ読み直しの印を置く。
+# 席と旗の判じは guard の側。置けなくても下の字はそのまま出す。
+if [ "$MATCHER" = "compact" ] || [ "$MATCHER" = "clear" ]; then
+    printf '%s' "${HOOK_INPUT:-}" \
+        | timeout 4 bash "$(dirname "$0")/pretooluse_reread_guard.sh" mark >/dev/null 2>&1 || true
+fi
+
+# cmd_526: compaction の時だけ、区切りの時刻の 1 行を足す(旗に依らぬ)。上に持ち越された作業を
+# compaction の後の物と読み違えぬため。
+COMPACT_NOTE=""
+if [ "$MATCHER" = "compact" ]; then
+    COMPACT_NOTE=$'\n'"この区切り(compaction)は $(date '+%Y-%m-%d %H:%M:%S') に起きた。上に見える作業は、それより前に済ませた物。"
+fi
+
 case "$AGENT_ID" in
     shogun|karo|gunshi)
         # command-layer agents: full Session Start (Step 1-5)
         cat <<EOF
-**CRITICAL: Session Start 手順を最優先で実行せよ**
+**CRITICAL: Session Start 手順を最優先で実行せよ**${COMPACT_NOTE}
 
 貴殿は **${AGENT_ID}** である。tmux pane から確定的に読み出した事実であり、推測不要。
 
