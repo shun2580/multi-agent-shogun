@@ -278,7 +278,7 @@ The rules of this section name no product and no package. What a product ships i
 | Condition | Read from |
 | --- | --- |
 | The main-flow value is `auto` today (4.4) | `scripts/factory/main_flow.py`; `manual`, `none`, `missing` and `unreadable` are out of scope |
-| The product does not deploy to production | `product_traits` of `scripts/factory/dark-rules.yaml`; a product without a row there is out of scope |
+| The product does not deploy to production | `product_traits` of `scripts/factory/dark-rules.yaml`; a product without a row there is out of scope. A product with a row that is not listed in `products` of the same file is read for dependency updates only: nothing else of it is merged unattended, and a pull request of tests or documents is judged as before |
 | The standing approval contract of the product carries `approved` (7.2) | GitHub |
 | The switch `dependencies.enabled` of `dark-rules.yaml` is on, and there is no stop file | 7.5 |
 
@@ -286,7 +286,7 @@ The rules of this section name no product and no package. What a product ships i
 
 - Only lock files and the version text of their version files are changed (`composer.json` and `composer.lock`, `package.json` and `package-lock.json`, `go.mod` and `go.sum`); each file is modified, not added, removed or renamed. The lock files that a standing approval can list are `composer.lock`, `go.mod`, `go.sum` and `package-lock.json`, so a change of `composer.json` or `package.json` needs the owner's own approval.
 - No package is added or removed, none changes its section, and a package whose version stays is the same entry. Every raised package goes up by a patch or minor step (for `0.x` a patch only) between versions written `N.N.N`, and keeps where it comes from, its type, its autoload, bin and install-script marks. A file that cannot be parsed or that writes a key twice is out of scope.
-- **It is a fix of an advisory.** At least one advisory of the base commit is gone, none is added, and every raised package is one that had a gone advisory or one that such a package requires in the lock file of the head (Go: only the former, as `go.mod` and `go.sum` do not say who requires whom). An advisory counts as gone only when every copy of the package has lost it (npm), and it is counted per lock file: one that stays in another lock file does not stop the fix. Advisories that are only in GitHub's list are not counted: what the audit of the product cannot see is not a fix here.
+- **It is a fix of an advisory.** At least one advisory of the base commit is gone, none is added, and every raised package is one that had a gone advisory or one that such a package requires in the lock file of the head (Go: only the former, as `go.mod` and `go.sum` do not say who requires whom). An advisory counts as gone only when every copy of the package has lost it (npm), and it is counted per lock file: one that stays in another lock file does not stop the fix. Advisories that are only in GitHub's list are not counted: what the audit of the product cannot see is not a fix here. For Go the audit runs `govulncheck` twice, the usual scan and a scan of the modules (the usual one can miss a module that only a test file of the same package imports), and joins the pairs; only the usual scan decides whether a pair fails the check, and a scan that cannot be run or read fails the audit. Both sides are audited this way.
 - **Every raised package is outside the finished product** (class A, below). One package of another class puts the whole pull request out of scope.
 
 A version update that fixes no advisory is never merged unattended.
@@ -301,7 +301,7 @@ A version update that fixes no advisory is never merged unattended.
 
 Each run also shows that its own measurement works (a file the build must read is seen as read; a difference is seen as a difference). A control that does not hold, or a check that removes no file, makes the answer `owner`.
 
-The answer of the job is one line of its log. The job is green also when the answer is `owner`, so that the owner can still approve and merge. The reasons are written as codes in that line.
+The answer of the job is one line of its log. The job is green also when the answer is `owner`, so that the owner can still approve and merge. The reasons are written as codes in that line; when a control of the measurement did not hold, the codes of the packages are kept and `controls_failed` is added, so that they can be looked at later (7.7).
 
 ### 7.2 Approval
 
@@ -353,6 +353,8 @@ While the main branch is red, an unattended dependency merge happens only when t
 | After the merge (watch) | The same reading, and every red pair is in `before` minus `fixed` | Switches the unattended merge off: a fixed advisory that is still red, a newly published one, another red check, or a log that cannot be read |
 
 A product can name lock files in the line `DEVELOPMENT_NOT_FAILING` of its `audit-dependencies.sh` (empty by default): there, an advisory of a development-only package does not fail the audit. It is still listed in `advisory-pairs:`, so a fix of it still counts as a fix.
+
+A product can name directories of test data in the line `UNLOCKED_TEST_DATA` of the same script (empty by default): under them, a `composer.json` or `package.json` with no lock file beside it is not audited. Everything else is audited as before. An entry that is the root, holds `..`, starts with `/` or is empty, that does not exist, or under which nothing is left out fails the audit; the number left out is printed for each directory.
 
 A main branch that is green is not read this way. An unattended merge of tests and documents is not affected by this table: the judge reads the checks of its head only.
 
