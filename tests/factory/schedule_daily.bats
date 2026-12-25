@@ -104,6 +104,17 @@ EOF
 teardown() {
     cd "$REPO" || return 0
     if [ -n "${BASE:-}" ] && [ -d "$BASE" ]; then
+        # a test that failed half way leaves its loops: wait for everything it started, whatever its name.
+        # The loop clears its stop file when it starts, so a stop written before that is lost: write it again each second.
+        for pid in $(jobs -p); do
+            for _ in $(seq 1 10); do
+                case "$(ps -o stat= -p "$pid" 2>/dev/null)" in ''|Z*) break ;; esac
+                if [ -n "${SCHEDULE_DAILY_STATE:-}" ] && [ -d "$SCHEDULE_DAILY_STATE" ]; then
+                    printf 'stop\n' > "$SCHEDULE_DAILY_STATE/stop" 2>/dev/null || true
+                fi
+                sleep 1
+            done
+        done
         rm -rf -- "${BASE:?}"
     fi
 }
