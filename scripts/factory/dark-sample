@@ -7,6 +7,7 @@ Usage: dark-sample result <project> <n> ok|ng <message id>
        dark-sample audit <project>
        dark-sample verify <project>
        dark-sample watch <project>
+       dark-sample product <project>
 
   result    record the answer for a sampled, unread entry (never rewritten).
             'ng' cuts the flag.
@@ -22,19 +23,29 @@ Usage: dark-sample result <project> <n> ok|ng <message id>
             removed here. Refused unless the rules file is the tracked one in
             HEAD. No label is added (GitHub is only read).
   audit     look for a pull request merged by the app that the ledger lacks
-            (merged after 'audit_since'). One found cuts the flag. Refused
-            unless the rules file is the tracked one in HEAD.
+            (merged after 'audit_since'). One found cuts the flag. A read that
+            fails is told as ERROR, also when something else was found. An entry
+            of the project recorded by 'adopt' has no record of a passing judge;
+            it is listed ('no-record:'), changes no exit status and cuts nothing
+            ('adopt' has cut the flag). Refused unless the rules file is the
+            tracked one in HEAD.
   verify    recompute the sampling from the merge_sha values of the ledger and
             compare. Writes nothing.
   watch     look at the default branch after the dependency merges (category
-            'deps_only') of the last 24 hours: the 'ci' and 'security' check runs
-            of the CI app on the merge commit and on every commit that came after
-            it on the first-parent line. One that did not succeed, or anything
-            that cannot be read, cuts the flag. A run that is not finished (or
+            'deps_only') of the last 24 hours, and after every older one that
+            never got a verdict: the 'ci' and 'security' check runs of the CI app
+            on the merge commit and on every commit that came after it on the
+            first-parent line (for an older one: those committed within 24 hours
+            of the merge). One that did not succeed, or anything that cannot be
+            read, cuts the flag. A run that is not finished (or
             not there yet) less than 2 hours after it started (after the commit)
             is 'pending': exit 1, the flag is not cut. dark-merge does the same
-            look, for every project, before the judge is asked. Refused unless
-            the rules file is the tracked one in HEAD. GitHub is only read.
+            look, for every project, before the judge is asked. A verdict (clean,
+            or red with the flag cut) is noted in .work/dark/watched; 'pending' and
+            'unreadable' are no verdict. Refused unless the rules file is the
+            tracked one in HEAD. GitHub is only read.
+  product   exit 0 when the registry lists the project as a factory one, 3 when
+            it does not, 1 when the registry cannot be read. Writes nothing.
 
 The ledger is mandate/dark_ledger.yaml. An entry of record version 2 has
 'record_version', 'category' (the name of a category of the rules, see
@@ -111,6 +122,8 @@ REGISTRY_PATH = os.path.join(ROOT, "config", "projects.yaml")
 LEDGER_PATH = os.path.join(ROOT, "mandate", "dark_ledger.yaml")
 WORK_DIR = os.path.join(ROOT, ".work", "dark")
 STOP_PATH = os.path.join(WORK_DIR, "STOP")
+# one line "<project> <merge_sha> <verdict>" for each dependency merge the watch gave a verdict on
+WATCHED_PATH = os.path.join(WORK_DIR, "watched")
 LOCK_PATH = os.path.join(WORK_DIR, "lock")
 
 PROJECT_ID_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._-]*")
@@ -127,10 +140,12 @@ OFFSET_TIME_RE = re.compile(
 )
 
 RULES_KEYS = {"version", "enabled", "audit_since", "daily_merge_limit", "reviewer",
-              "ci_app_id", "required_checks", "product_traits", "products", "categories"}
+              "ci_app_id", "required_checks", "dependencies", "product_traits", "products", "categories"}
+# read here only so that both readers refuse the same files
+DEPENDENCIES_KEYS = {"enabled", "cooldown_days", "class_check"}
 PRODUCT_KEYS = {"allow", "deny_paths", "deny_names", "deny_dirs"}
 # only to name candidate categories (dark_category.py); it never allows a path
-OPTIONAL_PRODUCT_KEYS = {"candidate_paths", "dependencies"}
+OPTIONAL_PRODUCT_KEYS = {"candidate_paths"}
 # judged by dark-judge (G4); read here only so that both readers refuse the same files
 TRAIT_KEYS = {"deploy_on_merge", "required_checks_run_tests"}
 ENTRY_KEYS = ("n", "project", "pr", "issue", "head_sha", "merge_sha", "merged_at",
@@ -267,7 +282,7 @@ def is_text_list(value):
 
 def check_allow(rule):
     need(isinstance(rule, dict), "allow entry")
-    need(rule.get("kind") in ("test", "doc", "dep"), "allow kind")
+    need(rule.get("kind") in ("test", "doc"), "allow kind")
     if set(rule) == {"kind", "path"}:
         need(isinstance(rule["path"], str) and rule["path"], "allow path")
         return
@@ -296,6 +311,12 @@ def check_rules(rules):
         need(isinstance(check, dict) and set(check) == {"context", "integration_id"}, "required check")
         need(isinstance(check["context"], str) and check["context"], "required check context")
         need(type(check["integration_id"]) is int, "required check integration_id")
+    dependencies = rules["dependencies"]
+    need(isinstance(dependencies, dict) and set(dependencies) == DEPENDENCIES_KEYS, "dependencies")
+    need(type(dependencies["enabled"]) is bool, "dependencies enabled")
+    need(type(dependencies["cooldown_days"]) is int and dependencies["cooldown_days"] > 0,
+         "dependencies cooldown_days")
+    need(isinstance(dependencies["class_check"], str) and dependencies["class_check"], "dependencies class_check")
     traits = rules["product_traits"]
     need(isinstance(traits, dict), "product_traits")
     for entry in traits.values():
@@ -764,8 +785,12 @@ def merged_candidates(registry, since, entries):
     raise Unreadable("more than %d pages of closed pull requests" % MAX_PAGES)
 
 
-def audit(registry, rules, entries):
-    """Return the numbers merged by the app that the ledger lacks."""
+def audit(registry, rules, entries, unread=None):
+    """Return the numbers merged by the app that the ledger lacks.
+
+    Raise Unreadable when a read failed and nothing was found. When something was found
+    and another read failed, the failure is appended to 'unread' (when given).
+    """
     since = parse_time(rules["audit_since"], OFFSET_TIME_RE) if rules["audit_since"] else None
     found, failure = [], None
     for number in merged_candidates(registry, since, entries):
@@ -782,8 +807,11 @@ def audit(registry, rules, entries):
         if merger["login"] == registry["app_login"]:
             found.append(number)
     # what was found counts even if another read failed
-    if failure is not None and not found:
-        raise failure
+    if failure is not None:
+        if not found:
+            raise failure
+        if unread is not None:
+            unread.append(str(failure))
     return found
 
 
@@ -798,11 +826,50 @@ def now_utc():
     return datetime.datetime.now(datetime.timezone.utc)
 
 
-def recent_dependency_entries(entries, project_id, now):
-    since = now - datetime.timedelta(hours=WATCH_HOURS)
+def read_watched():
+    """(project, merge_sha) of the merges that already got a verdict.
+
+    A file that is missing or cannot be read, and a line of another form, count as no
+    verdict: the merge is looked at again.
+    """
+    try:
+        lines = read_regular(WATCHED_PATH, "the watched list").decode("ascii").split("\n")
+    except (Unreadable, UnicodeError):
+        return set()
+    found = set()
+    for line in lines[:-1]:  # what follows the last newline is a line cut short
+        fields = line.split(" ")
+        if len(fields) == 3 and is_sha(fields[1]) and fields[2] in ("clean", "red"):
+            found.add((fields[0], fields[1]))
+    return found
+
+
+def note_watched(verdicts):
+    """Append the verdicts (project, merge_sha, verdict). Return False when that failed."""
+    if not verdicts:
+        return True
+    text = "".join("%s %s %s\n" % item for item in verdicts)
+    try:
+        flags = os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK
+        descriptor = os.open(WATCHED_PATH, flags, 0o644)
+        with os.fdopen(descriptor, "a", encoding="ascii") as handle:
+            handle.write(text)
+    except OSError:
+        return False
+    return True
+
+
+def watch_window_start(now):
+    return now - datetime.timedelta(hours=WATCH_HOURS)
+
+
+def due_dependency_entries(entries, project_id, now, watched):
+    """The dependency merges of the last 24 hours, and the older ones that never got a verdict."""
+    since = watch_window_start(now)
     return [e for e in entries
             if e["project"] == project_id and entry_category(e) == DEPS_CATEGORY
-            and parse_time(e["merged_at"], GITHUB_TIME_RE) >= since]
+            and (parse_time(e["merged_at"], GITHUB_TIME_RE) >= since
+                 or (project_id, e["merge_sha"]) not in watched)]
 
 
 def read_pages(registry, tail, key, total_key):
@@ -875,8 +942,8 @@ def runs_named(runs, name, ci_app_id):
 def require_green_head(registry, ci_app_id):
     """Before a dependency merge: the newest run of each watched check on the default branch is a success.
 
-    The age of the head does not matter: 'watch' looks only at the merges of the last 24 hours,
-    and the next dependency merge comes after them. Raise Stopped on anything else, also on what
+    The age of the head does not matter: 'watch' drops a merge it has judged after 24 hours,
+    and the next dependency merge comes after that. Raise Stopped on anything else, also on what
     cannot be read. No flag is cut: once the branch is green again a later run goes on.
     """
     try:
@@ -929,7 +996,13 @@ def watch_entry(registry, ci_app_id, entry, now):
     failed, pending, unread = [], [], None
     try:
         merged_at = parse_time(entry["merged_at"], GITHUB_TIME_RE)
+        # a merge looked at only now that it is old: what came in its 24 hours, not all that followed
+        until = None
+        if merged_at < watch_window_start(now):
+            until = merged_at + datetime.timedelta(hours=WATCH_HOURS)
         for sha, committed in commits_after(registry, entry["merge_sha"], merged_at):
+            if until is not None and committed > until:
+                continue
             try:
                 found, waiting = judge_commit(registry, ci_app_id, sha, committed, now)
             except Unreadable as error:  # keep looking: a red one says more
@@ -949,28 +1022,31 @@ def watch_entry(registry, ci_app_id, entry, now):
 
 
 def watch(rules, entries, project_ids, write=True):
-    """Look after the recent dependency merges of those projects; cut the flag on red or unreadable.
+    """Look after the due dependency merges of those projects; cut the flag on red or unreadable.
 
     Return (verdict, how many entries were looked at, notice lines). The verdict is 'clean',
     'pending' or 'bad'. With write False nothing is written. The caller holds the lock.
     """
     now = now_utc()
     looked, notices, bad, waiting = 0, [], [], False
+    watched, clean, red = read_watched(), [], []
     for project_id in project_ids:
-        recent = recent_dependency_entries(entries, project_id, now)
-        if not recent:
+        due = due_dependency_entries(entries, project_id, now, watched)
+        if not due:
             continue
-        looked += len(recent)
+        looked += len(due)
         try:
             registry, problem = load_registry(project_id), None
         except Unreadable as error:
             registry, problem = None, str(error)
-        for entry in recent:
+        for entry in due:
             if registry is None:
                 state, why, url = "unreadable", problem, ""
             else:
                 state, why = watch_entry(registry, rules["ci_app_id"], entry, now)
                 url = pr_url(registry, entry["pr"])
+            if state in ("clean", "red") and (project_id, entry["merge_sha"]) not in watched:
+                (clean if state == "clean" else red).append((project_id, entry["merge_sha"], state))
             if state == "clean":
                 continue
             notices.append(one_line("watch: %s PR #%d %s %s: %s" % (project_id, entry["pr"], url, state, why)))
@@ -978,15 +1054,19 @@ def watch(rules, entries, project_ids, write=True):
                 waiting = True
             else:
                 bad.append("%s PR #%d %s (%s)" % (project_id, entry["pr"], state, why))
-    if not bad:
-        return ("pending" if waiting else "clean"), looked, notices
-    if not write:
-        notices.append("stop: dry run, the stop file was not written")
-    elif cut_flag("watch: after a dependency merge: %s" % ", ".join(bad)):
-        notices.append("stop: the flag was cut by the watch after a dependency merge")
-    else:
-        notices.append("stop: COULD NOT write the stop file")
-    return "bad", looked, notices
+    verdict = ("pending" if waiting else "clean") if not bad else "bad"
+    if bad:
+        if not write:
+            notices.append("stop: dry run, the stop file was not written")
+        elif cut_flag("watch: after a dependency merge: %s" % ", ".join(bad)):
+            notices.append("stop: the flag was cut by the watch after a dependency merge")
+        else:
+            notices.append("stop: COULD NOT write the stop file")
+            red = []  # not done: the stop is not in place, so the next look must see it again
+    # after the stop: a red merge is noted as judged only once the flag is cut
+    if write and not note_watched(clean + red):
+        notices.append("watch: could not write .work/dark/watched; these merges are looked at again")
+    return verdict, looked, notices
 
 
 # --- sampling ----------------------------------------------------------------
@@ -1173,15 +1253,24 @@ def command_audit(project_id):
     # a 'clean' must not come from an 'audit_since' moved in the work tree only
     require_committed_rules(data)
     with take_lock():
-        found = audit(registry, rules, read_ledger())
-        if not found:
-            print("audit: %s clean" % project_id)
-            return 0
-        cut = cut_flag("audit: %s merged by the app, not in the ledger: %s"
-                       % (project_id, ", ".join("#%d" % n for n in found)))
+        entries, unread = read_ledger(), []
+        found = audit(registry, rules, entries, unread)
+        # recorded after the fact: nothing judged these merges
+        adopted = [e["pr"] for e in entries if e["project"] == project_id and "adopted" in e]
+        if found:
+            cut = cut_flag("audit: %s merged by the app, not in the ledger: %s"
+                           % (project_id, ", ".join("#%d" % n for n in found)))
+    for number in adopted:
+        print("no-record: %s PR #%d %s was merged by the app with no record of a passing judge "
+              "(recorded after the fact)" % (project_id, number, pr_url(registry, number)))
+    if not found:
+        print("audit: %s clean" % project_id)
+        return 0
     for number in found:
         print(audit_notice(registry, number))
     print("stop: the flag was cut" if cut else "stop: COULD NOT write the stop file")
+    if unread:
+        sys.stderr.write("ERROR: not every pull request could be read: %s\n" % one_line(unread[0]))
     return 1
 
 
@@ -1194,9 +1283,22 @@ def command_watch(project_id):
     for line in notices:
         print(line)
     if verdict == "clean":
-        print("watch: %s clean (%d dependency merges in the last %d hours)" % (project_id, looked, WATCH_HOURS))
+        print("watch: %s clean (%d dependency merges of the last %d hours or with no verdict yet)"
+              % (project_id, looked, WATCH_HOURS))
         return 0
     return 1
+
+
+def command_product(project_id):
+    """Exit status only: 0 = a factory project, 3 = the registry does not list it as one."""
+    data = read_regular(REGISTRY_PATH, "the registry")
+    try:
+        projects = yaml.safe_load(data.decode("utf-8"))["projects"]
+        listed = any(isinstance(p, dict) and str(p.get("id")) == project_id and p.get("factory") is True
+                     for p in list(projects))
+    except Exception as error:
+        raise Unreadable("cannot parse the registry: %s" % one_line(error, 160))
+    return 0 if listed else 3
 
 
 def command_verify(project_id):
@@ -1224,6 +1326,8 @@ def parse_arguments(arguments):
         return lambda: command_verify(project_id)
     if command == "watch" and not rest:
         return lambda: command_watch(project_id)
+    if command == "product" and not rest:
+        return lambda: command_product(project_id)
     if command == "adopt" and len(rest) == 1 and NUMBER_RE.fullmatch(rest[0]):
         return lambda: command_adopt(project_id, int(rest[0]))
     if command == "result" and len(rest) == 3 and NUMBER_RE.fullmatch(rest[0]) \
@@ -1244,7 +1348,8 @@ def main(argv):
             "       %s adopt <project> <pr>\n"
             "       %s audit <project>\n"
             "       %s verify <project>\n"
-            "       %s watch <project>\n" % ((NAME,) * 6))
+            "       %s watch <project>\n"
+            "       %s product <project>\n" % ((NAME,) * 7))
         return 2
     try:
         return run()
