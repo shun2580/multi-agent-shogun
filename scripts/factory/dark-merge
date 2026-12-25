@@ -14,6 +14,7 @@ The order, and any doubt stops before the merge call:
   3. ask dark-judge (next to this script) once
   4. read again, right before the call: 'behind_by' of the head is 0, the rules
      file is the tracked one in HEAD with 'enabled: true' and lists the project,
+     for a dependency change also with 'dependencies: enabled: true',
      the paths the pull request changes at the judged head fit a category of the
      rules that the dark merge uses (dark_category.py; a path outside the allowed
      ones, a category that is only a candidate, no category at all: stop), for
@@ -151,6 +152,9 @@ def check_before_merge(lib, registry, answer):
                                   lambda: base.get("sha") if isinstance(base, dict) else None)
     # the watch of step 2 ends 24 hours after a merge it has judged; a red default branch holds the next dependency merge for good
     if category["category"] == lib.DEPS_CATEGORY:
+        # the judge asked the switch of the dependency updates; it may have been cut since
+        if rules["dependencies"]["enabled"] is not True:
+            raise lib.Stopped("the switch of the dependency updates is off")
         lib.require_green_head(registry, rules["ci_app_id"], answer["head_sha"])
     if lib.stop_present():
         raise lib.Stopped("the stop file is in place")

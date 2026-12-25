@@ -1872,6 +1872,7 @@ dep_ids() {
 # lock_world — pull request 14 raises a/b in composer.lock, from BASE_SHA to HEAD_SHA
 lock_world() {
     write_rules true "" deps
+    deps_switch true
     commit_rules
     dep_ids
     state "
@@ -1882,6 +1883,11 @@ s['contents'] = {'$BASE_SHA': {'composer.lock': lock('1.0.0')}, '$HEAD_SHA': {'c
     # the default branch is at the merge base and its checks passed
     state "s['head'] = '$BASE_SHA'"
     checks "$BASE_SHA" success success
+}
+
+# deps_switch <true|false> — 'dependencies: enabled' in the rules file of the work tree (not committed here)
+deps_switch() {
+    sed -i "/^dependencies:\$/,/^  cooldown_days:/s/^  enabled: .*/  enabled: $1/" "$RULES"
 }
 
 # old_dep_merge — a read dependency merge of 25 hours ago that already got its verdict: the watch does not
@@ -2407,6 +2413,44 @@ unlisted_world() {
 a test|state "s['files_pages'] = [[{'filename': 'tests/Unit/NewTest.php', 'status': 'added'}]]"
 a lock and a document|state "s['files_pages'] = [[{'filename': 'composer.lock', 'status': 'modified'}, {'filename': 'README.md', 'status': 'modified'}]]; s['pulls']['14']['changed_files'] = 2"
 no traits either|sed -i 's/^  demo: {deploy_on_merge.*/  other: {deploy_on_merge: false, required_checks_run_tests: true}/' "$RULES"; commit_rules
+EOF
+}
+
+@test "switch: a dependency merge stops when a switch is cut, or the rules are rewritten, or a stop file is placed after the judging" {
+    local name why text on="deps_switch false" commit="git add scripts/factory/dark-rules.yaml && git commit -q -m cut"
+    while IFS='|' read -r name why text; do
+        fresh
+        lock_world
+        old_dep_merge
+        hook "$(declare -f deps_switch); RULES=scripts/factory/dark-rules.yaml; $text"
+        dm
+        expect 1 stopped "$name" || return 1
+        [[ "$(field reason)" == *"$why"* ]] || { show "$name"; return 1; }
+        no_write "$name" || return 1
+    done <<EOF
+the top level switch cut and committed|the flag is off|sed -i 's/^enabled: true/enabled: false/' scripts/factory/dark-rules.yaml && $commit
+the switch of the dependency updates alone, cut and committed|the switch of the dependency updates is off|$on && $commit
+the switch of the dependency updates cut and not committed|not the committed one|$on
+cut in a commit and put back in the work tree only|not the committed one|$on && $commit && deps_switch true
+a stop file|the stop file is in place|mkdir -p .work/dark && echo stop > .work/dark/STOP
+EOF
+}
+
+@test "switch: a change of tests or documents is merged when the switch of the dependency updates alone is cut" {
+    local name files
+    while IFS='|' read -r name files; do
+        fresh
+        write_rules
+        deps_switch true
+        commit_rules
+        hook "$(declare -f deps_switch); RULES=scripts/factory/dark-rules.yaml; deps_switch false; git add scripts/factory/dark-rules.yaml && git commit -q -m cut"
+        [ -z "$files" ] || state "$files"
+        dm
+        expect 0 merged "$name" || return 1
+        [ "$(count PUT)" = 1 ] || { show "$name"; return 1; }
+    done <<'EOF'
+a test|
+a document|s['files_pages'] = [[{'filename': 'README.md', 'status': 'modified'}]]; s['pulls']['14']['changed_files'] = 1
 EOF
 }
 
