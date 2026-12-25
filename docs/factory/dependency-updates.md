@@ -360,7 +360,7 @@ A main branch that is green is not read this way. An unattended merge of tests a
 
 ### 7.5 After the merge, and how to stop it
 
-- For 24 hours, the `ci` and `security` runs on main from the merge commit on are watched (7.4). A merge that has had no verdict yet is still looked at after the 24 hours (its commits of those 24 hours).
+- For 24 hours, the `ci` and `security` runs on main from the merge commit on are watched (7.4), and they are looked at once more after the 24 hours have closed (the commits of those 24 hours), however old the merge is by then. A merge is done with only when it was found red and the switch was cut, or was found clean in a look made after the 24 hours.
 - **A merge without a record.** The factory's App can merge a pull request without going through the judge, and GitHub does not stop it (7.8). Every day the watch looks for a pull request merged by the App with no record of a passing judge, cuts the switch when it is not in the ledger, and tells the owner once per pull request. The daily call needs `features.dark_watch` on (`docs/factory/schedule-daily.md`).
 - The ledger records the category `deps_only` and the raised packages with their versions.
 - The first 3 merges of this category in a product are all read by the reader of the samples. After that it joins the normal sampling of one in ten.
