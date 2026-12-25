@@ -10,7 +10,8 @@ development part, a low severity) turns nothing red. This look names all of them
 What it does: read the head of the default branch through gh-factory (GET only), take the newest finished run of
 each job of the CI whose name starts with 'dependencies (', and read in its log the one line
 'advisory-pairs: {"schema":1,"head":[[lock,package,id,severity,red]],"refused":[...]}' that the audit writes.
-No audit is run here and no other host is asked.
+No audit is run here and no other host is asked. When that newest finished run of one job ended neither in
+success nor in failure (timed out, cancelled, skipped, ...), the whole read failed: no older run stands in.
 
 Every pair that is left is printed. The karo gets one inbox message a day per product that names them; a read
 that fails is told the same way, once a day, and is never taken as "nothing left". Nothing is told for a
@@ -104,7 +105,7 @@ def read_left(lib, project_id):
         return None, "no job of the dependencies on %s" % sha[:8]
     newest = {}
     for run in named:
-        if run.get("status") != "completed" or run.get("conclusion") not in ("success", "failure"):
+        if run.get("status") != "completed":
             continue
         if type(run.get("id")) is not int:
             raise lib.Unreadable("a job of the dependencies has no id")
@@ -115,6 +116,9 @@ def read_left(lib, project_id):
     pairs, refused = set(), 0
     for name in sorted(newest):
         run = newest[name]
+        # an older run is not read in its place: the list of the advisories changes from day to day
+        if run.get("conclusion") not in ("success", "failure"):
+            raise lib.Unreadable("job %d of the dependencies ended as %s" % (run["id"], run.get("conclusion")))
         log = lib.read_job_log(registry, run["id"])
         if run["conclusion"] == "success" and lib.dep_update.PAIRS_PREFIX not in log:
             print("advisory: %s job %d writes no line of the audit" % (project_id, run["id"]))

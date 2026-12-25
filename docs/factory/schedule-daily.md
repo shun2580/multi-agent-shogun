@@ -187,7 +187,7 @@ bash scripts/factory/schedule-daily --resume   # 止めの印を戻す(終わっ
 
 - 判定の記録が無い PR は URL を添えて **PR ごとに 1 度だけ**知らせる(`logs/schedule_daily/dark_told.<id>`。送れた時だけ記す。file を消せば改めて知らせる)。1 通に URL は 5 件まで、残りは件数。
 - `audit` が読めなかった時(`ERROR:`・時間切れ・清いの行が無い)は、「読めなかったため確かめきれていません」と知らせる(1 日 1 度)。清いとは言わぬ。
-- 残る弱点の一覧(`scripts/factory/advisory-watch <id>`): 製品の読みの後に日に 1 度呼ぶ。main の依存の監査の log の 1 行を読み、残る組(開発用・監査が赤にしない重さを含む)を家老の inbox へ 1 日 1 度知らせる。監査は打たず、GitHub は読むだけ。旗は `features.advisory_watch`(既定 off)。失敗は log に残し、読めぬ時も家老へ 1 日 1 度知らせる。
+- 残る弱点の一覧(`scripts/factory/advisory-watch <id>`): 製品の読みの後に日に 1 度呼ぶ。main の依存の監査の log の 1 行を読み、残る組(開発用・監査が赤にしない重さを含む)を家老の inbox へ 1 日 1 度知らせる。監査は打たず、GitHub は読むだけ。旗は `features.advisory_watch`(既定 off)。失敗は log に残し、読めぬ時も家老へ 1 日 1 度知らせる。依存の監査の job の一番新しい終わった走りが success でも failure でもない時(時間切れ・取り消し・skipped など)も読めぬとし、古い走りを代わりに読まない。
 - 判じの済み(旗を切れた red、または 24 時間の窓が閉じた後に見て clean)は `.work/dark/watched` に残す(`dark-merge` の見張りも同じ file を読み書きする)。`pending` と読めぬは判じに数えぬ。file が無い・壊れた時は、古い物も見直す。
 - 赤の読み: `security` の赤が監査の仕事(`dependencies (…)`)だけで、赤にする弱点が全てマージの前から在って直していない物なら、赤に数えぬ(依存の見分けの仕事がマージした head に残した行で照らす。main が赤の時だけ読む)。
 - on にする前に知ること: 旗が切れると、**テストと文書だけの自動マージも止まる**(旗は 1 つ)。`audit` は自動マージの呼びが無い製品にも毎日走るので、記録の無いマージがあれば、その日に旗が切れる。
