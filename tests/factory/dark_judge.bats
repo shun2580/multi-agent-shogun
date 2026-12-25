@@ -995,12 +995,13 @@ factory_lens() {
 
 # peak_sim <path>... — the shipped rules with the product peak-sim standing for the made-up 'demo', the CODEOWNERS lines
 # of that product (the owners are made up) and a pull request that changes only these paths
+# The answers asked here are those of the shipped rules while the dependency switch is off, so the copy is read with it off.
 peak_sim() {
     local name statements='r[FILES]["body"] = []; r[TREE]["body"]["tree"] = [{"path": "x", "mode": "040000", "type": "tree"}]; b(PR)["changed_files"] = 0;'
     sed -e 's/^  peak-sim:/  demo:/' -e 's/shun2580-factory-reviewer\[bot\]/example-reviewer[bot]/' \
         -e 's/user_id: 364679995/user_id: 111/' -e 's/app_id: 6052903/app_id: 222/' -e 's/ci_app_id: 15368/ci_app_id: 333/' \
         -e 's/integration_id: 15368/integration_id: 333/' -e 's/integration_id: 6052903/integration_id: 222/' \
-        -e '/context: ci-attest/d' "$REPO/scripts/factory/dark-rules.yaml" > "$RULES"
+        -e 's/^  enabled: true /  enabled: false /' -e '/context: ci-attest/d' "$REPO/scripts/factory/dark-rules.yaml" > "$RULES"
     grep -Eq '^enabled: true( |$)' "$RULES"
     commit_rules
     reset_github
