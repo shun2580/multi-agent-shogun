@@ -93,19 +93,23 @@ criteria:
     rule: The version of each package in intent, in package.json and package-lock.json, is the <new> written there
     verify: command
     run: npm ls <package> <package> --package-lock-only --depth=0   # CI reruns it on the head and compares the output with the pull request body
+    no_test_reason: the command of this criterion reads the installed versions itself, and a version has no behaviour that a test could cover
   - id: C2
     rule: The product's checks (install, lint, build) pass
     verify: command   # bash scripts/ci/test.sh exits 0
     rerun: false
     rerun_reason: scripts/ci/test.sh installs packages and needs a setup that the verify job does not have; the required ci check runs it on the same head
+    no_test_reason: a version update adds no behaviour of its own, so there is no new test to break; the existing tests run in this criterion
   - id: C3
     rule: The dependency audit reports nothing at high or above
     verify: command   # npm audit --package-lock-only --audit-level=high
     rerun: false
     rerun_reason: the audit answer changes from day to day with the advisory database; the required security check runs the audit on the same head
+    no_test_reason: the answer comes from the advisory database, not from the code of the product
   - id: C4            # only when the contract holds a large update and the product has a preview deployment
     rule: The main pages open in the preview and the layout is not broken
     verify: manual
+    no_test_reason: the layout is judged by a person in the preview
 scope:
   allow:
     - package.json
@@ -130,6 +134,7 @@ fixes_pr: []
 
 Rules of the form:
 
+- Every criterion carries exactly one of `tests:` (the names of the tests that cover it) and `no_test_reason:` (one line saying why no test is written). A version update usually takes `no_test_reason:`, because breaking a copy on purpose does not fit it: nothing new was written that a test would catch. When the update needs a code change, the changed behaviour gets a criterion with `tests:`, and `evidence:` gets an entry that names its id and holds `fails before the fix` or `fails when broken` (the format is in `docs/factory-design.md`, the contract section).
 - `stop_when` must contain the peer conflict line. A peer conflict hidden with `--force`, `--legacy-peer-deps` or `overrides` makes the checks pass while the tree is inconsistent.
 - `stop_when` must contain the line for a part that cannot go in (2.5).
 - `eslint.config.*` and `scripts/ci/**` are in `deny`, never in `allow`. An implementer must not be able to make lint pass by loosening the lint configuration or the checks.
@@ -263,9 +268,11 @@ The dependency contract names the standing contract with `standing_approval: <is
 | `pr-write recheck` | Nothing: it is the way to have the CI and the review read again |
 | `assign-contract` | The `scope.allow` of the dependency contract is inside that of the standing contract |
 
+A dependency contract that carries `standing_approval` is outside the check for `tests:` and `no_test_reason:`: its criteria have to be the same text as those of the standing contract, so it cannot add a field of its own. The standing approval contract itself is inside that check.
+
 The `evidence` of a contract in scope does not ask for the URL of the CI run of the head. The judge and the CI attestation read that the required checks `ci` and `security` are green on that head. Adding the URL to the pull request body after the run has passed is an edit of the body that the judge stops on (C3). The body is not edited after a push; see item 25 of `instructions/karo.md`.
 
-A dependency pull request the judge finds out of scope is not handed to the owner as it is: the key is removed from its contract (`pr-write edit-issue-body`), the owner approves that contract, and it goes the normal way (`recheck`, review, attestation, `ready`).
+A dependency pull request the judge finds out of scope is not handed to the owner as it is: the key is removed from its contract (`pr-write edit-issue-body`), the owner approves that contract, and it goes the normal way (`recheck`, review, attestation, `ready`). Without the key, the contract is inside the check for `tests:` and `no_test_reason:`, so add `no_test_reason:` to each criterion in the same edit.
 
 Removing `approved` from the standing contract stops new CI runs and the factory's tools. It does not undo a check that has already passed: a pull request whose checks are green stays green on GitHub. To stop completely, also close the open dependency pull requests with `scripts/factory/pr-write <id> close <PR number> <note file>`.
 

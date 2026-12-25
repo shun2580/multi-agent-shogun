@@ -62,6 +62,8 @@ A criterion of a contract with `verify: command` is proved by the output of a co
 
 A pull request is not about a contract when its branch does not start with `ctr-`. It passes with a notice only when its author is the owner of the repository or `dependabot[bot]`; any other author fails. A push to main has no pull request and passes with a notice.
 
+A contract is checked for one more thing before it is filed or its body is replaced (`rerun-verify.sh --lint-contract`, not `--check`, so a filed contract and an open pull request are never failed by it): every criterion has exactly one of `tests:` (the names of the tests that cover it) and `no_test_reason:` (one line saying why none is written), and for each criterion with `tests:` an entry of `evidence:` names its id and holds `fails before the fix` (the new test, added alone to the code before the fix, fails) or `fails when broken` (a copy broken on purpose fails the test).
+
 What `rerun-verify.sh --check` requires:
 
 - Each criterion with `verify: command` has either `run:` (the commands, as written) or `rerun: false` with a `rerun_reason:` (it cannot be run here, for example it reads the CI run itself or needs a network; nothing is run for it and the reviewer reads what was pasted). A criterion with both, with neither, or with `rerun: true` makes the contract unreadable, and the job fails.

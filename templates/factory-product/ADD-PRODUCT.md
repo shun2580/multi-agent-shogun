@@ -144,7 +144,7 @@ python3 -I -c 'import sys, yaml; p = [x for x in yaml.safe_load(open("config/pro
 
 | 手 | いつ | 中身 |
 | --- | --- | --- |
-| `context/<id>.md` を作る(在れば改める) | 登録簿に足した時 | 型は `context/README.md`。push と承認の扱い・main への反映で公開(配備)されるか・名と公開の扱い |
+| `context/<id>.md` を作る(在れば改める) | 登録簿に足した時 | 型は `context/README.md`。push と承認の扱い・main への反映で公開(配備)されるか・名と公開の扱い・**主な流れを 1 文**(主な流れのテストの対象。1-4) |
 | `schedule_expected: true` を足す | **`security.yml` が main に入った後**(新しい repo は 1-6 の後・中身のある repo は雛形の PR のマージの後) | 引用符なし。毎日の走りの `schedule` だけを消す変更を `schedule-watch` が知らせる |
 | ダークの可否 | 無人のマージをさせる時だけ | 欄は登録簿でなく `scripts/factory/dark-rules.yaml` の `product_traits`(`deploy_on_merge`・`required_checks_run_tests`)と `products`。**どちらかに書かねばダークにならぬ**。可は `deploy_on_merge: false` かつ `required_checks_run_tests: true` の組だけ。足すのは 6 つの 3 |
 
@@ -169,13 +169,15 @@ git -C "$BASE" log -1 --format=%H -- templates/factory-product/repo    # どの�
 
 写す時に開いている契約があれば、その `verify: command` の基準へ `run:`(か `rerun: false` と `rerun_reason:`)を足し、承認を付け直す(足さぬと `ci` の job `verify` が落ちる)。
 
-#### 試験の件数の検査と、初めの PR の煙試験
+#### 試験の件数の検査と、初めの PR の煙試験・主な流れの 1 本
 
 雛形の `ci` は、試験が実際に走ったことを機械で見る(`scripts/ci/check-test-count.sh`。詳しくは写した先の `.github/workflows/README.md` の「What the `ci` job checks about the tests」)。
 
 - `scripts/ci/test.sh` は、試験の結果を JUnit XML で `test-results/` へ書く(先に `mkdir -p test-results`)。`test-results/` は製品の `.gitignore` に入れる。検査は、`test-results/` の下に git が追う file が 1 つでも在れば(誤って commit した XML は新しい clone でも数えられ、試験が走らずとも件数を満たし得るゆえ)落とす
 - 検査は、skip を除いた試験の数を XML から数え、**1 件以上**を求める。あわせて、**head の試験に飛ばしが 1 つでもあれば落とす**(PR でも main への push でも。base の commit の飛ばしは数えるだけで落とさぬ)。`<skipped>` を持つ testcase(PHPUnit の incomplete・pytest の xfail・`node --test` の todo もこの形)と、`setUpBeforeClass()` で class ごと飛ばした PHPUnit の形(`.php` の file の suite で、`class` が suite の名と同じ testcase が下に無い物。後の class の suite が中へ入れ子になることがある)が当たる。CI で走らせられぬ試験は、試験の中で飛ばさず、`test.sh` の側で走らせる物から外す(`scripts/ci/` は code owner の確認が要る)。**既にある製品へ写す時は、先にその製品の main の飛ばしが 0 であることを確かめる**。PR では base の commit の `test.sh` も別の checkout で走らせて数え、head の数が base より少なければ落ちる。base に `scripts/ci/test.sh` が無い・結果を書かぬ時(初めの PR)は、1 件以上だけを求める
 - したがって、**製品の code を入れる初めの PR には、実際に走る煙試験を 1 本以上入れる**。入れずに出すと `ci` が「no test was executed」か「no result」で赤になる(検査が 0 件を機械で縛る)。煙試験は、製品の最も小さな入口(起動・主な関数の 1 呼び・設定の読み込み等)を 1 つ呼ぶ物でよい。skip した試験は数えず、1 つでも在れば落ちる
+- **最初に動く機能の契約には、主な流れを通すテストを 1 本入れる。** 煙試験(起動などの軽い 1 本)はここまで広げる。「主な流れ」は、製品の使う人が最初にやる事の入り口から結果まで(例: 予約を作って、公開して、取る)を、登録の時に 1 文で書く(置き場は `context/<id>.md`。1-3 の「登録簿の後の手」)。そのテストは `scripts/ci/test.sh` が走らせ、飛ばさぬ。初めの PR に機能がまだ無ければ煙試験で通し、主な流れの 1 本は最初に動く機能の契約で足す
+- 契約の書式の正本は本陣の `docs/factory-design.md` の「契約(issue)の書式」。各基準に `tests:` か `no_test_reason:` のどちらか一方を置き、`tests:` の基準には落ちる事の証し(`fails before the fix` か `fails when broken` の字を含む `evidence:` の項)を添える。`file-contract` が呼ぶ lint が欠けを拒む。作成済みの契約と開いた PR は落ちぬ
 - 試験の道具を決めた後、その道具が JUnit XML を書く旗を `test.sh` に入れる。道具ごとの旗と、試験が 0 件の時の出力の違いは、写した先の `.github/workflows/README.md` の表
 - この検査は PR の時間を、試験の時間のおよそ 2 倍にする(head と base の両方で走る)。`ci` の job の timeout は 40 分
 
@@ -570,7 +572,7 @@ sudo -k
 
 ### 4-3. 初の PR でルールセットと検査を見る(将軍が出し、殿が承認する)
 
-試しの小さな契約を起票し(`scripts/factory/file-contract`)、殿が `approved` を付け(6 つの 5)、`scripts/factory/assign-contract <id> <issue番号> <短い名>` で worktree を起こす。worktree の中で直し、路を名指しして commit する。
+試しの小さな契約を起票し(`scripts/factory/file-contract`。各基準に `tests:` か `no_test_reason:` を置く。無ければ lint が拒む)、殿が `approved` を付け(6 つの 5)、`scripts/factory/assign-contract <id> <issue番号> <短い名>` で worktree を起こす。worktree の中で直し、路を名指しして commit する。
 
 契約の本文と PR の本文は、頭の 1 つ目の節を、承認とマージを判断する人向けの日本語の要約(`## 判断のための要約`。契約は 3 項、PR は 4 項)にする。形は `docs/factory-design.md` の「本文の頭の要約」と PR の雛形(`.github/pull_request_template.md`)。`file-contract`・`pr-write`(open・edit-body・edit-issue-body)は、この節が無い・項が欠ける・項が空の本文を GitHub へ送る前に拒む。契約の本文の字は、起票の前にこの節を頭に置く。
 
