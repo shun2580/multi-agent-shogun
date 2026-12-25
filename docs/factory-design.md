@@ -906,7 +906,7 @@ main(保護) ← ctr-<issue番号>-<短い名前>(契約1件に1本、マージ�
 | Dependabot | alerts と security updates を入。使う ecosystem の version updates(compose の file を持つ製品は `docker-compose` の塊も)。Docker と Docker Compose には security updates が無いため、image の脆弱性は走査で見つけ、契約で直す |
 
 - 訳: peak-sim は検証用アプリの npm の監査と image の検査が無く、後から契約 #9・#10 の 2 本に分けた。#10 は workflow を変えるため殿の push が要る。最初から job が在れば要らなかった
-- 新しい修正版つき Critical が公開された日は、どの PR の `security` も落ちる。直しは版を上げる契約を優先し、消えぬ分だけ期限つきの例外の契約にする(契約の `approved` と CODEOWNERS の PR の Approve。peak-sim では版上げも例外も中身の判じは画面の Claude。2026-12-06 の決め)。落とし方を緩める案(base との差分だけで落とす・公開から数日は警告だけ)は採らぬ(2026-12-25 改め: 殿の決めで、PR の `security` は土台に無い弱点が増えた時だけ落とす形に替える。main と毎日の走りは今の落とし方のまま。公開から数日は警告だけの案は採らぬまま。決めた。作りはこれから。作りが入るまでは、この行の初めの 2 文のとおり落ちる。「Dependabot」の節)
+- 新しい修正版つき Critical が公開された日は、どの PR の `security` も落ちる。直しは版を上げる契約を優先し、消えぬ分だけ期限つきの例外の契約にする(契約の `approved` と CODEOWNERS の PR の Approve。peak-sim では版上げも例外も中身の判じは画面の Claude。2026-12-06 の決め)。落とし方を緩める案(base との差分だけで落とす・公開から数日は警告だけ)は採らぬ(2026-12-25 改め: 殿の決めで、PR の `security` は土台に無い弱点が増えた時だけ落とす形に替える。main と毎日の走りは今の落とし方のまま。公開から数日は警告だけの案は採らぬまま。雛形には同じ日に作った。今ある製品には次の契約で入れる。入るまで、その製品はこの行の初めの 2 文のとおり落ちる。「Dependabot」の節)
 - 殿の判断の 6 つ: 検査を入れるのは締める側で当たらぬ。例外の追加と落とし方を緩める変更は 3(peak-sim の中身の例外の可否は画面の Claude が判じ、殿へ上げぬ。落とし方を緩める雛形の変更と別の製品は殿)。画面の設定・必須チェックの追加・既にある製品に後から入れる workflow の push は 6(2026-12-07 改め: workflow の push は案Q の形で陣が押す。factory89 ①)
 - 公式の字: 対応表の Docker・Docker Compose の「Security updates」は Not supported([supported ecosystems](https://docs.github.com/en/code-security/reference/supply-chain-security/supported-ecosystems-and-repositories))
 

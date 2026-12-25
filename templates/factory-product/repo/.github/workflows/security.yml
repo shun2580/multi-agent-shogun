@@ -98,7 +98,7 @@ jobs:
   images:
     name: images (digest pins and Grype)
     runs-on: ubuntu-24.04
-    timeout-minutes: 60 # a pull request scans the base as well
+    timeout-minutes: 60 # a pull request with a finding scans the base as well
     permissions:
       contents: read # check out the repository
     steps:
@@ -112,7 +112,8 @@ jobs:
         run: bash scripts/ci/check-image-pins.sh
 
       # Fails on a vulnerability of severity Critical with a published fix, unless a not_affected statement of the
-      # OpenVEX document .github/image-scan.openvex.json covers it. A broken or expired statement fails as well.
+      # OpenVEX document .github/image-scan.openvex.json covers it. A broken or expired statement fails as well. A pull
+      # request fails only on a vulnerability that it adds; what the base has is listed as not fixed.
       - name: Scan the images for known vulnerabilities
         if: ${{ !cancelled() }}
         env:
