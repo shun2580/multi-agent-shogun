@@ -250,7 +250,7 @@ EOF
     look
     [ "$status" -eq 0 ] || { show; return 1; }
     [ "$(sent)" = 1 ] || { show; return 1; }
-    grep -q '弱点のほかの理由でも落ちています(1 件)' "$BASE/inbox"
+    grep -q '弱点のほかの理由で落ちている所が 1 件あり' "$BASE/inbox"
 }
 
 @test "advisory: the pairs and the refusals of every job of the dependencies are put together" {
@@ -263,7 +263,7 @@ s['logs']['606'] = 'advisory-pairs: ' + json.dumps({'schema': 1, 'head': [['go.m
     grep -q '残る弱点が 3 組あります(うち監査が赤になる物 2 組)' "$BASE/inbox" || { show; return 1; }
     grep -q 'go.mod example.invalid/m GO-3333 unknown' "$BASE/inbox" || { show; return 1; }
     grep -q 'composer.lock a/b GHSA-1111 high' "$BASE/inbox" || { show; return 1; }
-    grep -q '弱点のほかの理由でも落ちています(2 件)' "$BASE/inbox" || { show; return 1; }
+    grep -q '弱点のほかの理由で落ちている所が 2 件あり' "$BASE/inbox" || { show; return 1; }
 }
 
 @test "advisory: the log of a job that succeeded and cannot be read is told as unread, not taken as a job with no line" {
