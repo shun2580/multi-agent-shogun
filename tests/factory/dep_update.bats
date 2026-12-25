@@ -250,7 +250,8 @@ for name in names:
         "origin_npm_integrity_weaker=sub has no new sha512" \
         "origin_npm_resolved_host=sub does not come from the registry" \
         "origin_npm_install_script='hasInstallScript' of sub changed" \
-        "origin_npm_bin='bin' of tool changed"
+        "origin_npm_bin='bin' of tool changed" \
+        "origin_npm_link=sub is a link"
 }
 
 @test "shape owner 7: a package moves to another section" {
