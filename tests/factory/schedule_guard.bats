@@ -44,6 +44,8 @@ setup() {
     # cmd_485: nor the real volume alert (it would read the real settings and dashboard)
     export SCHEDULE_DAILY_VOLUME_ALERT="$BASE/no-such-volume-alert"
     export SCHEDULE_DAILY_IMAGE_WATCH="$BASE/no-such-image-watch"
+    # nor the real test-duty watch (it would read the real settings and GitHub)
+    export SCHEDULE_DAILY_TEST_DUTY="$BASE/no-such-test-duty-watch"
 
     cat > "$BASE/reader" <<EOF
 #!/usr/bin/env bash
