@@ -290,6 +290,7 @@ scripts/seo_qc.sh
 !tests/factory/dark_judge_fixtures/
 !tests/factory/dark_judge_fixtures/fake-gh-factory
 !tests/factory/dark_judge_fixtures/github.json
+!tests/factory/dependency_class_php.bats
 !tests/factory/dark_merge.bats
 !tests/factory/dark_merge_fixtures/
 !tests/factory/dark_merge_fixtures/fake-gh-factory
