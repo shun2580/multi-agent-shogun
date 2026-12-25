@@ -28,7 +28,8 @@ Calls (bytes are the raw content of a file; times are datetime with a zone)
                      one row per changed file of the pull         changes: [Change(lock, node, name,
                      request, every one of them                   old, new, published)], sorted
                                                                   requires: {lock: {node: {nodes}}}
-                                                                  of the head
+                                                                  of the head; kept: {(lock, name,
+                                                                  version)} of those not raised
   parse_class_line   text of the log of the dependency-class job  dict (the one 'dependency-class: '
                                                                   line)
   pick_check_run     check runs of the head (GitHub dicts),       the check run to read
@@ -52,6 +53,8 @@ The line of the CI job (schema 1):
 The line of the audit:
   advisory-pairs: {"schema":1,"head":[[lock,package,id,severity,red]],"refused":[...]}
   'red' is true when the pair makes the audit fail. 'refused' is what fails it for another reason.
+  Anything but exactly one such line with an empty 'refused' is unreadable.
+A pair is counted per lock: the same advisory left in another lock does not stop a fix.
 
 What check_shape holds to (the same cases as tests/factory/dep_shape_cases.yaml):
   only lock files and their version files are changed, each 'modified'; a changed lock raises at
@@ -112,7 +115,7 @@ GO_SUM_RE = re.compile(r"(\S+) (v[^\s/]+)(/go\.mod)? (h1:[A-Za-z0-9+/]+={0,2})")
 
 Package = collections.namedtuple("Package", "name version section published entry")
 Change = collections.namedtuple("Change", "lock node name old new published")
-Shape = collections.namedtuple("Shape", "changes requires")
+Shape = collections.namedtuple("Shape", "changes requires kept")
 
 
 class Refused(Exception):
@@ -439,7 +442,7 @@ def composer_shape(lock, files):
         if type(wanted) not in (dict, list):
             raise Unreadable("'require' of %s is not a map" % name)
         requires[name] = {other for other in wanted if other in head}
-    return changes, requires
+    return changes, requires, head
 
 
 def npm_resolve(node, name, packages):
@@ -496,7 +499,7 @@ def npm_shape(lock, files):
             if type(wanted) is not dict:
                 raise Unreadable("'%s' of %s is not a map" % (key, node))
             requires[node].update(filter(None, (npm_resolve(node, name, head) for name in wanted)))
-    return changes, requires
+    return changes, requires, head
 
 
 def go_shape(lock, files):
@@ -531,7 +534,7 @@ def go_shape(lock, files):
         if not kind and (name, version) not in required:
             raise Refused("%s adds the sum of a module that go.mod does not require" % sum_path)
     # go.mod does not say which module needs which: nothing comes along with a fixed module
-    return changes, {node: set() for node in head}
+    return changes, {node: set() for node in head}, head
 
 
 SHAPES = {"composer": composer_shape, "npm": npm_shape, "go": go_shape}
@@ -550,18 +553,20 @@ def check_shape(changed):
     used = set(locks) | {beside(lock, VERSION_FILE_NAMES[lock.rsplit("/", 1)[-1]]) for lock in locks}
     if not locks or set(files) - used:
         raise Refused("a version file changed without its lock")
-    changes, requires = [], {}
+    changes, requires, kept = [], {}, set()
     for lock in locks:
-        found, requires[lock] = SHAPES[lock_kind(lock)](lock, files)
+        found, requires[lock], head = SHAPES[lock_kind(lock)](lock, files)
         if not found:
             raise Refused("%s changed but raises no package" % lock)
         changes.extend(found)
-    return Shape(sorted(changes, key=lambda c: (c.lock, c.node)), requires)
+        raised = {c.node for c in found}
+        kept.update((lock, p.name, p.version) for node, p in head.items() if node not in raised)
+    return Shape(sorted(changes, key=lambda c: (c.lock, c.node)), requires, frozenset(kept))
 
 
 # ------------------------------------------------------------ the CI's line
 
-def one_line(log, prefix):
+def one_line(log, prefix, miscount=Refused):
     """The text after 'prefix' of the one line of a job log that starts with it."""
     if type(log) is not str:
         raise Unreadable("the log was not read")
@@ -572,7 +577,7 @@ def one_line(log, prefix):
         if line.startswith(prefix):
             found.append(line[len(prefix):])
     if len(found) != 1:
-        raise Refused("the log holds %d lines '%s', not one" % (len(found), prefix.strip()))
+        raise miscount("the log holds %d lines '%s', not one" % (len(found), prefix.strip()))
     return found[0]
 
 
@@ -712,12 +717,13 @@ def check_fix(line, shape):
         raise Refused("the update adds an advisory")
     if not fixed <= before:
         raise Refused("an advisory counts as fixed that was not there before")
-    left = {(package, advisory) for _, package, advisory in before - fixed}
-    if left & {(package, advisory) for _, package, advisory in fixed}:
-        raise Refused("an advisory that is fixed in one place is left in another")
     raised = {(c.lock, c.name) for c in shape.changes}
     if not {(lock, package) for lock, package, _ in fixed} <= raised:
         raise Refused("an advisory counts as fixed of a package that is not raised")
+    # npm: another copy of the fixed package stays at a version that was raised elsewhere in the lock
+    fixed_names = {(lock, package) for lock, package, _ in fixed}
+    if any((c.lock, c.name) in fixed_names and (c.lock, c.name, c.old) in shape.kept for c in shape.changes):
+        raise Refused("a copy of a fixed package stays at the old version")
     for lock in {c.lock for c in shape.changes}:
         names = {package for where, package, _ in fixed if where == lock}
         edges = shape.requires[lock]
@@ -741,7 +747,7 @@ def red_is_covered(log, before, fixed=()):
 
     Before the merge: before = 'before' of the CI's line. After it: fixed = its 'fixed' too.
     """
-    line = strict_json(one_line(log, PAIRS_PREFIX), "the line of the audit")
+    line = strict_json(one_line(log, PAIRS_PREFIX, miscount=Unreadable), "the line of the audit")
     if type(line) is not dict or set(line) != {"schema", "head", "refused"} \
             or type(line["schema"]) is not int or line["schema"] != 1 \
             or type(line["head"]) is not list or type(line["refused"]) is not list:
@@ -754,7 +760,7 @@ def red_is_covered(log, before, fixed=()):
         if row[4]:
             red.add(tuple(row[:3]))
     if line["refused"]:
-        raise Refused("the audit fails for something that is not an advisory")
+        raise Unreadable("the audit fails for something that is not an advisory")
     if not red:
         raise Refused("the audit is red without an advisory that makes it red")
     known = triples(list(before), "'before'") - triples(list(fixed), "'fixed'")

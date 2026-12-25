@@ -578,12 +578,37 @@ refused(lambda: lib.check_fix(line, shape), "adds an advisory")
 '
 }
 
-@test "adv owner: the same advisory is left in another lock" {
+@test "adv ok: the same advisory left in another lock does not stop the fix" {
     py '
 shape = shape_of("composer_lock_patch")
 line = line_for(shape)
 line["advisories"]["before"].append(["app/composer.lock", "acme/http", "ADV-1"])
-refused(lambda: lib.check_fix(line, shape), "left in another")
+ok(lambda: lib.check_fix(line, shape))
+'
+}
+
+@test "adv owner: npm, a copy of the fixed package stays at the old version in the same lock" {
+    py '
+# two copies of sub at one version; the update raises only one of them
+base, head = sides(CASES["npm_nested_copy"])
+for side in (base, head):
+    apply(side, {"package-lock.json": [["\"node_modules/sub\": {",
+        "\"node_modules/other/node_modules/sub\": {\"version\": \"1.0.0\"}, \"node_modules/sub\": {"]]})
+shape = ok(lambda: lib.check_shape(changed(base, head)))
+line = line_for(shape, fixed=[["package-lock.json", "sub", "ADV-1"]])
+refused(lambda: lib.check_fix(line, shape), "stays at the old version")
+# a copy at another version (node_modules/sub is 2.0.0) does not stop it
+alone = shape_of("npm_nested_copy")
+ok(lambda: lib.check_fix(line_for(alone, fixed=[["package-lock.json", "sub", "ADV-1"]]), alone))
+'
+}
+
+@test "adv owner: a fixed pair that is also added" {
+    py '
+shape = shape_of("composer_lock_patch")
+line = line_for(shape)
+line["advisories"]["added"] = list(line["advisories"]["fixed"])
+refused(lambda: lib.check_fix(line, shape), "adds an advisory")
 '
 }
 
@@ -654,7 +679,7 @@ refused(lambda: lib.red_is_covered(audit(OLD), [OLD, OTHER], fixed=[OLD]), "was 
 
 @test "red: an abandoned package, or a red audit without a red pair" {
     py "$RED"'
-refused(lambda: lib.red_is_covered(audit(OLD, refused_list=["abandoned acme/log"]), [OLD]), "not an advisory")
+refused(lambda: lib.red_is_covered(audit(OLD, refused_list=["abandoned acme/log"]), [OLD]), "not an advisory", unreadable=True)
 refused(lambda: lib.red_is_covered(audit(), [OLD]), "without an advisory")
 refused(lambda: lib.red_is_covered(audit(OLD + [False]), [OLD]), "without an advisory")
 '
@@ -662,8 +687,8 @@ refused(lambda: lib.red_is_covered(audit(OLD + [False]), [OLD]), "without an adv
 
 @test "red: a line that cannot be read" {
     py "$RED"'
-refused(lambda: lib.red_is_covered(audit(OLD) + audit(OLD), [OLD]), "2 lines")
-refused(lambda: lib.red_is_covered("nothing", [OLD]), "0 lines")
+refused(lambda: lib.red_is_covered(audit(OLD) + audit(OLD), [OLD]), "2 lines", unreadable=True)
+refused(lambda: lib.red_is_covered("nothing", [OLD]), "0 lines", unreadable=True)
 refused(lambda: lib.red_is_covered("advisory-pairs: {\n", [OLD]), "not strict JSON", unreadable=True)
 refused(lambda: lib.red_is_covered(audit(OLD, more=1), [OLD]), "known form", unreadable=True)
 refused(lambda: lib.red_is_covered(audit(OLD + ["yes"]), [OLD]), "known form", unreadable=True)
