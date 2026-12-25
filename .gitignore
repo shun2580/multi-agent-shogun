@@ -312,6 +312,7 @@ scripts/seo_qc.sh
 !tests/factory/product_template_contract_of_pr.bats
 !tests/factory/product_template_verify_wiring.bats
 !tests/factory/product_template_audit_increase.bats
+!tests/factory/product_template_image_base.bats
 !tests/factory/contract_of_pr_fake_api.py
 !scripts/factory/local-scan
 !scripts/factory/local-scan-e2e
