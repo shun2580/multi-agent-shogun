@@ -225,6 +225,7 @@ scripts/seo_qc.sh
 !tests/factory/test_duty_watch.bats
 !scripts/factory/main_flow.py
 !tests/factory/main_flow.bats
+!tests/factory/dependency_class_go.bats
 !scripts/factory/gh-factory
 !scripts/factory/git-credential-shogun-factory
 !tests/factory/credential_helper.bats
