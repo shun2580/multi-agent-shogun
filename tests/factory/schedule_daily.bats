@@ -79,6 +79,7 @@ EOF
     cat > "$BASE/advw" <<EOF
 #!/usr/bin/env bash
 echo "\$*" >> "$BASE/advruns"
+sed "s/PID/\$1/g" "$BASE/adv_out" 2>/dev/null
 exit \$(cat "$BASE/adv_rc" 2>/dev/null || echo 0)
 EOF
     chmod +x "$BASE/advw"
@@ -602,9 +603,10 @@ darkruns() { if [ -f "$BASE/darkruns" ]; then wc -l < "$BASE/darkruns" | tr -d '
     grep -q '読めなかったため確かめきれていません(demo)' "$BASE/notices"
 }
 
-@test "advisory watch: called once a day for each product after its reader; a failure is only logged" {
+@test "advisory watch: called once a day for each product after its reader; a failure it told itself is only logged" {
     registry_of "demo:07:30" "later:13:30"
     echo 1 > "$BASE/adv_rc"
+    echo 'advisory: PID failed' > "$BASE/adv_out"
     SCHEDULE_DAILY_NOW="2026-12-07 07:30" "$TOOL" --tick
     SCHEDULE_DAILY_NOW="2026-12-07 08:00" "$TOOL" --tick
     [ "$(cat "$BASE/advruns")" = "demo" ]
@@ -620,6 +622,45 @@ darkruns() { if [ -f "$BASE/darkruns" ]; then wc -l < "$BASE/darkruns" | tr -d '
     printf '#!/usr/bin/env bash\nsleep 30\n' > "$BASE/advw"
     SCHEDULE_DAILY_TIMEOUT=2 SCHEDULE_DAILY_NOW="2026-12-07 07:30" "$TOOL" --tick
     grep -q 'advisory watch failed rc=124 product=demo' "$SCHEDULE_DAILY_STATE/schedule_daily.log"
+    [ "$(notices)" = "1" ]
+    grep -q '残る弱点の一覧(demo): .*(終了コード 124)' "$BASE/notices"
+}
+
+@test "advisory watch: an end that the script did not tell is told; one it told is not told twice" {
+    registry_of "demo:07:30"
+    local n=10 name rc want out
+    while IFS='|' read -r name rc want out; do
+        n=$((n + 1))
+        printf '%b' "$out" > "$BASE/adv_out"
+        echo "$rc" > "$BASE/adv_rc"
+        rm -f -- "${BASE:?}/notices"
+        SCHEDULE_DAILY_NOW="2026-12-$n 07:30" "$TOOL" --tick
+        [ "$(notices)" = "$want" ] || { echo "$name: $(notices)"; return 1; }
+    done <<'EOF'
+told the failed read itself|1|0|ERROR: advisory: PID cannot be read: x\nadvisory: PID failed\n
+had told it before today|1|0|ERROR: advisory: PID cannot be read: x\nadvisory: PID already failed today\n
+read and told the list|0|0|advisory: PID told\n
+a traceback|1|1|Traceback (most recent call last):\nValueError: x\n
+its message could not be sent|1|1|ERROR: advisory: PID the message could not be sent\n
+the failed line of another product|1|1|advisory: other failed\n
+the words only inside another line|1|1|ERROR: advisory: PID cannot be read: advisory: PID failed\n
+wrong usage|2|1|usage: advisory-watch <project>\n
+killed|137|1|
+EOF
+}
+
+@test "advisory watch: told once a day for each product; a notice that could not be sent is tried again" {
+    registry_of "demo:07:30" "later:07:30"
+    echo 1 > "$BASE/adv_rc"
+    SCHEDULE_DAILY_NTFY=false SCHEDULE_DAILY_NOW="2026-12-07 07:30" "$TOOL" --tick
+    [ "$(notices)" = "0" ]
+    SCHEDULE_DAILY_NOW="2026-12-07 07:31" "$TOOL" --force
+    SCHEDULE_DAILY_NOW="2026-12-07 07:32" "$TOOL" --force
+    [ "$(notices)" = "2" ]
+    grep -q '残る弱点の一覧(demo)' "$BASE/notices"
+    grep -q '残る弱点の一覧(later)' "$BASE/notices"
+    SCHEDULE_DAILY_NOW="2026-12-08 07:30" "$TOOL" --tick
+    [ "$(notices)" = "4" ]
 }
 
 @test "dark watch: a look that did not reach its end is told" {

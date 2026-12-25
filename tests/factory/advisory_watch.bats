@@ -108,6 +108,29 @@ show() { printf 'case: %s\nstatus: %s\noutput: %s\ninbox: %s\n' "${1:-}" "$statu
     [ "$(sent)" = 3 ] || { show "next day"; return 1; }
 }
 
+@test "advisory: from the morning time-keeper, a failed read is told by one of the two, never by both" {
+    cp "$REPO/scripts/factory/schedule-daily" "$ROOT/scripts/factory/"
+    printf '#!/usr/bin/env bash\nif [ "${1:-}" = --times ]; then echo "demo 07:30"; fi\n' > "$ROOT/fake/reader"
+    printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$1" >> "%s"\n' "$BASE/ntfy_sent" > "$ROOT/fake/ntfy"
+    chmod +x "$ROOT/scripts/factory/schedule-daily" "$ROOT/fake/reader" "$ROOT/fake/ntfy"
+    morning() {
+        SCHEDULE_DAILY_NOW="2026-12-07 07:30" SCHEDULE_DAILY_STATE="$ROOT/state" SCHEDULE_DAILY_READER="$ROOT/fake/reader" \
+            SCHEDULE_DAILY_TIMES="$ROOT/fake/reader" SCHEDULE_DAILY_NTFY="$ROOT/fake/ntfy" \
+            "$ROOT/scripts/factory/schedule-daily" --force
+    }
+    audit "text = 'the audit broke'"
+    morning
+    morning
+    [ "$(sent)" = 1 ] || { cat "$ROOT/state/schedule_daily.log"; return 1; }
+    [ ! -e "$BASE/ntfy_sent" ] || { cat "$ROOT/state/schedule_daily.log"; return 1; }
+    # the karo cannot be reached: the time-keeper tells the owner instead, once
+    printf '2000-01-01\n' > "$ROOT/logs/advisory_watch/failed.demo"
+    echo 1 > "$BASE/inbox_rc"
+    morning
+    morning
+    [ "$(wc -l < "$BASE/ntfy_sent" | tr -d ' ')" = 1 ] || { cat "$ROOT/state/schedule_daily.log"; return 1; }
+}
+
 @test "advisory: nothing left is told to nobody" {
     audit "line['head'] = []"
     look
