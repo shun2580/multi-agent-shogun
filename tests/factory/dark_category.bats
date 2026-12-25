@@ -33,7 +33,7 @@ synthetic = {
             "deny_paths": ["docs/spec.md"], "deny_names": ["CLAUDE.md"], "deny_dirs": [".claude"],
             "candidate_paths": [{"kind": "config", "dir": "config", "recursive": True, "extensions": ["yml", "json"]},
                                 {"kind": "style", "dir": "assets", "recursive": False, "extensions": ["css"]},
-                                {"kind": "config", "path": "composer.json"}],
+                                {"kind": "config", "path": "settings.ini"}],
         },
         "plain": {"allow": [{"kind": "test", "dir": "tests", "recursive": True, "extensions": ["php"]}],
                   "deny_paths": [], "deny_names": [], "deny_dirs": []},
@@ -61,18 +61,18 @@ paths = ["tests/Unit/A.php", "tests/a.json", "tests/x/y.md", "tests/x.exe", "tes
          "docs/simulator-spec.md", "CLAUDE.md", "tests/CLAUDE.md", "docs/AGENTS.md", ".claude/a.md", "tests/.claude/a.php",
          "src/a.php", "app/Models/A.php", "composer.json", ""]
 peak = ["test", "test", "test", None, None, None, "doc", None, None, "doc", None, None, None, None, None, None, None, None,
-        None, None, None, None, None, None, None]
+        None, None, None, None, None, "dep", None]
 both = {"allow": [{"kind": "doc", "dir": "tests", "recursive": True, "extensions": ["md"]},
                   {"kind": "test", "dir": "tests", "recursive": True, "extensions": ["md"]}],
         "deny_paths": [], "deny_names": [], "deny_dirs": []}
 both_expected = [None, None, "test", None, None, None, None, None, None, None, None, None, None, None, None, None, None,
-                 "test", None, None, None, None, None, None, None]
+                 "test", None, None, None, None, None, "dep", None]
 product = rules["products"]["peak-sim"]
 assert [lib.path_kind(p, product) for p in paths] == peak, [lib.path_kind(p, product) for p in paths]
 assert [lib.path_kind(p, both) for p in paths] == both_expected
 # a candidate path never gives an allow kind, so path_kind does not see it
 assert lib.path_kind("config/app.yml", synthetic["products"]["demo"]) is None
-assert lib.path_kind("composer.json", synthetic["products"]["demo"]) is None
+assert lib.path_kind("settings.ini", synthetic["products"]["demo"]) is None
 assert lib.path_class("config/app.yml", synthetic["products"]["demo"]) == "config"
 '
 }
@@ -102,8 +102,8 @@ cases = [
     (["README.md", "docs/a.md"], ("docs_only", "dark")),
     (["README.md", "tests/a/b.php"], ("tests_and_docs", "dark")),
     (["config/app.yml"], ("config_only", "candidate")),
-    (["config/app.yml", "config/sub/x.json", "composer.json"], ("config_only", "candidate")),
-    (["tests/Unit/A.php", "composer.json"], ("tests_and_config", "candidate")),
+    (["config/app.yml", "config/sub/x.json", "settings.ini"], ("config_only", "candidate")),
+    (["tests/Unit/A.php", "settings.ini"], ("tests_and_config", "candidate")),
     (["assets/site.css"], ("look", "candidate")),
     (["assets/sub/site.css"], ("outside_categories", None)),
     (["config/app.yml", "README.md"], ("outside_categories", None)),
@@ -249,7 +249,7 @@ for a in ("README.md", "docs/guide.md", "docs/usage.md"):
     assert lib.categorize(rules, "factory-lens", files(a)) == (docs_only[0], "dark"), a
 assert lib.categorize(rules, "factory-lens", files("README.md", "docs/guide.md")) == (docs_only[0], "dark")
 # (b) code and tests (a Go test lives beside the code), even next to a document, are outside
-for names in (["internal/lens/lens.go"], ["internal/lens/lens_test.go"], ["main.go"], ["go.mod"], ["scripts/ci/test.sh"],
+for names in (["internal/lens/lens.go"], ["internal/lens/lens_test.go"], ["main.go"], ["go.work"], ["scripts/ci/test.sh"],
               ["README.md", "internal/lens/lens_test.go"], ["tests/a_test.go"], ["docs/guide.txt"], ["docs/sub/a.md"]):
     assert lib.categorize(rules, "factory-lens", files(*names)) == ("outside_categories", None), names
 # (c) the four paths of the decision and the names that steer an agent are denied, with the case folded
@@ -268,7 +268,8 @@ assert lib.path_kind("tests/Unit/A.php", rules["products"]["peak-sim"]) == "test
 @test "the shipped rules: the categories are well formed, and no used category names a kind that allow does not give" {
     run_python '
 lib.check_categories(rules)
-allowed = {entry["kind"] for product in rules["products"].values() for entry in product["allow"]}
+# (a dependency file is told by its name, not by an allow entry)
+allowed = {entry["kind"] for product in rules["products"].values() for entry in product["allow"]} | {"dep"}
 for category in rules["categories"]:
     if category["dark"]:
         assert set(category["kinds"]) <= allowed, category
@@ -299,24 +300,60 @@ assert not calls & {"open", "exec", "eval", "compile", "__import__", "print", "i
     [ -z "$(head -c2 "$LIB" | grep -F '#!' || true)" ]
 }
 
-@test "dep: a lock path is of the kind 'dep' alone, and only a lock-only change is deps_only" {
+@test "dep: a dependency file is told by its name, in any directory, and a denied one has no kind" {
+    run_python '
+product = synthetic["products"]["demo"]
+names = ("composer.json", "composer.lock", "go.mod", "go.sum", "package.json", "package-lock.json")
+assert set(names) == set(lib.DEP_FILE_NAMES), lib.DEP_FILE_NAMES
+for name in names:
+    for path in (name, "sub/dir/" + name):
+        assert lib.path_kind(path, product) == "dep", path
+for path in ("Composer.lock", "composer.lock.bak", "composer_lock", "go.work", "go.work.sum", "yarn.lock",
+             "npm-shrinkwrap.json", "composer.lock/x", "xpackage.json"):
+    assert lib.path_kind(path, product) is None, path
+for path in (".claude/package.json", "a/.CLAUDE/go.mod"):
+    assert lib.path_kind(path, product) is None, path
+closed = dict(product, deny_paths=["app/composer.lock"], deny_names=["GO.SUM"])
+for path in ("app/composer.lock", "go.sum", "x/go.sum"):
+    assert lib.path_kind(path, closed) is None, path
+'
+}
+
+@test "dep: a dependency file that an allow entry gives as a test or a document stays that" {
     run_python '
 product = rules["products"]["peak-sim"]
-for path in ("composer.lock", "fixtures/laravel-app/composer.lock"):
-    assert lib.path_kind(path, product) == "dep", path
-for path in ("composer.json", "fixtures/laravel-app/composer.json", "fixtures/laravel-app/package-lock.json",
-             "poc/composer.lock", "Composer.lock"):
-    assert lib.path_kind(path, product) is None, path
+for path in ("tests/composer.json", "tests/fixtures/app/package.json", "tests/a/package-lock.json"):
+    assert lib.path_kind(path, product) == "test", path
+    assert lib.categorize(rules, "peak-sim", files(path)) == ("tests_only", "dark"), path
+    assert lib.categorize(rules, "peak-sim", files(path, "composer.lock")) == (lib.OUTSIDE, None), path
+# no entry gives these names there
+assert lib.path_kind("tests/composer.lock", product) == "dep"
+documents = {"allow": [{"kind": "doc", "path": "go.mod"}], "deny_paths": [], "deny_names": [], "deny_dirs": []}
+assert lib.path_kind("go.mod", documents) == "doc"
+'
+}
+
+@test "dep: only a change of dependency files is deps_only, for every product of the rules, and none lists them" {
+    run_python '
 assert lib.categorize(rules, "peak-sim", files("composer.lock")) == ("deps_only", "dark")
-assert lib.categorize(rules, "peak-sim", files("composer.lock", "fixtures/laravel-app/composer.lock")) == ("deps_only", "dark")
-for names in (("composer.lock", "README.md"), ("composer.lock", "tests/Unit/A.php"), ("composer.lock", "composer.json")):
+assert lib.categorize(rules, "peak-sim", files("composer.lock", "composer.json", "fixtures/laravel-app/composer.lock")) == ("deps_only", "dark")
+assert lib.categorize(rules, "factory-lens", files("go.mod", "go.sum")) == ("deps_only", "dark")
+for names in (("composer.lock", "README.md"), ("composer.lock", "tests/Unit/A.php"), ("composer.lock", "src/a.php")):
     assert lib.categorize(rules, "peak-sim", files(*names)) == (lib.OUTSIDE, None), names
-# no other product has a dep path
-assert [n for n, p in rules["products"].items() if any(e["kind"] == "dep" for e in p["allow"])] == ["peak-sim"]
-# a path that is a dep entry and an entry of another kind has no kind
-mixed = {"allow": [{"kind": "dep", "path": "docs/a.lock"}, {"kind": "doc", "dir": "docs", "recursive": False, "extensions": ["lock"]}],
-         "deny_paths": [], "deny_names": [], "deny_dirs": []}
-assert lib.path_kind("docs/a.lock", mixed) is None
+assert not any(e["kind"] == "dep" for p in rules["products"].values() for e in p["allow"])
+'
+}
+
+@test "dep: a 'dep' entry of the rules of before gives nothing of its own" {
+    run_python '
+old = {"allow": [{"kind": "dep", "path": "composer.lock"}, {"kind": "dep", "path": "docs/a.lock"},
+                 {"kind": "dep", "path": "docs/b.lock"}, {"kind": "doc", "dir": "docs", "recursive": False, "extensions": ["lock"]}],
+       "deny_paths": [], "deny_names": [], "deny_dirs": []}
+old["allow"].append({"kind": "dep", "path": "only.lock"})
+assert lib.path_kind("composer.lock", old) == "dep"
+assert lib.path_kind("docs/a.lock", old) == "doc"
+assert lib.path_kind("only.lock", old) is None
+assert lib.path_kind("docs/b.lock", dict(old, allow=old["allow"][:3])) is None
 '
 }
 
@@ -324,7 +361,6 @@ assert lib.path_kind("docs/a.lock", mixed) is None
     run_python '
 import copy
 r = copy.deepcopy(synthetic)
-r["products"]["demo"]["allow"].append({"kind": "dep", "path": "composer.lock"})
 r["categories"].append({"name": "deps_only", "dark": True, "kinds": ["dep"]})
 lib.check_categories(r)
 r["categories"].append({"name": "deps_and_docs", "dark": True, "kinds": ["dep", "doc"]})
@@ -334,5 +370,24 @@ except ValueError:
     pass
 else:
     raise SystemExit("a used category that mixes dep was accepted")
+'
+}
+
+@test "dep: a product that only 'product_traits' names is read for a change of dependency files and for no other" {
+    run_python '
+import copy
+r = copy.deepcopy(synthetic)
+r["categories"].append({"name": "deps_only", "dark": True, "kinds": ["dep"]})
+r["product_traits"] = {"demo": {}, "listed-nowhere": {}}
+assert lib.dependency_product(r, "demo") is r["products"]["demo"]
+assert lib.dependency_product(r, "listed-nowhere") == {"allow": [], "deny_paths": [], "deny_names": [], "deny_dirs": []}
+assert lib.dependency_product(r, "nobody") is None
+assert lib.categorize(r, "listed-nowhere", files("composer.lock", "a/go.sum")) == ("deps_only", "dark")
+# nothing of the tests and documents: the same answer as for an unknown product
+for names in (("tests/Unit/A.php",), ("README.md",), ("composer.lock", "README.md"), ("src/a.php",), ()):
+    assert lib.categorize(r, "listed-nowhere", files(*names)) == (lib.NOT_IN_RULES, None), names
+assert lib.categorize(r, "nobody", files("composer.lock")) == (lib.NOT_IN_RULES, None)
+del r["product_traits"]
+assert lib.categorize(r, "listed-nowhere", files("composer.lock")) == (lib.NOT_IN_RULES, None)
 '
 }

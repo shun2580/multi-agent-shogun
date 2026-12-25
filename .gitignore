@@ -225,6 +225,9 @@ scripts/seo_qc.sh
 !tests/factory/test_duty_watch.bats
 !scripts/factory/main_flow.py
 !tests/factory/main_flow.bats
+!scripts/factory/dep_update.py
+!tests/factory/dep_update.bats
+!tests/factory/dep_shape_cases.yaml
 !scripts/factory/gh-factory
 !scripts/factory/git-credential-shogun-factory
 !tests/factory/credential_helper.bats
@@ -295,6 +298,8 @@ scripts/seo_qc.sh
 !tests/factory/dark_merge_fixtures/fake-gh-factory
 !tests/factory/dark_merge_fixtures/fake-dark-judge
 !tests/factory/dark_merge_fixtures/github.json
+!scripts/factory/advisory-watch
+!tests/factory/advisory_watch.bats
 !scripts/factory/schedule-watch
 !tests/factory/schedule_watch.bats
 !tests/factory/schedule_watch_fixtures/

@@ -7,6 +7,7 @@ Usage: dark-sample result <project> <n> ok|ng <message id>
        dark-sample audit <project>
        dark-sample verify <project>
        dark-sample watch <project>
+       dark-sample product <project>
 
   result    record the answer for a sampled, unread entry (never rewritten).
             'ng' cuts the flag.
@@ -22,19 +23,34 @@ Usage: dark-sample result <project> <n> ok|ng <message id>
             removed here. Refused unless the rules file is the tracked one in
             HEAD. No label is added (GitHub is only read).
   audit     look for a pull request merged by the app that the ledger lacks
-            (merged after 'audit_since'). One found cuts the flag. Refused
-            unless the rules file is the tracked one in HEAD.
+            (merged after 'audit_since'). One found cuts the flag. A read that
+            fails is told as ERROR, also when something else was found. An entry
+            of the project recorded by 'adopt' has no record of a passing judge;
+            it is listed ('no-record:'), changes no exit status and cuts nothing
+            ('adopt' has cut the flag). Refused unless the rules file is the
+            tracked one in HEAD.
   verify    recompute the sampling from the merge_sha values of the ledger and
             compare. Writes nothing.
   watch     look at the default branch after the dependency merges (category
-            'deps_only') of the last 24 hours: the 'ci' and 'security' check runs
-            of the CI app on the merge commit and on every commit that came after
-            it on the first-parent line. One that did not succeed, or anything
-            that cannot be read, cuts the flag. A run that is not finished (or
+            'deps_only') of the last 24 hours, and after every older one that
+            has no verdict yet: the 'ci' and 'security' check runs of the CI app
+            on the merge commit and on every commit that came after it on the
+            first-parent line (for an older one: those committed within 24 hours
+            of the merge). One that did not succeed, or anything that cannot be
+            read, cuts the flag. The one exception: 'security' failed only by the
+            audit ('dependencies (...)' jobs), and every advisory that makes it
+            red was there before the merge and is not one it fixed (the line of
+            the 'dependency-class' job on the merged head says which; read only
+            when the branch is red). A run that is not finished (or
             not there yet) less than 2 hours after it started (after the commit)
             is 'pending': exit 1, the flag is not cut. dark-merge does the same
-            look, for every project, before the judge is asked. Refused unless
-            the rules file is the tracked one in HEAD. GitHub is only read.
+            look, for every project, before the judge is asked. A verdict is noted
+            in .work/dark/watched: red with the flag cut, or clean in a look made
+            after the 24 hours of the merge had closed; 'pending' and 'unreadable'
+            are no verdict. Refused unless the rules file is the
+            tracked one in HEAD. GitHub is only read.
+  product   exit 0 when the registry lists the project as a factory one, 3 when
+            it does not, 1 when the registry cannot be read. Writes nothing.
 
 The ledger is mandate/dark_ledger.yaml. An entry of record version 2 has
 'record_version', 'category' (the name of a category of the rules, see
@@ -75,10 +91,10 @@ import urllib.parse
 
 import yaml
 
-def load_category_library(path):
+def load_library(name, path):
     """Load dark_category.py by its path; the search path is never used."""
     sys.dont_write_bytecode = True
-    loader = importlib.machinery.SourceFileLoader("dark_category", path)
+    loader = importlib.machinery.SourceFileLoader(name, path)
     module = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
     loader.exec_module(module)
     return module
@@ -96,13 +112,22 @@ DEPS_ALL_SAMPLED = 3
 WATCH_HOURS = 24
 WATCH_GRACE_HOURS = 2
 WATCH_CHECKS = ("ci", "security")
-LOCK_NAME = "composer.lock"  # the only dependency file whose parts can be read
 MAX_UPGRADES_LENGTH = 4000
-PART_RE = re.compile(r"[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}")
+# the one red of the default branch that a dependency merge may meet: the audit of advisories that were
+# there before (the summary job and the jobs it is red by)
+SUMMARY_CHECK = "security"
+DEPENDENCY_JOB_PREFIX = "dependencies ("
+PASSED = ("success", "skipped")
+# the names of the parts of a lock file, by the kind of the package manager
+PART_RES = {"composer": re.compile(r"[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}"),
+            "go": re.compile(r"[A-Za-z0-9_.~+/-]{1,200}"),
+            "npm": re.compile(r"[A-Za-z0-9_.~@/-]{1,200}")}
 VERSION_RE = re.compile(r"[A-Za-z0-9._+#/~^-]{1,100}")
 
 SCRIPT_DIR = os.path.dirname(os.path.realpath(__file__))
-dark_category = load_category_library(os.path.join(SCRIPT_DIR, "dark_category.py"))
+dark_category = load_library("dark_category", os.path.join(SCRIPT_DIR, "dark_category.py"))
+# the readings of the lock files and of the two lines that the CI of a product writes
+dep_update = load_library("dep_update", os.path.join(SCRIPT_DIR, "dep_update.py"))
 ROOT = os.path.dirname(os.path.dirname(SCRIPT_DIR))
 GH_FACTORY = os.path.join(SCRIPT_DIR, "gh-factory")
 RULES_REL = "scripts/factory/dark-rules.yaml"
@@ -111,6 +136,8 @@ REGISTRY_PATH = os.path.join(ROOT, "config", "projects.yaml")
 LEDGER_PATH = os.path.join(ROOT, "mandate", "dark_ledger.yaml")
 WORK_DIR = os.path.join(ROOT, ".work", "dark")
 STOP_PATH = os.path.join(WORK_DIR, "STOP")
+# one line "<project> <merge_sha> <verdict>" for each dependency merge the watch gave a verdict on
+WATCHED_PATH = os.path.join(WORK_DIR, "watched")
 LOCK_PATH = os.path.join(WORK_DIR, "lock")
 
 PROJECT_ID_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._-]*")
@@ -127,10 +154,12 @@ OFFSET_TIME_RE = re.compile(
 )
 
 RULES_KEYS = {"version", "enabled", "audit_since", "daily_merge_limit", "reviewer",
-              "ci_app_id", "required_checks", "product_traits", "products", "categories"}
+              "ci_app_id", "required_checks", "dependencies", "product_traits", "products", "categories"}
+# read here only so that both readers refuse the same files
+DEPENDENCIES_KEYS = {"enabled", "cooldown_days", "class_check"}
 PRODUCT_KEYS = {"allow", "deny_paths", "deny_names", "deny_dirs"}
 # only to name candidate categories (dark_category.py); it never allows a path
-OPTIONAL_PRODUCT_KEYS = {"candidate_paths", "dependencies"}
+OPTIONAL_PRODUCT_KEYS = {"candidate_paths"}
 # judged by dark-judge (G4); read here only so that both readers refuse the same files
 TRAIT_KEYS = {"deploy_on_merge", "required_checks_run_tests"}
 ENTRY_KEYS = ("n", "project", "pr", "issue", "head_sha", "merge_sha", "merged_at",
@@ -267,7 +296,7 @@ def is_text_list(value):
 
 def check_allow(rule):
     need(isinstance(rule, dict), "allow entry")
-    need(rule.get("kind") in ("test", "doc", "dep"), "allow kind")
+    need(rule.get("kind") in ("test", "doc"), "allow kind")
     if set(rule) == {"kind", "path"}:
         need(isinstance(rule["path"], str) and rule["path"], "allow path")
         return
@@ -296,6 +325,12 @@ def check_rules(rules):
         need(isinstance(check, dict) and set(check) == {"context", "integration_id"}, "required check")
         need(isinstance(check["context"], str) and check["context"], "required check context")
         need(type(check["integration_id"]) is int, "required check integration_id")
+    dependencies = rules["dependencies"]
+    need(isinstance(dependencies, dict) and set(dependencies) == DEPENDENCIES_KEYS, "dependencies")
+    need(type(dependencies["enabled"]) is bool, "dependencies enabled")
+    need(type(dependencies["cooldown_days"]) is int and dependencies["cooldown_days"] > 0,
+         "dependencies cooldown_days")
+    need(isinstance(dependencies["class_check"], str) and dependencies["class_check"], "dependencies class_check")
     traits = rules["product_traits"]
     need(isinstance(traits, dict), "product_traits")
     for entry in traits.values():
@@ -390,22 +425,29 @@ def pr_url(registry, number):
     return "https://github.com/%s/%s/pull/%d" % (registry["owner"], registry["repo"], number)
 
 
+def run_gh(project_id, arguments):
+    """One run of gh-factory, or None when it could not be run to its end."""
+    env = dict(os.environ)
+    # debug output of gh would mix request details into the messages
+    env.pop("GH_DEBUG", None)
+    env.pop("DEBUG", None)
+    try:
+        return subprocess.run([GH_FACTORY, project_id] + arguments, env=env, stdin=subprocess.DEVNULL,
+                              capture_output=True, timeout=API_TIMEOUT_SECONDS)
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
 def gh_call(project_id, method, path, fields=()):
     """Run one API call through gh-factory.
 
     Return (exit code or None, HTTP status or None, header lines, body bytes).
     """
-    env = dict(os.environ)
-    # debug output of gh would mix request details into the messages
-    env.pop("GH_DEBUG", None)
-    env.pop("DEBUG", None)
-    command = [GH_FACTORY, project_id, "api", "--include", "--method", method, path]
+    arguments = ["api", "--include", "--method", method, path]
     for field in fields:
-        command += ["-f", field]
-    try:
-        result = subprocess.run(command, env=env, stdin=subprocess.DEVNULL,
-                                capture_output=True, timeout=API_TIMEOUT_SECONDS)
-    except (OSError, subprocess.SubprocessError):
+        arguments += ["-f", field]
+    result = run_gh(project_id, arguments)
+    if result is None:
         return None, None, [], b""
     parts = re.split(rb"\r?\n\r?\n", result.stdout, maxsplit=1)
     if len(parts) != 2:
@@ -499,25 +541,26 @@ def head_commit():
 
 
 def read_lock_parts(registry, path, ref):
-    """{part name: version} of a composer.lock at that commit, read whole or not at all."""
+    """{part name: version} of a lock file at that commit, read whole or not at all."""
     where = api_path(registry, "contents/%s?ref=%s" % (urllib.parse.quote(path), ref))
     _, body = api_get(registry["id"], where)
     if not isinstance(body, dict) or body.get("type") != "file" or body.get("encoding") != "base64" \
             or not isinstance(body.get("content"), str):
         raise Unreadable("cannot read %s: not a base64 file" % where)
     try:
-        document = strict_json(base64.b64decode("".join(body["content"].split()), validate=True).decode("utf-8"))
-        lists = [document["packages"], document["packages-dev"]]
-        if not all(isinstance(items, list) for items in lists):
-            raise ValueError("not a list")
-        found = {}
-        for item in lists[0] + lists[1]:
-            name, version = item["name"], item["version"]
-            if not PART_RE.fullmatch(name) or not VERSION_RE.fullmatch(version) or name in found:
-                raise ValueError("bad part")
-            found[name] = version
-    except (KeyError, TypeError, ValueError, RecursionError):  # UnicodeError is a ValueError
+        packages = dep_update.read_lock(path, base64.b64decode("".join(body["content"].split()), validate=True))
+    except (ValueError, dep_update.Refused):
         raise Unreadable("cannot read %s: not a lock file of the expected form" % where)
+    kind = dep_update.lock_kind(path)
+    found = {}
+    for node, package in packages.items():
+        # npm: the place in the tree names a copy; the top places are written as the package name
+        name = node[len("node_modules/"):] if node.startswith("node_modules/") else node
+        version = package.version
+        if not PART_RES[kind].fullmatch(name) or name in found \
+                or not (VERSION_RE.fullmatch(version) or (kind == "npm" and version == "")):
+            raise Unreadable("cannot read %s: a part cannot be named" % where)
+        found[name] = version
     return found
 
 
@@ -525,9 +568,12 @@ def read_upgrades(registry, paths, base_sha, head_sha):
     """One line that names the parts that changed, per lock file, between two commits."""
     if not is_sha(base_sha):
         raise Unreadable("cannot tell the base commit of the dependency change")
+    locks = {path for path in paths if dep_update.lock_kind(path)}
+    # the version file beside a lock of the change: its versions are the ones of the lock
+    beside = {dep_update.beside(lock, dep_update.VERSION_FILE_NAMES[lock.rsplit("/", 1)[-1]]) for lock in locks}
     lines = []
-    for path in sorted(paths):
-        if path.rsplit("/", 1)[-1] != LOCK_NAME:
+    for path in sorted(set(paths) - (beside - locks)):
+        if path not in locks:
             raise Stopped("the parts of the dependency file %s cannot be read" % one_line(path, 100))
         before = read_lock_parts(registry, path, base_sha)
         after = read_lock_parts(registry, path, head_sha)
@@ -764,8 +810,12 @@ def merged_candidates(registry, since, entries):
     raise Unreadable("more than %d pages of closed pull requests" % MAX_PAGES)
 
 
-def audit(registry, rules, entries):
-    """Return the numbers merged by the app that the ledger lacks."""
+def audit(registry, rules, entries, unread=None):
+    """Return the numbers merged by the app that the ledger lacks.
+
+    Raise Unreadable when a read failed and nothing was found. When something was found
+    and another read failed, the failure is appended to 'unread' (when given).
+    """
     since = parse_time(rules["audit_since"], OFFSET_TIME_RE) if rules["audit_since"] else None
     found, failure = [], None
     for number in merged_candidates(registry, since, entries):
@@ -782,8 +832,11 @@ def audit(registry, rules, entries):
         if merger["login"] == registry["app_login"]:
             found.append(number)
     # what was found counts even if another read failed
-    if failure is not None and not found:
-        raise failure
+    if failure is not None:
+        if not found:
+            raise failure
+        if unread is not None:
+            unread.append(str(failure))
     return found
 
 
@@ -798,11 +851,51 @@ def now_utc():
     return datetime.datetime.now(datetime.timezone.utc)
 
 
-def recent_dependency_entries(entries, project_id, now):
-    since = now - datetime.timedelta(hours=WATCH_HOURS)
+def read_watched():
+    """(project, merge_sha) of the merges that already got a verdict.
+
+    A file that is missing or cannot be read, and a line of another form, count as no
+    verdict: the merge is looked at again.
+    """
+    try:
+        lines = read_regular(WATCHED_PATH, "the watched list").decode("ascii").split("\n")
+    except (Unreadable, UnicodeError):
+        return set()
+    found = set()
+    for line in lines[:-1]:  # what follows the last newline is a line cut short
+        fields = line.split(" ")
+        if len(fields) == 3 and is_sha(fields[1]) and fields[2] in ("clean", "red"):
+            found.add((fields[0], fields[1]))
+    return found
+
+
+def note_watched(verdicts):
+    """Append the verdicts (project, merge_sha, verdict). Return False when that failed."""
+    if not verdicts:
+        return True
+    text = "".join("%s %s %s\n" % item for item in verdicts)
+    try:
+        flags = os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK
+        descriptor = os.open(WATCHED_PATH, flags, 0o644)
+        with os.fdopen(descriptor, "a", encoding="ascii") as handle:
+            handle.write(text)
+    except OSError:
+        return False
+    return True
+
+
+def watch_window_start(now):
+    return now - datetime.timedelta(hours=WATCH_HOURS)
+
+
+def due_dependency_entries(entries, project_id, now, watched):
+    """The dependency merges of the last 24 hours, and the older ones that have no verdict yet: red,
+    or clean in a look made after their 24 hours had closed."""
+    since = watch_window_start(now)
     return [e for e in entries
             if e["project"] == project_id and entry_category(e) == DEPS_CATEGORY
-            and parse_time(e["merged_at"], GITHUB_TIME_RE) >= since]
+            and (parse_time(e["merged_at"], GITHUB_TIME_RE) >= since
+                 or (project_id, e["merge_sha"]) not in watched)]
 
 
 def read_pages(registry, tail, key, total_key):
@@ -872,11 +965,86 @@ def runs_named(runs, name, ci_app_id):
     return [run for run in runs if run["name"] == name and run["app"].get("id") == ci_app_id]
 
 
-def require_green_head(registry, ci_app_id):
+def read_job_log(registry, job_id):
+    """The text of the log of one job of the CI (the id of its check run)."""
+    path = api_path(registry, "actions/jobs/%d/logs" % job_id)
+    # without --include: the answer is the log itself
+    result = run_gh(registry["id"], ["api", "--allow-escape-sequences", "--method", "GET", path])
+    if result is None or result.returncode != 0:
+        raise Unreadable("cannot read %s" % path)
+    return result.stdout.decode("utf-8", "replace")
+
+
+def advisories_of(registry, ci_app_id, head_sha):
+    """(before, fixed) of the line that the dependency-class job wrote for that head of a pull request."""
+    runs = read_check_runs(registry, head_sha)
+    try:
+        run = dep_update.pick_check_run(runs, head_sha, ci_app_id)
+        _, job = api_get(registry["id"], api_path(registry, "actions/jobs/%d" % run["id"]))
+        run_id = job.get("run_id") if isinstance(job, dict) else None
+        if type(run_id) is not int:
+            raise Unreadable("the job of the check of %s cannot be read" % head_sha[:8])
+        _, workflow = api_get(registry["id"], api_path(registry, "actions/runs/%d" % run_id))
+        dep_update.check_workflow_run(run, job, workflow, head_sha)
+        line = dep_update.parse_class_line(read_job_log(registry, run["id"]))
+        advisories = line["advisories"]
+        if line["head"] != head_sha:
+            raise Unreadable("the line of the CI job of %s is of another commit" % head_sha[:8])
+        return advisories["before"], advisories["fixed"]
+    except (dep_update.Refused, KeyError, TypeError) as error:
+        raise Unreadable("the line of the CI job of %s cannot be used: %s" % (head_sha[:8], one_line(error, 120)))
+
+
+def audit_red_only(registry, runs, known):
+    """Whether the red among these finished runs of the CI is nothing but the audit of known advisories.
+
+    Known are those that were there before the dependency update and, after its merge, were not the
+    ones it fixed: known() gives (before, fixed). Every red run has ended in 'failure', is the summary
+    job or a job of the dependencies, and the log of each of the latter names no other advisory that
+    makes it red. Raise Unreadable when that cannot be read.
+    """
+    red = [run for run in runs if run.get("conclusion") not in PASSED]
+    jobs = [run for run in red if run["name"].startswith(DEPENDENCY_JOB_PREFIX)]
+    if not jobs or any(run.get("conclusion") != "failure" for run in red) \
+            or any(run["name"] != SUMMARY_CHECK and run not in jobs for run in red):
+        return False
+    before, fixed = known()
+    for job in jobs:
+        if type(job.get("id")) is not int:
+            raise Unreadable("a job of the dependencies has no id")
+        try:
+            dep_update.red_is_covered(read_job_log(registry, job["id"]), before, fixed)
+        except dep_update.Unreadable as error:
+            raise Unreadable("the audit of job %d cannot be read: %s" % (job["id"], one_line(error, 120)))
+        except dep_update.Refused:
+            return False
+    return True
+
+
+def newest_runs(runs):
+    """The newest run or runs of each name, or None when a start is missing (it cannot be told then)."""
+    newest = {}
+    for run in runs:
+        started = parse_time(run.get("started_at"), GITHUB_TIME_RE)
+        if started is None:
+            return None
+        kept = newest.get(run["name"])
+        if kept is None or started > kept[0]:
+            newest[run["name"]] = (started, [run])
+        elif started == kept[0]:
+            kept[1].append(run)
+    return [run for _, same in newest.values() for run in same]
+
+
+def require_green_head(registry, ci_app_id, pull_head):
     """Before a dependency merge: the newest run of each watched check on the default branch is a success.
 
-    The age of the head does not matter: 'watch' looks only at the merges of the last 24 hours,
-    and the next dependency merge comes after them. Raise Stopped on anything else, also on what
+    One exception: 'security' failed only by the audit, with advisories that the CI of the pull
+    request (pull_head) listed as there before it, so that the update which mends the branch can
+    be merged. The newest run of every job of the CI is read for it.
+
+    The age of the head does not matter: 'watch' drops a merge it has judged after 24 hours,
+    and the next dependency merge comes after that. Raise Stopped on anything else, also on what
     cannot be read. No flag is cut: once the branch is green again a later run goes on.
     """
     try:
@@ -893,17 +1061,35 @@ def require_green_head(registry, ci_app_id):
         if any(started is None for started, _ in mine):
             raise Stopped("a '%s' run on the head %s of the default branch has no start" % (name, sha[:8]))
         newest = max(started for started, _ in mine)
-        for started, run in mine:
-            if started == newest and (run.get("status"), run.get("conclusion")) != ("completed", "success"):
-                raise Stopped("the newest '%s' run on the head %s of the default branch is not a success"
-                              % (name, sha[:8]))
+        bad = [run for started, run in mine
+               if started == newest and (run.get("status"), run.get("conclusion")) != ("completed", "success")]
+        if not bad:
+            continue
+        why = "the newest '%s' run on the head %s of the default branch is not a success" % (name, sha[:8])
+        if name != SUMMARY_CHECK or any((run.get("status"), run.get("conclusion")) != ("completed", "failure")
+                                        for run in bad):
+            raise Stopped(why)
+        latest = newest_runs([run for run in runs if run["app"].get("id") == ci_app_id])
+        if latest is None or any(run.get("status") != "completed" for run in latest):
+            raise Stopped("%s, and not every job of the CI has finished" % why)
+        try:
+            covered = audit_red_only(registry, latest,
+                                     lambda: (advisories_of(registry, ci_app_id, pull_head)[0], []))
+        except Unreadable as error:
+            raise Stopped("%s, and whether only known advisories make it so cannot be read: %s" % (why, error))
+        if not covered:
+            raise Stopped(why)
 
 
-def judge_commit(registry, ci_app_id, sha, committed, now):
-    """Return (failures, pending) of the watched check runs of one commit, or raise Unreadable."""
+def judge_commit(registry, ci_app_id, sha, committed, now, known):
+    """Return (failures, pending) of the watched check runs of one commit, or raise Unreadable.
+
+    A failed 'security' is no failure when only the audit of advisories that known() allows makes
+    it so (audit_red_only).
+    """
     runs = read_check_runs(registry, sha)
     grace = datetime.timedelta(hours=WATCH_GRACE_HOURS)
-    failed, pending = [], []
+    failed, pending, failed_names = [], [], set()
     for name in WATCH_CHECKS:
         mine = runs_named(runs, name, ci_app_id)
         if not mine:
@@ -914,6 +1100,7 @@ def judge_commit(registry, ci_app_id, sha, committed, now):
             status = run.get("status")
             if status == "completed":
                 if run.get("conclusion") != "success":
+                    failed_names.add(name)
                     failed.append("'%s' of %s ended %s" % (name, sha[:8], one_line(run.get("conclusion"), 30)))
                 continue
             # a queued run may have no start yet; then the time of the commit counts
@@ -921,17 +1108,43 @@ def judge_commit(registry, ci_app_id, sha, committed, now):
             if not isinstance(status, str) or started is None or now - started >= grace:
                 raise Unreadable("'%s' of %s has not finished" % (name, sha[:8]))
             pending.append("'%s' of %s is not finished" % (name, sha[:8]))
+    if failed_names == {SUMMARY_CHECK}:
+        mine = [run for run in runs if run["app"].get("id") == ci_app_id]
+        if audit_red_only(registry, [run for run in mine if run.get("status") == "completed"], known):
+            failed = []
+            # a job that still runs may be red for another reason: not decided yet
+            for run in mine:
+                if run.get("status") == "completed":
+                    continue
+                started = committed if run.get("started_at") is None else parse_time(run["started_at"], GITHUB_TIME_RE)
+                if started is None or now - started >= grace:
+                    raise Unreadable("'%s' of %s has not finished" % (one_line(run["name"], 60), sha[:8]))
+                pending.append("'%s' of %s is not finished" % (one_line(run["name"], 60), sha[:8]))
     return failed, pending
 
 
 def watch_entry(registry, ci_app_id, entry, now):
     """Return ('clean' | 'pending' | 'red' | 'unreadable', why)."""
     failed, pending, unread = [], [], None
+    read = []
+
+    def known():
+        # asked only when the default branch is red; 'before' and 'fixed' come from the head that was merged
+        if not read:
+            read.append(advisories_of(registry, ci_app_id, entry["head_sha"]))
+        return read[0]
+
     try:
         merged_at = parse_time(entry["merged_at"], GITHUB_TIME_RE)
+        # a merge looked at only now that it is old: what came in its 24 hours, not all that followed
+        until = None
+        if merged_at < watch_window_start(now):
+            until = merged_at + datetime.timedelta(hours=WATCH_HOURS)
         for sha, committed in commits_after(registry, entry["merge_sha"], merged_at):
+            if until is not None and committed > until:
+                continue
             try:
-                found, waiting = judge_commit(registry, ci_app_id, sha, committed, now)
+                found, waiting = judge_commit(registry, ci_app_id, sha, committed, now, known)
             except Unreadable as error:  # keep looking: a red one says more
                 unread = unread or str(error)
                 continue
@@ -949,28 +1162,34 @@ def watch_entry(registry, ci_app_id, entry, now):
 
 
 def watch(rules, entries, project_ids, write=True):
-    """Look after the recent dependency merges of those projects; cut the flag on red or unreadable.
+    """Look after the due dependency merges of those projects; cut the flag on red or unreadable.
 
     Return (verdict, how many entries were looked at, notice lines). The verdict is 'clean',
     'pending' or 'bad'. With write False nothing is written. The caller holds the lock.
     """
     now = now_utc()
     looked, notices, bad, waiting = 0, [], [], False
+    watched, clean, red = read_watched(), [], []
     for project_id in project_ids:
-        recent = recent_dependency_entries(entries, project_id, now)
-        if not recent:
+        due = due_dependency_entries(entries, project_id, now, watched)
+        if not due:
             continue
-        looked += len(recent)
+        looked += len(due)
         try:
             registry, problem = load_registry(project_id), None
         except Unreadable as error:
             registry, problem = None, str(error)
-        for entry in recent:
+        for entry in due:
             if registry is None:
                 state, why, url = "unreadable", problem, ""
             else:
                 state, why = watch_entry(registry, rules["ci_app_id"], entry, now)
                 url = pr_url(registry, entry["pr"])
+            # 'clean' is noted only once the 24 hours have closed: what turns red later in them is still seen
+            if (state == "red" or (state == "clean" and parse_time(entry["merged_at"], GITHUB_TIME_RE)
+                                   < watch_window_start(now))) \
+                    and (project_id, entry["merge_sha"]) not in watched:
+                (clean if state == "clean" else red).append((project_id, entry["merge_sha"], state))
             if state == "clean":
                 continue
             notices.append(one_line("watch: %s PR #%d %s %s: %s" % (project_id, entry["pr"], url, state, why)))
@@ -978,15 +1197,19 @@ def watch(rules, entries, project_ids, write=True):
                 waiting = True
             else:
                 bad.append("%s PR #%d %s (%s)" % (project_id, entry["pr"], state, why))
-    if not bad:
-        return ("pending" if waiting else "clean"), looked, notices
-    if not write:
-        notices.append("stop: dry run, the stop file was not written")
-    elif cut_flag("watch: after a dependency merge: %s" % ", ".join(bad)):
-        notices.append("stop: the flag was cut by the watch after a dependency merge")
-    else:
-        notices.append("stop: COULD NOT write the stop file")
-    return "bad", looked, notices
+    verdict = ("pending" if waiting else "clean") if not bad else "bad"
+    if bad:
+        if not write:
+            notices.append("stop: dry run, the stop file was not written")
+        elif cut_flag("watch: after a dependency merge: %s" % ", ".join(bad)):
+            notices.append("stop: the flag was cut by the watch after a dependency merge")
+        else:
+            notices.append("stop: COULD NOT write the stop file")
+            red = []  # not done: the stop is not in place, so the next look must see it again
+    # after the stop: a red merge is noted as judged only once the flag is cut
+    if write and not note_watched(clean + red):
+        notices.append("watch: could not write .work/dark/watched; these merges are looked at again")
+    return verdict, looked, notices
 
 
 # --- sampling ----------------------------------------------------------------
@@ -1173,15 +1396,24 @@ def command_audit(project_id):
     # a 'clean' must not come from an 'audit_since' moved in the work tree only
     require_committed_rules(data)
     with take_lock():
-        found = audit(registry, rules, read_ledger())
-        if not found:
-            print("audit: %s clean" % project_id)
-            return 0
-        cut = cut_flag("audit: %s merged by the app, not in the ledger: %s"
-                       % (project_id, ", ".join("#%d" % n for n in found)))
+        entries, unread = read_ledger(), []
+        found = audit(registry, rules, entries, unread)
+        # recorded after the fact: nothing judged these merges
+        adopted = [e["pr"] for e in entries if e["project"] == project_id and "adopted" in e]
+        if found:
+            cut = cut_flag("audit: %s merged by the app, not in the ledger: %s"
+                           % (project_id, ", ".join("#%d" % n for n in found)))
+    for number in adopted:
+        print("no-record: %s PR #%d %s was merged by the app with no record of a passing judge "
+              "(recorded after the fact)" % (project_id, number, pr_url(registry, number)))
+    if not found:
+        print("audit: %s clean" % project_id)
+        return 0
     for number in found:
         print(audit_notice(registry, number))
     print("stop: the flag was cut" if cut else "stop: COULD NOT write the stop file")
+    if unread:
+        sys.stderr.write("ERROR: not every pull request could be read: %s\n" % one_line(unread[0]))
     return 1
 
 
@@ -1194,9 +1426,22 @@ def command_watch(project_id):
     for line in notices:
         print(line)
     if verdict == "clean":
-        print("watch: %s clean (%d dependency merges in the last %d hours)" % (project_id, looked, WATCH_HOURS))
+        print("watch: %s clean (%d dependency merges of the last %d hours or with no verdict yet)"
+              % (project_id, looked, WATCH_HOURS))
         return 0
     return 1
+
+
+def command_product(project_id):
+    """Exit status only: 0 = a factory project, 3 = the registry does not list it as one."""
+    data = read_regular(REGISTRY_PATH, "the registry")
+    try:
+        projects = yaml.safe_load(data.decode("utf-8"))["projects"]
+        listed = any(isinstance(p, dict) and str(p.get("id")) == project_id and p.get("factory") is True
+                     for p in list(projects))
+    except Exception as error:
+        raise Unreadable("cannot parse the registry: %s" % one_line(error, 160))
+    return 0 if listed else 3
 
 
 def command_verify(project_id):
@@ -1224,6 +1469,8 @@ def parse_arguments(arguments):
         return lambda: command_verify(project_id)
     if command == "watch" and not rest:
         return lambda: command_watch(project_id)
+    if command == "product" and not rest:
+        return lambda: command_product(project_id)
     if command == "adopt" and len(rest) == 1 and NUMBER_RE.fullmatch(rest[0]):
         return lambda: command_adopt(project_id, int(rest[0]))
     if command == "result" and len(rest) == 3 and NUMBER_RE.fullmatch(rest[0]) \
@@ -1244,7 +1491,8 @@ def main(argv):
             "       %s adopt <project> <pr>\n"
             "       %s audit <project>\n"
             "       %s verify <project>\n"
-            "       %s watch <project>\n" % ((NAME,) * 6))
+            "       %s watch <project>\n"
+            "       %s product <project>\n" % ((NAME,) * 7))
         return 2
     try:
         return run()

@@ -1,0 +1,202 @@
+#!/usr/bin/python3 -I
+"""advisory-watch: tell once a day which advisories are left on the default branch of a factory product.
+
+Usage: advisory-watch <project>
+
+Why: an update that mends an advisory starts either from a pull request of the dependency bot or from the daily
+check going red. The bot does not know every advisory, and an advisory that the audit does not fail for (a
+development part, a low severity) turns nothing red. This look names all of them.
+
+What it does: read the head of the default branch through gh-factory (GET only), take the newest finished run of
+each job of the CI whose name starts with 'dependencies (', and read in its log the one line
+'advisory-pairs: {"schema":1,"head":[[lock,package,id,severity,red]],"refused":[...]}' that the audit writes.
+No audit is run here and no other host is asked.
+
+Every pair that is left is printed. The karo gets one inbox message a day per product that names them; a read
+that fails is told the same way, once a day, and is never taken as "nothing left". Nothing is told for a
+repository that is not a factory product, for a head with no job of the dependencies, while such a job has not
+finished, or when a job that succeeded writes no line (the CI of that product is of before the line).
+The words of the log are data: a field that is not of the expected form makes the line unreadable.
+
+The flag: config/settings.yaml features.advisory_watch (off|on; a missing field, an empty or an unknown value
+is off). Off: nothing is read, nothing is written, exit 0.
+Marks: logs/advisory_watch/told.<project> and failed.<project> hold the day of the last message that was sent.
+
+Exit: 0 = read (flag off, nothing to tell, or told/already told) / 1 = a read or a message failed /
+2 = wrong usage.
+"""
+import importlib.machinery
+import importlib.util
+import os
+import re
+import subprocess
+import sys
+
+SCRIPT_DIR = os.path.dirname(os.path.realpath(__file__))
+ROOT = os.path.dirname(os.path.dirname(SCRIPT_DIR))
+SETTINGS = os.path.join(ROOT, "config", "settings.yaml")
+INBOX = os.path.join(ROOT, "scripts", "inbox_write.sh")
+LOG_DIR = os.path.join(ROOT, "logs", "advisory_watch")
+NAME = "advisory-watch"
+LISTED = 10  # pairs named in one message; the rest are counted (all are printed)
+SEND_TIMEOUT_SECONDS = 60
+# the form of each word of a pair: lock, package, id, severity
+FIELDS = (re.compile(r"[A-Za-z0-9_./-]{1,200}"), re.compile(r"[A-Za-z0-9_.~@/+-]{1,200}"),
+          re.compile(r"[A-Za-z0-9_.:-]{1,100}"), re.compile(r"[A-Za-z_-]{0,20}"))
+
+
+def flag_on():
+    try:
+        with open(SETTINGS, encoding="utf-8") as handle:
+            lines = handle.read().splitlines()
+    except (OSError, UnicodeError):
+        return False
+    in_features = False
+    for line in lines:
+        if re.match(r"^features:", line):
+            in_features = True
+            continue
+        if in_features and re.match(r"^[^\s#]", line):
+            in_features = False
+        if in_features and re.match(r"^\s+advisory_watch:", line):
+            return re.sub(r"\s*#.*$", "", line.split(":", 1)[1]).strip().strip("\"'") == "on"
+    return False
+
+
+def load_readers():
+    """Load dark-sample, which holds the readers of the registry and of GitHub."""
+    sys.dont_write_bytecode = True
+    loader = importlib.machinery.SourceFileLoader("dark_sample", os.path.join(SCRIPT_DIR, "dark-sample"))
+    module = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+    loader.exec_module(module)
+    return module
+
+
+def pairs_of(lib, log):
+    """(set of pairs, number of refusals) of the one line of the audit in a job log."""
+    dep = lib.dep_update
+    try:
+        text = dep.one_line(log, dep.PAIRS_PREFIX, miscount=dep.Unreadable)
+        line = dep.strict_json(text, "the line of the audit")
+        if type(line) is not dict or set(line) != {"schema", "head", "refused"} \
+                or type(line["schema"]) is not int or line["schema"] != 1 \
+                or type(line["head"]) is not list or type(line["refused"]) is not list:
+            raise lib.Unreadable("the line of the audit does not have the known form")
+        pairs = set()
+        for row in line["head"]:
+            if type(row) is not list or len(row) != 5 or type(row[4]) is not bool \
+                    or not all(type(v) is str and form.fullmatch(v) for v, form in zip(row, FIELDS)):
+                raise lib.Unreadable("a pair of the line of the audit does not have the known form")
+            pairs.add(tuple(row))
+    except dep.Refused:
+        raise lib.Unreadable("the line of the audit cannot be read")
+    return pairs, len(line["refused"])
+
+
+def read_left(lib, project_id):
+    """(sha, pairs, refusals) of the default branch, or (None, why) when there is nothing to tell."""
+    registry = lib.load_registry(project_id)
+    _, rules = lib.load_rules()
+    sha = lib.default_head(registry)
+    named = [run for run in lib.read_check_runs(registry, sha)
+             if run["app"].get("id") == rules["ci_app_id"] and run["name"].startswith(lib.DEPENDENCY_JOB_PREFIX)]
+    if not named:
+        return None, "no job of the dependencies on %s" % sha[:8]
+    newest = {}
+    for run in named:
+        if run.get("status") != "completed" or run.get("conclusion") not in ("success", "failure"):
+            continue
+        if type(run.get("id")) is not int:
+            raise lib.Unreadable("a job of the dependencies has no id")
+        if run["name"] not in newest or run["id"] > newest[run["name"]]["id"]:
+            newest[run["name"]] = run
+    if not newest:
+        return None, "no job of the dependencies on %s has finished" % sha[:8]
+    pairs, refused = set(), 0
+    for name in sorted(newest):
+        run = newest[name]
+        log = lib.read_job_log(registry, run["id"])
+        if run["conclusion"] == "success" and lib.dep_update.PAIRS_PREFIX not in log:
+            print("advisory: %s job %d writes no line of the audit" % (project_id, run["id"]))
+            continue
+        found, count = pairs_of(lib, log)
+        pairs |= found
+        refused += count
+    return sha, sorted(pairs), refused
+
+
+def message_of(project_id, sha, pairs, refused):
+    parts = []
+    if pairs:
+        red = sum(1 for pair in pairs if pair[4])
+        named = ["%s %s %s %s%s" % (pair[:4] + ("" if pair[4] else "(監査は赤にしない)",)) for pair in pairs[:LISTED]]
+        rest = " ほか %d 組" % (len(pairs) - LISTED) if len(pairs) > LISTED else ""
+        parts.append("残る弱点が %d 組あります(うち監査が赤になる物 %d 組): %s%s。" % (len(pairs), red, "、".join(named), rest))
+    if refused:
+        parts.append("監査は弱点のほかの理由でも落ちています(%d 件)。" % refused)
+    return "advisory-watch: %s の main(%s)の依存の監査を読みました。%s直しの契約の起点にしてください(1 日 1 度の知らせ)。" % (
+        project_id, sha[:8], "".join(parts))
+
+
+def tell(lib, project_id, kind, message):
+    """One message a day of each kind. The day is noted only when the message was sent."""
+    mark = os.path.join(LOG_DIR, "%s.%s" % (kind, project_id))
+    today = lib.now_jst()[:10]
+    try:
+        with open(mark, encoding="utf-8") as handle:
+            if handle.read().strip() == today:
+                print("advisory: %s already %s today" % (project_id, kind))
+                return 0
+    except FileNotFoundError:
+        pass
+    try:
+        sent = subprocess.run(["bash", INBOX, "karo", message, "report_received", NAME], cwd=ROOT,
+                              stdin=subprocess.DEVNULL, capture_output=True, timeout=SEND_TIMEOUT_SECONDS)
+    except (OSError, subprocess.SubprocessError):
+        sent = None
+    if sent is None or sent.returncode != 0:
+        print("ERROR: advisory: %s the message could not be sent" % project_id)
+        return 1
+    os.makedirs(LOG_DIR, exist_ok=True)
+    with open(mark, "w", encoding="utf-8") as handle:
+        handle.write(today + "\n")
+    print("advisory: %s %s" % (project_id, kind))
+    return 0
+
+
+def look(lib, project_id):
+    try:
+        if lib.command_product(project_id) == 3:
+            print("advisory: %s is not a factory product" % project_id)
+            return 0
+        left = read_left(lib, project_id)
+    except (lib.Unreadable, lib.Stopped) as error:
+        why = lib.one_line(error, 160)
+        print("ERROR: advisory: %s cannot be read: %s" % (project_id, why))
+        tell(lib, project_id, "failed",
+             "advisory-watch: %s の main の依存の監査が読めず、残る弱点を確かめられませんでした。記録は logs/schedule_daily/schedule_daily.log です。"
+             % project_id)
+        return 1
+    if left[0] is None:
+        print("advisory: %s %s" % (project_id, left[1]))
+        return 0
+    sha, pairs, refused = left
+    for pair in pairs:
+        print("advisory: %s pair %s %s %s %s red=%s" % ((project_id,) + pair[:4] + ("yes" if pair[4] else "no",)))
+    print("advisory: %s %d pairs left on %s" % (project_id, len(pairs), sha[:8]))
+    if not pairs and not refused:
+        return 0
+    return tell(lib, project_id, "told", message_of(project_id, sha, pairs, refused))
+
+
+def main(argv):
+    if len(argv) != 2 or not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9._-]*", argv[1]):
+        sys.stderr.write("usage: advisory-watch <project>\n")
+        return 2
+    if not flag_on():
+        return 0
+    return look(load_readers(), argv[1])
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

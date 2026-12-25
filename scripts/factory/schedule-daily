@@ -55,14 +55,22 @@
 #                            scripts/factory/test-duty-watch). Called once a day, after SCHEDULE_DAILY_TIME, on the first
 #                            tick; it has its own flag (features.test_duty_watch, off = it exits 0 at once). Its failure is
 #                            only logged (the script itself tells the owner). Stamp: test_duty_date in the state directory.
-#   SCHEDULE_DAILY_DARK_WATCH  command that looks at the default branch of a product after its automatic dependency
-#                            merges (default scripts/factory/dark-sample, called as `watch <project>`). Called after the
-#                            reader of that product, so once a day after the product's own scheduled run. Only when
-#                            features.dark_watch of the settings is on (off or absent = never called; dark-merge does the
-#                            same look before every automatic merge whatever this flag says). One notice when it says it
-#                            cut the flag, another when it says it could not write the stop file; anything else it
-#                            prints is only logged.
+#   SCHEDULE_DAILY_DARK_WATCH  command that does the daily look at the automatic merges of a product (default
+#                            scripts/factory/dark-sample). Called after the reader of that product, so once a day after
+#                            the product's own scheduled run, and only when features.dark_watch of the settings is on
+#                            (off or absent = never called; dark-merge does the same looks before every automatic merge
+#                            whatever this flag says). `product <project>` first: exit 3 = not a factory product (a
+#                            repository of the public road), nothing else is called. Then `watch <project>` (the default
+#                            branch after the automatic dependency merges): one notice when it says it cut the flag,
+#                            another when it says it could not write the stop file. Then `audit <project>` (merges by the
+#                            App with no record of a passing judge): each such pull request is told once
+#                            (dark_told.<id> in the state directory, written only when the notice was sent); when it
+#                            could not read, a notice says so. Anything else is only logged.
 #   SCHEDULE_DAILY_SETTINGS  the settings file that holds that flag      (default <repo>/config/settings.yaml)
+#   SCHEDULE_DAILY_ADVISORY_WATCH  command that tells which advisories are left on the default branch of a product (default
+#                            scripts/factory/advisory-watch). Called as `advisory-watch <project>` after the reader of
+#                            that product, so once a day; it has its own flag (features.advisory_watch, off = it exits 0
+#                            at once). Its failure is only logged (the script itself tells the karo).
 #   SCHEDULE_DAILY_GUARD_WAIT_SEC  seconds after this loop's start during which a guard.pid older than the
 #                            loop's own start is not called stale: a new guard has not written its pid yet
 #                            (default 120; after that a guard that is really gone is told once a day)
@@ -104,6 +112,7 @@ IMGW_TIMEOUT="${SCHEDULE_DAILY_IMAGE_WATCH_TIMEOUT:-300}"
 TDUTY="${SCHEDULE_DAILY_TEST_DUTY:-$ROOT/scripts/factory/test-duty-watch}"
 TDUTY_TIMEOUT="${SCHEDULE_DAILY_TEST_DUTY_TIMEOUT:-300}"
 DARKW="${SCHEDULE_DAILY_DARK_WATCH:-$ROOT/scripts/factory/dark-sample}"
+ADVW="${SCHEDULE_DAILY_ADVISORY_WATCH:-$ROOT/scripts/factory/advisory-watch}"
 SETTINGS="${SCHEDULE_DAILY_SETTINGS:-$ROOT/config/settings.yaml}"
 LOG="$STATE/schedule_daily.log"
 
@@ -165,7 +174,7 @@ last_date_of() {
 }
 last_date() { cat "$STATE/last_run_date" 2>/dev/null || true; }
 
-# The look after the automatic dependency merges of one product. Its own flag: only a plain 'on' runs it.
+# The daily look at the automatic merges of one product. Its own flag: only a plain 'on' runs it.
 dark_watch_on() {
     [ -f "$SETTINGS" ] || return 1
     [ "$(awk '
@@ -186,6 +195,10 @@ dark_watch() {
     [ "$pid" != "-" ] || return 0
     dark_watch_on || return 0
     [ -x "$DARKW" ] || { log "dark watch not found or not executable: $DARKW"; return 0; }
+    timeout "$RTIMEOUT" "$DARKW" product "$pid" 8>&- 9>&- < /dev/null >> "$LOG" 2>&1
+    rc=$?
+    # any other failure goes on: the calls below then say what cannot be read
+    if [ "$rc" = 3 ]; then log "dark watch skipped: not a factory product: $pid"; return 0; fi
     out="$(timeout "$RTIMEOUT" "$DARKW" watch "$pid" 8>&- 9>&- < /dev/null 2>&1)"
     rc=$?
     [ -z "$out" ] || printf '%s\n' "$out" >> "$LOG"
@@ -195,6 +208,61 @@ dark_watch() {
     elif printf '%s\n' "$out" | grep -q '^stop: '; then
         notify "依存の自動マージの後の見張り($pid): main の検査が赤か読めないため、自動マージを止めました。記録は logs/schedule_daily/schedule_daily.log です。" || log "notice could not be sent"
     fi
+    dark_audit "$pid"
+    return 0
+}
+
+# The merges by the App with no record of a passing judge. "clean" is only what the command says is clean.
+dark_audit() {
+    # $1 = the product id
+    local pid="$1" out rc line number told="$STATE/dark_told.$1" text found=0 unrecorded=0 count=0 urls="" new=()
+    out="$(timeout "$RTIMEOUT" "$DARKW" audit "$pid" 8>&- 9>&- < /dev/null 2>&1)"
+    rc=$?
+    [ -z "$out" ] || printf '%s\n' "$out" >> "$LOG"
+    log "dark audit finished rc=$rc product=$pid"
+    while IFS= read -r line; do
+        [[ "$line" =~ ^(audit|no-record):\ ([^ ]+)\ PR\ \#([0-9]+)\ (https://github\.com/[^ ]+)\  ]] || continue
+        [ "${BASH_REMATCH[2]}" = "$pid" ] || continue
+        found=1
+        number="${BASH_REMATCH[3]}"
+        grep -qxF -- "$number" "$told" 2>/dev/null && continue
+        [ "${BASH_REMATCH[1]}" = "audit" ] && unrecorded=1
+        new+=("$number")
+        count=$((count + 1))
+        [ "$count" -gt 5 ] || urls="$urls ${BASH_REMATCH[4]}"
+    done <<< "$out"
+    if [ "${#new[@]}" -gt 0 ]; then
+        text="仕組みの App がマージした PR に、判定の合格の記録が無いものがあります($pid):$urls"
+        [ "$count" -le 5 ] || text="$text ほか $((count - 5)) 件(記録は logs/schedule_daily/schedule_daily.log)"
+        if [ "$unrecorded" = 0 ]; then
+            text="$text。後から台帳に記した PR で、記した時に自動マージを止めています。"
+        elif printf '%s\n' "$out" | grep -q '^stop: COULD NOT '; then
+            text="$text。止めの file を書けず、自動マージは止まっていません。"
+        else
+            text="$text。自動マージを止めました。"
+        fi
+        if notify "$text"; then
+            printf '%s\n' "${new[@]}" >> "$told"
+        else
+            log "notice could not be sent"
+        fi
+    fi
+    if printf '%s\n' "$out" | grep -q '^ERROR: ' \
+        || { [ "$found" = 0 ] && { [ "$rc" != 0 ] || ! printf '%s\n' "$out" | grep -qxF "audit: $pid clean"; }; }; then
+        notify "判定の合格の記録が無いマージは、読めなかったため確かめきれていません($pid)。記録は logs/schedule_daily/schedule_daily.log です。" || log "notice could not be sent"
+    fi
+    return 0
+}
+
+# The advisories that are left on the default branch of one product (the command has its own flag).
+advisory_watch() {
+    # $1 = the product id ("-" = no product to look at)
+    local pid="$1" rc
+    [ "$pid" != "-" ] || return 0
+    [ -x "$ADVW" ] || { log "advisory watch not found or not executable: $ADVW"; return 0; }
+    timeout "$RTIMEOUT" "$ADVW" "$pid" 8>&- 9>&- < /dev/null >> "$LOG" 2>&1
+    rc=$?
+    [ "$rc" = 0 ] || log "advisory watch failed rc=$rc product=$pid"
     return 0
 }
 
@@ -235,6 +303,7 @@ run_reader() {
     esac
     flock -u 8 2>/dev/null || true
     dark_watch "$pid"
+    advisory_watch "$pid"
     return 0
 }
 
@@ -389,6 +458,6 @@ case "${1:---loop}" in
             sleep "$INTERVAL"
         done
         ;;
-    -h|--help) sed -n '2,87p' "${BASH_SOURCE[0]}" ;;
+    -h|--help) sed -n '2,91p' "${BASH_SOURCE[0]}" ;;
     *) echo "usage: schedule-daily [--loop|--tick|--force|--status|--stop|--resume]" >&2; exit 2 ;;
 esac
