@@ -51,6 +51,10 @@
 #                            SCHEDULE_DAILY_TIME, on the first tick; it has its own flag (features.image_watch, off = it
 #                            exits 0 at once). Its failure is only logged (the script itself tells the owner).
 #                            Stamp: image_watch_date in the state directory.
+#   SCHEDULE_DAILY_TEST_DUTY  command that checks that the CI of the products really ran their tests (default
+#                            scripts/factory/test-duty-watch). Called once a day, after SCHEDULE_DAILY_TIME, on the first
+#                            tick; it has its own flag (features.test_duty_watch, off = it exits 0 at once). Its failure is
+#                            only logged (the script itself tells the owner). Stamp: test_duty_date in the state directory.
 #   SCHEDULE_DAILY_DARK_WATCH  command that looks at the default branch of a product after its automatic dependency
 #                            merges (default scripts/factory/dark-sample, called as `watch <project>`). Called after the
 #                            reader of that product, so once a day after the product's own scheduled run. Only when
@@ -97,6 +101,8 @@ WTGC_TIMEOUT="${SCHEDULE_DAILY_WORKTREE_GC_TIMEOUT:-600}"
 VOLALERT="${SCHEDULE_DAILY_VOLUME_ALERT:-$ROOT/scripts/volume_sweep_alert.sh}"
 IMGW="${SCHEDULE_DAILY_IMAGE_WATCH:-$ROOT/scripts/factory/image-watch}"
 IMGW_TIMEOUT="${SCHEDULE_DAILY_IMAGE_WATCH_TIMEOUT:-300}"
+TDUTY="${SCHEDULE_DAILY_TEST_DUTY:-$ROOT/scripts/factory/test-duty-watch}"
+TDUTY_TIMEOUT="${SCHEDULE_DAILY_TEST_DUTY_TIMEOUT:-300}"
 DARKW="${SCHEDULE_DAILY_DARK_WATCH:-$ROOT/scripts/factory/dark-sample}"
 SETTINGS="${SCHEDULE_DAILY_SETTINGS:-$ROOT/config/settings.yaml}"
 LOG="$STATE/schedule_daily.log"
@@ -105,7 +111,7 @@ case "$TIME" in
     [0-2][0-9]:[0-5][0-9]) ;;
     *) echo "schedule-daily: SCHEDULE_DAILY_TIME must be HH:MM, got '$TIME'" >&2; exit 2 ;;
 esac
-case "$INTERVAL$RTIMEOUT$GUARD_WAIT$WTGC_TIMEOUT$IMGW_TIMEOUT" in
+case "$INTERVAL$RTIMEOUT$GUARD_WAIT$WTGC_TIMEOUT$IMGW_TIMEOUT$TDUTY_TIMEOUT" in
     *[!0-9]*) echo "schedule-daily: interval, timeout and guard wait must be whole seconds" >&2; exit 2 ;;
 esac
 TARGET=$((10#${TIME%:*} * 100 + 10#${TIME#*:}))
@@ -307,6 +313,20 @@ image_watch_daily() {
     return 0
 }
 
+# Did the CI of each product really run its tests? Same shape as image_watch_daily: once a day, the script has its
+# own flag, a failure is logged only and never stops the reader below.
+test_duty_daily() {
+    local today="$1" hm="$2" rc
+    [ "$hm" -ge "$TARGET" ] || return 0
+    [ "$(cat "$STATE/test_duty_date" 2>/dev/null || true)" = "$today" ] && return 0
+    [ -x "$TDUTY" ] || return 0
+    printf '%s\n' "$today" > "$STATE/test_duty_date"
+    timeout "$TDUTY_TIMEOUT" "$TDUTY" 8>&- 9>&- < /dev/null >> "$LOG" 2>&1
+    rc=$?
+    log "test-duty-watch finished rc=$rc"
+    return 0
+}
+
 tick() {
     local today hm line pid at lines=()
     today="$(now_date)"
@@ -315,6 +335,7 @@ tick() {
     worktree_gc_daily "$today" "$hm"
     volume_alert_daily "$today" "$hm"
     image_watch_daily "$today" "$hm"
+    test_duty_daily "$today" "$hm"
     mapfile -t lines < <(product_lines)
     for line in "${lines[@]}"; do
         pid="${line%% *}"; at="${line#* }"
@@ -368,6 +389,6 @@ case "${1:---loop}" in
             sleep "$INTERVAL"
         done
         ;;
-    -h|--help) sed -n '2,75p' "${BASH_SOURCE[0]}" ;;
+    -h|--help) sed -n '2,87p' "${BASH_SOURCE[0]}" ;;
     *) echo "usage: schedule-daily [--loop|--tick|--force|--status|--stop|--resume]" >&2; exit 2 ;;
 esac

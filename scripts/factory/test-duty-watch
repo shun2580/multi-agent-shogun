@@ -1,0 +1,560 @@
+#!/usr/bin/env python3
+"""test-duty-watch: check once a day that the CI of each factory product really ran its tests, and tell the owner when not.
+
+Usage: test-duty-watch [--dry-run]
+
+Why: a required check named `ci` can stay green while no test runs (no count check in the product, an old copy of it,
+a tool that prints "no tests" and exits 0). Nobody reads the log of a green run, so this script does.
+
+For each product of config/projects.yaml with `factory: true`, on its default branch, through
+scripts/factory/gh-factory and with GET requests only:
+  required  the rules of the branch require the check `ci`.
+  run       the newest completed push run of ci.yml on the branch ended in `success`.
+  count     the log of that run has the line of scripts/ci/check-test-count.sh
+            ("check-test-count: head: N executed (C test cases, S skipped) in F result file(s)", the same in the
+            older copies) with N >= 1 and S = 0. Only the logs of the jobs that count are read: the jobs with a step
+            "Check the number of executed tests", else the jobs whose name holds "test".
+  script    scripts/ci/check-test-count.sh of the product has the same content as
+            templates/factory-product/repo/scripts/ci/check-test-count.sh at HEAD of this repository.
+The repositories of config/schedule_public_watch.yaml that are not factory products get only `run`, read with NO
+credential (a GET of the public API; `ci_workflow` of an entry, else ci.yml).
+
+The weak point: `count` believes what the log says. The script that runs the tests (scripts/ci/test.sh of the product)
+writes the result files, so one that writes a made-up count passes. That script needs the code owner's approval.
+
+Missing and unreadable are different things: a read that fails is told as "could not be read", never as "it is not
+there", and it keeps what was known before. Each gap (product and check) is told once and stays in
+logs/test_duty_watch/state.json until it is gone; then it is dropped, so that a later one is told again. The new gaps
+of one run go into ONE `result` entry of the owner's ledger (scripts/lord_reports.sh, the 3-line plain form) and ONE
+ntfy (scripts/ntfy.sh). A channel that fails is tried again the next run; the one that worked is not repeated.
+
+The flag: config/settings.yaml features.test_duty_watch (off|on; a missing field, an empty or an unknown value is off).
+Off: nothing is read, nothing is written, exit 0. --dry-run (by hand) reads whatever the flag says, prints what it
+found and what it would tell, and writes no ledger, no notice, no state and no log.
+
+Environment (differences for the tests; not boundaries):
+  TEST_DUTY_ROOT          the root of the camp (default: this script's repo). config/, logs/, queue/ are under it.
+  TEST_DUTY_GH            the gh wrapper (default: scripts/factory/gh-factory beside this script)
+  TEST_DUTY_CURL          the curl (default: curl)
+  TEST_DUTY_LORD_REPORTS  the ledger script (default: scripts/lord_reports.sh of this script's repo)
+  TEST_DUTY_NTFY          the notice script, run with bash (default: scripts/ntfy.sh of this script's repo)
+  TEST_DUTY_TEMPLATE      a file to compare with (default: the template at HEAD of this script's repo)
+  TEST_DUTY_PUBLIC_LIST   the list of the public repositories (default: <root>/config/schedule_public_watch.yaml)
+  SHOGUN_FACTORY_REGISTRY the registry (default: <root>/config/projects.yaml)
+
+Exit: 0 = everything was read and what was new was told (gaps or not) / 1 = a read or a notice failed / 2 = wrong
+usage / 3 = another run holds the lock.
+"""
+import base64
+import datetime
+import fcntl
+import json
+import os
+import re
+import subprocess
+import sys
+
+import yaml
+
+SCRIPT_DIR = os.path.dirname(os.path.realpath(__file__))
+REPO = os.path.dirname(os.path.dirname(SCRIPT_DIR))
+ROOT = os.environ.get("TEST_DUTY_ROOT") or REPO
+GH = os.environ.get("TEST_DUTY_GH") or os.path.join(SCRIPT_DIR, "gh-factory")
+CURL = os.environ.get("TEST_DUTY_CURL") or "curl"
+LORD_REPORTS = os.environ.get("TEST_DUTY_LORD_REPORTS") or os.path.join(REPO, "scripts", "lord_reports.sh")
+NTFY = os.environ.get("TEST_DUTY_NTFY") or os.path.join(REPO, "scripts", "ntfy.sh")
+TEMPLATE_FILE = os.environ.get("TEST_DUTY_TEMPLATE")
+REGISTRY = os.environ.get("SHOGUN_FACTORY_REGISTRY") or os.path.join(ROOT, "config", "projects.yaml")
+PUBLIC_LIST = os.environ.get("TEST_DUTY_PUBLIC_LIST") or os.path.join(ROOT, "config", "schedule_public_watch.yaml")
+SETTINGS = os.path.join(ROOT, "config", "settings.yaml")
+LOG_DIR = os.path.join(ROOT, "logs", "test_duty_watch")
+STATE_FILE = os.path.join(LOG_DIR, "state.json")
+LOG_FILE = os.path.join(LOG_DIR, "watch.log")
+
+COUNT_SCRIPT = "scripts/ci/check-test-count.sh"
+TEMPLATE_PATH = "templates/factory-product/repo/" + COUNT_SCRIPT
+CI_WORKFLOW = "ci.yml"
+REQUIRED_CHECK = "ci"
+COUNT_STEP = "number of executed tests"
+MAX_LOGS = 4
+LEDGER_CMD = "cmd_529"
+GH_TIMEOUT = 60
+CURL_TIMEOUT = 30
+MAX_LINE = 250  # the first line of a notice: the whole notice stays under the 400 characters of the ledger
+
+ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
+REMOTE_RE = re.compile(r"https://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+?)(?:\.git)?")
+SLUG_RE = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
+BRANCH_RE = re.compile(r"[A-Za-z0-9._/-]+")
+WORKFLOW_RE = re.compile(r"[A-Za-z0-9._-]+\.ya?ml")
+COUNT_LINE_RE = re.compile(
+    r"^(?:\d{4}-\d\d-\d\dT[\d:.]+Z )?check-test-count: head: (\d+) executed "
+    r"\((\d+) test cases, (\d+) skipped\) in \d+ result file\(s\)[ \t\r]*$", re.M)
+CONCLUSION_JA = {"failure": "失敗", "cancelled": "中止", "timed_out": "時間切れ", "startup_failure": "開始できず",
+                 "action_required": "確認待ち", "skipped": "飛ばされた"}
+UNREADABLE_JA = {"required": "必須の検査の設定", "run": "ci の走り", "count": "ci の記録",
+                 "script": "本数を数える検査", "registry": "製品の一覧", "list": "公開の repo の一覧"}
+
+
+class Unreadable(Exception):
+    """A record could not be read. The text is a short reason class, never the output of a request."""
+
+
+class Missing(Exception):
+    """GitHub says the file is not there (HTTP 404 from gh itself)."""
+
+
+# What one check found. kind: ok | gap | unreadable | pending (nothing can be said yet; what was known is kept).
+def ok(detail=""):
+    return ("ok", "", detail)
+
+
+def gap(text, detail=""):
+    return ("gap", text, detail)
+
+
+def pending(detail):
+    return ("pending", "", detail)
+
+
+def flag_on():
+    """True only when features.test_duty_watch is plainly `on`."""
+    try:
+        with open(SETTINGS, encoding="utf-8") as handle:
+            lines = handle.read().splitlines()
+    except (OSError, UnicodeError):
+        return False
+    inside = False
+    for line in lines:
+        if re.match(r"features:", line):
+            inside = True
+            continue
+        if inside and re.match(r"[^\s#]", line):
+            inside = False
+        if inside:
+            found = re.match(r"\s+test_duty_watch:\s*(.*)$", line)
+            if found:
+                value = re.sub(r"\s*#.*$", "", found.group(1))
+                return re.sub(r"[\"'\s]", "", value).lower() == "on"
+    return False
+
+
+# ---------------------------------------------------------------- reads
+
+def run(command, timeout, stdin_text="", env=None):
+    try:
+        result = subprocess.run(command, capture_output=True, timeout=timeout, cwd=ROOT, env=env,
+                                input=stdin_text.encode("utf-8"))
+    except subprocess.TimeoutExpired:
+        return 124, "", "timed out"
+    except OSError as error:
+        return 127, "", "cannot run: %s" % type(error).__name__
+    return result.returncode, result.stdout.decode("utf-8", "replace"), result.stderr.decode("utf-8", "replace")
+
+
+def gh_raw(project, path, extra=()):
+    code, stdout, stderr = run([GH, project, "api", *extra, "--method", "GET", path], GH_TIMEOUT)
+    if code != 0:
+        # only gh's own line means "not there": a failure of the wrapper (no token) may mention 404 too
+        if re.search(r"(?m)^gh: .*\(HTTP 404\)", stderr):
+            raise Missing(path)
+        http = re.search(r"HTTP (\d{3})", stderr + stdout)
+        raise Unreadable("request failed (%s)" % ("HTTP %s" % http.group(1) if http else "exit %d" % code))
+    return stdout
+
+
+def as_json(text):
+    try:
+        return json.loads(text)
+    except ValueError:
+        raise Unreadable("answer is not JSON")
+
+
+def gh_json(project, path):
+    try:
+        return as_json(gh_raw(project, path))
+    except Missing:
+        raise Unreadable("request failed (HTTP 404)")
+
+
+def public_json(path):
+    """GET one API path with NO credential: no .curlrc, no netrc, no Authorization header, no redirect."""
+    command = [CURL, "-q", "-sS", "--max-time", str(CURL_TIMEOUT), "--proto", "=https", "--max-redirs", "0",
+               "-H", "Accept: application/vnd.github+json", "-H", "X-GitHub-Api-Version: 2022-11-28",
+               "-w", "\n%{http_code}", "https://api.github.com/" + path]
+    env = {k: v for k, v in os.environ.items()
+           if k not in ("GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN", "NTFY_TOPIC")}
+    code, stdout, _ = run(command, CURL_TIMEOUT + 10, env=env)
+    body, _, status = stdout.rpartition("\n")
+    if code != 0 or not re.fullmatch(r"\d{3}", status):
+        raise Unreadable("request failed (exit %d)" % code)
+    if not status.startswith("2"):
+        raise Unreadable("request failed (HTTP %s)" % status)
+    return as_json(body)
+
+
+def template_text():
+    if TEMPLATE_FILE:
+        try:
+            with open(TEMPLATE_FILE, "rb") as handle:
+                return handle.read()
+        except OSError:
+            raise Unreadable("the template cannot be read")
+    try:
+        result = subprocess.run(["git", "-C", REPO, "cat-file", "blob", "HEAD:" + TEMPLATE_PATH],
+                                capture_output=True, timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        raise Unreadable("the template cannot be read")
+    if result.returncode != 0:
+        raise Unreadable("the template cannot be read")
+    return result.stdout
+
+
+# ---------------------------------------------------------------- the checks
+
+def check_required(pid, repo, branch):
+    rules = gh_json(pid, "repos/%s/rules/branches/%s?per_page=100" % (repo, branch))
+    if not isinstance(rules, list):
+        raise Unreadable("rules answer is not a list")
+    contexts = []
+    try:
+        for rule in rules:
+            if rule["type"] == "required_status_checks":
+                contexts += [c["context"] for c in rule["parameters"]["required_status_checks"]]
+    except (KeyError, TypeError):
+        raise Unreadable("rules answer has an unknown form")
+    if REQUIRED_CHECK in contexts:
+        return ok()
+    return gap("必須の検査に ci が入っていません", "required checks: %s" % ",".join(map(str, contexts)))
+
+
+def latest_run(answer):
+    """(run or None, any run at all). The newest completed run of the answer."""
+    if not isinstance(answer, dict) or not isinstance(answer.get("workflow_runs"), list):
+        raise Unreadable("runs answer has no workflow_runs")
+    total = answer.get("total_count")
+    runs = answer["workflow_runs"]
+    if not isinstance(total, int) or (total > 0 and not runs):
+        raise Unreadable("runs answer is not complete")
+    for item in runs:
+        if not (isinstance(item, dict) and isinstance(item.get("id"), int) and isinstance(item.get("status"), str)
+                and isinstance(item.get("created_at"), str)):
+            raise Unreadable("a run has a missing field")
+    done = sorted((r for r in runs if r["status"] == "completed"), key=lambda r: r["created_at"], reverse=True)
+    if done and not isinstance(done[0].get("conclusion"), str):
+        raise Unreadable("a completed run has no conclusion")
+    return (done[0] if done else None), bool(runs)
+
+
+def judge_run(found, any_run):
+    if found is None:
+        return pending("a run is under way") if any_run else gap("main で ci がまだ 1 度も走っていません")
+    detail = "%s %s" % (found["conclusion"], found.get("html_url", ""))
+    if found["conclusion"] == "success":
+        return ok(detail)
+    ja = CONCLUSION_JA.get(found["conclusion"], found["conclusion"][:30])
+    return gap("main の直近の ci が成功していません(結果 %s)" % ja, detail)
+
+
+def runs_path(repo, workflow, branch):
+    return "repos/%s/actions/workflows/%s/runs?branch=%s&event=push&per_page=10" % (repo, workflow, branch)
+
+
+def check_count(pid, repo, found):
+    answer = gh_json(pid, "repos/%s/actions/runs/%d/jobs?per_page=100" % (repo, found["id"]))
+    jobs = answer.get("jobs") if isinstance(answer, dict) else None
+    if not isinstance(jobs, list) or not jobs:
+        raise Unreadable("jobs answer has no jobs")
+    if not all(isinstance(j, dict) and isinstance(j.get("id"), int) and isinstance(j.get("name"), str) for j in jobs):
+        raise Unreadable("a job has a missing field")
+    chosen = [j for j in jobs if any(isinstance(s, dict) and COUNT_STEP in str(s.get("name", ""))
+                                     for s in (j.get("steps") or []))]
+    chosen = chosen or [j for j in jobs if "test" in j["name"].lower()]
+    if len(chosen) > MAX_LOGS:
+        raise Unreadable("too many jobs that may hold the count")
+    counts = []
+    for job in chosen:
+        try:  # the log holds colour codes, which gh prints only when told to
+            text = gh_raw(pid, "repos/%s/actions/jobs/%d/logs" % (repo, job["id"]), ("--allow-escape-sequences",))
+        except Missing:
+            raise Unreadable("the log of the run is not there (HTTP 404; GitHub removes old logs)")
+        if not text.strip():
+            raise Unreadable("the log of a job is empty")
+        lines = COUNT_LINE_RE.findall(text)
+        if lines:
+            counts.append(lines[-1])  # the last one: the count step comes after anything the tests print
+    detail = "jobs read: %s; counts: %s" % (
+        ",".join(j["name"] for j in chosen) or "-",
+        " ".join("executed=%s,skipped=%s" % (c[0], c[2]) for c in counts) or "-")
+    if not counts:
+        return gap("ci の記録に、テストを実行した本数がありません", detail)
+    if any(int(c[0]) < 1 for c in counts):
+        return gap("ci の記録で、実行したテストが 0 本です", detail)
+    skipped = sum(int(c[2]) for c in counts)
+    if skipped:
+        return gap("ci の記録で、飛ばしたテストが %d 本あります" % skipped, detail)
+    return ok(detail)
+
+
+def check_script(pid, repo, branch):
+    try:
+        data = as_json(gh_raw(pid, "repos/%s/contents/%s?ref=%s" % (repo, COUNT_SCRIPT, branch)))
+    except Missing:
+        return gap("本数を数える検査がありません")
+    if not (isinstance(data, dict) and data.get("encoding") == "base64" and isinstance(data.get("content"), str)):
+        raise Unreadable("the answer for the count script is not a file")
+    try:
+        content = base64.b64decode("".join(data["content"].split()), validate=True)
+    except ValueError:
+        raise Unreadable("the count script cannot be decoded")
+    if content == template_text():
+        return ok("same as the template")
+    return gap("本数を数える検査が、今の雛形と違う中身です")
+
+
+def guarded(function, *args):
+    """One check; anything that goes wrong is `unreadable`, never a gap and never green."""
+    try:
+        return function(*args)
+    except Unreadable as problem:
+        return ("unreadable", "", str(problem))
+    except Exception as problem:
+        return ("unreadable", "", "unexpected: %s" % type(problem).__name__)
+
+
+def check_product(entry):
+    """{check: result} for one factory product."""
+    pid = entry["id"]
+    remote = REMOTE_RE.fullmatch(str(entry.get("remote", "")))
+    branch = entry.get("default_branch")
+    if not remote or not (isinstance(branch, str) and BRANCH_RE.fullmatch(branch)):
+        return {"registry": ("unreadable", "", "remote or default_branch of the registry is not usable")}
+    repo = remote.group(1)
+    seen = {}
+
+    def check_run():
+        seen["run"], any_run = latest_run(gh_json(pid, runs_path(repo, CI_WORKFLOW, branch)))
+        return judge_run(seen["run"], any_run)
+
+    results = {"registry": ok(), "required": guarded(check_required, pid, repo, branch), "run": guarded(check_run)}
+    if results["run"][0] == "ok":
+        results["count"] = guarded(check_count, pid, repo, seen["run"])
+    else:
+        results["count"] = pending("no successful run to read the count from")
+    results["script"] = guarded(check_script, pid, repo, branch)
+    return results
+
+
+def check_public(entry):
+    """{check: result} for one public repository that is not a factory product: the run of the CI only."""
+    repo, branch = entry.get("repo"), entry.get("branch")
+    workflow = entry.get("ci_workflow", CI_WORKFLOW)
+    if not (isinstance(repo, str) and SLUG_RE.fullmatch(repo) and isinstance(branch, str) and BRANCH_RE.fullmatch(branch)
+            and isinstance(workflow, str) and WORKFLOW_RE.fullmatch(workflow)):
+        return {"registry": ("unreadable", "", "repo, branch or ci_workflow of the list is not usable")}
+
+    def check_run():
+        return judge_run(*latest_run(public_json(runs_path(repo, workflow, branch))))
+
+    return {"registry": ok(), "run": guarded(check_run)}
+
+
+def load_yaml_list(path, key):
+    try:
+        with open(path, encoding="utf-8") as handle:
+            items = yaml.safe_load(handle)[key]
+        if not isinstance(items, list):
+            raise ValueError(key)
+    except Exception:
+        raise Unreadable("%s cannot be read" % os.path.basename(path))
+    return items
+
+
+def read_all():
+    """([(product, {check: result})], complete). complete: both lists were read, so a product that is not listed is gone."""
+    found, complete, ids = [], True, set()
+    try:
+        for entry in load_yaml_list(REGISTRY, "projects"):
+            if isinstance(entry, dict) and entry.get("factory") is True and ID_RE.fullmatch(str(entry.get("id", ""))):
+                ids.add(entry["id"])
+                found.append((entry["id"], check_product(entry)))
+        found.append(("(registry)", {"registry": ok()}))
+    except Unreadable as problem:
+        complete = False
+        found.append(("(registry)", {"registry": ("unreadable", "", str(problem))}))
+    try:
+        for entry in load_yaml_list(PUBLIC_LIST, "repos"):
+            ident = str(entry.get("id", "")) if isinstance(entry, dict) else ""
+            if not ID_RE.fullmatch(ident):
+                raise Unreadable("an entry of the public list has no valid id")
+            if ident not in ids:  # a factory product wins
+                ids.add(ident)
+                found.append((ident, check_public(entry)))
+        found.append(("(list)", {"list": ok()}))
+    except Unreadable as problem:
+        complete = False
+        found.append(("(list)", {"list": ("unreadable", "", str(problem))}))
+    return found, complete
+
+
+# ---------------------------------------------------------------- state and notices
+
+def log(line):
+    os.makedirs(LOG_DIR, exist_ok=True)
+    with open(LOG_FILE, "a", encoding="utf-8") as handle:
+        handle.write("[%s] %s\n" % (datetime.datetime.now().strftime("%Y-%m-%dT%H:%M:%S"), line))
+
+
+def load_state():
+    try:
+        with open(STATE_FILE, encoding="utf-8") as handle:
+            gaps = json.load(handle)["gaps"]
+        if not isinstance(gaps, dict) or not all(isinstance(v, dict) for v in gaps.values()):
+            raise ValueError("gaps")
+        return gaps
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError, KeyError, TypeError):
+        print("test-duty-watch: the state file cannot be read; starting empty (a gap may be told a second time)")
+        return {}
+
+
+def save_state(gaps):
+    os.makedirs(LOG_DIR, exist_ok=True)
+    temp = STATE_FILE + ".tmp"
+    with open(temp, "w", encoding="utf-8") as handle:
+        json.dump({"gaps": gaps}, handle, ensure_ascii=False, indent=1, sort_keys=True)
+    os.replace(temp, STATE_FILE)
+
+
+def update(gaps, found, complete):
+    """Brings the table of open gaps up to date with what was read."""
+    today = datetime.date.today().isoformat()
+
+    def keep(key, product, check, text):
+        if key not in gaps:
+            gaps[key] = {"since": today, "product": product, "check": check, "ledger": False, "ntfy": False}
+        gaps[key]["text"] = text
+
+    for product, results in found:
+        for check, (kind, text, _) in results.items():
+            key = "%s:%s" % (product, check)
+            if kind == "gap":
+                gaps.pop(key + ":unreadable", None)
+                keep(key, product, check, text)
+            elif kind == "unreadable":  # what was known stays: not being able to read does not mend it
+                keep(key + ":unreadable", product, check, "%sを読めませんでした" % UNREADABLE_JA[check])
+            elif kind == "ok":
+                gaps.pop(key, None)
+                gaps.pop(key + ":unreadable", None)
+    if complete:
+        listed = {product for product, _ in found}
+        for key in [k for k, v in gaps.items() if v.get("product") not in listed]:
+            del gaps[key]
+
+
+def compose(items):
+    """(done, ask, urgent) for the gaps in items, in the owner's plain Japanese."""
+    by_product = {}
+    for key, item in items:
+        by_product.setdefault(item["product"], []).append(item["text"])
+    head = "テストの確かめで、気になる所が %d 件あります。" % len(items)
+    parts, left = [], len(items)
+    for product, texts in by_product.items():
+        name = {"(registry)": "製品の一覧", "(list)": "公開の repo の一覧"}.get(product, product)
+        part = "%s: %s。" % (name, "、".join(texts))
+        if len(head) + len("".join(parts)) + len(part) > MAX_LINE:
+            break
+        parts.append(part)
+        left -= len(texts)
+    done = head + "".join(parts) + ("ほか %d 件は記録にあります。" % left if left else "")
+    if any(item["check"] == "run" and not key.endswith(":unreadable") for key, item in items):
+        urgent = "急ぎです。main のテストが通っていない製品があります。"
+    else:
+        urgent = "急ぎではありません。直るまで、テストが走らないまま通る恐れがあります。"
+    return done, "頼むこと: なし(エージェント側が訳を調べて直します)", urgent
+
+
+def send_ledger(lines):
+    env = dict(os.environ)
+    env.setdefault("LORD_REPORTS_FILE", os.path.join(ROOT, "queue", "lord_reports.yaml"))
+    code, _, _ = run(["bash", LORD_REPORTS, "append", "--cmd=" + LEDGER_CMD, "--kind=result"], 60,
+                     stdin_text="\n".join(lines) + "\n", env=env)
+    return code == 0
+
+
+def send_ntfy(lines):
+    try:  # not from ROOT: scripts/ntfy.sh sends nothing when called from outside its own repository
+        result = subprocess.run(["bash", NTFY, "【テストの確かめ】" + " ".join(lines)], capture_output=True,
+                                cwd=REPO, timeout=60)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return result.returncode == 0
+
+
+def tell(gaps, dry):
+    """One ledger entry and one notice for what each channel has not carried yet. False when a channel failed."""
+    good = True
+    for channel, send in (("ledger", send_ledger), ("ntfy", send_ntfy)):
+        items = sorted((k, v) for k, v in gaps.items() if not v.get(channel))
+        if not items:
+            continue
+        lines = compose(items)
+        if dry:
+            print("test-duty-watch: dry-run, would tell by %s:\n%s" % (channel, "\n".join(lines)))
+            continue
+        if send(lines):
+            for key, _ in items:
+                gaps[key][channel] = True
+            save_state(gaps)
+            log("told by %s: %d gap(s)" % (channel, len(items)))
+        else:
+            good = False
+            log("%s FAILED; tried again next run" % channel)
+            print("test-duty-watch: %s failed" % channel, file=sys.stderr)
+    return good
+
+
+def main(argv):
+    if argv and argv[0] in ("-h", "--help"):
+        sys.stdout.write(__doc__)
+        return 0
+    if argv not in ([], ["--dry-run"]):
+        sys.stderr.write("Usage: test-duty-watch [--dry-run]\n")
+        return 2
+    dry = bool(argv)
+    if not dry and not flag_on():
+        return 0
+
+    lock = None
+    if not dry:
+        os.makedirs(LOG_DIR, exist_ok=True)
+        lock = open(os.path.join(LOG_DIR, ".lock"), "w")
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            print("test-duty-watch: another run holds the lock")
+            return 3
+
+    found, complete = read_all()
+    unread = False
+    for product, results in found:
+        for check, (kind, text, detail) in results.items():
+            if kind == "ok" and check in ("registry", "list"):
+                continue
+            unread = unread or kind == "unreadable"
+            line = " ".join(x for x in (product, check, kind, text, detail) if x)
+            print("test-duty-watch: %s" % line)
+            if not dry:
+                log(line)
+
+    gaps = load_state()
+    update(gaps, found, complete)
+    if not dry:
+        save_state(gaps)
+    told = tell(gaps, dry)
+    return 0 if told and not unread else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
