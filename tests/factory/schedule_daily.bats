@@ -62,6 +62,12 @@ EOF
     cat > "$BASE/darkwatch" <<EOF
 #!/usr/bin/env bash
 echo "\$*" >> "$BASE/darkruns"
+case "\$1" in
+    product) exit \$(cat "$BASE/product_rc" 2>/dev/null || echo 0) ;;
+    audit)
+        cat "$BASE/audit_out" 2>/dev/null || echo "audit: \$2 clean"
+        exit \$(cat "$BASE/audit_rc" 2>/dev/null || echo 0) ;;
+esac
 cat "$BASE/dark_out" 2>/dev/null
 exit \$(cat "$BASE/dark_rc" 2>/dev/null || echo 0)
 EOF
@@ -542,11 +548,11 @@ darkruns() { if [ -f "$BASE/darkruns" ]; then wc -l < "$BASE/darkruns" | tr -d '
     printf 'features:\n  dark_watch: on  # after the merges\n' > "$BASE/settings.yaml"
     SCHEDULE_DAILY_NOW="2026-12-07 07:30" "$TOOL" --tick
     SCHEDULE_DAILY_NOW="2026-12-07 08:00" "$TOOL" --tick
-    [ "$(cat "$BASE/darkruns")" = "watch demo" ]
+    [ "$(cat "$BASE/darkruns")" = "$(printf 'product demo\nwatch demo\naudit demo')" ]
     echo 1 > "$BASE/dark_rc"
     echo 'watch: later PR #3 https://example.invalid pending: not finished' > "$BASE/dark_out"
     SCHEDULE_DAILY_NOW="2026-12-07 13:30" "$TOOL" --tick
-    [ "$(darkruns)" = "2" ]
+    [ "$(darkruns)" = "6" ]
     [ "$(notices)" = "0" ]
     grep -q 'dark watch finished rc=1 product=later' "$SCHEDULE_DAILY_STATE/schedule_daily.log"
     grep -q 'watch: later PR #3' "$SCHEDULE_DAILY_STATE/schedule_daily.log"
@@ -573,6 +579,110 @@ darkruns() { if [ -f "$BASE/darkruns" ]; then wc -l < "$BASE/darkruns" | tr -d '
     [ "$(notices)" = "1" ]
     grep -q '止めの file を書けず、自動マージは止まっていません' "$BASE/notices"
     ! grep -q '止めました' "$BASE/notices"
+}
+
+# the merges by the App with no record of a passing judge: told once each, never called clean unless the command says so
+URL=https://github.com/o/r/pull
+found_line() { printf 'audit: demo PR #%s %s/%s was merged by the app and is not in the ledger\n' "$1" "$URL" "$1"; }
+adopted_line() { printf 'no-record: demo PR #%s %s/%s was merged by the app with no record of a passing judge (recorded after the fact)\n' "$1" "$URL" "$1"; }
+dark_on() {
+    registry_of "demo:07:30"
+    printf 'features:\n  dark_watch: on\n' > "$BASE/settings.yaml"
+}
+day() { SCHEDULE_DAILY_NOW="2026-12-$1 07:30" "$TOOL" --tick; }
+
+@test "dark audit: a new finding is told once with its URL; a later one is told alone" {
+    dark_on
+    { found_line 3; echo 'stop: the flag was cut'; } > "$BASE/audit_out"
+    echo 1 > "$BASE/audit_rc"
+    day 07
+    [ "$(notices)" = "1" ]
+    grep -q "(demo): $URL/3。自動マージを止めました。" "$BASE/notices"
+    day 08
+    [ "$(notices)" = "1" ]
+    { found_line 3; found_line 5; echo 'stop: the flag was cut'; } > "$BASE/audit_out"
+    day 09
+    [ "$(notices)" = "2" ]
+    tail -n 1 "$BASE/notices" | grep -q "(demo): $URL/5。"
+    ! tail -n 1 "$BASE/notices" | grep -q "$URL/3"
+}
+
+@test "dark audit: a notice that could not be sent is told again the next day" {
+    dark_on
+    { found_line 3; echo 'stop: the flag was cut'; } > "$BASE/audit_out"
+    echo 1 > "$BASE/audit_rc"
+    SCHEDULE_DAILY_NTFY=false day 07
+    [ "$(notices)" = "0" ]
+    day 08
+    [ "$(notices)" = "1" ]
+}
+
+@test "dark audit: a stop file that could not be written is not told as a stop" {
+    dark_on
+    { found_line 3; echo 'stop: COULD NOT write the stop file'; } > "$BASE/audit_out"
+    echo 1 > "$BASE/audit_rc"
+    day 07
+    grep -q '自動マージは止まっていません' "$BASE/notices"
+    ! grep -q '止めました' "$BASE/notices"
+}
+
+@test "dark audit: a merge recorded after the fact is told once, though the audit is clean" {
+    dark_on
+    { adopted_line 9; echo 'audit: demo clean'; } > "$BASE/audit_out"
+    day 07
+    day 08
+    [ "$(notices)" = "1" ]
+    grep -q "$URL/9。後から台帳に記した PR" "$BASE/notices"
+}
+
+@test "dark audit: more than five findings: five URLs and the count of the rest, all noted as told" {
+    dark_on
+    { for n in 1 2 3 4 5 6 7; do found_line "$n"; done; echo 'stop: the flag was cut'; } > "$BASE/audit_out"
+    echo 1 > "$BASE/audit_rc"
+    day 07
+    day 08
+    [ "$(notices)" = "1" ]
+    grep -q "$URL/5 ほか 2 件" "$BASE/notices"
+    ! grep -q "$URL/6" "$BASE/notices"
+}
+
+@test "dark audit: what could not be read is said so, and is never taken as clean" {
+    dark_on
+    local n=10 name out rc
+    while IFS='|' read -r name rc out; do
+        n=$((n + 1))
+        printf '%b' "$out" > "$BASE/audit_out"
+        echo "$rc" > "$BASE/audit_rc"
+        rm -f -- "${BASE:?}/notices"
+        day "$n"
+        [ "$(notices)" = "1" ] || { echo "$name"; return 1; }
+        grep -q '読めなかったため確かめきれていません(demo)' "$BASE/notices" || { echo "$name"; return 1; }
+    done <<'EOF'
+an error|1|ERROR: cannot read the ledger\n
+killed by the time limit|124|
+exit 0 without the clean line|0|
+a clean line of another project|0|audit: other clean\n
+a clean line with a failed exit|1|audit: demo clean\n
+EOF
+}
+
+@test "dark audit: a finding beside a failed read is told as both" {
+    dark_on
+    { found_line 3; echo 'stop: the flag was cut'; echo 'ERROR: not every pull request could be read: x'; } > "$BASE/audit_out"
+    echo 1 > "$BASE/audit_rc"
+    day 07
+    [ "$(notices)" = "2" ]
+    day 08
+    [ "$(notices)" = "3" ]
+    tail -n 1 "$BASE/notices" | grep -q '読めなかった'
+}
+
+@test "dark watch: a repository that is not a factory product is not looked at" {
+    dark_on
+    echo 3 > "$BASE/product_rc"
+    day 07
+    [ "$(cat "$BASE/darkruns")" = "product demo" ]
+    [ "$(notices)" = "0" ]
 }
 
 # the test-duty watch is called once a day, after the set time, and its failure stops nothing
