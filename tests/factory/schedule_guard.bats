@@ -77,6 +77,7 @@ teardown() {
             for _ in 1 2 3 4 5 6 7 8 9 10; do
                 case "$(ps -o stat= -p "$pid" 2>/dev/null)" in ''|Z*) break ;; esac
                 printf 'stop\n' > "$BASE/state/guard_stop" 2>/dev/null || true
+                printf 'stop\n' > "$BASE/state/stop" 2>/dev/null || true
                 sleep 1
             done
         done
