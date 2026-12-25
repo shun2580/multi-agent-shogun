@@ -660,6 +660,30 @@ product_line() { # <name>=(<value>): the line a product writes in its copy of th
     report_is 'd["base"] == d["head"] == [["package-lock.json", "lodash", "GHSA-lode-lode-lode", "high", True]]'
 }
 
+@test "adv: an npm advisory below high with no address or id is in refused, on either side" {
+    python3 - "$DB" <<'PY'
+import json
+import sys
+
+with open(sys.argv[1]) as handle:
+    database = json.load(handle)
+# the fake numbers the advisories of a package from 0, so this one has neither an address nor an id
+database["npm"]["nameless"] = [{"url": "", "range": "<2.0.0", "severity": "low"}]
+with open(sys.argv[1], "w") as handle:
+    json.dump(database, handle)
+PY
+    npm_lock . node_modules/nameless@1.0.0
+    base=$(commit base)
+    audit
+    passes
+    pairs_are 'd["head"] == [] and d["refused"] == ["npm .: an advisory below high has no name or id"]'
+    npm_lock . node_modules/nameless@2.0.0
+    commit head
+    audit --base="$base"
+    passes
+    pairs_are 'd["refused"] == ["npm .: an advisory of the base commit below high has no name or id"]'
+}
+
 # ---- DEVELOPMENT_NOT_FAILING ----
 
 @test "composer: a development package of a named lock file does not fail, and is in the pairs" {

@@ -383,6 +383,27 @@ controls_ok='controls == {"compare": "ok", "read": "ok"}'
     owner tool cannot_tell
 }
 
+@test "common: a comparison that sees no change sends the candidates to the owner" {
+    # no input makes the comparison blind, so a copy of the script is made blind here
+    sed 's/found\[relative\] = hashlib\.sha256(data)\.hexdigest()/found[relative] = "0" * 64/' "$SCRIPT" >"$T/blind.sh"
+    grep -q 'found\[relative\] = "0" \* 64' "$T/blind.sh"
+    SCRIPT="$T/blind.sh"
+    locks lib tool
+    # without the package the build lists one name less: the outputs differ, and the blind copy cannot tell
+    steps '[["require", "lib"], ["list", "node_modules"]]'
+    classify tool
+    owner tool cannot_tell
+    answer 'controls["compare"] == "failed"'
+}
+
+@test "common: a build id of fewer than 8 characters sends everything to the owner" {
+    locks lib tool
+    declare_with build_id_file '"BUILD_ID"'
+    declare_with build '"python3 build.py && printf 1 > BUILD_ID"'
+    classify tool
+    owner tool cannot_tell
+}
+
 @test "common: a container that does not end in time is stopped and goes to the owner" {
     locks lib tool
     FAKE_SLEEP=3 DEPENDENCY_CLASS_STEP_TIMEOUT=1 classify tool
