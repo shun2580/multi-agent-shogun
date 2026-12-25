@@ -453,9 +453,11 @@ def classify():
          and ".." not in lock.split("/"), "the lock file is not a go.mod of the repository")
     module_dir = os.path.dirname(lock) or "."
     repo, headdir = request["repo"], request["headdir"]
-    need(not os.path.lexists(os.path.join(repo, "go.work")), "the repository has a go.work")
-    for folder in ("go.work", "vendor"):
-        need(not os.path.lexists(os.path.join(repo, module_dir, folder)), "the module has a %s" % folder)
+    # The builds here run with GOWORK=off. A go.work anywhere may put other modules into the product's own build.
+    for _, folders, files in os.walk(repo):
+        need("go.work" not in folders and "go.work" not in files, "the repository has a go.work", "not_declared")
+        folders[:] = [name for name in folders if name != ".git"]
+    need(not os.path.lexists(os.path.join(repo, module_dir, "vendor")), "the module has a vendor")
 
     for folder in ("home", "gopath", "tmp", "logs", "out", "mod"):
         os.makedirs(os.path.join(WORK, folder), exist_ok=True)

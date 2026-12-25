@@ -684,7 +684,7 @@ without_modules() {
     rmdir "$P/vendor"
     printf 'go 1.24\n' >"$P/go.work"
     classify
-    [ "$(verdict testonly)" = "owner cannot_tell" ]
+    [ "$(verdict testonly)" = "owner not_declared" ]
 }
 
 @test "common: code that only the new release runs leaves no mark" {
@@ -768,8 +768,58 @@ judge_request() {
     [ "$(verdict testonly)" = "A -" ]
     printf 'go 1.24\n' >"$T/nested/go.work"
     judge_request
-    [ "$(verdict testonly)" = "owner cannot_tell" ]
+    [ "$(verdict testonly)" = "owner not_declared" ]
     grep -F '| cannot judge: the repository has a go.work' <<<"$output"
+}
+
+@test "go: a go.work anywhere in the repository is refused" {
+    change testonly=v1.0.1
+    nest
+    mkdir -p "$T/nested/.git/refs/heads"
+    printf '0\n' >"$T/nested/.git/refs/heads/go.work"
+    judge_request
+    [ "$(verdict testonly)" = "A -" ]
+    # in the directory of the module
+    printf 'go 1.24\n' >"$T/nested/app/go.work"
+    judge_request
+    [ "$(verdict testonly)" = "owner not_declared" ]
+    rm "$T/nested/app/go.work"
+    # in a directory that has nothing to do with the module
+    mkdir -p "$T/nested/other/deeper"
+    printf 'go 1.24\n' >"$T/nested/other/deeper/go.work"
+    judge_request
+    [ "$(verdict testonly)" = "owner not_declared" ]
+    rm "$T/nested/other/deeper/go.work"
+    # a directory and a link of that name count as well
+    mkdir "$T/nested/other/go.work"
+    judge_request
+    [ "$(verdict testonly)" = "owner not_declared" ]
+    rmdir "$T/nested/other/go.work"
+    ln -s nothing "$T/nested/other/go.work"
+    judge_request
+    [ "$(verdict testonly)" = "owner not_declared" ]
+}
+
+@test "go: a go.work between the root and the module is refused" {
+    # a/go.work makes a/b build with a local module that imports what only a test of a/b imports
+    change testonly=v1.0.1
+    nest
+    mkdir -p "$T/nested/a/mylib" "$T/nestedhead/a"
+    mv "$T/nested/app" "$T/nested/a/b"
+    mv "$T/nestedhead/app" "$T/nestedhead/a/b"
+    python3 -I -c '
+import json, sys
+with open(sys.argv[1]) as handle:
+    document = json.load(handle)
+document["lock"] = document["declaration"]["locks"][0]["lock"] = "a/b/go.mod"
+with open(sys.argv[1], "w") as handle:
+    json.dump(document, handle)
+' "$T/request.json"
+    printf 'module example.com/mylib\n\ngo 1.24\n' >"$T/nested/a/mylib/go.mod"
+    printf 'package mylib\n\nimport "example.com/testonly"\n\nvar Name = testonly.Name\n' >"$T/nested/a/mylib/lib.go"
+    printf 'go 1.24\n\nuse (\n\t./b\n\t./mylib\n)\n' >"$T/nested/a/go.work"
+    judge_request
+    [ "$(verdict testonly)" = "owner not_declared" ]
 }
 
 # edit_request <python statements over the dictionary "d">
