@@ -139,7 +139,9 @@ def check_before_merge(lib, registry, answer):
     lib.require_committed_rules(data)
     if rules["enabled"] is not True:
         raise lib.Stopped("the flag is off")
-    if registry["id"] not in rules["products"]:
+    # a product that only the traits name goes on for a change of dependency files; merge_category
+    # refuses every other change of it
+    if lib.dark_category.dependency_product(rules, registry["id"]) is None:
         raise lib.Stopped("the rules do not list the project")
     # judged dark means every path is allowed; when this read says otherwise the premise is gone.
     # A network read, so it comes before the stop file

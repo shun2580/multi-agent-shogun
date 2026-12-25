@@ -2361,6 +2361,36 @@ notices_told() { if [ -f "$ROOT/fake/notices" ]; then wc -l < "$ROOT/fake/notice
     grep -q '読めなかったため確かめきれていません(demo)' "$ROOT/fake/notices"
 }
 
+# unlisted_world — the rules name no paths for demo; its traits alone name it
+unlisted_world() {
+    fresh
+    lock_world
+    old_dep_merge
+    sed -i '/^products:$/,/^categories:$/{/^categories:$/!d}' "$RULES"
+    sed -i 's/^categories:$/products: {}\ncategories:/' "$RULES"
+    commit_rules
+}
+
+@test "dark-merge: a dependency change of a product that only its traits name is merged; another change or another product is not" {
+    unlisted_world
+    dm
+    expect 0 merged || return 1
+    [ "$(entries 'e[-1]["category"] + " " + e[-1]["upgrades"]')" = "deps_only composer.lock: a/b 1.0.0->1.0.1" ] || { show "$(entries 'e[-1]')"; return 1; }
+    local name setup
+    while IFS='|' read -r name setup; do
+        unlisted_world
+        eval "$setup"
+        dm
+        expect 1 stopped "$name" || return 1
+        [[ "$(field reason)" == *"do not list the project"* ]] || { show "$name"; return 1; }
+        no_write "$name" || return 1
+    done <<'EOF'
+a test|state "s['files_pages'] = [[{'filename': 'tests/Unit/NewTest.php', 'status': 'added'}]]"
+a lock and a document|state "s['files_pages'] = [[{'filename': 'composer.lock', 'status': 'modified'}, {'filename': 'README.md', 'status': 'modified'}]]; s['pulls']['14']['changed_files'] = 2"
+no traits either|sed -i 's/^  demo: {deploy_on_merge.*/  other: {deploy_on_merge: false, required_checks_run_tests: true}/' "$RULES"; commit_rules
+EOF
+}
+
 # --- the default branch red by the audit alone --------------------------------
 
 # the head of the merged (or to be merged) dependency update wrote, in its job 'dependency-class', the advisories
