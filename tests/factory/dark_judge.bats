@@ -140,6 +140,13 @@ products:
     breaks:
       - {change: the list is not saved, test: ReservationTest, line: the list is empty}
 EOF
+    commit_flow
+}
+
+# commit_flow — the record of the main flow counts only as it is committed
+commit_flow() {
+    git -C "$ROOT" add config/main_flow_evidence.yaml
+    git -C "$ROOT" commit -q --allow-empty -m flow
 }
 
 reset_github() {
@@ -2056,6 +2063,27 @@ EOF
     expect_deps has not_ok G2=ok G4=ng
 }
 
+@test "dependency update: a product that neither 'products' nor 'product_traits' names is read by nothing" {
+    deps_rules
+    sed -i -e 's/^  demo:$/  other:/' -e 's/^  demo: {deploy_on_merge/  other: {deploy_on_merge/' "$RULES"
+    commit_rules
+    deps ''
+    judge
+    expect has not_ok G2=ng F1=unreadable F1c=unreadable
+}
+
+@test "dependency update: the product is read by the one function of dark_category.py" {
+    deps_rules
+    sed -i 's/^  demo:$/  other:/' "$RULES"
+    commit_rules
+    deps_dark ''
+    # the copy of the library that names no product: the judge has no reading of its own left
+    printf '\ndef dependency_product(rules, project):\n    return None\n' >> "$ROOT/scripts/factory/dark_category.py"
+    deps ''
+    judge
+    expect has not_ok G2=ng F1=unreadable F1c=unreadable
+}
+
 # ------------------------------------------------------------ the switch and the gates
 
 @test "gate: the switch of the dependency updates off is G1 ng, the rest is still judged" {
@@ -2085,6 +2113,7 @@ flow_value() {
     else
         printf '    reason: no flow yet\n' >> "$ROOT/config/main_flow_evidence.yaml"
     fi
+    commit_flow
 }
 
 @test "gate: D7 is ng when the main flow is checked by hand or by nothing" {
@@ -2105,12 +2134,46 @@ flow_value() {
     deps_case unreadable D7 ''
     write_flow
     sed -i 's/^  demo:$/  other:/' "$ROOT/config/main_flow_evidence.yaml"
+    commit_flow
     deps_case ng D7 ''
     write_flow
     flow 'auto 2026-12-20 bbbbbbbb'
     deps_case unreadable D7 ''
     write_flow
     sed -i '/^    breaks:/,$d' "$ROOT/config/main_flow_evidence.yaml"
+    commit_flow
+    deps_case unreadable D7 ''
+    write_flow
+    printf 'products: []\n' > "$ROOT/config/main_flow_evidence.yaml"
+    commit_flow
+    deps_case unreadable D7 ''
+}
+
+@test "gate: D7 is unreadable when the record of the main flow is not the committed one" {
+    deps_rules
+    local evidence="$ROOT/config/main_flow_evidence.yaml"
+    # an edit that says more than the committed record, in the work tree only, then staged
+    flow_value manual
+    write_flow
+    flow_value manual
+    flow 'auto 2026-12-20 aaaaaaaa'
+    cp "$evidence" "$BATS_TEST_TMPDIR/manual.yaml"
+    sed -i -e 's/^    value: manual/    value: auto/' -e '/^    procedure:/d' "$evidence"
+    deps_case unreadable D7 ''
+    git -C "$ROOT" add config/main_flow_evidence.yaml
+    deps_case unreadable D7 ''
+    # hidden from git diff by a flag of the index
+    cp "$BATS_TEST_TMPDIR/manual.yaml" "$evidence"
+    commit_flow
+    sed -i -e 's/^    value: manual/    value: auto/' -e '/^    procedure:/d' "$evidence"
+    git -C "$ROOT" update-index --assume-unchanged config/main_flow_evidence.yaml
+    git -C "$ROOT" diff --quiet HEAD -- config/main_flow_evidence.yaml
+    deps_case unreadable D7 ''
+    git -C "$ROOT" update-index --no-assume-unchanged config/main_flow_evidence.yaml
+    # not tracked at all
+    write_flow
+    git -C "$ROOT" rm -q --cached config/main_flow_evidence.yaml
+    git -C "$ROOT" commit -q -m untrack
     deps_case unreadable D7 ''
 }
 

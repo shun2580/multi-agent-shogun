@@ -38,7 +38,8 @@ below are the only things judged:
   mandate/dark_ledger.yaml          the merges made so far
   .work/dark/STOP                   the stop file
   config/projects.yaml              the registry
-  config/main_flow_evidence.yaml    what checks the main flow of a product (D7)
+  config/main_flow_evidence.yaml    what checks the main flow of a product (D7;
+                                    must equal the version in HEAD)
 
 No value that a condition reads can be given as an argument.
 
@@ -142,7 +143,6 @@ BASE_CHANGE_EVENTS = ("base_ref_changed", "automatic_base_change_succeeded",
 FORCE_PUSH_EVENT = "head_ref_force_pushed"
 CRITERIA_VERIFIERS = ("test", "command")
 # the entry that the paths of a product without one are read by, for a dependency update only
-NO_PRODUCT_ENTRY = {"allow": [], "deny_paths": [], "deny_names": [], "deny_dirs": []}
 # a changed path is put into an address of GitHub: nothing in it may be read as more than a path
 DEP_PATH_RE = re.compile(r"[A-Za-z0-9._@+-]+(?:/[A-Za-z0-9._@+-]+)*")
 LAST_EDITED_QUERY = ("query($owner:String!,$repo:String!,$number:Int!){repository(owner:$owner,name:$repo)"
@@ -661,14 +661,14 @@ class Judge:
         value = head.stdout.decode("ascii", "replace").strip()
         return value if head.returncode == 0 and SHA_RE.fullmatch(value) else None
 
-    def rules_are_committed(self, raw):
-        """The rules that were read are tracked and are the version of HEAD."""
-        if self.git("ls-files", "--error-unmatch", "--", RULES_PATH).returncode != 0:
+    def is_committed(self, path, raw):
+        """The bytes that were read of this file are tracked and are the version of HEAD."""
+        if self.git("ls-files", "--error-unmatch", "--", path).returncode != 0:
             return False
-        if self.git("diff", "--quiet", "HEAD", "--", RULES_PATH).returncode != 0:
+        if self.git("diff", "--quiet", "HEAD", "--", path).returncode != 0:
             return False
         # the bytes themselves, so that no index flag can hide a local edit
-        blob = self.git("cat-file", "blob", "HEAD:" + RULES_PATH)
+        blob = self.git("cat-file", "blob", "HEAD:" + path)
         return blob.returncode == 0 and blob.stdout == raw
 
     def stop_present(self):
@@ -978,12 +978,9 @@ class Judge:
         A list of files that cannot be read is no dependency update here: F1 and F1b read the
         same list (once) and are not ok then, and the other conditions read as for any change.
         """
-        rules = self.rules()
-        product = rules["products"].get(self.project)
+        product = dark_category.dependency_product(self.rules(), self.project)
         if product is None:
-            if self.project not in rules["product_traits"]:
-                return False
-            product = NO_PRODUCT_ENTRY
+            return False
         try:
             files = self.files()
         except (Ng, Unread):
@@ -992,8 +989,8 @@ class Judge:
 
     def path_rules(self):
         """The entry of the product that the changed paths are read by."""
-        if self.project not in self.rules()["products"] and self.deps_only():
-            return NO_PRODUCT_ENTRY
+        if self.deps_only():
+            return dark_category.dependency_product(self.rules(), self.project)
         return self.product_rules()
 
     def file_at(self, path, ref):
@@ -1151,7 +1148,7 @@ class Judge:
             raise Ng("the flag is off")
         if self.rules_commit is None:
             raise Unread("the commit of the rules cannot be read")
-        if not self.rules_are_committed(raw):
+        if not self.is_committed(RULES_PATH, raw):
             raise Unread("the rules file is not tracked or differs from HEAD")
         if self.deps_only() and rules["dependencies"]["enabled"] is not True:
             raise Ng("the flag of the dependency updates is off")
@@ -1619,9 +1616,15 @@ class Judge:
         library(dep_update.check_fix, self.ci_line(), self.shape())
 
     def check_D7(self):
+        # read like the rules: what says that a test checks the main flow has to be the committed record
+        raw, document = read_yaml_file(EVIDENCE_PATH, "the record of the main flow")
+        if not self.is_committed(EVIDENCE_PATH, raw):
+            raise Unread("the record of the main flow is not tracked or differs from HEAD")
+        products = document.get("products") if type(document) is dict else None
+        if type(products) is not dict:
+            raise Unread("the record of the main flow has no 'products' mapping")
         try:
-            record = main_flow.record(self.registry_entry(),
-                                      main_flow.read_evidence(os.path.join(ROOT, EVIDENCE_PATH)), self.project)
+            record = main_flow.record(self.registry_entry(), products, self.project)
             if record["value"] != "auto":
                 raise Ng("the main flow of the product is not checked by a test ('%s')" % record["value"])
             owner, repo = self.repository()
