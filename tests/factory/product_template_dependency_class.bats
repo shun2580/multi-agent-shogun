@@ -304,6 +304,22 @@ base['composer.lock']=many('1.0.0'); head['composer.lock']=many('1.0.1')"
   done
 }
 
+@test "line: a line that is too long for a fix that would otherwise be auto says owner, also in the output" {
+  local name
+  name=$(printf 'n%.0s' $(seq 260))
+  world "
+def many(version):
+    return composer_lock([package('acme/%s%d' % ('$name', i), version) for i in range(60)])
+base['composer.lock']=many('1.0.0'); head['composer.lock']=many('1.0.1')"
+  # every raised package had a gone advisory: nothing but the length stands against the merge
+  report "$(python3 -c 'import json,sys; print(json.dumps({"schema":1,"base":[["composer.lock","acme/%s%d" % (sys.argv[1], i),"G","high",True] for i in range(60)],"head":[],"refused":[]}))' "$name")"
+  classify
+  owner too_large
+  [ "$(field 'd["reasons"]')" = '["too_large"]' ]
+  run grep -c '^verdict=auto' "$BATS_TEST_TMPDIR/runner/output"
+  [ "$output" = 0 ]
+}
+
 # ---------------------------------------------------------------- common
 
 @test "common: a package of which no file was taken away is owner, and so is one that was read" {
@@ -440,6 +456,45 @@ if '.github/dependency-class.json' not in base: head.pop('.github/dependency-cla
   owner shape_failed
 }
 
+@test "common: an answer that is a link, or larger than 8 MiB, is owner" {
+  world
+  # the script of the language writes through the link: the answer itself is complete and says A
+  echo 'ln -s "$2.real" "$2"' > "$C/lang.sh"
+  classify
+  owner bad_answer
+  world
+  answer 'answer["padding"]="x" * (8 * 1024 * 1024)'
+  classify
+  owner bad_answer
+}
+
+@test "common: a check of the form that does not say the same with its exit status and its file is shape_failed" {
+  local status_of ok reasons want n=0
+  while IFS='|' read -r status_of ok reasons want; do
+    n=$((n + 1))
+    world "
+found = '{\"ok\": $ok, \"reasons\": $reasons, \"packages\": [{\"lock\": \"composer.lock\", \"node\": \"acme/http\", \"name\": \"acme/http\", \"from\": \"1.2.3\", \"to\": \"1.2.4\"}]}'
+stub = '#!/usr/bin/env bash\nfor a; do case \$a in --json=*) printf %s \'' + found + '\' > \"\${a#--json=}\";; esac; done\nexit $status_of\n'
+base['scripts/ci/check-lock-only.sh'] = head['scripts/ci/check-lock-only.sh'] = stub"
+    classify
+    echo "exit $status_of ok $ok reasons $reasons"
+    if [ "$want" = auto ]; then
+      # the control: the stand-in is read when it agrees with itself
+      auto
+    else
+      owner "$want"
+      [ ! -e "$C/audit-env.txt" ]
+    fi
+  done <<'EOF'
+0|true|[]|auto
+1|true|[]|shape_failed
+0|false|["other_file"]|shape_failed
+0|true|["other_file"]|shape_failed
+1|false|[]|shape_failed
+EOF
+  [ "$n" -eq 5 ]
+}
+
 @test "common: a tool that runs out of the time is owner, with timeout" {
   world
   echo 'sleep 60' > "$C/lang.sh"
@@ -507,6 +562,23 @@ for path in ("scripts/ci/dependency-class.sh", "scripts/ci/check-lock-only.sh", 
   done
 }
 
+@test "common: each kind of variable of the workflow is kept from the called scripts, and any other one is not" {
+  local name f n=0
+  # one name for each rule: none of them matches two
+  for name in ACTIONS_RUNTIME_URL INPUT_WHO GH_REPO DEPLOY_SECRET_KEY NPM_TOKEN_FILE; do
+    n=$((n + 1))
+    world
+    classify "$name=leaked-value" PLAIN_NAME=kept-value
+    auto
+    for f in "$C/audit-env.txt" "$C/lang-env.txt"; do
+      echo "$name in $f"
+      grep -qx 'PLAIN_NAME=kept-value' "$f"
+      run ! grep -q "^$name=" "$f"
+    done
+  done
+  [ "$n" -eq 5 ]
+}
+
 # ---------------------------------------------------------------- the fix of an advisory
 
 @test "adv: one pair gone while others stay is a fix" {
@@ -572,6 +644,15 @@ for path in ("scripts/ci/dependency-class.sh", "scripts/ci/check-lock-only.sh", 
   owner unrelated_package
 }
 
+@test "adv: what the fixed package requires for development only is not one of its companions" {
+  world '
+import json as j
+for d, v in ((base, {}), (head, {"http": "1.2.4", "other": "3.0.1"})):
+    lock = j.loads(lock_of(v)); lock["packages"][0]["require-dev"] = {"acme/other": "^3.0"}; d["composer.lock"] = j.dumps(lock)'
+  classify
+  owner unrelated_package
+}
+
 @test "adv: npm follows the dependencies of the lock file of the head, as Node.js looks them up" {
   local npm='
 for d in (base, head):
@@ -594,6 +675,20 @@ head['package-lock.json']=npm_lock({'left':'1.0.1','sub':'2.0.1'})"
   world "$npm
 head['package-lock.json']=npm_lock({'left':'1.0.1','lone':'1.0.1'})"
   report "$fixed"
+  classify
+  owner unrelated_package
+}
+
+@test "adv: npm does not follow the development dependencies of a package" {
+  world '
+import json as j
+for d in (base, head):
+    del d["composer.lock"], d["composer.json"]
+base["package.json"]="{}\n"; head["package.json"]="{}\n"
+for d, v in ((base, {}), (head, {"left": "1.0.1", "lone": "1.0.1"})):
+    lock = j.loads(npm_lock(v)); lock["packages"]["node_modules/left"]["devDependencies"] = {"lone": "^1.0.0"}
+    d["package-lock.json"] = j.dumps(lock)'
+  report '{"schema":1,"base":[["package-lock.json","left","G1","high",true]],"head":[],"refused":[]}'
   classify
   owner unrelated_package
 }
@@ -630,6 +725,15 @@ head["composer.lock"]=lock_of({"http":"1.2.4"})'
   classify
   auto
   [ "$(field '[r[0] for r in d["advisories"]["fixed"]]')" = '["composer.lock"]' ]
+}
+
+@test "adv: an update of a lock file below the root is a dependency update" {
+  world 'base["sub/composer.lock"]=lock_of({}); base["sub/composer.json"]="{}\n"; head=dict(base)
+head["sub/composer.lock"]=lock_of({"http":"1.2.4"})'
+  report '{"schema":1,"base":[["sub/composer.lock","acme/http","G1","high",true]],"head":[],"refused":[]}'
+  classify
+  auto
+  [ "$(field 'd["applies"] is True and [p["lock"] for p in d["packages"]] == ["sub/composer.lock"]')" = true ]
 }
 
 @test "adv: two lock files are each asked about once, with their own packages" {
@@ -798,6 +902,116 @@ head["other/composer.json"] = "{\"require\": {\"acme/http\": \"^1.3\"}}\n"'
   cd "$REPO"
   [ "$status" -eq 1 ]
   [[ "$output" == *"lock_not_changed: other/composer.json changed without composer.lock"* ]]
+}
+
+# form_is <ok | reason code> <python statements of world>: check-lock-only.sh alone, on the product of that world,
+# passes, or fails with exactly that one reason.
+form_is() {
+  world "$2"
+  cd "$P" || return 1
+  run bash "$TPL/scripts/ci/check-lock-only.sh" --json="$BATS_TEST_TMPDIR/form.json" "$(cat "$C/base")" "$(cat "$C/head")"
+  cd "$REPO" || return 1
+  python3 -I -c 'import json, sys
+found = json.load(open(sys.argv[1]))
+want = [] if sys.argv[2] == "ok" else [sys.argv[2]]
+sys.exit(0 if found["reasons"] == want and int(sys.argv[3]) == len(want) else 1)' \
+    "$BATS_TEST_TMPDIR/form.json" "$1" "$status" || { echo "want $1, status $status: $2"; echo "$output"; return 1; }
+}
+
+# form_table <number of cases at least> <statements before> <statements after>: one case on each line of the input,
+# "<ok | reason code>|<python statements>".
+form_table() {
+  local code change n=0
+  while IFS='|' read -r code change; do
+    n=$((n + 1))
+    form_is "$code" "$2
+$change
+$3" || return 1
+  done
+  [ "$n" -ge "$1" ] || { echo "cases: $n, expected at least $1"; return 1; }
+}
+
+@test "shape: a key, a value or an address of a composer lock that may not change is named by its own reason" {
+  local before='import json as j
+b, h = j.loads(lock_of({})), j.loads(lock_of({"http": "1.2.4"}))
+B, H = b["packages"][0], h["packages"][0]'
+  local after='base["composer.lock"], head["composer.lock"] = j.dumps(b), j.dumps(h)'
+  form_table 14 "$before" "$after" <<'EOF'
+ok|pass
+ok|B["dist"]["url"], H["dist"]["url"] = "https://host.example.test/zip/1.2.3", "https://host.example.test/zip/1.2.4"
+unreadable|H["time"] = float("nan")
+unreadable|b["packages-dev"] = h["packages-dev"] = None
+source_changed|H["notification-url"] = "https://example.test/notify"
+source_changed|H["transport-options"] = {"ssl": {"verify_peer": False}}
+source_changed|B["dist"]["url"], H["dist"]["url"] = "https://host1.2.3.example.test/zip", "https://host1.2.4.example.test/zip"
+source_changed|B["source"]["reference"] = B["dist"]["reference"] = "aaaa1111"; H["source"]["reference"] = H["dist"]["reference"] = "bbbb2222"; B["dist"]["url"], H["dist"]["url"] = "https://hostaaaa1111.example.test/zip", "https://hostbbbb2222.example.test/zip"
+lock_change|h["platform-overrides"] = {"php": "7.4"}
+kind_changed|H["include-path"] = ["lib/"]
+kind_changed|H["target-dir"] = "lib"
+kind_changed|H["scripts"] = {"post-autoload-dump": "true"}
+kind_changed|H["notification-url-of-a-new-kind"] = "x"
+kind_changed|H["replace"] = {"acme/log": "*"}
+EOF
+}
+
+@test "shape: a version file that changes more than the numbers of its constraints is named by its own reason" {
+  local before='import json as j'
+  form_table 6 "$before" "" <<'EOF'
+ok|head["composer.json"] = '{"require": {"acme/http": "^1.3"}}\n'
+unreadable|base["composer.json"], head["composer.json"] = "[]\n", "[]\n\n"
+manifest_change|base["composer.json"], head["composer.json"] = '{"config": {"sort-packages": 1}}', '{"config": {"sort-packages": true}}'
+manifest_change|base["composer.json"], head["composer.json"] = '{"require-dev": []}', '{"require-dev": ["acme/new"]}'
+set_changed|head["composer.json"] = '{"require": {"acme/http": "^1.2", "acme/new": "^1.0"}}\n'
+nothing_raised|head["composer.json"] = '{"require": {"acme/http": "^1.3"}}\n'; head["composer.lock"] = base["composer.lock"].replace('"content-hash": "h"', '"content-hash": "i"')
+EOF
+}
+
+@test "shape: a change of an npm entry or of the npm lock that may not change is named by its own reason" {
+  local before='import json as j
+for d in (base, head):
+    del d["composer.lock"], d["composer.json"]
+b, h = j.loads(npm_lock({})), j.loads(npm_lock({"lone": "1.0.1"}))
+B, H = b["packages"]["node_modules/lone"], h["packages"]["node_modules/lone"]'
+  local after='base["package-lock.json"], head["package-lock.json"] = j.dumps(b), j.dumps(h)'
+  form_table 11 "$before" "$after" <<'EOF'
+ok|pass
+bad_version|h = j.loads(npm_lock({"lone": "v1.0.1"}))
+manifest_change|base["package.json"], head["package.json"] = '{"dependencies": {"left": "npm:other@1.0.0"}}', '{"dependencies": {"left": "npm:other@1.0.1"}}'
+lock_change|h["name"] = "other"
+lock_change|B["link"] = H["link"] = True
+section_changed|H["dev"] = True
+section_changed|H["optional"] = True
+section_changed|H["peer"] = True
+section_changed|H["devOptional"] = True
+section_changed|H["inBundle"] = True
+kind_changed|H["name"] = "other"
+EOF
+}
+
+@test "shape: a go.mod or a go.sum that cannot be read, or lacks a hash, is named by its own reason" {
+  local before='for d in (base, head):
+    del d["composer.lock"], d["composer.json"]
+base.update(go_files({}))
+head.update(go_files({"net": "v1.0.1"}))'
+  form_table 4 "$before" "" <<'EOF'
+ok|pass
+unreadable|base["go.mod"], head["go.mod"] = [d["go.mod"].replace("// indirect\n)\n", "// indirect\n") for d in (base, head)]
+unreadable|head["go.sum"] = head["go.sum"].replace("h1:v1.0.1", "x1:v1.0.1")
+same_version_changed|head["go.sum"] = "".join(line + "\n" for line in head["go.sum"].splitlines() if not line.startswith("example.test/net v1.0.1/go.mod "))
+EOF
+}
+
+@test "shape: a mode of a lock file that moved on the base branch is base_moved" {
+  world
+  git -C "$P" checkout -q main
+  git -C "$P" update-index --chmod=+x composer.lock
+  GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.test GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.test \
+    git -C "$P" commit -qm "main changes the mode only"
+  cd "$P"
+  run bash "$TPL/scripts/ci/check-lock-only.sh" main "$(cat "$C/head")"
+  cd "$REPO"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"base_moved: composer.lock changed on the base branch"* ]]
 }
 
 @test "shape: a branch behind the base branch passes, unless the base branch changed the same files" {
