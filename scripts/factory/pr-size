@@ -6,8 +6,11 @@
   pr-size --body-file=<file> --contract-file=<file> [--contract-issue=<n>] [--pr-number=<n>]
 
 The product's own check (templates/factory-product/repo/scripts/ci/contract-of-pr.sh, run by the contract job of its
-ci.yml) writes "applicable=true" and "contract=<base64 of one JSON line>" to a file and fails when that file is more
-than 100000 bytes. This script builds the same line from the same two inputs and says how many bytes are left.
+ci.yml) writes "applicable=true", "contract=<base64 of one JSON line>" and "standing=<true|false>" to a file and fails
+when that file is more than 100000 bytes. This script builds the same lines from the same two inputs and says how many
+bytes are left. "standing" is true when the contract yaml has the key standing_approval; a yaml that cannot be read
+strictly is counted as false, the longer of the two. For a product whose older contract-of-pr.sh does not write the
+standing line yet, this counts 14 to 15 bytes more than the real output, never less.
 
 The limit and the way to count belong to the product's contract-of-pr.sh and its ci.yml. THIS SCRIPT IS ONLY A COPY THAT
 COUNTS IN ADVANCE. When the limit or the way to count changes there, change this script and tests/factory/pr_size.bats
@@ -21,8 +24,8 @@ The inputs
     Mode 3 reads the issue body (markdown, with its yaml block) from the file given as --contract-file.
   - the head and base commit ids and the numbers are placeholders of the right length (40 characters; the numbers are
     the real ones when known, otherwise 6 digits, a little more than the real ones). Nothing but the length matters.
-  This script does not read the yaml (it does not check the strict form or the id): it counts. A contract that the
-  product's check would refuse for another reason is not told here.
+  This script reads the yaml only to know whether the key standing_approval is there (it does not check the id or the
+  criteria): it counts. A contract that the product's check would refuse for another reason is not told here.
 
 Exit status
   0  room left is 20000 bytes or more
@@ -86,6 +89,44 @@ def contract_block(body):
         if lines[end].startswith("```"):
             return "\n".join(lines[starts[0] + 1: end])
     raise Unreadable("the yaml block of the contract is not closed")
+
+
+def names_standing(contract_text):
+    """True when the contract yaml has the key standing_approval, read as strictly as contract-of-pr.sh reads it. What
+    cannot be read is False: "standing=false" is the longer line, so the count is never too small."""
+    try:
+        import yaml
+
+        class StrictLoader(yaml.SafeLoader):
+            """Duplicate keys, aliases and loose booleans are refused."""
+
+            def compose_node(self, parent, index):
+                if self.check_event(yaml.events.AliasEvent) or self.peek_event().anchor is not None:
+                    raise yaml.YAMLError("anchors and aliases are not allowed")
+                return super().compose_node(parent, index)
+
+        def strict_mapping(loader, node):
+            out = {}
+            for key_node, value_node in node.value:
+                if key_node.tag != "tag:yaml.org,2002:str":
+                    raise yaml.YAMLError("every key must be a plain string")
+                key = loader.construct_object(key_node, deep=True)
+                if key in out:
+                    raise yaml.YAMLError("duplicate key")
+                out[key] = loader.construct_object(value_node, deep=True)
+            return out
+
+        def strict_bool(loader, node):
+            if node.value not in ("true", "false"):
+                raise yaml.YAMLError("a boolean must be written true or false")
+            return node.value == "true"
+
+        StrictLoader.add_constructor("tag:yaml.org,2002:map", strict_mapping)
+        StrictLoader.add_constructor("tag:yaml.org,2002:bool", strict_bool)
+        doc = yaml.load(contract_text, Loader=StrictLoader)
+    except Exception:
+        return False
+    return type(doc) is dict and "standing_approval" in doc
 
 
 def read_text(path, what):
@@ -153,7 +194,8 @@ def count(pr_body, contract_text, pr_number, contract_number):
     }
     line = json.dumps(result, sort_keys=True, ensure_ascii=False)
     encoded = base64.b64encode(line.encode("utf-8")).decode("ascii")
-    output = "applicable=true\ncontract=%s\n" % encoded
+    standing = "true" if names_standing(contract_text) else "false"
+    output = "applicable=true\ncontract=%s\nstanding=%s\n" % (encoded, standing)
     return len(pr_body.encode("utf-8")), len(contract_text.encode("utf-8")), len(line.encode("utf-8")), \
         len(output.encode("utf-8"))
 

@@ -82,8 +82,9 @@ exit 4 は、head が scanner を弱める変え(規則・image・旗・例外�
 ### 数え方と枠の持ち場
 
 - **枠の正本は製品の `contract-of-pr.sh` と `ci.yml`**。`pr-size` はその**前もって数える写し**。枠か数え方を替える時は、`scripts/factory/pr-size` と `tests/factory/pr_size.bats` を同じ commit で合わせる(試験が雛形の `contract-of-pr.sh` を同じ入力で走らせて byte を比べるので、雛形の数え方が変われば試験が先に落ちる)。
-- 数える物: `applicable=true` の行と、`contract=<base64 の JSON 1 行>`(JSON は契約の yaml の 1 つの塊と PR の本文と固定の欄)。実の天井は本文と契約の yaml の和で約 73,000 byte。
-- 契約の yaml を strict には読まない(id・criteria の検めはしない)。数えるだけで、製品の検査が別の理由で拒む契約は、ここでは「余りあり」と出うる。
+- 数える物: `applicable=true` の行と、`contract=<base64 の JSON 1 行>`(JSON は契約の yaml の 1 つの塊と PR の本文と固定の欄)と、`standing=true|false` の行。実の天井は本文と契約の yaml の和で約 73,000 byte。
+- `standing` は契約の yaml に `standing_approval` の key が在れば `true`。yaml を strict に読めない時は長い方の `false` で数える。この行をまだ書かない古い雛形の製品では、実より 14〜15 byte 多く数えるだけで、足りなく数える事はない。
+- 契約の yaml の strict な読みは、この key の在る無しにだけ使う(id・criteria の検めはしない)。数えるだけで、製品の検査が別の理由で拒む契約は、ここでは「余りあり」と出うる。
 
 ### 呼びと exit
 
