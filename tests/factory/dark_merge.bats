@@ -31,7 +31,7 @@ setup() {
 
     ROOT="$BASE/root"
     mkdir -p "$ROOT/scripts/factory" "$ROOT/config" "$ROOT/mandate" "$ROOT/fake"
-    cp "$REPO/scripts/factory/dark-merge" "$REPO/scripts/factory/dark-sample" "$REPO/scripts/factory/dark_category.py" \
+    cp "$REPO/scripts/factory/dark-merge" "$REPO/scripts/factory/dark-sample" "$REPO/scripts/factory/dark_category.py" "$REPO/scripts/factory/dep_update.py" \
         "$ROOT/scripts/factory/"
     cp "$FIXTURES/fake-gh-factory" "$ROOT/scripts/factory/gh-factory-base"
     cp "$FIXTURES/fake-dark-judge" "$ROOT/scripts/factory/dark-judge"
@@ -2170,18 +2170,19 @@ commit_after() {
     [ "$(stop_lines)" = 1 ]
 }
 
-@test "watch: a recent merge stays in the look for 24 hours after its verdict, and is noted once" {
+@test "watch: a merge stays in the look for its 24 hours, and a clean look in them is no verdict" {
     dep_ledger '1 hour'
     green_main
     ds watch demo
     ds watch demo
     [ "$status" -eq 0 ] || { show; return 1; }
     [[ "$output" == *"clean (1 dependency merges"* ]] || { show; return 1; }
-    [ "$(watched_list)" = "demo $MERGE_SHA clean" ]
+    [ -z "$(watched_list)" ] || { show noted; return 1; }
     checks "$MERGE_SHA" failure success
     ds watch demo
     [ "$status" -eq 1 ] || { show red; return 1; }
     [[ "$output" == *"stop: the flag was cut"* ]] || { show red; return 1; }
+    [ "$(watched_list)" = "demo $MERGE_SHA red" ]
 }
 
 @test "watch: pending and unreadable are no verdict: the merge is still looked at when it is old" {
@@ -2358,4 +2359,215 @@ notices_told() { if [ -f "$ROOT/fake/notices" ]; then wc -l < "$ROOT/fake/notice
     daily 2026-12-09
     [ "$(notices_told)" = 2 ]
     grep -q '読めなかったため確かめきれていません(demo)' "$ROOT/fake/notices"
+}
+
+# --- the default branch red by the audit alone --------------------------------
+
+# the head of the merged (or to be merged) dependency update wrote, in its job 'dependency-class', the advisories
+# that were there before it (two) and the one of them that it fixes
+# class_line <head sha> [python statements on: run, job, workflow, line]
+class_line() {
+    state "
+head = '$1'
+line = {'schema': 1, 'base': '3' * 40, 'head': head, 'applies': True, 'verdict': 'auto', 'reasons': [], 'packages': [],
+        'advisories': {'before': [['composer.lock', 'a/b', 'GHSA-1'], ['composer.lock', 'c/d', 'GHSA-2']],
+                       'fixed': [['composer.lock', 'a/b', 'GHSA-1']], 'added': []}}
+run = {'id': 501, 'name': 'dependency-class', 'app': {'id': 3}, 'head_sha': head, 'status': 'completed',
+       'conclusion': 'success', 'started_at': '$(ago '2 hours')'}
+job = {'id': 501, 'run_id': 900, 'head_sha': head}
+workflow = {'id': 900, 'path': '.github/workflows/ci.yml', 'event': 'pull_request', 'head_sha': head}
+log = None
+${2:-}
+s.setdefault('check_runs', {})[head] = [run]
+s['jobs'] = {'501': job}
+s['runs'] = {'900': workflow}
+s.setdefault('logs', {})['501'] = log if log is not None else '2026-12-01T00:00:00.0000000Z dependency-class: ' + json.dumps(line) + chr(10)
+" 
+}
+
+# audit_red <sha> [pairs] [python statements on: runs, text] — on that commit 'security' is red by the job of the
+# dependencies, whose log lists the pairs '<package>:<id>[:green]' as the audit saw them
+audit_red() {
+    state "
+def run(name, how, number):
+    return {'id': number, 'name': name, 'app': {'id': 3}, 'status': 'completed', 'conclusion': how,
+            'started_at': '${STARTED:-$(ago '1 minute')}'}
+runs = [run('ci', 'success', 601), run('security', 'failure', 602),
+        run('dependencies (lock files and audits)', 'failure', 603), run('secrets (gitleaks)', 'success', 604),
+        run('images (digest pins and Grype)', 'skipped', 605)]
+pairs = [p.split(':') for p in '${2-c/d:GHSA-2}'.split()]
+audit = {'schema': 1, 'head': [['composer.lock', p[0], p[1], 'high', len(p) == 2] for p in pairs], 'refused': []}
+text = None
+${3:-}
+s.setdefault('check_runs', {})['$1'] = runs
+s.setdefault('logs', {})['603'] = text if text is not None else '2026-12-01T00:00:00.0000000Z advisory-pairs: ' + json.dumps(audit) + chr(10)
+"
+}
+
+# red_merge_world [python statements for class_line] — a dependency merge waits while main is red by the audit
+red_merge_world() {
+    fresh
+    lock_world
+    old_dep_merge
+    class_line "$HEAD_SHA" "${1:-}"
+}
+
+@test "red: a dependency merge goes on when main is red only by advisories that were there before the update" {
+    red_merge_world
+    # one that the update fixes, one that stays, one that does not make the audit fail and is new
+    audit_red "$BASE_SHA" "a/b:GHSA-1 c/d:GHSA-2 e/f:GHSA-9:green"
+    dm
+    expect 0 merged || return 1
+    [ "$(count PUT)" = 1 ]
+}
+
+@test "red: an advisory that was not listed before, another red job, a failure that is no advisory or an unreadable line holds it" {
+    local name line red
+    while IFS='|' read -r name line red; do
+        red_merge_world "$line"
+        eval "$red"
+        dm
+        expect 1 stopped "$name" || return 1
+        [[ "$(field reason)" == *"default branch"* ]] || { show "$name"; return 1; }
+        [ ! -e "$STOP" ] || { show "$name"; return 1; }
+        no_write "$name" || return 1
+    done <<'EOF'
+one pair not listed||audit_red "$BASE_SHA" "c/d:GHSA-2 c/d:GHSA-3"
+the pair of another lock||audit_red "$BASE_SHA" "c/d:GHSA-2" "audit['head'][0][0] = 'other/composer.lock'"
+another job red||audit_red "$BASE_SHA" "c/d:GHSA-2" "runs[3]['conclusion'] = 'failure'"
+ci red too||audit_red "$BASE_SHA" "c/d:GHSA-2" "runs[0]['conclusion'] = 'failure'"
+no job of the dependencies is red||audit_red "$BASE_SHA" "c/d:GHSA-2" "runs[2]['conclusion'] = 'success'"
+the job of the dependencies was cancelled||audit_red "$BASE_SHA" "c/d:GHSA-2" "runs[2]['conclusion'] = 'cancelled'"
+security was cancelled||audit_red "$BASE_SHA" "c/d:GHSA-2" "runs[1]['conclusion'] = 'cancelled'"
+a job still runs||audit_red "$BASE_SHA" "c/d:GHSA-2" "runs[3].update(status='in_progress', conclusion=None)"
+a job without a start||audit_red "$BASE_SHA" "c/d:GHSA-2" "runs[3]['started_at'] = None"
+abandoned||audit_red "$BASE_SHA" "c/d:GHSA-2" "audit['refused'] = ['abandoned c/d']"
+red without an advisory||audit_red "$BASE_SHA" "c/d:GHSA-2:green"
+no line of the audit||audit_red "$BASE_SHA" "c/d:GHSA-2" "text = 'audit failed'"
+two lines of the audit||audit_red "$BASE_SHA" "c/d:GHSA-2" "text = ('advisory-pairs: ' + json.dumps(audit) + chr(10)) * 2"
+the log of the audit cannot be read||audit_red "$BASE_SHA"; state "del s['logs']['603']"
+no line of the classification|log = 'nothing here'|audit_red "$BASE_SHA"
+the line is of another commit|line['head'] = '4' * 40|audit_red "$BASE_SHA"
+the check of the line failed|run['conclusion'] = 'failure'|audit_red "$BASE_SHA"
+the check of the line is of another app|run['app'] = {'id': 99}|audit_red "$BASE_SHA"
+the line of another workflow|workflow['path'] = '.github/workflows/other.yml'|audit_red "$BASE_SHA"
+the line of a push|workflow['event'] = 'push'|audit_red "$BASE_SHA"
+the job cannot be read||audit_red "$BASE_SHA"; state "del s['jobs']['501']"
+EOF
+}
+
+@test "red: a newer green run on main ends the question, and a green main is read without any job or log" {
+    red_merge_world
+    audit_red "$BASE_SHA" "c/d:GHSA-3"
+    state "s['check_runs']['$BASE_SHA'] += [dict(r, id=r['id'] + 100, conclusion='success', started_at='$(ago '1 second')') for r in s['check_runs']['$BASE_SHA']]"
+    dm
+    expect 0 merged || return 1
+    run ! grep -q 'actions/' "$ROOT/fake/calls.jsonl"
+}
+
+# watched_merge [age] — a dependency merge in the ledger whose head wrote its line
+watched_merge() {
+    dep_ledger "${1:-1 hour}"
+    green_main
+    class_line "$(printf 'a%.0s' $(seq 40))"
+}
+
+@test "after: red only by what stayed after the update cuts nothing" {
+    watched_merge
+    audit_red "$MERGE_SHA" "c/d:GHSA-2"
+    ds watch demo
+    [ "$status" -eq 0 ] || { show; return 1; }
+    [ "$output" = "watch: demo clean (1 dependency merges of the last 24 hours or with no verdict yet)" ] || { show; return 1; }
+    [ ! -e "$STOP" ]
+    no_write
+}
+
+@test "after: red by what the update should have fixed, by a new advisory or for another reason cuts the flag" {
+    local name line red
+    while IFS='|' read -r name line red; do
+        fresh
+        rm -rf -- "${ROOT:?}/.work"
+        watched_merge
+        if [ -n "$line" ]; then class_line "$(printf 'a%.0s' $(seq 40))" "$line"; fi
+        eval "$red"
+        ds watch demo
+        [ "$status" -eq 1 ] || { show "$name"; return 1; }
+        [[ "$output" == *"stop: the flag was cut"* ]] || { show "$name"; return 1; }
+        [ "$(stop_lines)" = 1 ] || { show "$name"; return 1; }
+    done <<'EOF'
+the fixed one is still red||audit_red "$MERGE_SHA" "a/b:GHSA-1 c/d:GHSA-2"
+a new advisory||audit_red "$MERGE_SHA" "c/d:GHSA-2 c/d:GHSA-3"
+another job red||audit_red "$MERGE_SHA" "c/d:GHSA-2" "runs[3]['conclusion'] = 'failure'"
+ci red too||audit_red "$MERGE_SHA" "c/d:GHSA-2" "runs[0]['conclusion'] = 'failure'"
+a failure that is no advisory||audit_red "$MERGE_SHA" "c/d:GHSA-2" "audit['refused'] = ['abandoned c/d']"
+the log of the audit cannot be read||audit_red "$MERGE_SHA"; state "del s['logs']['603']"
+the line cannot be read|log = 'gone'|audit_red "$MERGE_SHA"
+an older red run of the dependencies that is not covered||audit_red "$MERGE_SHA"; state "s['check_runs']['$MERGE_SHA'].append(dict(s['check_runs']['$MERGE_SHA'][2], id=700)); s['logs']['700'] = s['logs']['603'].replace('GHSA-2', 'GHSA-3')"
+EOF
+}
+
+@test "after: covered red with a job that still runs is not decided, and cuts the flag once it hangs" {
+    watched_merge
+    audit_red "$MERGE_SHA" "c/d:GHSA-2" "runs[3].update(status='in_progress', conclusion=None)"
+    ds watch demo
+    [ "$status" -eq 1 ] || { show pending; return 1; }
+    [[ "$output" == *"pending"* ]] || { show pending; return 1; }
+    [ ! -e "$STOP" ] || { show pending; return 1; }
+    state "s['check_runs']['$MERGE_SHA'][3]['started_at'] = '$(ago '3 hours')'"
+    ds watch demo
+    [ "$status" -eq 1 ] || { show hung; return 1; }
+    [[ "$output" == *"stop: the flag was cut"* ]] || { show hung; return 1; }
+}
+
+@test "after: what turns red late in the 24 hours is found by the one look after they closed" {
+    # inside the window: clean, and no verdict
+    watched_merge '23 hours'
+    ds watch demo
+    [ "$status" -eq 0 ] || { show inside; return 1; }
+    [ -z "$(watched_list)" ] || { show "noted inside"; return 1; }
+    # the machine was off; the window has closed and a commit of the window turned red meanwhile
+    watched_merge '30 hours'
+    commit_after 10
+    checks "$MERGE_SHA" success success
+    checks "$LATER_SHA" failure success
+    ds watch demo
+    [ "$status" -eq 1 ] || { show after; return 1; }
+    [[ "$output" == *"stop: the flag was cut"* ]] || { show after; return 1; }
+    [ "$(watched_list)" = "demo $MERGE_SHA red" ]
+}
+
+# adopt_world <lock> <text before> <text after> [other changed file]
+adopt_world() {
+    fresh
+    lock_world
+    app_merged
+    /usr/bin/python3 -I - "$ROOT/fake/state.json" "$BASE_SHA" "$HEAD_SHA" "$@" <<'PY'
+import json, sys
+path, base, head, lock, old, new = sys.argv[1:7]
+others = sys.argv[7:]
+state = json.load(open(path))
+state["files_pages"] = [[{"filename": name, "status": "modified"} for name in [lock] + others]]
+state["pulls"]["14"]["changed_files"] = 1 + len(others)
+state["contents"] = {base: {lock: old}, head: {lock: new}}
+state["commit"] = {"parents": [{"sha": base}]}
+json.dump(state, open(path, "w"))
+PY
+}
+
+@test "upgrades: the parts of go.mod and package-lock.json are named like those of composer.lock" {
+    local mod=$'module example.invalid/demo\n\ngo 1.24\n\nrequire (\n\texample.invalid/a v1.0.0\n\texample.invalid/b v0.3.0 // indirect\n)\n'
+    adopt_world go.mod "$mod" "${mod/a v1.0.0/a v1.0.1}" go.sum
+    ds adopt demo 14
+    [ "$status" -eq 0 ] || { show go; return 1; }
+    [ "$(entries 'e[0]["upgrades"]')" = "go.mod: example.invalid/a v1.0.0->v1.0.1" ] || { show "$(entries 'e[0]["upgrades"]')"; return 1; }
+    local old='{"lockfileVersion":3,"packages":{"":{"name":"demo"},"node_modules/@s/a":{"version":"1.0.0"},"node_modules/b/node_modules/c":{"version":"2.0.0"}}}'
+    adopt_world web/package-lock.json "$old" "${old/2.0.0/2.0.1}" web/package.json
+    ds adopt demo 14
+    [ "$status" -eq 0 ] || { show npm; return 1; }
+    [ "$(entries 'e[0]["upgrades"]')" = "web/package-lock.json: b/node_modules/c 2.0.0->2.0.1" ] || { show "$(entries 'e[0]["upgrades"]')"; return 1; }
+    # a version file whose lock is not of the change says nothing that could be recorded
+    adopt_world go.mod "$mod" "${mod/a v1.0.0/a v1.0.1}" web/package.json
+    ds adopt demo 14
+    [ "$status" -eq 1 ] || { show "package.json alone"; return 1; }
+    [[ "$stderr" == *"web/package.json cannot be read"* ]] || { show "package.json alone"; return 1; }
 }

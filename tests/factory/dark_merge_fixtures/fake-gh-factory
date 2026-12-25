@@ -29,6 +29,17 @@ def respond(status, body, extra=(), code=0):
 arguments = sys.argv[1:]
 with open(CALLS, "a", encoding="utf-8") as handle:
     handle.write(json.dumps(arguments) + "\n")
+# the log of a job: asked without headers, answered as it is
+if arguments[:5] == ["demo", "api", "--allow-escape-sequences", "--method", "GET"] and len(arguments) == 6:
+    with open(STATE, encoding="utf-8") as handle:
+        state = json.load(handle)
+    match = re.fullmatch(re.escape(PREFIX) + r"actions/jobs/([0-9]+)/logs", arguments[5])
+    if match and match.group(1) in state.get("logs", {}) \
+            and not any(re.search(p, arguments[5][len(PREFIX):]) for p in state["fail"]):
+        sys.stdout.write(state["logs"][match.group(1)])
+        sys.exit(0)
+    sys.stderr.write("fake gh-factory: no such log\n")
+    sys.exit(1)
 if arguments[:4] != ["demo", "api", "--include", "--method"] or len(arguments) < 6:
     sys.stderr.write("fake gh-factory: unexpected call\n")
     sys.exit(64)
@@ -69,11 +80,16 @@ if method == "GET":
     if match and match.group(1) in state.get("check_runs", {}):
         runs = state["check_runs"][match.group(1)]
         respond("200 OK", {"total_count": len(runs), "check_runs": runs})
+    match = re.fullmatch(r"actions/(jobs|runs)/([0-9]+)", tail)
+    if match and match.group(2) in state.get(match.group(1), {}):
+        respond("200 OK", state[match.group(1)][match.group(2)])
     match = re.fullmatch(r"contents/([A-Za-z0-9_./-]+)\?ref=([0-9a-f]{40})", tail)
     if match and match.group(1) in state.get("contents", {}).get(match.group(2), {}):
         document = state["contents"][match.group(2)][match.group(1)]
+        # a text is the file as it is; anything else is written as JSON
+        written = document if isinstance(document, str) else json.dumps(document)
         respond("200 OK", {"type": "file", "encoding": "base64",
-                           "content": base64.b64encode(json.dumps(document).encode("utf-8")).decode("ascii")})
+                           "content": base64.b64encode(written.encode("utf-8")).decode("ascii")})
     respond("404 Not Found", {"message": "Not Found"}, code=1)
 
 match = re.fullmatch(r"pulls/([0-9]+)/merge", tail)

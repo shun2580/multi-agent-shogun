@@ -149,7 +149,7 @@ def check_before_merge(lib, registry, answer):
                                   lambda: base.get("sha") if isinstance(base, dict) else None)
     # the watch of step 2 ends 24 hours after a merge it has judged; a red default branch holds the next dependency merge for good
     if category["category"] == lib.DEPS_CATEGORY:
-        lib.require_green_head(registry, rules["ci_app_id"])
+        lib.require_green_head(registry, rules["ci_app_id"], answer["head_sha"])
     if lib.stop_present():
         raise lib.Stopped("the stop file is in place")
     return category
