@@ -204,8 +204,9 @@ def composer(path, old_text, new_text, manifest_changed):
     old, new = strict_json(old_text, path), strict_json(new_text, path)
     if set(old) != set(new):
         raise Stop("lock_change", "%s: a key is added or removed" % clean(path))
-    # content-hash is the hash of composer.json: it moves only with it
-    free = ("packages", "packages-dev") + (("content-hash",) if manifest_changed else ())
+    # plugin-api-version is the version of the tool that wrote the file; content-hash is the hash of composer.json
+    # and moves only with it
+    free = ("packages", "packages-dev", "plugin-api-version") + (("content-hash",) if manifest_changed else ())
     for key in old:
         if key not in free and not same(old[key], new[key]):
             raise Stop("lock_change", "%s: %s changed" % (clean(path), clean(key)))
@@ -225,7 +226,10 @@ def composer(path, old_text, new_text, manifest_changed):
         step(path, name, a["version"], b["version"])
         if not same(origin(a), origin(b)):
             raise Stop("source_changed", "%s: %s: where it comes from changed" % (clean(path), clean(name)))
-        for key in ("type", "autoload", "autoload-dev", "include-path", "target-dir", "bin", "scripts", "extra"):
+        parts = [b.get(key) for key in ("source", "dist")]
+        if all(type(part) is dict for part in parts) and parts[0].get("reference") != parts[1].get("reference"):
+            raise Stop("source_changed", "%s: %s: source and dist name different commits" % (clean(path), clean(name)))
+        for key in ("type", "autoload", "include-path", "target-dir", "bin", "scripts", "extra"):
             x, y = a.get(key), b.get(key)
             if key == "extra":
                 x, y = [{k: v for k, v in e.items() if k != "branch-alias"} if type(e) is dict else e for e in (x, y)]
@@ -275,8 +279,9 @@ def npm(path, old_text, new_text):
         x, y = a.get("resolved"), b.get("resolved")
         if type(x) is not str or type(y) is not str or x.replace(a["version"], "<v>") != y.replace(b["version"], "<v>"):
             raise Stop("source_changed", "%s: %s: where it comes from changed" % (clean(path), clean(node)))
-        if type(a.get("integrity")) is not str or type(b.get("integrity")) is not str:
-            raise Stop("source_changed", "%s: %s: an integrity is missing" % (clean(path), clean(node)))
+        x, y = a.get("integrity"), b.get("integrity")
+        if type(y) is not str or not re.fullmatch(r"sha512-[A-Za-z0-9+/]+={0,2}", y) or x == y:
+            raise Stop("source_changed", "%s: %s: no new sha512 of the archive" % (clean(path), clean(node)))
         name = a.get("name") or node.rsplit("node_modules/", 1)[1]
         if type(name) is not str:
             raise Stop("unreadable", "%s: a name is not a text" % clean(path))
@@ -349,18 +354,18 @@ def go_sum(path, text):
     return out
 
 
-def check_sum(path, old_text, new_text, raised):
+def check_sum(path, old_text, new_text, raised, required):
     before, after = go_sum(path, old_text), go_sum(path, new_text)
     for key in set(before) & set(after):
         if before[key] != after[key]:
             raise Stop("same_version_changed", "%s: the hash of %s %s changed" % (clean(path), clean(key[0]), clean(key[1])))
     new_versions = {(name, to) for _, name, _, to in raised}
     for name, to in sorted(new_versions):
-        if (name, to + "/go.mod") not in after:
+        if (name, to) not in after or (name, to + "/go.mod") not in after:
             raise Stop("same_version_changed", "%s: %s %s has no hash" % (clean(path), clean(name), clean(to)))
     for module, version in set(after) - set(before):
-        # a hash of a go.mod alone belongs to the module graph; a hash of the source has to be of a raised module
-        if not version.endswith("/go.mod") and (module, version) not in new_versions:
+        # a hash of a go.mod alone belongs to the module graph; a hash of the source has to be of a required module
+        if not version.endswith("/go.mod") and (module, version) not in required:
             raise Stop("set_changed", "%s: the source of %s %s is new" % (clean(path), clean(module), clean(version)))
 
 
@@ -411,7 +416,8 @@ def judge(base, head):
             if raised and sums not in changed:
                 raise Stop("lock_not_changed", "%s changed without go.sum" % clean(path))
             if sums in changed:
-                check_sum(sums, blob(changed[sums][0]), blob(changed[sums][1]), raised)
+                required = {(module, version) for module, (version, _) in go_mod(path, blob(new_sha))[0].items()}
+                check_sum(sums, blob(changed[sums][0]), blob(changed[sums][1]), raised, required)
         packages += [{"lock": path, "node": node, "name": n, "from": a, "to": b} for node, n, a, b in raised]
     if not packages:
         raise Stop("nothing_raised", "no package is raised")

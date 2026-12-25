@@ -73,7 +73,7 @@ def npm_lock(versions):
 
     def node(name, version, **more):
         return dict({"version": version, "resolved": "https://registry.npmjs.org/%s/-/%s-%s.tgz" % (name, name, version),
-                     "integrity": "sha512-%s-%s" % (name, version)}, **more)
+                     "integrity": "sha512-%s==" % (name + version).replace(".", "").replace("-", "")}, **more)
 
     return json.dumps({"name": "demo", "lockfileVersion": 3, "requires": True, "packages": {
         "": {"name": "demo", "dependencies": {"left": "^1.0.0", "lone": "^1.0.0"}},
@@ -705,6 +705,37 @@ EOF
 head["composer.lock"]=lock_of({"http":"1.2.4","other":"3.0.1"})'
   classify
   owner base_moved
+}
+
+@test "shape: what a newer tool writes beside the versions passes" {
+  # the version of the tool in the lock, and the development autoload of a dependency
+  world 'import json as j
+d=j.loads(base["composer.lock"]); d["plugin-api-version"]="2.6.0"; base["composer.lock"]=j.dumps(d)
+h=j.loads(lock_of({"http":"1.2.4"})); h["plugin-api-version"]="2.9.0"; h["packages"][0]["autoload-dev"]={"psr-4":{"T\\":"tests/"}}
+head["composer.lock"]=j.dumps(h)'
+  classify
+  auto
+  # a missing hash of a module that go.mod requires at the same version, added by "go mod tidy"
+  world '
+for d in (base, head):
+    del d["composer.lock"], d["composer.json"]
+base.update(go_files({}))
+full=go_files({})["go.sum"]
+base["go.sum"]="".join(l+"\n" for l in full.splitlines() if not l.startswith("example.test/text v1.0.0 h1:"))
+head.update(go_files({"net":"v1.0.1"}))'
+  report '{"schema":1,"base":[["go.mod","example.test/net","G1","high",true]],"head":[],"refused":[]}'
+  classify
+  auto
+  # the source of a module that go.mod does not require is new
+  world '
+for d in (base, head):
+    del d["composer.lock"], d["composer.json"]
+base.update(go_files({}))
+head.update(go_files({"net":"v1.0.1"}))
+head["go.sum"]+="example.test/other v1.0.0 h1:x\n"'
+  report '{"schema":1,"base":[["go.mod","example.test/net","G1","high",true]],"head":[],"refused":[]}'
+  classify
+  owner set_changed
 }
 
 @test "shape: the standalone check says what is raised, with the same words each time, and fails a change of mode" {
