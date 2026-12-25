@@ -208,6 +208,17 @@ cases:
       go.sum: [['v0.1.0', 'v0.1.1'], ['net010', 'net011']]
     expect: ok
     changes: [[go.mod, example.test/net, example.test/net, v0.1.0, v0.1.1]]
+  - name: go_patch_with_a_module_graph_line
+    group: ok
+    base: go
+    edit:
+      go.mod: [['example.test/net v0.1.0', 'example.test/net v0.1.1']]
+      go.sum:
+        - ['v0.1.0', 'v0.1.1']
+        - ['net010', 'net011']
+        - ['example.test/uuid v1.6.0 h1:uuid160=', "example.test/graph v0.9.0/go.mod h1:graph090mod=\nexample.test/uuid v1.6.0 h1:uuid160="]
+    expect: ok
+    changes: [[go.mod, example.test/net, example.test/net, v0.1.0, v0.1.1]]
   - name: go_minor_indirect_and_single_line
     group: ok
     base: go
@@ -505,6 +516,23 @@ cases:
     edit:
       go.mod: [['example.test/net v0.1.0', 'example.test/net v0.1.1']]
     expect: owner
+  - name: same_version_go_sum_lacks_new_version
+    group: same_version
+    base: go
+    edit:
+      go.mod: [['example.test/net v0.1.0', 'example.test/net v0.1.1']]
+      go.sum: [['example.test/net v0.1.0/go.mod h1:net010mod=', 'example.test/net v0.1.1/go.mod h1:net011mod=']]
+    expect: owner
+  - name: same_version_go_sum_of_another_module
+    group: same_version
+    base: go
+    edit:
+      go.mod: [['example.test/net v0.1.0', 'example.test/net v0.1.1']]
+      go.sum:
+        - ['v0.1.0', 'v0.1.1']
+        - ['net010', 'net011']
+        - ['example.test/uuid v1.6.0 h1:uuid160=', "example.test/other v1.0.0 h1:other=\nexample.test/uuid v1.6.0 h1:uuid160="]
+    expect: owner
   - name: same_version_npm_integrity
     group: same_version
     base: npm
@@ -576,6 +604,41 @@ cases:
         - ['"extra": {', '"extra": {"laravel": {"providers": ["X"]}, ']
         - ['"version": "1.2.3"', '"version": "1.2.4"']
         - ['aaa123', 'aaa124']
+    expect: owner
+  - name: origin_composer_dist_not_the_commit
+    group: origin
+    base: composer
+    edit:
+      composer.lock:
+        - ['"version": "1.2.3"', '"version": "1.2.4"']
+        - ['zipball/aaa123', 'zipball/zzz999']
+        - ['aaa123', 'aaa124']
+    expect: owner
+  - name: origin_composer_source_commit
+    group: origin
+    base: composer
+    edit:
+      composer.lock:
+        - ['"version": "1.2.3"', '"version": "1.2.4"']
+        - ['http.git", "reference": "aaa123"', 'http.git", "reference": "zzz999"']
+        - ['aaa123', 'aaa124']
+    expect: owner
+  - name: origin_npm_integrity_stays
+    group: origin
+    base: npm
+    edit:
+      package-lock.json:
+        - ['"version": "2.0.0"', '"version": "2.0.1"']
+        - ['sub-2.0.0.tgz', 'sub-2.0.1.tgz']
+    expect: owner
+  - name: origin_npm_integrity_weaker
+    group: origin
+    base: npm
+    edit:
+      package-lock.json:
+        - ['"version": "2.0.0"', '"version": "2.0.1"']
+        - ['sub-2.0.0.tgz', 'sub-2.0.1.tgz']
+        - ['sha512-sub200==', 'sha1-sub201==']
     expect: owner
   - name: origin_npm_resolved_host
     group: origin

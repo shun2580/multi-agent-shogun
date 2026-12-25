@@ -218,6 +218,8 @@ for name in names:
         "same_version_composer_other_commit=acme/http changed without a new version" \
         "same_version_go_hash=changes the sum of a module version that stays" \
         "same_version_go_new_version_without_hash=go.mod changed without go.sum" \
+        "same_version_go_sum_lacks_new_version=go.sum lacks the sums of example.test/net" \
+        "same_version_go_sum_of_another_module=adds the sum of a module that go.mod does not require" \
         "same_version_npm_integrity=tool changed without a new version"
 }
 
@@ -230,6 +232,10 @@ for name in names:
         "origin_composer_autoload='autoload' of acme/http changed" \
         "origin_composer_bin='bin' of acme/phar changed" \
         "origin_composer_extra='extra' of acme/http changed" \
+        "origin_composer_dist_not_the_commit=the archive of acme/http does not name its commit" \
+        "origin_composer_source_commit=name different commits" \
+        "origin_npm_integrity_stays=sub has no new sha512" \
+        "origin_npm_integrity_weaker=sub has no new sha512" \
         "origin_npm_resolved_host=sub does not come from the registry" \
         "origin_npm_install_script='hasInstallScript' of sub changed" \
         "origin_npm_bin='bin' of tool changed"
