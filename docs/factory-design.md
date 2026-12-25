@@ -407,6 +407,7 @@ evidence:
 
 - 起動: 現行どおり(A)
 - 登録簿: `config/projects.yaml` に remote・既定ブランチ・検査コマンド・言語と検査道具の項目を足す
+- 持ち主の作業木が別に在る製品(cmd_529・将軍の決め 2026-12-25): 陣専用の別の clone を `~/projects/factory/<repo>` に置いて登録簿の `path` にし、持ち主の作業木は `leak_scan: true` の行として足す(内部語の関門は登録簿の `path` で守る repo を決めるため、`path` を替えるだけだと持ち主の push が関門の外になる)。陣は持ち主の作業木に、読みのほか触れぬ
 - 製品の守りごと: `context/<project>.md` をそのまま使う
 - 作業場所: 契約ごとに worktree を切る(`/home/nishikawa/worktrees/<repo>/ctr-<issue番号>`)。main への直接 commit をやめ、ブランチから PR を出す流れに変える
 - 足軽への渡し方: task 本文に worktree の絶対パスを書く。スクリプトは絶対パスで呼ぶ(相対パスで通知が飛ばなかった cmd_252 の教訓)

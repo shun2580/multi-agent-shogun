@@ -96,7 +96,7 @@ git -C "$HOME/projects/$REPO" config --get core.hooksPath     # 全リポジト�
 
 ### 1-3. 登録簿に足す(将軍)
 
-`config/projects.yaml` の `projects:` の下に、次の形で足す。**main を push する(1-6)より前に足す。** 内部語の関門は、登録簿に `factory: true` で載った repo の push だけを検めるため。
+`config/projects.yaml` の `projects:` の下に、次の形で足す。**main を push する(1-6)より前に足す。** 内部語の関門は、登録簿に `factory: true` か `leak_scan: true` で載った repo の push だけを検めるため。
 
 ```yaml
   - id: my-product
@@ -115,6 +115,7 @@ git -C "$HOME/projects/$REPO" config --get core.hooksPath     # 全リポジト�
 - `factory: true` は引用符なしで書く。字下げは例のとおり(発行の script と審の道具は決まった形だけを読む)
 - `remote` は `https://github.com/<owner>/<repo>.git` の形。`.git` まで書き、1-2 の `origin` と一字一句そろえる
 - `path` の末尾の名は repo の名と同じ
+- 持ち主の作業木が `path` と別に在る時(陣が別の clone を使う時)は、その作業木も `id`・`name`・`path`・`status`・`leak_scan: true` だけの行として同じ保存で足し、1-5 を両方の置き場に打つ(足さぬと持ち主の作業木からの push が関門の外になる)
 - `approver` が無いと `assign-contract` が、`app_login` が無いと審の起こしが止まる
 - `schedule_read_at` は毎日の走りを読む刻(日本時間の `"HH:MM"`・**引用符を付ける**。付けぬと YAML が数に読む)。**cron の刻(日本時間)+ 60 分より後**に置く(雛形の cron `23 3 * * *` は 12:23 JST ゆえ `"13:30"` など)。欄が無ければ毎朝 07:30 に読む。cron と食い違うと `schedule-watch` が殿へ `unreadable` で知らせる。詳細は `docs/factory/schedule-daily.md`
 
