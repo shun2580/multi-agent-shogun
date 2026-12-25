@@ -68,7 +68,7 @@ case "\$1" in
         cat "$BASE/audit_out" 2>/dev/null || echo "audit: \$2 clean"
         exit \$(cat "$BASE/audit_rc" 2>/dev/null || echo 0) ;;
 esac
-cat "$BASE/dark_out" 2>/dev/null
+cat "$BASE/dark_out" 2>/dev/null || echo "watch: \$2 clean (0 dependency merges of the last 24 hours or with no verdict yet)"
 exit \$(cat "$BASE/dark_rc" 2>/dev/null || echo 0)
 EOF
     chmod +x "$BASE/darkwatch"
@@ -620,6 +620,72 @@ darkruns() { if [ -f "$BASE/darkruns" ]; then wc -l < "$BASE/darkruns" | tr -d '
     printf '#!/usr/bin/env bash\nsleep 30\n' > "$BASE/advw"
     SCHEDULE_DAILY_TIMEOUT=2 SCHEDULE_DAILY_NOW="2026-12-07 07:30" "$TOOL" --tick
     grep -q 'advisory watch failed rc=124 product=demo' "$SCHEDULE_DAILY_STATE/schedule_daily.log"
+}
+
+@test "dark watch: a look that did not reach its end is told" {
+    dark_on
+    local n=10 name rc out
+    while IFS='|' read -r name rc out; do
+        n=$((n + 1))
+        printf '%b' "$out" > "$BASE/dark_out"
+        echo "$rc" > "$BASE/dark_rc"
+        rm -f -- "${BASE:?}/notices"
+        day "$n"
+        [ "$(notices)" = "1" ] || { echo "$name: $(notices)"; return 1; }
+        grep -q "後の見張り(demo): 終わりまで見られませんでした(終了コード $rc)" "$BASE/notices" || { echo "$name"; return 1; }
+    done <<'EOF'
+killed by the time limit|124|
+an error|1|ERROR: cannot parse the registry\n
+a traceback|1|Traceback (most recent call last):\nValueError: x\n
+an end that is not known|7|watch: demo clean (0 dependency merges)\n
+exit 0 without the clean line|0|
+a clean line of another product|0|watch: other clean (0 dependency merges)\n
+a clean line with a failed exit|1|watch: demo clean (0 dependency merges)\n
+a pending line of another product|1|watch: other PR #3 https://example.invalid pending: x\n
+an error beside the clean line|0|ERROR: x\nwatch: demo clean (0 dependency merges)\n
+an error beside a pending line|1|watch: demo PR #3 https://example.invalid pending: x\nERROR: x\n
+EOF
+}
+
+@test "dark watch: one that hangs is cut by the time limit, told, and the audit still runs" {
+    dark_on
+    cat > "$BASE/darkwatch" <<EOF
+#!/usr/bin/env bash
+echo "\$*" >> "$BASE/darkruns"
+case "\$1" in
+    watch) sleep 30 ;;
+    audit) echo "audit: \$2 clean" ;;
+esac
+EOF
+    local begun=$SECONDS
+    SCHEDULE_DAILY_TIMEOUT=2 SCHEDULE_DAILY_NOW="2026-12-07 07:30" "$TOOL" --tick
+    [ $((SECONDS - begun)) -lt 20 ]
+    [ "$(cat "$BASE/darkruns")" = "$(printf 'product demo\nwatch demo\naudit demo')" ]
+    [ "$(notices)" = "1" ]
+    grep -q '終わりまで見られませんでした(終了コード 124)' "$BASE/notices"
+}
+
+@test "dark watch: a failed look is told once a day for each product; a notice that could not be sent is tried again" {
+    registry_of "demo:07:30" "later:07:30"
+    printf 'features:\n  dark_watch: on\n' > "$BASE/settings.yaml"
+    echo 'ERROR: x' > "$BASE/dark_out"
+    echo 1 > "$BASE/dark_rc"
+    SCHEDULE_DAILY_NTFY=false day 07
+    [ "$(notices)" = "0" ]
+    SCHEDULE_DAILY_NOW="2026-12-07 07:31" "$TOOL" --force
+    SCHEDULE_DAILY_NOW="2026-12-07 07:32" "$TOOL" --force
+    [ "$(notices)" = "2" ]
+    day 08
+    [ "$(notices)" = "4" ]
+}
+
+@test "dark watch: a look that cut the flag and then failed sends the stop notice alone" {
+    dark_on
+    echo 1 > "$BASE/dark_rc"
+    printf 'watch: demo PR #3 url red: x\nstop: the flag was cut by the watch after a dependency merge\nERROR: x\n' > "$BASE/dark_out"
+    day 07
+    [ "$(notices)" = "1" ]
+    grep -q '自動マージを止めました' "$BASE/notices"
 }
 
 # the merges by the App with no record of a passing judge: told once each, never called clean unless the command says so

@@ -65,7 +65,9 @@
 #                            another when it says it could not write the stop file. Then `audit <project>` (merges by the
 #                            App with no record of a passing judge): each such pull request is told once
 #                            (dark_told.<id> in the state directory, written only when the notice was sent); when it
-#                            could not read, a notice says so. Anything else is only logged.
+#                            could not read, a notice says so. A watch that did not reach its end (time limit, ERROR
+#                            line, unknown exit) and said no 'stop:' line is told once a day for each product
+#                            (dark_watch_failed.<id>). Anything else is only logged.
 #   SCHEDULE_DAILY_SETTINGS  the settings file that holds that flag      (default <repo>/config/settings.yaml)
 #   SCHEDULE_DAILY_ADVISORY_WATCH  command that tells which advisories are left on the default branch of a product (default
 #                            scripts/factory/advisory-watch). Called as `advisory-watch <project>` after the reader of
@@ -150,6 +152,19 @@ notify() {
     fi
 }
 
+# One notice a day of one kind: the day is noted only when the notice was sent.
+notify_daily() {
+    # $1 = the mark file, $2 = the text
+    local today
+    today="$(now_date)"
+    [ "$(cat "$1" 2>/dev/null || true)" = "$today" ] && return 0
+    if notify "$2"; then
+        printf '%s\n' "$today" > "$1"
+    else
+        log "notice could not be sent"
+    fi
+}
+
 # The products to read, one "<id> <HH:MM>" line each. "-" as the id means: no registry to go by, run the
 # reader once with no --project at the default time (the old way).
 product_lines() {
@@ -189,6 +204,17 @@ dark_watch_on() {
         }
     ' "$SETTINGS" 2>/dev/null)" = "on" ]
 }
+# The watch reached its end: clean (exit 0), or a check is still running (exit 1). Nothing else is known.
+watch_looked() {
+    # $1 = the product id, $2 = the exit code, $3 = the output
+    local id="${1//./\\.}"
+    printf '%s\n' "$3" | grep -q '^ERROR: ' && return 1
+    case "$2" in
+        0) printf '%s\n' "$3" | grep -q "^watch: $id clean (" ;;
+        1) printf '%s\n' "$3" | grep -qE "^watch: $id PR #[0-9]+ [^ ]+ pending: " ;;
+        *) return 1 ;;
+    esac
+}
 dark_watch() {
     # $1 = the product id ("-" = no product to look at)
     local pid="$1" out rc
@@ -207,6 +233,8 @@ dark_watch() {
         notify "依存の自動マージの後の見張り($pid): main の検査が赤か読めませんが、止めの file を書けず、自動マージは止まっていません。記録は logs/schedule_daily/schedule_daily.log です。" || log "notice could not be sent"
     elif printf '%s\n' "$out" | grep -q '^stop: '; then
         notify "依存の自動マージの後の見張り($pid): main の検査が赤か読めないため、自動マージを止めました。記録は logs/schedule_daily/schedule_daily.log です。" || log "notice could not be sent"
+    elif ! watch_looked "$pid" "$rc" "$out"; then
+        notify_daily "$STATE/dark_watch_failed.$pid" "依存の自動マージの後の見張り($pid): 終わりまで見られませんでした(終了コード $rc)。main の検査は確かめられていません。記録は logs/schedule_daily/schedule_daily.log です。"
     fi
     dark_audit "$pid"
     return 0
@@ -458,6 +486,6 @@ case "${1:---loop}" in
             sleep "$INTERVAL"
         done
         ;;
-    -h|--help) sed -n '2,91p' "${BASH_SOURCE[0]}" ;;
+    -h|--help) sed -n '2,93p' "${BASH_SOURCE[0]}" ;;
     *) echo "usage: schedule-daily [--loop|--tick|--force|--status|--stop|--resume]" >&2; exit 2 ;;
 esac
