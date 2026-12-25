@@ -15,4 +15,78 @@
 #       reason: <why nothing checks it>                      # none
 #
 # Name in `watch` only files that exist at `commit`: a path that was never there is never seen to change.
-products: {}
+products:
+  peak-sim:
+    value: auto
+    read_at: 2026-12-25
+    commit: e0a0276e320ff18ecc7ccc1cede91dcc79a44c25
+    flow: 'peak-sim analyze <app-root> が Laravel の app の route と model の情報(artisan の出力)と source を読み、route ごとの query と memory の増え方を判定して表(既定)か JSON で出す(下の 4 つのテストを組にして覆う。1 本で全てを見るテストではない。限界の見積りの側 poc/ は含まない)'
+    watch:
+      - tests/Acceptance/ExpectedRoutesTest.php
+      - tests/Acceptance/Cli/OutputTest.php
+      - tests/Unit/Output/TableRendererTest.php
+      - tests/Unit/Output/JsonRendererTest.php
+      - fixtures/expected.json
+      - phpunit.xml
+    tests: [ExpectedRoutesTest, OutputTest, TableRendererTest, JsonRendererTest]
+    breaks:
+      - change: '入口: src/Input/ArtisanPayload.php の return $routes; を return array_slice($routes, 1); にする(route の先頭を落とす)'
+        test: ExpectedRoutesTest
+        line: 'PeakSim\Application\UnknownRouteException: no route /hidden/appends'
+      - change: '入口: src/Input/ArtisanPayload.php の return $routes; を return array_slice($routes, 1); にする(route の先頭を落とす)'
+        test: OutputTest
+        line: '/hidden/appends is in the table'
+      - change: '中ほど: src/Source/AppModelCatalog.php の $export->relations, を [], にする(model の関係を読まない)'
+        test: ExpectedRoutesTest
+        line: '/ok/eager: query expected O(1), got unknown (over)'
+      - change: '中ほど: src/Judge/AxisJudge.php の $deepest = $degree; を $deepest = min($degree, 1); にする(2 段の増え方を 1 段にする)'
+        test: ExpectedRoutesTest
+        line: '/ng/nested: query expected O(N*M), got O(N) (missed)'
+      - change: '出口(表): src/Output/TableRenderer.php の QUERY の欄と MEMORY の欄を入れ替える'
+        test: TableRendererTest
+        line: '1) PeakSim\Tests\Unit\Output\TableRendererTest::testTheGoldenTableComesOutByteForByte'
+      - change: '出口(JSON): src/Output/JsonRenderer.php の route の query と memory を入れ替える'
+        test: JsonRendererTest
+        line: '1) PeakSim\Tests\Unit\Output\JsonRendererTest::testTheGoldenReportComesOutByteForByte'
+  factory-lens:
+    value: auto
+    read_at: 2026-12-25
+    commit: 01535ee5d9ef726c123a3f62c5d89495f4ba39e0
+    flow: '4 つの記録(計測 JSON・手動分類台帳・エスカレーション記録・改善記録)を読んで検め、工程ごとに数えて、次に直す工程を判断するための報告を JSON と Markdown に書く'
+    watch:
+      - cmd/factory-lens/stages_test.go
+      - testdata/stages/measurement.json
+      - testdata/stages/ledger.yaml
+      - cmd/factory-lens/main.go
+      - scripts/ci/test.sh
+    tests: [TestStageTablesCrossTableAndKindsAreTheExpectedOnes]
+    breaks:
+      - change: '入口: internal/input/files.go の loaded.Tasks = append(loaded.Tasks, read) を _ = read にする(読んだ task を捨てる)'
+        test: TestStageTablesCrossTableAndKindsAreTheExpectedOnes
+        line: 'stages_test.go:106: tables.stages.rows.task_description.cause.review_rejection: there is no rows'
+      - change: '中ほど: internal/report/events.go の c.stages[entry.Task+" "+entry.EventID] を c.stages[entry.Task+" "] にする(台帳が出来事に結ばれない)'
+        test: TestStageTablesCrossTableAndKindsAreTheExpectedOnes
+        line: 'stages_test.go:107: cause ci_failure: 0/unclassified_over_threshold 0/unclassified_over_threshold 0/unclassified_over_threshold 0/unclassified_over_threshold, want 0/0.000 0/0.000 0/0.000 2/1.000'
+      - change: '中ほど: internal/report/tables.go の工程の表の counts[i]++ を counts[i] += 2 にする'
+        test: TestStageTablesCrossTableAndKindsAreTheExpectedOnes
+        line: 'stages_test.go:107: cause ci_failure: 0/0.000 0/0.000 0/0.000 4/1.000, want 0/0.000 0/0.000 0/0.000 2/1.000'
+      - change: '出口: internal/report/markdown.go の r.stages(obj(tables["stages"])) の行を消す(Markdown に工程の表が無い)'
+        test: TestStageTablesCrossTableAndKindsAreTheExpectedOnes
+        line: 'stages_test.go:158: the Markdown does not give the stage table:'
+  time-slot-reservation-api:
+    value: manual
+    read_at: 2026-12-25
+    commit: 082c373aad260cfe76524cf9c14c862aa1fa2024
+    flow: '管理者が枠を作って公開し、利用者が予約し、管理者が代理取消して、利用者に通知のメールが届く'
+    watch:
+      - README.md
+      - http/slots.http
+    procedure: 'README.md の「代理取消から通知メールまでの通しの確かめ」の 1〜4(用意は「起動方法」の節)。docker compose up -d --build --wait の後、http/slots.http の 2・3・4・9・9a・9f を順に送る(枠の作成・公開・予約・代理取消。4 の日時は書き換えてから送る)。合格: 9f が 204、notification_outbox の行の status が sent、Mailpit に user1@example.test 宛ての件名「予約が取り消されました」が届く'
+  portforio-v2:
+    value: none
+    read_at: 2026-12-25
+    commit: f4aee682465200e3fadc1272a7c77ab42aceaecb
+    flow: '公開のサイトのページを開くと、トップ・About・Skills・Projects・Career・Contact の節が表示される'
+    watch:
+      - scripts/ci/test.sh
+    reason: 'テストが 1 本も無い(scripts/ci/test.sh は lint とビルドだけ)。テストを足す契約(イシュー) shun2580/portforio-v2#41 が main に入ったら見直す'
