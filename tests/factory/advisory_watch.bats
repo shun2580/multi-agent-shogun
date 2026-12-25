@@ -123,7 +123,7 @@ line['refused'] = ['abandoned WORDS-OF-THE-LOG']"
     [ "$status" -eq 0 ] || { show; return 1; }
     grep -q '残る弱点が 12 組' "$BASE/inbox"
     grep -q 'ほか 2 組' "$BASE/inbox"
-    grep -q '弱点のほかの理由で落ちている所が 1 件あり、残る弱点は全部は確かめられていません' "$BASE/inbox"
+    grep -q '弱点のほかの理由で落ちている所が 1 件あり、残る弱点を全部は確かめられていないことがあります' "$BASE/inbox"
     ! grep -q 'WORDS-OF-THE-LOG\|a/p10' "$BASE/inbox" || false
 }
 
@@ -145,7 +145,7 @@ PAIRS_TEXT='残る弱点が 2 組あります(うち監査が赤になる物 1 �
     audit "line['head'] = []; line['refused'] = ['npm .: the audit output cannot be judged']"
     look
     [ "$status" -eq 0 ] || { show; return 1; }
-    told '監査が最後まで打てていないか、弱点のほかの理由で落ちている所が 1 件あり、残る弱点は全部は確かめられていません。監査が打てなかった訳を先に見てください' || { show; return 1; }
+    told '監査が最後まで打てていないか、弱点のほかの理由で落ちている所が 1 件あり、残る弱点を全部は確かめられていないことがあります。訳を先に見てください' || { show; return 1; }
     screen 'at least 0 pairs left on 22222222, 1 refusal' || { show; return 1; }
 }
 
@@ -153,8 +153,16 @@ PAIRS_TEXT='残る弱点が 2 組あります(うち監査が赤になる物 1 �
     audit "line['refused'] = ['go .: it cannot be audited', 'the audit did not finish']"
     look
     [ "$status" -eq 0 ] || { show; return 1; }
-    told "${PAIRS_TEXT}監査が最後まで打てていないか、弱点のほかの理由で落ちている所が 2 件あり、残る弱点は全部は確かめられていません。直しの契約の起点にし、監査が打てなかった訳も見てください" || { show; return 1; }
+    told "${PAIRS_TEXT}監査が最後まで打てていないか、弱点のほかの理由で落ちている所が 2 件あり、残る弱点を全部は確かめられていないことがあります。直しの契約の起点にし、訳も見てください" || { show; return 1; }
     screen 'at least 2 pairs left on 22222222, 2 refusals' || { show; return 1; }
+}
+
+@test "advisory: the whole words when an abandoned package alone is refused: nothing says the audit was not run" {
+    audit "line['head'] = []; line['refused'] = ['composer .: packages abandoned: WORDS/old-package']"
+    look
+    [ "$status" -eq 0 ] || { show; return 1; }
+    told '監査が最後まで打てていないか、弱点のほかの理由で落ちている所が 1 件あり、残る弱点を全部は確かめられていないことがあります。訳を先に見てください' || { show; return 1; }
+    screen 'at least 0 pairs left on 22222222, 1 refusal' || { show; return 1; }
 }
 
 @test "advisory: the newest finished run is read; a newer one that still runs does not hide it" {
