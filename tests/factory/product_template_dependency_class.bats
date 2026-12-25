@@ -606,10 +606,12 @@ head["composer.lock"]=lock_of({"http":"1.2.4"}); head["sub/composer.lock"]=lock_
 
 # ---------------------------------------------------------------- the form of the change
 
-@test "shape: every case of the shared table gives the answer the table says" {
+# table_group <group> <number of cases at least>: every case of one group of the shared table gives the answer
+# the table says.
+table_group() {
   [ -f "$CASES" ]
   mkdir -p "$BATS_TEST_TMPDIR/table"
-  run python3 -I - "$CASES" "$TPL/scripts/ci/check-lock-only.sh" "$BATS_TEST_TMPDIR/table" <<'PY'
+  run python3 -I - "$CASES" "$TPL/scripts/ci/check-lock-only.sh" "$BATS_TEST_TMPDIR/table" "$1" "$2" <<'PY'
 import json
 import os
 import subprocess
@@ -618,7 +620,8 @@ import sys
 import yaml
 
 table = yaml.safe_load(open(sys.argv[1], encoding="utf-8"))
-script, work = sys.argv[2], sys.argv[3]
+script, work, group, least = sys.argv[2], sys.argv[3], sys.argv[4], int(sys.argv[5])
+cases = [case for case in table["cases"] if case["group"] == group]
 env = {"PATH": os.environ["PATH"], "HOME": work, "GIT_CONFIG_NOSYSTEM": "1", "GIT_AUTHOR_NAME": "t",
        "GIT_AUTHOR_EMAIL": "t@example.test", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.test"}
 
@@ -643,7 +646,7 @@ def write(repo, files):
 
 
 wrong = []
-for case in table["cases"]:
+for case in cases:
     repo = os.path.join(work, case["name"])
     os.makedirs(repo)
     git(repo, "init", "-q")
@@ -667,9 +670,56 @@ for case in table["cases"]:
     got = {0: "ok", 1: "owner"}.get(done.returncode, "exit %d" % done.returncode)
     if got != case["expect"] or (got == "ok" and sorted(rows) != sorted(case["changes"])):
         wrong.append((case["name"], got, rows))
-print("cases=%d wrong=%d %s" % (len(table["cases"]), len(wrong), wrong))
-sys.exit(1 if wrong or len(table["cases"]) < 40 else 0)
+print("cases=%d wrong=%d %s" % (len(cases), len(wrong), wrong))
+sys.exit(1 if wrong or len(cases) < least else 0)
 PY
+  echo "$output"
+  [ "$status" -eq 0 ]
+}
+
+@test "shape: patch and minor updates of a lock file, with the version text beside it, pass" {
+  table_group ok 11
+}
+
+@test "shape: any other file is owner" {
+  table_group other_file 6
+}
+
+@test "shape: a change of scripts, config, replace, toolchain or overrides is owner" {
+  table_group settings 11
+}
+
+@test "shape: a package that is added or removed is owner" {
+  table_group set_changed 6
+}
+
+@test "shape: a major step, a minor step of 0.x, a step down or a dated version is owner" {
+  table_group step 8
+}
+
+@test "shape: other content under the same version is owner" {
+  table_group same_version 6
+}
+
+@test "shape: a change of where a package comes from, of its kind or of its install mark is owner" {
+  table_group origin 14
+}
+
+@test "shape: a package that moves to another section is owner" {
+  table_group section 3
+}
+
+@test "shape: broken JSON, or a key that is given twice, is owner" {
+  table_group unreadable 6
+}
+
+@test "shape: the shared table has no case outside the groups that are run" {
+  [ -f "$CASES" ]
+  run python3 -I -c 'import sys, yaml
+known = "ok other_file settings set_changed step same_version origin section unreadable".split()
+left = [c["name"] for c in yaml.safe_load(open(sys.argv[1], encoding="utf-8"))["cases"] if c["group"] not in known]
+print(left)
+sys.exit(1 if left else 0)' "$CASES"
   echo "$output"
   [ "$status" -eq 0 ]
 }
