@@ -5,9 +5,9 @@ Usage: dark-judge <project_id> <pull request number>
 
 26 conditions are judged, all of them every time. The pull request is "dark"
 only when every one of them is ok. A pull request that changes only paths of the
-kind 'dep' of the product (a lock-only dependency update) gets four more, D1 to
-D4; for it C1, C3 and C4 read the approval of a standing contract (below), and
-it is never dark while 'dependencies.enabled' of the product is not true. A condition that cannot be read, that reads
+kind 'dep' (dependency files, told by their names) gets seven more, D1 to D7;
+for it C1, C3 and C4 read the approval of a standing contract (below), and it
+is never dark while 'dependencies.enabled' of the rules is not true. A condition that cannot be read, that reads
 two ways or that has an unknown shape is 'unreadable', never ok. G4 judges what
 the product is ('product_traits' of the rules): a product is never dark when its
 required checks run no automatic test, when a merge goes to production or when
@@ -49,6 +49,7 @@ is only for a lock-only dependency update (both are C1).
   D3  the description has the section 'Changes in the updated packages' with one
       row for each raised package, the versions as in the lock
   D4  no dependency update of the product was merged in the last 24 hours
+  D5, D6, D7  not built yet: always ng
 
 All paths are taken from the real path of this script; no environment variable
 replaces them. This is a step of the procedure, not a security boundary.
@@ -80,7 +81,7 @@ NAME = "dark-judge"
 CHECK_IDS = ("G1", "G2", "G3", "G4", "P1", "P2", "P3", "C1", "C2", "N1", "C3", "C4", "C5",
              "F1", "F1b", "F1c", "F1d", "F1e", "F2",
              "S1", "S2", "S3", "S4", "S5", "S6", "L1")
-DEP_CHECK_IDS = ("D1", "D2", "D3", "D4")  # only for a lock-only dependency update
+DEP_CHECK_IDS = ("D1", "D2", "D3", "D4", "D5", "D6", "D7")  # only for a lock-only dependency update
 TRAIT_KEYS = {"deploy_on_merge", "required_checks_run_tests"}
 
 SCRIPT_DIR = os.path.dirname(os.path.realpath(__file__))
@@ -286,12 +287,10 @@ def is_text_list(value):
 
 
 def is_allow_entry(entry):
-    if type(entry) is not dict or entry.get("kind") not in ("test", "doc", "dep"):
+    if type(entry) is not dict or entry.get("kind") not in ("test", "doc"):
         return False
     if set(entry) == {"kind", "path"}:
         return type(entry["path"]) is str and bool(entry["path"])
-    if entry["kind"] == "dep":
-        return False  # a lock file is named one by one
     if set(entry) != {"kind", "dir", "recursive", "extensions"}:
         return False
     directory = entry["dir"]
@@ -302,15 +301,11 @@ def is_allow_entry(entry):
             and not any("." in ext or "/" in ext for ext in entry["extensions"]))
 
 
-def is_dependency_entry(value):
-    if type(value) is not dict or set(value) != {"enabled", "cooldown_days", "hosts", "excluded"}:
-        return False
-    days = value["cooldown_days"]
-    return (type(value["enabled"]) is bool
-            and type(days) is dict and set(days) == {"version", "security"}
-            and all(type(d) is int and d > 0 for d in days.values())
-            and is_text_list(value["hosts"]) and bool(value["hosts"])
-            and is_text_list(value["excluded"]))
+def is_dependencies(value):
+    return (type(value) is dict and set(value) == {"enabled", "cooldown_days", "class_check"}
+            and type(value["enabled"]) is bool
+            and type(value["cooldown_days"]) is int and value["cooldown_days"] > 0
+            and type(value["class_check"]) is str and bool(value["class_check"]))
 
 
 def check_rules(doc):
@@ -319,7 +314,7 @@ def check_rules(doc):
         raise Unread("the rules file has an unexpected %s" % what)
 
     top = {"version", "enabled", "audit_since", "daily_merge_limit", "reviewer", "ci_app_id",
-           "required_checks", "product_traits", "products", "categories"}
+           "required_checks", "dependencies", "product_traits", "products", "categories"}
     if type(doc) is not dict or set(doc) != top:
         wrong("set of top keys")
     if type(doc["version"]) is not int or doc["version"] != 1:
@@ -349,6 +344,8 @@ def check_rules(doc):
             and type(c["context"]) is str and c["context"] and type(c["integration_id"]) is int
             for c in checks):
         wrong("required_checks")
+    if not is_dependencies(doc["dependencies"]):
+        wrong("dependencies")
     traits = doc["product_traits"]
     if type(traits) is not dict:
         wrong("product_traits")
@@ -362,7 +359,7 @@ def check_rules(doc):
     for product in doc["products"].values():
         base = {"allow", "deny_paths", "deny_names", "deny_dirs"}
         # 'candidate_paths' is read only to name candidate categories, never to allow a path
-        if type(product) is not dict or not base <= set(product) <= base | {"candidate_paths", "dependencies"}:
+        if type(product) is not dict or not base <= set(product) <= base | {"candidate_paths"}:
             wrong("product entry")
         if type(product["allow"]) is not list or not product["allow"] \
                 or not all(is_allow_entry(entry) for entry in product["allow"]):
@@ -370,11 +367,6 @@ def check_rules(doc):
         for key in ("deny_paths", "deny_names", "deny_dirs"):
             if not is_text_list(product[key]):
                 wrong(key)
-        if "dependencies" in product:
-            if not is_dependency_entry(product["dependencies"]):
-                wrong("dependencies")
-        elif any(entry["kind"] == "dep" for entry in product["allow"]):
-            wrong("dep path without dependencies")
     try:
         dark_category.check_categories(doc)
     except ValueError:
@@ -382,7 +374,7 @@ def check_rules(doc):
     return doc
 
 
-path_kind = dark_category.path_kind  # 'test', 'doc' or None (not allowed) for one changed path
+path_kind = dark_category.path_kind  # 'test', 'doc', 'dep' or None (not allowed) for one changed path
 
 
 # ------------------------------------------------------------------- patterns
@@ -1031,11 +1023,18 @@ class Judge:
 
     # ------------------------------------------------------------ dependencies
     def deps_only(self):
-        """Every changed path is of the kind 'dep'. No file is read for a product without such paths."""
+        """Every changed path is of the kind 'dep'.
+
+        A list of files that cannot be read is no dependency update here: F1 and F1b read the
+        same list (once) and are not ok then, and the other conditions read as for any change.
+        """
         product = self.rules()["products"].get(self.project)
-        if product is None or not any(entry["kind"] == "dep" for entry in product["allow"]):
+        if product is None:
             return False
-        files = self.files()
+        try:
+            files = self.files()
+        except (Ng, Unread):
+            return False
         return bool(files) and all(path_kind(f["filename"], product) == "dep" for f in files)
 
     def file_at(self, path, ref):
@@ -1146,7 +1145,7 @@ class Judge:
             raise Unread("the commit of the rules cannot be read")
         if not self.rules_are_committed(raw):
             raise Unread("the rules file is not tracked or differs from HEAD")
-        if self.deps_only() and self.product_rules()["dependencies"]["enabled"] is not True:
+        if self.deps_only() and rules["dependencies"]["enabled"] is not True:
             raise Ng("the flag of the dependency updates is off")
 
     def check_G2(self):
@@ -1645,6 +1644,15 @@ class Judge:
             if entry["project"] == self.project and entry.get("category") == DEPS_CATEGORY \
                     and now - aware_time(entry["merged_at"]) < datetime.timedelta(hours=DEPS_PER_HOURS):
                 raise Ng("a dependency update of the product was merged in the last %d hours" % DEPS_PER_HOURS)
+
+    def check_D5(self):
+        raise Ng("this condition is not built yet")
+
+    def check_D6(self):
+        raise Ng("this condition is not built yet")
+
+    def check_D7(self):
+        raise Ng("this condition is not built yet")
 
     def check_L1(self):
         limit = self.rules()["daily_merge_limit"]

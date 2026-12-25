@@ -17,9 +17,11 @@ The rules file scripts/factory/dark-rules.yaml defines the categories (the key
          file by hand (the paths go into 'allow' in the same commit).
   kinds  the kinds a pull request must have, all of them and no other: every
          changed path has one kind, and the set of the kinds of the changed paths
-         is compared with this list as a set. The kinds are 'test', 'doc' and
-         'dep' (the kinds of the 'allow' lists) and, for a candidate, the kinds a
-         product names in 'candidate_paths'. A used category with 'dep' has no
+         is compared with this list as a set. The kinds are 'test' and 'doc'
+         (the kinds of the 'allow' lists), 'dep' (a dependency file, told by its
+         name: DEP_FILE_NAMES; one that 'allow' gives as a test or a document
+         stays that) and, for a candidate, the kinds a product names in
+         'candidate_paths'. A used category with 'dep' has no
          other kind: a lock update is never merged together with anything else.
 
 A product may have 'candidate_paths': a list written like 'allow' (a file or a
@@ -63,7 +65,10 @@ import re
 OUTSIDE = "outside_categories"
 NOT_IN_RULES = "product_not_in_rules"
 MARKS = (OUTSIDE, NOT_IN_RULES)
-ALLOW_KINDS = ("test", "doc", "dep")
+ALLOW_KINDS = ("test", "doc", "dep")  # the kinds a used category may hold; no candidate may take one
+# a file of one of these names, in any directory, is a dependency file
+DEP_FILE_NAMES = frozenset(("composer.json", "composer.lock", "go.mod", "go.sum",
+                            "package.json", "package-lock.json"))
 LABEL_RE = re.compile(r"[a-z][a-z0-9_]*")
 CATEGORY_KEYS = {"name", "dark", "kinds"}
 
@@ -112,17 +117,20 @@ def matched_kinds(path, entries):
 def path_kind(path, product):
     """'test', 'doc', 'dep' or None (not allowed) for one changed path.
 
-    Only the 'allow' list and the deny lists of the product are read. A path that
-    matches a 'dep' entry and an entry of another kind has no kind.
+    Only the name of the file, the 'allow' list and the deny lists of the product
+    are read. A path that 'allow' gives as a test or a document is that, whatever
+    its name (the made-up applications among the tests hold a composer.json);
+    every other dependency file is 'dep'. ('dep' entries are of rules of before,
+    which are still read by their commits: they give nothing of their own.)
     """
     if denied(path, product):
         return None
     kinds = set(matched_kinds(path, product["allow"]))
-    if not kinds:
-        return None
-    if "dep" in kinds:
-        return "dep" if kinds == {"dep"} else None
-    return "test" if "test" in kinds else "doc"
+    if "test" in kinds:
+        return "test"
+    if "doc" in kinds:
+        return "doc"
+    return "dep" if path.rsplit("/", 1)[-1] in DEP_FILE_NAMES else None
 
 
 def path_class(path, product):

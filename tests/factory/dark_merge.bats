@@ -112,10 +112,9 @@ EOF
 #   no_both:   no category for tests and docs together
 #   demoted:   tests_only is only a candidate
 #   empty:     no category at all
-#   deps:      a category 'deps_only' for two dependency files. The tools go by the name of the category;
-#              it is made here of the kind 'doc', so that this file needs no other kind
+#   deps:      a category 'deps_only' for the dependency files (the kind 'dep', told by their names)
 write_rules() {
-    local variant="${3:-plain}" candidate_paths="" categories extra_allow=""
+    local variant="${3:-plain}" candidate_paths="" categories
     categories=$'categories:\n  - {name: tests_only, dark: true, kinds: [test]}\n  - {name: docs_only, dark: true, kinds: [doc]}\n  - {name: tests_and_docs, dark: true, kinds: [test, doc]}\n'
     case "$variant" in
         renamed) categories=$'categories:\n  - {name: unit_tests, dark: true, kinds: [test]}\n  - {name: reading_matter, dark: true, kinds: [doc]}\n  - {name: both_kinds, dark: true, kinds: [test, doc]}\n' ;;
@@ -126,8 +125,7 @@ write_rules() {
         demoted) categories=$'categories:\n  - {name: tests_only, dark: false, kinds: [test]}\n  - {name: docs_only, dark: true, kinds: [doc]}\n  - {name: tests_and_docs, dark: true, kinds: [test, doc]}\n' ;;
         empty) categories=$'categories: []\n' ;;
         deps)
-            extra_allow=$'\n      - {kind: doc, path: composer.lock}\n      - {kind: doc, path: go.sum}'
-            categories=$'categories:\n  - {name: tests_only, dark: true, kinds: [test]}\n  - {name: deps_only, dark: true, kinds: [doc]}\n' ;;
+            categories=$'categories:\n  - {name: tests_only, dark: true, kinds: [test]}\n  - {name: deps_only, dark: true, kinds: [dep]}\n' ;;
     esac
     cat > "$RULES" <<EOF
 version: 1
@@ -141,13 +139,17 @@ reviewer:
 ci_app_id: 3
 required_checks:
   - {context: ci, integration_id: 3}
+dependencies:
+  enabled: false
+  cooldown_days: 3
+  class_check: dependency-class
 product_traits:
   demo: {deploy_on_merge: false, required_checks_run_tests: true}
 products:
   demo:
     allow:
       - {kind: test, dir: tests, recursive: true, extensions: [php]}
-      - {kind: doc, path: README.md}${extra_allow}
+      - {kind: doc, path: README.md}
     deny_paths: [docs/spec.md]
     deny_names: [CLAUDE.md]
     deny_dirs: [.claude]
@@ -964,7 +966,10 @@ merge = load("dark_merge", sys.argv[2])
 sample = load("dark_sample", sys.argv[3])
 assert judge.CHECK_IDS == merge.CHECK_IDS, (judge.CHECK_IDS, merge.CHECK_IDS)
 # a judge that knows the dependency conditions names the same ones
-assert getattr(judge, "DEP_CHECK_IDS", merge.DEP_CHECK_IDS) == merge.DEP_CHECK_IDS
+assert judge.DEP_CHECK_IDS == merge.DEP_CHECK_IDS == ("D1", "D2", "D3", "D4", "D5", "D6", "D7")
+# the conditions that are not built yet never hold
+for name in ("D5", "D6", "D7"):
+    assert judge.Judge("demo", 5).evaluate(name)[0] == "ng", name
 assert judge.TRAIT_KEYS == sample.TRAIT_KEYS
 rules = judge.strict_yaml(open(sys.argv[4], encoding="utf-8").read())
 judge.check_rules(rules)
@@ -1841,9 +1846,9 @@ EOF
     no_write
 }
 
-# dep_ids [ids] — the judge also answers these conditions of a dependency change (default D1 to D4)
+# dep_ids [ids] — the judge also answers these conditions of a dependency change (default D1 to D7)
 dep_ids() {
-    state "s['judge']['object']['checks'] += [{'id': i, 'result': 'ok', 'note': ''} for i in '${1-D1 D2 D3 D4}'.split()]"
+    state "s['judge']['object']['checks'] += [{'id': i, 'result': 'ok', 'note': ''} for i in '${1-D1 D2 D3 D4 D5 D6 D7}'.split()]"
 }
 
 # lock_world — pull request 14 raises a/b in composer.lock, from BASE_SHA to HEAD_SHA
@@ -1968,7 +1973,13 @@ EOF
     lock_world
     state "s['judge']['object']['checks'] = [c for c in s['judge']['object']['checks'] if c['id'] != 'D4']"
     dm
-    expect 1 unreadable "one of the four is missing"
+    expect 1 unreadable "one of the seven is missing"
+    no_write
+    fresh
+    lock_world
+    state "s['judge']['object']['checks'] = [c for c in s['judge']['object']['checks'] if c['id'] not in ('D5', 'D6', 'D7')]"
+    dm
+    expect 1 unreadable "the four of before alone"
     no_write
     fresh
     write_rules
@@ -2058,25 +2069,62 @@ assert lib.sampling_mismatches(entries, "demo") == []
 ' "$SAMPLE"
 }
 
-@test "rules: dark-sample reads the kind 'dep' and leaves the 'dependencies' of a product to dark-judge" {
+@test "rules: both readers take one 'dependencies' for all products and refuse the forms of before" {
     /usr/bin/python3 -I -c '
-import importlib.machinery, importlib.util, sys
+import copy, importlib.machinery, importlib.util, sys
 sys.dont_write_bytecode = True
-loader = importlib.machinery.SourceFileLoader("dark_sample", sys.argv[1])
-lib = importlib.util.module_from_spec(importlib.util.spec_from_loader("dark_sample", loader))
-loader.exec_module(lib)
-rules = lib.load_strict(open(sys.argv[2], "rb").read(), "rules")
-rules["products"]["demo"]["allow"].append({"kind": "dep", "path": "composer.lock"})
-rules["products"]["demo"]["dependencies"] = {"enabled": False}
-lib.check_rules(rules)
-rules["products"]["demo"]["unknown_key"] = {}
-try:
-    lib.check_rules(rules)
-except lib.Unreadable:
-    pass
-else:
-    raise SystemExit("accepted a product with a key nothing reads")
-' "$SAMPLE" "$RULES"
+def load(name, path):
+    loader = importlib.machinery.SourceFileLoader(name, path)
+    module = importlib.util.module_from_spec(importlib.util.spec_from_loader(name, loader))
+    loader.exec_module(module)
+    return module
+judge = load("dark_judge", sys.argv[1])
+sample = load("dark_sample", sys.argv[2])
+rules = sample.load_strict(open(sys.argv[3], "rb").read(), "rules")
+def put(value, *keys):
+    def change(doc):
+        for key in keys[:-1]:
+            doc = doc[key]
+        doc[keys[-1]] = value
+    return change
+def drop(*keys):
+    def change(doc):
+        for key in keys[:-1]:
+            doc = doc[key]
+        del doc[keys[-1]]
+    return change
+def allow(entry):
+    def change(doc):
+        doc["products"]["demo"]["allow"].append(entry)
+    return change
+broken = {
+    "no dependencies": drop("dependencies"),
+    "not a mapping": put([], "dependencies"),
+    "a key missing": drop("dependencies", "class_check"),
+    "a key too many": put([], "dependencies", "hosts"),
+    "enabled as text": put("false", "dependencies", "enabled"),
+    "enabled as a number": put(0, "dependencies", "enabled"),
+    "no day": put(0, "dependencies", "cooldown_days"),
+    "days as a truth value": put(True, "dependencies", "cooldown_days"),
+    "days with a fraction": put(2.5, "dependencies", "cooldown_days"),
+    "days of before": put({"version": 7, "security": 3}, "dependencies", "cooldown_days"),
+    "no name of the check": put("", "dependencies", "class_check"),
+    "a check as a number": put(1, "dependencies", "class_check"),
+    "dependencies of a product": put({"enabled": False}, "products", "demo", "dependencies"),
+    "a dep entry": allow({"kind": "dep", "path": "composer.lock"}),
+    "a dep directory": allow({"kind": "dep", "dir": "a", "recursive": False, "extensions": ["lock"]}),
+}
+for reader, refused in ((judge, judge.Unread), (sample, sample.Unreadable)):
+    reader.check_rules(copy.deepcopy(rules))
+    for name, change in broken.items():
+        doc = copy.deepcopy(rules)
+        change(doc)
+        try:
+            reader.check_rules(doc)
+        except refused:
+            continue
+        raise SystemExit("%s accepted: %s" % (reader.__name__, name))
+' "$REPO/scripts/factory/dark-judge" "$SAMPLE" "$RULES"
 }
 
 # --- a merge that never got a verdict is looked at however old it is ----------
