@@ -227,7 +227,7 @@ cases:
     base: npm
     edit:
       package-lock.json:
-        - ["\"version\": \"1.0.0\",\n      \"resolved\"", "\"version\": \"1.0.1\",\n      \"resolved\""]
+        - ["\"version\": \"1.0.0\",\n      \"resolved\": \"https://registry.npmjs.org/@scope/", "\"version\": \"1.0.1\",\n      \"resolved\": \"https://registry.npmjs.org/@scope/"]
         - ['left-1.0.0.tgz', 'left-1.0.1.tgz']
         - ['sha512-left100==', 'sha512-left101==']
     expect: ok
