@@ -303,6 +303,8 @@ Each run also shows that its own measurement works (a file the build must read i
 
 The answer of the job is one line of its log. The job is green also when the answer is `owner`, so that the owner can still approve and merge. The reasons are written as codes in that line; when a control of the measurement did not hold, the codes of the packages are kept and `controls_failed` is added, so that they can be looked at later (7.7).
 
+For npm there is no code `shipped`: a package that is part of the finished product shows as `read_while_building` or `output_differs`.
+
 ### 7.2 Approval
 
 A standing approval contract for the product states what may be merged without its own approval. The owner puts `approved` on it once. Its text is in [templates/factory-product/standing-approval.md](../../templates/factory-product/standing-approval.md): only the product id and the paths of the lock files differ. A dependency contract in scope names it and needs no `approved` of its own. The judge checks that the named contract is open, that the `approved` label was put by the registered approver and has not been removed, and that the criteria of the dependency contract are the same text as the standing one. Removing the label stops every unattended dependency merge of that product.
@@ -406,6 +408,7 @@ Narrower than the owner's words, on purpose:
 - **The factory's App can merge without the judge.** GitHub does not stop it: what remains are the four required checks and the stops of the development environment. The daily watch (7.5) finds such a merge and tells the owner; it does not prevent it.
 - A tool that a `go:generate` line calls by another name, or a tool that a script calls with a path put together from variables, is not seen: the module can be read as unused.
 - A tool that a file outside the declared builds imports by name (not with a blank name) and calls is not told apart from an unused module: it can be read as outside the finished product.
+- **Removing a manifest does not turn the audit red.** The audit counts the tracked manifests, so a change that removes `composer.json`, `package.json` or `go.mod` passes it, and that place is no longer audited, also when its lock file or `go.sum` stays. The guard is the code owner's review of these files: the owner of a product must not be taken off them in `CODEOWNERS`. The audit of the template is left as it is, so that a removal that is right is not stopped.
 - cgo builds are not judged: a product that declares one goes to the owner.
 - A package in class A runs in CI (with read permission and no secret) and on the development machine. A taken-over version of it can fake a test result there; "all of CI passes" is not evidence that it was not.
 - **The Go audit image is pinned by digest in `dependency-class/go-advisories.sh`, and Dependabot does not look at it.** Raise it by hand: keep it at the Go release the product uses, and check it in the monthly review of the version updates.
