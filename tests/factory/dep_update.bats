@@ -173,7 +173,8 @@ for name in names:
         "other_file_version_file_alone=a version file changed without its lock" \
         "other_file_go_sum_alone=a version file changed without its lock" \
         "other_file_lock_removed=composer.lock is not a modified file" \
-        "other_file_lock_added=app/composer.lock is not a modified file"
+        "other_file_lock_added=app/composer.lock is not a modified file" \
+        "other_file_composer_json_of_another_directory=a version file changed without its lock"
 }
 
 @test "shape owner 2: scripts, config, replace, toolchain, overrides and other settings" {
@@ -191,7 +192,10 @@ for name in names:
         "settings_npm_lock_outside_packages=package-lock.json differs outside its packages" \
         "settings_npm_root_key_added=the root of package-lock.json changed in more than version text" \
         "settings_npm_root_value_changed=the root of package-lock.json changed in more than version text" \
-        "settings_npm_scripts=package.json changed outside the versions"
+        "settings_npm_scripts=package.json changed outside the versions" \
+        "settings_composer_manifest_package_added=composer.json changed outside the versions" \
+        "settings_composer_lock_root_key_added=composer.lock differs outside the package lists" \
+        "settings_composer_replace_added='replace' of acme/http changed"
 }
 
 @test "shape owner 3: a package appears or disappears" {

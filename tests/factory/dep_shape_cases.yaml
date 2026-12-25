@@ -19,7 +19,7 @@
 # The changed files of a case are the files that differ between base and head.
 
 bases:
-  composer:
+  composer: &composer_files
     composer.json: |
       {
           "require": {
@@ -84,6 +84,13 @@ bases:
       }
     README.md: |
       demo
+  # the same files, and a version file of another directory that has no lock beside it
+  composer_other_dir:
+    <<: *composer_files
+    other/composer.json: |
+      {
+          "require": {"acme/http": "^1.2"}
+      }
   go:
     go.mod: |
       module example.test/app
@@ -304,6 +311,14 @@ cases:
     add: {app/composer.lock: '{"packages": [], "packages-dev": []}'}
     expect: owner
 
+  - name: other_file_composer_json_of_another_directory
+    group: other_file
+    base: composer_other_dir
+    edit:
+      composer.lock: [['"version": "1.2.3"', '"version": "1.2.4"'], ['aaa1230000000000000000000000000000000000', 'aaa1240000000000000000000000000000000000']]
+      other/composer.json: [['"acme/http": "^1.2"', '"acme/http": "^1.2.4"']]
+    expect: owner
+
   # ---- settings: scripts, config, replace, toolchain, overrides and the like
   - name: settings_composer_scripts
     group: settings
@@ -424,6 +439,26 @@ cases:
         - ['tool-3.1.0.tgz', 'tool-3.2.0.tgz']
         - ['sha512-tool310==', 'sha512-tool320==']
         - ["\"name\": \"demo\",\n      \"version\": \"1.0.0\"", "\"name\": \"demo\",\n      \"version\": \"9.0.0\""]
+    expect: owner
+
+  - name: settings_composer_manifest_package_added
+    group: settings
+    base: composer
+    edit:
+      composer.json: [['"php": "^8.3",', '"php": "^8.3", "acme/extra": "^1.0",']]
+      composer.lock: [['"version": "1.2.3"', '"version": "1.2.4"'], ['aaa1230000000000000000000000000000000000', 'aaa1240000000000000000000000000000000000'], ['hash-0', 'hash-1']]
+    expect: owner
+  - name: settings_composer_lock_root_key_added
+    group: settings
+    base: composer
+    edit:
+      composer.lock: [['"version": "1.2.3"', '"version": "1.2.4"'], ['aaa1230000000000000000000000000000000000', 'aaa1240000000000000000000000000000000000'], ['"content-hash": "hash-0",', '"content-hash": "hash-0", "repositories": [],']]
+    expect: owner
+  - name: settings_composer_replace_added
+    group: settings
+    base: composer
+    edit:
+      composer.lock: [['"version": "1.2.3"', '"version": "1.2.4"'], ['aaa1230000000000000000000000000000000000', 'aaa1240000000000000000000000000000000000'], ['"require": {"php": "^8.1", "acme/log": "^0.3"},', '"require": {"php": "^8.1", "acme/log": "^0.3"}, "replace": {"acme/log": "*"},']]
     expect: owner
 
   # ---- set_changed: a package appears or disappears
