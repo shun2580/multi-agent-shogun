@@ -218,7 +218,8 @@ for name in names:
         "step_composer_prerelease=not of the form N.N.N" \
         "step_go_minor_of_zero=example.test/net is raised by a major step" \
         "step_go_pseudo_version=not of the form N.N.N" \
-        "step_npm_major=sub is raised by a major step"
+        "step_npm_major=sub is raised by a major step" \
+        "step_composer_v_dropped=not of the form N.N.N"
 }
 
 @test "shape owner 5: the version stays and the content changes" {
@@ -251,7 +252,8 @@ for name in names:
         "origin_npm_resolved_host=sub does not come from the registry" \
         "origin_npm_install_script='hasInstallScript' of sub changed" \
         "origin_npm_bin='bin' of tool changed" \
-        "origin_npm_link=sub is a link"
+        "origin_npm_link=sub is a link" \
+        "origin_npm_has_shrinkwrap='hasShrinkwrap' of sub changed"
 }
 
 @test "shape owner 7: a package moves to another section" {
@@ -269,7 +271,9 @@ for name in names:
         "unreadable_composer_json_duplicate_key=composer.json is not strict JSON!" \
         "unreadable_npm_lockfile_version=not a lock file of version 3!" \
         "unreadable_go_mod_twice=requires a module twice!" \
-        "unreadable_go_sum_twice=names a module version twice!"
+        "unreadable_go_sum_twice=names a module version twice!" \
+        "unreadable_composer_dist_without_type=the field 'type' is missing!" \
+        "unreadable_npm_dependencies_list=is not a map!"
 }
 
 @test "shape: a content that was not read, and a lock that moved without raising a package, are refused" {

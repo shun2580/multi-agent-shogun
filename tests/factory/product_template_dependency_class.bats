@@ -840,7 +840,7 @@ PY
 }
 
 @test "shape: a major step, a minor step of 0.x, a step down or a dated version is owner" {
-  table_group step 8
+  table_group step 9
 }
 
 @test "shape: other content under the same version is owner" {
@@ -848,7 +848,7 @@ PY
 }
 
 @test "shape: a change of where a package comes from, of its kind or of its install mark is owner" {
-  table_group origin 14
+  table_group origin 15
 }
 
 @test "shape: a package that moves to another section is owner" {
@@ -856,7 +856,7 @@ PY
 }
 
 @test "shape: broken JSON, or a key that is given twice, is owner" {
-  table_group unreadable 6
+  table_group unreadable 8
 }
 
 @test "shape: the shared table has no case outside the groups that are run" {
