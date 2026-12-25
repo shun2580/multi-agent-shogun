@@ -615,6 +615,13 @@ darkruns() { if [ -f "$BASE/darkruns" ]; then wc -l < "$BASE/darkruns" | tr -d '
     grep -q 'advisory watch failed rc=1 product=later' "$SCHEDULE_DAILY_STATE/schedule_daily.log"
 }
 
+@test "advisory watch: one that hangs is cut by the timeout and logged, and the tick ends" {
+    registry_of "demo:07:30"
+    printf '#!/usr/bin/env bash\nsleep 30\n' > "$BASE/advw"
+    SCHEDULE_DAILY_TIMEOUT=2 SCHEDULE_DAILY_NOW="2026-12-07 07:30" "$TOOL" --tick
+    grep -q 'advisory watch failed rc=124 product=demo' "$SCHEDULE_DAILY_STATE/schedule_daily.log"
+}
+
 # the merges by the App with no record of a passing judge: told once each, never called clean unless the command says so
 URL=https://github.com/o/r/pull
 found_line() { printf 'audit: demo PR #%s %s/%s was merged by the app and is not in the ledger\n' "$1" "$URL" "$1"; }
