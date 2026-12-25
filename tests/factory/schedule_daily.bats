@@ -75,6 +75,14 @@ EOF
     export SCHEDULE_DAILY_DARK_WATCH="$BASE/darkwatch"
     printf 'features:\n' > "$BASE/settings.yaml"
     export SCHEDULE_DAILY_SETTINGS="$BASE/settings.yaml"
+    # fake list of the advisories that are left: the real one is never called (it would read settings and GitHub)
+    cat > "$BASE/advw" <<EOF
+#!/usr/bin/env bash
+echo "\$*" >> "$BASE/advruns"
+exit \$(cat "$BASE/adv_rc" 2>/dev/null || echo 0)
+EOF
+    chmod +x "$BASE/advw"
+    export SCHEDULE_DAILY_ADVISORY_WATCH="$BASE/advw"
     # fake image-watch (cmd_490): the real one is never called (it would read the real settings, GitHub, Docker Hub)
     cat > "$BASE/imgw" <<EOF
 #!/usr/bin/env bash
@@ -579,6 +587,32 @@ darkruns() { if [ -f "$BASE/darkruns" ]; then wc -l < "$BASE/darkruns" | tr -d '
     [ "$(notices)" = "1" ]
     grep -q '止めの file を書けず、自動マージは止まっていません' "$BASE/notices"
     ! grep -q '止めました' "$BASE/notices"
+}
+
+@test "dark watch: a registry that the look cannot read does not skip the watch and the audit" {
+    registry_of "demo:07:30"
+    printf 'features:\n  dark_watch: on\n' > "$BASE/settings.yaml"
+    echo 1 > "$BASE/product_rc"
+    echo 1 > "$BASE/dark_rc"
+    echo 1 > "$BASE/audit_rc"
+    echo 'ERROR: cannot parse the registry' > "$BASE/audit_out"
+    SCHEDULE_DAILY_NOW="2026-12-07 07:30" run "$TOOL" --tick
+    [ "$status" -eq 0 ]
+    [ "$(cat "$BASE/darkruns")" = "$(printf 'product demo\nwatch demo\naudit demo')" ]
+    grep -q '読めなかったため確かめきれていません(demo)' "$BASE/notices"
+}
+
+@test "advisory watch: called once a day for each product after its reader; a failure is only logged" {
+    registry_of "demo:07:30" "later:13:30"
+    echo 1 > "$BASE/adv_rc"
+    SCHEDULE_DAILY_NOW="2026-12-07 07:30" "$TOOL" --tick
+    SCHEDULE_DAILY_NOW="2026-12-07 08:00" "$TOOL" --tick
+    [ "$(cat "$BASE/advruns")" = "demo" ]
+    SCHEDULE_DAILY_NOW="2026-12-07 13:30" "$TOOL" --tick
+    [ "$(cat "$BASE/advruns")" = "$(printf 'demo\nlater')" ]
+    [ "$(runs)" = "2" ]
+    [ "$(notices)" = "0" ]
+    grep -q 'advisory watch failed rc=1 product=later' "$SCHEDULE_DAILY_STATE/schedule_daily.log"
 }
 
 # the merges by the App with no record of a passing judge: told once each, never called clean unless the command says so
