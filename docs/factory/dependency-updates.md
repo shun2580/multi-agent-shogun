@@ -17,6 +17,8 @@ The template is `templates/factory-product/repo/.github/dependabot.yml`.
 
 Security updates are not governed by `groups` or `schedule`. They arrive as one pull request per package when an advisory is published.
 
+**Decided by the owner on 2026-12-25, not built yet.** Version updates of language packages (Composer, npm, Go modules) stop, product by product, once the owner has confirmed that security updates are on for that product. Version updates of GitHub Actions and Docker continue. time-slot-reservation-api stops them in the contract that adds its main-flow test, after that confirmation. Until a product's `dependabot.yml` is changed, the table above describes what happens.
+
 ## 2. Procedure
 
 | Step | Who | What |
@@ -226,6 +228,14 @@ A product that has no `dependabot.yml` gets one from the template, by a contract
 
 Decided by the owner on 2026-12-22: the two lock files of peak-sim, patch and minor updates, approved once by a standing contract. **Switched off.** Until it is switched on, the owner approves and merges these pull requests as in sections 2 to 5, including the ones that change these two files; the one difference is the approval of the contract (3.1).
 
+**Changed by the owner on 2026-12-25, decided and not built yet.** The rest of this section describes what is built today, and it stays in force until each change is built.
+
+- Only fixes of advisories are merged unattended, and only for a product whose main-flow check is automatic. peak-sim alone comes first; time-slot-reservation-api is not added for now.
+- Packages are chosen by an allow list: only packages confirmed to be covered by a passing main-flow test are listed, and a package that is not on the list goes to the owner. A package that affects the limit estimation side of peak-sim goes to the owner until it is confirmed. This replaces both the exclusion by kind of package and the earlier proposal to exclude packages by name.
+- The audit of a pull request fails only on advisories that the base does not have.
+- Version updates of language packages stop (section 1).
+- The switch stays off until the owner says so.
+
 ### 7.1 What is in scope
 
 | In scope | Out of scope |
@@ -236,9 +246,13 @@ Decided by the owner on 2026-12-22: the two lock files of peak-sim, patch and mi
 | Packages that are none of the following | `laravel/framework`, `vlucas/phpdotenv`, and any package for authentication, encryption, a database driver or loading secrets |
 | A contract filed by section 3 | A Dependabot pull request itself (still a notice), and a contract with `after_merge` |
 
+Decided on 2026-12-25, not built yet: the scope narrows to fixes of advisories (a version update is out of scope), and the row "Packages that are none of the following" is replaced by the allow list described at the top of this section.
+
 ### 7.2 Approval
 
 A standing approval contract for the product states the scope of 7.1 and the fixed text of the criteria. The owner puts `approved` on it once. A dependency contract in scope names it and needs no `approved` of its own. The judge checks that the named contract is open, that the `approved` label was put by the registered approver and has not been removed, and that the criteria of the dependency contract are the same text as the standing one. Removing the label stops every unattended dependency merge of that product.
+
+Decided on 2026-12-25, not built yet: the body of the standing approval contract states the scope of 7.1 as decided on 2026-12-22. It is edited to the new scope and `approved` is put on it again; the lists the tools read are not widened before that.
 
 The dependency contract names the standing contract with `standing_approval: <issue number>` in its yaml, and the standing contract says `standing_for: deps_only`. A contract without the key `standing_approval` is read as before, and a contract with `standing_for` is never the contract of a pull request. Besides the judge, the following read the standing approval, and they read it the same way: the standing contract is an open issue of the same repository with the labels `contract` and `approved` and not `escalated`; `approved` was put by the owner (the registered approver), not through an App, and not removed since; the body was not edited since (the same second does not pass); its yaml is that of the same product; the criteria of the dependency contract are the same text; the dependency contract has no `after_merge`. The cases they share are in `tests/factory/standing_contract_cases.yaml`.
 
@@ -268,12 +282,16 @@ All of them hold, or the pull request goes the normal way to the owner.
 | AI review | The change notes section of 3.2 is present and its versions match the lock diff. The reviewer reads it and fails the pull request when a change touches a function or a setting the product uses; "cannot decide" does not pass |
 | Rate | One dependency merge per product in 24 hours, so that a red main can be traced to one update |
 
+Decided on 2026-12-25, not built yet: the row "Security" changes for pull requests, which fail only on advisories that the base does not have; the main branch and the daily run fail as they do today.
+
 ### 7.4 After the merge
 
 - For 24 hours, the `ci` and `security` runs on main from the merge commit on are watched. A failure, or a run that cannot be read, switches the unattended merge off. Switching it on again needs the owner's word.
 - The ledger records the category `deps_only` and the raised packages with their versions.
 - The first 3 merges of this category in a product are all read by the reader of the samples. After that it joins the normal sampling of one in ten.
 - To undo an update, one contract reverts it.
+
+Decided on 2026-12-25, not built yet: a run on main that is red only because of advisories that were there before the merge does not switch the unattended merge off. Any other failure, and a run that cannot be read, still do.
 
 ### 7.5 Before it is switched on
 
@@ -295,5 +313,7 @@ The order is:
 3. The next dependency update is filed with the new form of contract and judged as above, with the switch off.
 4. The owner is asked for the word to switch on, with one page that shows the 3 disagreements of the recount, the result of the new pull request, and the correction of how the standing approval is stopped (7.2: removing `approved` does not undo a check that has passed). With that word, the contract that removes the two CODEOWNERS lines is merged.
 5. The dependency switch is turned on. The first 3 merges after that are all read, and a single finding switches it off.
+
+Decided on 2026-12-25, not built yet: the switch is not turned on before the changes at the top of this section are built. The contract that removes the two CODEOWNERS lines also carries the copy of the new audit and the stop of the version updates of language packages (the latter after the owner has confirmed that security updates are on).
 
 Do not ask for `approved` on the standing approval contract before the CI contract is merged. Until then the CI of the product reads that contract as an ordinary approved contract, which would pass a change to any file. The contract that removes the CODEOWNERS lines is not filed before the new pull request has been judged: the guard is not loosened while the unattended merge is still being confirmed.
