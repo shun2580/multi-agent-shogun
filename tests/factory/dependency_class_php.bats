@@ -182,6 +182,7 @@ json.dump({"repo": world + "/repo", "headdir": world + "/head", "lock": lock,
            "declaration": json.load(open(world + "/declaration.json")),
            "packages": [{"node": n, "name": n, "from": "1.0.0", "to": "1.0.1"} for n in names]},
           open(world + "/request.json", "w"))' "$W" "$lock" "$@"
+    rm -f -- "$T/answer.json" # an answer of an earlier call of the same test must not be read
     run bash "$SCRIPT" "$W/request.json" "$T/answer.json"
     echo "$output"
 }
@@ -281,8 +282,12 @@ controls() {
     [ "$(controls)" = "compare=not_run read=failed" ]
 }
 
-@test "common: a product with no file cannot be compared" {
-    edit "$W/declaration.json" 'd["products"]["composer"]["files"] = ["nothing"]'
+@test "common: a product with a missing part or no file cannot be compared" {
+    edit "$W/declaration.json" 'd["products"]["composer"]["files"] = ["src", "nothing"]'
+    classify composer.lock acme/dev
+    [ "$(classes)" = "acme/dev=owner:cannot_tell" ]
+    mkdir "$W/repo/empty"
+    edit "$W/declaration.json" 'd["products"]["composer"]["files"] = ["empty"]'
     classify composer.lock acme/dev
     [ "$(classes)" = "acme/dev=owner:cannot_tell" ]
 }

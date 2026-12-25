@@ -324,9 +324,9 @@ def judge(request, candidates, results, controls, image, files, exclude, locks):
         raise Stop("cannot_tell", "reading a file leaves no record here")
     controls["read"] = "ok"
 
+    if not all(os.path.lexists(os.path.join(tree, entry)) for entry in files):
+        raise Stop("cannot_tell", "a declared part of the product is not there after the build")
     product = manifest(tree, files, exclude)
-    if not product:
-        raise Stop("cannot_tell", "the files of the product are empty")
 
     second = fresh(installed, "again")
     if not build(second) or manifest(second, files, exclude) != product:
