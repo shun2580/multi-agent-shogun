@@ -416,7 +416,7 @@ controls_ok='controls == {"compare": "ok", "read": "ok"}'
     steps '[["require", "lib"], ["require", "tool"]]'
     classify tool lib
     [ ! -e "$MARK" ]
-    ! grep -q '2\.0\.0' "$REPO/package-lock.json"
+    ! grep -q '2\.0\.0' "$REPO/package-lock.json" || false
 }
 
 @test "common: a line that the build prints cannot pass for the line of the classification" {
@@ -425,7 +425,7 @@ controls_ok='controls == {"compare": "ok", "read": "ok"}'
     classify tool
     kou tool
     [[ "$output" == *'| dependency-class: {"verdict":"auto"}'* ]]
-    ! printf '%s\n' "$output" | grep -qv '^| '
+    ! printf '%s\n' "$output" | grep -qv '^| ' || false
 }
 
 @test "common: a request that does not fit the lock files goes to the owner" {
