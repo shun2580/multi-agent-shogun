@@ -366,7 +366,7 @@ A main branch that is green is not read this way. An unattended merge of tests a
 - The first 3 merges of this category in a product are all read by the reader of the samples. After that it joins the normal sampling of one in ten.
 - To undo an update, one contract reverts it.
 
-**Starting points.** (1) A pull request of Dependabot for a security update. (2) A red daily `security` run. A morning tool, `advisory-watch`, reads the `advisory-pairs:` line of the newest `security` run on main and tells the coordinator once a day which pairs stay, development packages included; it runs no audit itself. Either way the update is filed as a contract as in section 2.
+**Starting points.** (1) A pull request of Dependabot for a security update. (2) A red daily `security` run. A morning tool, `advisory-watch`, reads the `advisory-pairs:` line of the newest `security` run on main and tells the coordinator once a day which pairs stay, development packages included; it runs no audit itself. A read that fails is told too, and is never taken as nothing left. The daily runner calls it, and it does nothing until `features.advisory_watch` is on (off by default). Either way the update is filed as a contract as in section 2.
 
 **Stopping.** Add one line to the stop file `.work/dark/STOP` in the base repository: the next judgement is `stopped`. It also stops unattended merges of tests and documents. To switch off only the dependency updates, set `dependencies.enabled: false` in `scripts/factory/dark-rules.yaml`, or remove `approved` from the standing contract of one product.
 
@@ -379,7 +379,7 @@ The order, on the day of the switch:
 3. The past fixes of advisories are judged again with the built tools and agree with the expected result (7.9). Any disagreement: stop and find out why.
 4. The product gets the pieces of the template by one contract: the CI job `dependency-class` and the check in `ci`, the scripts, the declaration, the audit with `--base`, and the removal of the CODEOWNERS lines of its lock files (only those: the lines of the version files stay). A product whose CODEOWNERS gives every file an owner is out of scope until that reading is built (7.7). Version updates of language packages are stopped only where section 1 allows it; this step does not stop them by itself. A pull request that is already open when these pieces reach the product can have a red `ci` until it takes in main; the red never lets one through.
 5. The standing approval contract of the product is filed or rewritten in the new form (7.2), and the owner is asked for `approved`. Do not ask before step 4 is merged: until then the CI of the product reads that contract as an ordinary approved contract.
-6. The switch is turned on, and the owner is told: the products in scope, what goes without the owner, and how to stop it.
+6. The switch is turned on, the line `features.advisory_watch: on` is added to `config/settings.yaml` on the same day (7.5), and the owner is told: the products in scope, what goes without the owner, and how to stop it.
 
 From step 4 until the switch is on, an unattended merge cannot happen (the switch is off, and a pull request that names no standing approval needs its own `approved`). The first dependency merge after the switch is compared by hand with the line of the CI and the record of the judge.
 
