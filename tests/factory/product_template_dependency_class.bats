@@ -590,6 +590,16 @@ head.update(go_files({'net':'v1.0.1','text':'v1.0.1'}))"
   auto
 }
 
+@test "adv: an advisory that stays in another lock file does not hold back the fix of this one" {
+  world 'base["sub/composer.lock"]=lock_of({}); base["sub/composer.json"]="{}\n"; head=dict(base)
+head["composer.lock"]=lock_of({"http":"1.2.4"})'
+  local here='["composer.lock","acme/http","G1","high",true]' there='["sub/composer.lock","acme/http","G1","high",true]'
+  report "{\"schema\":1,\"base\":[$here,$there],\"head\":[$there],\"refused\":[]}"
+  classify
+  auto
+  [ "$(field '[r[0] for r in d["advisories"]["fixed"]]')" = '["composer.lock"]' ]
+}
+
 @test "adv: two lock files are each asked about once, with their own packages" {
   world 'base["sub/composer.lock"]=lock_of({}); base["sub/composer.json"]="{}\n"; head=dict(base)
 head["composer.lock"]=lock_of({"http":"1.2.4"}); head["sub/composer.lock"]=lock_of({"http":"1.2.4"})'
