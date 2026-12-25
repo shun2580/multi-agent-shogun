@@ -360,6 +360,38 @@ base['composer.lock']=many('1.0.0'); head['composer.lock']=many('1.0.1')"
   [ "$(field 'd["reasons"]')" = '["controls_failed", "not_declared"]' ]
 }
 
+@test "common: each package keeps the reason of its script in the line when a control did not hold" {
+  two_raised
+  answer 'answer["controls"]["compare"]="failed"; [p.update({"class":"owner","reason":"shipped"}) for p in answer["packages"]]'
+  classify
+  owner shipped
+  [ "$(field '[(p["class"], p["reason"]) for p in d["packages"]]')" = '[["owner", "shipped"], ["owner", "shipped"]]' ]
+  [ "$(field 'd["reasons"]')" = '["controls_failed", "shipped"]' ]
+}
+
+@test "common: a package that a script calls A, or gives no code for, is not A when a control did not hold" {
+  two_raised
+  answer 'answer["controls"]["read"]="failed"; answer["packages"][1].update({"class":"owner","reason":"No Code"})'
+  classify
+  owner controls_failed
+  [ "$(field '[(p["class"], p["reason"]) for p in d["packages"]]')" = '[["owner", "controls_failed"], ["owner", "controls_failed"]]' ]
+}
+
+@test "common: an answer for other packages gives no reason to any package when a control did not hold" {
+  local change
+  for change in 'answer["packages"].pop()' 'answer["packages"][0]["name"]="acme/elsewhere"' \
+    'answer["packages"].append(dict(answer["packages"][0]))' 'answer["packages"]=[1,2]' 'answer["packages"]={}' \
+    'del answer["packages"][0]["node"]' 'answer["packages"][0]["node"]=[]'; do
+    two_raised
+    answer "[p.update({'class':'owner','reason':'shipped'}) for p in answer['packages']]; answer['controls']['compare']='failed'; $change"
+    classify
+    echo "$change"
+    [ "$(field 'd["verdict"]')" = owner ]
+    [ "$(field '[p["reason"] for p in d["packages"]]')" = '["not_judged", "not_judged"]' ]
+    [ "$(field '"controls_failed" in d["reasons"] and "tool_failed" not in d["reasons"]')" = true ]
+  done
+}
+
 @test "common: an answer that does not name the same packages as the request is owner" {
   local change
   for change in 'answer["packages"].pop()' 'answer["packages"].append(dict(answer["packages"][0]))' \

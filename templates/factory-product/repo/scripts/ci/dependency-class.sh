@@ -17,6 +17,8 @@
 #   4. One line, written after everything above has ended:
 #        dependency-class: {"schema":1,"base":...,"head":...,"applies":...,"verdict":"auto|owner","reasons":[...],
 #                           "packages":[...],"advisories":{"before":[...],"fixed":[...],"added":[...]}}
+# Each package has the "reason" its language script gave, also when a control of that script did not hold (then
+# "controls_failed" stands in "reasons" too, and the package is not class "A"); "not_judged" when no answer came.
 # Whatever the called scripts print is copied to the log with "| " before every line, so that none of it can pass for
 # that line or for a command of the workflow. Anything that is missing, cannot be read, fails or takes too long (30
 # minutes in all) makes the verdict "owner". A line longer than 32000 bytes, or more than 100 packages, too.
@@ -74,12 +76,14 @@ CODE = re.compile(r"[a-z][a-z0-9_]{0,39}")
 
 
 class Owner(Exception):
-    """The verdict is "owner" for this reason (and for those in also)."""
+    """The verdict is "owner" for this reason (and for those in also). kept: {(node, name): the reason to write for
+    that package}."""
 
-    def __init__(self, code, also=()):
+    def __init__(self, code, also=(), kept=None):
         super().__init__(code)
         self.code = code
         self.also = list(also)
+        self.kept = kept or {}
 
 
 def say(text):
@@ -332,6 +336,22 @@ def read_declaration(here):
     return document
 
 
+def kept_reasons(rows, packages):
+    """Why the script kept each package from class "A", for the line, when a control of it does not hold. The verdict
+    is "owner" whatever stands here. An answer that does not name exactly the packages of the request gives nothing."""
+    keys = {(item["node"], item["name"]) for item in packages}
+    if (type(rows) is not list or len(rows) != len(packages) or not all(
+            type(row) is dict and type(row.get("node")) is str and type(row.get("name")) is str for row in rows)
+            or {(row["node"], row["name"]) for row in rows} != keys):
+        return {}
+    out = {}
+    for row in rows:
+        reason = row.get("reason")
+        known = type(reason) is str and CODE.fullmatch(reason)
+        out[(row["node"], row["name"])] = reason if known else "controls_failed"
+    return out
+
+
 def classify(run, here, base, head, lock, declaration, packages, number):
     """The answer of the script of the language for the raised packages of one lock file."""
     repo = os.path.join(run.work, "repo-%d" % number)
@@ -360,7 +380,7 @@ def classify(run, here, base, head, lock, declaration, packages, number):
         raise Owner("controls_failed", [
             row["reason"] for row in given
             if type(row) is dict and type(row.get("reason")) is str and CODE.fullmatch(row["reason"])
-        ])
+        ], kept_reasons(rows, packages))
     if type(rows) is not list or len(rows) != len(packages):
         raise Owner("answer_mismatch")
     by_key = {}
@@ -428,7 +448,13 @@ def judge(run, here, base, head, line):
     declaration = read_declaration(here)
     for number, lock in enumerate(sorted({p["lock"] for p in packages})):
         mine = [p for p in packages if p["lock"] == lock]
-        answers = classify(run, here, base, head, lock, declaration, mine, number)
+        try:
+            answers = classify(run, here, base, head, lock, declaration, mine, number)
+        except Owner as error:
+            for row in line["packages"]:
+                if row["lock"] == lock:
+                    row["reason"] = error.kept.get((row["node"], row["name"]), row["reason"])
+            raise
         for row in line["packages"]:
             if row["lock"] == lock:
                 row.update(answers[(row["node"], row["name"])])
