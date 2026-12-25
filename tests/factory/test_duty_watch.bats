@@ -439,7 +439,7 @@ NOTE_LINE='app compare note 本数の検査はあります。本数の比べは�
     [[ "${body[0]}" == "app: 本数の比べは無し。"* ]]
     [ "${body[1]}" = "頼むこと: なし" ]
     [[ "${body[2]}" == "急ぎではありません。"* ]]
-    ! grep -q '気になる所' "$LORD_REPORTS_FILE"
+    ! grep -q '気になる所' "$LORD_REPORTS_FILE" || false
 
     run "$TOOL"
     [ "$status" -eq 0 ]
@@ -568,7 +568,7 @@ $call" \
     [ "$status" -eq 0 ]
     [[ "$output" == *"app compare none 本数の検査そのものがありません"* ]]
     [ "$(open_gaps)" = "app:script" ]
-    ! grep -q 'workflows/ci.yml?' "$BASE/calls"
+    ! grep -q 'workflows/ci.yml?' "$BASE/calls" || false
     [[ "$(ledger_body 1)" != *"本数の比べ"* ]]
 }
 

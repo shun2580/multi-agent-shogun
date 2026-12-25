@@ -614,7 +614,11 @@ SH
   # 固めた物の中に dark の名が無い。ほかの古い dir は固められる
   [ -f "$arch/ev2.tar.zst" ]
   [ ! -e "$W/ev2" ]
-  ! tar --zstd -tf "$arch/ev2.tar.zst" | grep -q 'dark'
+  # 一覧を先に取る(tar が読めぬ時もここで落ちる)。中身が読めた事を見てから dark の名を探す
+  local listed
+  listed="$(tar --zstd -tf "$arch/ev2.tar.zst")"
+  grep -qx 'ev2/evidence.txt' <<<"$listed"
+  ! grep -q 'dark' <<<"$listed" || false
   [ -z "$(find "$arch" -name 'dark*' -print -quit)" ]
   grep -q '自動マージの止めの置き場' "$(latest_tsv)"
 }
