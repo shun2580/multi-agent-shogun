@@ -17,7 +17,7 @@ The template is `templates/factory-product/repo/.github/dependabot.yml`.
 
 Security updates are not governed by `groups` or `schedule`. They arrive as one pull request per package when an advisory is published.
 
-**Decided by the owner on 2026-12-25, not built yet.** Version updates of language packages (Composer, npm, Go modules) stop, product by product, once the owner has confirmed that security updates are on for that product. Version updates of GitHub Actions and Docker continue. time-slot-reservation-api stops them in the contract that adds its main-flow test, after that confirmation. Until a product's `dependabot.yml` is changed, the table above describes what happens.
+**Decided by the owner on 2026-12-25, not built yet.** Version updates of language packages (Composer, npm, Go modules) stop, product by product, once the owner has confirmed that security updates are on for that product. Version updates of GitHub Actions and Docker continue. time-slot-reservation-api stops them in the contract that adds its main-flow test, after that confirmation. On 2026-12-25 the owner confirmed that security updates are on for all four products. peak-sim does not stop them until the inquiry into why no security update pull request arrived for the three December vulnerability fixes (#53, #73, #92) has concluded. Until a product's `dependabot.yml` is changed, the table above describes what happens.
 
 ## 2. Procedure
 
@@ -344,6 +344,6 @@ The order is:
 4. The owner is asked for the word to switch on, with one page that shows the 3 disagreements of the recount, the result of the new pull request, and the correction of how the standing approval is stopped (7.2: removing `approved` does not undo a check that has passed). With that word, the contract that removes the two CODEOWNERS lines is merged.
 5. The dependency switch is turned on. The first 3 merges after that are all read, and a single finding switches it off.
 
-Decided on 2026-12-25, not built yet: the switch is not turned on before the changes at the top of this section are built. The contract that removes the two CODEOWNERS lines also carries the copy of the new audit and the stop of the version updates of language packages (the latter after the owner has confirmed that security updates are on).
+Decided on 2026-12-25, not built yet: the switch is not turned on before the changes at the top of this section are built. The contract that removes the two CODEOWNERS lines also carries the copy of the new audit and the stop of the version updates of language packages (the latter only after the inquiry into why no security update pull request arrived for the December vulnerability fixes has concluded).
 
 Do not ask for `approved` on the standing approval contract before the CI contract is merged. Until then the CI of the product reads that contract as an ordinary approved contract, which would pass a change to any file. The contract that removes the CODEOWNERS lines is not filed before the new pull request has been judged: the guard is not loosened while the unattended merge is still being confirmed.

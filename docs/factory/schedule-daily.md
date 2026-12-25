@@ -172,7 +172,7 @@ bash scripts/factory/schedule-daily --resume   # 止めの印を戻す(終わっ
 - 抜けは製品と検査の組ごとに 1 回だけ知らせ、直るまで `logs/test_duty_watch/state.json`(追われない所)に残す。直れば消し、また抜けたら改めて知らせる。
 - 1 回の読みで新しく見つかった分は、台帳(`lord_reports` の `result`)1 件と ntfy 1 通に束ねる。送れなかった側だけを次の回に再び送る。`schedule_red_ledger` の旗には依らない。
 - 見るだけの確かめ: `scripts/factory/test-duty-watch --dry-run`(旗が off でも読む。台帳・通知・状態・log は書かない)。
-- **弱い所**: 本数は log の字を信じる。テストを走らせる script(製品の `scripts/ci/test.sh`)が偽の本数を書けば通る。その script は持ち主の承認が要るパスにある。本数の比べは `ci.yml` の形だけを見る。PR の走りで `--base` に実の値が入るか、製品の写しの script が本当に比べるかは見ない(雛形と違う中身の写しは、別の抜けとして知らせる)。
+- **弱い所**: 本数は log の字を信じる。テストを走らせる script(製品の `scripts/ci/test.sh`)が偽の本数を書けば通る。その script は持ち主の承認が要るパスにある。本数の比べは `ci.yml` の形だけを見る。PR の走りで `--base` に実の値が入るか、製品の写しの script が本当に比べるかは見ない(雛形と違う中身の写しは、別の抜けとして知らせる)。呼びの前に `exit 0` で抜ける形や `set +e` の類があっても「在り」と読む(今の 4 製品と雛形には無い)。
 - 試験: `bats tests/factory/test_duty_watch.bats`。
 
 ### 配線の表
