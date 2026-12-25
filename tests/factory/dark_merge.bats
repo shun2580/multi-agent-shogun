@@ -164,7 +164,7 @@ commit_rules() {
 fresh() {
     cp "$FIXTURES/github.json" "$ROOT/fake/state.json"
     printf 'version: 1\nentries: []\n' > "$LEDGER"
-    rm -f -- "${ROOT:?}/fake/calls.jsonl" "${ROOT:?}/fake/judge.log" "${ROOT:?}/fake/judge_hook" "${ROOT:?}/fake/sent.json" "${STOP:?}"
+    rm -f -- "${ROOT:?}/fake/calls.jsonl" "${ROOT:?}/fake/judge.log" "${ROOT:?}/fake/judge_hook" "${ROOT:?}/fake/sent.json" "${STOP:?}" "${ROOT:?}/.work/dark/watched"
 }
 
 # state <python statements on the dict s>
@@ -1697,7 +1697,7 @@ stop_lines() { if [ -f "$STOP" ]; then wc -l < "$STOP" | tr -d ' '; else echo 0;
     checks "$LATER_SHA" success success
     ds watch demo
     [ "$status" -eq 0 ] || { show; return 1; }
-    [ "$output" = "watch: demo clean (1 dependency merges in the last 24 hours)" ] || { show; return 1; }
+    [ "$output" = "watch: demo clean (1 dependency merges of the last 24 hours or with no verdict yet)" ] || { show; return 1; }
     [ ! -e "$STOP" ]
     no_write
 }
@@ -1775,11 +1775,12 @@ no run yet|checks "$MERGE_SHA" - -
 EOF
 }
 
-@test "watch: a merge older than 24 hours, or of another category, is not looked at and nothing is read" {
+@test "watch: a judged merge older than 24 hours, or one of another category, is not looked at and nothing is read" {
     local name age more
     while IFS='|' read -r name age more; do
         fresh
         dep_ledger "$age" "$more"
+        judged "demo $MERGE_SHA clean"
         ds watch demo
         [ "$status" -eq 0 ] || { show "$name"; return 1; }
         [[ "$output" == *"clean (0 dependency merges"* ]] || { show "$name"; return 1; }
@@ -1860,9 +1861,11 @@ s['contents'] = {'$BASE_SHA': {'composer.lock': lock('1.0.0')}, '$HEAD_SHA': {'c
     checks "$BASE_SHA" success success
 }
 
-# old_dep_merge — a read dependency merge of 25 hours ago: the watch does not look at it any more
+# old_dep_merge — a read dependency merge of 25 hours ago that already got its verdict: the watch does not
+# look at it any more
 old_dep_merge() {
     dep_ledger '25 hours' 'e[0].update(result="ok", result_basis="msg_1")'
+    judged "demo $MERGE_SHA clean"
 }
 
 @test "dark-merge: a red or unreadable default branch holds a dependency merge long after the last one, and cuts no flag" {
@@ -2074,4 +2077,237 @@ except lib.Unreadable:
 else:
     raise SystemExit("accepted a product with a key nothing reads")
 ' "$SAMPLE" "$RULES"
+}
+
+# --- a merge that never got a verdict is looked at however old it is ----------
+
+# judged [line ...] — the list of the verdicts the watch already gave
+judged() {
+    mkdir -p "$ROOT/.work/dark"
+    printf '%s\n' "$@" > "$ROOT/.work/dark/watched"
+}
+
+watched_list() { cat "$ROOT/.work/dark/watched" 2>/dev/null || true; }
+
+# commit_after <hours ago> — one commit on main after the merge commit, committed that long ago
+commit_after() {
+    later_commit
+    state "s['since']['commits'][0]['commit']['committer']['date'] = '$(ago "$1 hours")'"
+}
+
+@test "watch: an old merge with no verdict is looked at; a clean look is noted and it is dropped after that" {
+    dep_ledger '72 hours'
+    green_main
+    ds watch demo
+    [ "$status" -eq 0 ] || { show first; return 1; }
+    [[ "$output" == *"clean (1 dependency merges"* ]] || { show first; return 1; }
+    [ "$(watched_list)" = "demo $MERGE_SHA clean" ]
+    rm -f -- "${ROOT:?}/fake/calls.jsonl"
+    ds watch demo
+    [[ "$output" == *"clean (0 dependency merges"* ]] || { show second; return 1; }
+    [ ! -e "$ROOT/fake/calls.jsonl" ]
+    [ ! -e "$STOP" ]
+}
+
+@test "watch: an old merge with no verdict whose checks failed cuts the flag once, and is noted" {
+    dep_ledger '72 hours'
+    green_main
+    checks "$MERGE_SHA" failure success
+    ds watch demo
+    [ "$status" -eq 1 ] || { show first; return 1; }
+    [[ "$output" == *"demo PR #101"*"red"*"stop: the flag was cut"* ]] || { show first; return 1; }
+    [ "$(watched_list)" = "demo $MERGE_SHA red" ]
+    ds watch demo
+    [ "$status" -eq 0 ] || { show second; return 1; }
+    [ "$(stop_lines)" = 1 ]
+}
+
+@test "watch: a recent merge stays in the look for 24 hours after its verdict, and is noted once" {
+    dep_ledger '1 hour'
+    green_main
+    ds watch demo
+    ds watch demo
+    [ "$status" -eq 0 ] || { show; return 1; }
+    [[ "$output" == *"clean (1 dependency merges"* ]] || { show; return 1; }
+    [ "$(watched_list)" = "demo $MERGE_SHA clean" ]
+    checks "$MERGE_SHA" failure success
+    ds watch demo
+    [ "$status" -eq 1 ] || { show red; return 1; }
+    [[ "$output" == *"stop: the flag was cut"* ]] || { show red; return 1; }
+}
+
+@test "watch: pending and unreadable are no verdict: the merge is still looked at when it is old" {
+    local name age setup
+    while IFS='|' read -r name age setup; do
+        fresh
+        rm -rf -- "${ROOT:?}/.work"
+        dep_ledger "$age"
+        green_main
+        eval "$setup"
+        ds watch demo
+        [ "$status" -eq 1 ] || { show "$name"; return 1; }
+        [ -z "$(watched_list)" ] || { show "$name noted"; return 1; }
+    done <<'EOF'
+pending|5 minutes|checks "$MERGE_SHA" running success
+unreadable|3 hours|state "s['fail'] = ['check-runs']"
+old and unreadable|72 hours|state "s['fail'] = ['check-runs']"
+EOF
+}
+
+@test "watch: for an old merge only the commits of its 24 hours are judged; for a recent one every commit" {
+    # 72 hours old: a red commit 60 hours ago is inside its day, one 10 hours ago is not
+    dep_ledger '72 hours'
+    green_main
+    commit_after 10
+    checks "$LATER_SHA" failure success
+    ds watch demo
+    [ "$status" -eq 0 ] || { show outside; return 1; }
+    [ ! -e "$STOP" ]
+    rm -rf -- "${ROOT:?}/.work"
+    commit_after 60
+    ds watch demo
+    [ "$status" -eq 1 ] || { show inside; return 1; }
+    [[ "$output" == *"red"*"stop: the flag was cut"* ]] || { show inside; return 1; }
+    # a recent merge: a commit dated ahead of its day is still judged
+    fresh
+    rm -rf -- "${ROOT:?}/.work"
+    dep_ledger '1 hour'
+    green_main
+    commit_after -48
+    checks "$LATER_SHA" failure success
+    ds watch demo
+    [ "$status" -eq 1 ] || { show recent; return 1; }
+}
+
+@test "watch: a list of verdicts that does not read counts as no verdict" {
+    local name setup
+    dep_ledger '72 hours'
+    green_main
+    while IFS='|' read -r name setup; do
+        rm -rf -- "${ROOT:?}/.work"
+        mkdir -p "$ROOT/.work/dark"
+        eval "$setup"
+        ds watch demo
+        [[ "$output" == *"clean (1 dependency merges"* ]] || { show "$name"; return 1; }
+    done <<'EOF'
+a line cut short|printf 'demo %s clean' "$MERGE_SHA" > "$ROOT/.work/dark/watched"
+another project|judged "other $MERGE_SHA clean"
+an unknown verdict|judged "demo $MERGE_SHA pending"
+a link|printf 'demo %s clean\n' "$MERGE_SHA" > "$ROOT/real"; ln -s "$ROOT/real" "$ROOT/.work/dark/watched"
+bytes|printf '\377\n' > "$ROOT/.work/dark/watched"; printf 'demo %s clean\n' "$MERGE_SHA" >> "$ROOT/.work/dark/watched"
+EOF
+}
+
+@test "watch: a red merge is not noted while the stop file cannot be written" {
+    dep_ledger '72 hours'
+    green_main
+    checks "$MERGE_SHA" failure success
+    mkdir -p "$ROOT/.work/dark"
+    : > "$ROOT/.work/dark/lock"
+    : > "$ROOT/.work/dark/watched"
+    chmod u-w "$ROOT/.work/dark"
+    ds watch demo
+    chmod u+w "$ROOT/.work/dark"
+    [ "$status" -eq 1 ] || { show; return 1; }
+    [[ "$output" == *"stop: COULD NOT write the stop file"* ]] || { show; return 1; }
+    [ -z "$(watched_list)" ] || { show noted; return 1; }
+}
+
+@test "watch: a verdict that cannot be noted is told and the verdict stands" {
+    dep_ledger '72 hours'
+    green_main
+    mkdir -p "$ROOT/.work/dark/watched"
+    ds watch demo
+    [ "$status" -eq 0 ] || { show; return 1; }
+    [[ "$output" == *"watch: could not write .work/dark/watched"* ]] || { show; return 1; }
+}
+
+@test "dark-merge: an old dependency merge with no verdict is judged before the next merge; a dry run notes nothing" {
+    dep_ledger '72 hours'
+    green_main
+    checks "$MERGE_SHA" failure success
+    dm --dry-run
+    expect 1 stopped "dry run"
+    [ -z "$(watched_list)" ]
+    [ ! -e "$STOP" ]
+    dm
+    expect 1 stopped
+    [[ "$(field notices)" == *"demo PR #101"*"red"*"the flag was cut"* ]]
+    [ ! -e "$ROOT/fake/judge.log" ]
+    no_write
+}
+
+# --- merges by the app with no record of a passing judge ----------------------
+
+ADOPTED='e[0].update(judged_at=None, rules_commit=None, adopted=True, adopted_at="2026-12-02T09:00:00+09:00")'
+
+@test "dark-sample audit: an entry recorded after the fact is listed, exits 0 and cuts nothing; another project's is not" {
+    seed 1 "$ADOPTED"
+    ds audit demo
+    [ "$status" -eq 0 ] || { show; return 1; }
+    [ "${lines[0]}" = "no-record: demo PR #101 https://github.com/example-owner/demo-app/pull/101 was merged by the app with no record of a passing judge (recorded after the fact)" ] || { show; return 1; }
+    [ "${lines[1]}" = "audit: demo clean" ]
+    [ ! -e "$STOP" ]
+    seed 1 "$ADOPTED; e[0].update(project='other')"
+    ds audit demo
+    [ "$output" = "audit: demo clean" ] || { show other; return 1; }
+    seed 1
+    ds audit demo
+    [ "$output" = "audit: demo clean" ] || { show judged; return 1; }
+}
+
+@test "dark-sample audit: a finding beside a read that failed says both" {
+    state "s['closed_pages'] = [[{'number': 2, 'merged_at': '2026-12-01T00:00:00Z'}, {'number': 3, 'merged_at': '2026-12-01T00:00:00Z'}]]
+s['pulls']['3'] = {'number': 3, 'merged_by': {'login': 'demo-factory-bot[bot]'}}"
+    ds audit demo
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"PR #3"* ]]
+    [[ "$stderr" == "ERROR: not every pull request could be read: "* ]] || { show; return 1; }
+}
+
+@test "dark-sample product: 0 for a factory project, 3 for one that is not, 1 for a registry that does not read" {
+    local id want
+    while IFS='|' read -r id want; do
+        ds product "$id"
+        [ "$status" -eq "$want" ] || { show "$id"; return 1; }
+        [ -z "$output" ] || { show "$id"; return 1; }
+    done <<'EOF'
+demo|0
+plain|3
+public-tool|3
+EOF
+    printf 'projects: 3\n' > "$ROOT/config/projects.yaml"
+    ds product demo
+    [ "$status" -eq 1 ] || { show broken; return 1; }
+    [ ! -e "$ROOT/fake/calls.jsonl" ]
+}
+
+# daily <date> — one tick of the real time-keeper over the tools of this root; the reader and the notice are fakes
+daily() {
+    cp "$REPO/scripts/factory/schedule-daily" "$ROOT/scripts/factory/"
+    printf '#!/usr/bin/env bash\nif [ "${1:-}" = --times ]; then echo "demo 07:30"; fi\n' > "$ROOT/fake/reader"
+    printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$1" >> "%s"\n' "$ROOT/fake/notices" > "$ROOT/fake/ntfy"
+    chmod +x "$ROOT/fake/reader" "$ROOT/fake/ntfy"
+    printf 'features:\n  dark_watch: on\n' > "$ROOT/config/settings.yaml"
+    SCHEDULE_DAILY_NOW="$1 07:30" SCHEDULE_DAILY_STATE="$ROOT/state" SCHEDULE_DAILY_READER="$ROOT/fake/reader" \
+        SCHEDULE_DAILY_TIMES="$ROOT/fake/reader" SCHEDULE_DAILY_NTFY="$ROOT/fake/ntfy" \
+        "$ROOT/scripts/factory/schedule-daily" --tick
+}
+
+notices_told() { if [ -f "$ROOT/fake/notices" ]; then wc -l < "$ROOT/fake/notices" | tr -d ' '; else echo 0; fi; }
+
+@test "daily look with the real dark-sample: a merge by the app with no record is found, the flag is cut, the owner is told once" {
+    closed 3 2026-12-01T00:00:00Z "demo-factory-bot[bot]"
+    closed 4 2026-12-01T00:00:00Z "example-approver"
+    daily 2026-12-07
+    [ -f "$STOP" ] || { cat "$ROOT/state/schedule_daily.log"; return 1; }
+    [ "$(notices_told)" = 1 ] || { cat "$ROOT/state/schedule_daily.log"; return 1; }
+    grep -q 'https://github.com/example-owner/demo-app/pull/3。自動マージを止めました' "$ROOT/fake/notices"
+    ! grep -q 'pull/4' "$ROOT/fake/notices" || false
+    daily 2026-12-08
+    [ "$(notices_told)" = 1 ]
+    state "s['fail'] = ['state=closed']"
+    daily 2026-12-09
+    [ "$(notices_told)" = 2 ]
+    grep -q '読めなかったため確かめきれていません(demo)' "$ROOT/fake/notices"
 }

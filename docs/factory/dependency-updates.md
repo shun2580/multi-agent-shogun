@@ -316,7 +316,7 @@ Decided on 2026-12-25, not built yet: the row "Security" changes for pull reques
 
 ### 7.4 After the merge
 
-- For 24 hours, the `ci` and `security` runs on main from the merge commit on are watched. A failure, or a run that cannot be read, switches the unattended merge off. Switching it on again needs the owner's word.
+- For 24 hours, the `ci` and `security` runs on main from the merge commit on are watched. A failure, or a run that cannot be read, switches the unattended merge off. Switching it on again needs the owner's word. A merge that has had no verdict yet is still looked at after the 24 hours (its commits of those 24 hours).
 - The ledger records the category `deps_only` and the raised packages with their versions.
 - The first 3 merges of this category in a product are all read by the reader of the samples. After that it joins the normal sampling of one in ten.
 - To undo an update, one contract reverts it.

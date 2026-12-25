@@ -8,8 +8,9 @@ The order, and any doubt stops before the merge call:
   1. read the registry, the rules and the ledger under the lock
   2. audit: a pull request merged by the app that the ledger lacks cuts the flag;
      watch: so does a red or unreadable default branch after a dependency merge of
-     the last 24 hours, of any project (see dark-sample; a check that is not
-     finished yet stops this run and cuts nothing)
+     the last 24 hours, or an older one with no verdict yet, of any project
+     (see dark-sample; a check that is not finished yet stops this run and cuts
+     nothing)
   3. ask dark-judge (next to this script) once
   4. read again, right before the call: 'behind_by' of the head is 0, the rules
      file is the tracked one in HEAD with 'enabled: true' and lists the project,
@@ -146,7 +147,7 @@ def check_before_merge(lib, registry, answer):
     base = body.get("merge_base_commit")
     category = lib.merge_category(registry, rules, answer["pr"], answer["head_sha"],
                                   lambda: base.get("sha") if isinstance(base, dict) else None)
-    # the watch of step 2 ends after 24 hours; a red default branch holds the next dependency merge for good
+    # the watch of step 2 ends 24 hours after a merge it has judged; a red default branch holds the next dependency merge for good
     if category["category"] == lib.DEPS_CATEGORY:
         lib.require_green_head(registry, rules["ci_app_id"])
     if lib.stop_present():
