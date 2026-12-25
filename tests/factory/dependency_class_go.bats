@@ -422,6 +422,82 @@ assert eval(sys.argv[2]), calls
     [ "$(verdict testonly)" = "owner cannot_tell" ]
 }
 
+@test "go: a module that a tools file imports for its side effect goes to the owner" {
+    mkdir -p "$P/internal/tools"
+    printf '//go:build tools\n\n// Package tools pins the tools.\npackage tools\n\nimport (\n\t_ "example.com/gen/cmd/gentool" // the generator\n)\n' \
+        >"$P/internal/tools/tools.go"
+    change gen=v1.0.1 testonly=v1.0.1
+    classify
+    [ "$(verdict gen)" = "owner build_tool" ]
+    [ "$(verdict testonly)" = "A -" ]
+}
+
+@test "go: a module that a command outside the declared builds imports for its side effect goes to the owner" {
+    mkdir -p "$P/cmd/other"
+    printf 'package main\n\nimport _ "example.com/gen"\n\nfunc main() {}\n' >"$P/cmd/other/main.go"
+    change gen=v1.0.1
+    classify
+    [ "$(verdict gen)" = "owner build_tool" ]
+}
+
+@test "go: a module that a test imports for its side effect stays class A" {
+    printf 'package p\n\nimport _ "example.com/gen"\n' >"$P/internal/p/side_test.go"
+    change gen=v1.0.1
+    classify
+    [ "$(verdict gen)" = "A -" ]
+}
+
+@test "go: a module that a Makefile runs with go run goes to the owner" {
+    printf 'generate:\n\tgo run example.com/gen/cmd/gentool\n' >"$P/Makefile"
+    change gen=v1.0.1 testonly=v1.0.1
+    classify
+    [ "$(verdict gen)" = "owner build_tool" ]
+    [ "$(verdict testonly)" = "A -" ]
+}
+
+@test "go: a module that a Dockerfile or a workflow installs goes to the owner" {
+    mkdir -p "$P/.github/workflows"
+    printf 'FROM scratch\nRUN go install example.com/gen/cmd/gentool@v1.0.0\n' >"$P/Dockerfile"
+    printf 'jobs:\n  a:\n    steps:\n      - run: "go run example.com/testonly"\n' >"$P/.github/workflows/ci.yml"
+    change gen=v1.0.1 testonly=v1.0.1
+    classify
+    [ "$(verdict gen)" = "owner build_tool" ]
+    [ "$(verdict testonly)" = "owner build_tool" ]
+}
+
+@test "go: a module that only a Markdown file names stays class A" {
+    printf 'Run `go run example.com/gen/cmd/gentool` now and then. See example.com/gen.\n' >"$P/README.md"
+    change gen=v1.0.1
+    classify
+    [ "$(verdict gen)" = "A -" ]
+}
+
+@test "go: a path that only begins or ends like a module does not name it" {
+    printf 'a:\n\tgo run example.com/general/x example.com/gen-extra example.com/gen.v2 my.example.com/gen xexample.com/gen\n' \
+        >"$P/Makefile"
+    mkdir -p "$P/testdata"
+    printf 'package x\n\nimport _ "example.com/generator"\n' >"$P/testdata/x.go"
+    change gen=v1.0.1
+    classify
+    [ "$(verdict gen)" = "A -" ]
+}
+
+@test "go: a module that a file of another system imports by name stays class A" {
+    printf 'package w\n\nimport alias "example.com/winonly"\n\nvar _ = alias.Name\n' >"$P/internal/w/w_windows.go"
+    change winonly=v1.0.1
+    classify
+    [ "$(verdict winonly)" = "A -" ]
+}
+
+@test "common: a link that leaves the repository cannot be judged" {
+    echo nothing >"$T/outside.txt"
+    ln -s "$T/outside.txt" "$P/settings"
+    change testonly=v1.0.1
+    classify
+    [ "$(verdict testonly)" = "owner cannot_tell" ]
+    grep -F '| cannot judge: a link leaves the repository' <<<"$output"
+}
+
 @test "go: a list of go version -m that differs from go list cannot be judged" {
     change testonly=v1.0.1
     export FAKE=version-m

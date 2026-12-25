@@ -12,10 +12,13 @@
 # Answer: {"packages":[{"node","name","class":"A"|"owner","reason","published":null,"emptied":n,"read":n}],
 # "controls":{"compare":"ok"|"failed","read":"ok"|"failed"}}
 #
-# A module is of class A when "go list -deps" of the declared builds shows it on neither side, no "tool" line and no
-# "go:generate" line uses it, and the executables built from the pull request's go.mod with the source of these modules
+# A module is of class A when "go list -deps" of the declared builds shows it on neither side, nothing uses it as a
+# tool, and the executables built from the pull request's go.mod with the source of these modules
 # taken away are bit for bit the executables of the main side. "emptied" is the number of files taken away (both
 # versions); "read" is the number of source files of the module that the declared builds compile.
+# Used as a tool: a "tool" line or a "go:generate" line runs it; a .go file that is not a test imports a package of
+# it for its side effect only (import _, as in tools.go); or its module path appears in any file of the repository
+# other than .go, go.mod, go.sum and .md (a Makefile, a Dockerfile, a workflow, a script).
 # Reasons: shipped, build_tool, read_while_building (the build fails without the module), output_differs,
 # output_unstable, nothing_removed, not_declared, cannot_tell, timeout.
 #
@@ -287,6 +290,65 @@ def command_names(folder, module):
 OPAQUE = re.compile(r"(sh|bash|dash|zsh|env|make|python[0-9.]*|perl|ruby|node|xargs|awk)|.*\.sh")
 
 
+TOKEN = re.compile(r'''\s+|//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\\n])*"|`[^`]*`|\w+|.''', re.S)
+
+
+def blank_imports(text):
+    """The paths that a Go file imports for their side effect only."""
+    tokens = [t for t in TOKEN.findall(text.lstrip("\ufeff")) if not (t.isspace() or t.startswith(("//", "/*")))]
+    need(tokens[:1] == ["package"], "a Go file does not start with its package clause")
+    found, at = [], 2
+
+    def one(at):
+        alias = None
+        if tokens[at][0] not in '"`':
+            alias, at = tokens[at], at + 1
+        literal = tokens[at]
+        need(len(literal) > 1 and literal[0] in '"`' and "\\" not in literal, "an import cannot be read")
+        if alias == "_":
+            found.append(literal[1:-1])
+        return at + 1
+
+    while at < len(tokens) and tokens[at] in (";", "import"):
+        if tokens[at] == ";":
+            at += 1
+        elif tokens[at + 1] == "(":
+            at += 2
+            while tokens[at] != ")":
+                at = at + 1 if tokens[at] == ";" else one(at)
+            at += 1
+        else:
+            at = one(at + 1)
+    return found
+
+
+def named_in_files(root, candidates):
+    """The candidates that a file other than Go source, go.mod, go.sum and Markdown names, and those that a Go file
+    which is not a test imports for their side effect."""
+    used = set()
+    # The whole module path: neither the end of a longer name nor the start of one.
+    patterns = {name: re.compile(rb"(?<![A-Za-z0-9._~-])" + re.escape(name.encode())
+                                 + rb"(?![A-Za-z0-9_~+-]|\.[A-Za-z0-9])") for name in candidates}
+    top = os.path.realpath(root)
+    for folder, folders, files in os.walk(root):
+        for name in folders + files:
+            path = os.path.join(folder, name)
+            if os.path.islink(path):
+                target = os.path.realpath(path)
+                need(target.startswith(top + os.sep) and os.path.exists(target), "a link leaves the repository")
+        for name in files:
+            if name in ("go.mod", "go.sum") or name.lower().endswith((".md", "_test.go")):
+                continue
+            with open(os.path.join(folder, name), "rb") as handle:
+                data = handle.read()
+            if name.endswith(".go"):
+                for path in blank_imports(data.decode("utf-8", errors="replace")):
+                    used |= {n for n in candidates if path == n or path.startswith(n + "/")}
+            else:
+                used |= {n for n, pattern in patterns.items() if pattern.search(data)}
+    return used
+
+
 def build_tools(image, side, candidates):
     """The candidates that a "tool" line or a "go:generate" line uses."""
     used = set()
@@ -445,7 +507,7 @@ def classify():
                          for v in (package.get("from"), package.get("to")) if v]
     candidates = [n for n in names if n not in shipped]
     present = {n: os.path.join(WORK, "mod", folders[n][-1][0]) for n in candidates}
-    tools = set()
+    tools = named_in_files(sides["base"]["root"], candidates) if candidates else set()
     for side in sides.values():
         tools |= build_tools(image, side, present)
     emptied = {n: sum(count_files(os.path.join(WORK, "mod", d)) for d, _ in folders[n]) for n in candidates}
