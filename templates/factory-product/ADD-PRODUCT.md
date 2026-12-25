@@ -247,7 +247,7 @@ comm -23 <( { git ls-files | grep -E "$DEF"; git grep -l '^services:' -- '*.yml'
 
 #### 弱点の直しの自動マージ(任意。入れぬ製品は何もせぬ)
 
-lock の版上げで弱点を直す PR のうち、製品に入らない部品だけを上げる物を、持ち主の 1 件ずつの承認なしでマージする仕組み。条件と手順の正本は本陣の `docs/factory/dependency-updates.md` の 7 節。**守りを緩めるので、入れるのは持ち主の決め(6 つの 3)があった範囲だけ。** 対象にできるのは、主な流れの値が `auto` で本番に出ず(`scripts/factory/dark-rules.yaml` の `product_traits` に行がある)、全 file に持ち主のいる形(CODEOWNERS の `*` の行)でない製品。
+lock の版上げで弱点を直す PR のうち、製品に入らない部品だけを上げる物を、持ち主の 1 件ずつの承認なしでマージする仕組み。条件と手順の正本は本陣の `docs/factory/dependency-updates.md` の 7 節。**守りを緩めるので、入れるのは持ち主の決め(6 つの 3)があった範囲だけ。** 対象にできるのは、主な流れの値が `auto` で本番に出ず(`scripts/factory/dark-rules.yaml` の `product_traits` に行がある)、全 file に持ち主のいる形(CODEOWNERS の `*` の行)でない製品。製品ごとに自分で書く物は 3 つ: `.github/dependency-class.json`(下の 1・必須)と、`scripts/ci/audit-dependencies.sh` の 1 行 `DEVELOPMENT_NOT_FAILING`(下の 5)と `UNLOCKED_TEST_DATA`(下の 6)。後の 2 つは既定が空で、要らぬ製品は書かぬ。
 
 1. **完成品の宣言** `.github/dependency-class.json` を書く(`.github/` は持ち主の路。読むのは main の側の物だけ)。無い・壊れている・image の digest が無い時は、全部持ち主へ回る。
 
