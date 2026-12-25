@@ -1,0 +1,18 @@
+# What checks the main flow of each factory product, and why that is so (in git, so that the history stays).
+# Read by scripts/factory/main_flow.py together with the line main_flow_check of config/projects.yaml; the two must agree.
+# The form of an entry is in the head of that script (main_flow.py --help):
+#
+#   products:
+#     <project_id>:
+#       value: auto | manual | none
+#       read_at: YYYY-MM-DD
+#       commit: <the 40 characters of the commit of the product that was read>
+#       flow: <the main flow, one sentence>
+#       watch: [<files whose change makes this entry old>]   # may be [] only for none
+#       tests: [<names>]                                     # auto
+#       breaks: [{change: ..., test: ..., line: ...}]        # auto, at least one
+#       procedure: <file and section, and what must come out>   # manual
+#       reason: <why nothing checks it>                      # none
+#
+# Name in `watch` only files that exist at `commit`: a path that was never there is never seen to change.
+products: {}

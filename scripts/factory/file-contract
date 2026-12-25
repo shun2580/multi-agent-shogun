@@ -28,7 +28,10 @@ issue exists, so this takes two writes:
      body of the same issue
 
 Nothing is created unless the project is in the registry (config/projects.yaml)
-with factory: true and a https://github.com/<owner>/<repo> remote, the body has
+with factory: true and a https://github.com/<owner>/<repo> remote, what checks
+the main flow of the product is recorded (scripts/factory/main_flow.py: the line
+main_flow_check of the registry and the entry of config/main_flow_evidence.yaml,
+in a usable form and agreeing), the body has
 the placeholder line, the title and body pass the rules of
 scripts/githooks/common/leak_gate.py, and the criteria of the body pass
 'rerun-verify.sh --lint-contract' of the product template (a criterion whose
@@ -46,7 +49,11 @@ On success the only line on standard output is '<number> <url>'. If anything
 fails after the issue was created, standard error says the number and whether
 the id in the body was replaced.
 
-Overrides for tests: SHOGUN_FACTORY_REGISTRY (same variable as worktree.sh) and
+The record of the main flow is asked of a new contract only: it is not read when
+a filed contract is edited or worked on.
+
+Overrides for tests: SHOGUN_FACTORY_REGISTRY (same variable as worktree.sh),
+SHOGUN_MAIN_FLOW_EVIDENCE (same variable as main_flow.py) and
 SHOGUN_LEAK_WORDS_FILE (same variable as leak_gate.py).
 
 Exit status: 0 = filed / 1 = stopped or incomplete ('ERROR: ...' on standard
@@ -73,6 +80,7 @@ BASE_ROOT = os.path.dirname(os.path.dirname(SCRIPT_DIR))
 GH_FACTORY = os.path.join(SCRIPT_DIR, "gh-factory")
 LEAK_GATE = os.path.join(BASE_ROOT, "scripts", "githooks", "common", "leak_gate.py")
 SUMMARY_GATE = os.path.join(SCRIPT_DIR, "summary_gate.py")
+MAIN_FLOW = os.path.join(SCRIPT_DIR, "main_flow.py")
 RERUN_VERIFY = os.path.join(BASE_ROOT, "templates", "factory-product", "repo", "scripts", "ci", "rerun-verify.sh")
 
 PROJECT_ID_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._-]*")
@@ -116,6 +124,27 @@ def load_project(registry, project_id):
     if match is None or match.group(2) in (".", ".."):
         raise Stop("project '%s' needs a 'remote' of the form https://github.com/<owner>/<repo>.git" % project_id)
     return match.group(1), match.group(2)
+
+
+def check_main_flow(registry, project_id):
+    """Stop unless what checks the main flow of the product is recorded. Reads two files, nothing of GitHub."""
+    try:
+        sys.dont_write_bytecode = True
+        spec = importlib.util.spec_from_file_location("main_flow", MAIN_FLOW)
+        flow = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(flow)
+        evidence = os.environ.get("SHOGUN_MAIN_FLOW_EVIDENCE") \
+            or os.path.join(BASE_ROOT, "config", "main_flow_evidence.yaml")
+        try:
+            flow.load(registry, evidence, project_id)
+            return
+        except (flow.Missing, flow.Broken) as problem:
+            reason = str(problem)
+    except Exception as error:
+        raise Stop("the check of the main flow record cannot judge: %s" % type(error).__name__)
+    raise Stop("project '%s' cannot get a new contract until what checks its main flow is recorded: %s. Write "
+               "main_flow_check in its entry of the registry and its entry of config/main_flow_evidence.yaml "
+               "(a new product may say none; the form: scripts/factory/main_flow.py --help)" % (project_id, reason))
 
 
 def read_text(path, what):
@@ -288,6 +317,7 @@ def file_contract(project_id, title_file, body_file):
     registry = os.environ.get("SHOGUN_FACTORY_REGISTRY") \
         or os.path.join(BASE_ROOT, "config", "projects.yaml")
     owner, repo = load_project(registry, project_id)
+    check_main_flow(registry, project_id)
     title = read_text(title_file, "title").strip()
     if not title or len(title.splitlines()) != 1:
         raise Stop("the title file must hold exactly one non-empty line")

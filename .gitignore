@@ -116,6 +116,7 @@
 !config/self_push_guards.tsv
 !config/metrics_period.yaml
 !config/schedule_public_watch.yaml
+!config/main_flow_evidence.yaml
 
 # config/settings.yaml contains secrets (ntfy_topic). Explicit deny (defense in
 # depth on top of the default whitelist exclusion) — cmd_149.
@@ -222,6 +223,8 @@ scripts/seo_qc.sh
 !tests/factory/image_watch.bats
 !scripts/factory/test-duty-watch
 !tests/factory/test_duty_watch.bats
+!scripts/factory/main_flow.py
+!tests/factory/main_flow.bats
 !scripts/factory/gh-factory
 !scripts/factory/git-credential-shogun-factory
 !tests/factory/credential_helper.bats

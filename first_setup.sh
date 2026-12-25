@@ -685,6 +685,9 @@ projects:
     path: "/path/to/your/project"
     priority: high
     status: active
+    # factory: true の製品だけ: 主な流れを何で確かめるか(auto|manual|none 読んだ日 読んだ commit の頭 8 字)。
+    # 新しい製品は none で始められる。根拠は config/main_flow_evidence.yaml に書く。
+    # main_flow_check: "none YYYY-MM-DD 01234567"
 
 current_project: sample_project
 EOF

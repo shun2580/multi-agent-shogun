@@ -16,6 +16,11 @@ scripts/factory/gh-factory and with GET requests only:
             "Check the number of executed tests", else the jobs whose name holds "test".
   script    scripts/ci/check-test-count.sh of the product has the same content as
             templates/factory-product/repo/scripts/ci/check-test-count.sh at HEAD of this repository.
+It also reads, for the same products, how their main flow is checked (scripts/factory/main_flow.py):
+  main_flow the line main_flow_check of the registry and the entry of config/main_flow_evidence.yaml are there, have
+            the right form and agree.
+  stale     no file of `watch` of that entry differs between the recorded commit and the branch (one GET for a product
+            with a list, none for an empty one). An auto that is stale counts as manual until it is read again.
 The repositories of config/schedule_public_watch.yaml that are not factory products get only `run`, read with NO
 credential (a GET of the public API; `ci_workflow` of an entry, else ci.yml).
 
@@ -41,6 +46,7 @@ Environment (differences for the tests; not boundaries):
   TEST_DUTY_TEMPLATE      a file to compare with (default: the template at HEAD of this script's repo)
   TEST_DUTY_PUBLIC_LIST   the list of the public repositories (default: <root>/config/schedule_public_watch.yaml)
   SHOGUN_FACTORY_REGISTRY the registry (default: <root>/config/projects.yaml)
+  SHOGUN_MAIN_FLOW_EVIDENCE  the evidence file (default: <root>/config/main_flow_evidence.yaml)
 
 Exit: 0 = everything was read and what was new was told (gaps or not) / 1 = a read or a notice failed / 2 = wrong
 usage / 3 = another run holds the lock.
@@ -57,6 +63,10 @@ import sys
 import yaml
 
 SCRIPT_DIR = os.path.dirname(os.path.realpath(__file__))
+sys.path.insert(0, SCRIPT_DIR)
+sys.dont_write_bytecode = True
+import main_flow  # noqa: E402  (beside this script)
+
 REPO = os.path.dirname(os.path.dirname(SCRIPT_DIR))
 ROOT = os.environ.get("TEST_DUTY_ROOT") or REPO
 GH = os.environ.get("TEST_DUTY_GH") or os.path.join(SCRIPT_DIR, "gh-factory")
@@ -93,7 +103,9 @@ COUNT_LINE_RE = re.compile(
 CONCLUSION_JA = {"failure": "失敗", "cancelled": "中止", "timed_out": "時間切れ", "startup_failure": "開始できず",
                  "action_required": "確認待ち", "skipped": "飛ばされた"}
 UNREADABLE_JA = {"required": "必須の検査の設定", "run": "ci の走り", "count": "ci の記録",
-                 "script": "本数を数える検査", "registry": "製品の一覧", "list": "公開の repo の一覧"}
+                 "script": "本数を数える検査", "registry": "製品の一覧", "list": "公開の repo の一覧",
+                 "main_flow": "主な流れの根拠", "stale": "主な流れの確かめに使う file の変わり"}
+FLOW_CHECKS = ("main_flow", "stale")
 
 
 class Unreadable(Exception):
@@ -312,6 +324,42 @@ def check_script(pid, repo, branch):
     return gap("本数を数える検査が、今の雛形と違う中身です")
 
 
+def check_flow(entry, repo, branch):
+    """(main_flow result, stale result): the record of the main flow, and whether its files changed since."""
+    pid = entry["id"]
+    unsure = pending("no usable record of the main flow")
+    try:
+        proof = main_flow.read_evidence(main_flow.evidence_path(ROOT))
+    except main_flow.Broken as problem:
+        return ("unreadable", "", str(problem)), unsure
+    try:
+        found = main_flow.record(entry, proof, pid)
+    except main_flow.Missing as problem:
+        what = "欄" if main_flow.FIELD not in entry else "根拠"
+        return gap("主な流れを何で確かめるかの%sがありません" % what, str(problem)), unsure
+    except main_flow.Broken as problem:
+        return gap("主な流れの欄と根拠が、食い違うか形が崩れています", str(problem)), unsure
+    except Exception as problem:
+        return ("unreadable", "", "unexpected: %s" % type(problem).__name__), unsure
+
+    def check_stale():
+        if not found["watch"]:
+            return ok("nothing is watched")
+        try:
+            hits = main_flow.changed_since(lambda path: gh_json(pid, path), repo, found["commit"], branch,
+                                           found["watch"])
+        except main_flow.Broken as problem:
+            raise Unreadable(str(problem))
+        if hits == []:
+            return ok("no watched file changed")
+        detail = "the recorded commit is not in the branch" if hits is None else "changed: %s" % ",".join(hits)
+        if found["value"] == "auto":
+            return gap("主な流れを通すテストの記録が古くなりました(読み直すまで、手で確かめる扱いです)", detail)
+        return gap("主な流れの確かめ方の記録が古くなりました(読み直しが要ります)", detail)
+
+    return ok(found["value"]), guarded(check_stale)
+
+
 def guarded(function, *args):
     """One check; anything that goes wrong is `unreadable`, never a gap and never green."""
     try:
@@ -342,6 +390,7 @@ def check_product(entry):
     else:
         results["count"] = pending("no successful run to read the count from")
     results["script"] = guarded(check_script, pid, repo, branch)
+    results["main_flow"], results["stale"] = check_flow(entry, repo, branch)
     return results
 
 
@@ -470,6 +519,8 @@ def compose(items):
     done = head + "".join(parts) + ("ほか %d 件は記録にあります。" % left if left else "")
     if any(item["check"] == "run" and not key.endswith(":unreadable") for key, item in items):
         urgent = "急ぎです。main のテストが通っていない製品があります。"
+    elif all(item["check"] in FLOW_CHECKS for _, item in items):
+        urgent = "急ぎではありません。直るまで、主な流れを何で確かめるかが分からないままです。"
     else:
         urgent = "急ぎではありません。直るまで、テストが走らないまま通る恐れがあります。"
     return done, "頼むこと: なし(エージェント側が訳を調べて直します)", urgent

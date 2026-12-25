@@ -23,7 +23,7 @@ setup() {
     export TEST_DUTY_LORD_REPORTS="$REPO/scripts/lord_reports.sh"
     export TEST_DUTY_TEMPLATE="$BASE/template.sh"
     export LORD_REPORTS_FILE="$BASE/queue/lord_reports.yaml"
-    unset SHOGUN_FACTORY_REGISTRY TEST_DUTY_PUBLIC_LIST
+    unset SHOGUN_FACTORY_REGISTRY TEST_DUTY_PUBLIC_LIST SHOGUN_MAIN_FLOW_EVIDENCE
     export FAKE_DATA="$BASE/data" FAKE_BASE="$BASE"
 
     printf 'features:\n  test_duty_watch: on\n' > "$BASE/config/settings.yaml"
@@ -49,6 +49,7 @@ case "$path" in
     */actions/runs/*/jobs\?*) kind=jobs ;;
     */actions/jobs/*/logs) kind=log; [ -n "$escape" ] || { echo "escape sequences" >&2; exit 1; } ;;
     */contents/scripts/ci/check-test-count.sh\?*) kind=script ;;
+    */compare/*) kind=compare ;;
     *) exit 9 ;;
 esac
 file="$FAKE_DATA/$project/$kind"
@@ -84,9 +85,36 @@ registry() {  # registry <factory product id>...; `tool` is always a product tha
         echo "projects:"
         for id in "$@"; do
             printf '  - id: %s\n    factory: true\n    remote: "https://github.com/o/%s.git"\n    default_branch: main\n' "$id" "$id"
+            printf '    main_flow_check: "none 2026-12-25 806c53ae"\n'
         done
         printf '  - id: tool\n    name: not a factory product\n'
     } > "$BASE/config/projects.yaml"
+    {
+        echo "products:"
+        for id in "$@"; do
+            printf '  %s: {value: none, read_at: 2026-12-25, commit: 806c53ae00000000000000000000000000000001, flow: f, watch: [], reason: r}\n' "$id"
+        done
+    } > "$BASE/config/main_flow_evidence.yaml"
+}
+
+flow_auto() {  # flow_auto <auto|manual>: the product app has a record with two watched files
+    sed -i "s/main_flow_check: \"none/main_flow_check: \"$1/" "$BASE/config/projects.yaml"
+    cat > "$BASE/config/main_flow_evidence.yaml" <<EOF
+products:
+  app:
+    value: $1
+    read_at: 2026-12-25
+    commit: 806c53ae00000000000000000000000000000001
+    flow: f
+    watch: [tests/flow_test.go, README.md]
+    tests: [TestFlow]
+    breaks: [{change: c, test: TestFlow, line: l}]
+    procedure: README.md, the mail arrives
+EOF
+    changed docs/other.md
+}
+changed() {  # changed <file>: what differs on main since the recorded commit
+    printf '{"status":"ahead","files":[{"filename":"%s"}]}' "$1" > "$BASE/data/app/compare"
 }
 
 runs_json() {  # runs_json <conclusion>
@@ -307,6 +335,73 @@ open_gaps() { python3 -c 'import json,sys; print(" ".join(sorted(json.load(open(
     [ "$status" -eq 1 ]
     [ "$(open_gaps)" = "(registry):registry:unreadable app:script" ]
     grep -q '製品の一覧を読めませんでした' "$BASE/notices"
+}
+
+@test "main flow: a product without the line or without the evidence is told once; nothing else is" {
+    sed -i '/main_flow_check/d' "$BASE/config/projects.yaml"
+    run "$TOOL"
+    [ "$status" -eq 0 ]
+    [ "$(open_gaps)" = "app:main_flow" ]   # nothing for `tool`, which is not a factory product
+    grep -q '主な流れを何で確かめるかの欄がありません' "$BASE/notices"
+    grep -q '主な流れを何で確かめるかが分からないままです' "$BASE/notices"
+    run "$TOOL"
+    [ "$(entries)" = "1" ]
+    [ "$(notices)" = "1" ]
+    [ "$(wc -l < "$BASE/calls" | tr -d ' ')" = "10" ]   # 5 a run: no call for the missing line
+
+    registry app
+    echo "products: {}" > "$BASE/config/main_flow_evidence.yaml"
+    run "$TOOL"
+    grep -q '"text": "主な流れを何で確かめるかの根拠がありません"' "$BASE/logs/test_duty_watch/state.json"
+    registry app
+    run "$TOOL"
+    [ "$(open_gaps)" = "" ]
+}
+
+@test "main flow: a line that differs from the evidence, and an evidence file that cannot be read" {
+    sed -i 's/"none 2026-12-25/"none 2026-12-24/' "$BASE/config/projects.yaml"
+    run "$TOOL"
+    [ "$status" -eq 0 ]
+    [ "$(open_gaps)" = "app:main_flow" ]
+    grep -q '食い違うか形が崩れています' "$BASE/notices"
+    echo ": [" > "$BASE/config/main_flow_evidence.yaml"
+    run "$TOOL"
+    [ "$status" -eq 1 ]
+    [ "$(open_gaps)" = "app:main_flow app:main_flow:unreadable" ]
+    grep -q '主な流れの根拠を読めませんでした' "$BASE/notices"
+}
+
+@test "main flow: a watched file that changed is told once, with one GET for the two files" {
+    flow_auto auto
+    run "$TOOL"
+    [ "$status" -eq 0 ]
+    [ "$(open_gaps)" = "" ]
+    [ "$(grep -c '/compare/' "$BASE/calls")" = "1" ]
+
+    changed tests/flow_test.go
+    run "$TOOL"
+    [ "$status" -eq 0 ]
+    [ "$(open_gaps)" = "app:stale" ]
+    grep -q '主な流れを通すテストの記録が古くなりました(読み直すまで、手で確かめる扱いです)' "$BASE/notices"
+    run "$TOOL"
+    [ "$(entries)" = "1" ]
+    [ "$(notices)" = "1" ]
+
+    changed docs/other.md
+    run "$TOOL"
+    [ "$(open_gaps)" = "" ]
+}
+
+@test "main flow: a manual record gets old too; a comparison that fails is unreadable and keeps what was known" {
+    flow_auto manual
+    changed README.md
+    run "$TOOL"
+    [ "$(open_gaps)" = "app:stale" ]
+    grep -q '確かめ方の記録が古くなりました(読み直しが要ります)' "$BASE/notices"
+    echo "gh: Server Error (HTTP 502)" > "$BASE/data/app/compare.fail"
+    run "$TOOL"
+    [ "$status" -eq 1 ]
+    [ "$(open_gaps)" = "app:stale app:stale:unreadable" ]
 }
 
 @test "a wrong argument is refused" {
