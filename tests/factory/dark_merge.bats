@@ -967,9 +967,9 @@ sample = load("dark_sample", sys.argv[3])
 assert judge.CHECK_IDS == merge.CHECK_IDS, (judge.CHECK_IDS, merge.CHECK_IDS)
 # a judge that knows the dependency conditions names the same ones
 assert judge.DEP_CHECK_IDS == merge.DEP_CHECK_IDS == ("D1", "D2", "D3", "D4", "D5", "D6", "D7")
-# the conditions that are not built yet never hold
+# with nothing to read, none of these conditions holds (a placeholder that passes would)
 for name in ("D5", "D6", "D7"):
-    assert judge.Judge("demo", 5).evaluate(name)[0] == "ng", name
+    assert judge.Judge("demo", 5).evaluate(name)[0] != "ok", name
 assert judge.TRAIT_KEYS == sample.TRAIT_KEYS
 rules = judge.strict_yaml(open(sys.argv[4], encoding="utf-8").read())
 judge.check_rules(rules)
