@@ -67,6 +67,8 @@ read -r ans || ans=""
 echo "sr answer=[$ans]" >>"$FAKE_LOG"
 echo
 [ "$ans" = y ] || { echo "aborted"; exit 1; }
+# a test may give the whole output of the install line (and its exit status)
+[ -n "$FAKE_SR_APPLY" ] && { printf '%s\n' "$FAKE_SR_APPLY"; exit "${FAKE_SR_RC:-0}"; }
 echo "RESULT: PASS"
 EOF
   chmod +x "$R"/scripts/factory/{preview-install,setup-key-boundary.sh,setup-reviewer.sh}
@@ -252,6 +254,125 @@ no_sudo_typed() { ! grep -q '^sudo ' "$LOG"; }
       *) echo "unexpected: $l"; return 1 ;;
     esac
   done
+}
+
+# ---------------------------------------------------------------- run: the reviewer line that calls the boundary script
+
+# the sitting with a different registry copy: setup-reviewer.sh calls setup-key-boundary.sh --add-project
+preview_nested() {
+  cat >"$PV" <<'EOF'
+preview-install  repo=X  root=(real paths)
+flow: setup-reviewer.sh asks 1 y; setup-key-boundary.sh --add-project peak-sim asks 1 more y (registry copy differs)
+  DIFFERS    review_leak_gate.py
+  DIFFERS    review-run.conf          [generated]
+  DIFFERS    projects.yaml            [registry]
+  not compared: the key file
+
+diffs: 3  files: review_leak_gate.py, review-run.conf, projects.yaml  scripts: setup-reviewer.sh, setup-key-boundary.sh  y-prompts: 2
+EOF
+}
+
+# the lines the real scripts print around the call, and their RESULT lines
+CALL='== 鍵の境界の script を呼ぶ: setup-key-boundary.sh --add-project peak-sim(以下はその出力)=='
+BACK='== 鍵の境界の script から戻った =='
+join_lines() { printf '%s\n' "$@"; }
+nested_ok() {
+  join_lines "$CALL" "OK 1 /etc/shogun-factory/projects.yaml" \
+    "== 合否の確かめ(元の利用者: u・何も変えぬ)==" "" "RESULT: PASS" "" \
+    "終わったら sudo -k を打つ(認証の記録を捨てる)。" "$BACK" "OK 0 /etc/shogun-factory/projects.yaml" \
+    "== 合否の確かめ(陣の利用者: u・何も変えぬ)==" "" "RESULT: PASS"
+}
+
+# prepare from the current preview, then run with the given output of the install line
+run_sr_apply() {
+  run "$IG" prepare "$EXP"
+  [ "$status" -eq 0 ]
+  : >"$LOG"
+  FAKE_SR_APPLY="$1" run bash -c "printf 'y\n' | '$IG' run '$EXP' --result '$RES'"
+}
+
+expect_install_line_stopped() {
+  [ "$status" -eq 2 ]
+  [[ "$output" == *"結果: 止まりました。"* ]]
+  [[ "$output" == *"× 据え付けの行  ← $1"* ]]
+  grep -q '^sudo -k$' "$LOG"
+}
+
+@test "nested: the two lines the tool looks for are the ones setup-reviewer.sh prints" {
+  grep -qF 'say "== 鍵の境界の script を呼ぶ: setup-key-boundary.sh --add-project $PROJECT(以下はその出力)=="' \
+    "$REPO_SRC/scripts/factory/setup-reviewer.sh"
+  grep -qF "say \"$BACK\"" "$REPO_SRC/scripts/factory/setup-reviewer.sh"
+}
+
+@test "nested (a): a PASS inside the call and one after it is done, exit 0" {
+  preview_nested
+  run_sr_apply "$(nested_ok)"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"結果: 済みました。"* ]]
+  [[ "$output" == *"○ 据え付けの行"* ]]
+}
+
+@test "nested (a2): the flow line that also swaps the token script is the same form" {
+  preview_nested
+  sed -i 's/(registry copy differs)$/(registry copy differs); the token script is swapped too (the installed one cannot read the peak-sim entry)/' "$PV"
+  run_sr_apply "$(nested_ok)"
+  [ "$status" -eq 0 ]
+}
+
+@test "nested (b): only one PASS when two are expected is stopped" {
+  preview_nested
+  run_sr_apply "$(join_lines "$CALL" "$BACK" "RESULT: PASS")"
+  expect_install_line_stopped "RESULT: PASS が 2 つでなく 1 個"
+  run_sr_apply "$(join_lines "$CALL" "RESULT: PASS" "$BACK")"
+  expect_install_line_stopped "RESULT: PASS が 2 つでなく 1 個"
+}
+
+@test "nested (c): three PASS lines are stopped" {
+  preview_nested
+  run_sr_apply "$(nested_ok; join_lines "RESULT: PASS")"
+  expect_install_line_stopped "RESULT: PASS が 2 つでなく 3 個"
+}
+
+@test "nested (d): a first PASS outside the two lines, or a wrong order, is stopped" {
+  preview_nested
+  order="RESULT: の行の並びが"
+  run_sr_apply "$(join_lines "RESULT: PASS" "$CALL" "$BACK" "RESULT: PASS")"
+  expect_install_line_stopped "$order"
+  run_sr_apply "$(join_lines "$CALL" "$BACK" "RESULT: PASS" "RESULT: PASS")"
+  expect_install_line_stopped "$order"
+  run_sr_apply "$(join_lines "$CALL" "RESULT: PASS" "RESULT: PASS" "$BACK")"
+  expect_install_line_stopped "$order"
+  run_sr_apply "$(join_lines "$BACK" "RESULT: PASS" "$CALL" "RESULT: PASS")"
+  expect_install_line_stopped "$order"
+  run_sr_apply "$(join_lines "RESULT: PASS" "RESULT: PASS")"
+  expect_install_line_stopped "$order"
+  run_sr_apply "$(join_lines "${CALL/peak-sim/other}" "RESULT: PASS" "$BACK" "RESULT: PASS")"
+  expect_install_line_stopped "$order"
+  # a third RESULT line of another kind, even as the last one
+  run_sr_apply "$(nested_ok; join_lines "RESULT: UNINSTALLED")"
+  expect_install_line_stopped "RESULT: PASS が 2 つでなく 2 個"
+}
+
+@test "nested (e): two PASS lines when the flow line does not say the boundary script is called are stopped" {
+  preview_reviewer
+  run_sr_apply "$(nested_ok)"
+  expect_install_line_stopped "RESULT: PASS が 1 つでなく 2 個"
+  # a flow line that only looks like the nested form is read as the one-PASS form
+  preview_nested
+  sed -i 's/asks 1 more y (registry copy differs)$/asks 1 more y (something else)/' "$PV"
+  run_sr_apply "$(nested_ok)"
+  expect_install_line_stopped "RESULT: PASS が 1 つでなく 2 個"
+}
+
+@test "nested (f): a RESULT: FAIL anywhere, or a non-zero exit, is stopped" {
+  preview_nested
+  bad="$(nested_ok)"
+  run_sr_apply "${bad/RESULT: PASS/RESULT: FAIL(1 件)}"
+  expect_install_line_stopped "RESULT: FAIL が出た"
+  run_sr_apply "$(nested_ok; join_lines "RESULT: FAIL(1 件)")"
+  expect_install_line_stopped "RESULT: FAIL が出た"
+  FAKE_SR_RC=1 run_sr_apply "$(nested_ok)"
+  expect_install_line_stopped "終了コードが 1"
 }
 
 # ---------------------------------------------------------------- run: stopping (no sudo typed)
