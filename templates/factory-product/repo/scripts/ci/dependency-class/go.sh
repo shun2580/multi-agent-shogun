@@ -341,6 +341,50 @@ def build_tools(image, side, candidates):
     return used
 
 
+def importable(folder, module):
+    """The import paths of the packages of a module that another module may import."""
+    for where, folders, files in os.walk(folder):
+        folders[:] = sorted(f for f in folders
+                            if f not in ("internal", "testdata", "vendor") and not f.startswith((".", "_")))
+        if not any(n.endswith(".go") and not n.endswith("_test.go") for n in files):
+            continue
+        inside = os.path.relpath(where, folder)
+        path = module if inside == "." else module + "/" + inside
+        if MODULE.fullmatch(path):
+            yield path
+
+
+def check_absence(image, side, builds, present):
+    """For a product without a module from outside: a build that imports a candidate works with the whole module
+    cache and fails with the cut one."""
+    first = builds[0]["packages"][0]
+    probe = os.path.join(side["dir"], first, "zz_dependency_class_probe.go")
+    need(not os.path.lexists(probe), "the probe file exists")
+    one = [dict(builds[0], packages=[first])]
+    tried = 0
+    try:
+        for name, folder in sorted(present.items()):
+            for package in importable(folder, name):
+                if tried == 5:
+                    break
+                tried += 1
+                with open(probe, "w", encoding="utf-8") as handle:
+                    handle.write('package main\n\nimport _ "%s"\n' % package)
+                try:
+                    build_product(image, side, one, "present", "cache-head")
+                except Failed:
+                    continue  # a command, or nothing for this system: another package
+                try:
+                    build_product(image, side, one, "absent", "cache-absent", modcache="cut")
+                except Failed:
+                    return
+                raise Stop("cannot_tell", "a build that imports a removed module did not fail")
+    finally:
+        if os.path.lexists(probe):
+            os.remove(probe)
+    raise Stop("cannot_tell", "nothing shows that the removal takes effect")
+
+
 def classify():
     lock, image, builds = read_declaration()
     need(isinstance(lock, str) and os.path.basename(lock) == "go.mod" and not lock.startswith("/")
@@ -467,6 +511,8 @@ def classify():
             pass
         else:
             raise Stop("cannot_tell", "a build without a module of the product did not fail")
+    else:
+        check_absence(image, sides["head"], builds, {n: present[n] for n in candidates if n in required["head"]})
     answer["controls"]["read"] = "ok"
 
     try:

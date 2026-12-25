@@ -155,6 +155,8 @@ if fake == "cut-fails" and build and modcache.endswith("/cut"):
     sys.exit(1)
 if fake == "broken-builds" and build and modcache.endswith("/broken"):
     env["GOMODCACHE"] = modcache[:-len("broken")] + "mod"
+if fake == "absent-builds" and build and "/out/absent/" in " ".join(command):
+    env["GOMODCACHE"] = modcache[:-len("cut")] + "mod"
 status = subprocess.run([os.environ["REAL_GO"]] + command[1:], env=env, cwd=options["--workdir"],
                         stdout=subprocess.PIPE if command[1] == "version" else None).stdout \
     if command[1] == "version" else \
@@ -438,6 +440,30 @@ assert eval(sys.argv[2]), calls
 @test "common: a build without a module of the product that does not fail spoils the reading control" {
     change testonly=v1.0.1
     export FAKE=broken-builds
+    classify
+    [ "$(verdict testonly)" = "owner cannot_tell" ]
+    [ "$(controls)" = "failed failed" ]
+}
+
+# A product whose executable holds no module from outside: the tests alone use lib and consts.
+without_modules() {
+    printf 'package main\n\nfunc main() { println("x") }\n' >"$P/cmd/x/main.go"
+    printf 'package p\n\nimport (\n\t_ "example.com/consts"\n\t_ "example.com/lib"\n)\n' >"$P/internal/p/q_test.go"
+}
+
+@test "common: a product without a module from outside proves the removal with an import of a candidate" {
+    without_modules
+    change testonly=v1.0.1
+    classify
+    [ "$(verdict testonly)" = "A -" ]
+    [ "$(controls)" = "ok ok" ]
+    calls 'sum("/out/absent/" in " ".join(c["command"]) for c in calls) == 1'
+}
+
+@test "common: an import of a removed module that still builds spoils the reading control" {
+    without_modules
+    change testonly=v1.0.1
+    export FAKE=absent-builds
     classify
     [ "$(verdict testonly)" = "owner cannot_tell" ]
     [ "$(controls)" = "failed failed" ]
