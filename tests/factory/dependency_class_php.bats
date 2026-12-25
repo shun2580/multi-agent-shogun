@@ -12,7 +12,7 @@ setup() {
     W="$T/world"
     export CALLS="$T/calls" PACKAGIST_DIR="$T/packagist" TMPDIR="$T/tmp"
     unset FAKE_READ FAKE_STAT FAKE_NEEDS FAKE_UNSTABLE FAKE_NO_RECORD FAKE_FAIL FAKE_SLEEP FAKE_SAY \
-        DEPENDENCY_CLASS_STEP_TIMEOUT
+        FAKE_LINK FAKE_DIRLINK FAKE_LATE DEPENDENCY_CLASS_STEP_TIMEOUT
     : >"$CALLS"
     mkdir -p "$T/stubs" "$TMPDIR" "$W" "$PACKAGIST_DIR"
     write_fake_docker
@@ -70,25 +70,49 @@ if offline:
             handle.write(str(time.time_ns()))
 with open(os.path.join(here, "composer.lock")) as handle:
     lock = json.load(handle)
+# looked at before a build without development packages removes them
+emptied = {v: offline and bool(os.environ.get(v)) and os.path.getsize(os.path.join(tree, os.environ[v])) == 0
+           for v in ("FAKE_LINK", "FAKE_DIRLINK", "FAKE_LATE")}
 installed = []
 for section in ("packages", "packages-dev"):
     for package in lock[section]:
         folder = os.path.join(here, "vendor", package["name"])
         if section == "packages-dev" and not dev:
-            shutil.rmtree(folder, ignore_errors=True)
+            if os.path.islink(folder):
+                os.unlink(folder)
+            else:
+                shutil.rmtree(folder, ignore_errors=True)
             continue
         installed.append([package["name"], package["version"]])
         if os.path.isdir(folder) or package.get("type") == "metapackage":
+            continue
+        if package.get("fake-link-to"):  # as a package of a "path" repository: the folder is a link into the tree
+            source = os.path.join(here, "packages", package["name"])
+            os.makedirs(source)
+            with open(os.path.join(source, "src.php"), "w") as handle:
+                handle.write(package["name"] + "\n")
+            os.makedirs(os.path.dirname(folder), exist_ok=True)
+            os.symlink(os.path.relpath(source, os.path.dirname(folder)), folder)
             continue
         os.makedirs(os.path.join(folder, "tests"))
         for name in package.get("fake-files", ["composer.json", "src.php", "tests/a.php"]):
             with open(os.path.join(folder, name), "w") as handle:
                 handle.write(package["name"] + " " + package["version"] + " " + name + "\n")
+        for name, target in package.get("fake-links", {}).items():
+            os.symlink(target, os.path.join(folder, name))
 with open(os.environ["CALLS"], "a") as handle:
     handle.write("installed " + " ".join(f"{n}={v}" for n, v in installed) + "\n")
 os.makedirs(os.path.join(here, "vendor", "composer"), exist_ok=True)
 with open(os.path.join(here, "vendor", "composer", "installed.json"), "w") as handle:
     json.dump(installed, handle)
+if offline:
+    # links of the product whose target depends on whether a file of the tree is empty
+    for variable, targets in (("FAKE_LINK", ("full", "empty")), ("FAKE_DIRLINK", ("../acme/lib", "../acme/inc"))):
+        if os.environ.get(variable):
+            os.symlink(targets[emptied[variable]], os.path.join(here, "vendor", "composer", variable.lower()))
+    # a build that writes everything and only then fails
+    if emptied["FAKE_LATE"]:
+        sys.exit(1)
 
 PY
     chmod +x "$T/stubs/docker"
@@ -410,4 +434,150 @@ controls() {
     run bash "$SCRIPT" "$W/request.json" "$T/answer.json"
     [ "$status" -ne 0 ]
     [ ! -e "$T/answer.json" ]
+}
+
+# metadata <package name> <python statement on "v", the versions of Packagist (the head version first)>
+metadata() {
+    python3 -c 'import json,sys
+d = json.load(open(sys.argv[1]))
+v = d["packages"][sys.argv[2]]
+exec(sys.argv[3])
+json.dump(d, open(sys.argv[1], "w"))' "$PACKAGIST_DIR/$1.json" "$1" "$2"
+}
+
+@test "common: the time of a version is the later one, also when its tag was moved after the first publication" {
+    metadata acme/dev 'v[0]["time"] = "2026-12-24T00:00:00+00:00"'
+    classify composer.lock acme/dev
+    [ "$status" -eq 0 ]
+    [ "$(classes)" = "acme/dev=A:" ]
+    [ "$(field 'p["acme/dev"]["published"]')" = "2026-12-24T00:00:00Z" ]
+}
+
+@test "common: a time that the minified metadata takes over from the entry before counts" {
+    # 1.0.1 has no "published-time" of its own: in the minified form it has the one of the entry before it
+    metadata acme/dev 'v.insert(0, dict(v[0], version="1.0.2", **{"published-time": "2026-12-24T00:00:00+00:00"}))
+del v[1]["published-time"]'
+    classify composer.lock acme/dev
+    [ "$status" -eq 0 ]
+    [ "$(field 'p["acme/dev"]["published"]')" = "2026-12-24T00:00:00Z" ]
+}
+
+@test "common: a url of the lock that Packagist does not publish is cannot_tell" {
+    cp "$W/head/composer.lock" "$T/head.lock"
+    local field n=0
+    for field in dist source; do
+        cp "$T/head.lock" "$W/head/composer.lock"
+        edit "$W/head/composer.lock" "d['packages-dev'][0]['$field']['url'] = 'https://elsewhere.example/x'"
+        classify composer.lock acme/dev
+        echo "field: $field"
+        [ "$status" -eq 0 ]
+        [ "$(classes)" = "acme/dev=owner:cannot_tell" ]
+        n=$((n + 1))
+    done
+    [ "$n" -eq 2 ]
+}
+
+@test "common: a link inside a candidate is not followed when the files are emptied" {
+    printf 'keep me\n' >"$T/outside"
+    edit "$W/repo/composer.lock" "d['packages-dev'][0]['fake-links'] = {'out': '$T/outside'}"
+    classify composer.lock acme/dev
+    [ "$status" -eq 0 ]
+    [ "$(cat "$T/outside")" = "keep me" ]
+    [ "$(classes)" = "acme/dev=A:" ]
+    [ "$(field 'p["acme/dev"]["emptied"]')" = "3" ]
+}
+
+@test "common: a link of the product that points elsewhere without the candidates is a different product" {
+    FAKE_LINK=vendor/acme/dev/src.php classify composer.lock acme/dev
+    [ "$status" -eq 0 ]
+    [ "$(classes)" = "acme/dev=owner:output_differs" ]
+    [ "$(field 'p["acme/dev"]["read"]')" = "0" ]
+}
+
+@test "common: a link to a folder in the product is compared as well" {
+    FAKE_DIRLINK=vendor/acme/dev/src.php classify composer.lock acme/dev
+    [ "$status" -eq 0 ]
+    [ "$(classes)" = "acme/dev=owner:output_differs" ]
+    [ "$(field 'p["acme/dev"]["read"]')" = "0" ]
+}
+
+@test "common: a part of the product that is a single file is compared" {
+    edit "$W/declaration.json" 'd["products"]["composer"]["files"] = ["src", "vendor/composer/size"]'
+    FAKE_STAT=vendor/acme/dev/src.php classify composer.lock acme/dev
+    [ "$status" -eq 0 ]
+    [ "$(classes)" = "acme/dev=owner:output_differs" ]
+}
+
+@test "common: a pattern of exclude leaves out whole paths only, not a part of a path" {
+    cp "$W/declaration.json" "$T/good.json"
+    local row pattern expected n=0
+    # the file of the product that differs is vendor/composer/size
+    for row in 'vendor/composer/size|A:' 'composer/size|owner:output_differs' \
+        'vendor/composer/si|owner:output_differs'; do
+        pattern=${row%%|*} expected=${row#*|}
+        cp "$T/good.json" "$W/declaration.json"
+        edit "$W/declaration.json" "d['products']['composer']['exclude'] = ['$pattern']"
+        FAKE_STAT=vendor/acme/dev/src.php classify composer.lock acme/dev
+        echo "exclude: $pattern"
+        [ "$status" -eq 0 ]
+        [ "$(classes)" = "acme/dev=$expected" ]
+        n=$((n + 1))
+    done
+    [ "$n" -eq 3 ]
+}
+
+@test "php: a candidate whose folder is a link has nothing to empty and is the owner's" {
+    edit "$W/repo/composer.lock" 'd["packages-dev"][0]["fake-link-to"] = True'
+    classify composer.lock acme/dev acme/tool
+    [ "$status" -eq 0 ]
+    [ "$(classes)" = "acme/dev=owner:nothing_removed acme/tool=A:" ]
+    [ "$(field 'p["acme/dev"]["emptied"]')" = "0" ]
+}
+
+@test "common: with no lock of the product there is nothing to build and nothing is class A" {
+    # "src" alone is there without any build, so only the lack of a build can stop this
+    edit "$W/declaration.json" 'd["locks"][0]["ships"] = "none"; d["products"]["composer"]["files"] = ["src"]'
+    classify composer.lock acme/dev
+    [ "$status" -eq 0 ]
+    [ "$(classes)" = "acme/dev=owner:cannot_tell" ]
+    [ "$(grep -c '^docker run' "$CALLS")" -eq 0 ]
+}
+
+@test "common: a product with a script for any event of an installation is the owner's" {
+    local event n=0
+    for event in pre-install-cmd post-install-cmd pre-autoload-dump post-autoload-dump pre-package-install \
+        post-package-install pre-package-uninstall post-package-uninstall pre-operations-exec \
+        pre-file-download post-file-download init command pre-command-run pre-pool-create; do
+        edit "$W/repo/composer.json" "d['scripts'] = {'$event': ['x']}"
+        classify composer.lock acme/dev
+        echo "event: $event"
+        [ "$status" -eq 0 ]
+        [ "$(classes)" = "acme/dev=owner:install_script" ]
+        n=$((n + 1))
+    done
+    [ "$n" -eq 15 ]
+}
+
+@test "php: a product that allows every plugin is the owner's when a plugin takes part" {
+    edit "$W/repo/composer.json" 'd["config"] = {"allow-plugins": True}'
+    edit "$W/repo/composer.lock" 'd["packages"][0]["type"] = "composer-plugin"'
+    classify composer.lock acme/dev
+    [ "$status" -eq 0 ]
+    [ "$(classes)" = "acme/dev=owner:plugin" ]
+}
+
+@test "php: a development plugin of a lock that ships all of it takes part in the build" {
+    edit "$W/declaration.json" 'd["locks"][1]["ships"] = "all"'
+    edit "$W/repo/fixtures/app/composer.json" 'd["config"] = {"allow-plugins": {"acme/lint": True}}'
+    edit "$W/repo/fixtures/app/composer.lock" 'd["packages-dev"][0]["type"] = "composer-plugin"'
+    classify composer.lock acme/dev
+    [ "$status" -eq 0 ]
+    [ "$(classes)" = "acme/dev=owner:plugin" ]
+}
+
+@test "common: a build that fails at its end without the candidates sends them to the owner" {
+    FAKE_LATE=vendor/acme/dev/src.php classify composer.lock acme/dev
+    [ "$status" -eq 0 ]
+    [ "$(classes)" = "acme/dev=owner:output_differs" ]
+    [ "$(field 'p["acme/dev"]["read"]')" = "0" ]
 }
