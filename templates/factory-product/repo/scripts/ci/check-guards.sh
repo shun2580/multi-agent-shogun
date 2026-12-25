@@ -403,7 +403,7 @@ def image_scan():
             def attempt():
                 with open(os.path.join(root, dockerfile), encoding="utf-8") as handle:
                     text = handle.read()
-                place, base, _ = checkout({}, {dockerfile: text + "# changed\n"})
+                place, base, _ = checkout({"made-up/compose.yaml": compose(old)}, {dockerfile: text + "# changed\n"})
                 return run(scan + ["--base=" + base], place, FINDINGS=built, **more)
             return attempt
 
@@ -598,6 +598,10 @@ def classifier():
          classified(project(lock(tool_name="unlisted")),
                     {"made-up/composer.lock": lock(tool="1.0.1", tool_name="unlisted")}), 0,
          "verdict=owner", "made-up/unlisted:owner:cannot_tell", needs="Composer", stand_in="curl")
+    undeclared = {"made-up-other/composer.json": '{"name": "made-up/other"}\n', "made-up-other/composer.lock": lock()}
+    case("an update of a lock that the declaration does not name is for the owner",
+         classified({**project(lock()), **undeclared}, {"made-up-other/composer.lock": lock(tool="1.0.1")}), 0,
+         "verdict=owner", "made-up/tool:owner:not_declared", needs="Composer", stand_in="docker")
     case("a change of no dependency file does not apply",
          classified({}, {"made-up/other.txt": "x\n"}), 0, "applies=False verdict=owner reasons=not_a_dependency_update",
          "outputs: applies=false verdict=owner")

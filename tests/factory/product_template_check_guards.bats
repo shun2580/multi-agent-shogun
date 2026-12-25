@@ -218,6 +218,14 @@ END
     red "classifier" "only the packages of the base lock are installed, and nothing of a new version is fetched or run"
 }
 
+@test "C7) classifier を壊す: 宣言に無い lock を、宣言に在る物として判じる" {
+    change scripts/ci/dependency-class/php.sh 'if not composer_lock(lock) or lock not in locks:' \
+        'locks.setdefault(lock, "prod")
+        if not composer_lock(lock):'
+    check
+    red "classifier" "an update of a lock that the declaration does not name is for the owner"
+}
+
 @test "C4) 読んだ記録が残らぬ file system(noatime の形): 黙って緑にも飛ばしにもせず、訳を出して落ちる" {
     # 代役の composer と下調べの読みの後で atime を戻す。noatime の mount で残る形と同じ
     change scripts/ci/check-guards.sh '    open(os.path.join(here, "composer.json")).read()
