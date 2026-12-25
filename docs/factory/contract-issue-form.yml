@@ -53,7 +53,7 @@ body:
     id: criteria
     attributes:
       label: criteria
-      description: 判定基準。合否を機械的に判定できる条件と検証方法。足軽のループの終了条件になる。verify は test / command / manual。各項に tests(受け持つテストの名の並び)か no_test_reason(テストを書かない理由の 1 行)のどちらか一方を必ず書く
+      description: 判定基準。合否を機械的に判定できる条件と検証方法。足軽のループの終了条件になる。verify は test / command / manual。各項に tests(受け持つテストの名の並び)か no_test_reason(テストを書かない理由の 1 行)のどちらか一方を必ず書く。主な流れのテストの基準には、製品が断るべき場面も含める(本陣の docs/factory-design.md の「主な流れの確かめ方」)
       render: yaml
       placeholder: |
         - id: C1
