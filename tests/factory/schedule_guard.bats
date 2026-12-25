@@ -71,10 +71,14 @@ teardown() {
             pgrep -f "$BASE" >/dev/null 2>&1 || break
             sleep 1
         done
-        # a test that failed half way leaves its loop: its arguments do not name $BASE, so wait for it by its number
-        for pid in ${LOOP_PID:-} ${STANDIN:-}; do
+        # a test that failed half way leaves its loops: wait for everything it started, whatever its name.
+        # The loop clears its stop file when it starts, so a stop written before that is lost: write it again each second.
+        for pid in $(jobs -p); do
             for _ in 1 2 3 4 5 6 7 8 9 10; do
-                case "$(ps -o stat= -p "$pid" 2>/dev/null)" in ''|Z*) break ;; esac; sleep 1
+                case "$(ps -o stat= -p "$pid" 2>/dev/null)" in ''|Z*) break ;; esac
+                printf 'stop\n' > "$BASE/state/guard_stop" 2>/dev/null || true
+                printf 'stop\n' > "$BASE/state/stop" 2>/dev/null || true
+                sleep 1
             done
         done
         rm -rf -- "${BASE:?}"
