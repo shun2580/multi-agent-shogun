@@ -87,7 +87,7 @@ cd ~/projects/multi-agent-shogun && printf '%s\n' '<sha256>  scripts/factory/ins
 | 2 | 5 つの正本の sha256 が期待と同じこと | 中身が変わった |
 | 3 | `preview-install` を打ち直し、終了コード 0・`STOP:` と `note:` の行が無い・`flow:` の行・終わりの 1 行・差が出る file が期待と同じこと | `y` の数が増えた・差の file が違う |
 
-揃えば、期待の file に書かれた行を打つ。**`y` の問いには殿が自分で答える**(script は `y` を打たず、`sudo` に何も流さぬ)。打つ前に「`y` は N 回のはず。N を超えて問われたら `n` を打て」を出す。打った後に `setup-key-boundary.sh --check` と `setup-reviewer.sh --check` を打ち、それぞれ `RESULT: PASS` が 1 つだけで `RESULT: FAIL` が無いことを数え、最後に必ず `sudo -k` を打つ(途中で止まっても打つ)。
+揃えば、期待の file に書かれた行を打つ。**`y` の問いには殿が自分で答える**(script は `y` を打たず、`sudo` に何も流さぬ)。打つ前に「`y` は N 回のはず。N を超えて問われたら `n` を打て」を出す。打った後に `setup-key-boundary.sh --check` と `setup-reviewer.sh --check` を打ち、最後に必ず `sudo -k` を打つ(途中で止まっても打つ)。合否は、据え付けの行と `--check` の 2 本のそれぞれで、終了コードが 0・`RESULT: FAIL` が無い・`RESULT: PASS` が決まった数、を全て満たす時だけ通る。`--check` の 2 本はどちらも 1 つだけ。据え付けの行も 1 つだけだが、`flow:` の行が `setup-reviewer.sh asks 1 y; setup-key-boundary.sh --add-project <id> asks 1 more y` の形(審の script が中で鍵の境界の script を呼び、その合否も出る)の時は 2 つで、1 つ目が「鍵の境界の script を呼ぶ」と「鍵の境界の script から戻った」の行の間、2 つ目が戻った後の最後の `RESULT:` の行であること。数か順が違えば止まる。
 
 終わりに「済みました」か「止まりました」と訳を平易な日本語で数行出し、同じ字と生の出力を結果の file に残す。既定の路は `.work/install-guided/last-run.txt`(追われぬ所。`--result <file>` で替えられる)。止まった時は、画面の字と結果の file を陣へ渡す。
 

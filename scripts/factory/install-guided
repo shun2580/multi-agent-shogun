@@ -20,7 +20,10 @@ Two forms:
         (c) preview-install, typed again, ends in the same line, names the same
             differing files, prints no STOP: line and no note: line.
       If all agree it types the one sudo line that EXPECT_FILE names, then the two
-      --check lines, counts RESULT: PASS in each, and types sudo -k. At the end it
+      --check lines, counts RESULT: PASS in each, and types sudo -k. Each call must
+      show exactly one RESULT: PASS, except the reviewer line whose flow: line says
+      it calls the boundary script: that one must show exactly two, the first between
+      the two lines setup-reviewer.sh prints around that call. At the end it
       says in plain words whether it finished or stopped, and keeps the same text
       and the raw output in a result file to hand over.
       --dry-run stops after (c) and types no sudo at all.
@@ -69,6 +72,14 @@ SHA_RE = re.compile(r"^([0-9a-f]{64})  (\S+)$")
 ID_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}$")
 SUMMARY_RE = re.compile(r"^diffs: (\d+)  files: (.*?)  scripts: (.*?)  y-prompts: (\d+)$")
 DEFAULT_RESULT = os.path.join(".work", "install-guided", "last-run.txt")
+# the flow: line of preview-install for the one sitting that prints two RESULT: PASS lines:
+# setup-reviewer.sh calls the boundary script, which prints a result of its own
+NESTED_FLOW_RE = re.compile(
+    r"setup-reviewer\.sh asks 1 y; setup-key-boundary\.sh --add-project ([A-Za-z0-9][A-Za-z0-9._-]*) asks 1 more y"
+    r" \(registry copy differs\)(; the token script is swapped too \(the installed one cannot read the \1 entry\))?")
+# the two lines setup-reviewer.sh prints around that call
+NESTED_CALL = "== 鍵の境界の script を呼ぶ: setup-key-boundary.sh --add-project %s(以下はその出力)=="
+NESTED_BACK = "== 鍵の境界の script から戻った =="
 SINGLE = ["format", "head", "tool_sha256", "kind", "add_project", "line", "y_prompts", "flow", "summary", "created"]
 
 
@@ -335,16 +346,33 @@ def stream(argv):
     return p.returncode, b"".join(chunks).decode("utf-8", "replace")
 
 
-def judge(text, rc):
-    """(passed, why). Passed = rc 0, exactly one RESULT: PASS, no RESULT: FAIL, and it is the last RESULT line."""
-    results = [l for l in text.splitlines() if "RESULT:" in l]
-    npass = sum(1 for l in results if "RESULT: PASS" in l)
+def nested_id(kind, flow):
+    """The product id when the sudo line calls the boundary script inside itself; None for any other form."""
+    m = NESTED_FLOW_RE.fullmatch(flow) if kind == "reviewer" else None
+    return m.group(1) if m else None
+
+
+def judge(text, rc, nested=None):
+    """(passed, why). Passed = rc 0, no RESULT: FAIL, exactly one RESULT: PASS and it is the last RESULT line.
+
+    With nested (the id from nested_id): exactly two RESULT lines, both PASS, the first between the
+    call and the return lines of the boundary script, the second after the return line.
+    """
+    lines = text.splitlines()
+    at = [i for i, l in enumerate(lines) if "RESULT:" in l]
+    npass = sum(1 for i in at if "RESULT: PASS" in lines[i])
+    want = 2 if nested else 1
     if rc != 0:
         return False, "終了コードが %d" % rc
-    if any("RESULT: FAIL" in l for l in results):
+    if any("RESULT: FAIL" in lines[i] for i in at):
         return False, "RESULT: FAIL が出た"
-    if npass != 1 or "RESULT: PASS" not in results[-1]:
-        return False, "RESULT: PASS が 1 つでなく %d 個" % npass
+    if npass != want or "RESULT: PASS" not in lines[at[-1]]:
+        return False, "RESULT: PASS が %d つでなく %d 個" % (want, npass)
+    if nested:
+        calls = [i for i, l in enumerate(lines) if l == NESTED_CALL % nested]
+        backs = [i for i, l in enumerate(lines) if l == NESTED_BACK]
+        if len(at) != 2 or len(calls) != 1 or len(backs) != 1 or not calls[0] < at[0] < backs[0] < at[1]:
+            return False, "RESULT: の行の並びが、決まった順(中の呼びの間に 1 つ、戻った後に 1 つ)と違う"
     return True, ""
 
 
@@ -441,7 +469,7 @@ def cmd_run(path, dry_run, result_path):
     try:
         rc, text = stream(exp["argv"])
         log.raw(text)
-        ok1, w1 = judge(text, rc)
+        ok1, w1 = judge(text, rc, nested_id(exp["kind"], exp["flow"]))
         outcome.append(("据え付けの行", ok1, w1))
         log.say()
         log.say("--- 打った後の確かめ(2 本) ---")
