@@ -4,6 +4,8 @@
 # docker is faked: the fake reads the lock file it is given and answers from a small advisory list in the shape of
 # "composer audit --format=json" and "npm audit --json". No network, no Docker.
 
+bats_require_minimum_version 1.5.0
+
 setup() {
     ROOT="$(cd "$BATS_TEST_DIRNAME/../.." && pwd)"
     PRODUCT="$ROOT/templates/factory-product/repo"
@@ -80,6 +82,8 @@ if how and word in json.dumps(lock):
                               "metadata": {"vulnerabilities": {"high": 0, "critical": 0}}}))
         sys.exit(1)
 
+    if how == "plain-only" and "--format=json" not in command:
+        sys.exit(2)
     if how == "unknown-list":  # a kind of finding that the script does not know
         print(json.dumps({"advisories": [], "abandoned": [], "filter": [], "new-kind": {"a/b": []}}))
         sys.exit(1)
@@ -330,7 +334,7 @@ silent_on() { [[ "$output" != *"$1"* ]]; }
 
 # ---- without a base ----
 
-@test "without --base one advisory fails as before, and the tool is called as before" {
+@test "without --base one advisory fails as before; the deciding call is the same and a second one lists" {
     composer_lock . acme/mail@1.0.0
     commit head
     for option in "" "--base=" "--base=0000000000000000000000000000000000000000"; do
@@ -338,7 +342,8 @@ silent_on() { [[ "$output" != *"$1"* ]]; }
         fails
         says "an advisory, or the audit could not be completed"
     done
-    ! grep -q -- '--format=json' "$CALLS"
+    [ "$(grep -cx 'composer audit --locked --no-interaction --no-plugins --no-scripts' "$CALLS")" -eq 3 ]
+    [ "$(grep -cx 'composer audit --locked --no-interaction --no-plugins --no-scripts --format=json' "$CALLS")" -eq 3 ]
 }
 
 # ---- what cannot be judged fails ----
@@ -501,6 +506,452 @@ silent_on() { [[ "$output" != *"$1"* ]]; }
             fails
         done
     done
+}
+
+# ---- the pairs: the line in the log and --report ----
+
+# pairs_are <python expression over d, the document of the one "advisory-pairs:" line>
+pairs_are() {
+    printf '%s\n' "$output" | python3 -c '
+import json
+import sys
+
+found = [line for line in sys.stdin.read().split("\n") if line.startswith("advisory-pairs: ")]
+assert len(found) == 1, "%d lines" % len(found)
+d = json.loads(found[0][len("advisory-pairs: "):])
+assert d["schema"] == 1 and sorted(d) == ["head", "refused", "schema"], d
+assert eval(sys.argv[1], {"d": d}), d
+' "$1"
+}
+
+# report_is <python expression over d, the document of the report file>
+report_is() {
+    python3 -c '
+import json
+import sys
+
+with open(sys.argv[1]) as handle:
+    d = json.load(handle)
+assert d["schema"] == 1 and sorted(d) == ["base", "head", "refused", "schema"], d
+assert eval(sys.argv[2], {"d": d}), d
+' "$BATS_TEST_TMPDIR/report.json" "$1"
+}
+
+product_line() { # <name>=(<value>): the line a product writes in its copy of the script
+    sed -i "s|^$1=()\$|$1=($2)|" "$W/scripts/ci/audit-dependencies.sh"
+    grep -qx "$1=($2)" "$W/scripts/ci/audit-dependencies.sh"
+}
+
+@test "adv: a run with no advisory prints one line with nothing in it" {
+    composer_lock . acme/safe@1.0.0
+    commit head
+    audit --report="$BATS_TEST_TMPDIR/report.json"
+    passes
+    pairs_are 'd["head"] == [] and d["refused"] == []'
+    report_is 'd["base"] == [] and d["head"] == [] and d["refused"] == []'
+}
+
+@test "adv: a repository with no manifest prints the line too" {
+    echo text >"$W/README.md"
+    commit head
+    audit
+    passes
+    pairs_are 'd["head"] == [] and d["refused"] == []'
+}
+
+@test "adv: --list prints no line" {
+    composer_lock . acme/safe@1.0.0
+    commit head
+    audit --list
+    passes
+    [ "$output" = "composer ." ]
+}
+
+@test "adv: the report has both sides, development advisories included, and the removed pair is gone at the head" {
+    composer_lock app acme/http@1.0.0 -- acme/mail@1.0.0
+    base=$(commit base)
+    composer_lock app acme/http@2.0.0 -- acme/mail@1.0.0
+    commit head
+    audit --base="$base" --report="$BATS_TEST_TMPDIR/report.json"
+    passes
+    report_is 'd["base"] == [["app/composer.lock", "acme/http", "PKSA-aaaa", "unknown", True], ["app/composer.lock", "acme/mail", "PKSA-bbbb", "unknown", True]]'
+    report_is 'd["head"] == [["app/composer.lock", "acme/mail", "PKSA-bbbb", "unknown", True]] and d["refused"] == []'
+    pairs_are 'd["head"] == [["app/composer.lock", "acme/mail", "PKSA-bbbb", "unknown", True]]'
+}
+
+@test "adv: an npm advisory below high is in the pairs, does not fail, and its removal is seen" {
+    npm_lock . node_modules/ms@1.0.0,dev
+    base=$(commit base)
+    audit
+    passes
+    pairs_are 'd["head"] == [["package-lock.json", "ms", "GHSA-mode-mode-mode", "moderate", False]] and d["refused"] == []'
+    npm_lock . node_modules/ms@2.0.0,dev
+    commit head
+    audit --base="$base" --report="$BATS_TEST_TMPDIR/report.json"
+    passes
+    report_is 'd["base"] == [["package-lock.json", "ms", "GHSA-mode-mode-mode", "moderate", False]] and d["head"] == []'
+}
+
+@test "adv: a high advisory of npm is marked as failing, with the last part of its address" {
+    npm_lock . node_modules/lodash@4.17.0,dev
+    commit head
+    audit
+    fails
+    pairs_are 'd["head"] == [["package-lock.json", "lodash", "GHSA-lode-lode-lode", "high", True]] and d["refused"] == []'
+}
+
+@test "adv: an audit that cannot be read is in refused, and the run fails with a base" {
+    composer_lock . acme/mail@1.0.0
+    base=$(commit base)
+    BREAK_TOOL="garbage:acme/mail" audit --base="$base"
+    fails
+    pairs_are 'd["refused"] != []'
+}
+
+@test "adv: without --base a list that cannot be read is in refused, and the tool still decides" {
+    composer_lock . acme/safe@1.0.0 acme/marker-head@1.0.0
+    commit head
+    BREAK_TOOL="unknown-list:marker-head" audit --report="$BATS_TEST_TMPDIR/report.json"
+    fails # the deciding call of this fake ends with 1 too
+    pairs_are 'd["refused"] != [] and d["head"] == []'
+    BREAK_TOOL="no-filter:marker-head" audit
+    passes # the deciding call passes: the check is the same as before
+    pairs_are 'd["refused"] != []'
+}
+
+@test "adv: a failed audit with an empty list is in refused" {
+    composer_lock . acme/safe@1.0.0 acme/marker-head@1.0.0
+    commit head
+    BREAK_TOOL="plain-only:marker-head" audit # the deciding call fails, the listing call answers with nothing
+    fails
+    pairs_are 'd["head"] == [] and d["refused"] == ["composer .: the audit failed without a finding"]'
+}
+
+@test "adv: an abandoned package is in refused" {
+    composer_lock . acme/old@1.0.0
+    commit head
+    audit
+    fails
+    pairs_are 'd["head"] == [] and d["refused"] == ["composer .: packages abandoned: acme/old"]'
+}
+
+@test "adv: a run that stops early says so in refused" {
+    composer_lock . acme/safe@1.0.0
+    commit head
+    audit --base=1111111111111111111111111111111111111111 --report="$BATS_TEST_TMPDIR/report.json"
+    fails
+    pairs_are 'd["head"] == [] and d["refused"] == ["the audit did not finish"]'
+    report_is 'd["refused"] == ["the audit did not finish"]'
+}
+
+@test "adv: a report path that is relative is taken from where the script was called" {
+    composer_lock . acme/safe@1.0.0
+    commit head
+    run env -C "$BATS_TEST_TMPDIR" bash "$W/scripts/ci/audit-dependencies.sh" --report=report.json
+    passes
+    report_is 'd["head"] == []'
+}
+
+@test "adv: an npm advisory that stays in one of two places is still in the pairs of the head" {
+    npm_lock . node_modules/lodash@4.17.0 node_modules/a@1.0.0 node_modules/a/node_modules/lodash@4.17.1
+    base=$(commit base)
+    npm_lock . node_modules/lodash@4.17.21 node_modules/a@1.0.0 node_modules/a/node_modules/lodash@4.17.1
+    commit head
+    audit --base="$base" --report="$BATS_TEST_TMPDIR/report.json"
+    passes
+    report_is 'd["base"] == d["head"] == [["package-lock.json", "lodash", "GHSA-lode-lode-lode", "high", True]]'
+}
+
+@test "adv: an npm advisory below high with no address or id is in refused, on either side" {
+    python3 - "$DB" <<'PY'
+import json
+import sys
+
+with open(sys.argv[1]) as handle:
+    database = json.load(handle)
+# the fake numbers the advisories of a package from 0, so this one has neither an address nor an id
+database["npm"]["nameless"] = [{"url": "", "range": "<2.0.0", "severity": "low"}]
+with open(sys.argv[1], "w") as handle:
+    json.dump(database, handle)
+PY
+    npm_lock . node_modules/nameless@1.0.0
+    base=$(commit base)
+    audit
+    passes
+    pairs_are 'd["head"] == [] and d["refused"] == ["npm .: an advisory below high has no name or id"]'
+    npm_lock . node_modules/nameless@2.0.0
+    commit head
+    audit --base="$base"
+    passes
+    pairs_are 'd["refused"] == ["npm .: an advisory of the base commit below high has no name or id"]'
+}
+
+# ---- DEVELOPMENT_NOT_FAILING ----
+
+@test "composer: a development package of a named lock file does not fail, and is in the pairs" {
+    composer_lock app -- acme/mail@1.0.0 acme/old@1.0.0
+    commit head
+    audit
+    fails
+    product_line DEVELOPMENT_NOT_FAILING app/composer.lock
+    audit --report="$BATS_TEST_TMPDIR/report.json"
+    passes
+    says "of development packages only, does not fail the check"
+    pairs_are 'd["head"] == [["app/composer.lock", "acme/mail", "PKSA-bbbb", "unknown", False]] and d["refused"] == []'
+}
+
+@test "composer: a production package of a named lock file still fails, without and with --base" {
+    composer_lock app acme/safe@1.0.0
+    base=$(commit base)
+    product_line DEVELOPMENT_NOT_FAILING app/composer.lock
+    composer_lock app acme/mail@1.0.0
+    commit head
+    audit
+    fails
+    pairs_are 'd["head"] == [["app/composer.lock", "acme/mail", "PKSA-bbbb", "unknown", True]]'
+    audit --base="$base"
+    fails
+    composer_lock app acme/old@1.0.0
+    commit head2
+    audit
+    fails
+    pairs_are 'd["refused"] == ["composer app: packages abandoned: acme/old"]'
+}
+
+@test "composer: another lock file than the named one still fails on its development packages" {
+    composer_lock . -- acme/mail@1.0.0
+    commit head
+    product_line DEVELOPMENT_NOT_FAILING app/composer.lock
+    audit
+    fails
+}
+
+@test "composer: with --base a new development advisory of a named lock file passes, one that becomes production fails" {
+    composer_lock app acme/safe@1.0.0
+    base=$(commit base)
+    product_line DEVELOPMENT_NOT_FAILING app/composer.lock
+    composer_lock app acme/safe@1.0.0 -- acme/mail@1.0.0
+    dev=$(commit dev)
+    audit --base="$base"
+    passes
+    composer_lock app acme/safe@1.0.0 acme/mail@1.0.0
+    commit production
+    audit --base="$dev"
+    fails
+    says "added by this change"
+}
+
+@test "npm: a development package of a named lock file does not fail, a production one does" {
+    npm_lock app node_modules/lodash@4.17.0,dev
+    base=$(commit base)
+    product_line DEVELOPMENT_NOT_FAILING app/package-lock.json
+    audit
+    passes
+    pairs_are 'd["head"] == [["app/package-lock.json", "lodash", "GHSA-lode-lode-lode", "high", False]]'
+    audit --base="$base"
+    passes
+    npm_lock app node_modules/lodash@4.17.0
+    commit production
+    audit
+    fails
+    audit --base="$base"
+    fails
+    says "added by this change"
+}
+
+# ---- UNLOCKED_TEST_DATA ----
+
+manifest() { # <path>: a manifest, or another tracked file, with no lock file beside it
+    mkdir -p "$W/$(dirname "$1")"
+    printf '{}\n' >"$W/$1"
+}
+
+@test "test data: only the manifests with no lock file under a named directory are left out, and they are counted" {
+    composer_lock . acme/safe@1.0.0
+    manifest tests/a/composer.json
+    manifest tests/b/deep/composer.json
+    manifest tests/c/package.json
+    manifest spec/composer.json
+    commit head
+    product_line UNLOCKED_TEST_DATA "tests spec"
+    audit
+    passes
+    says "audit-dependencies: not audited: 3 manifest(s) with no lock file under tests (UNLOCKED_TEST_DATA)"
+    says "audit-dependencies: not audited: 1 manifest(s) with no lock file under spec (UNLOCKED_TEST_DATA)"
+    pairs_are 'd["head"] == [] and d["refused"] == []'
+    run --separate-stderr bash "$W/scripts/ci/audit-dependencies.sh" --list
+    [ "$status" -eq 0 ]
+    [ "$output" = "composer ." ]
+    [[ "$stderr" == *"not audited: 3 manifest(s)"* ]]
+}
+
+@test "test data: a manifest with its lock file under a named directory is audited as before" {
+    manifest tests/a/composer.json
+    composer_lock tests/app acme/mail@1.0.0
+    npm_lock tests/web node_modules/lodash@4.17.0
+    commit head
+    product_line UNLOCKED_TEST_DATA tests
+    audit
+    fails
+    pairs_are 'sorted(row[:2] for row in d["head"]) == [["tests/app/composer.lock", "acme/mail"], ["tests/web/package-lock.json", "lodash"]]'
+    says "not audited: 1 manifest(s)"
+}
+
+@test "test data: a manifest with no lock file outside the named directories still fails" {
+    manifest tests/a/composer.json
+    manifest testsuite/composer.json
+    manifest app/package.json
+    commit head
+    product_line UNLOCKED_TEST_DATA tests
+    audit
+    fails
+    says "file=testsuite/composer.json::audit-dependencies: composer.lock is not tracked beside this file"
+    says "file=app/package.json::audit-dependencies: package-lock.json is not tracked beside this file"
+    says "2 manifest(s) cannot be audited"
+}
+
+@test "test data: go.mod and the files of other ecosystems are not left out" {
+    manifest tests/a/composer.json
+    fake_go
+    go_mod tests/go
+    commit head
+    product_line UNLOCKED_TEST_DATA tests
+    audit --list
+    passes
+    says "go tests/go"
+    manifest tests/ruby/Gemfile
+    commit head2
+    audit
+    fails
+    says "file=tests/ruby/Gemfile::audit-dependencies: no audit is set up for this kind of file"
+}
+
+@test "test data: an entry that is not a directory under the root, or leaves nothing out, fails" {
+    composer_lock locked acme/safe@1.0.0
+    manifest tests/a/composer.json
+    commit head
+    cp "$W/scripts/ci/audit-dependencies.sh" "$BATS_TEST_TMPDIR/script"
+    for bad in '""' . .. ./tests /tests tests/ tests/../tests tests//a; do
+        cp "$BATS_TEST_TMPDIR/script" "$W/scripts/ci/audit-dependencies.sh"
+        product_line UNLOCKED_TEST_DATA "$bad"
+        audit
+        echo "== $bad: $output"
+        fails
+        says "UNLOCKED_TEST_DATA: not a directory under the root"
+    done
+    for empty in nowhere locked tests/a/composer.json; do
+        cp "$BATS_TEST_TMPDIR/script" "$W/scripts/ci/audit-dependencies.sh"
+        product_line UNLOCKED_TEST_DATA "tests $empty"
+        audit
+        echo "== $empty: $output"
+        fails
+        says "UNLOCKED_TEST_DATA: no manifest without a lock file under '$empty'"
+        pairs_are 'd["refused"] == ["the audit did not finish"]'
+    done
+}
+
+# ---- go ----
+
+# The fake of dependency-class/go-advisories.sh: it reads <tree>/<lock> and answers one row per line
+# "// vuln <module> <id> <called: true|false>". A line "// broken" ends it with 1.
+fake_go() {
+    mkdir -p "$W/scripts/ci/dependency-class"
+    cat >"$W/scripts/ci/dependency-class/go-advisories.sh" <<'SH'
+#!/usr/bin/env bash
+echo "go $2" >>"$CALLS"
+! grep -qx '// broken' "$1/$2" || exit 1
+python3 - "$1" "$2" "$3" <<'PY'
+import json
+import os
+import sys
+
+tree, lock, out = sys.argv[1:]
+rows = []
+with open(os.path.join(tree, lock)) as handle:
+    for line in handle:
+        word = line.split()
+        if word[:2] == ["//", "vuln"]:
+            rows.append([lock, word[2], word[3], "unknown", word[4] == "true"])
+with open(out, "w") as handle:
+    json.dump({"schema": 1, "findings": rows}, handle)
+PY
+SH
+}
+
+go_mod() { # <directory> <line>...
+    mkdir -p "$W/$1"
+    printf '%s\n' "module example.invalid/t" "${@:2}" >"$W/$1/go.mod"
+}
+
+@test "go: go.mod is listed as a check" {
+    fake_go
+    go_mod tool
+    commit head
+    audit --list
+    passes
+    [ "$output" = "go tool" ]
+}
+
+@test "go: a called advisory fails, one that is not called is listed and passes" {
+    fake_go
+    go_mod . "// vuln example.invalid/a GO-1 false"
+    commit head
+    audit
+    passes
+    pairs_are 'd["head"] == [["go.mod", "example.invalid/a", "GO-1", "unknown", False]] and d["refused"] == []'
+    go_mod . "// vuln example.invalid/a GO-1 true"
+    commit head2
+    audit
+    fails
+    pairs_are 'd["head"] == [["go.mod", "example.invalid/a", "GO-1", "unknown", True]]'
+}
+
+@test "go: with --base the two sides are audited and only what becomes called is added" {
+    fake_go
+    go_mod . "// vuln example.invalid/a GO-1 false" "// vuln example.invalid/b GO-2 true"
+    base=$(commit base)
+    go_mod . "// vuln example.invalid/a GO-1 false"
+    commit head
+    audit --base="$base" --report="$BATS_TEST_TMPDIR/report.json"
+    passes
+    report_is 'len(d["base"]) == 2 and len(d["head"]) == 1 and d["refused"] == []'
+    go_mod . "// vuln example.invalid/a GO-1 true"
+    commit head2
+    audit --base="$base"
+    fails
+    says "added by this change"
+}
+
+@test "go: the head side is the tracked files as they are now, the base side the base commit" {
+    fake_go
+    go_mod .
+    base=$(commit base)
+    go_mod . "// vuln example.invalid/a GO-1 true" # not committed
+    audit --base="$base" --report="$BATS_TEST_TMPDIR/report.json"
+    fails
+    report_is 'd["base"] == [] and len(d["head"]) == 1'
+}
+
+@test "go: an audit that cannot be completed fails and is in refused, on either side" {
+    fake_go
+    go_mod . "// broken"
+    base=$(commit base)
+    audit
+    fails
+    pairs_are 'd["refused"] == ["go .: it cannot be audited"]'
+    go_mod .
+    commit head
+    audit --base="$base"
+    fails
+    pairs_are 'd["refused"] == ["go .: the base commit cannot be audited"]'
+}
+
+@test "go: without go-advisories.sh the check fails" {
+    go_mod .
+    commit head
+    audit
+    fails
+    pairs_are 'd["refused"] != []'
 }
 
 # ---- the workflow ----
