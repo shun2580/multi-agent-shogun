@@ -2567,6 +2567,28 @@ the summary job was skipped|runs[1]['conclusion'] = 'skipped'
 EOF
 }
 
+@test "skipped: a job of the dependencies of main that was skipped holds the merge, though another one is red only by the known advisory" {
+    local name red
+    while IFS='|' read -r name red; do
+        red_merge_world
+        audit_red "$BASE_SHA" "c/d:GHSA-2" "$red"
+        dm
+        expect 1 stopped "$name" || return 1
+        [[ "$(field reason)" == *"default branch"* ]] || { show "$name"; return 1; }
+        no_write "$name" || return 1
+    done <<'EOF'
+a second job of the dependencies|runs.append(dict(runs[2], id=704, name='dependencies (second)', conclusion='skipped'))
+a second run of the same start|runs.append(dict(runs[2], id=704, conclusion='skipped'))
+EOF
+}
+
+@test "skipped: another skipped job of main does not hold a merge that is red only by the known advisory" {
+    red_merge_world
+    audit_red "$BASE_SHA" "c/d:GHSA-2" "runs.append(dict(runs[4], id=704, name='workflows (actionlint and zizmor)'))"
+    dm
+    expect 0 merged || return 1
+}
+
 @test "red: a job of main that failed before and passed in its newest run does not hold the merge" {
     red_merge_world
     audit_red "$BASE_SHA" "c/d:GHSA-2" "runs.append(dict(runs[3], id=704, conclusion='failure', started_at='2026-01-01T00:00:00Z'))"
@@ -2637,6 +2659,14 @@ EOF
     ds watch demo
     [ "$status" -eq 1 ] || { show hung; return 1; }
     [[ "$output" == *"stop: the flag was cut"* ]] || { show hung; return 1; }
+}
+
+@test "skipped: after the merge, a job of the dependencies skipped beside a covered red one cuts the flag" {
+    watched_merge
+    audit_red "$MERGE_SHA" "c/d:GHSA-2" "runs.append(dict(runs[2], id=704, name='dependencies (second)', conclusion='skipped'))"
+    ds watch demo
+    [ "$status" -eq 1 ] || { show "a skipped job of the dependencies"; return 1; }
+    [ "$(stop_lines)" = 1 ] || { show "a skipped job of the dependencies"; return 1; }
 }
 
 @test "after: beside covered red, a job with no start long after the merge, or one that cannot be read, cuts the flag" {
