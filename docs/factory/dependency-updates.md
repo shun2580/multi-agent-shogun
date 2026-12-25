@@ -341,7 +341,7 @@ All of them hold, or the pull request goes the normal way to the owner. The cond
 | D6 fix | The fix conditions of 7.1 |
 | D7 main flow | The main-flow value of today is `auto` |
 
-The host of the registry, the source and the archive of each raised package is the same as before or on the fixed list, and no `scripts` or `repositories` field changes.
+A raised package comes from the same place as before, and nothing else in the lock or its version file changes than what the new versions bring (the form of 7.1; the judge refuses an unknown key).
 
 ### 7.4 A red main branch
 
