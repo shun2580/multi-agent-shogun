@@ -55,6 +55,7 @@ MANIFEST_KEYS = {
 VERSION = re.compile(r"(v?)([0-9]{1,9})\.([0-9]{1,9})\.([0-9]{1,9})")
 CONSTRAINT = re.compile(r"[0-9A-Za-z^~<>=*.|, -]{1,200}")
 GO_REQUIRE = re.compile(r'([^\s"`()]+)[ \t]+(v[^\s"`()]+)([ \t]*//.*)?')
+ORIGIN_KEYS = {"source": {"type", "url", "reference"}, "dist": {"type", "url", "reference", "shasum"}}
 
 
 class Stop(Exception):
@@ -190,6 +191,9 @@ def origin(item):
             continue
         if type(part) is not dict or type(part.get("url")) is not str:
             raise Stop("unreadable", "composer.lock: a source or dist has no url")
+        # composer also downloads from "mirrors": a key that is not known may name another place
+        if set(part) - ORIGIN_KEYS[key]:
+            raise Stop("source_changed", "composer.lock: %s: its %s has a key that is not known" % (clean(item["name"]), key))
         url = part["url"]
         if key == "dist":
             # only where the reference or the version stands as a whole part of the address
