@@ -31,6 +31,16 @@
 #                  as before. --emit and --check do not read it.
 #                  It also refuses a run: that prints in an order that differs between machines (a recursive grep, find, ...
 #                  that nothing sorts); the line drawn is written above check_order below. --emit and --check do not look.
+#                  It also asks every criterion, of any "verify" kind, which test holds it: exactly one of
+#                      tests: <non-empty list of the names of the tests that hold this criterion>
+#                      no_test_reason: <one line that says why no test is written for it>
+#                  and, for every criterion with "tests:", at least one item of the top-level "evidence:" list that names
+#                  the criterion id and holds "fails before the fix" (a fix: the new test alone, added to the code before
+#                  the fix, fails) or "fails when broken" (new work: a copy broken on purpose makes the test fail). One
+#                  item may name several ids one by one ("C4, C5"); a range ("C4 to C8") names none. A dependency contract
+#                  (standing_approval: <issue number>, without standing_for) is not asked for these: its criteria repeat
+#                  those of the standing contract word for word, which the tools that start and judge it compare, and a
+#                  contract that writes the key without being one is stopped there. --emit and --check do not look.
 # --emit          runs every "run" criterion in the current checkout (the head) and prints, for each, the block that goes
 #                  into the pull request body:
 #                      ```verify-output <id> head=<40 hex> base=<40 hex> exit=<code>
@@ -98,6 +108,7 @@ HEADER = re.compile(r"verify-output (\S+) head=([0-9a-f]{40}) base=([0-9a-f]{40}
 ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 KINDS = ("test", "command", "manual")
 RERUN_KEYS = ("run", "rerun", "rerun_reason", "mask", "timeout_minutes")
+PROOF_MARKS = ("fails before the fix", "fails when broken")
 
 
 def clean(text, limit=200):
@@ -960,6 +971,61 @@ def check_order(criteria):
             )
 
 
+# ------------------------------------------------------------------ the test that holds each criterion
+# Only --lint-contract reads this (a filed contract and an open pull request are never failed by it).
+def named_ids(text, ids):
+    """The criterion ids a text names one by one. An id that is part of a longer word (C1 in C10 or C1.2) or an end of
+    a range (C4 to C8, C4-C8, C4〜8) is not named."""
+    # "last" is an id as the right end of a range, where the mark of the range (dots, a dash) stands before it
+    last = "(?:%s)(?![A-Za-z0-9_-]|\\.[A-Za-z0-9_])" % "|".join(re.escape(i) for i in sorted(ids, key=len, reverse=True))
+    one = "(?<![A-Za-z0-9_.-])" + last
+    mark = "(?:-|~|\u2013|\u2014|\u301c|\uff5e|\\.\\.\\.?|\u2026)"
+    text = " ".join(text.split())
+    text = re.sub("%s(?: ?%s ?(?:%s|[0-9]+)| (?:to|through) %s)+" % (one, mark, last, one), " ", text)
+    return set(re.findall(one, text))
+
+
+def test_duty_problems(doc):
+    """One line for each thing a criterion lacks about the test that holds it."""
+    number = doc.get("standing_approval")
+    if type(number) is int and number >= 1 and "standing_for" not in doc:
+        return []
+    ids = [item["id"] for item in doc["criteria"]]
+    evidence = doc.get("evidence")
+    proven = set()
+    for text in evidence if isinstance(evidence, list) else []:
+        if isinstance(text, str) and any(mark in " ".join(text.split()) for mark in PROOF_MARKS):
+            proven |= named_ids(text, ids)
+    problems = []
+    for item in doc["criteria"]:
+        cid = item["id"]
+        if ("tests" in item) == ("no_test_reason" in item):
+            found = "both tests: and" if "tests" in item else "neither tests: nor"
+            problems.append("criterion %s: has %s no_test_reason: (write exactly one)" % (cid, found))
+        elif "tests" in item:
+            names = item["tests"]
+            if not isinstance(names, list) or not names or not all(isinstance(n, str) and n.strip() for n in names):
+                problems.append("criterion %s: tests: must be a non-empty list of non-empty test names" % cid)
+            if cid not in proven:
+                problems.append(
+                    'criterion %s: has tests:, so an item of the top-level evidence: list must name %s and hold "%s" or "%s"'
+                    % ((cid, cid) + PROOF_MARKS)
+                )
+        else:
+            reason = item["no_test_reason"]
+            if not isinstance(reason, str) or not reason.strip() or len(lines_of(reason.strip())) != 1:
+                problems.append("criterion %s: no_test_reason: must be one line of non-empty text" % cid)
+    return problems
+
+
+def report(problems):
+    """Prints one error line for each problem and exits 1."""
+    for problem in problems:
+        print("::error::%s: %s" % (NAME, clean(problem, 400)))
+        print("%s: %s" % (NAME, clean(problem, 400)), file=sys.stderr)
+    sys.exit(1)
+
+
 # ------------------------------------------------------------------ git
 def git(root, *args):
     done = subprocess.run(
@@ -1174,6 +1240,9 @@ def do_lint(args):
         check_order(criteria)
     except ValueError as error:
         fail(str(error))
+    problems = test_duty_problems(doc)
+    if problems:
+        report(problems)
     runs = sum(1 for e in criteria if e["run"] is not None)
     off = sum(1 for e in criteria if e["reason"] is not None)
     print("%s: the contract is readable: %d criteria, %d to rerun, %d marked rerun: false" % (NAME, len(criteria), runs, off))
@@ -1264,10 +1333,7 @@ def do_check(args):
         if block[1] != base:
             problems.append("criterion %s: the block is for base %s, not the merge base %s" % (entry["id"], block[1][:12], base[:12]))
     if problems:
-        for problem in problems:
-            print("::error::%s: %s" % (NAME, clean(problem, 400)))
-            print("%s: %s" % (NAME, clean(problem, 400)), file=sys.stderr)
-        sys.exit(1)
+        report(problems)
     if not runs:
         print("::notice::%s: the contract has no criterion to rerun" % NAME)
         return

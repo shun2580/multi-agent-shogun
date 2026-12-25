@@ -163,8 +163,8 @@ PY
 # The summary section a contract body must begin with (7 lines: heading, blank, 4 items, blank).
 SUMMARY_CONTRACT=$'## 判断のための要約\n\n- **何を変えるか**: 小さな機能を一つ足す。\n- **なぜ**: 使う人が増えたため。\n- **気にすべき点**: 本番には出ない。守りにも個人情報にも触れず、費用も増えない。\n- **直す対象**: なし\n\n'
 
-# The criteria list of a valid contract: a command criterion that carries 'run:'.
-CRITERIA_OK=$'criteria:\n  - id: C1\n    rule: The script prints ok.\n    verify: command\n    run: echo ok'
+# The criteria list of a valid contract: a command criterion that carries 'run:' and says why no test holds it.
+CRITERIA_OK=$'criteria:\n  - id: C1\n    rule: The script prints ok.\n    verify: command\n    run: echo ok\n    no_test_reason: the command is the check'
 
 # yaml_block <the value of fixes_pr> — the one yaml block a contract body has
 yaml_block() {
@@ -662,7 +662,7 @@ criteria_refused() {
 }
 
 @test "rerun: a redirect and a comparison in run: are not read as a placeholder" {
-    { printf '%s' "$SUMMARY_CONTRACT"; printf '## 詳細\n\n```yaml\nid: ctr_5\nproduct: demo\nfixes_pr: []\ncriteria:\n  - id: C1\n    rule: x\n    verify: command\n    run: |\n      sort < in.txt > out.txt\n      [ 1 < 2 ] && echo "a<b && c>d"\n```\n'; } > "$BASE/body.md"
+    { printf '%s' "$SUMMARY_CONTRACT"; printf '## 詳細\n\n```yaml\nid: ctr_5\nproduct: demo\nfixes_pr: []\ncriteria:\n  - id: C1\n    rule: x\n    verify: command\n    run: |\n      sort < in.txt > out.txt\n      [ 1 < 2 ] && echo "a<b && c>d"\n    no_test_reason: the command is the check\n```\n'; } > "$BASE/body.md"
     edit_issue
     [ "$status" -eq 0 ]
 }
@@ -672,8 +672,14 @@ criteria_refused() {
         "criterion C1: run: prints in an order that differs between machines (a recursive grep): grep -rn x internal cmd"
 }
 
+@test "rerun: a criterion that says nothing about its test is refused, nothing is written and approved stays" {
+    criteria_refused $'criteria:\n  - id: C1\n    rule: x\n    verify: test' "criterion C1: has neither tests: nor no_test_reason:"
+    criteria_refused $'criteria:\n  - id: C1\n    rule: x\n    verify: test\n    tests: [TestX]' \
+        "criterion C1: has tests:, so an item of the top-level evidence: list must name C1"
+}
+
 @test "rerun: a command criterion with rerun: false and a reason is written" {
-    { printf '%s' "$SUMMARY_CONTRACT"; printf '## 詳細\n\n```yaml\nid: ctr_5\nproduct: demo\nfixes_pr: []\ncriteria:\n  - id: C1\n    rule: x\n    verify: command\n    rerun: false\n    rerun_reason: it reads the CI run itself\n```\n'; } > "$BASE/body.md"
+    { printf '%s' "$SUMMARY_CONTRACT"; printf '## 詳細\n\n```yaml\nid: ctr_5\nproduct: demo\nfixes_pr: []\ncriteria:\n  - id: C1\n    rule: x\n    verify: command\n    rerun: false\n    rerun_reason: it reads the CI run itself\n    no_test_reason: the command is the check\n```\n'; } > "$BASE/body.md"
     edit_issue
     [ "$status" -eq 0 ]
     [ "$(stored 'p["body"]')" = "$(cat "$BASE/body.md")" ]

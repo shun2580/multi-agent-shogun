@@ -45,14 +45,17 @@ rv() {
     (cd "$R" && GITHUB_TOKEN=secret-token-value GH_TOKEN=secret-token-value bash "$SCRIPT" "$@")
 }
 
-# contract <run text>: a contract with one rerun criterion C1 (the text is indented under "run: |-") and a test criterion C2
+# contract <run text>: a contract with one rerun criterion C1 (the text is indented under "run: |-") and a test criterion C2.
+# C1 says why no test holds it; C2 names its test, and evidence: (written before criteria:, so that a test can append
+# criteria) shows that the test can fail.
 contract() {
     {
-        printf 'id: ctr_1\ncriteria:\n  - id: C1\n    rule: x\n    verify: command\n'
+        printf 'id: ctr_1\nevidence:\n  - "C2: TestY fails when broken"\ncriteria:\n  - id: C1\n    rule: x\n    verify: command\n'
+        printf '    no_test_reason: the command is the check\n'
         [ -z "${EXTRA:-}" ] || printf '%s\n' "$EXTRA"
         printf '    run: |-\n'
         printf '%s\n' "$1" | sed 's/^/      /'
-        printf '  - id: C2\n    rule: y\n    verify: test\n'
+        printf '  - id: C2\n    rule: y\n    verify: test\n    tests: [TestY]\n'
     } >"$C"
 }
 
@@ -902,4 +905,173 @@ HERE'
     [[ "$output" == *"ok: 1 criterion(s) rerun"* ]]
     run rv --lint-contract "$C"
     [ "$status" -eq 1 ]
+}
+
+# ── the test that holds each criterion ─────────────────────────────────
+
+# duty <yaml of the fields of C1 (4 spaces)> [yaml text put before criteria:]: a contract with one test criterion C1
+duty() {
+    {
+        printf 'id: ctr_1\n'
+        [ -z "${2:-}" ] || printf '%s\n' "$2"
+        printf 'criteria:\n  - id: C1\n    rule: x\n    verify: test\n'
+        [ -z "$1" ] || printf '%s\n' "$1"
+    } >"$C"
+}
+
+# duty_refused <text expected in the message>: exit 1 with exactly one error line
+duty_refused() {
+    run rv --lint-contract "$C"
+    echo "$output"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"$1"* ]]
+    [ "$(printf '%s\n' "$output" | grep -c '^::error::')" -eq 1 ]
+}
+
+duty_accepted() {
+    run rv --lint-contract "$C"
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"the contract is readable"* ]]
+}
+
+PROOF=$'evidence:\n  - "C1: TestX fails before the fix"'
+NO_PROOF='criterion C1: has tests:, so an item of the top-level evidence: list must name C1 and hold "fails before the fix" or "fails when broken"'
+
+@test "40) a criterion needs exactly one of tests: and no_test_reason:, whatever its verify kind" {
+    duty ''
+    duty_refused "criterion C1: has neither tests: nor no_test_reason: (write exactly one)"
+    duty $'    tests: [TestX]\n    no_test_reason: docs only' "$PROOF"
+    duty_refused "criterion C1: has both tests: and no_test_reason: (write exactly one)"
+    duty ''
+    sed -i 's/verify: test/verify: manual/' "$C"
+    duty_refused "criterion C1: has neither tests: nor no_test_reason:"
+    duty '    run: echo x'
+    sed -i 's/verify: test/verify: command/' "$C"
+    duty_refused "criterion C1: has neither tests: nor no_test_reason:"
+    duty '    no_test_reason: docs only'
+    duty_accepted
+    duty '    tests: [TestX, "the page opens"]' "$PROOF"
+    duty_accepted
+}
+
+@test "41) tests: must be a non-empty list of names, no_test_reason: one non-empty line" {
+    local bad
+    for bad in ' []' '' ' TestX' ' [""]' ' ["  "]' ' [1]' ' [TestX, null]' ' {a: b}'; do
+        duty "    tests:$bad" "$PROOF"
+        echo "tests:$bad"
+        duty_refused "criterion C1: tests: must be a non-empty list of non-empty test names"
+    done
+    for bad in ' ""' ' "  "' '' ' 1' ' false' ' [docs only]' $' |\n      one\n      two'; do
+        duty "    no_test_reason:$bad"
+        echo "no_test_reason:$bad"
+        duty_refused "criterion C1: no_test_reason: must be one line of non-empty text"
+    done
+    duty $'    no_test_reason: |\n      docs only'
+    duty_accepted
+}
+
+@test "42) a criterion with tests: needs an item of evidence: that names it and holds one of the two marks" {
+    local evidence
+    for evidence in \
+        '' \
+        'evidence: [the output of the tests]' \
+        $'evidence:\n  - "C1: TestX passes"' \
+        $'evidence:\n  - "TestX fails when broken"' \
+        $'evidence:\n  - "C1: TestX passes"\n  - "the new test fails before the fix"' \
+        $'evidence:\n  - "C10: TestX fails when broken"' \
+        $'evidence:\n  - "C1.2 and XC1 and C1-a: TestX fails when broken"' \
+        $'evidence:\n  - C1: TestX fails when broken' \
+        'evidence: "C1: TestX fails when broken"'; do
+        duty '    tests: [TestX]' "$evidence"
+        echo "evidence: $evidence"
+        duty_refused "$NO_PROOF"
+    done
+    for evidence in \
+        "$PROOF" \
+        $'evidence:\n  - "C1: TestX fails when broken"' \
+        $'evidence:\n  - "A broken copy: TestX fails when broken (C1)."' \
+        $'evidence:\n  - "C9, C1: TestX fails when broken"' \
+        $'evidence:\n  - |-\n    For C1: the new test alone fails\n    before the fix, with the line it printed.' \
+        $'evidence:\n  - "C1のテスト: TestX fails when broken"'; do
+        duty '    tests: [TestX]' "$evidence"
+        echo "evidence: $evidence"
+        duty_accepted
+    done
+    # no proof is asked for a criterion without a test
+    duty '    no_test_reason: docs only' 'evidence: []'
+    duty_accepted
+}
+
+@test "43) a range of criteria in evidence: names none of them, a list names each" {
+    local range
+    for range in 'C1 to C3' 'C1 through C3' 'C1-C3' 'C1 - C3' 'C1〜C3' 'C1～C3' 'C1–C3' 'C1~C3' 'C1...C3' 'C1〜3'; do
+        {
+            printf 'id: ctr_1\nevidence:\n  - "%s: fails when broken"\ncriteria:\n' "$range"
+            printf '  - {id: %s, rule: x, verify: test, tests: [TestX]}\n' C1 C2 C3
+        } >"$C"
+        run rv --lint-contract "$C"
+        echo "$range: $output"
+        [ "$status" -eq 1 ]
+        [ "$(printf '%s\n' "$output" | grep -c '^::error::.*has tests:')" -eq 3 ]
+    done
+    sed -i 's/"C1〜3: /"C1, C2, C3: /' "$C"
+    duty_accepted
+}
+
+@test "44) the lint names every criterion that lacks something, one line each" {
+    {
+        printf 'id: ctr_1\ncriteria:\n'
+        printf '  - {id: C1, rule: x, verify: test}\n'
+        printf '  - {id: C2, rule: x, verify: test, tests: []}\n'
+        printf '  - {id: C3, rule: x, verify: test, no_test_reason: docs only}\n'
+    } >"$C"
+    run rv --lint-contract "$C"
+    echo "$output"
+    [ "$status" -eq 1 ]
+    [ "$(printf '%s\n' "$output" | grep -c '^::error::')" -eq 3 ]
+    [[ "$output" == *"criterion C1: has neither"* ]]
+    [[ "$output" == *"criterion C2: tests: must be"* ]]
+    [[ "$output" == *"criterion C2: has tests:, so"* ]]
+    [[ "$output" != *"criterion C3"* ]]
+}
+
+@test "45) a dependency contract that names a standing approval is not asked; the standing contract itself is" {
+    # its criteria are those of the standing contract word for word, which may have been approved without the fields
+    duty '' 'standing_approval: 100'
+    duty_accepted
+    sed -i 's/^id: ctr_1$/id: ctr_<issue number>/' "$C"
+    duty_accepted
+    duty '' 'standing_for: deps_only'
+    duty_refused "criterion C1: has neither"
+    # both keys, or a value that is not an issue number, do not take the contract out of the check
+    local head
+    for head in $'standing_for: deps_only\nstanding_approval: 100' 'standing_approval: "100"' 'standing_approval: true' \
+        'standing_approval: 0' 'standing_approval:' 'standing_approval: [100]'; do
+        duty '' "$head"
+        echo "$head"
+        duty_refused "criterion C1: has neither"
+    done
+}
+
+@test "46) a placeholder left in tests: or no_test_reason: is refused" {
+    duty '    tests: [<test name>]' "$PROOF"
+    lint_refuses "criteria[C1].tests[1] still holds the placeholder <test name>"
+    duty '    no_test_reason: <reason>'
+    lint_refuses "criteria[C1].no_test_reason still holds the placeholder <reason>"
+}
+
+@test "47) --emit and --check do not ask for tests: or no_test_reason:, the lint does" {
+    printf 'id: ctr_1\ncriteria:\n  - {id: C1, rule: x, verify: command, run: echo ok}\n  - {id: C2, rule: y, verify: test}\n' >"$C"
+    emit
+    mkbody
+    mkjson
+    run rv --check --contract-json "$JSON"
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"ok: 1 criterion(s) rerun"* ]]
+    run rv --lint-contract "$C"
+    echo "$output"
+    [ "$status" -eq 1 ]
+    [ "$(printf '%s\n' "$output" | grep -c '^::error::.*has neither')" -eq 2 ]
 }

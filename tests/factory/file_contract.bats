@@ -96,8 +96,8 @@ teardown() {
 SUMMARY_CONTRACT=$'## 判断のための要約\n\n- **何を変えるか**: 小さな機能を一つ足す。\n- **なぜ**: 使う人が増えたため。\n- **気にすべき点**: 本番には出ない。守りにも個人情報にも触れず、費用も増えない。\n- **直す対象**: なし\n\n'
 SUMMARY_LINES=7
 
-# The criteria list of a valid contract: a command criterion that carries 'run:'.
-CRITERIA_OK=$'criteria:\n  - id: C1\n    rule: The script prints ok.\n    verify: command\n    run: echo ok'
+# The criteria list of a valid contract: a command criterion that carries 'run:' and says why no test holds it.
+CRITERIA_OK=$'criteria:\n  - id: C1\n    rule: The script prints ok.\n    verify: command\n    run: echo ok\n    no_test_reason: the command is the check'
 
 # body <id line> [extra line] — write the body file: the summary section, then the contract.
 # The yaml block ends with $FIXES_LINE (default 'fixes_pr: []'; set it to an empty string to leave the key out)
@@ -481,7 +481,7 @@ criteria_refused() {
 }
 
 @test "rerun: angle brackets that are not a placeholder (a redirect, a comparison) are filed" {
-    CRITERIA_TEXT=$'criteria:\n  - id: C1\n    rule: x\n    verify: command\n    run: |\n      sort < in.txt > out.txt\n      [ 1 < 2 ] && echo "a<b && c>d"' \
+    CRITERIA_TEXT=$'criteria:\n  - id: C1\n    rule: x\n    verify: command\n    run: |\n      sort < in.txt > out.txt\n      [ 1 < 2 ] && echo "a<b && c>d"\n    no_test_reason: the command is the check' \
         body 'id: ctr_<issue number>'
     file_it
     [ "$status" -eq 0 ]
@@ -493,7 +493,7 @@ criteria_refused() {
 }
 
 @test "rerun: a command criterion with rerun: false and a reason is filed" {
-    CRITERIA_TEXT=$'criteria:\n  - id: C1\n    rule: x\n    verify: command\n    rerun: false\n    rerun_reason: it reads the CI run itself' \
+    CRITERIA_TEXT=$'criteria:\n  - id: C1\n    rule: x\n    verify: command\n    rerun: false\n    rerun_reason: it reads the CI run itself\n    no_test_reason: the command is the check' \
         body 'id: ctr_<issue number>'
     file_it
     [ "$status" -eq 0 ]
@@ -501,10 +501,23 @@ criteria_refused() {
 }
 
 @test "rerun: criteria of the kinds test and manual need no run and are filed" {
-    CRITERIA_TEXT=$'criteria:\n  - id: C1\n    rule: x\n    verify: test\n  - id: C2\n    rule: y\n    verify: manual' \
+    CRITERIA_TEXT=$'criteria:\n  - id: C1\n    rule: x\n    verify: test\n    tests: [TestX]\n  - id: C2\n    rule: y\n    verify: manual\n    no_test_reason: a person looks at it\nevidence:\n  - "C1: TestX fails before the fix"' \
         body 'id: ctr_<issue number>'
     file_it
     [ "$status" -eq 0 ]
+}
+
+@test "rerun: a criterion that says nothing about its test creates nothing, and every criterion is named" {
+    CRITERIA_TEXT=$'criteria:\n  - id: C1\n    rule: x\n    verify: test\n  - id: C2\n    rule: y\n    verify: test\n  - id: C3\n    rule: x\n    verify: test\n  - id: C4\n    rule: y\n    verify: test\n  - id: C5\n    rule: x\n    verify: test\n    tests: [TestX]' \
+        body 'id: ctr_<issue number>'
+    file_it
+    nothing_sent "the criteria of the contract are not valid for rerun-verify"
+    local cid
+    for cid in C1 C2 C3 C4; do
+        [[ "$stderr" == *"criterion $cid: has neither tests: nor no_test_reason:"* ]]
+    done
+    # the last line is not cut off
+    [[ "$stderr" == *"criterion C5: has tests:, so an item of the top-level evidence: list must name C5 and hold \"fails before the fix\" or \"fails when broken\""* ]]
 }
 
 @test "rerun: the leak gate speaks before the check of the criteria" {

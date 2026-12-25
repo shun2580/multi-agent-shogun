@@ -196,7 +196,8 @@ checks it: the one yaml block must have the list 'fixes_pr' (distinct positive i
 if not, nothing is written (the 'approved' label stays too). Its criteria must also
 pass 'rerun-verify.sh --lint-contract' of the product template (the same check as
 scripts/factory/file-contract), with --filed: the id must be a filed ctr_<number> and no value may still hold a
-placeholder such as <...> or <BLOB ID>; if not, nothing is written, the 'approved' label stays too.
+placeholder such as <...> or <BLOB ID>; every criterion must say which test holds it (see the head
+of that script); if not, nothing is written, the 'approved' label stays too.
 
 Nothing is written unless all of the following hold; anything that cannot be
 read or judged stops here (fail-closed):
@@ -567,7 +568,8 @@ def check_rerun_fields(body_file):
     except (OSError, subprocess.TimeoutExpired) as error:
         raise Stop("the check of the rerun fields cannot run: %s" % type(error).__name__)
     if result.returncode != 0:
-        detail = one_line(result.stderr.decode("utf-8", "replace")) or "exit %d" % result.returncode
+        # the check writes one line for each thing a criterion lacks: keep them all
+        detail = one_line(result.stderr.decode("utf-8", "replace"), 3000) or "exit %d" % result.returncode
         raise Stop("the criteria of the contract are not valid for rerun-verify: %s" % detail)
 
 
