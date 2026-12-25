@@ -2,7 +2,7 @@
 """Test double of gh-factory for dark_judge.bats. Copied next to the tool copy as 'gh-factory'.
 
 Serves <root>/fake/github.json and appends every call to <root>/fake/calls.log.
-Only a GET and the one fixed query are answered; anything else is exit 64.
+Only a GET (a job log with --allow-escape-sequences) and the fixed queries are answered; anything else is exit 64.
 
 An answer: {"body": ...} and optionally "raw" (body text as it is), "next" (a
 next page is announced), "endless" (every later page repeats this one), "exit"
@@ -37,6 +37,11 @@ with open(os.path.join(FAKE, "github.json"), encoding="utf-8") as handle:
 rest = arguments[1:]
 if len(rest) == 5 and rest[:4] == ["api", "--include", "--method", "GET"]:
     key = rest[4]
+    if key.endswith("/logs"):
+        stop(1, "a log is not printed without --allow-escape-sequences")
+elif len(rest) == 6 and rest[:5] == ["api", "--include", "--method", "GET", "--allow-escape-sequences"] \
+        and rest[5].endswith("/logs"):
+    key = rest[5]
 elif rest[:3] == ["api", "--include", "graphql"] and rest[3:] == [
         "-f", "query=" + QUERY, "-f", "owner=example-owner", "-f", "repo=demo-app", "-F", "number=7"]:
     key = "graphql"
