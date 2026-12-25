@@ -397,6 +397,7 @@ Narrower than the owner's words, on purpose:
 8. Go: a repository that holds anything named `go.work` (a file, a link or a directory), at any depth, goes to the owner (`not_declared`): the builds are made with `GOWORK=off`, so a module that a product ships through its workspace would be read as left out.
 9. A lock file over 1 MB is not returned by the read of GitHub that the judge uses, so its pull request goes to the owner.
 10. Composer and npm: when the finished product holds a link whose end, followed to the last step, is not one of the things in the same list of the finished product (left out by the declaration, outside the list or the tree, missing, or an absolute path), every candidate is `cannot_tell` and goes to the owner. A link to a package would keep its text when the package is emptied and would be read as no difference.
+11. Go: the audit of weaknesses looks only at the files that are built for linux/amd64 with no build tag. An advisory of a module that only code behind another operating system or a build tag uses (a test behind one, for example) is not listed.
 
 **When a pull request goes to the owner, the reason code of the CI line or of the judge is noted with the request.** When one of them could have gone without the owner, propose a wider rule then, with the reason code and what it would let through. A wider rule needs the owner's answer.
 
