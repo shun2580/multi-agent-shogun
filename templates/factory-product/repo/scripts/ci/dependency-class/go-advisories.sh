@@ -10,7 +10,14 @@
 # sorted, one row per module and advisory. All three levels of a govulncheck finding count (module, package, symbol).
 # The last value is true only when the code calls a vulnerable symbol: only that fails a check. The severity is
 # "unknown", because the Go vulnerability database states none. "stdlib" and "toolchain" are modules of the list too.
-# govulncheck runs with -test, so test dependencies are in the list.
+#
+# Two scans are put together. The first, govulncheck -test, decides alone what fails a check, but it does not see a
+# module that only a _test.go file of the same package imports: it keeps one package per import path, so the test
+# variant of a package is left out. The second lists the modules of everything that the tests of the module import:
+# "go list -test -deps" names those imports, a package that imports them all is written into the copy, and
+# govulncheck -scan module runs there (that level looks at nothing but the package of the directory it runs in and
+# what that one imports). A row that only the second scan has does not fail a check. The list is not given unless every
+# module that "go list" names is one that the second scan says it looked at.
 #
 # Nothing of a module is run. The source of the modules comes from proxy.golang.org, the advisories from vuln.go.dev.
 # Needs bash, python3 (standard library only) and Docker. Exit status: 0 the list is complete (with or without
@@ -35,6 +42,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 
 NAME = "go-advisories"
 tree, lock, out_path, WORK, IMAGE, TOOL = sys.argv[1:7]
@@ -60,7 +68,7 @@ def run(label, directory, command):
         "GONOSUMDB": "", "GOPROXY": "https://proxy.golang.org", "GOSUMDB": "sum.golang.org",
         "GOFLAGS": "-modcacherw",
     }
-    if label == "scan":
+    if label != "install":
         environment["GOFLAGS"] = "-modcacherw -mod=readonly"
     container = "go-advisories-%d-%s" % (os.getpid(), label)
     full = ["docker", "run", "--rm", "--init", "--name", container, "--user", "%d:%d" % (os.getuid(), os.getgid()),
@@ -96,7 +104,8 @@ run("install", WORK, ["go", "install", TOOL])
 # govulncheck ends with 0 in the json format whatever it finds; every other status means it did not finish.
 text = run("scan", module_dir, [WORK + "/bin/govulncheck", "-format", "json", "-test", "./..."])
 
-try:
+
+def messages_of(text):
     decoder, messages, at = json.JSONDecoder(), [], 0
     while at < len(text):
         if text[at].isspace():
@@ -104,15 +113,22 @@ try:
             continue
         message, at = decoder.raw_decode(text, at)
         messages.append(message)
+    return messages
+
+
+def scanned(text, level):
+    """The findings of one run as (module, advisory, called), and the paths of the modules it looked at."""
+    messages = messages_of(text)
     configs = [m["config"] for m in messages if "config" in m]
-    if len(configs) != 1 or configs[0].get("scan_level") != "symbol" or not str(
+    if len(configs) != 1 or configs[0].get("scan_level") != level or not str(
             configs[0].get("protocol_version", "")).startswith("v1."):
         stop("the output of govulncheck has no known configuration")
     if configs[0].get("db") != "https://vuln.go.dev":
         stop("govulncheck read another database")
-    if not any("SBOM" in m for m in messages):
+    boms = [m["SBOM"] for m in messages if "SBOM" in m]
+    if not boms:
         stop("govulncheck did not say what it scanned")
-    found = {}
+    findings = []
     for message in messages:
         if "finding" not in message:
             continue
@@ -121,9 +137,53 @@ try:
         module = frame["module"]
         if not all(isinstance(v, str) and re.fullmatch(r"[A-Za-z0-9@/_.~+-]+", v) for v in (advisory, module)):
             stop("a finding has a name that cannot be read")
-        found[(module, advisory)] = found.get((module, advisory), False) or bool(frame.get("function"))
+        findings.append((module, advisory, bool(frame.get("function"))))
+    return findings, {module["path"] for bom in boms for module in bom.get("modules") or []}
+
+
+def of_the_module(package):
+    return (package.get("Module") or {}).get("Main") is True
+
+
+try:
+    found = {}
+    for module, advisory, called in scanned(text, "symbol")[0]:
+        found[(module, advisory)] = found.get((module, advisory), False) or called
+
+    packages = messages_of(run("list", module_dir, ["go", "list", "-test", "-deps",
+                                                    "-json=ImportPath,Module,Imports,Standard", "./..."]))
+    by_path = {package["ImportPath"]: package for package in packages}
+    wanted, expected = set(), set()
+    for package in packages:
+        module = package.get("Module")
+        if module and not module.get("Main"):
+            # govulncheck names a replaced module by what replaces it
+            expected.add((module.get("Replace") or module)["Path"])
+        if not of_the_module(package):
+            continue
+        for name in package.get("Imports") or []:
+            target = by_path[name]
+            if not target.get("Standard") and not of_the_module(target):
+                wanted.add(name.split(" ")[0])
+    findings, looked_at = [], set()
+    # Nothing outside the module is imported directly: there is nothing for the second scan to look at, and then no
+    # module outside may be in the list of "go list" either.
+    if wanted:
+        if not os.path.join(os.path.realpath(module_dir), "").startswith(os.path.join(os.path.realpath(side), "")):
+            stop("the module is not a directory of the tree")
+        probe = tempfile.mkdtemp(prefix="zzadvisories", dir=module_dir)
+        with open(os.path.join(probe, "imports.go"), "w", encoding="utf-8") as handle:
+            handle.write("package advisories\n\n" + "".join('import _ "%s"\n' % path for path in sorted(wanted)))
+        findings, looked_at = scanned(
+            run("modules", probe, [WORK + "/bin/govulncheck", "-format", "json", "-scan", "module"]), "module")
+    missing = sorted(expected - looked_at)
+    if missing:
+        say("not looked at: " + " ".join(missing[:20]))
+        stop("the module scan did not look at every module that the tests use")
+    for module, advisory, _ in findings:
+        found.setdefault((module, advisory), False)
 except (ValueError, KeyError, IndexError, TypeError, AttributeError) as error:
-    stop("the output of govulncheck cannot be read (%s)" % type(error).__name__)
+    stop("the output of govulncheck or of go list cannot be read (%s)" % type(error).__name__)
 
 rows = [[lock, module, advisory, "unknown", found[(module, advisory)]] for module, advisory in sorted(found)]
 with open(out_path, "w", encoding="utf-8") as handle:

@@ -74,7 +74,7 @@ setup() {
     export CALLS="$T/calls" TMPDIR="$T/tmp"
     export GOTOOLCHAIN=local GOFLAGS=-modcacherw GOPROXY="file://$PROXY" GOSUMDB=off GOMODCACHE="$T/fixture-mod"
     export GOCACHE="$SHARED_GOCACHE" GOWORK=off CGO_ENABLED=0
-    unset FAKE DEPENDENCY_CLASS_TIMEOUT FAKE_VULN
+    unset FAKE DEPENDENCY_CLASS_TIMEOUT FAKE_VULN FAKE_MODULE_ADVISORIES FAKE_MODULE_BAD FAKE_KEEP
     mkdir -p "$TMPDIR" "$T/stubs" "$T/scripts"
     : >"$CALLS"
     # CLASS_DIR: a copy broken on purpose, to show which tests fail.
@@ -123,20 +123,61 @@ while args[at].startswith("--"):
     at += 2
 image, command = args[at], args[at + 1:]
 log({"image": image, "network": options["--network"], "name": options.get("--name"), "command": command,
-     "proxy": env.get("GOPROXY"), "toolchain": env.get("GOTOOLCHAIN"), "cgo": env.get("CGO_ENABLED"),
+     "workdir": options.get("--workdir"), "proxy": env.get("GOPROXY"), "toolchain": env.get("GOTOOLCHAIN"), "cgo": env.get("CGO_ENABLED"),
      "goflags": env.get("GOFLAGS")})
 fake, _, word = os.environ.get("FAKE", "").partition(":")
 if fake == "crash":
     print("docker: cannot run", file=sys.stderr)
     sys.exit(125)
 
-if command[0].endswith("/govulncheck"):
+if command[0].endswith("/govulncheck") and "-scan" not in command:
     with open(os.environ["FAKE_VULN"]) as handle:
         sys.stdout.write(handle.read())
     if fake == "vuln-status":
         print('loading packages failed\nadvisory-pairs: {"forged":true}', file=sys.stderr)
     sys.exit(int(word) if fake == "vuln-status" else 0)
+if command[0].endswith("/govulncheck"):
+    # The module level: the modules of the package of the directory it runs in and of what that one imports, without
+    # tests, and nothing else. FAKE_MODULE_ADVISORIES="<id>:<module> ..." are reported for those modules only; a "!"
+    # at the end puts a function into the finding.
+    if fake == "modules-status":
+        sys.exit(int(word))
+    env["GOPROXY"], env["GOSUMDB"] = "file://" + os.environ["PROXY"], "off"
+    env["GOCACHE"] = os.environ["SHARED_GOCACHE"]
+    if os.environ.get("FAKE_KEEP"):
+        with open(options["--workdir"] + "/imports.go") as src, open(os.environ["FAKE_KEEP"], "w") as dst:
+            dst.write(src.read())
+    listed = subprocess.run([os.environ["REAL_GO"], "list", "-deps", "-json=Module", "."], env=env,
+                            cwd=options["--workdir"], capture_output=True, text=True, check=True).stdout
+    decoder, at, modules = json.JSONDecoder(), 0, {"stdlib"}
+    while at < len(listed):
+        if listed[at].isspace():
+            at += 1
+            continue
+        package, at = decoder.raw_decode(listed, at)
+        if "Module" in package:
+            modules.add((package["Module"].get("Replace") or package["Module"])["Path"])
+    if fake == "modules-short":
+        modules.remove("example.com/" + word)
+    messages = [{"config": {"protocol_version": "v1.0.0", "db": "https://vuln.go.dev", "scan_level": "module"}},
+                {"SBOM": {"modules": [{"path": path} for path in sorted(modules)]}}]
+    for item in os.environ.get("FAKE_MODULE_ADVISORIES", "").split():
+        advisory, module = item.rstrip("!").split(":")
+        if module in modules:
+            frame = {"module": module, "version": "v1.0.0"}
+            if item.endswith("!"):
+                frame["function"] = "F"
+            messages.append({"finding": {"osv": advisory, "trace": [frame]}})
+    text = "\n".join(json.dumps(m) for m in messages)
+    bad = os.environ.get("FAKE_MODULE_BAD", "")
+    text = {"cut": text[:-20], "empty": "", "database": text.replace("https://vuln.go.dev", "https://example.com"),
+            "level": text.replace('"scan_level": "module"', '"scan_level": "symbol"'),
+            "nosbom": text.replace('"SBOM"', '"other"')}.get(bad, text)
+    sys.stdout.write(text)
+    sys.exit(int(word) if fake == "modules-late" else 0)
 assert command[0] == "go", command
+if command[1] == "list" and fake == "list-fails":
+    sys.exit(1)
 if command[1] == "install":
     sys.exit(0)
 
@@ -822,7 +863,7 @@ go.mod stdlib GO-4 unknown False" ]
     advisories
     [ "$status" -eq 0 ]
     [ -z "$(rows)" ]
-    calls '[c["command"][1:] for c in calls if c["command"][0].endswith("/govulncheck")] == [["-format", "json", "-test", "./..."]]'
+    calls '[c["command"][1:] for c in calls if c["command"][0].endswith("/govulncheck")] == [["-format", "json", "-test", "./..."], ["-format", "json", "-scan", "module"]]'
     calls '[c["command"] for c in calls if c["command"][:2] == ["go", "install"]] == [["go", "install", "golang.org/x/vuln/cmd/govulncheck@v1.11.0"]]'
 }
 
@@ -878,4 +919,131 @@ go.mod stdlib GO-4 unknown False" ]
     run bash "$T/scripts/go-advisories.sh" "$P" go.sum "$T/advisories.json"
     [ "$status" -eq 1 ]
     [ ! -e "$T/advisories.json" ]
+}
+
+@test "adv: a module that only a test of the same package imports is listed, and does not fail a check" {
+    vuln_output symbol:GO-3:example.com/lib
+    export FAKE_MODULE_ADVISORIES="GO-2:example.com/testonly GO-5:example.com/gen GO-9:example.com/winonly"
+    advisories
+    [ "$status" -eq 0 ]
+    [ "$(rows)" = "go.mod example.com/gen GO-5 unknown False
+go.mod example.com/lib GO-3 unknown True
+go.mod example.com/testonly GO-2 unknown False" ]
+}
+
+@test "adv: only the first scan says what fails a check, and a pair of both scans is one row" {
+    vuln_output symbol:GO-3:example.com/lib package:GO-6:example.com/consts
+    export FAKE_MODULE_ADVISORIES="GO-3:example.com/lib GO-6:example.com/consts! GO-7:example.com/lib!"
+    advisories
+    [ "$status" -eq 0 ]
+    [ "$(rows)" = "go.mod example.com/consts GO-6 unknown False
+go.mod example.com/lib GO-3 unknown True
+go.mod example.com/lib GO-7 unknown False" ]
+}
+
+@test "adv: the second scan runs on a package that imports what the tests import, written into the copy only" {
+    vuln_output
+    advisories
+    [ "$status" -eq 0 ]
+    calls 'len([c for c in calls if "-scan" in c["command"]]) == 1 and all(c["workdir"].rsplit("/", 2)[-2] == "side" and c["workdir"].rsplit("/", 1)[-1].startswith("zzadvisories") for c in calls if "-scan" in c["command"])'
+    calls 'all(c["goflags"] == "-modcacherw -mod=readonly" for c in calls if "-scan" in c["command"] or c["command"][:2] == ["go", "list"])'
+    calls '[c["command"][:4] for c in calls if c["command"][:2] == ["go", "list"]] == [["go", "list", "-test", "-deps"]]'
+    ! find "$P" -name 'zzadvisories*' | grep -q .
+}
+
+@test "adv: a second scan that cannot be run or read gives no list" {
+    local bad
+    for bad in modules-status:1 modules-late:1 list-fails; do
+        vuln_output symbol:GO-3:example.com/lib
+        export FAKE=$bad
+        advisories
+        [ "$status" -eq 1 ]
+        [ ! -e "$T/advisories.json" ]
+    done
+    unset FAKE
+    for bad in cut empty database level nosbom; do
+        vuln_output symbol:GO-3:example.com/lib
+        export FAKE_MODULE_BAD=$bad
+        advisories
+        [ "$status" -eq 1 ]
+        [ ! -e "$T/advisories.json" ]
+    done
+}
+
+@test "adv: a second scan that did not look at a module of the tests gives no list" {
+    vuln_output
+    export FAKE=modules-short:testonly
+    advisories
+    [ "$status" -eq 1 ]
+    [ ! -e "$T/advisories.json" ]
+    grep -F '| not looked at: example.com/testonly' <<<"$output"
+}
+
+@test "adv: a replaced module is looked for under the name of what replaces it" {
+    mkdir -p "$P/third/lib"
+    printf 'module example.com/lib\n\ngo 1.24\n' >"$P/third/lib/go.mod"
+    printf 'package lib\n\nfunc Name() string { return "" }\n' >"$P/third/lib/lib.go"
+    printf '\nreplace example.com/lib => ./third/lib\n' >>"$P/go.mod"
+    vuln_output
+    advisories
+    [ "$status" -eq 0 ]
+    [ -z "$(rows)" ]
+}
+
+@test "adv: a module directory that is a link out of the copy is not written to" {
+    tidy "$P"
+    mv "$P" "$T/outside"
+    mkdir "$P"
+    ln -s "$T/outside" "$P/sub"
+    vuln_output
+    run bash "$T/scripts/go-advisories.sh" "$P" sub/go.mod "$T/advisories.json"
+    echo "$output"
+    [ "$status" -eq 1 ]
+    grep -F 'the module is not a directory of the tree' <<<"$output"
+    [ ! -e "$T/advisories.json" ]
+    ! find "$T/outside" -name 'zzadvisories*' | grep -q .
+}
+
+@test "adv: a module below the root of the tree is scanned as a module of its own" {
+    tidy "$P"
+    mv "$P" "$T/moved"
+    mkdir "$P"
+    mv "$T/moved" "$P/sub"
+    vuln_output
+    export FAKE_MODULE_ADVISORIES="GO-2:example.com/testonly"
+    run bash "$T/scripts/go-advisories.sh" "$P" sub/go.mod "$T/advisories.json"
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ "$(rows)" = "sub/go.mod example.com/testonly GO-2 unknown False" ]
+}
+
+@test "adv: the package of the second scan imports only what a package or a test of the module imports itself" {
+    # a package that only another module imports, and that could not be imported from here
+    mkdir -p "$P/third/lib/internal/deep"
+    printf 'module example.com/lib\n\ngo 1.24\n' >"$P/third/lib/go.mod"
+    printf 'package lib\n\nimport "example.com/lib/internal/deep"\n\nfunc Name() string { return deep.Name }\n' >"$P/third/lib/lib.go"
+    printf 'package deep\n\nconst Name = ""\n' >"$P/third/lib/internal/deep/deep.go"
+    printf '\nreplace example.com/lib => ./third/lib\n' >>"$P/go.mod"
+    vuln_output
+    mkdir -p "$T/keep"
+    export FAKE_KEEP="$T/keep/imports.go"
+    advisories
+    [ "$status" -eq 0 ]
+    [ "$(cat "$T/keep/imports.go")" = 'package advisories
+
+import _ "example.com/consts"
+import _ "example.com/gen"
+import _ "example.com/lib"
+import _ "example.com/testonly"' ]
+}
+
+@test "adv: a module without an import from outside has no second scan" {
+    printf 'module example.com/app\n\ngo 1.24\n' >"$P/go.mod"
+    rm "$P/internal/p/p_test.go" "$P/internal/w/w_windows.go"
+    printf 'package main\n\nfunc main() {}\n' >"$P/cmd/x/main.go"
+    vuln_output module:GO-4:stdlib
+    advisories
+    [ "$status" -eq 0 ]
+    [ "$(rows)" = "go.mod stdlib GO-4 unknown False" ]
+    calls 'not any("-scan" in c["command"] for c in calls)'
 }
