@@ -28,6 +28,7 @@ projects:
     path: "$BASE/demo-app"
     factory: true
     remote: "https://github.com/example-owner/demo-app.git"
+    main_flow_check: "none 2026-12-25 806c53ae"
   - id: plain
     path: "$BASE/demo-app"
     factory: false
@@ -39,6 +40,8 @@ projects:
     remote: "https://github.com/example-owner/demo-app.git"
 EOF
     export SHOGUN_FACTORY_REGISTRY="$BASE/projects.yaml"
+    evidence
+    export SHOGUN_MAIN_FLOW_EVIDENCE="$BASE/evidence.yaml"
 
     printf 'zebrafruit\n' > "$BASE/words.txt"
     export SHOGUN_LEAK_WORDS_FILE="$BASE/words.txt"
@@ -90,6 +93,12 @@ teardown() {
     if [ -n "${BASE:-}" ] && [ -d "$BASE" ]; then
         rm -rf -- "${BASE:?}"
     fi
+}
+
+# evidence [value] — the entry of the product demo in the evidence file of the main flow (default none)
+evidence() {
+    printf 'products:\n  demo: {value: %s, read_at: 2026-12-25, commit: 806c53ae00000000000000000000000000000001, flow: f, watch: [], reason: r}\n' \
+        "${1:-none}" > "$BASE/evidence.yaml"
 }
 
 # The summary section a contract body must begin with (7 lines: heading, blank, 4 items, blank).
@@ -210,6 +219,46 @@ PY
 @test "stops for a project that is not in the registry" {
     file_it unknown
     nothing_sent "is not in the registry"
+}
+
+@test "main flow: no line, no evidence, a difference or a broken record creates nothing" {
+    cp "$BASE/projects.yaml" "$BASE/projects.ok"
+    sed -i '/main_flow_check/d' "$BASE/projects.yaml"
+    file_it
+    nothing_sent "cannot get a new contract until what checks its main flow is recorded: no main_flow_check line"
+    nothing_sent "scripts/factory/main_flow.py --help"
+    [ "$(printf '%s\n' "$stderr" | wc -l)" -eq 1 ]
+
+    cp "$BASE/projects.ok" "$BASE/projects.yaml"
+    echo "products: {}" > "$BASE/evidence.yaml"
+    file_it
+    nothing_sent "no entry in the evidence file"
+    evidence manual
+    file_it
+    nothing_sent "value differs between the registry and the evidence file"
+    echo ": [" > "$BASE/evidence.yaml"
+    file_it
+    nothing_sent "evidence.yaml cannot be read"
+    sed -i 's/"none /"auto /' "$BASE/projects.yaml"
+    evidence auto
+    file_it
+    nothing_sent "watch of the evidence"
+    sed -i 's/"auto 2026-12-25 806c53ae"/"broken"/' "$BASE/projects.yaml"
+    file_it
+    nothing_sent "main_flow_check of the registry is not"
+}
+
+@test "main flow: a recorded value of each kind files the contract, and GitHub is not asked about it" {
+    local rest='commit: 806c53ae00000000000000000000000000000001, flow: f, watch: [a], reason: r, procedure: p'
+    for value in none manual auto; do
+        sed -i "s/main_flow_check: \"[a-z]* /main_flow_check: \"$value /" "$BASE/projects.yaml"
+        printf 'products:\n  demo: {value: %s, read_at: 2026-12-25, %s, tests: [T], breaks: [{change: c, test: T, line: l}]}\n' \
+            "$value" "$rest" > "$BASE/evidence.yaml"
+        file_it
+        [ "$status" -eq 0 ]
+        run grep -c compare "$FAKE_API/calls.log"
+        [ "$output" = "0" ]
+    done
 }
 
 @test "creates nothing when the body has no id placeholder line" {
