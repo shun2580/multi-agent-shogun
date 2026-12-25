@@ -320,9 +320,10 @@ controls_ok='controls == {"compare": "ok", "read": "ok"}'
     locks lib tool
     mkdir "$REPO/dist"
     echo stale >"$REPO/dist/out.txt"
-    declare_with build '"true"'
+    declare_with build '"cat package.json >/dev/null"' # reads, writes nothing
     classify tool
     owner tool cannot_tell
+    answer 'controls["compare"] == "not_run"'
 }
 
 # ---- common ----
