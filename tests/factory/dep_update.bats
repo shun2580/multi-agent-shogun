@@ -195,7 +195,8 @@ for name in names:
         "settings_npm_scripts=package.json changed outside the versions" \
         "settings_composer_manifest_package_added=composer.json changed outside the versions" \
         "settings_composer_lock_root_key_added=composer.lock differs outside the package lists" \
-        "settings_composer_replace_added='replace' of acme/http changed"
+        "settings_composer_replace_added='replace' of acme/http changed" \
+        "settings_npm_workspace_changed_with_manifest=the root or a workspace of package-lock.json changed"
 }
 
 @test "shape owner 3: a package appears or disappears" {
@@ -228,7 +229,8 @@ for name in names:
         "same_version_go_new_version_without_hash=go.mod changed without go.sum" \
         "same_version_go_sum_lacks_new_version=go.sum lacks the sums of example.test/net" \
         "same_version_go_sum_of_another_module=adds the sum of a module that go.mod does not require" \
-        "same_version_npm_integrity=tool changed without a new version"
+        "same_version_npm_integrity=tool changed without a new version" \
+        "same_version_go_sum_lacks_go_mod_hash=lacks the sums of example.test/net"
 }
 
 @test "shape owner 6: where a package comes from, its kind, what it loads and runs" {
@@ -250,7 +252,10 @@ for name in names:
         "origin_npm_integrity_weaker=sub has no new sha512" \
         "origin_npm_resolved_host=sub does not come from the registry" \
         "origin_npm_install_script='hasInstallScript' of sub changed" \
-        "origin_npm_bin='bin' of tool changed"
+        "origin_npm_bin='bin' of tool changed" \
+        "origin_npm_resolved_other_package=does not come from the registry under its own name and version" \
+        "origin_composer_dist_query=is not a plain https address" \
+        "origin_composer_notification_url='notification-url' of acme/http changed"
 }
 
 @test "shape owner 7: a package moves to another section" {
@@ -268,7 +273,8 @@ for name in names:
         "unreadable_composer_json_duplicate_key=composer.json is not strict JSON!" \
         "unreadable_npm_lockfile_version=not a lock file of version 3!" \
         "unreadable_go_mod_twice=requires a module twice!" \
-        "unreadable_go_sum_twice=names a module version twice!"
+        "unreadable_go_sum_twice=names a module version twice!" \
+        "unreadable_composer_nan=composer.lock is not strict JSON!"
 }
 
 @test "shape: a content that was not read, and a lock that moved without raising a package, are refused" {
@@ -668,6 +674,87 @@ ok(lambda: lib.check_fix(line_for(go), go))
 '
 }
 
+@test "adv owner: in another lock, a package of the same name as a fixed one does not come along" {
+    py '
+base, head = sides(CASES["composer_lock_patch"])
+a = dict(base); a.update({"app/" + k: v for k, v in base.items()})
+b = dict(head); b.update({"app/" + k: v for k, v in head.items()})
+shape = ok(lambda: lib.check_shape(changed(a, b)))
+# only the lock of the root has a fix: the raise in app/ is not needed by any fix
+line = line_for(shape, fixed=[["composer.lock", "acme/http", "ADV-1"]])
+refused(lambda: lib.check_fix(line, shape), "acme/http is raised but no fix needs it")
+both = [["composer.lock", "acme/http", "ADV-1"], ["app/composer.lock", "acme/http", "ADV-1"]]
+ok(lambda: lib.check_fix(line_for(shape, fixed=both), shape))
+'
+}
+
+@test "adv ok: each lock has its own fix, and a copy of a package that only comes along may stay" {
+    py '
+a, b = sides(CASES["composer_lock_patch"])
+go_base, go_head = sides(CASES["go_patch"])
+a.update(go_base); b.update(go_head)
+shape = ok(lambda: lib.check_shape(changed(a, b)))
+ok(lambda: lib.check_fix(line_for(shape), shape))
+# the package that comes along with the fixed one has a copy that stays: it is not a fixed one
+base, head = sides(CASES["npm_nested_copy"])
+for side in (base, head):
+    apply(side, {"package-lock.json": [["\"node_modules/sub\": {",
+        "\"node_modules/other/node_modules/sub\": {\"version\": \"1.0.0\"}, \"node_modules/sub\": {"],
+        ["\"dependencies\": {\"sub\": \"^1.0.0\"}", "\"dependencies\": {\"sub\": \"^1.0.0\"}"]]})
+apply(head, {"package-lock.json": [["\"version\": \"3.1.0\"", "\"version\": \"3.1.1\""], ["tool-3.1.0.tgz", "tool-3.1.1.tgz"],
+                                   ["sha512-tool310==", "sha512-tool311=="]]})
+nested = ok(lambda: lib.check_shape(changed(base, head)))
+ok(lambda: lib.check_fix(line_for(nested, fixed=[["package-lock.json", "tool", "ADV-1"]]), nested))
+'
+}
+
+@test "adv owner: what a fixed package needs for its own development does not come along" {
+    py '
+base, head = sides(CASES["npm_patch_scoped"])
+for side in (base, head):
+    apply(side, {"package-lock.json": [["\"dependencies\": {\"sub\": \"^2.0.0\"}",
+        "\"devDependencies\": {\"sub\": \"^2.0.0\"}"]]})
+apply(head, {"package-lock.json": [["\"version\": \"2.0.0\"", "\"version\": \"2.0.1\""], ["sub-2.0.0.tgz", "sub-2.0.1.tgz"],
+                                   ["sha512-sub200==", "sha512-sub201=="]]})
+shape = ok(lambda: lib.check_shape(changed(base, head)))
+line = line_for(shape, fixed=[["package-lock.json", "@scope/left", "ADV-1"]])
+refused(lambda: lib.check_fix(line, shape), "sub is raised but no fix needs it")
+'
+}
+
+@test "adv owner: a row of the advisories that is not three words cannot be read" {
+    py '
+shape = shape_of("composer_lock_patch")
+good = ["composer.lock", "acme/http", "ADV-1"]
+for row in ({"composer.lock": 1, "acme/http": 2, "ADV-1": 3}, ["composer.lock", "acme/http", ""],
+            ["composer.lock", "acme/http", 7], "abc"):
+    line = line_for(shape, fixed=[good])
+    line["advisories"]["before"] = [good, row]
+    refused(lambda: lib.check_fix(line, shape), "not a list of", unreadable=True)
+'
+}
+
+@test "shape: forms that the judge refuses and that are not in the shared table" {
+    # the reader of the product CI accepts these; the judge is the gate that holds them
+    py '
+def refuse(name, words, base_edit=None, head_edit=None, unreadable=False):
+    base, head = sides(CASES[name])
+    for side in (base, head):
+        apply(side, base_edit or {})
+    apply(head, head_edit or {})
+    refused(lambda: lib.check_shape(changed(base, head)), words, unreadable)
+refuse("composer_version_with_v", "is not of the form N.N.N",
+       head_edit={"composer.lock": [["\"version\": \"v2.0.1\"", "\"version\": \"2.0.1\""]]})
+refuse("npm_patch_scoped", "\x27hasShrinkwrap\x27 of @scope/left changed",
+       head_edit={"package-lock.json": [["\"version\": \"1.0.1\",", "\"version\": \"1.0.1\", \"hasShrinkwrap\": true,"]]})
+refuse("composer_lock_patch", "the field \x27type\x27 is missing", unreadable=True,
+       base_edit={"composer.lock": [["{\"type\": \"zip\", \"url\": \"https://api.github.com/repos/acme/http/",
+                                     "{\"url\": \"https://api.github.com/repos/acme/http/"]]})
+refuse("npm_patch_scoped", "is not a map", unreadable=True,
+       base_edit={"package-lock.json": [["\"dependencies\": {\"sub\": \"^2.0.0\"}", "\"dependencies\": [\"sub\"]"]]})
+'
+}
+
 # ------------------------------------------------------------------- red
 
 RED='
@@ -715,6 +802,11 @@ refused(lambda: lib.red_is_covered("advisory-pairs: {\n", [OLD]), "not strict JS
 refused(lambda: lib.red_is_covered(audit(OLD, more=1), [OLD]), "known form", unreadable=True)
 refused(lambda: lib.red_is_covered(audit(OLD + ["yes"]), [OLD]), "known form", unreadable=True)
 refused(lambda: lib.red_is_covered(None, [OLD]), "was not read", unreadable=True)
+for more in ({"schema": 2}, {"schema": True}, {"refused": None}, {"refused": {}}):
+    refused(lambda: lib.red_is_covered(audit(OLD, **more), [OLD]), "known form", unreadable=True)
+six = audit(OLD).replace("true]]", "true, \"more\"]]")
+assert six != audit(OLD)
+refused(lambda: lib.red_is_covered(six, [OLD]), "known form", unreadable=True)
 '
 }
 

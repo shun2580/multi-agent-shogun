@@ -874,3 +874,63 @@ cases:
         - ['aaa1230000000000000000000000000000000000', 'aaa1240000000000000000000000000000000000']
         - ['"packages": [', '"packages": [ {"name": "acme/http", "version": "1.2.4", "dist": {"type": "zip", "url": "https://evil.example/http/aaa1240000000000000000000000000000000000", "reference": "aaa1240000000000000000000000000000000000"}},']
     expect: owner
+
+  # ---- guards that no case above held
+  - name: origin_npm_resolved_other_package
+    group: origin
+    base: npm
+    edit:
+      package-lock.json:
+        - ['"version": "2.0.0"', '"version": "2.0.1"']
+        - ['https://registry.npmjs.org/sub/-/sub-2.0.0.tgz', 'https://registry.npmjs.org/other/-/other-2.0.1.tgz']
+        - ['sha512-sub200==', 'sha512-other201==']
+    expect: owner
+  - name: origin_composer_dist_query
+    group: origin
+    base: composer
+    edit:
+      composer.lock:
+        - ['"version": "1.2.3"', '"version": "1.2.4"']
+        - ['aaa1230000000000000000000000000000000000', 'aaa1240000000000000000000000000000000000']
+        - ['zipball/aaa1240000000000000000000000000000000000"', 'zipball/aaa1240000000000000000000000000000000000?from=elsewhere"']
+    expect: owner
+  - name: origin_composer_notification_url
+    group: origin
+    base: composer
+    edit:
+      composer.lock:
+        - ['"version": "1.2.3"', '"version": "1.2.4"']
+        - ['aaa1230000000000000000000000000000000000', 'aaa1240000000000000000000000000000000000']
+        - ["\"type\": \"library\",\n            \"autoload\"", "\"type\": \"library\", \"notification-url\": \"https://evil.example/notify\",\n            \"autoload\""]
+    expect: owner
+  - name: same_version_go_sum_lacks_go_mod_hash
+    group: same_version
+    base: go
+    edit:
+      go.mod: [['example.test/net v0.1.0', 'example.test/net v0.1.1']]
+      go.sum: [['example.test/net v0.1.0 h1:net010=', 'example.test/net v0.1.1 h1:net011=']]
+    expect: owner
+  - name: settings_npm_workspace_changed_with_manifest
+    group: settings
+    base: npm
+    base_edit:
+      package-lock.json: [['"node_modules/@scope/left": {', '"libs/extra": {"name": "extra", "version": "1.0.0"}, "node_modules/@scope/left": {']]
+    edit:
+      package.json: [['"tool": "^3.1.0"', '"tool": "^3.2.0"']]
+      package-lock.json:
+        - ['"tool": "^3.1.0"', '"tool": "^3.2.0"']
+        - ['"version": "3.1.0"', '"version": "3.2.0"']
+        - ['tool-3.1.0.tgz', 'tool-3.2.0.tgz']
+        - ['sha512-tool310==', 'sha512-tool320==']
+        - ['"libs/extra": {"name": "extra", "version": "1.0.0"}', '"libs/extra": {"name": "extra", "version": "1.0.0", "dependencies": {"sub": "^2.0.0"}}']
+    expect: owner
+  - name: unreadable_composer_nan
+    group: unreadable
+    base: composer
+    base_edit:
+      composer.lock: [['"aliases": [],', '"aliases": [], "weight": NaN,']]
+    edit:
+      composer.lock:
+        - ['"version": "1.2.3"', '"version": "1.2.4"']
+        - ['aaa1230000000000000000000000000000000000', 'aaa1240000000000000000000000000000000000']
+    expect: owner
