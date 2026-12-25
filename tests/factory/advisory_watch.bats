@@ -89,7 +89,7 @@ show() { printf 'case: %s\nstatus: %s\noutput: %s\ninbox: %s\n' "${1:-}" "$statu
     grep -q '^karo|report_received|advisory-watch|advisory-watch: demo の main(22222222)' "$BASE/inbox"
     grep -q '残る弱点が 2 組あります(うち監査が赤になる物 1 組): composer.lock a/b GHSA-1111 high、fixtures/app/composer.lock c/d PKSA-2222 low(監査は赤にしない)。' "$BASE/inbox"
     [[ "$output" == *"pair fixtures/app/composer.lock c/d PKSA-2222 low red=no"* ]] || { show; return 1; }
-    ! grep -qE -- '"(POST|PUT|PATCH|DELETE)"' "$ROOT/fake/calls.jsonl"
+    ! grep -qE -- '"(POST|PUT|PATCH|DELETE)"' "$ROOT/fake/calls.jsonl" || false
 }
 
 @test "advisory: once a day; a new day tells again, and a message that could not be sent is told again" {
@@ -124,7 +124,7 @@ line['refused'] = ['abandoned WORDS-OF-THE-LOG']"
     grep -q '残る弱点が 12 組' "$BASE/inbox"
     grep -q 'ほか 2 組' "$BASE/inbox"
     grep -q '弱点のほかの理由でも落ちています(1 件)' "$BASE/inbox"
-    ! grep -q 'WORDS-OF-THE-LOG\|a/p10' "$BASE/inbox"
+    ! grep -q 'WORDS-OF-THE-LOG\|a/p10' "$BASE/inbox" || false
 }
 
 @test "advisory: the newest finished run is read; a newer one that still runs does not hide it" {

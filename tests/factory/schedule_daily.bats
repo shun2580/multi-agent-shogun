@@ -237,7 +237,7 @@ notices() { if [ -f "$BASE/notices" ]; then wc -l < "$BASE/notices" | tr -d ' ';
 @test "the log holds times and exit codes only: no secret value is written" {
     export NTFY_TOPIC="topic-should-never-appear"
     SCHEDULE_DAILY_NOW="2026-12-07 08:00" "$TOOL" --tick
-    ! grep -rq "topic-should-never-appear" "$SCHEDULE_DAILY_STATE"
+    ! grep -rq "topic-should-never-appear" "$SCHEDULE_DAILY_STATE" || false
 }
 
 @test "the lifecycle function starts the loop once (idempotent) and the camp script calls it" {
@@ -364,7 +364,7 @@ ran() { cat "$BASE/runs" 2>/dev/null | tr '\n' ';'; }
     registry_of peak:13:30
     SCHEDULE_DAILY_NOW="2026-12-07 13:30" "$TOOL" --tick
     ! grep -rq "topic-should-never-appear" "$SCHEDULE_DAILY_STATE" || false
-    ! grep -rq "example-owner" "$SCHEDULE_DAILY_STATE"
+    ! grep -rq "example-owner" "$SCHEDULE_DAILY_STATE" || false
 }
 
 
@@ -586,7 +586,7 @@ darkruns() { if [ -f "$BASE/darkruns" ]; then wc -l < "$BASE/darkruns" | tr -d '
     [ "$status" -eq 0 ]
     [ "$(notices)" = "1" ]
     grep -q '止めの file を書けず、自動マージは止まっていません' "$BASE/notices"
-    ! grep -q '止めました' "$BASE/notices"
+    ! grep -q '止めました' "$BASE/notices" || false
 }
 
 @test "dark watch: a registry that the look cannot read does not skip the watch and the audit" {
@@ -638,7 +638,7 @@ day() { SCHEDULE_DAILY_NOW="2026-12-$1 07:30" "$TOOL" --tick; }
     day 09
     [ "$(notices)" = "2" ]
     tail -n 1 "$BASE/notices" | grep -q "(demo): $URL/5。"
-    ! tail -n 1 "$BASE/notices" | grep -q "$URL/3"
+    ! tail -n 1 "$BASE/notices" | grep -q "$URL/3" || false
 }
 
 @test "dark audit: a notice that could not be sent is told again the next day" {
@@ -657,7 +657,7 @@ day() { SCHEDULE_DAILY_NOW="2026-12-$1 07:30" "$TOOL" --tick; }
     echo 1 > "$BASE/audit_rc"
     day 07
     grep -q '自動マージは止まっていません' "$BASE/notices"
-    ! grep -q '止めました' "$BASE/notices"
+    ! grep -q '止めました' "$BASE/notices" || false
 }
 
 @test "dark audit: a merge recorded after the fact is told once, though the audit is clean" {
@@ -677,7 +677,7 @@ day() { SCHEDULE_DAILY_NOW="2026-12-$1 07:30" "$TOOL" --tick; }
     day 08
     [ "$(notices)" = "1" ]
     grep -q "$URL/5 ほか 2 件" "$BASE/notices"
-    ! grep -q "$URL/6" "$BASE/notices"
+    ! grep -q "$URL/6" "$BASE/notices" || false
 }
 
 @test "dark audit: what could not be read is said so, and is never taken as clean" {
