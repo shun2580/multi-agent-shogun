@@ -596,3 +596,37 @@ SH
   ! grep -v '^[[:space:]]*#' "$GC" | grep -E '(rm|find)[^#]*/tmp'
   ! grep -v '^[[:space:]]*#' "$GC" | grep -E -e '-delete'
 }
+
+@test "19) .work/dark は古くても、固める時(WORK_GC_ARCHIVE_DIR)も残る" {
+  mkdir -p "$W/dark" "$W/ev2"
+  echo "stop" >"$W/dark/STOP"
+  echo "watched" >"$W/dark/watched"
+  echo "keep me" >"$W/ev2/evidence.txt"
+  age "$W/dark" '30 days ago'
+  age "$W/ev2" '30 days ago'
+  local arch="$BATS_TEST_TMPDIR/arch"
+  WORK_GC_ARCHIVE_DIR="$arch" run bash "$GC" --apply
+  [ "$status" -eq 0 ]
+  [ -f "$W/dark/STOP" ]
+  [ -f "$W/dark/watched" ]
+  [ "$(cat "$W/dark/STOP")" = "stop" ]
+  [ "$(cat "$W/dark/watched")" = "watched" ]
+  # 固めた物の中に dark の名が無い。ほかの古い dir は固められる
+  [ -f "$arch/ev2.tar.zst" ]
+  [ ! -e "$W/ev2" ]
+  ! tar --zstd -tf "$arch/ev2.tar.zst" | grep -q 'dark'
+  [ -z "$(find "$arch" -name 'dark*' -print -quit)" ]
+  grep -q '自動マージの止めの置き場' "$(latest_tsv)"
+}
+
+@test "19b) 名が dark で始まる別の dir は守らぬ" {
+  mkdir -p "$W/dark-old"
+  echo "evidence" >"$W/dark-old/evidence.txt"
+  age "$W/dark-old" '30 days ago'
+  local arch="$BATS_TEST_TMPDIR/arch"
+  WORK_GC_ARCHIVE_DIR="$arch" run bash "$GC" --apply
+  [ "$status" -eq 0 ]
+  [ -f "$arch/dark-old.tar.zst" ]
+  zstd -t -q "$arch/dark-old.tar.zst"
+  [ ! -e "$W/dark-old" ]
+}

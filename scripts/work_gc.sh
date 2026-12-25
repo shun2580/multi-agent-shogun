@@ -22,6 +22,7 @@
 #   - git worktree list に登録された路を中に含む dir(本陣と config/projects.yaml の各 repo の worktree list を読む)
 #   - queue/tasks/*.yaml で status が assigned / in_progress の task の本文に名が出る dir
 #   - _keep という file を置いた dir(殿か陣が「残す」と決めた印)
+#   - .work/dark(自動マージの止めの file と見張りの記録の置き場。固める時も触れぬ)
 #
 # --days より新しい dir は大きさを量らぬ(cmd_484・陣立てを速くするため)。新しい file を 1 つ見つけた所で走査を打ち切り、
 #   tsv の大きさの欄は「-」にする。「合計(残す)」はこの「-」の dir を含まず、含まぬ数を同じ行に記す。
@@ -664,6 +665,12 @@ while IFS= read -r -d '' entry; do
   [ -d "$entry" ] || continue
   d="$WORK_REAL/$name"   # entry は .work 直下の symlink でない dir ゆえ、realpath は WORK_REAL/name に等しい(fork を避ける)
   case "$d" in "$WORK_REAL"/?*) ;; *) rec "$entry" 0 残した "root の .work の外"; fail "root の .work の外: $entry"; continue ;; esac
+
+  # 自動マージの止めの file(STOP)と見張りの記録の置き場は、古さに依らず触れぬ(消えれば、止めたはずの自動マージが動き出す)
+  if [ "$name" = "dark" ]; then
+    rec "$d" - 残した "自動マージの止めの置き場(的にせぬ)"
+    continue
+  fi
 
   # local-scan は dir ごと消さず・固めず、その下の run.* を 1 つずつ判じる
   if [ "$name" = "$LOCAL_SCAN_NAME" ]; then
