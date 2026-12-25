@@ -426,6 +426,18 @@ silent_on() { [[ "$output" != *"$1"* ]]; }
     fails
 }
 
+@test "npm: one more development copy of a vulnerable package is added" {
+    # No production copy on either side: only the number of installed copies can show the addition.
+    npm_lock . node_modules/lodash@4.17.0,dev node_modules/a@1.0.0,dev
+    base=$(commit base)
+    npm_lock . node_modules/lodash@4.17.0,dev node_modules/a@1.0.0,dev node_modules/a/node_modules/lodash@4.17.1,dev
+    commit head
+    audit --base="$base"
+    fails
+    says "added by this change"
+    says "lodash GHSA-lode-lode-lode high [node_modules/a/node_modules/lodash, node_modules/lodash]"
+}
+
 @test "npm: a development copy that becomes a production one is added" {
     npm_lock . node_modules/lodash@4.17.0,dev
     base=$(commit base)
