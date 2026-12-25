@@ -42,7 +42,8 @@ Calling categorize(rules, project, files):
   rules    the dict read from dark-rules.yaml (strict yaml). The categories and
            the 'candidate_paths' are checked on every call (check_categories); the
            rest is read as it is, by the same rules dark-judge reads.
-  project  the id of the product (a key of rules['products'])
+  project  the id of the product: a key of rules['products'], or for a dependency change one
+           that only rules['product_traits'] names (dependency_product)
   files    a list of the changed files of the pull request, each a dict with a text
            'filename' ('status' and the rest are not read)
   returns  a tuple (category, use):
@@ -51,7 +52,9 @@ Calling categorize(rules, project, files):
              ("outside_categories", None)    no category fits: a path is denied or
                                              of no kind, or the kinds fit no category,
                                              or there is no file
-             ("product_not_in_rules", None)  the rules do not list the product
+             ("product_not_in_rules", None)  the rules do not list the product (a product that
+                                             only 'product_traits' names is listed for a change
+                                             of dependency files and for no other)
            The two marks are fixed here (OUTSIDE, NOT_IN_RULES). No category may
            be named like one.
   raises   ValueError when the rules cannot be read in this form (for example rules
@@ -70,6 +73,9 @@ ALLOW_KINDS = ("test", "doc", "dep")  # the kinds a used category may hold; no c
 DEP_FILE_NAMES = frozenset(("composer.json", "composer.lock", "go.mod", "go.sum",
                             "package.json", "package-lock.json"))
 LABEL_RE = re.compile(r"[a-z][a-z0-9_]*")
+# the entry of a product that 'products' does not name: no path is allowed or denied, so nothing but a
+# dependency file has a kind
+NO_PRODUCT_ENTRY = {"allow": [], "deny_paths": [], "deny_names": [], "deny_dirs": []}
 CATEGORY_KEYS = {"name", "dark", "kinds"}
 
 
@@ -213,10 +219,23 @@ def check_categories(rules):
 
 # ---------------------------------------------------------------- categorizing
 
+def dependency_product(rules, project):
+    """The entry the paths of a dependency change of this product are read by, or None.
+
+    Its entry of 'products'; NO_PRODUCT_ENTRY when only 'product_traits' names it; None when
+    neither does. A change that is not one of dependency files only is read by 'products' alone.
+    """
+    product = rules["products"].get(project)
+    traits = rules.get("product_traits")
+    if product is None and type(traits) is dict and project in traits:
+        return NO_PRODUCT_ENTRY
+    return product
+
+
 def categorize(rules, project, files):
     """Return (category, use); see the head of this file."""
     check_categories(rules)
-    product = rules["products"].get(project)
+    product = dependency_product(rules, project)
     if product is None:
         return NOT_IN_RULES, None
     if type(files) is not list or not all(
@@ -226,6 +245,8 @@ def categorize(rules, project, files):
         classes = {path_class(item["filename"], product) for item in files}
     except (KeyError, TypeError, AttributeError):
         raise ValueError("the product of the rules cannot be read")
+    if project not in rules["products"] and classes != {"dep"}:
+        return NOT_IN_RULES, None
     if not classes or None in classes:
         return OUTSIDE, None
     for category in rules["categories"]:
