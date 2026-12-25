@@ -137,9 +137,15 @@ def message_of(project_id, sha, pairs, refused):
         rest = " ほか %d 組" % (len(pairs) - LISTED) if len(pairs) > LISTED else ""
         parts.append("残る弱点が %d 組あります(うち監査が赤になる物 %d 組): %s%s。" % (len(pairs), red, "、".join(named), rest))
     if refused:
-        parts.append("監査は弱点のほかの理由でも落ちています(%d 件)。" % refused)
-    return "advisory-watch: %s の main(%s)の依存の監査を読みました。%s直しの契約の起点にしてください(1 日 1 度の知らせ)。" % (
-        project_id, sha[:8], "".join(parts))
+        parts.append("監査が最後まで打てていないか、弱点のほかの理由で落ちている所が %d 件あり、残る弱点を全部は確かめられていないことがあります。" % refused)
+    if not refused:
+        ask = "直しの契約の起点にしてください"
+    elif pairs:
+        ask = "直しの契約の起点にし、訳も見てください"
+    else:
+        ask = "訳を先に見てください"
+    return "advisory-watch: %s の main(%s)の依存の監査を読みました。%s%s(1 日 1 度の知らせ)。" % (
+        project_id, sha[:8], "".join(parts), ask)
 
 
 def tell(lib, project_id, kind, message):
@@ -187,7 +193,11 @@ def look(lib, project_id):
     sha, pairs, refused = left
     for pair in pairs:
         print("advisory: %s pair %s %s %s %s red=%s" % ((project_id,) + pair[:4] + ("yes" if pair[4] else "no",)))
-    print("advisory: %s %d pairs left on %s" % (project_id, len(pairs), sha[:8]))
+    if refused:
+        print("advisory: %s at least %d pairs left on %s, %d refusal%s"
+              % (project_id, len(pairs), sha[:8], refused, "" if refused == 1 else "s"))
+    else:
+        print("advisory: %s %d pairs left on %s" % (project_id, len(pairs), sha[:8]))
     if not pairs and not refused:
         return 0
     return tell(lib, project_id, "told", message_of(project_id, sha, pairs, refused))
