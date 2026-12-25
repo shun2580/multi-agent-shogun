@@ -36,6 +36,9 @@ zizmor.yml                                    @OWNER
 # /src/path/to/Credentials.ext                 @OWNER
 
 # Dependency definitions: add any definition file that is not listed here
+# A product that merges fixes of advisories without the code owner (a standing approval contract and
+# .github/dependency-class.json) removes only the lines of the lock files its standing approval lists, with the
+# code owner's approval (for Go both go.mod and go.sum). Keep the lines of composer.json and package.json.
 # PHP (Composer)
 composer.json                                  @OWNER
 composer.lock                                  @OWNER
