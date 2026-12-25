@@ -475,10 +475,22 @@ CASES
     [[ "$output" == *"added since the base commit: CVE-2"*"built:app"* ]]
     [[ "$output" == *"that the base commit does not have: 1"* ]]
 
-    # commit していない file が context に足されても、土台の側を別に build する
-    git_in checkout -q "$BASE" -- app
+    # commit していない file が context に足されても、土台の側を別に build する。今の木を土台にし直して、
+    # context の外の file だけを commit する: 足す前は 1 度の build で済む
+    commit_base
+    echo outside >"$WORK/note2.txt"
+    commit_head
+    run scan --base="$BASE"
+    echo "$output"
+    cat "$DOCKER_LOG"
+    [ "$status" -eq 0 ]
+    [ "$(grep -c '^build' "$DOCKER_LOG")" -eq 1 ]
+
     echo untracked >"$WORK/app/untracked.txt"
     run scan --base="$BASE"
+    echo "$output"
+    cat "$DOCKER_LOG"
+    [ "$status" -eq 0 ]
     [ "$(grep -c '^build' "$DOCKER_LOG")" -eq 2 ]
 }
 
@@ -552,4 +564,30 @@ CASES
     [ "$status" -eq 2 ]
     [[ "$output" == *"the image could not be pulled: $(ref gone:1 "$D")"* ]]
     [[ "$output" != *"passed because"* ]]
+}
+
+@test "B16) 部品の種だけが違えば増えたと見る" {
+    image "$(ref app:1 "$A")" "$OLD"
+    image "$(ref app:1 "$B")" "$OLD"
+    sed -i 's/"deb"/"rpm"/' "$IMAGES/$(printf '%s' "$(ref app:1 "$B")" | tr '/:@' '___')"
+    compose "$(ref app:1 "$A")"
+    commit_base
+    compose "$(ref app:1 "$B")"
+    commit_head
+    run scan --base="$BASE"
+    echo "$output"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"that the base commit does not have: 1"* ]]
+}
+
+@test "B17) head の image が引けなければ、落ちる弱点が 0 でも --base の走りは落ちる" {
+    image "$(ref app:1 "$A")"
+    compose "$(ref app:1 "$A")"
+    commit_base
+    compose "$(ref app:1 "$A")" "$(ref gone:1 "$D")"
+    commit_head
+    run scan --base="$BASE"
+    echo "$output"
+    [ "$status" -eq 2 ]
+    [[ "$output" == *"the image could not be pulled: $(ref gone:1 "$D")"* ]]
 }
