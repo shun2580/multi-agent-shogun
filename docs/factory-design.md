@@ -222,13 +222,21 @@ criteria:
   - id: C1
     rule: 同じルートを2回解析したら結果が一致する
     verify: test       # test / command / manual
+    tests: [test_same_route_gives_same_result]   # この基準を受け持つテストの名。書かぬ時は no_test_reason
+  - id: C2
+    rule: README に使い方の節が 1 つある
+    verify: manual
+    no_test_reason: 文書だけの変更ゆえ            # テストを書かぬ理由(空でない 1 行)
 scope:
   allow: [src/analyzer/**, tests/**]
   deny:  [.github/**]
 stop_when:
   - scope 外の変更が必要になった
   - 同じ基準で3回連続失敗した
-evidence: [テスト結果, 実行ログ]
+evidence:
+  - テスト結果
+  - 実行ログ
+  - "C1 (fails when broken): one sentence for each change made in a scratch copy that is not committed, with the test that fails and the line the failing run printed"
 class_hint: dark       # dark / light。最終判定は分類の規則で決める
 fixes_pr: []           # 直す対象の PR 番号(必須・正の整数の並び・修正でない契約は [])
 ```
@@ -236,7 +244,7 @@ fixes_pr: []           # 直す対象の PR 番号(必須・正の整数の並�
 | 項目 | 役割 | 書く人 |
 | --- | --- | --- |
 | intent | 作る理由。レビューで「意図に合っているか」の基準になる | 将軍(殿が承認) |
-| criteria | 合否条件と検証方法。足軽のループの終了条件になる | 将軍(殿が承認) |
+| criteria | 合否条件と検証方法。足軽のループの終了条件になる。各基準に `tests:` か `no_test_reason:` のどちらか一方を置く(下の「受け持つテストと落ちる証し」) | 将軍(殿が承認) |
 | scope | 触ってよいパスと触ってはいけないパス | 将軍 |
 | stop_when | ループを止めて将軍に戻す条件 | 将軍 |
 | evidence | 完了時に添える証拠の種類 | 将軍 |
@@ -244,6 +252,21 @@ fixes_pr: []           # 直す対象の PR 番号(必須・正の整数の並�
 | fixes_pr | この契約が直す(戻す)対象の PR 番号。「マージ後の修正」の指標の材料(下の「契約の直す対象・自動マージの区分」)。全ての契約で必須で、修正でない契約は `[]` | 将軍(起票の時に埋める) |
 
 `verify: manual` の基準が1つでもある契約は、自動的にライト扱いにする(案)。
+
+### 受け持つテストと落ちる証し(2026-12-25)
+
+- `criteria` の各項に、次の 2 つの欄のどちらか一方を必ず置く。両方・どちらも無し・空は書けぬ。
+  - `tests:` — その基準を受け持つテストの名の並び(空でない)。
+  - `no_test_reason:` — テストを書かない理由(空でない 1 行。例: 文書だけの変更)。
+- `tests:` を置いた基準には、そのテストが落ちる事の証しを、yaml の最上位の `evidence:` の並びに求める。criteria の項の中に evidence の欄は置かぬ(新しい欄は足さぬ)。並びの中に「その基準の id を語として含み(`C1` は `C10` に当たらぬ)、かつ次の決まった字のどちらかを含む項」が 1 つ以上要る。
+  - `fails before the fix` — 直しの時。新しいテストだけを直す前のコードに足して実行し、落ちた行を貼る。
+  - `fails when broken` — 新しく作る時。写しをわざと壊して実行し、落ちたテストの名と行を 1 文で書く。
+- 1 つの項が複数の基準の id を並べてよい(`C4, C5` のように 1 つずつ書く。`C4〜C8` のような範囲の書き方は数えぬ)。`no_test_reason:` の基準には要らぬ。
+- 証しは基準ごとに 1 回。テストの本数や網羅率は目標にせぬ。CI は壊す試しを繰り返さず、別の AI の点検役が打ち直す。
+- 版を上げるだけの更新のように、壊して落とす試しが合わぬ基準は `tests:` を置かず `no_test_reason:` に理由を書く(依存の更新の見本は `docs/factory/dependency-updates.md` の 3 節)。
+- 形を拒むのは、起票(`file-contract`)と本文の直し(`pr-write edit-issue-body`)が内から呼ぶ契約の lint(`rerun-verify.sh --lint-contract`)だけ。製品の CI の `--check` と `--emit` は見ぬゆえ、作成済みの契約と開いた PR は落ちぬ。
+- 欄の字がその基準を本当に受け持つか・理由がもっともかは機械では分からぬ。審が観点表の C2・C5・C6 で読む。
+- 新しい製品は、最初に動く機能の契約に、主な流れを通すテストを 1 本入れる。「主な流れ」は登録の時に 1 文で書く(手順は `templates/factory-product/ADD-PRODUCT.md` の 1-4)。
 
 `fixes_pr` は起票の道具 `file-contract` が欠け・形の崩れ(正の整数の並びでない・重複・キーの二重・yaml の塊が 1 つでない)・要約の「直す対象」との食い違いを拒み、issue を作らぬ(fail-loud)。本文を後から `pr-write edit-issue-body` で差し替える時も同じ関数 `summary_gate.fixes_problem` で照らす(429a・429f)。製品の repo の issue form(`docs/factory/contract-issue-form.yml` の案)への写しは契約で流す(cmd_429 の外)。
 
@@ -283,6 +306,9 @@ evidence:
   - |-
     For the test criteria C4, C5, C6 and C7: the commit id of the head commit, the command below run on a checkout of that commit, and all that it prints, unedited. From the output of go test -count=1 -v ./... it keeps only the result line of each top-level test, the result line of a subtest that failed or was skipped, the line of each package, a panic, the exit status of go test and the count of the results at every level; each test that the rules of C4 to C7 name has its own --- PASS line there.
     (GOTOOLCHAIN=go1.27.5 GOPROXY=off go test -count=1 -v ./... 2>&1; echo "go test exit: $?") | awk '/^ *--- PASS: /{p++} /^ *--- FAIL: /{f++} /^ *--- SKIP: /{s++} /^--- /{t++} /^--- (PASS|FAIL|SKIP): |^ +--- (FAIL|SKIP): |^(ok|FAIL|[?])([ \t]|$)|^panic: |^go test exit: /{print} END{printf "tests: %d top-level; at every level %d passed, %d failed, %d skipped\n", t, p, f, s}'
+  # 上の項は試験が通る事の証し。`tests:` を置いた基準には、落ちる事の項も要る(直しか新しく作るかで 1 つ)
+  - "C4, C5, C6 and C7 (fails when broken): one sentence for each change made in a scratch copy that is not committed, with the test and the assertion that fails and the line the failing run printed."
+  # 直しの時はこちら: "C4 (fails before the fix): the base commit id, and the go test command limited with -run to the new test, run on a checkout of the base to which only the new test file of the head is added, with the lines it prints that name a failed test or the assertion that failed."
 ```
 
 ### `verify: command` の打ち直し(2026-12-09 改め・cmd_430・殿の決め factory115 ④)

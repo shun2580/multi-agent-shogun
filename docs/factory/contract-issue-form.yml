@@ -53,12 +53,17 @@ body:
     id: criteria
     attributes:
       label: criteria
-      description: 判定基準。合否を機械的に判定できる条件と検証方法。足軽のループの終了条件になる。verify は test / command / manual
+      description: 判定基準。合否を機械的に判定できる条件と検証方法。足軽のループの終了条件になる。verify は test / command / manual。各項に tests(受け持つテストの名の並び)か no_test_reason(テストを書かない理由の 1 行)のどちらか一方を必ず書く
       render: yaml
       placeholder: |
         - id: C1
           rule: 同じルートを 2 回解析したら結果が一致する
           verify: test
+          tests: [test_same_route_gives_same_result]
+        - id: C2
+          rule: README に使い方の節が 1 つある
+          verify: manual
+          no_test_reason: 文書だけの変更ゆえ
     validations:
       required: true
   - type: textarea
@@ -96,7 +101,7 @@ body:
     id: evidence
     attributes:
       label: evidence
-      description: 完了時に添える証拠の種類
+      description: 完了時に添える証拠の種類。tests を置いた基準ごとに、基準の id と fails before the fix(直しの時)か fails when broken(新しく作る時)の字を含む項を足す。例 "C1 (fails when broken) - one sentence for each change made in a scratch copy, with the test that fails and the line the failing run printed"
       render: yaml
       value: |
         - テスト結果

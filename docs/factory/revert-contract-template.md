@@ -64,12 +64,15 @@ criteria:
   - id: C1
     rule: "At the head commit, `git diff --no-renames --name-only <base_sha>...HEAD` prints the same set of paths as `git diff --no-renames --name-only <merge_sha>^ <merge_sha>`"
     verify: command
+    no_test_reason: the revert adds no code of its own; the command of this criterion compares the changed paths
   - id: C2
     rule: "`git diff --exit-code <merge_sha>^ HEAD -- <changed paths, space separated>` exits 0: each of these paths is as it was before that merge commit"
     verify: command
+    no_test_reason: the revert adds no code of its own; the command of this criterion compares the contents with those before the merge
   - id: C3
     rule: "The required checks `ci` and `security` succeed on the head commit"
     verify: command
+    no_test_reason: the required checks run the existing tests on the head commit
 scope:
   allow:
     - <changed path>
@@ -87,6 +90,7 @@ class_hint: light
 ```
 ````
 
+- 各基準の `no_test_reason:` は型のまま置く(戻しは新しい動きを足さぬゆえ、壊して落とす新しいテストは無い)。戻しの中で新しいテストを足す形にするなら、その基準は `tests:` に替え、`evidence:` に `fails before the fix` の項を足す(字の形は設計書の「受け持つテストと落ちる証し」)
 - `fixes_pr: [<pr>]` は元の PR の番号 1 つを入れる(正の整数。`[]` にせぬ)。この型の戻しは commit の題を固定し、`git revert` の既定の字(`Revert "…"` と `This reverts commit …`)を残さぬので、集計の道具が「どの PR を戻したか」を commit の字から拾えぬ。戻しの契約はこの欄で拾う
 - `class_hint: light` を替えぬ。戻しは消す行を持ちうるうえ、人の目を通す(判じの条件 C2=`class_hint` が `dark` でない、でダークから外れる)
 - C1 の `--no-renames` を落とさぬ。元の PR が file の名を変えていると、無しでは 2 つの出力の片側の名が割れて C1 が成らぬ

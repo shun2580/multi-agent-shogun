@@ -33,4 +33,6 @@
 - 守りを緩める向きの直し(CODEOWNERS の行を減らす・ルールセットの規則や必須の status を減らす・迂回を足す・観点表の項目を外す・検査の落とし方を緩める・workflow の権限を広げる)は、殿の判断の 6 つの 3
 - 雛形を直しても、既に写した製品は変わらぬ。製品へ入れるのは製品の側の PR(workflow を含む契約の枝も、陣が案Q の形で押す=殿の決め 2026-12-07。その PR は code owner の承認までマージできぬ)
 - 試験の件数の検査(`check-test-count.sh`)は、緩める向きに直さぬ(飛ばしがあっても緑になる・0 件で緑になる・base の件数を手で持つ file に替える・XML の無い時に通す、は守りを緩める直し)。製品へ写すのは契約で(各製品の写しは、雛形を直しただけでは変わらぬ)
+- 契約の書式(各基準の `tests:` か `no_test_reason:`・落ちる事の証し)の正本は `docs/factory-design.md` の「契約(issue)の書式」。形を拒むのは `repo/scripts/ci/rerun-verify.sh --lint-contract`(陣の起票の道具が呼ぶ。製品の CI の `--check` は見ぬ)
+- 新しい製品は、最初に動く機能の契約に主な流れを通すテストを 1 本入れる(手順は `ADD-PRODUCT.md` の 1-4)
 - 形の試験: `bats tests/factory/product_template.bats`(SKIP は 0)
