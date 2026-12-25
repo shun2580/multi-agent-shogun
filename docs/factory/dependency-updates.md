@@ -1,6 +1,6 @@
 # Dependency updates: from a Dependabot pull request to a contract
 
-A Dependabot pull request is a notice, not a change to merge. Every dependency update is filed again as a contract, goes through the same checks as any other change, and the original pull request is closed when the contract is filed.
+A Dependabot pull request is a notice, not a change to merge. Every dependency update is filed again as a contract, goes through the same checks as any other change, and the original pull request is closed when the contract is filed. Where a product files only some of them, section 5 says so.
 
 Why: a contract carries acceptance criteria (install, lint, build, audit) and the owner's `approved` label, and a fix can be added to it. A Dependabot branch cannot be pushed to by the factory's App, so a failing update cannot be repaired there, and merging it would bypass the contract flow.
 
@@ -31,6 +31,8 @@ Security updates are not governed by `groups` or `schedule`. They arrive as one 
 | Implement | an implementer | In the contract's worktree: each package of the contract at its exact version, for npm `npm install <package>@<exact version>` (this may rewrite the range in `package.json` to `^<version>`, because the lock file fixes the version; do not change the ranges of other packages), rebuild the lock file, run `scripts/ci/test.sh`, push the contract branch, open a pull request with `Closes #N`. The body carries the change notes section from the start (section 3.2). A part that cannot go in as the contract says is not left out to go on with the rest (2.5) |
 | Review | the coordinator | Same as for any contract pull request. Up to three send-backs, because there is a writer to send back to |
 | Accept | the owner | `package.json` and the lock file are on the CODEOWNERS paths, so the pull request is light, never dark, except in the scope of section 7 once that is switched on. The owner approves and merges. The pull request is opened as a draft and the factory marks it ready for review after the AI review passes and the CI attestation is in |
+
+A product may have its own rule for which Dependabot pull requests are filed. The others are closed without a contract, with the reason in the closing note. These rules are in section 5.
 
 ### 2.1 Updates that cannot be installed yet
 
@@ -247,6 +249,14 @@ Examples of what the owner reads (in plain Japanese, as in a real body):
 | Frequency | Monthly | Monthly |
 
 A product that has no `dependabot.yml` gets one from the template, by a contract (the `.github/` path is on CODEOWNERS).
+
+**Docker images of time-slot-reservation-api** (decided by the owner on 2026-12-25, for this product only).
+
+- An update of a Docker image that only the development setup (`docker-compose.yml`) starts is filed as a contract only when the image scan of `security` is red: on main or in the daily run it finds something it stops on. One contract then raises the image to the latest version or digest that has the fix.
+- Every other Dependabot pull request for such an image is closed without a contract, with the reason in the closing note (`scripts/factory/pr-write <id> close <PR number> <note file>`).
+- An update of the Go and Alpine images of the `Dockerfile`, which build the image of the product, is filed as a contract as before.
+- When such a contract is filed, look at the publication date of the image by hand. The 7-day cooldown of Dependabot does not apply to images of quay.io (its run log says `No verified registry publication date source for quay.io; skipping cooldown`).
+- Weak points: the scan is red only for a Critical vulnerability with a published fix, so High findings remain. A rebuild of the same version as a closed pull request is expected not to be announced again (not confirmed).
 
 ## 6. What is not changed
 
