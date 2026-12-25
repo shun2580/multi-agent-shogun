@@ -4,6 +4,7 @@
 #
 # The world of one test is a python dict `w` (pulls, issues, events, graphql) that a small python snippet changes
 # before the script runs; the fake API answers from it.
+# Run these tests one after the other, not with "bats --jobs": they share one fake API.
 
 bats_require_minimum_version 1.5.0
 

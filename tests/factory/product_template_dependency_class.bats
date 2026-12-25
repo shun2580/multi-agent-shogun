@@ -757,6 +757,17 @@ unreadable|head["composer.lock"]=lock_of({"http":"1.2.4"}).replace('"content-has
 EOF
 }
 
+@test "shape: a version file whose own lock file does not change is owner, also when only the numbers change" {
+  # the lock file at the root is raised; the composer.json of another directory has no lock beside it
+  world 'base["other/composer.json"] = "{\"require\": {\"acme/http\": \"^1.2\"}}\n"
+head["other/composer.json"] = "{\"require\": {\"acme/http\": \"^1.3\"}}\n"'
+  cd "$P"
+  run bash "$TPL/scripts/ci/check-lock-only.sh" "$(cat "$C/base")" "$(cat "$C/head")"
+  cd "$REPO"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"lock_not_changed: other/composer.json changed without composer.lock"* ]]
+}
+
 @test "shape: a branch behind the base branch passes, unless the base branch changed the same files" {
   world 'main_after={"README.md": "main moved\n"}'
   classify

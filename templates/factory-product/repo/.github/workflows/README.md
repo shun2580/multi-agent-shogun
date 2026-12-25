@@ -93,12 +93,13 @@ The job answers one question for a dependency update: can it be merged without t
 
 - **Everything it runs is from the base branch.** The step takes `scripts/ci` and `.github/dependency-class.json` of the first parent of the merge commit (`git archive`) and runs `dependency-class.sh` from that copy. Of the head commit only the text of the lock and version files is read, and nothing of a new version is installed or run. While the base branch has no `dependency-class.sh`, the line says `owner` (`no_script_at_base`); the pull request's copy is never used.
 - **The answer is `auto` only when all of these hold.**
-  1. `check-lock-only.sh`: only lock files and version text change, no package is added or removed, every raised package goes up by a patch or minor step and keeps its source, type and script marks. A standing contract can call the same script in a criterion: `run: bash scripts/ci/check-lock-only.sh "$BASE" "$HEAD"`. If this does not hold, the next two are not run.
+  1. `check-lock-only.sh`: only lock files and version text change, no package is added or removed, every raised package goes up by a patch or minor step and keeps its source, type and script marks (of a Composer package, every key outside those a new version is expected to change). A standing contract can call the same script in a criterion: `run: bash scripts/ci/check-lock-only.sh "$BASE" "$HEAD"`. If this does not hold, the next two are not run.
   2. `audit-dependencies.sh --base --report`: at least one advisory of the base commit is gone and none is added, and every raised package had a gone advisory or is one that such a package requires in the lock file of the head (for Go only the former, as `go.mod` and `go.sum` do not say who requires whom).
   3. `dependency-class/php.sh`, `go.sh` or `js.sh`: the raised packages are not part of what the product ships. What is shipped is declared in `.github/dependency-class.json` of the base branch; without it the answer is `owner` (`not_declared`).
 - Anything that cannot be read, fails, or takes more than 30 minutes makes the answer `owner`, and so does a line longer than 32000 bytes or more than 100 packages (`too_large`). The reasons are in the line.
 - What the called scripts print is copied to the log with `| ` before every line, so that a package build cannot write a second verdict line or a workflow command.
 - **The `ci` job holds a standing approval to this answer**: a contract with `standing_approval` and a verdict other than `auto` turns `ci` red. To hand such an update to the owner, take the key out of the contract and have it approved the usual way.
+- **When the job is first added**, a pull request that is already open may get a red `ci` until it has merged the base branch: its `contract` job runs the older script of its base commit, which does not say whether a standing approval is named.
 
 ## What the `security` jobs check
 

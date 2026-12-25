@@ -56,6 +56,9 @@ VERSION = re.compile(r"(v?)([0-9]{1,9})\.([0-9]{1,9})\.([0-9]{1,9})")
 CONSTRAINT = re.compile(r"[0-9A-Za-z^~<>=*.|, -]{1,200}")
 GO_REQUIRE = re.compile(r'([^\s"`()]+)[ \t]+(v[^\s"`()]+)([ \t]*//.*)?')
 ORIGIN_KEYS = {"source": {"type", "url", "reference"}, "dist": {"type", "url", "reference", "shasum"}}
+COMPOSER_MOVING = {
+    "version", "source", "dist", "require", "require-dev", "autoload-dev", "conflict", "suggest", "time",
+    "published-time", "support", "funding", "authors", "description", "keywords", "homepage", "license", "extra"}
 
 
 class Stop(Exception):
@@ -233,13 +236,14 @@ def composer(path, old_text, new_text, manifest_changed):
         parts = [b.get(key) for key in ("source", "dist")]
         if all(type(part) is dict for part in parts) and parts[0].get("reference") != parts[1].get("reference"):
             raise Stop("source_changed", "%s: %s: source and dist name different commits" % (clean(path), clean(name)))
-        for key in ("type", "autoload", "include-path", "target-dir", "bin", "scripts", "extra"):
-            x, y = a.get(key), b.get(key)
-            if key == "extra":
-                x, y = [{k: v for k, v in e.items() if k != "branch-alias"} if type(e) is dict else e for e in (x, y)]
-                x, y = x or None, y or None
-            if not same(x, y):
-                raise Stop("kind_changed", "%s: %s: %s changed" % (clean(path), clean(name), key))
+        # what a new version may change is listed; any other key, a new one such as "replace" included, stays
+        for key in sorted((set(a) | set(b)) - COMPOSER_MOVING):
+            if key not in a or key not in b or not same(a[key], b[key]):
+                raise Stop("kind_changed", "%s: %s: %s changed" % (clean(path), clean(name), clean(key)))
+        x, y = [{k: v for k, v in e.items() if k != "branch-alias"} if type(e) is dict else e
+                for e in (a.get("extra"), b.get("extra"))]
+        if not same(x or None, y or None):
+            raise Stop("kind_changed", "%s: %s: extra changed" % (clean(path), clean(name)))
         raised.append((name, name, a["version"], b["version"]))
     return raised
 
