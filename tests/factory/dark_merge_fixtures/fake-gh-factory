@@ -8,6 +8,7 @@ import base64
 import json
 import os
 import re
+import subprocess
 import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
@@ -49,6 +50,13 @@ with open(STATE, encoding="utf-8") as handle:
 if not path.startswith(PREFIX):
     sys.exit(64)
 tail = path[len(PREFIX):]
+
+# <root>/fake/checks_hook: shell text run once, from the root, at the first read of check runs after the
+# judge was asked, so that something changes while the default branch is read
+HOOK = os.path.join(ROOT, "fake", "checks_hook")
+if "/check-runs?" in tail and os.path.exists(HOOK) and os.path.exists(os.path.join(ROOT, "fake", "judge.log")):
+    os.replace(HOOK, HOOK + ".ran")
+    subprocess.run(["bash", HOOK + ".ran"], cwd=ROOT, stdout=sys.stderr, check=True)
 
 if method == "GET" and any(re.search(p, tail) for p in state["fail"]):
     respond("502 Bad Gateway", {}, code=1)

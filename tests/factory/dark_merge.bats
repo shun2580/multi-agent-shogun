@@ -166,7 +166,7 @@ commit_rules() {
 fresh() {
     cp "$FIXTURES/github.json" "$ROOT/fake/state.json"
     printf 'version: 1\nentries: []\n' > "$LEDGER"
-    rm -f -- "${ROOT:?}/fake/calls.jsonl" "${ROOT:?}/fake/judge.log" "${ROOT:?}/fake/judge_hook" "${ROOT:?}/fake/sent.json" "${STOP:?}" "${ROOT:?}/.work/dark/watched"
+    rm -f -- "${ROOT:?}/fake/calls.jsonl" "${ROOT:?}/fake/judge.log" "${ROOT:?}/fake/judge_hook" "${ROOT:?}/fake/checks_hook" "${ROOT:?}/fake/checks_hook.ran" "${ROOT:?}/fake/sent.json" "${STOP:?}" "${ROOT:?}/.work/dark/watched"
 }
 
 # state <python statements on the dict s>
@@ -2433,6 +2433,47 @@ the switch of the dependency updates alone, cut and committed|the switch of the 
 the switch of the dependency updates cut and not committed|not the committed one|$on
 cut in a commit and put back in the work tree only|not the committed one|$on && $commit && deps_switch true
 a stop file|the stop file is in place|mkdir -p .work/dark && echo stop > .work/dark/STOP
+EOF
+}
+
+# late_hook <shell text> — run once by the fake gh-factory, from the root, while the default branch is read
+late_hook() {
+    printf 'set -eu\n%s\n' "$1" > "$ROOT/fake/checks_hook"
+}
+
+@test "switch: a dependency merge stops when a switch is cut, the rules are rewritten or a stop file is placed while the default branch is read" {
+    local name why text on="deps_switch false" commit="git add scripts/factory/dark-rules.yaml && git commit -q -m cut"
+    while IFS='|' read -r name why text; do
+        fresh
+        lock_world
+        old_dep_merge
+        late_hook "$(declare -f deps_switch); RULES=scripts/factory/dark-rules.yaml; $text"
+        dm
+        [ -f "$ROOT/fake/checks_hook.ran" ] || { show "$name (the hook did not run)"; return 1; }
+        expect 1 stopped "$name" || return 1
+        [[ "$(field reason)" == *"$why"* ]] || { show "$name"; return 1; }
+        no_write "$name" || return 1
+    done <<EOF
+the top level switch cut and committed|the flag is off|sed -i 's/^enabled: true/enabled: false/' scripts/factory/dark-rules.yaml && $commit
+the switch of the dependency updates alone, cut and committed|the switch of the dependency updates is off|$on && $commit
+the switch of the dependency updates cut and not committed|not the committed one|$on
+cut in a commit and put back in the work tree only|not the committed one|$on && $commit && deps_switch true
+a stop file|the stop file is in place|mkdir -p .work/dark && echo stop > .work/dark/STOP
+EOF
+}
+
+@test "switch: with no cut while the default branch is read the dependency merge goes on, also on a red one with known advisories" {
+    local name world
+    while IFS='|' read -r name world; do
+        eval "$world"
+        late_hook ':'
+        dm
+        [ -f "$ROOT/fake/checks_hook.ran" ] || { show "$name (the hook did not run)"; return 1; }
+        expect 0 merged "$name" || return 1
+        [ "$(count PUT)" = 1 ] || { show "$name"; return 1; }
+    done <<'EOF'
+a green default branch|fresh; lock_world; old_dep_merge
+red only by known advisories|red_merge_world; audit_red "$BASE_SHA" "a/b:GHSA-1 c/d:GHSA-2 e/f:GHSA-9:green"
 EOF
 }
 
