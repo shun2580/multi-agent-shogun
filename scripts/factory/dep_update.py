@@ -377,6 +377,9 @@ def check_composer_entry(name, old, new):
 
 
 def check_npm_entry(name, old_version, new_version, old, new):
+    # the CI side refuses a link too: such an entry points into the repository and takes nothing from the registry
+    if old.get("link") or new.get("link"):
+        raise Refused("%s is a link, not a package of the registry" % name)
     for key in (set(old) | set(new)) - NPM_MOVING:
         if key not in old or key not in new or not same(old[key], new[key]):
             raise Refused("'%s' of %s changed" % (key, name))

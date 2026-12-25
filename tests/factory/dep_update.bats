@@ -255,7 +255,8 @@ for name in names:
         "origin_npm_bin='bin' of tool changed" \
         "origin_npm_resolved_other_package=does not come from the registry under its own name and version" \
         "origin_composer_dist_query=is not a plain https address" \
-        "origin_composer_notification_url='notification-url' of acme/http changed"
+        "origin_composer_notification_url='notification-url' of acme/http changed" \
+        "origin_npm_link=sub is a link"
 }
 
 @test "shape owner 7: a package moves to another section" {

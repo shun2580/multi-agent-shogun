@@ -139,7 +139,9 @@ def check_before_merge(lib, registry, answer):
     lib.require_committed_rules(data)
     if rules["enabled"] is not True:
         raise lib.Stopped("the flag is off")
-    if registry["id"] not in rules["products"]:
+    # a product that only the traits name goes on for a change of dependency files; merge_category
+    # refuses every other change of it
+    if lib.dark_category.dependency_product(rules, registry["id"]) is None:
         raise lib.Stopped("the rules do not list the project")
     # judged dark means every path is allowed; when this read says otherwise the premise is gone.
     # A network read, so it comes before the stop file
@@ -149,7 +151,7 @@ def check_before_merge(lib, registry, answer):
                                   lambda: base.get("sha") if isinstance(base, dict) else None)
     # the watch of step 2 ends 24 hours after a merge it has judged; a red default branch holds the next dependency merge for good
     if category["category"] == lib.DEPS_CATEGORY:
-        lib.require_green_head(registry, rules["ci_app_id"])
+        lib.require_green_head(registry, rules["ci_app_id"], answer["head_sha"])
     if lib.stop_present():
         raise lib.Stopped("the stop file is in place")
     return category
