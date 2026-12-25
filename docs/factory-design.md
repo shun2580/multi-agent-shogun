@@ -170,7 +170,7 @@ GitHub など外部のサービスの使い方は、業界標準のベストプ�
 - 審の前の網 3 つを陣の手順に入れた(将軍の決め、2026-12-22 16:18、journal の同日の DECISION 行 cmd_507、cmd_507。後から殿が覆せる。守りは緩めず、殿の手は stop_when の時に 1 回増えるが、審の 2 回分と本文の直し 3 回分を省く見込み。根拠は 2026-12-22 に PR 2 本が審の枠を使い切り、8 回の否などのうち 7 回は陣の内で先に拾えた物だったこと): (1) 消す・書く・鍵の動きを持つ契約の軍師 QC に、守りの字の当て表(守りの字ごとに破りうる道と字の在り処を全て並べる・消す道の外の読みごとに失敗したら残す側かを照らす・字の禁を grep で全 file に当てる)を使う。直しの照らしでは足した code の失敗の道も同じ表で数える (2) 足軽が契約の stop_when で止めて上げたら、続ける前に契約の持ち主の記録(契約のイシューのコメント)を殿へ decision で頼む。英文は軍師が下書きする。軍師は各 QC で前の審の後に stop_when に当たったかを 1 行照らす。審の書きの枠(契約 1 件に 4 回)は越えられぬ (3) 要約と詳細の数・主張は、その本文に貼った出力から言える物だけ。軍師の報告の見立ての数は陣の内の数で、本文へ写さぬ。指示書の差分は殿の済み/待ての後に main へ入れる
 - 依存の自動マージと版の更新(殿の決め、2026-12-25、journal の同日の DECISION 行。**決めた。作りはこれから**で、作りが入るまでは今の動きのまま)
   - 自動マージにするのは弱点の直しだけ。対象の製品は、主な流れの確かめが「自動」の製品全てとする形で案を作り直し中(cmd_532)。前の「まず peak-sim だけ・枠予約 API は今は入れぬ」は 2026-12-25 の後の返事(journal の cmd_532 の行)で取り消し
-  - 前の「入れる部品は許しの一覧で決める」は同じ返事で取り消し。部品は機械が分ける形(完成品に入らぬ物・入ってテストが実際に通る物は CI が全て緑なら自動、入るがテストが通らぬ物と判定できぬ物は持ち主へ)で案を作り直し中で、自動マージは作っておらぬ。PR の監査は増えた弱点だけで落とす(雛形の直しは先に進める)。言語の部品の版の更新は、安全の更新が on と持ち主が確かめた製品から止める(細目は「Dependabot」の節)
+  - 前の「入れる部品は許しの一覧で決める」は同じ返事で取り消し。部品は機械が分ける形(完成品に入らぬ物・入ってテストが実際に通る物は CI が全て緑なら自動、入るがテストが通らぬ物と判定できぬ物は持ち主へ)で案を作り直し中で、自動マージは作っておらぬ。PR の監査は増えた弱点だけで落とす(雛形の直しは先に進める。2026-12-25 に雛形へ作った。下の「Dependabot」の節の監査の行)。言語の部品の版の更新は、安全の更新が on と持ち主が確かめた製品から止める(細目は「Dependabot」の節)
   - 自動マージのスイッチは、持ち主の一言まで off
   - 契約は合わせて 6 本のまま、段 1(テストの義務)から始める
   - テストの無い portforio-v2 には 2027-01-31 までにテストを 1 本入れる。仕組みの外の advisory-runbook は対象外とし、CI の成否だけを毎日見る
@@ -648,6 +648,10 @@ main(保護) ← ctr-<issue番号>-<短い名前>(契約1件に1本、マージ�
   - 自動にするのは弱点の直しだけ。版の更新は自動にせぬ(上の「lock だけの自動マージ」の範囲は狭まる)。対象の製品は「まず peak-sim だけ」を取り消し、主な流れの確かめが「自動」の製品全てとする形で案を作り直し中(cmd_532)
   - 部品の分け: 「許しの一覧」(確かめた部品を手で並べる)は取り消し。機械が分ける形(完成品に入らぬ物・入ってテストが実際に通る物は CI が全て緑なら自動、入るがテストが通らぬ物と判定できぬ物は持ち主へ)で案を作り直し中(cmd_532)。自動マージは作っておらぬ
   - PR の監査は、土台に無い弱点が増えた時だけ落とす形に替える。main と毎日の検査は赤のまま知らせる。マージ後の見張りも、前からある弱点だけの赤では旗を切らぬ形にする
+    - 監査の側は雛形に作った(2026-12-25。`scripts/ci/audit-dependencies.sh` と `scan-images.sh` の `--base=<commit>`、`security.yml` は PR の時だけ、checkout したマージの試しの commit の 1 つ目の親を渡す)。今ある製品へは次の契約で一緒に入れる(この直しだけの契約は起こさぬ)。それまで各製品は今のまま
+    - main が赤の間も、テストと文書だけの自動マージが入りうる。判定は PR の head の検査だけを読む(`scripts/factory/dark-judge` の `check_S1`)。main の緑を求めるのは依存の更新だけ(`scripts/factory/dark-merge` の `require_green_head`)。ただし依存の更新の自動マージの後 24 時間は、main の赤がどの自動マージも止め、旗を切る(同じ file の `watch`)
+    - 弱点を直さぬまま機能が積み重なりうる。直しを促すのは main と毎日の検査の赤
+    - マージ後の見張りの側は未だ作っておらぬ。前からある弱点が main に残る時は、依存の更新の自動マージの後の見張りが今のまま旗を切る
   - 言語の部品(Composer・npm・Go)の版の更新は、安全の更新が on と持ち主が確かめた製品から止める。GitHub Actions と Docker の版の更新は続ける。2026-12-25 の時点の姿は次のとおり:
     - 4 製品とも Dependabot の alerts と security updates は On(2026-12-25 に持ち主が画面で見た。いつから On かは見ていない)
     - 枠予約 API は最後の契約(time-slot-reservation-api#73・主な流れのテスト)で一緒に止める
@@ -886,7 +890,7 @@ main(保護) ← ctr-<issue番号>-<短い名前>(契約1件に1本、マージ�
 
 | 事 | 既定 |
 | --- | --- |
-| 依存の監査 | 必須チェック `security` に言語ごとの監査を入れる(Composer=`composer audit --locked`、npm=`npm audit --package-lock-only --audit-level=high`、Go=govulncheck、Python=pip-audit。Go と Python の雛形の script は未作成)。lock file は追跡する |
+| 依存の監査 | 必須チェック `security` に言語ごとの監査を入れる(PR では土台に無い弱点だけで落とし、main と毎日の検査は 1 つで落とす=2026-12-25 の殿の決め。雛形に作った。Composer=`composer audit --locked`、npm=`npm audit --package-lock-only --audit-level=high`、Go=govulncheck、Python=pip-audit。Go と Python の雛形の script は未作成)。lock file は追跡する |
 | image の固定と走査 | registry から取る image はすべて `name:tag@sha256:<digest>`(固定の無い参照は script が落とす)。Grype(版と archive の sha256 を固定)で走査し、修正版のある Critical で落とす。High・Critical は一覧に出す。image の一覧は追跡した file から読む |
 | 例外 | `.github/image-scan.openvex.json`。OpenVEX の文書 1 つで、statement は「なぜ当たらぬか」の記録。status は `not_affected` だけ、justification は OpenVEX の定めの 5 語(`component_not_present`・`vulnerable_code_not_present`・`vulnerable_code_not_in_execute_path`・`vulnerable_code_cannot_be_controlled_by_adversary`・`inline_mitigations_already_exist`)、`impact_statement` は必須。products は scan した image に結ぶ。OpenVEX に期限の欄が無いゆえ、各 statement の `timestamp` から 90 日で落とす(見直して新しい `timestamp` を書けば延ばせる)。欠け・読めぬ・期限切れ・定めに無い値・同じ鍵の重ねは落とす。Grype には `--vex` で渡し、修正版つきの Critical で落とす定めは変えず、`--fail-on` は足さぬ。道具の設定 file(Grype)が tree に在れば落とす。依存の監査の例外は当面置かぬ。例外の文書・検査の script・固定の対象の file は CODEOWNERS |
 | 集約の job | `security` は各 job を `needs` に持ち `if: always()` で結果を見る。action は full-length の commit SHA で固定 |

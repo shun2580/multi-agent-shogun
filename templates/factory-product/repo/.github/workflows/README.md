@@ -18,7 +18,7 @@ The places to fill in are marked `product:`. `ci` and `security` fail until the 
 | `scripts/ci/test.sh` | The commands that check this product. They write the test results as JUnit XML into `test-results/` (see below) |
 | `scripts/ci/scan-code.sh` | `RULE_DIRS`: the Semgrep rules for the languages and frameworks |
 | `.github/workflows/ci.yml` | More jobs when needed, each named in the `needs` of `ci` |
-| `scripts/ci/audit-dependencies.sh` | An audit for an ecosystem other than Composer and npm; npm workspace members |
+| `scripts/ci/audit-dependencies.sh` | An audit for an ecosystem other than Composer and npm (with the same `--base` rule); npm workspace members |
 | `scripts/ci/check-image-pins.sh` | The prefix of the names of locally built images; directories that are not read |
 | `scripts/ci/scan-images.sh` | `BUILDS`: every image this repository builds |
 | `.github/dependabot.yml` | One entry per ecosystem the product uses |
@@ -95,13 +95,23 @@ The `verify` job does not stop a pull request from changing `.github/workflows/`
 | `code` | `scan-code.sh` | Semgrep CE reports a finding that no exception and no known debt covers: on a pull request or a push the findings the change adds, on the daily run and on a run by hand every finding of the whole tree. The scan reads every tracked file of a language of the rules, tests included (Semgrep's own list of ignored paths is off, and so is its size limit) |
 | `code` | `check-code-exceptions.sh` (run by `scan-code.sh`), the known debt | `.github/code-scan-debt.json` is missing, unreadable or malformed; a debt carries a key other than `rule`, `path` and `code` (a debt has no reason); the debts are more or fewer than the `limit`; the bundle is more than 90 days old (an empty bundle does not expire); in a whole-tree run a debt covers no finding; the same finding is in the exceptions and in the debt; and, in a run on a pull request or a push, the limit is higher than at the base commit, the debt lists a finding that the base commit's did not, or the `timestamp` was renewed without lowering the limit |
 | `code` | `check-code-exceptions.sh` (run by `scan-code.sh`) | The exceptions file is missing, unreadable or malformed; an exception has a status other than `not_affected`, a justification outside the three of OpenVEX that mean something for code, no `impact_statement`, no readable `timestamp`, a `timestamp` in the future or more than 90 days old; in a whole-tree run an exception covers no finding; a `.semgrepignore`, a submodule or a tracked file of a kind the scan does not read (`UNREAD_CODE` in the script) exists; a scanned file has an inline Semgrep suppression comment (either of its spellings, in any case); Semgrep skipped a file; or a file cannot be parsed (a finding of the rule `semgrep.syntax-error` or `semgrep.partial-parsing`, which an exception can cover) |
-| `dependencies` | `audit-dependencies.sh` | A manifest has no tracked lock file, belongs to an ecosystem without an audit, `composer audit` reports an advisory or `npm audit` one of severity high or critical |
+| `dependencies` | `audit-dependencies.sh` | A manifest has no tracked lock file, belongs to an ecosystem without an audit, `composer audit` reports an advisory or `npm audit` one of severity high or critical. On a pull request: only an advisory that the change adds (see below). A Composer package that is abandoned, or that Composer flags by another dependency policy (malware for one), fails on a pull request too |
 | `images` | `check-image-pins.sh` | An image taken from a registry has no digest |
-| `images` | `scan-images.sh` | Grype finds a vulnerability of severity Critical with a published fix that no `not_affected` statement covers; a Dockerfile is not in `BUILDS` |
+| `images` | `scan-images.sh` | Grype finds a vulnerability of severity Critical with a published fix that no `not_affected` statement covers (on a pull request: only one that the change adds, see below); a Dockerfile is not in `BUILDS` |
 | `images` | `check-image-exceptions.sh` (run by `scan-images.sh`) | The OpenVEX document is missing, unreadable or not OpenVEX; a statement has a status other than `not_affected`, a justification outside the five of OpenVEX, no `impact_statement`, no readable `timestamp`, a `timestamp` in the future or more than 90 days old, a product that is not `pkg:oci/<name>@sha256:<digest>`, `subcomponents` or `aliases`; or a Grype or Syft configuration file exists |
 | `workflows` | `lint-workflows.sh` | actionlint or zizmor reports a finding |
 
 The language of a product is not chosen by the template: `dependencies` and `images` look at the tracked files, and a repository without a manifest or an image passes them.
+
+### A pull request is judged on the vulnerabilities it adds
+
+`dependencies` and `images` take `--base=<commit>`. On a pull request the workflow passes the first parent of the merge commit it checks out; what the base has is then found out in the same run with the same tool and the same advisory database, and the check fails only on what the base does not have. A push to main, the daily run and a run by hand pass no base: there one finding fails, as before. What the judgement needs and cannot read, on either side, fails. The exact rules of what counts as added are at the head of each script.
+
+What the base already has is listed as a warning and in the job summary as not fixed. Keep in mind:
+
+- **A green `security` check on a pull request does not say that there is no known vulnerability.** It says that the change adds none. main and the daily run show what is there.
+- **Features can pile up on top of a vulnerability that nobody fixes**: no pull request is stopped by it any more. The red daily run is what asks for the fix.
+- **An unattended merge of a change to tests and documents only can happen while main is red.** The judge of the factory reads the checks of the head of the pull request, not of main; only a dependency update also needs a green main (and, for 24 hours after an unattended dependency merge, a red main stops every unattended merge).
 
 ## Exceptions
 
@@ -130,10 +140,10 @@ The language of a product is not chosen by the template: `dependencies` and `ima
   - On a pull request or a push the debt is compared with the one at the base commit: the limit must not be higher, no debt may be new, and the `timestamp` may be renewed only in a change that lowers the limit. So the debt only goes down, and only a change that pays some of it buys time. A bundle that the base commit does not have is new and is not compared; it is written once, when the scan is first brought to a product, and the owner reads it then.
   - The debt is there to be paid. When a debt is first written, open one contract that pays it down (the findings it names, or a part of them), and open another at each warning until the limit is 0. A contract that pays a debt removes it from the file and lowers the limit in the same change.
   Say how much the documents silence in the description of the change that first brings the scan to a product: `bash scripts/ci/check-code-exceptions.sh` ends with one line that reads like `silenced: excepted with a reason N (inline_mitigations_already_exist a, vulnerable_code_not_in_execute_path b); known debt M (limit M, until 2000-01-01)`, and a run with `--results` says how many findings each document settled. Paste the line.
-- Dependency advisories: none. Update the package.
+- Dependency advisories: none. Update the package. (That a pull request passes with an advisory that the base already has is not an exception: main stays red.)
 - The code scan on a pull request reads the findings the change adds; the daily run and a run by hand (Actions, Run workflow) read the whole tree, so old code is judged too. A failed daily run is not a check of any pull request, so it is read every morning from the Actions API (a read-only request) and a red run is reported to the owner; a product that does not have such a reader has to watch the notifications of the workflow itself.
 - When the Semgrep image in `scan-code.sh` is updated, run the scan by hand before the change is merged and read two things in the output: the scan still reads `tests/` (the count of scanned files includes it), and a planted finding that must fail still fails (a finding under an inline Semgrep suppression comment, a `.semgrepignore`, a file of 1 MB or more, a file that does not parse). The scan relies on `--x-ignore-semgrepignore-files`, a flag that Semgrep marks as internal and may change in any version. One way a finding can go missing has not been checked: a file that Semgrep gives up on because of a timeout. It is not known whether the scan notices that.
-- A new fixable Critical vulnerability stops every pull request until it is fixed. Update the image or the package first; add a statement only for what an update cannot remove and what really does not affect the image. After the fix is merged, bring the base branch into the open pull requests.
+- A new fixable Critical vulnerability turns main and the daily run red. A pull request is stopped by it only when it adds it. Fix it first: update the image or the package; add a statement only for what an update cannot remove and what really does not affect the image.
 
 ## Rules for changing a workflow
 

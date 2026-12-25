@@ -20,6 +20,12 @@ concurrency:
 # Every check is a script in scripts/ci/. Exceptions to a check belong in a tracked file under the code owner's
 # review. Inline suppression comments are ignored, and files that would change what a tool reports are refused.
 # No job uses a secret.
+#
+# The dependency audit and the image scan judge a pull request on what it adds: their --base is the first parent of the
+# merge commit that the job checks out, the very tree that the pull request is merged onto there. It is not
+# github.event.pull_request.base.sha, which can be older than that parent: an advisory that main has fixed in between
+# would then count as already there, and a pull request could bring it back. A push to main and the daily run pass no
+# base commit: there one finding fails.
 
 jobs:
   secrets:
@@ -72,22 +78,34 @@ jobs:
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 2 # the merge commit of a pull request and its first parent, the base
           persist-credentials: false
 
+      # A pull request fails on an advisory that it adds; what the base has is listed as not fixed.
       - name: Require tracked lock files and audit them
-        run: bash scripts/ci/audit-dependencies.sh
+        env:
+          PR_HEAD: ${{ github.event.pull_request.head.sha }} # empty on a push and on the daily run
+        run: |
+          base=
+          if [ -n "$PR_HEAD" ]; then
+            head=$(git rev-parse --verify 'HEAD^2^{commit}')
+            [ "$head" = "$PR_HEAD" ] || { echo "::error::the checkout is not the merge commit of this pull request"; exit 1; }
+            base=$(git rev-parse --verify 'HEAD^1^{commit}')
+          fi
+          bash scripts/ci/audit-dependencies.sh --base="$base"
 
   # product: list the images this repository builds in scripts/ci/scan-images.sh.
   images:
     name: images (digest pins and Grype)
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 60 # a pull request scans the base as well
     permissions:
       contents: read # check out the repository
     steps:
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 2 # the merge commit of a pull request and its first parent, the base
           persist-credentials: false
 
       - name: Require a digest on every image taken from a registry
@@ -97,7 +115,16 @@ jobs:
       # OpenVEX document .github/image-scan.openvex.json covers it. A broken or expired statement fails as well.
       - name: Scan the images for known vulnerabilities
         if: ${{ !cancelled() }}
-        run: bash scripts/ci/scan-images.sh
+        env:
+          PR_HEAD: ${{ github.event.pull_request.head.sha }} # empty on a push and on the daily run
+        run: |
+          base=
+          if [ -n "$PR_HEAD" ]; then
+            head=$(git rev-parse --verify 'HEAD^2^{commit}')
+            [ "$head" = "$PR_HEAD" ] || { echo "::error::the checkout is not the merge commit of this pull request"; exit 1; }
+            base=$(git rev-parse --verify 'HEAD^1^{commit}')
+          fi
+          bash scripts/ci/scan-images.sh --base="$base"
 
   workflows:
     name: workflows (actionlint and zizmor)

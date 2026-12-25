@@ -257,6 +257,7 @@ comm -23 <( { git ls-files | grep -E "$DEF"; git grep -l '^services:' -- '*.yml'
 - Semgrep の image の版を上げる時は、e2e(tests/ を読むこと・植えた素通りが落ちること)をやり直す。`--x-ignore-semgrepignore-files` は Semgrep の内部の旗で、版で変わりうる(書き方は `.github/workflows/README.md` の Notes)
 - lock file は追跡する。image は `name:tag@sha256:<digest>` で固定する
 - 雛形に監査の無い言語の定義を置くと、依存の監査は落ちる作り。監査を `scripts/ci/` に足してから入れる
+- 監査を自分で足した言語(Go など)でも、同じ `--base=<commit>` の形にする(渡された時は土台に無い弱点だけで落とす・渡されぬ時と空の時は 1 つで落とす・片方でも調べられねば落とす)
 - workflow の `secrets.` の参照を足さぬ(repository secrets は 0)
 
 #### 観点表

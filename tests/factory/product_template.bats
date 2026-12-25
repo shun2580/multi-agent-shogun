@@ -484,7 +484,8 @@ import yaml
 with open(sys.argv[1], encoding="utf-8") as fh:
     jobs = yaml.safe_load(fh)["jobs"]
 runs = [str(s.get("run", "")).strip() for s in jobs["images"]["steps"]]
-if "bash scripts/ci/scan-images.sh" not in runs:
+lines = [line.strip() for run in runs for line in run.splitlines()]
+if 'bash scripts/ci/scan-images.sh --base="$base"' not in lines:
     sys.exit("the images job does not run scan-images.sh")
 if "images" not in jobs["security"]["needs"]:
     sys.exit("the security job does not need the images job")
