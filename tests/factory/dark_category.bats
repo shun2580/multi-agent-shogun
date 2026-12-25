@@ -372,3 +372,22 @@ else:
     raise SystemExit("a used category that mixes dep was accepted")
 '
 }
+
+@test "dep: a product that only 'product_traits' names is read for a change of dependency files and for no other" {
+    run_python '
+import copy
+r = copy.deepcopy(synthetic)
+r["categories"].append({"name": "deps_only", "dark": True, "kinds": ["dep"]})
+r["product_traits"] = {"demo": {}, "listed-nowhere": {}}
+assert lib.dependency_product(r, "demo") is r["products"]["demo"]
+assert lib.dependency_product(r, "listed-nowhere") == {"allow": [], "deny_paths": [], "deny_names": [], "deny_dirs": []}
+assert lib.dependency_product(r, "nobody") is None
+assert lib.categorize(r, "listed-nowhere", files("composer.lock", "a/go.sum")) == ("deps_only", "dark")
+# nothing of the tests and documents: the same answer as for an unknown product
+for names in (("tests/Unit/A.php",), ("README.md",), ("composer.lock", "README.md"), ("src/a.php",), ()):
+    assert lib.categorize(r, "listed-nowhere", files(*names)) == (lib.NOT_IN_RULES, None), names
+assert lib.categorize(r, "nobody", files("composer.lock")) == (lib.NOT_IN_RULES, None)
+del r["product_traits"]
+assert lib.categorize(r, "listed-nowhere", files("composer.lock")) == (lib.NOT_IN_RULES, None)
+'
+}
