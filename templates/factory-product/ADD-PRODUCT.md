@@ -268,7 +268,31 @@ lock の版上げで弱点を直す PR のうち、製品に入らない部品�
    - npm の `build`・`ship`・`build_id_file` は、その lock のある dir からの相対の路で書く
    - Go は `cgo` が `false` の build だけを判じる。npm の server のコードが配った後に動く時は `server_runs: true`(持ち主へ)
 2. **常の承認の契約**を [standing-approval.md](standing-approval.md) の字で起票し、持ち主が `approved` を付ける。3 より前に承認を乞わぬ(雛形の CI が入る前は、製品の CI がこの承認を普通の承認として読む)
-3. 雛形の `ci.yml` の `dependency-class` と `ci` の照らし、`scripts/ci/dependency-class*`・`check-lock-only.sh`・`contract-of-pr.sh`・`--base` つきの監査を入れ、**自動にする lock の CODEOWNERS の行だけ**を外す(`composer.json`・`package.json` の行は残す。Go は `go.mod` と `go.sum` の 2 行)。これは 1 本の契約にまとめ、持ち主の承認を経る。これが製品に入った時に既に開いている PR は、main を取り込むまで `ci` が赤になりうる(通す側には倒れない)
+3. 雛形の `ci.yml` の `dependency-class` と `ci` の照らし、`scripts/ci/dependency-class*`・`check-lock-only.sh`・`contract-of-pr.sh`・`--base` つきの監査・自己検査の `check-guards.sh`(mode は 100755)を入れ、**自動にする lock の CODEOWNERS の行だけ**を外す(`composer.json`・`package.json` の行は残す。Go は `go.mod` と `go.sum` の 2 行)。これは 1 本の契約にまとめ、持ち主の承認を経る。これが製品に入った時に既に開いている PR は、main を取り込むまで `ci` が赤になりうる(通す側には倒れない)
+
+   **足した守りが正しく答える事は、この契約の基準 1 つで見る。** 審は製品の repo しか見えず、雛形の側の試験は証しにならない。`scripts/ci/check-guards.sh` を file の一覧と `scope.allow` に足し、次の基準と `evidence` の 1 項を書く(`<n>` はその契約の番号に替える。workflow はこの script を呼ばないので、走るのは契約の命令の打ち直しの時だけ)。
+
+   ```yaml
+     - id: C<n>
+       rule: |-
+         Every new behaviour of this change that decides whether a pull request passes has a case that fails without it: the image scan and the audit fail a pull request only on what it adds and still fail on everything without a base, a fix of a package that does not ship gets verdict auto and one of a package that ships gets owner, and a standing approval passes only with verdict auto. Every case prints ok.
+       verify: command
+       tests:
+         - "check-guards: image scan"
+         - "check-guards: audit"
+         - "check-guards: classifier"
+         - "check-guards: standing gate"
+       timeout_minutes: 5
+       run: |
+         bash scripts/ci/check-guards.sh
+   ```
+
+   ```yaml
+     - "C<n>: fails when broken: for each of the four groups (image scan, audit, classifier, standing gate), the line that is broken in a throwaway copy, and the case of check-guards.sh that then prints NOT OK"
+   ```
+
+   - 製品に無い言語の例は `skipped:` と出て、末の行で数えられる。判定の `auto` と `owner` の例は Composer の分だけ(npm と Go の判定は `not tried:` と出る)。**打っていない事は `rule` と本文にそう書く**: Composer の無い製品では `rule` の「a fix of a package …」の節を外し、npm・Go の判定を自動にする製品では、その判定を試していないと本文に書く
+   - 判定の `auto` は、読んだ file の時刻が残る file system でしか出ない。残らない所ではその例が `NOT OK`(訳を出す)になる。CI の打ち直しで赤なら、自動の判定がそこでは決して出ないという事なので、例を緩めず持ち主へ上げる
 4. 言語の部品の版の更新(`dependabot.yml` の version updates)を止めるかは、本陣の文書の 1 節の定めに従う(安全の更新の有無を持ち主が確かめた製品から)
 5. 試験だけが動かすアプリの lock の開発用の部品の弱点を赤にしたくない製品は、`scripts/ci/audit-dependencies.sh` の製品の 1 行 `DEVELOPMENT_NOT_FAILING=(…)` にその lock の路を並べる(既定は空)。書いた lock では、開発用だけの部品の弱点は検査を落とさない。一覧(`advisory-pairs:`)には出る
 6. 試験のデータとして lock の無い `composer.json`・`package.json` を置く製品は、同じ script の製品の 1 行 `UNLOCKED_TEST_DATA=(…)` にその dir を並べる(既定は空)。名指した dir の下で、lock が横に無い物だけを監査から外す。ルート・`..`・頭の `/`・空・在らぬ dir・外す物が 1 つも無い dir は検査が落ちる
