@@ -1001,8 +1001,11 @@ def audit_red_only(registry, runs, known):
     Known are those that were there before the dependency update and, after its merge, were not the
     ones it fixed: known() gives (before, fixed). Every red run has ended in 'failure', is the summary
     job or a job of the dependencies, and the log of each of the latter names no other advisory that
-    makes it red. Raise Unreadable when that cannot be read.
+    makes it red. No job of the dependencies among these runs was skipped: it ran no audit, so
+    nothing says what is red. Raise Unreadable when that cannot be read.
     """
+    if any(run["name"].startswith(DEPENDENCY_JOB_PREFIX) and run.get("conclusion") == "skipped" for run in runs):
+        return False
     red = [run for run in runs if run.get("conclusion") not in PASSED]
     jobs = [run for run in red if run["name"].startswith(DEPENDENCY_JOB_PREFIX)]
     if not jobs or any(run.get("conclusion") != "failure" for run in red) \

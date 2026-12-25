@@ -166,7 +166,7 @@ commit_rules() {
 fresh() {
     cp "$FIXTURES/github.json" "$ROOT/fake/state.json"
     printf 'version: 1\nentries: []\n' > "$LEDGER"
-    rm -f -- "${ROOT:?}/fake/calls.jsonl" "${ROOT:?}/fake/judge.log" "${ROOT:?}/fake/judge_hook" "${ROOT:?}/fake/sent.json" "${STOP:?}" "${ROOT:?}/.work/dark/watched"
+    rm -f -- "${ROOT:?}/fake/calls.jsonl" "${ROOT:?}/fake/judge.log" "${ROOT:?}/fake/judge_hook" "${ROOT:?}/fake/checks_hook" "${ROOT:?}/fake/checks_hook.ran" "${ROOT:?}/fake/sent.json" "${STOP:?}" "${ROOT:?}/.work/dark/watched"
 }
 
 # state <python statements on the dict s>
@@ -1872,6 +1872,7 @@ dep_ids() {
 # lock_world — pull request 14 raises a/b in composer.lock, from BASE_SHA to HEAD_SHA
 lock_world() {
     write_rules true "" deps
+    deps_switch true
     commit_rules
     dep_ids
     state "
@@ -1882,6 +1883,11 @@ s['contents'] = {'$BASE_SHA': {'composer.lock': lock('1.0.0')}, '$HEAD_SHA': {'c
     # the default branch is at the merge base and its checks passed
     state "s['head'] = '$BASE_SHA'"
     checks "$BASE_SHA" success success
+}
+
+# deps_switch <true|false> — 'dependencies: enabled' in the rules file of the work tree (not committed here)
+deps_switch() {
+    sed -i "/^dependencies:\$/,/^  cooldown_days:/s/^  enabled: .*/  enabled: $1/" "$RULES"
 }
 
 # old_dep_merge — a read dependency merge of 25 hours ago that already got its verdict: the watch does not
@@ -2410,6 +2416,85 @@ no traits either|sed -i 's/^  demo: {deploy_on_merge.*/  other: {deploy_on_merge
 EOF
 }
 
+@test "switch: a dependency merge stops when a switch is cut, or the rules are rewritten, or a stop file is placed after the judging" {
+    local name why text on="deps_switch false" commit="git add scripts/factory/dark-rules.yaml && git commit -q -m cut"
+    while IFS='|' read -r name why text; do
+        fresh
+        lock_world
+        old_dep_merge
+        hook "$(declare -f deps_switch); RULES=scripts/factory/dark-rules.yaml; $text"
+        dm
+        expect 1 stopped "$name" || return 1
+        [[ "$(field reason)" == *"$why"* ]] || { show "$name"; return 1; }
+        no_write "$name" || return 1
+    done <<EOF
+the top level switch cut and committed|the flag is off|sed -i 's/^enabled: true/enabled: false/' scripts/factory/dark-rules.yaml && $commit
+the switch of the dependency updates alone, cut and committed|the switch of the dependency updates is off|$on && $commit
+the switch of the dependency updates cut and not committed|not the committed one|$on
+cut in a commit and put back in the work tree only|not the committed one|$on && $commit && deps_switch true
+a stop file|the stop file is in place|mkdir -p .work/dark && echo stop > .work/dark/STOP
+EOF
+}
+
+# late_hook <shell text> — run once by the fake gh-factory, from the root, while the default branch is read
+late_hook() {
+    printf 'set -eu\n%s\n' "$1" > "$ROOT/fake/checks_hook"
+}
+
+@test "switch: a dependency merge stops when a switch is cut, the rules are rewritten or a stop file is placed while the default branch is read" {
+    local name why text on="deps_switch false" commit="git add scripts/factory/dark-rules.yaml && git commit -q -m cut"
+    while IFS='|' read -r name why text; do
+        fresh
+        lock_world
+        old_dep_merge
+        late_hook "$(declare -f deps_switch); RULES=scripts/factory/dark-rules.yaml; $text"
+        dm
+        [ -f "$ROOT/fake/checks_hook.ran" ] || { show "$name (the hook did not run)"; return 1; }
+        expect 1 stopped "$name" || return 1
+        [[ "$(field reason)" == *"$why"* ]] || { show "$name"; return 1; }
+        no_write "$name" || return 1
+    done <<EOF
+the top level switch cut and committed|the flag is off|sed -i 's/^enabled: true/enabled: false/' scripts/factory/dark-rules.yaml && $commit
+the switch of the dependency updates alone, cut and committed|the switch of the dependency updates is off|$on && $commit
+the switch of the dependency updates cut and not committed|not the committed one|$on
+cut in a commit and put back in the work tree only|not the committed one|$on && $commit && deps_switch true
+a stop file|the stop file is in place|mkdir -p .work/dark && echo stop > .work/dark/STOP
+EOF
+}
+
+@test "switch: with no cut while the default branch is read the dependency merge goes on, also on a red one with known advisories" {
+    local name world
+    while IFS='|' read -r name world; do
+        eval "$world"
+        late_hook ':'
+        dm
+        [ -f "$ROOT/fake/checks_hook.ran" ] || { show "$name (the hook did not run)"; return 1; }
+        expect 0 merged "$name" || return 1
+        [ "$(count PUT)" = 1 ] || { show "$name"; return 1; }
+    done <<'EOF'
+a green default branch|fresh; lock_world; old_dep_merge
+red only by known advisories|red_merge_world; audit_red "$BASE_SHA" "a/b:GHSA-1 c/d:GHSA-2 e/f:GHSA-9:green"
+EOF
+}
+
+@test "switch: a change of tests or documents is merged when the switch of the dependency updates alone is cut" {
+    local name files
+    while IFS='|' read -r name files; do
+        fresh
+        write_rules
+        deps_switch true
+        commit_rules
+        hook "$(declare -f deps_switch); RULES=scripts/factory/dark-rules.yaml; deps_switch false; git add scripts/factory/dark-rules.yaml && git commit -q -m cut"
+        [ -z "$files" ] || state "$files"
+        dm
+        expect 0 merged "$name" || return 1
+        [ "$(count PUT)" = 1 ] || { show "$name"; return 1; }
+    done <<'EOF'
+a test|
+a document|s['files_pages'] = [[{'filename': 'README.md', 'status': 'modified'}]]; s['pulls']['14']['changed_files'] = 1
+EOF
+}
+
 # --- the default branch red by the audit alone --------------------------------
 
 # the head of the merged (or to be merged) dependency update wrote, in its job 'dependency-class', the advisories
@@ -2523,6 +2608,28 @@ the summary job was skipped|runs[1]['conclusion'] = 'skipped'
 EOF
 }
 
+@test "skipped: a job of the dependencies of main that was skipped holds the merge, though another one is red only by the known advisory" {
+    local name red
+    while IFS='|' read -r name red; do
+        red_merge_world
+        audit_red "$BASE_SHA" "c/d:GHSA-2" "$red"
+        dm
+        expect 1 stopped "$name" || return 1
+        [[ "$(field reason)" == *"default branch"* ]] || { show "$name"; return 1; }
+        no_write "$name" || return 1
+    done <<'EOF'
+a second job of the dependencies|runs.append(dict(runs[2], id=704, name='dependencies (second)', conclusion='skipped'))
+a second run of the same start|runs.append(dict(runs[2], id=704, conclusion='skipped'))
+EOF
+}
+
+@test "skipped: another skipped job of main does not hold a merge that is red only by the known advisory" {
+    red_merge_world
+    audit_red "$BASE_SHA" "c/d:GHSA-2" "runs.append(dict(runs[4], id=704, name='workflows (actionlint and zizmor)'))"
+    dm
+    expect 0 merged || return 1
+}
+
 @test "red: a job of main that failed before and passed in its newest run does not hold the merge" {
     red_merge_world
     audit_red "$BASE_SHA" "c/d:GHSA-2" "runs.append(dict(runs[3], id=704, conclusion='failure', started_at='2026-01-01T00:00:00Z'))"
@@ -2593,6 +2700,14 @@ EOF
     ds watch demo
     [ "$status" -eq 1 ] || { show hung; return 1; }
     [[ "$output" == *"stop: the flag was cut"* ]] || { show hung; return 1; }
+}
+
+@test "skipped: after the merge, a job of the dependencies skipped beside a covered red one cuts the flag" {
+    watched_merge
+    audit_red "$MERGE_SHA" "c/d:GHSA-2" "runs.append(dict(runs[2], id=704, name='dependencies (second)', conclusion='skipped'))"
+    ds watch demo
+    [ "$status" -eq 1 ] || { show "a skipped job of the dependencies"; return 1; }
+    [ "$(stop_lines)" = 1 ] || { show "a skipped job of the dependencies"; return 1; }
 }
 
 @test "after: beside covered red, a job with no start long after the merge, or one that cannot be read, cuts the flag" {
