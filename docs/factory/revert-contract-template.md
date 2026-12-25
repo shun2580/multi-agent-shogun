@@ -21,7 +21,6 @@
 | `<reason>`(戻す訳) | 英語の 1 行。内部語を書かぬ。番号の前に close・fix・resolve の類の語を置かぬ |
 | `<changed path>`(元の PR の変えた路) | `GET …/pulls/<元の pr>/files` の `filename` の全部。名を変えた file は `previous_filename` も。`allow` は 1 行に 1 つ・glob にせぬ |
 | `<changed paths, space separated>` | 同じ路を 1 行に空白で並べる(C2) |
-| `<base_sha>`(枝の元の sha) | 枝を切る元の main の sha(40 字) |
 | `<name>`(名) | 英小文字・数字・`-` だけ(枝の形 `ctr-<M>-revert-<名>`) |
 | `ctr-N-…` の `N`(`<M>`) | **本文では埋めぬ**(本文の字のまま「この契約の番号」と読む)。起票の後、足軽の task の枝の名と PR の本文に実の番号で書く |
 | `ctr_<issue number>` | **埋めぬ**。`file-contract` が起票の後に実の番号へ置き換える(`<issue>` の穴と取り違えぬ) |
@@ -62,16 +61,26 @@ intent: |
   How: on the branch ctr-N-revert-<name>, where N is the number of this contract, run `git revert --no-commit <merge_sha>` and commit with the title `chore: revert contract #<issue> (#<pr>)`.
 criteria:
   - id: C1
-    rule: "At the head commit, `git diff --no-renames --name-only <base_sha>...HEAD` prints the same set of paths as `git diff --no-renames --name-only <merge_sha>^ <merge_sha>`"
+    rule: "At the head commit, `git diff --no-renames --name-only $BASE $HEAD` ($BASE is the merge base with the base branch) prints the same set of paths as `git diff --no-renames --name-only <merge_sha>^ <merge_sha>`"
     verify: command
+    run: |
+      set -eu
+      git diff --no-renames --name-only <merge_sha>^ <merge_sha> > "$TMPDIR/merged"
+      git diff --no-renames --name-only "$BASE" "$HEAD" > "$TMPDIR/head"
+      test -s "$TMPDIR/merged"
+      diff "$TMPDIR/merged" "$TMPDIR/head"
     no_test_reason: the revert adds no code of its own; the command of this criterion compares the changed paths
   - id: C2
-    rule: "`git diff --exit-code <merge_sha>^ HEAD -- <changed paths, space separated>` exits 0: each of these paths is as it was before that merge commit"
+    rule: "`git diff --exit-code <merge_sha>^ $HEAD -- <changed paths, space separated>` exits 0: each of these paths is as it was before that merge commit"
     verify: command
+    run: |
+      git diff --exit-code <merge_sha>^ "$HEAD" -- <changed paths, space separated>
     no_test_reason: the revert adds no code of its own; the command of this criterion compares the contents with those before the merge
   - id: C3
     rule: "The required checks `ci` and `security` succeed on the head commit"
     verify: command
+    rerun: false
+    rerun_reason: this criterion reads the result of the required checks, which a command run inside one of them cannot read before it ends
     no_test_reason: the required checks run the existing tests on the head commit
 scope:
   allow:
@@ -91,6 +100,7 @@ class_hint: light
 ````
 
 - 各基準の `no_test_reason:` は型のまま置く(戻しは新しい動きを足さぬゆえ、壊して落とす新しいテストは無い)。戻しの中で新しいテストを足す形にするなら、その基準は `tests:` に替え、`evidence:` に `fails before the fix` の項を足す(字の形は設計書の「受け持つテストと落ちる証し」)
+- C1・C2 は `run:` を持ち、CI が head で打ち直す(`$BASE`・`$HEAD` は打ち直しの道具が渡す。CI は全ての歴史を取るゆえ `<merge_sha>^` も読める)。打ち直しが見るのは貼った塊との一致だけで、exit が 0 かは見ぬ。基準が成らぬ戻しでも `exit=1` の塊を貼れば検査は通るゆえ、審と読み手は両方の塊が `exit=0` である事を見る。空白や shell の記号を含む路は、C2 の `run:` で 1 つずつ `'` で囲む。C3 は必須の検査の結果そのものを読む基準で、その検査の走りの中からは打てぬゆえ `rerun: false`
 - `fixes_pr: [<pr>]` は元の PR の番号 1 つを入れる(正の整数。`[]` にせぬ)。この型の戻しは commit の題を固定し、`git revert` の既定の字(`Revert "…"` と `This reverts commit …`)を残さぬので、集計の道具が「どの PR を戻したか」を commit の字から拾えぬ。戻しの契約はこの欄で拾う
 - `class_hint: light` を替えぬ。戻しは消す行を持ちうるうえ、人の目を通す(判じの条件 C2=`class_hint` が `dark` でない、でダークから外れる)
 - C1 の `--no-renames` を落とさぬ。元の PR が file の名を変えていると、無しでは 2 つの出力の片側の名が割れて C1 が成らぬ
@@ -103,7 +113,7 @@ class_hint: light
 - 枝の手順(足軽の task に書く):
   1. `git -C <worktree> revert --no-commit <merge_sha>`(squash の commit は親が 1 つゆえ `-m` は要らぬ。例外: 台帳に無く `merge_commit_sha` の親が 2 つの物は `-m 1` を付ける。今あるのは factory-lens PR #2 の `c5c3d8ef` の 1 本だけ)
   2. `git -C <worktree> commit -m "chore: revert contract #<元の issue> (#<元の pr>)"` に、空行と席の `Co-Authored-By` の行を添える。`git revert` の既定の題(`Revert "…"`)は Conventional Commits でないので使わぬ
-  3. C1・C2 を打って出力を貼る
+  3. commit の後、契約の issue の本文を file に取り、worktree の直下で `scripts/ci/rerun-verify.sh --emit --contract <本文の file> --base-ref <今の main の sha>` を打つ。出た C1・C2 の `verify-output` の塊を PR の本文にそのまま貼る(head の commit が変わったら打ち直す)
 - dark-merge の squash の commit の字は固定(題 `chore: merge contract #<issue> (#<pr>)`・本文 `Closes #<issue>`)。戻しの題はこの字の `merge` を `revert` に替えた形で揃える
 - **戻しの PR の本文の閉じる語は `Closes #<M>`(戻しの契約の番号)ちょうど 1 つ**。元の契約の番号の前に close・fix・resolve の類の語を置かぬ(元の issue は「契約 <番号>」のように書く)。commit の字にも別の issue を閉じる語を入れぬ(約束 §10 の 1)
 

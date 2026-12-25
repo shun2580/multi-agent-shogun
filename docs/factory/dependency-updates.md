@@ -254,11 +254,11 @@ The dependency contract names the standing contract with `standing_approval: <is
 | `pr-write recheck` | Nothing: it is the way to have the CI and the review read again |
 | `assign-contract` | The `scope.allow` of the dependency contract is inside that of the standing contract |
 
-A dependency contract that carries `standing_approval` is outside the check for `tests:` and `no_test_reason:`: its criteria have to be the same text as those of the standing contract, so it cannot add a field of its own.
+A dependency contract that carries `standing_approval` is outside the check for `tests:` and `no_test_reason:`: its criteria have to be the same text as those of the standing contract, so it cannot add a field of its own. The standing approval contract itself is inside that check.
 
 The `evidence` of a contract in scope does not ask for the URL of the CI run of the head. The judge and the CI attestation read that the required checks `ci` and `security` are green on that head. Adding the URL to the pull request body after the run has passed is an edit of the body that the judge stops on (C3). The body is not edited after a push; see item 25 of `instructions/karo.md`.
 
-A dependency pull request the judge finds out of scope is not handed to the owner as it is: the key is removed from its contract (`pr-write edit-issue-body`), the owner approves that contract, and it goes the normal way (`recheck`, review, attestation, `ready`).
+A dependency pull request the judge finds out of scope is not handed to the owner as it is: the key is removed from its contract (`pr-write edit-issue-body`), the owner approves that contract, and it goes the normal way (`recheck`, review, attestation, `ready`). Without the key, the contract is inside the check for `tests:` and `no_test_reason:`, so add `no_test_reason:` to each criterion in the same edit.
 
 Removing `approved` from the standing contract stops new CI runs and the factory's tools. It does not undo a check that has already passed: a pull request whose checks are green stays green on GitHub. To stop completely, also close the open dependency pull requests with `scripts/factory/pr-write <id> close <PR number> <note file>`.
 
