@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Requires a tracked lock file for every tracked dependency manifest and audits the locked packages against the
-# published advisories.
+# Requires a tracked lock file for every tracked dependency manifest (test data of UNLOCKED_TEST_DATA below excepted)
+# and audits the locked packages against the published advisories.
 #
 #   scripts/ci/audit-dependencies.sh [--list] [--base=<commit>] [--report=<file>]
 #
@@ -64,6 +64,11 @@ NPM_WORKSPACE_MEMBERS=()
 # (packages-dev of composer, "dev" of npm) does not fail the check, for example
 # DEVELOPMENT_NOT_FAILING=(tests/app/composer.lock). Its advisories are still in the advisory-pairs line.
 DEVELOPMENT_NOT_FAILING=()
+# product: directories of test data, for example UNLOCKED_TEST_DATA=(tests). A composer.json or package.json under one
+# of them that has no lock file beside it is left out: it is neither audited nor a failure. Nothing else is left out: a
+# manifest with its lock file is audited as before, and go.mod and the files of other ecosystems are treated as
+# everywhere else. An entry is a directory under the root ("a" or "a/b"); one with nothing to leave out fails.
+UNLOCKED_TEST_DATA=()
 
 fail() {
     echo "::error::$NAME: $1"
@@ -136,6 +141,26 @@ is_workspace_member() {
     return 1
 }
 
+unlocked=() # per entry of UNLOCKED_TEST_DATA, the number of manifests left out
+for dir in "${UNLOCKED_TEST_DATA[@]}"; do
+    case "/$dir/" in
+        *//* | */./* | */../*) fail "UNLOCKED_TEST_DATA: not a directory under the root: '$dir'" ;;
+    esac
+    unlocked+=(0)
+done
+
+# left_out <path of a manifest that has no lock file>: true, and counted, when it is test data of UNLOCKED_TEST_DATA.
+left_out() {
+    local index
+    for index in "${!UNLOCKED_TEST_DATA[@]}"; do
+        if [[ $1 == "${UNLOCKED_TEST_DATA[$index]}"/* ]]; then
+            unlocked[index]=$((unlocked[index] + 1))
+            return 0
+        fi
+    done
+    return 1
+}
+
 files=()
 while IFS= read -r -d '' path; do
     files+=("$path")
@@ -158,14 +183,14 @@ for path in "${files[@]}"; do
         composer.json)
             if tracked "${prefix}composer.lock"; then
                 checks+=("composer $dir")
-            else
+            elif ! left_out "$path"; then
                 problem "$path" "composer.lock is not tracked beside this file"
             fi
             ;;
         package.json)
             if tracked "${prefix}package-lock.json"; then
                 checks+=("npm $dir")
-            elif ! is_workspace_member "$dir"; then
+            elif ! is_workspace_member "$dir" && ! left_out "$path"; then
                 problem "$path" "package-lock.json is not tracked beside this file"
             fi
             ;;
@@ -181,6 +206,14 @@ for path in "${files[@]}"; do
 done
 
 [ "$problems" -eq 0 ] || fail "$problems manifest(s) cannot be audited (see above)"
+for index in "${!UNLOCKED_TEST_DATA[@]}"; do
+    dir=${UNLOCKED_TEST_DATA[$index]}
+    [ "${unlocked[$index]}" -gt 0 ] ||
+        fail "UNLOCKED_TEST_DATA: no manifest without a lock file under '$dir'; take the entry out"
+    line="$NAME: not audited: ${unlocked[$index]} manifest(s) with no lock file under $dir (UNLOCKED_TEST_DATA)"
+    # the output of --list is read line by line: nothing but the checks goes there
+    if [ "$list" = 1 ]; then echo "$line" >&2; else echo "$line"; fi
+done
 if [ "$list" = 1 ]; then
     [ ${#checks[@]} -eq 0 ] || printf '%s\n' "${checks[@]}"
     exit 0

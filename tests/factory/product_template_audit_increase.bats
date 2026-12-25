@@ -4,6 +4,8 @@
 # docker is faked: the fake reads the lock file it is given and answers from a small advisory list in the shape of
 # "composer audit --format=json" and "npm audit --json". No network, no Docker.
 
+bats_require_minimum_version 1.5.0
+
 setup() {
     ROOT="$(cd "$BATS_TEST_DIRNAME/../.." && pwd)"
     PRODUCT="$ROOT/templates/factory-product/repo"
@@ -755,6 +757,97 @@ PY
     audit --base="$base"
     fails
     says "added by this change"
+}
+
+# ---- UNLOCKED_TEST_DATA ----
+
+manifest() { # <path>: a manifest, or another tracked file, with no lock file beside it
+    mkdir -p "$W/$(dirname "$1")"
+    printf '{}\n' >"$W/$1"
+}
+
+@test "test data: only the manifests with no lock file under a named directory are left out, and they are counted" {
+    composer_lock . acme/safe@1.0.0
+    manifest tests/a/composer.json
+    manifest tests/b/deep/composer.json
+    manifest tests/c/package.json
+    manifest spec/composer.json
+    commit head
+    product_line UNLOCKED_TEST_DATA "tests spec"
+    audit
+    passes
+    says "audit-dependencies: not audited: 3 manifest(s) with no lock file under tests (UNLOCKED_TEST_DATA)"
+    says "audit-dependencies: not audited: 1 manifest(s) with no lock file under spec (UNLOCKED_TEST_DATA)"
+    pairs_are 'd["head"] == [] and d["refused"] == []'
+    run --separate-stderr bash "$W/scripts/ci/audit-dependencies.sh" --list
+    [ "$status" -eq 0 ]
+    [ "$output" = "composer ." ]
+    [[ "$stderr" == *"not audited: 3 manifest(s)"* ]]
+}
+
+@test "test data: a manifest with its lock file under a named directory is audited as before" {
+    manifest tests/a/composer.json
+    composer_lock tests/app acme/mail@1.0.0
+    npm_lock tests/web node_modules/lodash@4.17.0
+    commit head
+    product_line UNLOCKED_TEST_DATA tests
+    audit
+    fails
+    pairs_are 'sorted(row[:2] for row in d["head"]) == [["tests/app/composer.lock", "acme/mail"], ["tests/web/package-lock.json", "lodash"]]'
+    says "not audited: 1 manifest(s)"
+}
+
+@test "test data: a manifest with no lock file outside the named directories still fails" {
+    manifest tests/a/composer.json
+    manifest testsuite/composer.json
+    manifest app/package.json
+    commit head
+    product_line UNLOCKED_TEST_DATA tests
+    audit
+    fails
+    says "file=testsuite/composer.json::audit-dependencies: composer.lock is not tracked beside this file"
+    says "file=app/package.json::audit-dependencies: package-lock.json is not tracked beside this file"
+    says "2 manifest(s) cannot be audited"
+}
+
+@test "test data: go.mod and the files of other ecosystems are not left out" {
+    manifest tests/a/composer.json
+    fake_go
+    go_mod tests/go
+    commit head
+    product_line UNLOCKED_TEST_DATA tests
+    audit --list
+    passes
+    says "go tests/go"
+    manifest tests/ruby/Gemfile
+    commit head2
+    audit
+    fails
+    says "file=tests/ruby/Gemfile::audit-dependencies: no audit is set up for this kind of file"
+}
+
+@test "test data: an entry that is not a directory under the root, or leaves nothing out, fails" {
+    composer_lock locked acme/safe@1.0.0
+    manifest tests/a/composer.json
+    commit head
+    cp "$W/scripts/ci/audit-dependencies.sh" "$BATS_TEST_TMPDIR/script"
+    for bad in '""' . .. ./tests /tests tests/ tests/../tests tests//a; do
+        cp "$BATS_TEST_TMPDIR/script" "$W/scripts/ci/audit-dependencies.sh"
+        product_line UNLOCKED_TEST_DATA "$bad"
+        audit
+        echo "== $bad: $output"
+        fails
+        says "UNLOCKED_TEST_DATA: not a directory under the root"
+    done
+    for empty in nowhere locked tests/a/composer.json; do
+        cp "$BATS_TEST_TMPDIR/script" "$W/scripts/ci/audit-dependencies.sh"
+        product_line UNLOCKED_TEST_DATA "tests $empty"
+        audit
+        echo "== $empty: $output"
+        fails
+        says "UNLOCKED_TEST_DATA: no manifest without a lock file under '$empty'"
+        pairs_are 'd["refused"] == ["the audit did not finish"]'
+    done
 }
 
 # ---- go ----
