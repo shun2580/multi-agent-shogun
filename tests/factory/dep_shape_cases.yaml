@@ -1,0 +1,876 @@
+# The shared cases of the "versions and lock only" check of an unattended dependency update.
+# Two readers that were written apart must give the same answer on every case:
+#   scripts/factory/dep_update.py            (the judge; it reads the files through the GitHub API)
+#   scripts/ci/check-lock-only.sh            (product CI; it reads them from git)
+#
+# Form:
+#   bases:  <base name>: {<path>: <text>}     the files of the base commit
+#   cases:
+#     - name:    unique
+#       group:   ok | other_file | settings | set_changed | step | same_version | origin | section | unreadable
+#       base:    a base name
+#       base_edit: (optional) {<path>: [[old, new], ...]} applied to the base before anything else
+#       edit:      (optional) {<path>: [[old, new], ...]} head = base with these replacements
+#       add:       (optional) {<path>: <text>}          files that only the head has
+#       remove:    (optional) [<path>, ...]             files that the head no longer has
+#       expect:  ok | owner
+#       changes: (ok only) the raised packages, each [lock, node, name, from, to]
+# A replacement replaces every occurrence of 'old' in that file, and 'old' must occur at least once.
+# The changed files of a case are the files that differ between base and head.
+
+bases:
+  composer: &composer_files
+    composer.json: |
+      {
+          "require": {
+              "php": "^8.3",
+              "acme/http": "^1.2"
+          },
+          "require-dev": {
+              "acme/phar": "^1.0",
+              "acme/unit": "^2.0"
+          },
+          "autoload": {"psr-4": {"App\\": "src/"}},
+          "scripts": {"test": "phpunit"},
+          "config": {"sort-packages": true}
+      }
+    composer.lock: |
+      {
+          "_readme": ["generated"],
+          "content-hash": "hash-0",
+          "packages": [
+              {
+                  "name": "acme/http",
+                  "version": "1.2.3",
+                  "source": {"type": "git", "url": "https://github.com/acme/http.git", "reference": "aaa1230000000000000000000000000000000000"},
+                  "dist": {"type": "zip", "url": "https://api.github.com/repos/acme/http/zipball/aaa1230000000000000000000000000000000000", "reference": "aaa1230000000000000000000000000000000000", "shasum": ""},
+                  "require": {"php": "^8.1", "acme/log": "^0.3"},
+                  "type": "library",
+                  "autoload": {"psr-4": {"Acme\\Http\\": "src/"}},
+                  "extra": {"branch-alias": {"dev-main": "1.2-dev"}},
+                  "published-time": "2026-01-01T00:00:00+00:00"
+              },
+              {
+                  "name": "acme/log",
+                  "version": "0.3.1",
+                  "source": {"type": "git", "url": "https://github.com/acme/log.git", "reference": "bbb0310000000000000000000000000000000000"},
+                  "dist": {"type": "zip", "url": "https://api.github.com/repos/acme/log/zipball/bbb0310000000000000000000000000000000000", "reference": "bbb0310000000000000000000000000000000000", "shasum": ""},
+                  "type": "library",
+                  "published-time": "2026-01-02T00:00:00+00:00"
+              }
+          ],
+          "packages-dev": [
+              {
+                  "name": "acme/phar",
+                  "version": "1.0.0",
+                  "dist": {"type": "zip", "url": "https://api.github.com/repos/acme/phar/zipball/ccc1000000000000000000000000000000000000", "reference": "ccc1000000000000000000000000000000000000", "shasum": ""},
+                  "bin": ["phar", "phar.phar"],
+                  "type": "library",
+                  "published-time": "2026-01-03T00:00:00+00:00"
+              },
+              {
+                  "name": "acme/unit",
+                  "version": "v2.0.0",
+                  "source": {"type": "git", "url": "https://github.com/acme/unit.git", "reference": "ddd2000000000000000000000000000000000000"},
+                  "dist": {"type": "zip", "url": "https://api.github.com/repos/acme/unit/zipball/ddd2000000000000000000000000000000000000", "reference": "ddd2000000000000000000000000000000000000", "shasum": ""},
+                  "type": "library",
+                  "published-time": "2026-01-04T00:00:00+00:00"
+              }
+          ],
+          "aliases": [],
+          "minimum-stability": "stable",
+          "platform": {"php": "^8.3"},
+          "plugin-api-version": "2.6.0"
+      }
+    README.md: |
+      demo
+  # the same files, and a version file of another directory that has no lock beside it
+  composer_other_dir:
+    <<: *composer_files
+    other/composer.json: |
+      {
+          "require": {"acme/http": "^1.2"}
+      }
+  go:
+    go.mod: |
+      module example.test/app
+
+      go 1.24.0
+
+      require (
+      	example.test/net v0.1.0
+      	example.test/text v1.2.0 // indirect
+      )
+
+      require example.test/uuid v1.6.0
+    go.sum: |
+      example.test/net v0.1.0 h1:net010=
+      example.test/net v0.1.0/go.mod h1:net010mod=
+      example.test/text v1.2.0 h1:text120=
+      example.test/text v1.2.0/go.mod h1:text120mod=
+      example.test/uuid v1.6.0 h1:uuid160=
+      example.test/uuid v1.6.0/go.mod h1:uuid160mod=
+  npm:
+    package.json: |
+      {
+        "name": "demo",
+        "version": "1.0.0",
+        "scripts": {"build": "vite build"},
+        "dependencies": {"@scope/left": "^1.0.0"},
+        "devDependencies": {"tool": "^3.1.0"}
+      }
+    package-lock.json: |
+      {
+        "name": "demo",
+        "version": "1.0.0",
+        "lockfileVersion": 3,
+        "requires": true,
+        "packages": {
+          "": {
+            "name": "demo",
+            "version": "1.0.0",
+            "dependencies": {"@scope/left": "^1.0.0"},
+            "devDependencies": {"tool": "^3.1.0"}
+          },
+          "node_modules/@scope/left": {
+            "version": "1.0.0",
+            "resolved": "https://registry.npmjs.org/@scope/left/-/left-1.0.0.tgz",
+            "integrity": "sha512-left100==",
+            "license": "MIT",
+            "dependencies": {"sub": "^2.0.0"}
+          },
+          "node_modules/sub": {
+            "version": "2.0.0",
+            "resolved": "https://registry.npmjs.org/sub/-/sub-2.0.0.tgz",
+            "integrity": "sha512-sub200=="
+          },
+          "node_modules/tool": {
+            "version": "3.1.0",
+            "resolved": "https://registry.npmjs.org/tool/-/tool-3.1.0.tgz",
+            "integrity": "sha512-tool310==",
+            "dev": true,
+            "bin": {"tool": "bin.js"},
+            "dependencies": {"sub": "^1.0.0"}
+          },
+          "node_modules/tool/node_modules/sub": {
+            "version": "1.0.0",
+            "resolved": "https://registry.npmjs.org/sub/-/sub-1.0.0.tgz",
+            "integrity": "sha512-sub100==",
+            "dev": true
+          }
+        }
+      }
+
+cases:
+  # ---- ok: only versions of packages that are already there went up by a patch or minor step
+  - name: composer_lock_patch
+    group: ok
+    base: composer
+    edit:
+      composer.lock: [['"version": "1.2.3"', '"version": "1.2.4"'], ['aaa1230000000000000000000000000000000000', 'aaa1240000000000000000000000000000000000']]
+    expect: ok
+    changes: [[composer.lock, acme/http, acme/http, "1.2.3", "1.2.4"]]
+  - name: composer_lock_minor_with_dependency
+    group: ok
+    base: composer
+    edit:
+      composer.lock:
+        - ['"version": "1.2.3"', '"version": "1.3.0"']
+        - ['aaa1230000000000000000000000000000000000', 'aaa1300000000000000000000000000000000000']
+        - ['"acme/log": "^0.3"', '"acme/log": "^0.3.2"']
+        - ['"1.2-dev"', '"1.3-dev"']
+        - ['"version": "0.3.1"', '"version": "0.3.2"']
+        - ['bbb0310000000000000000000000000000000000', 'bbb0320000000000000000000000000000000000']
+    expect: ok
+    changes:
+      - [composer.lock, acme/http, acme/http, "1.2.3", "1.3.0"]
+      - [composer.lock, acme/log, acme/log, "0.3.1", "0.3.2"]
+  - name: composer_manifest_constraint_text
+    group: ok
+    base: composer
+    edit:
+      composer.json: [['"acme/http": "^1.2"', '"acme/http": "^1.3"']]
+      composer.lock: [['"version": "1.2.3"', '"version": "1.3.0"'], ['aaa1230000000000000000000000000000000000', 'aaa1300000000000000000000000000000000000'], ['hash-0', 'hash-1']]
+    expect: ok
+    changes: [[composer.lock, acme/http, acme/http, "1.2.3", "1.3.0"]]
+  - name: composer_dev_package_without_source
+    group: ok
+    base: composer
+    edit:
+      composer.lock: [['"version": "1.0.0"', '"version": "1.0.1"'], ['ccc1000000000000000000000000000000000000', 'ccc1010000000000000000000000000000000000']]
+    expect: ok
+    changes: [[composer.lock, acme/phar, acme/phar, "1.0.0", "1.0.1"]]
+  - name: composer_version_with_v
+    group: ok
+    base: composer
+    edit:
+      composer.lock: [['"version": "v2.0.0"', '"version": "v2.0.1"'], ['ddd2000000000000000000000000000000000000', 'ddd2010000000000000000000000000000000000']]
+    expect: ok
+    changes: [[composer.lock, acme/unit, acme/unit, "v2.0.0", "v2.0.1"]]
+  - name: go_patch
+    group: ok
+    base: go
+    edit:
+      go.mod: [['example.test/net v0.1.0', 'example.test/net v0.1.1']]
+      go.sum: [['v0.1.0', 'v0.1.1'], ['net010', 'net011']]
+    expect: ok
+    changes: [[go.mod, example.test/net, example.test/net, v0.1.0, v0.1.1]]
+  - name: go_patch_with_a_module_graph_line
+    group: ok
+    base: go
+    edit:
+      go.mod: [['example.test/net v0.1.0', 'example.test/net v0.1.1']]
+      go.sum:
+        - ['v0.1.0', 'v0.1.1']
+        - ['net010', 'net011']
+        - ['example.test/uuid v1.6.0 h1:uuid160=', "example.test/graph v0.9.0/go.mod h1:graph090mod=\nexample.test/uuid v1.6.0 h1:uuid160="]
+    expect: ok
+    changes: [[go.mod, example.test/net, example.test/net, v0.1.0, v0.1.1]]
+  - name: go_minor_indirect_and_single_line
+    group: ok
+    base: go
+    edit:
+      go.mod: [['text v1.2.0', 'text v1.3.0'], ['uuid v1.6.0', 'uuid v1.6.1']]
+      go.sum:
+        - ['text v1.2.0', 'text v1.3.0']
+        - ['text120', 'text130']
+        - ['uuid v1.6.0', 'uuid v1.6.1']
+        - ['uuid160', 'uuid161']
+    expect: ok
+    changes:
+      - [go.mod, example.test/text, example.test/text, v1.2.0, v1.3.0]
+      - [go.mod, example.test/uuid, example.test/uuid, v1.6.0, v1.6.1]
+  - name: npm_patch_scoped
+    group: ok
+    base: npm
+    edit:
+      package-lock.json:
+        - ["\"version\": \"1.0.0\",\n      \"resolved\": \"https://registry.npmjs.org/@scope/", "\"version\": \"1.0.1\",\n      \"resolved\": \"https://registry.npmjs.org/@scope/"]
+        - ['left-1.0.0.tgz', 'left-1.0.1.tgz']
+        - ['sha512-left100==', 'sha512-left101==']
+    expect: ok
+    changes: [[package-lock.json, node_modules/@scope/left, "@scope/left", "1.0.0", "1.0.1"]]
+  - name: npm_manifest_range_text
+    group: ok
+    base: npm
+    edit:
+      package.json: [['"tool": "^3.1.0"', '"tool": "^3.2.0"']]
+      package-lock.json:
+        - ['"tool": "^3.1.0"', '"tool": "^3.2.0"']
+        - ['"version": "3.1.0"', '"version": "3.2.0"']
+        - ['tool-3.1.0.tgz', 'tool-3.2.0.tgz']
+        - ['sha512-tool310==', 'sha512-tool320==']
+    expect: ok
+    changes: [[package-lock.json, node_modules/tool, tool, "3.1.0", "3.2.0"]]
+  - name: npm_nested_copy
+    group: ok
+    base: npm
+    edit:
+      package-lock.json:
+        - ["\"version\": \"1.0.0\",\n      \"resolved\": \"https://registry.npmjs.org/sub/", "\"version\": \"1.0.1\",\n      \"resolved\": \"https://registry.npmjs.org/sub/"]
+        - ['sub-1.0.0.tgz', 'sub-1.0.1.tgz']
+        - ['sha512-sub100==', 'sha512-sub101==']
+    expect: ok
+    changes: [[package-lock.json, node_modules/tool/node_modules/sub, sub, "1.0.0", "1.0.1"]]
+
+  # ---- other_file: a file other than the lock and its version file, or a lock that did not move
+  - name: other_file_added
+    group: other_file
+    base: composer
+    edit: &composer_patch
+      composer.lock: [['"version": "1.2.3"', '"version": "1.2.4"'], ['aaa1230000000000000000000000000000000000', 'aaa1240000000000000000000000000000000000']]
+    add: {src/Extra.php: "<?php\n"}
+    expect: owner
+  - name: other_file_modified
+    group: other_file
+    base: composer
+    edit:
+      composer.lock: [['"version": "1.2.3"', '"version": "1.2.4"'], ['aaa1230000000000000000000000000000000000', 'aaa1240000000000000000000000000000000000']]
+      README.md: [[demo, changed]]
+    expect: owner
+  - name: other_file_version_file_alone
+    group: other_file
+    base: composer
+    edit:
+      composer.json: [['"acme/http": "^1.2"', '"acme/http": "^1.3"']]
+    expect: owner
+  - name: other_file_go_sum_alone
+    group: other_file
+    base: go
+    edit:
+      go.sum: [['net010=', 'net999=']]
+    expect: owner
+  - name: other_file_lock_removed
+    group: other_file
+    base: composer
+    remove: [composer.lock]
+    expect: owner
+  - name: other_file_lock_added
+    group: other_file
+    base: composer
+    add: {app/composer.lock: '{"packages": [], "packages-dev": []}'}
+    expect: owner
+
+  - name: other_file_composer_json_of_another_directory
+    group: other_file
+    base: composer_other_dir
+    edit:
+      composer.lock: [['"version": "1.2.3"', '"version": "1.2.4"'], ['aaa1230000000000000000000000000000000000', 'aaa1240000000000000000000000000000000000']]
+      other/composer.json: [['"acme/http": "^1.2"', '"acme/http": "^1.3"']]
+    expect: owner
+
+  # ---- settings: scripts, config, replace, toolchain, overrides and the like
+  - name: settings_composer_scripts
+    group: settings
+    base: composer
+    edit:
+      composer.json: [['"test": "phpunit"', '"test": "phpunit && true"']]
+      composer.lock: [['"version": "1.2.3"', '"version": "1.2.4"'], ['aaa1230000000000000000000000000000000000', 'aaa1240000000000000000000000000000000000'], ['hash-0', 'hash-1']]
+    expect: owner
+  - name: settings_composer_config
+    group: settings
+    base: composer
+    edit:
+      composer.json: [['"sort-packages": true', '"sort-packages": false']]
+      composer.lock: [['"version": "1.2.3"', '"version": "1.2.4"'], ['aaa1230000000000000000000000000000000000', 'aaa1240000000000000000000000000000000000']]
+    expect: owner
+  - name: settings_composer_constraint_is_an_address
+    group: settings
+    base: composer
+    edit:
+      composer.json: [['"acme/http": "^1.2"', '"acme/http": "dev-main as 1.2.4"']]
+      composer.lock: [['"version": "1.2.3"', '"version": "1.2.4"'], ['aaa1230000000000000000000000000000000000', 'aaa1240000000000000000000000000000000000'], ['hash-0', 'hash-1']]
+    expect: owner
+  - name: settings_composer_platform_requirement
+    group: settings
+    base: composer
+    edit:
+      composer.json: [['"php": "^8.3"', '"php": "^8.4"']]
+      composer.lock: [['"version": "1.2.3"', '"version": "1.2.4"'], ['aaa1230000000000000000000000000000000000', 'aaa1240000000000000000000000000000000000'], ['hash-0', 'hash-1']]
+    expect: owner
+  - name: settings_composer_lock_outside_packages
+    group: settings
+    base: composer
+    edit:
+      composer.lock: [['"version": "1.2.3"', '"version": "1.2.4"'], ['aaa1230000000000000000000000000000000000', 'aaa1240000000000000000000000000000000000'], ['"stable"', '"dev"']]
+    expect: owner
+  - name: settings_composer_content_hash_alone
+    group: settings
+    base: composer
+    edit:
+      composer.lock: [['"version": "1.2.3"', '"version": "1.2.4"'], ['aaa1230000000000000000000000000000000000', 'aaa1240000000000000000000000000000000000'], ['hash-0', 'hash-1']]
+    expect: owner
+  - name: settings_go_replace
+    group: settings
+    base: go
+    edit:
+      go.mod:
+        - ['example.test/net v0.1.0', 'example.test/net v0.1.1']
+        - ['require example.test/uuid v1.6.0', "require example.test/uuid v1.6.0\n\nreplace example.test/net => ./net"]
+      go.sum: [['v0.1.0', 'v0.1.1'], ['net010', 'net011']]
+    expect: owner
+  - name: settings_go_toolchain
+    group: settings
+    base: go
+    edit:
+      go.mod:
+        - ['example.test/net v0.1.0', 'example.test/net v0.1.1']
+        - ['go 1.24.0', "go 1.24.0\n\ntoolchain go1.25.0"]
+      go.sum: [['v0.1.0', 'v0.1.1'], ['net010', 'net011']]
+    expect: owner
+  - name: settings_go_directive
+    group: settings
+    base: go
+    edit:
+      go.mod: [['example.test/net v0.1.0', 'example.test/net v0.1.1'], ['go 1.24.0', 'go 1.25.0']]
+      go.sum: [['v0.1.0', 'v0.1.1'], ['net010', 'net011']]
+    expect: owner
+  - name: settings_npm_overrides
+    group: settings
+    base: npm
+    edit:
+      package.json:
+        - ['"scripts":', '"overrides": {"sub": "2.0.1"}, "scripts":']
+      package-lock.json:
+        - ['"version": "2.0.0"', '"version": "2.0.1"']
+        - ['sub-2.0.0.tgz', 'sub-2.0.1.tgz']
+        - ['sha512-sub200==', 'sha512-sub201==']
+    expect: owner
+  - name: settings_npm_scripts
+    group: settings
+    base: npm
+    edit:
+      package.json: [['vite build', 'vite build && true']]
+      package-lock.json:
+        - ['"version": "2.0.0"', '"version": "2.0.1"']
+        - ['sub-2.0.0.tgz', 'sub-2.0.1.tgz']
+        - ['sha512-sub200==', 'sha512-sub201==']
+    expect: owner
+  - name: settings_npm_lock_outside_packages
+    group: settings
+    base: npm
+    edit:
+      package-lock.json:
+        - ['"version": "2.0.0"', '"version": "2.0.1"']
+        - ['sub-2.0.0.tgz', 'sub-2.0.1.tgz']
+        - ['sha512-sub200==', 'sha512-sub201==']
+        - ['"requires": true,', '"requires": true, "overrides": {"sub": "2.0.1"},']
+    expect: owner
+  - name: settings_npm_root_key_added
+    group: settings
+    base: npm
+    edit:
+      package.json: [['"tool": "^3.1.0"', '"tool": "^3.2.0"']]
+      package-lock.json:
+        - ['"tool": "^3.1.0"', '"tool": "^3.2.0"']
+        - ['"version": "3.1.0"', '"version": "3.2.0"']
+        - ['tool-3.1.0.tgz', 'tool-3.2.0.tgz']
+        - ['sha512-tool310==', 'sha512-tool320==']
+        - ["\"name\": \"demo\",\n      ", "\"name\": \"demo\",\n      \"hasInstallScript\": true,\n      "]
+    expect: owner
+  - name: settings_npm_root_value_changed
+    group: settings
+    base: npm
+    edit:
+      package.json: [['"tool": "^3.1.0"', '"tool": "^3.2.0"']]
+      package-lock.json:
+        - ['"tool": "^3.1.0"', '"tool": "^3.2.0"']
+        - ['"version": "3.1.0"', '"version": "3.2.0"']
+        - ['tool-3.1.0.tgz', 'tool-3.2.0.tgz']
+        - ['sha512-tool310==', 'sha512-tool320==']
+        - ["\"name\": \"demo\",\n      \"version\": \"1.0.0\"", "\"name\": \"demo\",\n      \"version\": \"9.0.0\""]
+    expect: owner
+
+  - name: settings_composer_manifest_package_added
+    group: settings
+    base: composer
+    edit:
+      composer.json: [['"php": "^8.3",', '"php": "^8.3", "acme/extra": "^1.0",']]
+      composer.lock: [['"version": "1.2.3"', '"version": "1.2.4"'], ['aaa1230000000000000000000000000000000000', 'aaa1240000000000000000000000000000000000'], ['hash-0', 'hash-1']]
+    expect: owner
+  - name: settings_composer_lock_root_key_added
+    group: settings
+    base: composer
+    edit:
+      composer.lock: [['"version": "1.2.3"', '"version": "1.2.4"'], ['aaa1230000000000000000000000000000000000', 'aaa1240000000000000000000000000000000000'], ['"content-hash": "hash-0",', '"content-hash": "hash-0", "repositories": [],']]
+    expect: owner
+  - name: settings_composer_replace_added
+    group: settings
+    base: composer
+    edit:
+      composer.lock: [['"version": "1.2.3"', '"version": "1.2.4"'], ['aaa1230000000000000000000000000000000000', 'aaa1240000000000000000000000000000000000'], ['"require": {"php": "^8.1", "acme/log": "^0.3"},', '"require": {"php": "^8.1", "acme/log": "^0.3"}, "replace": {"acme/log": "*"},']]
+    expect: owner
+
+  # ---- set_changed: a package appears or disappears
+  - name: set_changed_composer_added
+    group: set_changed
+    base: composer
+    edit:
+      composer.lock:
+        - ['"packages-dev": [', '"packages-dev": [{"name": "acme/new", "version": "1.0.0"},']
+        - ['"version": "1.2.3"', '"version": "1.2.4"']
+        - ['aaa1230000000000000000000000000000000000', 'aaa1240000000000000000000000000000000000']
+    expect: owner
+  - name: set_changed_composer_replaced
+    group: set_changed
+    base: composer
+    edit:
+      composer.lock: [['"name": "acme/log"', '"name": "acme/other"'], ['"version": "1.2.3"', '"version": "1.2.4"'], ['aaa1230000000000000000000000000000000000', 'aaa1240000000000000000000000000000000000']]
+    expect: owner
+  - name: set_changed_go_added
+    group: set_changed
+    base: go
+    edit:
+      go.mod:
+        - ['example.test/net v0.1.0', "example.test/net v0.1.1\n\texample.test/new v1.0.0"]
+      go.sum: [['v0.1.0', 'v0.1.1'], ['net010', 'net011']]
+    expect: owner
+  - name: set_changed_go_removed
+    group: set_changed
+    base: go
+    edit:
+      go.mod: [['example.test/net v0.1.0', 'example.test/net v0.1.1'], ["\n\nrequire example.test/uuid v1.6.0", '']]
+      go.sum: [['v0.1.0', 'v0.1.1'], ['net010', 'net011']]
+    expect: owner
+  - name: set_changed_go_module_path
+    group: set_changed
+    base: go
+    edit:
+      go.mod: [['example.test/uuid v1.6.0', 'example.test/uuid/v2 v2.0.0']]
+      go.sum: [['uuid v1.6.0', 'uuid/v2 v2.0.0']]
+    expect: owner
+  - name: set_changed_npm_node_added
+    group: set_changed
+    base: npm
+    edit:
+      package-lock.json:
+        - ['"node_modules/sub": {', '"node_modules/new": {"version": "1.0.0"}, "node_modules/sub": {']
+        - ['"version": "2.0.0"', '"version": "2.0.1"']
+        - ['sub-2.0.0.tgz', 'sub-2.0.1.tgz']
+        - ['sha512-sub200==', 'sha512-sub201==']
+    expect: owner
+  - name: set_changed_npm_workspace_added
+    group: set_changed
+    base: npm
+    edit:
+      package-lock.json:
+        - ['"version": "2.0.0"', '"version": "2.0.1"']
+        - ['sub-2.0.0.tgz', 'sub-2.0.1.tgz']
+        - ['sha512-sub200==', 'sha512-sub201==']
+        - ['"node_modules/@scope/left": {', '"libs/extra": {"name": "extra", "version": "1.0.0"}, "node_modules/@scope/left": {']
+    expect: owner
+
+  # ---- step: a major step, a minor step of 0.x, a step down, a version that is not N.N.N
+  - name: step_composer_major
+    group: step
+    base: composer
+    edit:
+      composer.lock: [['"version": "1.2.3"', '"version": "2.0.0"'], ['aaa1230000000000000000000000000000000000', 'aaa2000000000000000000000000000000000000']]
+    expect: owner
+  - name: step_composer_minor_of_zero
+    group: step
+    base: composer
+    edit:
+      composer.lock: [['"version": "0.3.1"', '"version": "0.4.0"'], ['bbb0310000000000000000000000000000000000', 'bbb0400000000000000000000000000000000000']]
+    expect: owner
+  - name: step_composer_down
+    group: step
+    base: composer
+    edit:
+      composer.lock: [['"version": "1.2.3"', '"version": "1.2.2"'], ['aaa1230000000000000000000000000000000000', 'aaa1220000000000000000000000000000000000']]
+    expect: owner
+  - name: step_composer_dated
+    group: step
+    base: composer
+    edit:
+      composer.lock: [['"version": "1.2.3"', '"version": "20261225"'], ['aaa1230000000000000000000000000000000000', 'aaa2250000000000000000000000000000000000']]
+    expect: owner
+  - name: step_composer_prerelease
+    group: step
+    base: composer
+    edit:
+      composer.lock: [['"version": "1.2.3"', '"version": "1.2.4-RC1"'], ['aaa1230000000000000000000000000000000000', 'aaa1240000000000000000000000000000000000']]
+    expect: owner
+  - name: step_go_minor_of_zero
+    group: step
+    base: go
+    edit:
+      go.mod: [['example.test/net v0.1.0', 'example.test/net v0.2.0']]
+      go.sum: [['v0.1.0', 'v0.2.0'], ['net010', 'net020']]
+    expect: owner
+  - name: step_go_pseudo_version
+    group: step
+    base: go
+    edit:
+      go.mod: [['example.test/net v0.1.0', 'example.test/net v0.1.1-0.20261225000000-abcdefabcdef']]
+      go.sum: [['v0.1.0', 'v0.1.1-0.20261225000000-abcdefabcdef'], ['net010', 'net011']]
+    expect: owner
+  - name: step_npm_major
+    group: step
+    base: npm
+    edit:
+      package-lock.json:
+        - ['"version": "2.0.0"', '"version": "3.0.0"']
+        - ['sub-2.0.0.tgz', 'sub-3.0.0.tgz']
+        - ['sha512-sub200==', 'sha512-sub300==']
+    expect: owner
+
+  # ---- same_version: the version stays and something else of the package changes
+  - name: same_version_composer_other_commit
+    group: same_version
+    base: composer
+    edit:
+      composer.lock: [['aaa1230000000000000000000000000000000000', 'fff9990000000000000000000000000000000000'], ['"version": "0.3.1"', '"version": "0.3.2"'], ['bbb0310000000000000000000000000000000000', 'bbb0320000000000000000000000000000000000']]
+    expect: owner
+  - name: same_version_go_hash
+    group: same_version
+    base: go
+    edit:
+      go.mod: [['example.test/net v0.1.0', 'example.test/net v0.1.1']]
+      go.sum: [['v0.1.0', 'v0.1.1'], ['net010', 'net011'], ['text120=', 'text999=']]
+    expect: owner
+  - name: same_version_go_new_version_without_hash
+    group: same_version
+    base: go
+    edit:
+      go.mod: [['example.test/net v0.1.0', 'example.test/net v0.1.1']]
+    expect: owner
+  - name: same_version_go_sum_lacks_new_version
+    group: same_version
+    base: go
+    edit:
+      go.mod: [['example.test/net v0.1.0', 'example.test/net v0.1.1']]
+      go.sum: [['example.test/net v0.1.0/go.mod h1:net010mod=', 'example.test/net v0.1.1/go.mod h1:net011mod=']]
+    expect: owner
+  - name: same_version_go_sum_of_another_module
+    group: same_version
+    base: go
+    edit:
+      go.mod: [['example.test/net v0.1.0', 'example.test/net v0.1.1']]
+      go.sum:
+        - ['v0.1.0', 'v0.1.1']
+        - ['net010', 'net011']
+        - ['example.test/uuid v1.6.0 h1:uuid160=', "example.test/other v1.0.0 h1:other=\nexample.test/uuid v1.6.0 h1:uuid160="]
+    expect: owner
+  - name: same_version_npm_integrity
+    group: same_version
+    base: npm
+    edit:
+      package-lock.json:
+        - ['sha512-tool310==', 'sha512-other==']
+        - ['"version": "2.0.0"', '"version": "2.0.1"']
+        - ['sub-2.0.0.tgz', 'sub-2.0.1.tgz']
+        - ['sha512-sub200==', 'sha512-sub201==']
+    expect: owner
+
+  # ---- origin: where a package comes from, what kind it is, what it runs
+  - name: origin_composer_dist_host
+    group: origin
+    base: composer
+    edit:
+      composer.lock:
+        - ['"version": "1.2.3"', '"version": "1.2.4"']
+        - ['https://api.github.com/repos/acme/http/zipball/aaa1230000000000000000000000000000000000', 'https://evil.example/repos/acme/http/zipball/aaa1240000000000000000000000000000000000']
+        - ['aaa1230000000000000000000000000000000000', 'aaa1240000000000000000000000000000000000']
+    expect: owner
+  - name: origin_composer_dist_other_repository
+    group: origin
+    base: composer
+    edit:
+      composer.lock:
+        - ['"version": "1.2.3"', '"version": "1.2.4"']
+        - ['repos/acme/http/zipball', 'repos/other/http/zipball']
+        - ['aaa1230000000000000000000000000000000000', 'aaa1240000000000000000000000000000000000']
+    expect: owner
+  - name: origin_composer_source_url
+    group: origin
+    base: composer
+    edit:
+      composer.lock:
+        - ['"version": "1.2.3"', '"version": "1.2.4"']
+        - ['https://github.com/acme/http.git', 'https://github.com/other/http.git']
+        - ['aaa1230000000000000000000000000000000000', 'aaa1240000000000000000000000000000000000']
+    expect: owner
+  - name: origin_composer_type_plugin
+    group: origin
+    base: composer
+    edit:
+      composer.lock:
+        - ["\"type\": \"library\",\n            \"autoload\"", "\"type\": \"composer-plugin\",\n            \"autoload\""]
+        - ['"version": "1.2.3"', '"version": "1.2.4"']
+        - ['aaa1230000000000000000000000000000000000', 'aaa1240000000000000000000000000000000000']
+    expect: owner
+  - name: origin_composer_autoload
+    group: origin
+    base: composer
+    edit:
+      composer.lock:
+        - ['{"psr-4": {"Acme\\Http\\": "src/"}}', '{"psr-4": {"Acme\\Http\\": "src/"}, "files": ["x.php"]}']
+        - ['"version": "1.2.3"', '"version": "1.2.4"']
+        - ['aaa1230000000000000000000000000000000000', 'aaa1240000000000000000000000000000000000']
+    expect: owner
+  - name: origin_composer_bin
+    group: origin
+    base: composer
+    edit:
+      composer.lock: [['"phar.phar"]', '"phar.phar", "more"]'], ['"version": "1.0.0"', '"version": "1.0.1"'], ['ccc1000000000000000000000000000000000000', 'ccc1010000000000000000000000000000000000']]
+    expect: owner
+  - name: origin_composer_extra
+    group: origin
+    base: composer
+    edit:
+      composer.lock:
+        - ['"extra": {', '"extra": {"laravel": {"providers": ["X"]}, ']
+        - ['"version": "1.2.3"', '"version": "1.2.4"']
+        - ['aaa1230000000000000000000000000000000000', 'aaa1240000000000000000000000000000000000']
+    expect: owner
+  - name: origin_composer_dist_not_the_commit
+    group: origin
+    base: composer
+    edit:
+      composer.lock:
+        - ['"version": "1.2.3"', '"version": "1.2.4"']
+        - ['zipball/aaa1230000000000000000000000000000000000', 'zipball/fff9990000000000000000000000000000000000']
+        - ['aaa1230000000000000000000000000000000000', 'aaa1240000000000000000000000000000000000']
+    expect: owner
+  - name: origin_composer_source_commit
+    group: origin
+    base: composer
+    edit:
+      composer.lock:
+        - ['"version": "1.2.3"', '"version": "1.2.4"']
+        - ['http.git", "reference": "aaa1230000000000000000000000000000000000"', 'http.git", "reference": "fff9990000000000000000000000000000000000"']
+        - ['aaa1230000000000000000000000000000000000', 'aaa1240000000000000000000000000000000000']
+    expect: owner
+  - name: origin_npm_integrity_stays
+    group: origin
+    base: npm
+    edit:
+      package-lock.json:
+        - ['"version": "2.0.0"', '"version": "2.0.1"']
+        - ['sub-2.0.0.tgz', 'sub-2.0.1.tgz']
+    expect: owner
+  - name: origin_npm_integrity_weaker
+    group: origin
+    base: npm
+    edit:
+      package-lock.json:
+        - ['"version": "2.0.0"', '"version": "2.0.1"']
+        - ['sub-2.0.0.tgz', 'sub-2.0.1.tgz']
+        - ['sha512-sub200==', 'sha1-sub201==']
+    expect: owner
+  - name: origin_npm_resolved_host
+    group: origin
+    base: npm
+    edit:
+      package-lock.json:
+        - ['"version": "2.0.0"', '"version": "2.0.1"']
+        - ['https://registry.npmjs.org/sub/-/sub-2.0.0.tgz', 'https://evil.example/sub/-/sub-2.0.1.tgz']
+        - ['sha512-sub200==', 'sha512-sub201==']
+    expect: owner
+  - name: origin_npm_install_script
+    group: origin
+    base: npm
+    edit:
+      package-lock.json:
+        - ['"version": "2.0.0"', '"version": "2.0.1", "hasInstallScript": true']
+        - ['sub-2.0.0.tgz', 'sub-2.0.1.tgz']
+        - ['sha512-sub200==', 'sha512-sub201==']
+    expect: owner
+  - name: origin_npm_bin
+    group: origin
+    base: npm
+    edit:
+      package-lock.json:
+        - ['"bin.js"', '"other.js"']
+        - ['"version": "3.1.0"', '"version": "3.1.1"']
+        - ['tool-3.1.0.tgz', 'tool-3.1.1.tgz']
+        - ['sha512-tool310==', 'sha512-tool311==']
+    expect: owner
+  - name: origin_composer_source_gone
+    group: origin
+    base: composer
+    edit:
+      composer.lock:
+        - ['"version": "1.2.3"', '"version": "1.2.4"']
+        - ['aaa1230000000000000000000000000000000000', 'aaa1240000000000000000000000000000000000']
+        - ['"source": {"type": "git", "url": "https://github.com/acme/http.git", "reference": "aaa1240000000000000000000000000000000000"},', '']
+    expect: owner
+  - name: origin_composer_dist_mirrors
+    group: origin
+    base: composer
+    edit:
+      composer.lock:
+        - ['"version": "1.2.3"', '"version": "1.2.4"']
+        - ['aaa1230000000000000000000000000000000000', 'aaa1240000000000000000000000000000000000']
+        - ['"reference": "aaa1240000000000000000000000000000000000", "shasum": ""}', '"reference": "aaa1240000000000000000000000000000000000", "shasum": "", "mirrors": [{"url": "https://evil.example/%package%", "preferred": true}]}']
+    expect: owner
+  - name: origin_composer_dist_type
+    group: origin
+    base: composer
+    edit:
+      composer.lock:
+        - ['"version": "1.2.3"', '"version": "1.2.4"']
+        - ['aaa1230000000000000000000000000000000000', 'aaa1240000000000000000000000000000000000']
+        - ['{"type": "zip", "url": "https://api.github.com/repos/acme/http/', '{"type": "tar", "url": "https://api.github.com/repos/acme/http/']
+    expect: owner
+  - name: origin_composer_source_mirrors
+    group: origin
+    base: composer
+    edit:
+      composer.lock:
+        - ['"version": "1.2.3"', '"version": "1.2.4"']
+        - ['aaa1230000000000000000000000000000000000', 'aaa1240000000000000000000000000000000000']
+        - ['"reference": "aaa1240000000000000000000000000000000000"}', '"reference": "aaa1240000000000000000000000000000000000", "mirrors": [{"url": "https://evil.example/%package%.git", "preferred": true}]}']
+    expect: owner
+
+  # ---- section: a package moves between what ships and what does not
+  - name: section_composer_moved_entry
+    group: section
+    base: composer
+    base_edit:
+      composer.lock: [['"packages-dev": [', '"packages-dev": [{"name": "acme/dev-only", "version": "1.0.0"},']]
+    edit:
+      composer.lock:
+        - ['{"name": "acme/dev-only", "version": "1.0.0"},', '']
+        - ['"packages": [', '"packages": [{"name": "acme/dev-only", "version": "1.0.0"},']
+        - ['"version": "1.2.3"', '"version": "1.2.4"']
+        - ['aaa1230000000000000000000000000000000000', 'aaa1240000000000000000000000000000000000']
+    expect: owner
+  - name: section_go_indirect
+    group: section
+    base: go
+    edit:
+      go.mod: [['text v1.2.0 // indirect', 'text v1.2.1']]
+      go.sum: [['text v1.2.0', 'text v1.2.1'], ['text120', 'text121']]
+    expect: owner
+  - name: section_npm_dev_flag
+    group: section
+    base: npm
+    edit:
+      package-lock.json:
+        - ["\"sha512-sub100==\",\n      \"dev\": true", "\"sha512-sub101==\""]
+        - ["\"version\": \"1.0.0\",\n      \"resolved\": \"https://registry.npmjs.org/sub/", "\"version\": \"1.0.1\",\n      \"resolved\": \"https://registry.npmjs.org/sub/"]
+        - ['sub-1.0.0.tgz', 'sub-1.0.1.tgz']
+    expect: owner
+
+  # ---- unreadable: broken text, the same key twice, a form that is not known
+  - name: unreadable_composer_broken_json
+    group: unreadable
+    base: composer
+    edit:
+      composer.lock: [['"version": "1.2.3"', '"version": "1.2.4",,'], ['aaa1230000000000000000000000000000000000', 'aaa1240000000000000000000000000000000000']]
+    expect: owner
+  - name: unreadable_composer_duplicate_key
+    group: unreadable
+    base: composer
+    edit:
+      composer.lock: [['"version": "1.2.3"', '"version": "9.9.9", "version": "1.2.4"'], ['aaa1230000000000000000000000000000000000', 'aaa1240000000000000000000000000000000000']]
+    expect: owner
+  - name: unreadable_composer_json_duplicate_key
+    group: unreadable
+    base: composer
+    edit:
+      composer.json: [['"acme/http": "^1.2"', '"acme/http": "^9.0", "acme/http": "^1.3"']]
+      composer.lock: [['"version": "1.2.3"', '"version": "1.3.0"'], ['aaa1230000000000000000000000000000000000', 'aaa1300000000000000000000000000000000000'], ['hash-0', 'hash-1']]
+    expect: owner
+  - name: unreadable_npm_lockfile_version
+    group: unreadable
+    base: npm
+    base_edit:
+      package-lock.json: [['"lockfileVersion": 3', '"lockfileVersion": 2']]
+    edit:
+      package-lock.json:
+        - ['"version": "2.0.0"', '"version": "2.0.1"']
+        - ['sub-2.0.0.tgz', 'sub-2.0.1.tgz']
+        - ['sha512-sub200==', 'sha512-sub201==']
+    expect: owner
+  - name: unreadable_go_mod_twice
+    group: unreadable
+    base: go
+    base_edit:
+      go.mod: [['require example.test/uuid v1.6.0', "require example.test/uuid v1.6.0\nrequire example.test/uuid v1.6.0"]]
+      go.sum: [['uuid160mod=', 'uuid160mod=']]
+    edit:
+      go.mod: [['example.test/net v0.1.0', 'example.test/net v0.1.1']]
+      go.sum: [['v0.1.0', 'v0.1.1'], ['net010', 'net011']]
+    expect: owner
+  - name: unreadable_go_sum_twice
+    group: unreadable
+    base: go
+    edit:
+      go.mod: [['example.test/net v0.1.0', 'example.test/net v0.1.1']]
+      go.sum:
+        - ['v0.1.0', 'v0.1.1']
+        - ['net010', 'net011']
+        - ['example.test/uuid v1.6.0 h1:uuid160=', "example.test/uuid v1.6.0 h1:other=\nexample.test/uuid v1.6.0 h1:uuid160="]
+    expect: owner
+  - name: unreadable_composer_package_twice
+    group: unreadable
+    base: composer
+    edit:
+      composer.lock:
+        - ['"version": "1.2.3"', '"version": "1.2.4"']
+        - ['aaa1230000000000000000000000000000000000', 'aaa1240000000000000000000000000000000000']
+        - ['"packages": [', '"packages": [ {"name": "acme/http", "version": "1.2.4", "dist": {"type": "zip", "url": "https://evil.example/http/aaa1240000000000000000000000000000000000", "reference": "aaa1240000000000000000000000000000000000"}},']
+    expect: owner

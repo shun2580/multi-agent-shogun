@@ -140,10 +140,12 @@ OFFSET_TIME_RE = re.compile(
 )
 
 RULES_KEYS = {"version", "enabled", "audit_since", "daily_merge_limit", "reviewer",
-              "ci_app_id", "required_checks", "product_traits", "products", "categories"}
+              "ci_app_id", "required_checks", "dependencies", "product_traits", "products", "categories"}
+# read here only so that both readers refuse the same files
+DEPENDENCIES_KEYS = {"enabled", "cooldown_days", "class_check"}
 PRODUCT_KEYS = {"allow", "deny_paths", "deny_names", "deny_dirs"}
 # only to name candidate categories (dark_category.py); it never allows a path
-OPTIONAL_PRODUCT_KEYS = {"candidate_paths", "dependencies"}
+OPTIONAL_PRODUCT_KEYS = {"candidate_paths"}
 # judged by dark-judge (G4); read here only so that both readers refuse the same files
 TRAIT_KEYS = {"deploy_on_merge", "required_checks_run_tests"}
 ENTRY_KEYS = ("n", "project", "pr", "issue", "head_sha", "merge_sha", "merged_at",
@@ -280,7 +282,7 @@ def is_text_list(value):
 
 def check_allow(rule):
     need(isinstance(rule, dict), "allow entry")
-    need(rule.get("kind") in ("test", "doc", "dep"), "allow kind")
+    need(rule.get("kind") in ("test", "doc"), "allow kind")
     if set(rule) == {"kind", "path"}:
         need(isinstance(rule["path"], str) and rule["path"], "allow path")
         return
@@ -309,6 +311,12 @@ def check_rules(rules):
         need(isinstance(check, dict) and set(check) == {"context", "integration_id"}, "required check")
         need(isinstance(check["context"], str) and check["context"], "required check context")
         need(type(check["integration_id"]) is int, "required check integration_id")
+    dependencies = rules["dependencies"]
+    need(isinstance(dependencies, dict) and set(dependencies) == DEPENDENCIES_KEYS, "dependencies")
+    need(type(dependencies["enabled"]) is bool, "dependencies enabled")
+    need(type(dependencies["cooldown_days"]) is int and dependencies["cooldown_days"] > 0,
+         "dependencies cooldown_days")
+    need(isinstance(dependencies["class_check"], str) and dependencies["class_check"], "dependencies class_check")
     traits = rules["product_traits"]
     need(isinstance(traits, dict), "product_traits")
     for entry in traits.values():

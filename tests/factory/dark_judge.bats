@@ -33,6 +33,8 @@ setup() {
     mkdir -p "$ROOT/scripts/factory" "$ROOT/config" "$ROOT/mandate" "$ROOT/fake"
     cp "$REPO/scripts/factory/dark-judge" "$ROOT/scripts/factory/dark-judge"
     cp "$REPO/scripts/factory/dark_category.py" "$ROOT/scripts/factory/dark_category.py"
+    cp "$REPO/scripts/factory/dep_update.py" "$ROOT/scripts/factory/dep_update.py"
+    cp "$REPO/scripts/factory/main_flow.py" "$ROOT/scripts/factory/main_flow.py"
     cp "$FIXTURES/fake-gh-factory" "$ROOT/scripts/factory/gh-factory"
     chmod +x "$ROOT/scripts/factory/dark-judge" "$ROOT/scripts/factory/gh-factory"
     TOOL="$ROOT/scripts/factory/dark-judge"
@@ -57,6 +59,7 @@ EOF
     write_rules
     commit_rules
     printf 'version: 1\nentries: []\n' > "$LEDGER"
+    write_flow
     reset_github
 }
 
@@ -95,6 +98,7 @@ required_checks:
   - {context: ci, integration_id: 333}
   - {context: security, integration_id: 333}
   - {context: ai-review, integration_id: 222}
+dependencies: {enabled: false, cooldown_days: 3, class_check: dependency-class}
 product_traits:
   demo: {deploy_on_merge: false, required_checks_run_tests: true}
 products:
@@ -113,6 +117,29 @@ EOF
 commit_rules() {
     git -C "$ROOT" add scripts/factory/dark-rules.yaml
     git -C "$ROOT" commit -q --allow-empty -m rules
+}
+
+# flow <line of the registry, or empty for none> — the record of the main flow in the registry
+flow() {
+    sed -i '/main_flow_check:/d' "$ROOT/config/projects.yaml"
+    [ -z "$1" ] || sed -i "s/^  - id: demo\$/&\n    main_flow_check: \"$1\"/" "$ROOT/config/projects.yaml"
+}
+
+# write_flow — both parts of the record say that a test checks the main flow of the product
+write_flow() {
+    flow 'auto 2026-12-20 aaaaaaaa'
+    cat > "$ROOT/config/main_flow_evidence.yaml" <<EOF
+products:
+  demo:
+    value: auto
+    read_at: 2026-12-20
+    commit: $(printf 'a%.0s' {1..40})
+    flow: a reservation is made and shows in the list
+    watch: [src/Reservation.php]
+    tests: [tests/Feature/ReservationTest.php]
+    breaks:
+      - {change: the list is not saved, test: ReservationTest, line: the list is empty}
+EOF
 }
 
 reset_github() {
@@ -1025,10 +1052,18 @@ peak_sim() {
     peak_sim README.md docs/guide.md tests/Unit/a.php
     expect exact dark
     for path in docs/spec.md docs/simulator-spec.md docs/decisions.md docs/review-checklist.md docs/CLAUDE.md docs/AGENTS.md docker/CLAUDE.md \
-                docs/sub/guide.md docs/research/lab-data/estimate/data.md src/a.php composer.json docker/Dockerfile; do
+                docs/sub/guide.md docs/research/lab-data/estimate/data.md src/a.php docker/Dockerfile; do
         peak_sim "$path"
         expect has not_dark F1=ng
     done
+    # a dependency file is one by its name, so F1 lets it through: what keeps it from the dark merge is the
+    # switch of the dependency updates, the missing standing approval and, where one is named, the code owner
+    for path in composer.json composer.lock fixtures/laravel-app/composer.lock; do
+        peak_sim "$path"
+        expect_deps has not_dark G1=ng C1=ng F1=ok
+    done
+    peak_sim composer.json
+    expect_deps has not_dark F1d=ng
     # factory-lens is not widened: the decision of 2026-12-14 names README.md at the top and docs/<name>.md only
     factory_lens docker/README.md
     expect has not_dark F1=ng
@@ -1722,25 +1757,19 @@ ledger_refused() {
     expect has not_ok C1=unreadable C4=unreadable
 }
 
-# ------------------------------------------------------- dependency updates (D1 to D4)
+# ------------------------------------------------------- dependency updates (D1 to D7)
 
-# days_ago <days> — a publication time as a Composer lock writes it
-days_ago() {
-    date -u -d "-$1 days" +%Y-%m-%dT%H:%M:%S+00:00
-}
-
-# deps_rules [off] — the made-up product with two lock paths of the kind 'dep'
+# deps_rules [off] — the made-up product with the dependency updates switched on (or off)
 deps_rules() {
     write_rules
     python3 - "$RULES" "${1:-on}" <<'EOF'
 import sys
 path, flag = sys.argv[1], sys.argv[2]
 text = open(path).read()
-entries = "      - {kind: dep, path: composer.lock}\n      - {kind: dep, path: app/composer.lock}\n"
-text = text.replace("    deny_paths: [docs/spec.md]\n", entries + "    deny_paths: [docs/spec.md]\n")
-block = ("    dependencies:\n      enabled: %s\n      cooldown_days: {version: 7, security: 3}\n"
-         "      hosts: [api.github.com, github.com]\n      excluded: [vendor/framework]\n" % ("true" if flag == "on" else "false"))
-text = text.replace("    deny_dirs: [.claude]\n", "    deny_dirs: [.claude]\n" + block)
+old = "dependencies: {enabled: false,"
+assert old in text
+if flag == "on":
+    text = text.replace(old, "dependencies: {enabled: true,")
 text = text.replace("  - {name: tests_and_docs, dark: true, kinds: [test, doc]}\n",
                     "  - {name: tests_and_docs, dark: true, kinds: [test, doc]}\n"
                     "  - {name: deps_only, dark: true, kinds: [dep]}\n")
@@ -1749,60 +1778,44 @@ EOF
     commit_rules
 }
 
-# deps <python statements> — the dependency update of the fake GitHub, then the statements.
-#   The lock of the base holds vendor/a 1.2.3, vendor/b 2.0.0, vendor/framework 11.0.0 and tool/dev 0.3.1;
-#   the head raises vendor/a to 1.3.0, which requires vendor/b, raised to 2.0.1. Both were published 30 days ago.
-#   pkg(name, version, days) is one lock entry, lock(list, dev) one file, set_locks(base, head) both sides,
-#   rows(...) the body of the pull request, standing(old, new) and dep(old, new) edit the contract bodies.
-deps() {
-    reset_github
-    PUBLISHED="$(days_ago 30)" mut '
-import base64, datetime, json, os
-def pkg(name, version, days=30, **more):
-    ref = "%040d" % (abs(hash((name, version))) % 10**12)
-    slug = name.split("/")[1]
-    when = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%S+00:00")
-    entry = {"name": name, "version": version,
-             "source": {"type": "git", "url": "https://github.com/vendor/%s.git" % slug, "reference": ref},
-             "dist": {"type": "zip", "url": "https://api.github.com/repos/vendor/%s/zipball/%s" % (slug, ref),
-                      "reference": ref, "shasum": ""},
-             "type": "library", "published-time": when}
-    entry.update(more)
-    return entry
-def lock(packages, dev=(), **top):
-    doc = {"_readme": ["x"], "content-hash": "abc", "packages": list(packages), "packages-dev": list(dev),
-           "minimum-stability": "stable", "plugin-api-version": "2.6.0"}
-    doc.update(top)
-    return doc
-def contents(doc):
-    return {"body": {"type": "file", "encoding": "base64",
-                     "content": base64.encodebytes(json.dumps(doc).encode()).decode()}}
-A0, B0, F = pkg("vendor/a", "1.2.3", 300), pkg("vendor/b", "2.0.0", 300), pkg("vendor/framework", "11.0.0", 300)
-A1 = pkg("vendor/a", "1.3.0", require={"vendor/b": "^2.0", "php": "^8.3"})
-B1 = pkg("vendor/b", "2.0.1")
-DEV = pkg("tool/dev", "0.3.1", 300)
-BASE = lock([A0, B0, F], [DEV])
-HEAD = lock([A1, B1, F], [DEV])
-def set_locks(base=BASE, head=HEAD, path="composer.lock"):
-    r[P + "contents/%s?ref=main" % path] = contents(base)
-    r[P + "contents/%s?ref=%s" % (path, H)] = contents(head)
-set_locks()
-r[FILES]["body"] = [{"filename": "composer.lock", "status": "modified", "additions": 4, "deletions": 4}]
-r[TREE]["body"]["tree"] = [{"path": "composer.lock", "mode": "100644", "type": "blob"}]
-b(PR)["changed_files"] = 1
+# What every dependency update of the fake GitHub has: the contracts, the CI run of the job
+# 'dependency-class' and its line, the record of the main flow.
+#   put(path, base, head) the two sides of a file, changed(paths...) the files of the pull request,
+#   rows(...) the body of the pull request, raised(...) one row of the line of the CI,
+#   fixes(lock, package) its advisories, standing(old, new) and dep(old, new) edit the contract bodies.
+#   'line' is written into the log of the job after the statements of a case; 'log', when set,
+#   is the log instead.
+DEPS_PREAMBLE='
+import base64, datetime, json
+M = "3" * 40
+def moment(days):
+    return datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=days)
+def ago(days):
+    return moment(days).strftime("%Y-%m-%dT%H:%M:%S+00:00")
+def zulu(days):
+    return moment(days).strftime("%Y-%m-%dT%H:%M:%SZ")
+def content(data):
+    return {"body": {"type": "file", "encoding": "base64", "content": base64.encodebytes(data.encode()).decode()}}
+def put(path, base, head):
+    r[P + "contents/%s?ref=%s" % (path, M)] = content(base)
+    r[P + "contents/%s?ref=%s" % (path, H)] = content(head)
+def changed(*paths):
+    r[FILES]["body"] = [{"filename": p, "status": "modified", "additions": 4, "deletions": 4} for p in paths]
+    r[TREE]["body"]["tree"] = [{"path": p, "mode": "100644", "type": "blob"} for p in paths]
+    b(PR)["changed_files"] = len(paths)
 def rows(*lines, extra=""):
     table = "".join("| %s | %s | %s | https://github.com/vendor/x/releases | none |\n" % row for row in lines)
     b(PR)["body"] = ("Closes #7\n\n## Changes in the updated packages\n\n"
                      "| package | from | to | release notes | what changes for the calls the product makes |\n"
                      "| --- | --- | --- | --- | --- |\n" + table + extra)
-ROWS = (("vendor/a", "1.2.3", "1.3.0"), ("vendor/b", "2.0.0", "2.0.1"))
-rows(*ROWS)
-CRITERIA = ("criteria:\n  - id: C1\n    rule: only the lock files change\n    verify: command\n"
+CRITERIA = ("criteria:\n  - id: C1\n    rule: only the dependency files change\n    verify: command\n"
             "  - id: C2\n    rule: the tests pass\n    verify: command\n    rerun: false\n    rerun_reason: needs docker\n")
+SCOPE = ("scope:\n  allow:\n    - \"**/composer.lock\"\n    - composer.lock\n    - go.mod\n    - go.sum\n"
+         "    - package-lock.json\n    - tests/**\n  deny:\n    - src/**\n")
 def body(number, extra):
-    return "```yaml\nid: ctr_%d\nproduct: demo\n%s%sscope:\n  allow:\n    - composer.lock\n    - app/composer.lock\n  deny:\n    - src/**\nclass_hint: dark\n```\n" % (number, extra, CRITERIA)
+    return "```yaml\nid: ctr_%d\nproduct: demo\n%s%s%sclass_hint: dark\n```\n" % (number, extra, CRITERIA, SCOPE)
 b(ISSUE)["labels"] = [{"name": "contract"}]
-b(ISSUE)["body"] = body(7, "standing_approval: 8\nintent: raise vendor/a to 1.3.0.\n")
+b(ISSUE)["created_at"] = zulu(10)
 r[EVENTS]["body"] = []
 standing_issue = {"number": 8, "state": "open", "repository_url": b(ISSUE)["repository_url"],
                   "labels": [{"name": "contract"}, {"name": "approved"}],
@@ -1817,14 +1830,130 @@ def standing(old, new):
     standing_issue["body"] = standing_issue["body"].replace(old, new)
 def dep(old, new):
     contract(old, new)
-'"$1"
+r[P + "git/ref/heads/main"] = {"body": {"ref": "refs/heads/main", "object": {"type": "commit", "sha": M}}}
+job_run = {"name": "dependency-class", "id": 901, "head_sha": H, "status": "completed", "conclusion": "success",
+           "started_at": "2026-01-01T00:01:30Z", "app": {"id": 333}}
+b(RUNS)["check_runs"].append(job_run)
+b(RUNS)["total_count"] = 4
+job = {"id": 901, "run_id": 77, "head_sha": H}
+workflow = {"id": 77, "path": ".github/workflows/ci.yml", "event": "pull_request", "head_sha": H}
+r[P + "actions/jobs/901"] = {"body": job}
+r[P + "actions/runs/77"] = {"body": workflow}
+r[P + "compare/" + "a" * 40 + "...main?per_page=1"] = {
+    "body": {"status": "ahead", "files": [{"filename": "composer.lock"}]}, "next": True}
+COMPARE_FLOW = r[P + "compare/" + "a" * 40 + "...main?per_page=1"]["body"]
+def raised(lock, node, old, new, published=None, name=None, cls="A"):
+    return {"lock": lock, "node": node, "name": name or node, "from": old, "to": new, "class": cls,
+            "reason": "", "published": published}
+line = {"schema": 1, "base": M, "head": H, "applies": True, "verdict": "auto", "reasons": [],
+        "packages": [], "advisories": {"before": [], "fixed": [], "added": []}}
+FIXED, LEFT = "GHSA-1111-2222-3333", "GHSA-4444-5555-6666"
+def fixes(lock, package):
+    line["advisories"] = {"before": [[lock, package, FIXED], [lock, "vendor/left-over", LEFT]],
+                          "fixed": [[lock, package, FIXED]], "added": []}
+STAMP = "2026-12-25T00:00:00.0000000Z "
+def line_text():
+    return STAMP + "dependency-class: " + json.dumps(line, separators=(",", ":")) + "\n"
+log = None
+'
+
+DEPS_EPILOGUE='
+r[P + "actions/jobs/901/logs"] = {"raw": STAMP + "##[group]Run the check\n" + (line_text() if log is None else log)}
+'
+
+# composer: vendor/a 1.2.3 -> 1.3.0, which requires vendor/b, raised 2.0.0 -> 2.0.1; published 30 days ago
+DEPS_COMPOSER='
+def pkg(name, version, days=30, **more):
+    ref = "%040d" % (abs(hash((name, version))) % 10**12)
+    slug = name.split("/")[1]
+    entry = {"name": name, "version": version,
+             "source": {"type": "git", "url": "https://github.com/vendor/%s.git" % slug, "reference": ref},
+             "dist": {"type": "zip", "url": "https://api.github.com/repos/vendor/%s/zipball/%s" % (slug, ref),
+                      "reference": ref, "shasum": ""},
+             "type": "library", "published-time": ago(days)}
+    entry.update(more)
+    return entry
+def lock(packages, dev=(), **top):
+    doc = {"_readme": ["x"], "content-hash": "abc", "packages": list(packages), "packages-dev": list(dev),
+           "minimum-stability": "stable", "plugin-api-version": "2.6.0"}
+    doc.update(top)
+    return doc
+A0, B0, F = pkg("vendor/a", "1.2.3", 300), pkg("vendor/b", "2.0.0", 300), pkg("vendor/framework", "11.0.0", 300)
+A1 = pkg("vendor/a", "1.3.0", require={"vendor/b": "^2.0", "php": "^8.3"})
+B1 = pkg("vendor/b", "2.0.1")
+DEV = pkg("tool/dev", "0.3.1", 300)
+BASE_LOCK = lock([A0, B0, F], [DEV])
+HEAD_LOCK = lock([A1, B1, F], [DEV])
+def set_locks(base=BASE_LOCK, head=HEAD_LOCK, path="composer.lock"):
+    put(path, json.dumps(base), json.dumps(head))
+set_locks()
+changed("composer.lock")
+ROWS = (("vendor/a", "1.2.3", "1.3.0"), ("vendor/b", "2.0.0", "2.0.1"))
+rows(*ROWS)
+def listed(path):
+    return [raised(path, "vendor/a", "1.2.3", "1.3.0", A1["published-time"]),
+            raised(path, "vendor/b", "2.0.0", "2.0.1", B1["published-time"])]
+line["packages"] = listed("composer.lock")
+fixes("composer.lock", "vendor/a")
+b(ISSUE)["body"] = body(7, "standing_approval: 8\nintent: raise vendor/a to 1.3.0.\n")
+'
+
+# go: example.com/lib v1.2.3 -> v1.3.0, another module stays
+DEPS_GO='
+def gomod(version):
+    return ("module example.com/demo\n\ngo 1.23\n\nrequire (\n\texample.com/lib %s\n"
+            "\texample.com/other v0.4.0\n)\n" % version)
+def gosum(*versions):
+    return "".join("%s %s%s h1:%s=\n" % (name, version, kind, "A" * 43)
+                   for name, version in versions for kind in ("", "/go.mod"))
+OLD_SUMS = gosum(("example.com/lib", "v1.2.3"), ("example.com/other", "v0.4.0"))
+put("go.mod", gomod("v1.2.3"), gomod("v1.3.0"))
+put("go.sum", OLD_SUMS, OLD_SUMS + gosum(("example.com/lib", "v1.3.0")))
+changed("go.mod", "go.sum")
+rows(("example.com/lib", "v1.2.3", "v1.3.0"))
+line["packages"] = [raised("go.mod", "example.com/lib", "v1.2.3", "v1.3.0")]
+fixes("go.mod", "example.com/lib")
+b(ISSUE)["body"] = body(7, "standing_approval: 8\nintent: raise example.com/lib v1.3.0.\n")
+'
+
+# npm: left 1.0.0 -> 1.0.1; a second copy of left under x stays when 'copy' is asked for
+DEPS_NPM='
+def entry(name, version, mark):
+    return {"version": version, "resolved": "https://registry.npmjs.org/%s/-/%s-%s.tgz" % (name, name, version),
+            "integrity": "sha512-%s==" % (mark * 4), "license": "MIT"}
+def npm_lock(version, mark, copy=False):
+    packages = {"": {"name": "demo", "version": "1.0.0", "dependencies": {"left": "^1.0.0"}},
+                "node_modules/left": entry("left", version, mark)}
+    if copy:
+        packages["node_modules/x"] = entry("x", "2.0.0", "x")
+        packages["node_modules/x/node_modules/left"] = entry("left", "1.0.0", "A")
+    return json.dumps({"name": "demo", "version": "1.0.0", "lockfileVersion": 3, "requires": True,
+                       "packages": packages}, indent=2)
+def set_npm(copy=False):
+    put("package-lock.json", npm_lock("1.0.0", "A", copy), npm_lock("1.0.1", "B", copy))
+set_npm()
+changed("package-lock.json")
+rows(("left", "1.0.0", "1.0.1"))
+line["packages"] = [raised("package-lock.json", "node_modules/left", "1.0.0", "1.0.1", name="left")]
+fixes("package-lock.json", "left")
+b(ISSUE)["body"] = body(7, "standing_approval: 8\nintent: raise left 1.0.1.\n")
+'
+
+# deps [composer|go|npm] <python statements> — a dependency update, then the statements
+deps() {
+    local kind=composer set
+    case "$1" in composer | go | npm) kind="$1"; shift ;; esac
+    case "$kind" in composer) set="$DEPS_COMPOSER" ;; go) set="$DEPS_GO" ;; npm) set="$DEPS_NPM" ;; esac
+    reset_github
+    mut "$DEPS_PREAMBLE$set$1$DEPS_EPILOGUE"
 }
 
-# deps_case <result> <ID[,ID...]> <python statements> — one change of the dependency update
+# deps_case <result> <ID[,ID...]> [composer|go|npm] <python statements> — one change of a dependency update
 deps_case() {
     local result="$1" ids="$2" id wanted=()
-    echo "--- $ids must be $result after: $3"
-    deps "$3"
+    shift 2
+    echo "--- $ids must be $result after: $*"
+    deps "$@"
     judge
     for id in ${ids//,/ }; do
         wanted+=("$id=$result")
@@ -1832,7 +1961,15 @@ deps_case() {
     expect_deps has not_ok "${wanted[@]}"
 }
 
-# expect_deps <exact|has> <overall result|not_ok> [ID=result ...] — like expect, with D1 to D4 after S6
+# deps_dark [composer|go|npm] <python statements> — every condition is ok
+deps_dark() {
+    echo "--- dark after: $*"
+    deps "$@"
+    judge
+    expect_deps exact dark
+}
+
+# expect_deps <exact|has> <overall result|not_ok> [ID=result ...] — like expect, with D1 to D7 after S6
 expect_deps() {
     python3 - "$status" "$output" "$@" <<'EOF'
 import json, sys
@@ -1840,7 +1977,8 @@ status, text, mode, overall = int(sys.argv[1]), sys.argv[2], sys.argv[3], sys.ar
 wanted = dict(item.split("=") for item in sys.argv[5:])
 out = json.loads(text)
 got = {c["id"]: c["result"] for c in out["checks"]}
-ids = ("G1 G2 G3 G4 P1 P2 P3 C1 C2 N1 C3 C4 C5 F1 F1b F1c F1d F1e F2 S1 S2 S3 S4 S5 S6 L1 D1 D2 D3 D4").split()
+ids = ("G1 G2 G3 G4 P1 P2 P3 C1 C2 N1 C3 C4 C5 F1 F1b F1c F1d F1e F2 S1 S2 S3 S4 S5 S6 L1 "
+       "D1 D2 D3 D4 D5 D6 D7").split()
 assert [c["id"] for c in out["checks"]] == ids, "ids or order differ: %s" % [c["id"] for c in out["checks"]]
 if mode == "exact":
     full = {i: "ok" for i in ids}
@@ -1856,27 +1994,78 @@ assert status == (0 if out["dark"] else 1), status
 EOF
 }
 
-@test "dependency update: all conditions and D1 to D4 are ok" {
+# ------------------------------------------------------------ the three languages
+
+@test "dependency update: composer, all conditions and D1 to D7 are ok, with GET reads only" {
     deps_rules
-    deps ''
-    judge
-    expect_deps exact dark
+    deps_dark ''
     python3 - "$ROOT/fake/calls.log" <<'EOF'
 import json, sys
 calls = [json.loads(line) for line in open(sys.argv[1])]
 assert all("mutation" not in " ".join(c) for c in calls)
 assert all(c[3:5] == ["--method", "GET"] or c[3] == "graphql" for c in calls)
+logs = [c for c in calls if c[-1].endswith("/logs")]
+assert len(logs) == 1 and "--allow-escape-sequences" in logs[0], logs
+assert all("--allow-escape-sequences" not in c for c in calls if c not in logs)
 EOF
 }
 
-@test "dependency update: the flag of the updates off is G1 ng, the rest is still judged" {
+@test "dependency update: go, all conditions are ok" {
+    deps_rules
+    deps_dark go ''
+}
+
+@test "dependency update: npm, all conditions are ok" {
+    deps_rules
+    deps_dark npm ''
+}
+
+@test "dependency update: a product without an entry of 'products' is judged by the names of the files" {
+    deps_rules
+    sed -i 's/^  demo:$/  other:/' "$RULES"
+    commit_rules
+    deps_dark ''
+    deps_dark go ''
+    # a test or a document pull request of such a product is answered as before
+    reset_github
+    judge
+    expect has not_ok G2=ng F1=unreadable F1c=unreadable
+    # any other file beside the lock: no dependency update, so the product needs its entry again
+    deps 'add_file("README.md", "modified")'
+    judge
+    expect has not_ok G2=ng F1=unreadable
+}
+
+@test "dependency update: G2 asks for a line of product_traits, also of a product that 'products' names" {
+    deps_rules
+    sed -i 's/^  demo: {deploy_on_merge/  other: {deploy_on_merge/' "$RULES"
+    commit_rules
+    deps_case ng G2,G4 ''
+    reset_github
+    judge
+    expect has not_ok G2=ok G4=ng
+}
+
+@test "dependency update: a product without an entry of 'products' whose merge goes to production is G4 ng" {
+    deps_rules
+    sed -i 's/^  demo:$/  other:/' "$RULES"
+    sed -i 's/^  demo: {deploy_on_merge: false/  demo: {deploy_on_merge: true/' "$RULES"
+    commit_rules
+    deps ''
+    judge
+    expect_deps has not_ok G2=ok G4=ng
+}
+
+# ------------------------------------------------------------ the switch and the gates
+
+@test "gate: the switch of the dependency updates off is G1 ng, the rest is still judged" {
     deps_rules off
     deps ''
     judge
     expect_deps exact not_dark G1=ng
 }
 
-@test "dependency update: a test or a document pull request is judged as before, without D1 to D4" {
+@test "gate: a test or a document pull request is judged as before, without D1 to D7" {
     deps_rules
     judge
     expect exact dark
@@ -1887,61 +2076,329 @@ EOF
     [ "$(python3 -c 'import json,sys; print(len(json.loads(sys.argv[1])["checks"]))' "$output")" = 26 ]
 }
 
-@test "D1: a package published too recently, or without a readable time, stops" {
+# flow_value <manual|none> — both parts of the record say the value
+flow_value() {
+    flow "$1 2026-12-20 aaaaaaaa"
+    sed -i "s/^    value: .*/    value: $1/" "$ROOT/config/main_flow_evidence.yaml"
+    if [ "$1" = manual ]; then
+        printf '    procedure: docs/flow.md, the list comes out\n' >> "$ROOT/config/main_flow_evidence.yaml"
+    else
+        printf '    reason: no flow yet\n' >> "$ROOT/config/main_flow_evidence.yaml"
+    fi
+}
+
+@test "gate: D7 is ng when the main flow is checked by hand or by nothing" {
     deps_rules
-    deps_case ng D1 'set_locks(head=lock([pkg("vendor/a", "1.3.0", 6, require={"vendor/b": "^2.0"}), B1, F], [DEV]))'
+    flow_value manual
+    deps_case ng D7 ''
+    write_flow
+    flow_value none
+    deps_case ng D7 ''
+}
+
+@test "gate: D7 is ng without a record and unreadable with a broken one" {
+    deps_rules
+    flow ''
+    deps_case ng D7 ''
+    write_flow
+    rm -- "${ROOT:?}/config/main_flow_evidence.yaml"
+    deps_case unreadable D7 ''
+    write_flow
+    sed -i 's/^  demo:$/  other:/' "$ROOT/config/main_flow_evidence.yaml"
+    deps_case ng D7 ''
+    write_flow
+    flow 'auto 2026-12-20 bbbbbbbb'
+    deps_case unreadable D7 ''
+    write_flow
+    sed -i '/^    breaks:/,$d' "$ROOT/config/main_flow_evidence.yaml"
+    deps_case unreadable D7 ''
+}
+
+@test "gate: D7 is ng when the record of the test is old today, and unreadable when that cannot be told" {
+    deps_rules
+    deps_case ng D7 'COMPARE_FLOW["files"].append({"filename": "src/Reservation.php"})'
+    deps_case ng D7 'COMPARE_FLOW["files"].append({"filename": "src/Moved.php", "previous_filename": "src/Reservation.php"})'
+    deps_case ng D7 'COMPARE_FLOW["status"] = "diverged"'
+    deps_case unreadable D7 'COMPARE_FLOW["status"] = "strange"'
+    deps_case unreadable D7 'del r[P + "compare/" + "a" * 40 + "...main?per_page=1"]'
+}
+
+@test "gate: a product whose merge goes to production, or that runs no test, is G4 ng" {
+    deps_rules
+    sed -i 's/^  demo: {deploy_on_merge: false/  demo: {deploy_on_merge: true/' "$RULES"
+    commit_rules
+    deps_case ng G4 ''
+    deps_rules
+    sed -i 's/required_checks_run_tests: true/required_checks_run_tests: false/' "$RULES"
+    commit_rules
+    deps_case ng G4 ''
+}
+
+@test "gate: without the standing approval the update is not dark" {
+    deps_rules
+    deps 'dep("standing_approval: 8\n", ""); b(ISSUE)["labels"].append({"name": "approved"}); r[EVENTS]["body"] = [{"id": 12, "event": "labeled", "created_at": "2026-01-01T00:00:05Z", "label": {"name": "approved"}, "actor": {"login": "example-approver", "type": "User"}, "performed_via_github_app": None}]'
+    judge
+    expect_deps exact not_dark C1=ng
+}
+
+@test "gate: a dependency file that has a code owner is F1d ng" {
+    deps_rules
+    deps_case ng F1d 'r[OWNERS]["text"] = "composer.lock @example-approver\n"'
+    deps_case ng F1d go 'r[OWNERS]["text"] = "/go.sum @example-approver\n"'
+}
+
+@test "gate: the values of the dependency updates change no answer of a test or a document pull request" {
+    local variant
+    for variant in off on; do
+        deps_rules "$variant"
+        flow ''
+        reset_github
+        judge
+        expect exact dark
+        write_flow
+        flow_value manual
+        reset_github
+        judge
+        expect exact dark
+        write_flow
+        rm -- "${ROOT:?}/config/main_flow_evidence.yaml"
+        reset_github
+        judge
+        expect exact dark
+        write_flow
+    done
+}
+
+# ------------------------------------------------------------ the line of the CI
+
+@test "line: a package is missing from the list" {
+    deps_rules
+    deps_case ng D5 'del line["packages"][1]'
+}
+
+@test "line: the list has one package too many" {
+    deps_rules
+    deps_case ng D5 'line["packages"].append(raised("composer.lock", "vendor/framework", "11.0.0", "11.0.1"))'
+}
+
+@test "line: a version, a node or a lock of the list differs" {
+    deps_rules
+    deps_case ng D5 'line["packages"][0]["to"] = "1.3.1"'
+    deps_case ng D5 'line["packages"][0]["from"] = "1.2.2"'
+    deps_case ng D5 npm 'line["packages"][0]["node"] = "node_modules/x/node_modules/left"'
+    deps_case ng D5 'line["packages"][0]["lock"] = "app/composer.lock"'
+}
+
+@test "line: two lines in the log" {
+    deps_rules
+    deps_case ng D5,D6,D1 'log = line_text() + line_text()'
+    deps_case ng D5 'log = line_text() + "x\r" + STAMP + "dependency-class: {}\n"'
+}
+
+@test "line: no line in the log, or one that is not of the known form" {
+    deps_rules
+    deps_case ng D5,D6,D1 'log = "nothing was written\n"'
+    deps_case unreadable D5 'line["schema"] = 2'
+    deps_case unreadable D5 'log = STAMP + "dependency-class: {\n"'
+}
+
+@test "line: a check run of another app, or one that did not succeed" {
+    deps_rules
+    deps_case ng D5,D6 'job_run["app"] = {"id": 999}'
+    deps_case ng D5 'job_run["conclusion"] = "failure"'
+    deps_case ng D5 'job_run["name"] = "dependency-class-x"'
+    # a newer run of the name by another app is not passed over
+    deps_case ng D5 'b(RUNS)["check_runs"].append(dict(job_run, id=999, app={"id": 999})); b(RUNS)["total_count"] = 5'
+}
+
+@test "line: a run of another workflow" {
+    deps_rules
+    deps_case ng D5,D6 'workflow["path"] = ".github/workflows/other.yml"'
+}
+
+@test "line: a push run, or a job or a run of another check" {
+    deps_rules
+    deps_case ng D5,D6 'workflow["event"] = "push"'
+    deps_case ng D5 'job["id"] = 902'
+    deps_case ng D5 'workflow["id"] = 78'
+}
+
+@test "line: another head" {
+    deps_rules
+    deps_case ng D5 'line["head"] = "5" * 40'
+    deps_case ng D5 'workflow["head_sha"] = "5" * 40'
+    deps_case ng D5 'job["head_sha"] = "5" * 40'
+    deps_case ng D5 'job_run["head_sha"] = "5" * 40'
+}
+
+@test "line: an old main" {
+    deps_rules
+    deps_case ng D5 'line["base"] = "6" * 40'
+}
+
+@test "line: what cannot be read of the run, the job, the log or the head of main is unreadable" {
+    deps_rules
+    deps_case unreadable D5 'del r[P + "actions/jobs/901"]'
+    deps_case unreadable D5 'del r[P + "actions/runs/77"]'
+    deps_case unreadable D5 'job_run["id"] = 902; job["id"] = 902; r[P + "actions/jobs/902"] = {"body": job}'
+    deps_case unreadable D5,D2,D3 'del r[P + "git/ref/heads/main"]'
+    deps_case unreadable D5 'r[P + "git/ref/heads/main"]["body"]["ref"] = "refs/heads/main-old"'
+    deps_case unreadable D5 'r[P + "git/ref/heads/main"]["body"]["object"]["type"] = "tag"'
+}
+
+@test "line: the rules may name no other job than the one that is read" {
+    deps_rules
+    sed -i 's/class_check: dependency-class/class_check: another-job/' "$RULES"
+    commit_rules
+    deps_case unreadable D5,D6 ''
+}
+
+# ------------------------------------------------------------ the answer of the CI
+
+@test "common: an answer of the CI that is not 'auto' stops" {
+    deps_rules
+    deps_case ng D5 'line["verdict"] = "owner"; line["reasons"] = ["no_script_at_base"]'
+    deps_case ng D5 'line["reasons"] = ["timeout"]'
+    deps_case ng D5 'line["applies"] = False'
+}
+
+@test "common: one package of another class than A stops the whole update" {
+    deps_rules
+    deps_case ng D5 'line["packages"][1]["class"] = "owner"'
+}
+
+@test "common: a line that the build of a package printed, marked by the runner step, is not counted" {
+    deps_rules
+    deps_dark 'log = STAMP + "| dependency-class: {\"schema\":1,\"verdict\":\"auto\"}\n" + line_text()'
+}
+
+# ------------------------------------------------------------ the waiting time
+
+# young <days of the lock> <days of the line> — composer, vendor/a raised with these publication times
+young() {
+    printf 'set_locks(head=lock([pkg("vendor/a", "1.3.0", %s, require={"vendor/b": "^2.0"}), B1, F], [DEV])); line["packages"][0]["published"] = ago(%s)' "$1" "$2"
+}
+
+@test "wait: 2.9 days is not enough, 3.0 days is" {
+    deps_rules
+    deps_case ng D1 "$(young 2.9 2.9)"
+    deps_dark "$(young 3.0 3.0)"
+}
+
+@test "wait: composer takes the later of the time of the lock and the time of the line" {
+    deps_rules
+    deps_case ng D1 "$(young 30 1)"
+    deps_case ng D1 "$(young 1 30)"
+    deps_case ng D1 "$(young -1 30)"
+}
+
+@test "wait: go and npm count from the creation of the contract" {
+    deps_rules
+    deps_case ng D1 go 'b(ISSUE)["created_at"] = zulu(2.9)'
+    deps_case ng D1 npm 'b(ISSUE)["created_at"] = zulu(2.9)'
+    deps_dark go 'b(ISSUE)["created_at"] = zulu(3.0)'
+}
+
+@test "wait: an edit of the contract counts the days anew for go and npm" {
+    deps_rules
+    deps_case ng D1 go 'r[QUERY]["body"]["data"]["repository"]["issue"]["lastEditedAt"] = zulu(1)'
+    deps_case ng D1 npm 'r[QUERY]["body"]["data"]["repository"]["issue"]["lastEditedAt"] = zulu(1)'
+}
+
+@test "wait: the intent of the contract says every raised package with its new version, for go and npm" {
+    deps_rules
+    deps_case ng D1 go 'dep("lib v1.3.0.", "lib v1.3.1.")'
+    deps_case ng D1 go 'dep("lib v1.3.0.", "lib.")'
+    deps_case ng D1 npm 'dep("left 1.0.1.", "left-pad 1.0.1.")'
+}
+
+@test "wait: a time that is missing or cannot be read" {
+    deps_rules
     deps_case unreadable D1 'del A1["published-time"]; set_locks()'
     deps_case unreadable D1 'A1["published-time"] = "yesterday"; set_locks()'
     deps_case unreadable D1 'A1["published-time"] = "2026-01-01T00:00:00"; set_locks()'
-    deps_case ng D1 'set_locks(head=lock([pkg("vendor/a", "1.3.0", -1, require={"vendor/b": "^2.0"}), B1, F], [DEV]))'
+    deps_case unreadable D1 'line["packages"][0]["published"] = None'
+    deps_case unreadable D1 go 'del b(ISSUE)["created_at"]'
+    deps_case unreadable D1 npm 'r[QUERY]["body"]["data"]["repository"]["issue"]["lastEditedAt"] = "today"'
 }
 
-@test "D1: a security update waits three days, a version update seven" {
+@test "wait: the days are those of the rules" {
     deps_rules
-    # published four days ago: enough for a security update, too recent for a version update
-    local young='set_locks(head=lock([pkg("vendor/a", "1.3.0", 4, require={"vendor/b": "^2.0"}), B1, F], [DEV]))'
-    deps_case ng D1 "$young"
-    deps "$young"'; dep("intent: raise vendor/a to 1.3.0.", "intent: raise vendor/a to 1.3.0 (GHSA-abcd-1234-efgh).")'
-    judge
-    expect_deps exact dark
-    deps "$young"'; dep("intent: raise vendor/a to 1.3.0.", "intent: raise vendor/a (advisory PKSA-ab12-cd34-ef56).")'
-    judge
-    expect_deps exact dark
-    deps_case ng D1 'set_locks(head=lock([pkg("vendor/a", "1.3.0", 2, require={"vendor/b": "^2.0"}), B1, F], [DEV])); dep("intent: raise vendor/a to 1.3.0.", "intent: raise vendor/a (CVE-2026-12345).")'
+    deps_dark "$(young 4 4)"
+    sed -i 's/cooldown_days: 3,/cooldown_days: 5,/' "$RULES"
+    commit_rules
+    deps_case ng D1 "$(young 4 4)"
 }
 
-@test "D2: only patch and minor steps of named packages and what they require" {
+# ------------------------------------------------------------ the fix
+
+@test "adv: one pair goes away and another stays" {
     deps_rules
-    local ok='set_locks(head=lock([pkg("vendor/a", "1.2.4", require={"vendor/b": "^2.0"}), B1, F], [DEV])); rows(("vendor/a", "1.2.3", "1.2.4"), ROWS[1])'
-    deps "$ok"
-    judge
-    expect_deps exact dark
-    deps_case ng D2 'set_locks(head=lock([pkg("vendor/a", "2.0.0", require={"vendor/b": "^2.0"}), B1, F], [DEV]))'
-    deps_case ng D2 'set_locks(head=lock([pkg("vendor/a", "1.2.2", require={"vendor/b": "^2.0"}), B1, F], [DEV]))'
-    deps_case ng D2 'set_locks(head=lock([pkg("vendor/a", "dev-main", require={"vendor/b": "^2.0"}), B1, F], [DEV]))'
-    # for 0.x the second number is the major one
-    deps_case ng D2 'set_locks(head=lock([A1, B1, F], [pkg("tool/dev", "0.4.0")])); dep("vendor/a to 1.3.0.", "vendor/a to 1.3.0 and tool/dev.")'
-    # nothing named: vendor/b is only reached through vendor/a, so an unrelated raise is not named
-    deps_case ng D2 'dep("vendor/a to 1.3.0.", "vendor/b to 2.0.1.")'
-    deps_case ng D2 'dep("vendor/a to 1.3.0.", "vendor/a-extra to 1.3.0.")'
+    deps_dark ''
+    # also when the same advisory stays in another lock
+    deps_dark 'line["advisories"]["before"].append(["app/composer.lock", "vendor/a", FIXED])'
 }
 
-@test "D2: an excluded package, an added or removed package and a change without a new version stop" {
+@test "adv: nothing goes away" {
     deps_rules
-    deps_case ng D2 'set_locks(head=lock([A1, B1, pkg("vendor/framework", "11.0.1")], [DEV])); dep("to 1.3.0.", "to 1.3.0 and vendor/framework.")'
+    deps_case ng D6 'line["advisories"]["fixed"] = []'
+}
+
+@test "adv: a pair is added" {
+    deps_rules
+    deps_case ng D6 'line["advisories"]["added"] = [["composer.lock", "vendor/b", LEFT]]'
+}
+
+@test "adv: a fixed pair that was not there before, or of a package that is not raised" {
+    deps_rules
+    deps_case ng D6 'line["advisories"]["before"] = line["advisories"]["before"][1:]'
+    deps_case ng D6 'fixes("composer.lock", "vendor/framework")'
+}
+
+@test "adv: npm, a copy of the fixed package stays at the old version" {
+    deps_rules
+    deps_case ng D6 npm 'set_npm(copy=True)'
+}
+
+@test "adv: the line has no advisories of the two sides" {
+    deps_rules
+    deps_case unreadable D6 'line["advisories"] = {}'
+    deps_case unreadable D6 'line["advisories"]["fixed"] = None'
+}
+
+@test "adv: a package that the fix does not need goes up too" {
+    deps_rules
+    deps_case ng D6 'fixes("composer.lock", "vendor/b")'
+    # go.mod does not say which module needs which: every raised module must be a fixed one
+    deps_case ng D6 go 'put("go.mod", gomod("v1.2.3"), gomod("v1.3.0").replace("other v0.4.0", "other v0.4.1")); put("go.sum", OLD_SUMS, OLD_SUMS + gosum(("example.com/lib", "v1.3.0"), ("example.com/other", "v0.4.1")))'
+}
+
+# ------------------------------------------------------------ versions and locks only (D2)
+
+@test "shape: a patch step is as good as a minor one, and the version of the tool may differ" {
+    deps_rules
+    deps_dark 'A1["version"] = "1.2.4"; set_locks(head=lock([A1, B1, F], [DEV], **{"plugin-api-version": "2.9.0"})); rows(("vendor/a", "1.2.3", "1.2.4"), ROWS[1]); line["packages"][0]["to"] = "1.2.4"; dep("vendor/a to 1.3.0.", "vendor/a to 1.2.4.")'
+}
+
+@test "shape: a major step, a step down, a branch and a 0.x minor step stop" {
+    deps_rules
+    deps_case ng D2 'A1["version"] = "2.0.0"; set_locks()'
+    deps_case ng D2 'A1["version"] = "1.2.2"; set_locks()'
+    deps_case ng D2 'A1["version"] = "dev-main"; set_locks()'
+    deps_case ng D2 'set_locks(head=lock([A1, B1, F], [pkg("tool/dev", "0.4.0")]))'
+}
+
+@test "shape: an added or removed package, a moved section and a change without a new version stop" {
+    deps_rules
     deps_case ng D2 'set_locks(head=lock([A1, B1, F, pkg("vendor/new", "1.0.0")], [DEV]))'
     deps_case ng D2 'set_locks(head=lock([A1, B1], [DEV]))'
     deps_case ng D2 'set_locks(head=lock([A1, B1, F, DEV], []))'
-    deps_case ng D2 'set_locks(head=lock([A1, B1, pkg("vendor/framework", "11.0.0", 300, source={"type": "git", "url": "https://github.com/evil/x.git", "reference": "1"})], [DEV]))'
+    deps_case ng D2 'set_locks(head=lock([A1, B1, pkg("vendor/framework", "11.0.0", 300, type="project")], [DEV]))'
     deps_case ng D2 'set_locks(head=lock([A1, B1, F], [DEV], **{"content-hash": "other"}))'
     deps_case ng D2 'set_locks(head=lock([A1, B1, F], [DEV], repositories=[{"type": "vcs"}]))'
-    # the version of the tool that wrote the file is not a change of the packages
-    deps 'set_locks(head=lock([A1, B1, F], [DEV], **{"plugin-api-version": "2.9.0"}))'
-    judge
-    expect_deps exact dark
 }
 
-@test "D2: a package from another place, another kind of package or a command stops" {
+@test "shape: a package from another place, another kind of package or a command stops" {
     deps_rules
     deps_case ng D2 'A1["dist"]["url"] = "https://evil.example/repos/vendor/a/zipball/" + A1["dist"]["reference"]; set_locks()'
     deps_case ng D2 'A1["dist"]["url"] = "http://api.github.com/repos/vendor/a/zipball/" + A1["dist"]["reference"]; set_locks()'
@@ -1959,19 +2416,36 @@ EOF
     deps_case ng D2 'b(FILES)[0]["status"] = "added"'
 }
 
-@test "D2: a second lock file is judged too, and a mix with another path stops" {
+@test "shape: a lock that cannot be read, or is too large for the contents answer, is unreadable" {
     deps_rules
-    local both='b(FILES).append({"filename": "app/composer.lock", "status": "modified", "additions": 1, "deletions": 1}); r[TREE]["body"]["tree"].append({"path": "app/composer.lock", "mode": "100644", "type": "blob"}); b(PR)["changed_files"] = 2; set_locks(path="app/composer.lock", head=lock([A1, B1, F], [DEV]))'
-    deps "$both"
-    judge
-    expect_deps exact dark
-    deps_case ng D2 "$both"'; set_locks(path="app/composer.lock", head=lock([A1, B1, pkg("vendor/framework", "11.0.1")], [DEV])); dep("to 1.3.0.", "to 1.3.0 and vendor/framework.")'
+    deps_case unreadable D2,D3 'put("composer.lock", json.dumps(BASE_LOCK), "{")'
+    deps_case unreadable D2,D3 'r[P + "contents/composer.lock?ref=" + H] = {"body": {"type": "file", "encoding": "none", "content": ""}}'
+    deps_case unreadable D2,D3 'del r[P + "contents/composer.lock?ref=" + M]'
+}
+
+@test "shape: a changed path that cannot be put into an address is unreadable" {
+    deps_rules
+    local path
+    for path in 'we?ird/composer.lock' 'a#b/composer.lock' 'a%2e/composer.lock' 'a b/composer.lock'; do
+        deps_case unreadable D2,D3 "changed(\"$path\"); set_locks(path=\"$path\")"
+        [ "$(grep -c 'contents/.*composer.lock' "$ROOT/fake/calls.log")" = 0 ]
+    done
+}
+
+@test "shape: a second lock file is judged too, and a mix with another path stops" {
+    deps_rules
+    local both='changed("composer.lock", "app/composer.lock"); set_locks(path="app/composer.lock"); line["packages"] = listed("composer.lock") + listed("app/composer.lock"); [line["advisories"][side].append(["app/composer.lock", "vendor/a", FIXED]) for side in ("before", "fixed")]'
+    deps_dark "$both"
+    deps_case ng D2 "$both"'; set_locks(path="app/composer.lock", head=lock([A1, B1, pkg("vendor/framework", "12.0.0")], [DEV]))'
+    deps_case ng D5 "$both"'; del line["packages"][3]'
     # mixed with another allowed path: not a dependency update, and never dark
     reset_github
     deps 'add_file("tests/Unit/X.php")'
     judge
     expect has not_ok F1=ng
 }
+
+# ------------------------------------------------------------ the change notes, the day, the contracts
 
 @test "D3: the change notes are one row per raised package with the versions of the lock" {
     deps_rules
@@ -1985,6 +2459,8 @@ EOF
     deps_case ng D3 'b(PR)["body"] = b(PR)["body"].replace("| none |", "|  |")'
     # a section inside a fenced block is not the section
     deps_case ng D3 'b(PR)["body"] = "Closes #7\n```\n" + b(PR)["body"][11:] + "```\n"'
+    deps_case ng D3 go 'rows(("example.com/lib", "v1.2.3", "v1.3.1"))'
+    deps_case ng D3 npm 'rows(("left", "1.0.0", "1.0.2"))'
 }
 
 @test "D4: one dependency update of a product in 24 hours" {
@@ -2049,7 +2525,7 @@ EOF
     deps_case ng C1 'r["graphql_standing"]["body"]["data"]["repository"]["issue"]["lastEditedAt"] = "2025-12-01T00:00:00Z"'
     deps_case ng C1 'standing("standing_for: deps_only\n", "")'
     deps_case ng C1 'standing("product: demo", "product: other")'
-    deps_case ng C1 'standing("only the lock files change", "anything may change")'
+    deps_case ng C1 'standing("only the dependency files change", "anything may change")'
     deps_case ng C1 'dep("    rerun_reason: needs docker\n", "    rerun_reason: other\n")'
     deps_case unreadable C1 'r.pop(P + "issues/8")'
 }
@@ -2060,7 +2536,7 @@ EOF
     deps_case ng C1 'dep("standing_approval: 8", "standing_approval: 0")'
     deps_case ng C1 'dep("standing_approval: 8", "standing_approval: true")'
     deps_case ng C1 'standing("standing_for: deps_only\n", "standing_for: deps_only\nstanding_approval: 9\n")'
-    deps_case ng C1 'standing("criteria:\n  - id: C1\n    rule: only the lock files change\n    verify: command\n", "criteria:\n")'
+    deps_case ng C1 'standing("criteria:\n  - id: C1\n    rule: only the dependency files change\n    verify: command\n", "criteria:\n")'
 }
 
 @test "C1: a standing contract is never the contract of a pull request, whatever its kind" {
@@ -2074,18 +2550,9 @@ EOF
     deps_case ng C1 'dep("standing_approval: 8\n", "standing_for: deps_only\n")'
 }
 
-@test "dependency update: with its own approval and no standing contract only C1 is not ok" {
-    deps_rules
-    deps 'dep("standing_approval: 8\n", ""); b(ISSUE)["labels"].append({"name": "approved"}); r[EVENTS]["body"] = [{"id": 12, "event": "labeled", "created_at": "2026-01-01T00:00:05Z", "label": {"name": "approved"}, "actor": {"login": "example-approver", "type": "User"}, "performed_via_github_app": None}]'
-    judge
-    expect_deps exact not_dark C1=ng
-}
-
 @test "C3: a criterion that is not rerun is accepted for the dependency update only" {
     deps_rules
-    deps ''
-    judge
-    expect_deps exact dark
+    deps_dark ''
     reset_github
     mut 'contract("verify: command\n", "verify: command\n    rerun: false\n")'
     judge
@@ -2097,31 +2564,30 @@ EOF
     deps_case ng C4 'r[QUERY]["body"]["data"]["repository"]["issue"]["lastEditedAt"] = "2026-01-01T00:01:30Z"'
     deps_case ng C4 'r[NOTES]["body"] = [{"created_at": "2026-01-01T00:01:31Z"}]'
     deps_case ng C4 'r[P + "issues/8/events?" + page]["body"][0]["created_at"] = "2026-01-01T00:01:31Z"'
-    deps_case unreadable C4 'b(RUNS)["check_runs"].pop(2); b(RUNS)["total_count"] = 2'
-    deps 'r[NOTES]["body"] = [{"created_at": "2026-01-01T00:01:29Z"}]'
-    judge
-    expect_deps exact dark
+    deps_case unreadable C4 'b(RUNS)["check_runs"].pop(2); b(RUNS)["total_count"] = 3'
+    deps_dark 'r[NOTES]["body"] = [{"created_at": "2026-01-01T00:01:29Z"}]'
 }
 
-@test "rules: a dep path needs the dependencies of the product, and only a path" {
-    deps_rules
-    sed -i '/^    dependencies:/,+4d' "$RULES"
-    commit_rules
-    judge
-    expect has not_ok G1=unreadable
-    deps_rules
-    sed -i 's/- {kind: dep, path: composer.lock}/- {kind: dep, dir: app, recursive: false, extensions: [lock]}/' "$RULES"
-    commit_rules
-    judge
-    expect has not_ok G1=unreadable
-    deps_rules
-    sed -i 's/security: 3}/security: 0}/' "$RULES"
-    commit_rules
-    judge
-    expect has not_ok G1=unreadable
+# ------------------------------------------------------------ the rules
+
+@test "rules: the dependencies have one form, and a product holds no dependencies and no dep path" {
+    local edit
+    for edit in '/^dependencies:/d' 's/cooldown_days: 3,/cooldown_days: 0,/' 's/cooldown_days: 3,/cooldown_days: "3",/' \
+        's/class_check: dependency-class}/class_check: ""}/' 's/class_check: dependency-class}/class_check: dependency-class, hosts: [a]}/' \
+        's/dependencies: {enabled: true,/dependencies: {enabled: yes,/' \
+        's/^    deny_dirs: \[.claude\]$/&\n    dependencies: {enabled: true}/' \
+        's/      - {kind: doc, path: README.md}/&\n      - {kind: dep, path: composer.lock}/'; do
+        echo "--- $edit"
+        deps_rules
+        sed -i "$edit" "$RULES"
+        commit_rules
+        reset_github
+        judge
+        expect has not_ok G1=unreadable
+    done
 }
 
-@test "rules: dark-sample reads the rules with the dep entries as dark-judge does" {
+@test "rules: dark-sample reads the rules as dark-judge does" {
     deps_rules
     /usr/bin/python3 -I -c '
 import importlib.machinery, importlib.util, sys
