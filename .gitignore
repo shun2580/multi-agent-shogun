@@ -228,6 +228,7 @@ scripts/seo_qc.sh
 !scripts/factory/dep_update.py
 !tests/factory/dep_update.bats
 !tests/factory/dep_shape_cases.yaml
+!tests/factory/dependency_class_go.bats
 !scripts/factory/gh-factory
 !scripts/factory/git-credential-shogun-factory
 !tests/factory/credential_helper.bats
