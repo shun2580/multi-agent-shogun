@@ -12,7 +12,10 @@
 #   - No package is added or removed, none moves to another section or changes its flags, and a package whose version
 #     is the same has the same entry (the same hashes in go.sum).
 #   - Every raised package goes up by a patch or a minor step (for 0.x a patch only) between versions written N.N.N,
-#     and keeps where it comes from, its type, autoload, bin and install script marks.
+#     and keeps where it comes from, its type, autoload, bin and install script marks. The archive of a composer
+#     package says its type. The v before a version is neither added nor dropped.
+#   - In a raised npm entry only the keys that a new release is known to change differ.
+#   - The dependency lists of npm entries are maps.
 #   - At least one package is raised.
 # What cannot be read (a file that does not parse, a key written twice, a form this script does not know) does not pass.
 #
@@ -55,6 +58,10 @@ MANIFEST_KEYS = {
 VERSION = re.compile(r"(v?)([0-9]{1,9})\.([0-9]{1,9})\.([0-9]{1,9})")
 CONSTRAINT = re.compile(r"[0-9A-Za-z^~<>=*.|, -]{1,200}")
 GO_REQUIRE = re.compile(r'([^\s"`()]+)[ \t]+(v[^\s"`()]+)([ \t]*//.*)?')
+NPM_MOVING = {
+    "version", "resolved", "integrity", "dependencies", "optionalDependencies", "peerDependencies",
+    "peerDependenciesMeta", "devDependencies", "engines", "license", "funding", "deprecated"}
+NPM_EDGES = ("dependencies", "optionalDependencies", "peerDependencies")
 ORIGIN_KEYS = {"source": {"type", "url", "reference"}, "dist": {"type", "url", "reference", "shasum"}}
 COMPOSER_MOVING = {
     "version", "source", "dist", "require", "require-dev", "autoload-dev", "conflict", "suggest", "time",
@@ -127,6 +134,8 @@ def numbers(version, path, name, prefix):
 
 def step(path, name, old, new, prefix=True):
     before, after = numbers(old, path, name, prefix), numbers(new, path, name, prefix)
+    if old.startswith("v") != new.startswith("v"):
+        raise Stop("bad_version", "%s: %s: the v before the version is added or dropped" % (clean(path), clean(name)))
     if after <= before or after[0] != before[0] or (before[0] == 0 and after[1] != before[1]):
         raise Stop("not_patch_or_minor", "%s: %s: %s -> %s" % (clean(path), clean(name), clean(old), clean(new)))
 
@@ -194,6 +203,8 @@ def origin(item):
             continue
         if type(part) is not dict or type(part.get("url")) is not str:
             raise Stop("unreadable", "composer.lock: a source or dist has no url")
+        if key == "dist" and type(part.get("type")) is not str:
+            raise Stop("unreadable", "composer.lock: %s: its dist has no type" % clean(item["name"]))
         # composer also downloads from "mirrors": a key that is not known may name another place
         if set(part) - ORIGIN_KEYS[key]:
             raise Stop("source_changed", "composer.lock: %s: its %s has a key that is not known" % (clean(item["name"]), key))
@@ -281,9 +292,10 @@ def npm(path, old_text, new_text):
         if a.get("version") == b.get("version"):
             raise Stop("same_version_changed", "%s: %s changed without a new version" % (clean(path), clean(node)))
         step(path, node, a.get("version"), b.get("version"), prefix=False)
-        for key in ("name", "bin", "hasInstallScript"):
-            if not same(a.get(key), b.get(key)):
-                raise Stop("kind_changed", "%s: %s: %s changed" % (clean(path), clean(node), key))
+        # what a new version may change is listed; any other key, a new one such as "hasShrinkwrap" included, stays
+        for key in sorted((set(a) | set(b)) - NPM_MOVING):
+            if key not in a or key not in b or not same(a[key], b[key]):
+                raise Stop("kind_changed", "%s: %s: %s changed" % (clean(path), clean(node), clean(key)))
         x, y = a.get("resolved"), b.get("resolved")
         if type(x) is not str or type(y) is not str or x.replace(a["version"], "<v>") != y.replace(b["version"], "<v>"):
             raise Stop("source_changed", "%s: %s: where it comes from changed" % (clean(path), clean(node)))
@@ -294,6 +306,12 @@ def npm(path, old_text, new_text):
         if type(name) is not str:
             raise Stop("unreadable", "%s: a name is not a text" % clean(path))
         raised.append((node, name, a["version"], b["version"]))
+    # who needs what is read from these lists, of the entries that are not raised too
+    for node, entry in after.items():
+        if node.startswith("node_modules/") or "/node_modules/" in node:
+            for key in NPM_EDGES:
+                if type(entry.get(key, {})) is not dict:
+                    raise Stop("unreadable", "%s: %s: %s is not a map" % (clean(path), clean(node), key))
     return raised
 
 

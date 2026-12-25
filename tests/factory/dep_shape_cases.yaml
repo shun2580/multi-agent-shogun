@@ -886,3 +886,40 @@ cases:
         - ['aaa1230000000000000000000000000000000000', 'aaa1240000000000000000000000000000000000']
         - ['"packages": [', '"packages": [ {"name": "acme/http", "version": "1.2.4", "dist": {"type": "zip", "url": "https://evil.example/http/aaa1240000000000000000000000000000000000", "reference": "aaa1240000000000000000000000000000000000"}},']
     expect: owner
+  # forms that both readers have to refuse
+  - name: step_composer_v_dropped
+    group: step
+    base: composer
+    edit:
+      composer.lock: [['"version": "v2.0.0"', '"version": "2.0.1"'], ['ddd2000000000000000000000000000000000000', 'ddd2010000000000000000000000000000000000']]
+    expect: owner
+  - name: origin_npm_has_shrinkwrap
+    group: origin
+    base: npm
+    edit:
+      package-lock.json:
+        - ['"version": "2.0.0"', '"version": "2.0.1", "hasShrinkwrap": true']
+        - ['sub-2.0.0.tgz', 'sub-2.0.1.tgz']
+        - ['sha512-sub200==', 'sha512-sub201==']
+    expect: owner
+  - name: unreadable_composer_dist_without_type
+    group: unreadable
+    base: composer
+    base_edit:
+      composer.lock: [['{"type": "zip", "url": "https://api.github.com/repos/acme/http/', '{"url": "https://api.github.com/repos/acme/http/']]
+    edit:
+      composer.lock:
+        - ['"version": "1.2.3"', '"version": "1.2.4"']
+        - ['aaa1230000000000000000000000000000000000', 'aaa1240000000000000000000000000000000000']
+    expect: owner
+  - name: unreadable_npm_dependencies_list
+    group: unreadable
+    base: npm
+    base_edit:
+      package-lock.json: [['"dependencies": {"sub": "^2.0.0"}', '"dependencies": ["sub"]']]
+    edit:
+      package-lock.json:
+        - ['"version": "2.0.0"', '"version": "2.0.1"']
+        - ['sub-2.0.0.tgz', 'sub-2.0.1.tgz']
+        - ['sha512-sub200==', 'sha512-sub201==']
+    expect: owner
