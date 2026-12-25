@@ -34,7 +34,9 @@ scripts/githooks/common/leak_gate.py, and the criteria of the body pass
 'rerun-verify.sh --lint-contract' of the product template (a criterion whose
 'verify' is 'command' carries 'run:', or 'rerun: false' with a 'rerun_reason:';
 the optional 'mask' and 'timeout_minutes' are in range; no value may still hold a
-placeholder such as <...> or <BLOB ID>, except the id line). The replaced body goes
+placeholder such as <...> or <BLOB ID>, except the id line; every criterion says
+which test holds it, with 'tests:' or 'no_test_reason:', and 'evidence:' shows
+that each named test can fail, as the head of that script says). The replaced body goes
 through the leak rules before the second write. A matched text is never printed.
 
 GitHub is written through scripts/factory/gh-factory (a short-lived GitHub App
@@ -218,7 +220,8 @@ def check_rerun_fields(body_file):
     except (OSError, subprocess.TimeoutExpired) as error:
         raise Stop("the check of the rerun fields cannot run: %s" % type(error).__name__)
     if result.returncode != 0:
-        detail = one_line(result.stderr.decode("utf-8", "replace")) or "exit %d" % result.returncode
+        # the check writes one line for each thing a criterion lacks: keep them all
+        detail = one_line(result.stderr.decode("utf-8", "replace"), 3000) or "exit %d" % result.returncode
         raise Stop("the criteria of the contract are not valid for rerun-verify: %s" % detail)
 
 
