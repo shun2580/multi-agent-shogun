@@ -65,6 +65,7 @@ with open(os.path.join(folder, lock_name)) as handle:
 
 # BREAK_TOOL=<how>:<word in the lock file>: the tool misbehaves on the side whose lock file holds the word.
 how, _, word = os.environ.get("BREAK_TOOL", "::").partition(":")
+hit = how if how and word in json.dumps(lock) else ""  # also read below, where the ordinary answer is changed
 if how and word in json.dumps(lock):
     if how == "crash":
         sys.exit(255)
@@ -87,6 +88,12 @@ if how and word in json.dumps(lock):
     if how == "unknown-list":  # a kind of finding that the script does not know
         print(json.dumps({"advisories": [], "abandoned": [], "filter": [], "new-kind": {"a/b": []}}))
         sys.exit(1)
+    if how == "unreachable":
+        print(json.dumps({"advisories": [], "abandoned": [], "filter": [], "unreachable-repositories": ["x"]}))
+        sys.exit(0)
+    if how == "unknown-quiet":  # a list that is not known, with the status of a clean audit
+        print(json.dumps({"advisories": [], "abandoned": [], "filter": [], "new-kind": {"a/b": []}}))
+        sys.exit(0)
     if how == "no-filter":
         print(json.dumps({"advisories": [], "abandoned": []}))
         sys.exit(0)
@@ -102,11 +109,19 @@ if tool == "composer":
             else:
                 advisories.setdefault(package["name"], []).append(
                     {"advisoryId": found, "packageName": package["name"], "cve": None, "title": "::error::x"})
+    if hit == "stranger":  # an advisory for a name that no section of the lock file has
+        advisories["acme/ghost"] = [{"advisoryId": "PKSA-gggg", "packageName": "acme/ghost", "cve": None}]
+    with open(os.path.join(folder, "composer.json")) as handle:
+        settings = json.load(handle)
+    if "config" in settings or "repositories" in settings:  # a project can silence an advisory or name its own source
+        advisories, abandoned, flagged = {}, {}, {}
     if "--format=json" in command:
         print(json.dumps({"advisories": advisories or [], "abandoned": abandoned or [],
                           "filter": flagged or [], "cooldown": []}, indent=4))
     else:
         print("Found %d advisories" % len(advisories))
+    if hit == "odd-status":
+        sys.exit(100)
     sys.exit(1 if advisories or abandoned or flagged else 0)  # composer 2.11: 1 for every kind
 
 
@@ -141,11 +156,26 @@ order = list(counts)
 for found in vulnerabilities.values():
     found["severity"] = max((v["severity"] for v in found["via"]), key=order.index)
     counts[found["severity"]] += 1
+version = 3 if hit == "v3" else 2
+for found in vulnerabilities.values():
+    if hit == "new-severity":  # a severity that the script does not know, and that npm does not count as high
+        found["via"] = [dict(via, severity="blocker") for via in found["via"]]
+        counts = dict.fromkeys(counts, 0)
+    if hit == "noid-high":
+        found["via"] = [dict(via, url="", source=0) for via in found["via"]]
+    if hit == "stray-range":  # an advisory that no installed copy is in the range of
+        found["via"].append(dict(found["via"][0], url="https://github.com/advisories/GHSA-stry", range="<0.0.1"))
+    if hit == "dangling-via":
+        found["via"].append("nowhere")
+if hit == "counts-only":
+    vulnerabilities = {}
 if "--json" in command:
-    print(json.dumps({"auditReportVersion": 2, "vulnerabilities": vulnerabilities,
+    print(json.dumps({"auditReportVersion": version, "vulnerabilities": vulnerabilities,
                       "metadata": {"vulnerabilities": counts}}, indent=2))
 else:
     print("%d vulnerabilities" % len(vulnerabilities))
+if hit == "odd-status":
+    sys.exit(100)
 sys.exit(1 if counts["high"] + counts["critical"] else 0)
 PY
     chmod +x "$BATS_TEST_TMPDIR/stubs/docker"
@@ -867,13 +897,18 @@ import sys
 
 tree, lock, out = sys.argv[1:]
 rows = []
+schema = 1
 with open(os.path.join(tree, lock)) as handle:
     for line in handle:
         word = line.split()
         if word[:2] == ["//", "vuln"]:
             rows.append([lock, word[2], word[3], "unknown", word[4] == "true"])
+        if word[:2] == ["//", "row"]:  # a row as it is written here, in any form
+            rows.append(json.loads(line.split(None, 2)[2]))
+        if word[:2] == ["//", "schema"]:
+            schema = int(word[2])
 with open(out, "w") as handle:
-    json.dump({"schema": 1, "findings": rows}, handle)
+    json.dump({"schema": schema, "findings": rows}, handle)
 PY
 SH
 }
@@ -1002,4 +1037,132 @@ PY
         [ "$status" -ne 0 ]
         silent_on "got:"
     done
+}
+
+# ---- guards that no test above needed ----
+
+@test "go: a row for another lock file, a called that is no bool, or another schema fails" {
+    fake_go
+    local line
+    for line in '// row ["other/go.mod", "example.invalid/a", "GO-1", "unknown", false]' \
+        '// row ["go.mod", "example.invalid/a", "GO-1", "unknown", 0]' '// schema 2'; do
+        go_mod . "// vuln example.invalid/b GO-2 false" "$line"
+        commit head
+        audit
+        echo "== $line"
+        fails
+        says "the audit output cannot be judged"
+    done
+}
+
+@test "composer: a report that cannot be taken as whole fails, also when nothing in it is added" {
+    composer_lock . acme/mail@1.0.0
+    base=$(commit base)
+    commit head
+    audit --base="$base"
+    passes
+    local how
+    for how in unreachable unknown-quiet odd-status; do
+        BREAK_TOOL="$how:acme/mail" audit --base="$base"
+        echo "== $how"
+        fails
+        says "the audit output cannot be judged"
+    done
+}
+
+@test "npm: a report that cannot be taken as whole fails, also when nothing in it is added" {
+    npm_lock . node_modules/lodash@4.17.0
+    base=$(commit base)
+    commit head
+    audit --base="$base"
+    passes
+    local how
+    for how in v3 new-severity noid-high stray-range dangling-via counts-only odd-status; do
+        BREAK_TOOL="$how:lodash" audit --base="$base"
+        echo "== $how"
+        fails
+        says "the audit output cannot be judged"
+    done
+}
+
+@test "composer: an advisory for a name that the lock file does not list counts as production" {
+    composer_lock app -- acme/mail@1.0.0
+    commit head
+    product_line DEVELOPMENT_NOT_FAILING app/composer.lock
+    audit
+    passes
+    BREAK_TOOL="stranger:acme/mail" audit
+    fails
+}
+
+@test "composer: a lock file whose path only ends with a named one is not named" {
+    composer_lock other/app -- acme/mail@1.0.0
+    commit head
+    product_line DEVELOPMENT_NOT_FAILING app/composer.lock
+    audit
+    fails
+}
+
+@test "composer: the settings and the sources that a project names do not reach the audit" {
+    local setting
+    for setting in '"config": {"audit": {"ignore": ["PKSA-bbbb"]}}' '"repositories": []'; do
+        composer_lock . acme/mail@1.0.0
+        printf '{"require": {}, %s}\n' "$setting" >"$W/composer.json"
+        commit head
+        audit
+        echo "== $setting"
+        fails
+    done
+}
+
+@test "composer: a name with a new line in it cannot start a workflow command" {
+    local name
+    name=$(printf 'acme/x\n::stop-commands::y')
+    python3 - "$DB" "$name" <<'PY'
+import json
+import sys
+
+with open(sys.argv[1]) as handle:
+    database = json.load(handle)
+database["composer"][sys.argv[2]] = {"1.0.0": ["PKSA-eeee"]}
+with open(sys.argv[1], "w") as handle:
+    json.dump(database, handle)
+PY
+    composer_lock . acme/safe@1.0.0
+    base=$(commit base)
+    composer_lock . "$name@1.0.0"
+    commit head
+    audit --base="$base"
+    fails
+    says "added by this change"
+    ! printf '%s\n' "$output" | grep -q '^::stop-commands' || false
+}
+
+@test "adv: two ranges of one advisory with two severities keep the failing mark" {
+    python3 - "$DB" <<'PY'
+import json
+import sys
+
+with open(sys.argv[1]) as handle:
+    database = json.load(handle)
+url = "https://github.com/advisories/GHSA-twic-twic-twic"
+database["npm"]["twice"] = [{"url": url, "range": "<2.0.0", "severity": "high"},
+                            {"url": url, "range": "<3.0.0", "severity": "low"}]
+with open(sys.argv[1], "w") as handle:
+    json.dump(database, handle)
+PY
+    npm_lock . node_modules/twice@1.0.0
+    commit head
+    audit
+    fails
+    pairs_are 'd["head"] == [["package-lock.json", "twice", "GHSA-twic-twic-twic", "high", True]]'
+}
+
+
+@test "composer: a package that both sections of the lock file list counts as production" {
+    composer_lock app acme/old@1.0.0 -- acme/old@1.0.0
+    commit head
+    product_line DEVELOPMENT_NOT_FAILING app/composer.lock
+    audit
+    fails
 }

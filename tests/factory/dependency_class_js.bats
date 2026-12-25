@@ -11,7 +11,7 @@ setup() {
     T="$BATS_TEST_TMPDIR"
     REPO="$T/repo" HEADDIR="$T/head"
     export CALLS="$T/calls" REGISTRY="$T/registry.json" MARK="$T/mark"
-    unset FAKE_NO_ATIME FAKE_SLEEP FAKE_FAIL_INSTALL
+    unset FAKE_NO_ATIME FAKE_SLEEP FAKE_FAIL_INSTALL FAKE_BROKEN_INSTALL LOCK
     : >"$CALLS"
     mkdir -p "$T/stubs" "$REPO" "$HEADDIR" "$T/tmp"
     write_fake_docker
@@ -54,6 +54,19 @@ if program == "npm":
     for node, entry in lock["packages"].items():
         if not node or entry.get("elsewhere"):  # a package for another platform is not installed
             continue
+        if entry.get("outside"):  # the directory of the scope is a link out of the tree (npm does not do this)
+            away = os.environ["MARK"] + ".away"
+            os.makedirs(os.path.join(away, "thing"), exist_ok=True)
+            with open(os.path.join(away, "thing", "index.js"), "w") as handle:
+                handle.write("outside\n")
+            scope = os.path.join(directory, os.path.dirname(node))
+            if not os.path.islink(scope):
+                os.symlink(away, scope)
+            continue
+        if entry.get("bare"):  # a directory with a link and no file of its own (npm does not do this)
+            os.makedirs(os.path.join(directory, node))
+            os.symlink("../lib/index.js", os.path.join(directory, node, "index.js"))
+            continue
         name = entry.get("name") or node.rsplit("node_modules/", 1)[-1]
         for path, text in registry[name + "@" + entry["version"]].items():
             target = os.path.join(directory, node, path)
@@ -61,7 +74,7 @@ if program == "npm":
             with open(target, "w") as handle:
                 handle.write(text)
             os.utime(target, (499162500, 499162500))  # npm gives the files of a package a fixed old time
-    sys.exit(0)
+    sys.exit(1 if os.environ.get("FAKE_BROKEN_INSTALL") else 0)
 assert program == "sh" and rest[0] == "-c"
 done = subprocess.run(["sh", "-c", rest[1]], cwd=directory, env={"PATH": os.environ["PATH"], "MARK": os.environ["MARK"]})
 if os.environ.get("FAKE_NO_ATIME"):  # a file system that records no read
@@ -122,6 +135,16 @@ for kind, value in steps:
             read("node_modules/%s/index.js" % value)
         except OSError:
             pass
+    elif kind == "swallow_first":  # only the first build reads the package
+        if os.sep + "base" + os.sep in os.getcwd() + os.sep:
+            read("node_modules/%s/index.js" % value)
+    elif kind in ("link_file", "link_dir"):  # a link of the output that points elsewhere without the package
+        for name in ("one", "two"):
+            os.makedirs("dist/" + name)
+            with open("dist/%s/text" % name, "w") as handle:
+                handle.write(name)
+        target = "one" if os.path.isdir("node_modules/" + value) else "two"
+        os.symlink(target + "/text" if kind == "link_file" else target, "dist/pick")
     elif kind == "list":
         out.append(",".join(sorted(os.listdir(value))))
     elif kind == "random":
@@ -179,16 +202,18 @@ PY
 classify() {
     python3 - "$T/request.json" "$REPO" "$HEADDIR" "$DECLARATION" "$@" <<'PY'
 import json
+import os
 import sys
 
 path, repo, head, declaration = sys.argv[1:5]
 packages = []
 for item in sys.argv[5:]:
+    item, _, name = item.partition("=")
     node = item if item.startswith("node_modules/") else "node_modules/" + item
-    packages.append({"node": node, "name": node.rsplit("node_modules/", 1)[-1], "from": "1.0.0", "to": "2.0.0"})
+    packages.append({"node": node, "name": name or node.rsplit("node_modules/", 1)[-1], "from": "1.0.0", "to": "2.0.0"})
 declaration = json.loads(declaration) if declaration else None
 with open(path, "w") as handle:
-    json.dump({"repo": repo, "headdir": head, "lock": "package-lock.json",
+    json.dump({"repo": repo, "headdir": head, "lock": os.environ.get("LOCK", "package-lock.json"),
                "declaration": {"schema": 1, "locks": [declaration] if declaration else []},
                "packages": packages}, handle)
 PY
@@ -490,7 +515,7 @@ with open(sys.argv[1], "w") as handle:
     steps '[["require", "lib"], ["require", "tool"]]'
     classify tool lib
     [ ! -e "$MARK" ]
-    ! grep -q '2\.0\.0' "$REPO/package-lock.json"
+    ! grep -q '2\.0\.0' "$REPO/package-lock.json" || false
 }
 
 @test "common: a line that the build prints cannot pass for the line of the classification" {
@@ -499,7 +524,7 @@ with open(sys.argv[1], "w") as handle:
     classify tool
     kou tool
     [[ "$output" == *'| dependency-class: {"verdict":"auto"}'* ]]
-    ! printf '%s\n' "$output" | grep -qv '^| '
+    ! printf '%s\n' "$output" | grep -qv '^| ' || false
 }
 
 @test "common: a request that does not fit the lock files goes to the owner" {
@@ -517,4 +542,100 @@ PY
     classify tool missing
     owner tool cannot_tell
     owner missing cannot_tell
+}
+
+# ---- guards that no test above needed ----
+
+refused() { answer "rows['$1']['class'] == 'owner' and rows['$1']['reason'] in ('output_differs', 'cannot_tell')"; }
+
+@test "common: an install that fails after it wrote the packages goes to the owner" {
+    locks lib tool
+    FAKE_BROKEN_INSTALL=1 classify tool
+    owner tool cannot_tell
+}
+
+@test "common: a build of the base that fails although it wrote the output goes to the owner" {
+    locks lib tool
+    declare_with build '"python3 build.py && test ! -e node_modules/tool"'
+    classify tool
+    owner tool cannot_tell
+}
+
+@test "js: a build that fails without the package after it wrote the output sends it to the owner" {
+    locks lib tool
+    declare_with build '"python3 build.py && test -e node_modules/tool"'
+    classify tool
+    owner tool output_differs
+}
+
+@test "js: a package that only one of the two builds reads goes to the owner" {
+    locks lib linter
+    steps '[["require", "lib"], ["swallow_first", "linter"]]'
+    classify linter
+    owner linter read_while_building
+}
+
+@test "js: a link of the output that points to another file without the package is a difference" {
+    locks lib tool
+    steps '[["require", "lib"], ["link_file", "tool"]]'
+    classify tool
+    refused tool
+}
+
+@test "js: a link of the output that points to another directory without the package is a difference" {
+    locks lib tool
+    steps '[["require", "lib"], ["link_dir", "tool"]]'
+    classify tool
+    refused tool
+}
+
+@test "js: a tracked build id file is not taken for the one the build writes" {
+    locks lib tool
+    echo 0123456789abcdef >"$REPO/BUILD_ID"
+    declare_with build_id_file '"BUILD_ID"'
+    classify tool
+    owner tool cannot_tell
+}
+
+@test "js: packages that the repository tracks are not in the copy that is built" {
+    locks lib tool
+    # the lock file is in app/, a package is tracked above it: Node.js would find it when the own one is gone
+    mkdir -p "$REPO/app" "$REPO/node_modules/tool" "$HEADDIR/app"
+    echo tracked >"$REPO/node_modules/tool/index.js"
+    mv "$REPO/package.json" "$REPO/build.py" "$REPO/build.json" "$REPO/package-lock.json" "$REPO/app/"
+    mv "$HEADDIR/package-lock.json" "$HEADDIR/app/"
+    declare_with lock '"app/package-lock.json"'
+    declare_with build '"{ test -e node_modules/tool || test -e ../node_modules/tool; } && python3 build.py"'
+    LOCK=app/package-lock.json classify tool
+    owner tool output_differs
+}
+
+@test "js: a directory with no file of its own has nothing to remove" {
+    locks lib tool+elsewhere node_modules/tool/node_modules/@scope/inner
+    classify tool
+    owner tool nothing_removed
+    locks lib tool+bare
+    steps '[]'
+    classify tool
+    owner tool nothing_removed
+}
+
+@test "js: nothing outside the copy of the tree is moved" {
+    locks lib @types/thing+outside
+    classify @types/thing
+    owner @types/thing cannot_tell
+    [ -f "$MARK.away/thing/index.js" ]
+}
+
+@test "common: a name that does not fit the node goes to the owner" {
+    locks lib tool
+    classify tool=another
+    owner another cannot_tell
+}
+
+@test "common: every container drops all capabilities, takes no new privileges and runs as the user of the job" {
+    locks lib tool
+    classify tool
+    [ "$(grep -c '^run ' "$CALLS")" -eq 4 ]
+    [ "$(grep -c -- "^run .* --user $(id -u):$(id -g) --cap-drop ALL --security-opt no-new-privileges " "$CALLS")" -eq 4 ]
 }
