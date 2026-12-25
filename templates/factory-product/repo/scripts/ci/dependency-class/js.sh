@@ -23,6 +23,7 @@
 # Nothing of the new versions is installed or run: the head is read as text only. The packages of the base side are
 # installed with "npm ci --ignore-scripts" and the product is built twice from them without network. Then the changed
 # packages are all moved out of node_modules at once, the product is built again and the files of "ship" are compared.
+# A link in "ship" must end at a file of "ship", or the comparison says nothing about what it points at.
 # A package is not class A when the unchanged build reads one of its files: the access times of its files are set to
 # 1970 before the build and looked at after it, and a file that the build must read shows that the record works.
 #
@@ -207,8 +208,11 @@ def clear_output(base, entry):
             shutil.rmtree(target)
 
 
-def manifest(base, entry):
-    """{relative path: digest} of the files that are delivered. None when a part of "ship" is missing."""
+def manifest(base, entry, listed=None):
+    """{relative path: digest} of the files that are delivered. None when a part of "ship" is missing.
+
+    "listed" takes the paths of these files as they are on disk.
+    """
     build_id = b""
     if entry["build_id_file"]:
         try:
@@ -223,6 +227,8 @@ def manifest(base, entry):
 
     def add(path):
         relative = os.path.relpath(path, base)
+        if listed is not None:
+            listed.add(relative)
         if build_id:
             relative = relative.replace(build_id.decode(), "BUILD_ID")
         if os.path.islink(path):
@@ -247,6 +253,56 @@ def manifest(base, entry):
             for name in names + [f for f in folders if os.path.islink(os.path.join(folder, f))]:
                 add(os.path.join(folder, name))
     return found
+
+
+def loose_link(root, parts, listed):
+    """A link of the product that does not end at a file of the product, or None.
+
+    Of a link only its text is compared. A link to something that is not compared reads the same when a package is
+    away, so "no difference" would say nothing about it. Every step of a link stays in the tree and goes through real
+    directories only, and the chain ends at a plain file that is compared itself. A directory is never such a file.
+    """
+
+    def real_directory(steps):
+        path = os.path.join(root, *steps)
+        return os.path.isdir(path) and not os.path.islink(path)
+
+    def ends_at_a_file(relative):
+        # 40 links: what Linux follows. A circle of links ends here as well.
+        for _ in range(40):
+            if relative not in listed:
+                return False
+            path = os.path.join(root, relative)
+            if not os.path.islink(path):
+                return stat.S_ISREG(os.lstat(path).st_mode)
+            target = os.readlink(path)
+            # an absolute path, or one that asks for a directory
+            if target.startswith("/") or target.split("/")[-1] in ("", "."):
+                return False
+            at = relative.split("/")[:-1]
+            steps = [step for step in target.split("/") if step not in ("", ".")]
+            for number, step in enumerate(steps):
+                if step == "..":
+                    if not at:
+                        return False
+                    at.pop()
+                else:
+                    at.append(step)
+                    if number < len(steps) - 1 and not real_directory(at):
+                        return False
+            relative = "/".join(at)
+        return False
+
+    # a part that is reached through a link
+    for part in parts:
+        above = part.split("/")[:-1]
+        for end in range(1, len(above) + 1):
+            if os.path.islink(os.path.join(root, *above[:end])):
+                return "/".join(above[:end])
+    for relative in sorted(listed):
+        if os.path.islink(os.path.join(root, relative)) and not ends_at_a_file(relative):
+            return relative
+    return None
 
 
 def judge(request, entry, candidates, results, controls):
@@ -295,9 +351,13 @@ def judge(request, entry, candidates, results, controls):
         if not recorded:
             controls["read"] = "failed"
             raise Stop("cannot_tell", "reading a file leaves no record here")
-        product = manifest(base, entry)
+        listed = set()
+        product = manifest(base, entry, listed)
         if not product:
             raise Stop("cannot_tell", "a declared part of the output is not there after the build")
+        loose = loose_link(base, entry["ship"], listed)
+        if loose is not None:
+            raise Stop("cannot_tell", f"a link of the output does not end at a file of the output: {loose!r}")
         products.append((base, product))
     controls["read"] = "ok"
     (base, product), (_, second) = products

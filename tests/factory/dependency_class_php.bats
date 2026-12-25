@@ -107,8 +107,9 @@ with open(os.path.join(here, "vendor", "composer", "installed.json"), "w") as ha
     json.dump(installed, handle)
 if offline:
     # links of the product whose target depends on whether a file of the tree is empty
-    for variable, targets in (("FAKE_LINK", ("full", "empty")), ("FAKE_DIRLINK", ("../acme/lib", "../acme/inc"))):
-        if os.environ.get(variable):
+    for variable, targets in (("FAKE_LINK", ("installed.json", "../../src/App.php")),
+                              ("FAKE_DIRLINK", (None, "../acme/inc"))):
+        if os.environ.get(variable) and targets[emptied[variable]]:
             os.symlink(targets[emptied[variable]], os.path.join(here, "vendor", "composer", variable.lower()))
     # a build that writes everything and only then fails
     if emptied["FAKE_LATE"]:
@@ -499,6 +500,60 @@ del v[1]["published-time"]'
     [ "$status" -eq 0 ]
     [ "$(classes)" = "acme/dev=owner:output_differs" ]
     [ "$(field 'p["acme/dev"]["read"]')" = "0" ]
+}
+
+# links <path>=<target>...: tracked links of the base tree, in place of the ones of an earlier call.
+links() {
+    find "$W/repo" -type l -delete
+    local item
+    for item in "$@"; do
+        ln -s -- "${item#*=}" "$W/repo/${item%%=*}"
+    done
+}
+
+@test "common: a link of the product that does not end at a file of the product sends everything to the owner" {
+    local row n=0
+    for row in \
+        'src/part=../fixtures/app/vendor/acme/web/src.php' \
+        'src/part=../fixtures/app/vendor/acme/web' \
+        'src/part=other src/other=../fixtures/app/vendor/acme/web/src.php' \
+        'src/part=../../src/App.php' \
+        'src/part=nothing.php' \
+        'src/part=/App.php' \
+        'alias=fixtures/app/vendor/acme/web src/part=../alias/../src/App.php' \
+        'src/part=App.php/' \
+        'src/part=../vendor/composer' \
+        'src/part=../vendor/acme/lib/tests/a.php' \
+        'src/part=other src/other=part'; do
+        # shellcheck disable=SC2086  # one word per link
+        links $row
+        echo "== $row"
+        classify fixtures/app/composer.lock acme/web acme/lint
+        [ "$status" -eq 0 ]
+        [ "$(classes)" = "acme/lint=owner:cannot_tell acme/web=owner:cannot_tell" ]
+        n=$((n + 1))
+    done
+    [ "$n" -eq 11 ]
+}
+
+@test "common: a declared part of the product that is a link, or that sits under one, sends everything to the owner" {
+    links 'public=fixtures/app/vendor/acme/web'
+    edit "$W/declaration.json" 'd["products"]["composer"]["files"] = ["src", "vendor", "public"]'
+    classify fixtures/app/composer.lock acme/web
+    [ "$(classes)" = "acme/web=owner:cannot_tell" ]
+    links 'web=fixtures/app/vendor/acme'
+    edit "$W/declaration.json" 'd["products"]["composer"]["files"] = ["src", "vendor", "web/web"]'
+    classify fixtures/app/composer.lock acme/web
+    [ "$(classes)" = "acme/web=owner:cannot_tell" ]
+}
+
+@test "common: a link of the product that ends at a file of the product is compared as a link" {
+    links 'src/alias=App.php' 'src/chain=alias' 'src/up=../vendor/composer/installed.json' 'public=src/App.php'
+    edit "$W/declaration.json" 'd["products"]["composer"]["files"] = ["src", "vendor", "public"]'
+    classify fixtures/app/composer.lock acme/web acme/lint
+    [ "$status" -eq 0 ]
+    [ "$(classes)" = "acme/lint=A: acme/web=A:" ]
+    [ "$(controls)" = "compare=ok read=ok" ]
 }
 
 @test "common: a part of the product that is a single file is compared" {

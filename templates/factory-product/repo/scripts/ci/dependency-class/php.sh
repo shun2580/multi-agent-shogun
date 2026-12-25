@@ -18,7 +18,8 @@
 # development packages of a lock that ships without them) are all emptied at once, the product is built again without
 # network, and the files of the product are compared. A candidate file that the build of the product reads is not
 # class A: the access times of the candidate files are set to 1970 before the build and looked at after it, and a file
-# that the build must read shows that the record works.
+# that the build must read shows that the record works. A link in the product must end at a file of the product, or the
+# comparison says nothing about what it points at.
 #
 # Needs bash, python3 (standard library only), docker and curl on the host.
 set -euo pipefail
@@ -216,8 +217,11 @@ def regular_files(directory):
                 yield path
 
 
-def manifest(tree, files, exclude):
-    """{relative path: digest} of the files of the product. "*" of an exclude pattern also matches "/"."""
+def manifest(tree, files, exclude, listed=None):
+    """{relative path: digest} of the files of the product. "*" of an exclude pattern also matches "/".
+
+    "listed" takes the paths of these files.
+    """
     patterns = [re.compile(re.escape(pattern).replace(r"\*", ".*") + r"\Z", re.S) for pattern in exclude]
     found = {}
 
@@ -225,6 +229,8 @@ def manifest(tree, files, exclude):
         relative = os.path.relpath(path, tree)
         if any(pattern.match(relative) for pattern in patterns):
             return
+        if listed is not None:
+            listed.add(relative)
         if os.path.islink(path):
             found[relative] = "link " + os.readlink(path)
         else:
@@ -240,6 +246,56 @@ def manifest(tree, files, exclude):
             for name in names + [f for f in folders if os.path.islink(os.path.join(folder, f))]:
                 add(os.path.join(folder, name))
     return found
+
+
+def loose_link(root, parts, listed):
+    """A link of the product that does not end at a file of the product, or None.
+
+    Of a link only its text is compared. A link to something that is not compared reads the same when a package is
+    away, so "no difference" would say nothing about it. Every step of a link stays in the tree and goes through real
+    directories only, and the chain ends at a plain file that is compared itself. A directory is never such a file.
+    """
+
+    def real_directory(steps):
+        path = os.path.join(root, *steps)
+        return os.path.isdir(path) and not os.path.islink(path)
+
+    def ends_at_a_file(relative):
+        # 40 links: what Linux follows. A circle of links ends here as well.
+        for _ in range(40):
+            if relative not in listed:
+                return False
+            path = os.path.join(root, relative)
+            if not os.path.islink(path):
+                return stat.S_ISREG(os.lstat(path).st_mode)
+            target = os.readlink(path)
+            # an absolute path, or one that asks for a directory
+            if target.startswith("/") or target.split("/")[-1] in ("", "."):
+                return False
+            at = relative.split("/")[:-1]
+            steps = [step for step in target.split("/") if step not in ("", ".")]
+            for number, step in enumerate(steps):
+                if step == "..":
+                    if not at:
+                        return False
+                    at.pop()
+                else:
+                    at.append(step)
+                    if number < len(steps) - 1 and not real_directory(at):
+                        return False
+            relative = "/".join(at)
+        return False
+
+    # a part that is reached through a link
+    for part in parts:
+        above = part.split("/")[:-1]
+        for end in range(1, len(above) + 1):
+            if os.path.islink(os.path.join(root, *above[:end])):
+                return "/".join(above[:end])
+    for relative in sorted(listed):
+        if os.path.islink(os.path.join(root, relative)) and not ends_at_a_file(relative):
+            return relative
+    return None
 
 
 def fresh(installed, label):
@@ -326,7 +382,11 @@ def judge(request, candidates, results, controls, image, files, exclude, locks):
 
     if not all(os.path.lexists(os.path.join(tree, entry)) for entry in files):
         raise Stop("cannot_tell", "a declared part of the product is not there after the build")
-    product = manifest(tree, files, exclude)
+    listed = set()
+    product = manifest(tree, files, exclude, listed)
+    loose = loose_link(tree, files, listed)
+    if loose is not None:
+        raise Stop("cannot_tell", f"a link of the product does not end at a file of the product: {loose!r}")
 
     second = fresh(installed, "again")
     if not build(second) or manifest(second, files, exclude) != product:

@@ -135,6 +135,15 @@ for kind, value in steps:
             handle.write("id " + build_id)
     elif kind == "print":
         print(value, flush=True)
+    elif kind == "link":  # value: "<path of the link>=<its target>"
+        path, target = value.split("=", 1)
+        os.symlink(target, path)
+    elif kind == "pipe":
+        os.mkfifo(value)
+    elif kind == "link_by_tool":  # where the link points depends on whether "tool" is installed
+        os.symlink("out.txt" if os.path.isdir("node_modules/tool") else "other.txt", value)
+        with open("dist/other.txt", "w") as handle:
+            handle.write("other")
 with open("dist/out.txt", "w") as handle:
     handle.write("\n".join(out))
 PY
@@ -324,6 +333,71 @@ controls_ok='controls == {"compare": "ok", "read": "ok"}'
     classify tool
     owner tool cannot_tell
     answer 'controls["compare"] == "not_run"'
+}
+
+# links <path>=<target>...: the build takes "lib" and also makes these links.
+links() {
+    python3 -c '
+import json, sys
+steps = [["require", "lib"]] + [["pipe", item[5:]] if item.startswith("pipe:") else ["link", item]
+                                for item in sys.argv[2:]]
+with open(sys.argv[1], "w") as handle:
+    json.dump(steps, handle)' "$REPO/build.json" "$@"
+}
+
+@test "js: a link of the output that does not end at a file of the output sends everything to the owner" {
+    locks lib tool quiet
+    local row n=0
+    for row in \
+        'dist/part=../node_modules/tool/index.js' \
+        'dist/part=../node_modules/tool' \
+        'dist/part=other dist/other=../node_modules/tool/index.js' \
+        'dist/part=../../dist/out.txt' \
+        'dist/part=nothing.js' \
+        'dist/part=/out.txt' \
+        'alias=node_modules/tool dist/part=../alias/../dist/out.txt' \
+        'dist/part=out.txt/' \
+        'dist/part=../dist' \
+        'dist/part=other dist/other=part' \
+        'pipe:dist/pipe dist/part=pipe'; do
+        # shellcheck disable=SC2086  # one word per link
+        links $row
+        echo "== $row"
+        classify tool quiet
+        owner tool cannot_tell
+        owner quiet cannot_tell
+        n=$((n + 1))
+    done
+    [ "$n" -eq 11 ]
+}
+
+@test "js: a declared part of the output that is a link, or that sits under one, sends everything to the owner" {
+    locks lib tool
+    links 'extra=node_modules/tool'
+    declare_with ship '["dist", "extra"]'
+    classify tool
+    owner tool cannot_tell
+    links 'web=node_modules'
+    declare_with ship '["dist", "web/tool"]'
+    classify tool
+    owner tool cannot_tell
+}
+
+@test "js: a link of the output that ends at a file of the output is compared as a link, and the package can be class A" {
+    locks lib tool
+    links 'dist/alias=out.txt' 'dist/chain=alias' 'dist/up=../dist/./out.txt' 'extra=dist/out.txt'
+    declare_with ship '["dist", "extra"]'
+    classify tool
+    kou tool
+    answer "$controls_ok"
+}
+
+@test "js: a link of the output that points elsewhere without the package is a different output" {
+    locks lib tool
+    steps '[["require", "lib"], ["link_by_tool", "dist/current"]]'
+    classify tool
+    owner tool output_differs
+    answer 'rows["tool"]["read"] == 0'
 }
 
 # ---- common ----
