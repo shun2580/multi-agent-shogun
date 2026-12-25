@@ -158,15 +158,21 @@ bash scripts/factory/schedule-daily --resume   # 止めの印を戻す(終わっ
 | `ci.yml` の push の走りのうち、終わった最新の 1 件 | 成功でない・1 度も走っていない |
 | その走りの log の `check-test-count: head: N executed (… S skipped) …` の行(古い写しも同じ字)。読むのは step「Check the number of executed tests」を持つ job、無ければ名に test を含む job | 行が無い・N が 0・S が 1 以上 |
 | `scripts/ci/check-test-count.sh` の中身 | 無い・この repo の HEAD の `templates/factory-product/repo/scripts/ci/check-test-count.sh` と違う |
+| default の枝の `.github/workflows/ci.yml` の、本数の検査を呼ぶ行(GET 1 回。本数の検査が無い製品では読まない) | 抜けではない。どの呼びにも `--base=<値>` が無ければ「本数の比べは無し」(下の項)。読めなければ「読めませんでした」 |
 | 台帳の `main_flow_check` と `config/main_flow_evidence.yaml` の項(手元の 2 file。読むのは `scripts/factory/main_flow.py`。値の定めは `docs/factory-design.md` の「主な流れの確かめ方」) | 欄か項が無い・形が崩れる・2 つが食い違う |
 | 根拠の `watch` の file の、記録した commit と枝の比べ(`watch` が空でない製品につき GET 1 回) | 1 つでも変わった・記録した commit が枝の歴史に無い(`auto` は読み直すまで `manual` と同じ扱い。`manual` の記録の古びも知らせる) |
 
+- **本数の比べの有無**(`compare`): 本数の検査があっても、`--base` 無しで呼ぶ製品は、テストが前より減っても落ちない。main への push の走りはどの製品も `--base` に値が無いので、走りの log ではなく `ci.yml` の呼びで見分ける。毎回の行(標準出力と `watch.log`)に次の 1 つを必ず出す。
+  - 「本数の比べは在り」: どの呼びも `--base=<値>` を付ける。
+  - 「本数の検査はあります。本数の比べは無し(前より減っても落ちません)」: どの呼びにも `--base` の値が無い。**抜け(直す物)には数えない**。初めて見えた時に 1 度だけ知らせ(同じ回に抜けがあれば 1 通に束ねる)、比べが在る形に替われば記しから落とし、また無くなれば改めて知らせる。
+  - 「本数の比べは読めませんでした」: `ci.yml` が無い・読めない、または呼びが見慣れない形(`if` などの条件の中・`&&` `||` パイプ付き・job や step に `if:` か `continue-on-error`・`--base=` 以外の引数・`env` に script の名・`--base` 有りと無しの混在・呼びが見つからない)。「在る」とも「無い」とも言わない。
+  - 「本数の検査そのものがありません」: 本数の検査の file が無い。知らせは本数の検査の抜けだけで、二重には言わない。
 - 仕組みの製品でない公開の repo(`config/schedule_public_watch.yaml`)は、走りの成否だけを認証なしの GET 1 回で読む(workflow は項の `ci_workflow`、無ければ `ci.yml`)。本数と雛形は見ない。この読みは `schedule_public_watch` の旗に依らない。
 - 読めない時は「読めませんでした」と知らせ、「ない」とは言わない。分かっていた抜けは残す。GitHub は古い走りの log を消すので、長く push の無い製品は「読めませんでした」になる。
 - 抜けは製品と検査の組ごとに 1 回だけ知らせ、直るまで `logs/test_duty_watch/state.json`(追われない所)に残す。直れば消し、また抜けたら改めて知らせる。
 - 1 回の読みで新しく見つかった分は、台帳(`lord_reports` の `result`)1 件と ntfy 1 通に束ねる。送れなかった側だけを次の回に再び送る。`schedule_red_ledger` の旗には依らない。
 - 見るだけの確かめ: `scripts/factory/test-duty-watch --dry-run`(旗が off でも読む。台帳・通知・状態・log は書かない)。
-- **弱い所**: 本数は log の字を信じる。テストを走らせる script(製品の `scripts/ci/test.sh`)が偽の本数を書けば通る。その script は持ち主の承認が要るパスにある。
+- **弱い所**: 本数は log の字を信じる。テストを走らせる script(製品の `scripts/ci/test.sh`)が偽の本数を書けば通る。その script は持ち主の承認が要るパスにある。本数の比べは `ci.yml` の形だけを見る。PR の走りで `--base` に実の値が入るか、製品の写しの script が本当に比べるかは見ない(雛形と違う中身の写しは、別の抜けとして知らせる)。
 - 試験: `bats tests/factory/test_duty_watch.bats`。
 
 ### 配線の表

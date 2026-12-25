@@ -16,6 +16,15 @@ scripts/factory/gh-factory and with GET requests only:
             "Check the number of executed tests", else the jobs whose name holds "test".
   script    scripts/ci/check-test-count.sh of the product has the same content as
             templates/factory-product/repo/scripts/ci/check-test-count.sh at HEAD of this repository.
+  compare   whether ci.yml of the branch calls that script with `--base=`, that is, whether a change that lowers the
+            number of executed tests fails. Told from ci.yml, not from the log: a push run has no `--base` anywhere.
+            Its line is printed every run, with one of four values:
+              present     every call has `--base=<something>`;
+              absent      no call has it ("本数の比べは無し"). Not a gap: it is not something to mend (see below);
+              unreadable  ci.yml is not there or cannot be read, or a call has a form that is not known: under a
+                          condition (`if`, `&&`, `||`, a pipe, a job or step with `if:` or `continue-on-error`), another
+                          argument, some calls with and some without, or no call found;
+              none        the product has no count script at all: only the gap of `script` is told.
 It also reads, for the same products, how their main flow is checked (scripts/factory/main_flow.py):
   main_flow the line main_flow_check of the registry and the entry of config/main_flow_evidence.yaml are there, have
             the right form and agree.
@@ -32,6 +41,12 @@ there", and it keeps what was known before. Each gap (product and check) is told
 logs/test_duty_watch/state.json until it is gone; then it is dropped, so that a later one is told again. The new gaps
 of one run go into ONE `result` entry of the owner's ledger (scripts/lord_reports.sh, the 3-line plain form) and ONE
 ntfy (scripts/ntfy.sh). A channel that fails is tried again the next run; the one that worked is not repeated.
+An absent comparison is a NOTE, kept in the same table: told once, in the same entry and notice as the gaps of that run,
+not counted as one of them. It is dropped when the comparison is there (or the count script is gone), so that a later
+loss is told again.
+
+The weak point of `compare`: it believes the form of ci.yml. That the value of `--base` is filled on a pull request, and
+that the product's copy of the script compares, are not checked here (`script` tells a copy that differs).
 
 The flag: config/settings.yaml features.test_duty_watch (off|on; a missing field, an empty or an unknown value is off).
 Off: nothing is read, nothing is written, exit 0. --dry-run (by hand) reads whatever the flag says, prints what it
@@ -57,6 +72,7 @@ import fcntl
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 
@@ -84,6 +100,9 @@ LOG_FILE = os.path.join(LOG_DIR, "watch.log")
 COUNT_SCRIPT = "scripts/ci/check-test-count.sh"
 TEMPLATE_PATH = "templates/factory-product/repo/" + COUNT_SCRIPT
 CI_WORKFLOW = "ci.yml"
+CI_PATH = ".github/workflows/" + CI_WORKFLOW
+NO_SCRIPT = "本数を数える検査がありません"
+NO_COMPARE = "本数の比べは無し"
 REQUIRED_CHECK = "ci"
 COUNT_STEP = "number of executed tests"
 MAX_LOGS = 4
@@ -100,11 +119,21 @@ WORKFLOW_RE = re.compile(r"[A-Za-z0-9._-]+\.ya?ml")
 COUNT_LINE_RE = re.compile(
     r"^(?:\d{4}-\d\d-\d\dT[\d:.]+Z )?check-test-count: head: (\d+) executed "
     r"\((\d+) test cases, (\d+) skipped\) in \d+ result file\(s\)[ \t\r]*$", re.M)
+# ci.yml: the calls of the count script
+COUNT_NAME = "check-test-count"
+COUNT_PATH_RE = re.compile(r"(?:[^\s=]*/)?check-test-count(?:\.base)?\.sh")
+GHA_EXPR_RE = re.compile(r"\$\{\{.*?\}\}", re.S)
+ASSIGN_RE = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)=(.*)", re.S)
+# commands that may name the script without running it
+NOT_A_CALL = ("echo", "printf", "rm", "cp", "cat", "chmod", "git", "test", "[", "[[")
+BLOCK_OPEN = ("if", "case", "for", "while", "until", "{")
+BLOCK_CLOSE = ("fi", "esac", "done", "}")
 CONCLUSION_JA = {"failure": "失敗", "cancelled": "中止", "timed_out": "時間切れ", "startup_failure": "開始できず",
                  "action_required": "確認待ち", "skipped": "飛ばされた"}
 UNREADABLE_JA = {"required": "必須の検査の設定", "run": "ci の走り", "count": "ci の記録",
                  "script": "本数を数える検査", "registry": "製品の一覧", "list": "公開の repo の一覧",
-                 "main_flow": "主な流れの根拠", "stale": "主な流れの確かめに使う file の変わり"}
+                 "main_flow": "主な流れの根拠", "stale": "主な流れの確かめに使う file の変わり",
+                 "compare": "本数の比べ"}
 FLOW_CHECKS = ("main_flow", "stale")
 
 
@@ -116,7 +145,8 @@ class Missing(Exception):
     """GitHub says the file is not there (HTTP 404 from gh itself)."""
 
 
-# What one check found. kind: ok | gap | unreadable | pending (nothing can be said yet; what was known is kept).
+# What one check found. kind: ok | gap | unreadable | pending (nothing can be said yet; what was known is kept),
+# and for `compare` also: note (told once, not a gap) | none (there is nothing to compare with).
 def ok(detail=""):
     return ("ok", "", detail)
 
@@ -312,7 +342,7 @@ def check_script(pid, repo, branch):
     try:
         data = as_json(gh_raw(pid, "repos/%s/contents/%s?ref=%s" % (repo, COUNT_SCRIPT, branch)))
     except Missing:
-        return gap("本数を数える検査がありません")
+        return gap(NO_SCRIPT)
     if not (isinstance(data, dict) and data.get("encoding") == "base64" and isinstance(data.get("content"), str)):
         raise Unreadable("the answer for the count script is not a file")
     try:
@@ -322,6 +352,167 @@ def check_script(pid, repo, branch):
     if content == template_text():
         return ok("same as the template")
     return gap("本数を数える検査が、今の雛形と違う中身です")
+
+
+def strip_comment(line):
+    """The shell line without its comment (a `#` at the start of a word, outside quotes)."""
+    quote, i = "", 0
+    while i < len(line):
+        char = line[i]
+        if char == "\\" and quote != "'":
+            i += 2
+            continue
+        if quote:
+            quote = "" if char == quote else quote
+        elif char in "\"'":
+            quote = char
+        elif char == "#" and (i == 0 or line[i - 1] in " \t;&|("):
+            return line[:i]
+        i += 1
+    return line
+
+
+def shell_commands(script):
+    """[(operator before, words, operator after)] of one `run` block. ValueError when a line cannot be split."""
+    joined, commands, carried = "", [], ""
+    for raw in GHA_EXPR_RE.sub("$GHEXPR", script).splitlines():
+        joined += strip_comment(raw).rstrip()
+        if joined.endswith("\\"):
+            joined = joined[:-1] + " "
+            continue
+        lexer = shlex.shlex(joined, posix=True, punctuation_chars=True)
+        lexer.whitespace_split, lexer.commenters = True, ""
+        joined, words, before = "", [], carried
+        for token in lexer:
+            if set(token) <= set(";&|()"):
+                if words:
+                    commands.append((before, words, token))
+                words, before = [], token
+            else:
+                words.append(token)
+        if words:
+            commands.append((before, words, ""))
+        carried = before if not words and before in ("&&", "||", "|") else ""
+    if joined:
+        raise ValueError("the last line is continued")
+    return commands
+
+
+def step_calls(script):
+    """[True if the call has --base] for the calls of the count script in one `run` block."""
+    try:
+        commands = shell_commands(script)
+    except ValueError:
+        raise Unreadable("a run block that names the count script cannot be split into commands")
+    values = {}
+    for _, words, _ in commands:
+        for word in words:
+            found = ASSIGN_RE.fullmatch(word)
+            if found:
+                values.setdefault(found.group(1), []).append(found.group(2))
+    variables = {name for name, seen in values.items() if any(COUNT_NAME in value for value in seen)}
+    if any(not COUNT_PATH_RE.fullmatch(value) for name in variables for value in values[name]):
+        raise Unreadable("a variable of the count script also holds something else")
+
+    def names_script(word):
+        return bool(COUNT_PATH_RE.fullmatch(word)) or word in ["$%s" % v for v in variables] + [
+            "${%s}" % v for v in variables]
+
+    def mentions(word):
+        return COUNT_NAME in word or any(re.search(r"\$\{?%s(?![A-Za-z0-9_])" % v, word) for v in variables)
+
+    calls, depth = [], 0
+    for before, words, after in commands:
+        if any(word in ("<<", "<<-") for word in words) or words[:2] == ["set", "+e"]:
+            raise Unreadable("a run block that names the count script has `<<` or `set +e`")
+        rest, conditional = list(words), False
+        while rest and rest[0] in ("then", "else", "elif", "if", "while", "until", "do", "!", "{"):
+            word = rest.pop(0)
+            conditional = conditional or word in ("elif", "if", "while", "until", "!")
+            depth += word in BLOCK_OPEN
+        if rest and rest[0] in ("case", "for"):
+            depth += 1
+        if rest and rest[0] in BLOCK_CLOSE:
+            depth -= 1
+            continue
+        if not rest or not any(mentions(word) for word in rest):
+            continue
+        if rest[0] in NOT_A_CALL or all(ASSIGN_RE.fullmatch(word) for word in rest):
+            continue
+        if rest[0] in ("bash", "sh") and len(rest) > 1 and names_script(rest[1]):
+            arguments = rest[2:]
+        elif names_script(rest[0]):
+            arguments = rest[1:]
+        else:
+            raise Unreadable("the count script is named in a command of an unknown form")
+        if conditional or depth or before not in ("", ";") or after not in ("", ";"):
+            raise Unreadable("the count script is called under a condition")
+        if not all(argument.startswith("--base=") for argument in arguments):
+            raise Unreadable("the count script is called with an argument of an unknown form")
+        calls.append(bool(arguments) and arguments[-1] != "--base=")
+    return calls
+
+
+def workflow_calls(workflow):
+    """[True if the call has --base] for every call of the count script in a parsed ci.yml."""
+    jobs = workflow.get("jobs") if isinstance(workflow, dict) else None
+    if not isinstance(jobs, dict) or not all(isinstance(job, dict) for job in jobs.values()):
+        raise Unreadable("ci.yml has no jobs of a known form")
+
+    def env_names_script(holder):
+        return COUNT_NAME in str(holder.get("env") or "")
+
+    calls, hidden = [], env_names_script(workflow)
+    for job in jobs.values():
+        hidden = hidden or env_names_script(job)
+        steps = job.get("steps") or []
+        if not isinstance(steps, list) or not all(isinstance(step, dict) for step in steps):
+            raise Unreadable("ci.yml has steps of an unknown form")
+        for step in steps:
+            hidden = hidden or env_names_script(step)
+            script = step.get("run")
+            if not isinstance(script, str) or COUNT_NAME not in script:
+                continue
+            found = step_calls(script)
+            if found and any(key in holder for holder in (job, step) for key in ("if", "continue-on-error")):
+                raise Unreadable("the job or step of the call has `if` or `continue-on-error`")
+            calls += found
+    if hidden:
+        raise Unreadable("the count script is named in an `env` of ci.yml")
+    return calls
+
+
+def read_compare(pid, repo, branch):
+    try:
+        data = as_json(gh_raw(pid, "repos/%s/contents/%s?ref=%s" % (repo, CI_PATH, branch)))
+    except Missing:
+        raise Unreadable("ci.yml is not there (HTTP 404)")
+    if not (isinstance(data, dict) and data.get("encoding") == "base64" and isinstance(data.get("content"), str)):
+        raise Unreadable("the answer for ci.yml is not a file")
+    try:
+        workflow = yaml.safe_load(base64.b64decode("".join(data["content"].split()), validate=True).decode("utf-8"))
+    except (ValueError, yaml.YAMLError):
+        raise Unreadable("ci.yml cannot be read as YAML")
+    calls = workflow_calls(workflow)
+    if not calls:
+        raise Unreadable("no call of the count script is found in ci.yml")
+    if all(calls):
+        return ok("本数の比べは在り")
+    if not any(calls):
+        return ("note", "本数の検査はあります。%s(前より減っても落ちません)" % NO_COMPARE, "")
+    raise Unreadable("ci.yml calls the count script both with and without --base")
+
+
+def check_compare(pid, repo, branch, script):
+    """Whether the CI compares the number of tests with the base. script: the result of check_script."""
+    if script[1] == NO_SCRIPT:
+        return ("none", "", "本数の検査そのものがありません")
+    if script[0] == "unreadable":
+        return pending("本数の比べは読めませんでした(本数の検査の file が読めないため)")
+    result = guarded(read_compare, pid, repo, branch)
+    if result[0] == "unreadable":
+        return ("unreadable", "本数の比べは読めませんでした", result[2])
+    return result
 
 
 def check_flow(entry, repo, branch):
@@ -390,6 +581,7 @@ def check_product(entry):
     else:
         results["count"] = pending("no successful run to read the count from")
     results["script"] = guarded(check_script, pid, repo, branch)
+    results["compare"] = check_compare(pid, repo, branch, results["script"])
     results["main_flow"], results["stale"] = check_flow(entry, repo, branch)
     return results
 
@@ -477,7 +669,7 @@ def save_state(gaps):
 
 
 def update(gaps, found, complete):
-    """Brings the table of open gaps up to date with what was read."""
+    """Brings the table of open gaps (and notes) up to date with what was read."""
     today = datetime.date.today().isoformat()
 
     def keep(key, product, check, text):
@@ -488,12 +680,12 @@ def update(gaps, found, complete):
     for product, results in found:
         for check, (kind, text, _) in results.items():
             key = "%s:%s" % (product, check)
-            if kind == "gap":
+            if kind in ("gap", "note"):
                 gaps.pop(key + ":unreadable", None)
                 keep(key, product, check, text)
             elif kind == "unreadable":  # what was known stays: not being able to read does not mend it
                 keep(key + ":unreadable", product, check, "%sを読めませんでした" % UNREADABLE_JA[check])
-            elif kind == "ok":
+            elif kind in ("ok", "none"):
                 gaps.pop(key, None)
                 gaps.pop(key + ":unreadable", None)
     if complete:
@@ -502,8 +694,26 @@ def update(gaps, found, complete):
             del gaps[key]
 
 
-def compose(items):
-    """(done, ask, urgent) for the gaps in items, in the owner's plain Japanese."""
+def noted_text(products):
+    """"<product>: 本数の比べは無し。" for each, cut short when the list is long."""
+    text = ""
+    for index, product in enumerate(products):
+        part = "%s: %s。" % (product, NO_COMPARE)
+        if len(text) + len(part) > MAX_LINE // 2:
+            return text + "ほか %d 製品も同じです。" % (len(products) - index)
+        text += part
+    return text
+
+
+def compose(entries):
+    """(done, ask, urgent) for the gaps and notes in entries, in the owner's plain Japanese."""
+    notes = [(k, v) for k, v in entries if v["check"] == "compare" and not k.endswith(":unreadable")]
+    items = [entry for entry in entries if entry not in notes]
+    noted = noted_text([item["product"] for _, item in notes])
+    if not items:
+        return (noted + "テストの本数の検査はありますが、前より減っても落ちません。直す物には数えません。",
+                "頼むこと: なし", "急ぎではありません。同じ状態のあいだは、この知らせを繰り返しません。")
+    noted = "別に、" + noted if noted else ""
     by_product = {}
     for key, item in items:
         by_product.setdefault(item["product"], []).append(item["text"])
@@ -512,11 +722,11 @@ def compose(items):
     for product, texts in by_product.items():
         name = {"(registry)": "製品の一覧", "(list)": "公開の repo の一覧"}.get(product, product)
         part = "%s: %s。" % (name, "、".join(texts))
-        if len(head) + len("".join(parts)) + len(part) > MAX_LINE:
+        if len(head) + len("".join(parts)) + len(part) + len(noted) > MAX_LINE:
             break
         parts.append(part)
         left -= len(texts)
-    done = head + "".join(parts) + ("ほか %d 件は記録にあります。" % left if left else "")
+    done = head + "".join(parts) + ("ほか %d 件は記録にあります。" % left if left else "") + noted
     if any(item["check"] == "run" and not key.endswith(":unreadable") for key, item in items):
         urgent = "急ぎです。main のテストが通っていない製品があります。"
     elif all(item["check"] in FLOW_CHECKS for _, item in items):

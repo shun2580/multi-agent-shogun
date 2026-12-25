@@ -49,6 +49,7 @@ case "$path" in
     */actions/runs/*/jobs\?*) kind=jobs ;;
     */actions/jobs/*/logs) kind=log; [ -n "$escape" ] || { echo "escape sequences" >&2; exit 1; } ;;
     */contents/scripts/ci/check-test-count.sh\?*) kind=script ;;
+    */contents/.github/workflows/ci.yml\?*) kind=workflow ;;
     */compare/*) kind=compare ;;
     *) exit 9 ;;
 esac
@@ -132,6 +133,24 @@ healthy() {  # healthy <product>: every check holds
     printf '{"jobs":[{"id":11,"name":"test","steps":[{"name":"Check the number of executed tests"}]},{"id":12,"name":"ci","steps":[]}]}' > "$BASE/data/$1/jobs"
     count_log "$1" 5 0
     printf '{"encoding":"base64","content":"%s"}' "$(base64 < "$BASE/template.sh")" > "$BASE/data/$1/script"
+    workflow_file "$1" "$REPO/templates/factory-product/repo/.github/workflows/ci.yml"
+}
+workflow_file() {  # workflow_file <product> <file>: what GitHub answers for ci.yml
+    printf '{"encoding":"base64","content":"%s"}' "$(base64 -w0 < "$2")" > "$BASE/data/$1/workflow"
+}
+workflow_run() {  # workflow_run <run block> [product]: a ci.yml with one job whose one step runs that block
+    {
+        printf 'on: [push, pull_request]\njobs:\n  test:\n    steps:\n      - name: count\n        run: |\n'
+        printf '%s\n' "$1" | sed 's/^/          /'
+    } > "$BASE/ci.yml"
+    workflow_file "${2:-app}" "$BASE/ci.yml"
+}
+compare_of() {  # compare_of <run block>: the word of the compare line of app, from a dry-run
+    workflow_run "$1"
+    "$TOOL" --dry-run | sed -n 's/^test-duty-watch: app compare \([a-z]*\).*/\1/p'
+}
+ledger_body() {  # ledger_body <index>
+    python3 -c 'import sys,yaml; print(yaml.safe_load(open(sys.argv[1]))["reports"][int(sys.argv[2])]["body"].strip())' "$LORD_REPORTS_FILE" "$1"
 }
 
 entries() { if [ -f "$LORD_REPORTS_FILE" ]; then grep -c '^- id:' "$LORD_REPORTS_FILE"; else echo 0; fi; }
@@ -144,8 +163,9 @@ open_gaps() { python3 -c 'import json,sys; print(" ".join(sorted(json.load(open(
     [ "$(entries)" = "0" ]
     [ "$(notices)" = "0" ]
     [ "$(open_gaps)" = "" ]
-    [ "$(wc -l < "$BASE/calls" | tr -d ' ')" = "5" ]
+    [ "$(wc -l < "$BASE/calls" | tr -d ' ')" = "6" ]
     [ "$(grep -c '/logs' "$BASE/calls")" = "1" ]
+    grep -q 'app compare ok 本数の比べは在り$' "$BASE/logs/test_duty_watch/watch.log"
 }
 
 @test "gap 1: the check ci is not required" {
@@ -347,7 +367,7 @@ open_gaps() { python3 -c 'import json,sys; print(" ".join(sorted(json.load(open(
     run "$TOOL"
     [ "$(entries)" = "1" ]
     [ "$(notices)" = "1" ]
-    [ "$(wc -l < "$BASE/calls" | tr -d ' ')" = "10" ]   # 5 a run: no call for the missing line
+    [ "$(wc -l < "$BASE/calls" | tr -d ' ')" = "12" ]   # 6 a run: no call for the missing line
 
     registry app
     echo "products: {}" > "$BASE/config/main_flow_evidence.yaml"
@@ -402,6 +422,164 @@ open_gaps() { python3 -c 'import json,sys; print(" ".join(sorted(json.load(open(
     run "$TOOL"
     [ "$status" -eq 1 ]
     [ "$(open_gaps)" = "app:stale app:stale:unreadable" ]
+}
+
+NOTE_LINE='app compare note 本数の検査はあります。本数の比べは無し(前より減っても落ちません)'
+
+@test "compare: no --base is a note: on every line, told once, not counted as a gap" {
+    workflow_run 'bash scripts/ci/check-test-count.sh'
+    run "$TOOL"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"$NOTE_LINE"* ]]
+    [ "$(open_gaps)" = "app:compare" ]
+    [ "$(entries)" = "1" ]
+    [ "$(notices)" = "1" ]
+    mapfile -t body < <(ledger_body 0)
+    [ "${#body[@]}" = "3" ]
+    [[ "${body[0]}" == "app: 本数の比べは無し。"* ]]
+    [ "${body[1]}" = "頼むこと: なし" ]
+    [[ "${body[2]}" == "急ぎではありません。"* ]]
+    ! grep -q '気になる所' "$LORD_REPORTS_FILE"
+
+    run "$TOOL"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"$NOTE_LINE"* ]]
+    [ "$(grep -c 'app compare note' "$BASE/logs/test_duty_watch/watch.log")" = "2" ]
+    [ "$(entries)" = "1" ]
+    [ "$(notices)" = "1" ]
+}
+
+@test "compare: when the comparison appears the note is dropped; when it is lost again it is told again" {
+    workflow_run 'bash scripts/ci/check-test-count.sh'
+    run "$TOOL"
+    workflow_run 'bash scripts/ci/check-test-count.sh --base="$BASE_SHA"'
+    run "$TOOL"
+    [ "$status" -eq 0 ]
+    [ "$(open_gaps)" = "" ]
+    [ "$(entries)" = "1" ]
+    workflow_run 'bash scripts/ci/check-test-count.sh'
+    run "$TOOL"
+    [ "$(entries)" = "2" ]
+    [ "$(notices)" = "2" ]
+}
+
+@test "compare: a note and a gap of one run go into one entry and one notice" {
+    registry app b
+    healthy b
+    workflow_run 'bash scripts/ci/check-test-count.sh'
+    echo "lint ok" > "$BASE/data/b/log"
+    run "$TOOL"
+    [ "$status" -eq 0 ]
+    [ "$(open_gaps)" = "app:compare b:count" ]
+    [ "$(entries)" = "1" ]
+    [ "$(notices)" = "1" ]
+    mapfile -t body < <(ledger_body 0)
+    [ "${#body[@]}" = "3" ]
+    [[ "${body[0]}" == "テストの確かめで、気になる所が 1 件あります。b: "*"別に、app: 本数の比べは無し。" ]]
+    [[ "${body[1]}" == "頼むこと: なし"* ]]
+}
+
+@test "compare: many products and gaps stay within the 400 characters" {
+    ids=(product-with-a-long-name-1 product-with-a-long-name-2 product-with-a-long-name-3 product-with-a-long-name-4 product-with-a-long-name-5 product-with-a-long-name-6)
+    registry "${ids[@]}"
+    for id in "${ids[@]}"; do
+        healthy "$id"
+        workflow_run 'bash scripts/ci/check-test-count.sh' "$id"
+        echo "lint ok" > "$BASE/data/$id/log"
+    done
+    run "$TOOL"
+    [ "$status" -eq 0 ]
+    [ "$(entries)" = "1" ]
+    grep -q '製品も同じです' "$BASE/notices"
+    python3 -c 'import sys,yaml; b=yaml.safe_load(open(sys.argv[1]))["reports"][0]["body"]; assert len(b.strip()) <= 400, len(b)' "$LORD_REPORTS_FILE"
+}
+
+@test "compare: a --base written only in a comment is not there" {
+    [ "$(compare_of '# bash scripts/ci/check-test-count.sh --base="$BASE_SHA"
+bash scripts/ci/check-test-count.sh   # later: --base="$BASE_SHA"')" = "note" ]
+    [ "$(compare_of 'bash scripts/ci/check-test-count.sh --base=')" = "note" ]
+}
+
+@test "compare: the forms that are read as present" {
+    [ "$(compare_of 'bash scripts/ci/check-test-count.sh --base="$BASE_SHA"')" = "ok" ]
+    [ "$(compare_of 'bash scripts/ci/check-test-count.sh \
+  --base="${{ github.event.pull_request.base.sha }}"')" = "ok" ]
+    [ "$(compare_of 'script=scripts/ci/check-test-count.sh
+if [ -n "$BASE_SHA" ]; then
+  script=scripts/ci/check-test-count.base.sh
+fi
+bash "${script}" --base="$BASE_SHA"')" = "ok" ]
+}
+
+@test "compare: a form that is not known is unreadable, neither there nor absent" {
+    call='bash scripts/ci/check-test-count.sh'
+    for block in \
+        "if [ -n \"\$B\" ]; then
+  $call --base=\"\$B\"
+else
+  $call
+fi" \
+        "if [ -n \"\$B\" ]; then $call --base=\"\$B\"; fi" \
+        "[ -n \"\$B\" ] && $call --base=\"\$B\"" \
+        "$call --base=\"\$B\" || true" \
+        "$call --base=\"\$B\" | tee log" \
+        "$call \"\${ARGS[@]}\"" \
+        "$call \$EXTRA" \
+        "timeout 60 $call --base=\"\$B\"" \
+        "set +e
+$call --base=\"\$B\"" \
+        "$call --base=\"\$B\"
+$call" \
+        "echo no call of check-test-count here"; do
+        [ "$(compare_of "$block")" = "unreadable" ] || { echo "read as known: $block" >&2; return 1; }
+    done
+}
+
+@test "compare: an if on the step, or the script named in env, is unreadable" {
+    workflow_run 'bash scripts/ci/check-test-count.sh --base="$B"'
+    sed -i 's/      - name: count/      - name: count\n        if: false/' "$BASE/ci.yml"
+    workflow_file app "$BASE/ci.yml"
+    run "$TOOL" --dry-run
+    [[ "$output" == *"app compare unreadable 本数の比べは読めませんでした the job or step of the call has"* ]]
+
+    printf 'jobs:\n  test:\n    env:\n      S: scripts/ci/check-test-count.sh\n    steps:\n      - run: bash "$S"\n' > "$BASE/ci.yml"
+    workflow_file app "$BASE/ci.yml"
+    run "$TOOL" --dry-run
+    [[ "$output" == *"app compare unreadable"*"env"* ]]
+}
+
+@test "compare: ci.yml that is not there is unreadable, told as such, and keeps the note" {
+    workflow_run 'bash scripts/ci/check-test-count.sh'
+    run "$TOOL"
+    rm -f "$BASE/data/app/workflow"
+    run "$TOOL"
+    [ "$status" -eq 1 ]
+    [ "$(open_gaps)" = "app:compare app:compare:unreadable" ]
+    [ "$(entries)" = "2" ]
+    [[ "$(ledger_body 1)" == *"本数の比べを読めませんでした"* ]]
+    [[ "$(ledger_body 1)" != *"本数の比べは無し"* ]]
+}
+
+@test "compare: without a count script only the gap of the script is told, and ci.yml is not read" {
+    workflow_run 'bash scripts/ci/check-test-count.sh'
+    run "$TOOL"
+    rm -f "$BASE/data/app/script" "$BASE/calls"
+    run "$TOOL"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"app compare none 本数の検査そのものがありません"* ]]
+    [ "$(open_gaps)" = "app:script" ]
+    ! grep -q 'workflows/ci.yml?' "$BASE/calls"
+    [[ "$(ledger_body 1)" != *"本数の比べ"* ]]
+}
+
+@test "compare: a state file written before this check is read and nothing in it is told again" {
+    mkdir -p "$BASE/logs/test_duty_watch"
+    printf '{"gaps":{"app:script":{"since":"2026-12-25","product":"app","check":"script","ledger":true,"ntfy":true,"text":"x"}}}' > "$BASE/logs/test_duty_watch/state.json"
+    script_is "old count script"
+    run "$TOOL"
+    [ "$status" -eq 0 ]
+    [ "$(open_gaps)" = "app:script" ]
+    [ "$(entries)" = "0" ]
 }
 
 @test "a wrong argument is refused" {

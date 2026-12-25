@@ -648,7 +648,7 @@ main(保護) ← ctr-<issue番号>-<短い名前>(契約1件に1本、マージ�
   - 自動にするのは、主な流れの確かめが「自動」の製品の弱点の直しだけ。まず peak-sim だけ。版の更新は自動にせぬ(上の「lock だけの自動マージ」の範囲は狭まる)。枠予約 API は今は入れず、持ち主の承認のまま
   - 部品は許しの一覧で決める: 主な流れのテストが通ると確かめた部品だけを並べて入れ、並びに無い部品は持ち主へ回す。peak-sim の限界の見積りの側に効く部品も、確かめるまで持ち主へ回す。上の「種類で外す」と、案の紙の「名指しで外す」の両方に替わる
   - PR の監査は、土台に無い弱点が増えた時だけ落とす形に替える。main と毎日の検査は赤のまま知らせる。マージ後の見張りも、前からある弱点だけの赤では旗を切らぬ形にする
-  - 言語の部品(Composer・npm・Go)の版の更新は、安全の更新が on と持ち主が確かめた製品から止める。GitHub Actions と Docker の版の更新は続ける。枠予約 API は主な流れのテストの契約で一緒に止める(枠予約 API のこの契約は、on か off かの持ち主の答えを待って起票する。off なら起票せず将軍へ上げる。将軍の決め 2026-12-25)
+  - 言語の部品(Composer・npm・Go)の版の更新は、安全の更新が on と持ち主が確かめた製品から止める(2026-12-25 の持ち主の答え: 枠予約 API は Dependabot の alerts も security updates も On。ただし画面の写しに repo の名は写っておらず、枠予約 API を頼んだ返しとして受けた。peak-sim・portforio-v2・factory-lens は未だ確かめておらぬので版の更新は止めぬ。portforio-v2 の停止は契約 #41 に足さず後の契約に乗せる)。GitHub Actions と Docker の版の更新は続ける。枠予約 API は主な流れのテストの契約で一緒に止める(枠予約 API のこの契約は、on か off かの持ち主の答えを待って起票する。off なら起票せず将軍へ上げる。将軍の決め 2026-12-25)
   - 自動マージのスイッチは、持ち主の一言まで off
 - 前の段階 3(パッチの自動マージ)は「依存の小さな更新の契約の自動マージ」と読み替えた。今は入れず、入れる時はダークを広げる条件(守りを緩める=6 つの 3)で殿へ(2026-12-22 改め: 上の peak-sim の lock の範囲は殿の決めで入れる。それ以外へ広げる時はこのとおり殿へ)
 - 殿が自ら Dependabot の PR を Approve・マージすれば契約を通らずに入る(殿の手ゆえ受け入れる)。審が Dependabot の PR を受ける定め(S-75)と、`contract-of-pr.sh` が契約でない Dependabot の PR を「照らす物なし」で通す形は今は触らぬ
@@ -860,7 +860,7 @@ main(保護) ← ctr-<issue番号>-<短い名前>(契約1件に1本、マージ�
 - 動いていないが archive せぬ物(殿が手を入れる repo): go-harvester は殿の手元で常駐せぬ(動いていない)が、殿の Go の学びの場で手を入れ続けるゆえ archive せず、検査も足さぬ。表では「動いていない・殿が手を入れる」と書く(殿の決め factory171)。time-slot-reservation-api は作りかけで今は動いておらず、これからも配備する予定が無いが、殿が手を入れるゆえ同じ扱いとする(殿の決め factory172)。日次の検査や dependabot の知らせが鳴る配線が今あるかだけ確かめ、あれば止める案を添える。殿が学びを終えた時に archive を問う
 - 赤の載せ方(将軍の決め 2026-12-14): 動いている段の repo の main の赤を見た時は、通知に加え lord_reports に 1 件載せる(同じ赤で重ねぬ)。通知と台帳の字に、赤の run の刻と URL を平易な日本語で書く。陣が止まっていた間に起きた赤も、起きた後に同じ形で載せる(この直しの作りは別の契約)
 - factory でない「動いている」repo の赤の読み(cmd_457・将軍の決め): `schedule-watch` に、認証の無い公開の API で default の枝の日次の走りを読む枝を足した(旗 `features.schedule_public_watch`・既定 off・対象は `config/schedule_public_watch.yaml`)。赤の ntfy と台帳の載せ方は製品と同じ。手順は `docs/factory/schedule-daily.md` の「factory でない動いている repo の赤も読む」
-- テストが本当に走ったかの毎日の読み(2026-12-25): `scripts/factory/test-duty-watch` が、仕組みの製品ごとに、必須の検査に `ci` があるか・main の直近の `ci` が成功して実行 1 本以上・飛ばし 0 の記録があるか・本数の検査が今の雛形と同じ中身かを読み、抜けを知らせる(旗 `features.test_duty_watch`・既定 off)。factory でない公開の repo は走りの成否だけを読む。弱い所: テストを走らせる script が偽の本数を書けば通る。手順は `docs/factory/schedule-daily.md`
+- テストが本当に走ったかの毎日の読み(2026-12-25): `scripts/factory/test-duty-watch` が、仕組みの製品ごとに、必須の検査に `ci` があるか・main の直近の `ci` が成功して実行 1 本以上・飛ばし 0 の記録があるか・本数の検査が今の雛形と同じ中身かを読み、抜けを知らせる。本数の検査を `--base` 無しで呼ぶ製品(`ci.yml` で見分ける)には、毎回の行に「本数の比べは無し」と出し、初めて見えた時に 1 度だけ知らせる(抜けには数えない。持ち主の言、2026-12-25、cmd_529)(旗 `features.test_duty_watch`・既定 off)。factory でない公開の repo は走りの成否だけを読む。弱い所: テストを走らせる script が偽の本数を書けば通る。手順は `docs/factory/schedule-daily.md`
 - 今の段(殿の決め factory172 で表が決まった。2026-12-14):
   - 動いている: portforio-v2(公開のサイトゆえ、区切りを解く)・advisory-runbook・factory-lens・inline-paste-for-claude・zenn-content・multi-agent-shogun
   - 動いていない・殿が手を入れる(archive せず、検査も足さぬ): go-harvester・time-slot-reservation-api
