@@ -291,7 +291,7 @@ The rules of this section name no product and no package. What a product ships i
 
 A version update that fixes no advisory is never merged unattended.
 
-**Class A.** The CI job `dependency-class` decides it (`scripts/ci/dependency-class.sh` and, per language, `scripts/ci/dependency-class/`). What a product ships is declared in `.github/dependency-class.json` of the base branch (an owner path); without a declaration, or with one that cannot be read, the answer is `owner`. A package is class A when taking all candidates away at once leaves the finished product the same and the build of the product does not read them. The base side is used: the new versions are never installed and never run, only the text of their lock and version files is read.
+**Class A.** The CI job `dependency-class` decides it (`scripts/ci/dependency-class.sh` and, per language, `scripts/ci/dependency-class/`). What a product ships is declared in `.github/dependency-class.json` of the base branch (an owner path); without a declaration, or with one that cannot be read, the answer is `owner`. A package is class A when taking all candidates away at once leaves the finished product the same and the build of the product does not read them. The base side is used: the new versions are never installed and never run, only the text of their lock and version files is read. In the npm entry of the declaration, `build`, `ship` and `build_id_file` are paths relative to the directory of the lock file, and `ship` is removed before every build.
 
 | Language | Class A when | Goes to the owner, for example |
 | --- | --- | --- |
@@ -351,6 +351,8 @@ While the main branch is red, an unattended dependency merge happens only when t
 | --- | --- | --- |
 | Before the merge (`dark-merge`) | Only the checks `security` and the jobs named `dependencies (`… are red, every pair that fails the audit in the line `advisory-pairs:` of their log is in the `before` of the CI line, and nothing is `refused` | Stops the merge |
 | After the merge (watch) | The same reading, and every red pair is in `before` minus `fixed` | Switches the unattended merge off: a fixed advisory that is still red, a newly published one, another red check, or a log that cannot be read |
+
+A product can name lock files in the line `DEVELOPMENT_NOT_FAILING` of its `audit-dependencies.sh` (empty by default): there, an advisory of a development-only package does not fail the audit. It is still listed in `advisory-pairs:`, so a fix of it still counts as a fix.
 
 A main branch that is green is not read this way. An unattended merge of tests and documents is not affected by this table: the judge reads the checks of its head only.
 
