@@ -188,6 +188,9 @@ for name in names:
         "settings_go_toolchain=go.mod changed its lines" \
         "settings_go_directive=go.mod changed outside its require lines" \
         "settings_npm_overrides=package.json changed in more than version text" \
+        "settings_npm_lock_outside_packages=package-lock.json differs outside its packages" \
+        "settings_npm_root_key_added=the root of package-lock.json changed in more than version text" \
+        "settings_npm_root_value_changed=the root of package-lock.json changed in more than version text" \
         "settings_npm_scripts=package.json changed outside the versions"
 }
 
@@ -198,7 +201,8 @@ for name in names:
         "set_changed_go_added=a module is added to or removed from go.mod" \
         "set_changed_go_removed=a module is added to or removed from go.mod" \
         "set_changed_go_module_path=a module is added to or removed from go.mod" \
-        "set_changed_npm_node_added=a package is added to or removed from package-lock.json"
+        "set_changed_npm_node_added=a package is added to or removed from package-lock.json" \
+        "set_changed_npm_workspace_added=a workspace is added to or removed from package-lock.json"
 }
 
 @test "shape owner 4: a major step, a minor step of 0.x, a step down, a version that is not N.N.N" {
@@ -234,6 +238,10 @@ for name in names:
         "origin_composer_extra='extra' of acme/http changed" \
         "origin_composer_dist_not_the_commit=the archive of acme/http does not name its commit" \
         "origin_composer_source_commit=name different commits" \
+        "origin_composer_source_gone=the source of acme/http appeared or disappeared" \
+        "origin_composer_dist_mirrors=has a key in its archive that the rules do not know" \
+        "origin_composer_dist_type=the kind of archive of acme/http changed" \
+        "origin_composer_source_mirrors=has a key in its source that the rules do not know" \
         "origin_npm_integrity_stays=sub has no new sha512" \
         "origin_npm_integrity_weaker=sub has no new sha512" \
         "origin_npm_resolved_host=sub does not come from the registry" \
@@ -252,6 +260,7 @@ for name in names:
     owner_group unreadable \
         "unreadable_composer_broken_json=composer.lock is not strict JSON!" \
         "unreadable_composer_duplicate_key=composer.lock is not strict JSON!" \
+        "unreadable_composer_package_twice=composer.lock lists a package twice!" \
         "unreadable_composer_json_duplicate_key=composer.json is not strict JSON!" \
         "unreadable_npm_lockfile_version=not a lock file of version 3!" \
         "unreadable_go_mod_twice=requires a module twice!" \

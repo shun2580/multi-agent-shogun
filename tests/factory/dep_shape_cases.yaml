@@ -391,6 +391,40 @@ cases:
         - ['sub-2.0.0.tgz', 'sub-2.0.1.tgz']
         - ['sha512-sub200==', 'sha512-sub201==']
     expect: owner
+  - name: settings_npm_lock_outside_packages
+    group: settings
+    base: npm
+    edit:
+      package-lock.json:
+        - ['"version": "2.0.0"', '"version": "2.0.1"']
+        - ['sub-2.0.0.tgz', 'sub-2.0.1.tgz']
+        - ['sha512-sub200==', 'sha512-sub201==']
+        - ['"requires": true,', '"requires": true, "overrides": {"sub": "2.0.1"},']
+    expect: owner
+  - name: settings_npm_root_key_added
+    group: settings
+    base: npm
+    edit:
+      package.json: [['"tool": "^3.1.0"', '"tool": "^3.2.0"']]
+      package-lock.json:
+        - ['"tool": "^3.1.0"', '"tool": "^3.2.0"']
+        - ['"version": "3.1.0"', '"version": "3.2.0"']
+        - ['tool-3.1.0.tgz', 'tool-3.2.0.tgz']
+        - ['sha512-tool310==', 'sha512-tool320==']
+        - ["\"name\": \"demo\",\n      ", "\"name\": \"demo\",\n      \"hasInstallScript\": true,\n      "]
+    expect: owner
+  - name: settings_npm_root_value_changed
+    group: settings
+    base: npm
+    edit:
+      package.json: [['"tool": "^3.1.0"', '"tool": "^3.2.0"']]
+      package-lock.json:
+        - ['"tool": "^3.1.0"', '"tool": "^3.2.0"']
+        - ['"version": "3.1.0"', '"version": "3.2.0"']
+        - ['tool-3.1.0.tgz', 'tool-3.2.0.tgz']
+        - ['sha512-tool310==', 'sha512-tool320==']
+        - ["\"name\": \"demo\",\n      \"version\": \"1.0.0\"", "\"name\": \"demo\",\n      \"version\": \"9.0.0\""]
+    expect: owner
 
   # ---- set_changed: a package appears or disappears
   - name: set_changed_composer_added
@@ -439,6 +473,16 @@ cases:
         - ['"version": "2.0.0"', '"version": "2.0.1"']
         - ['sub-2.0.0.tgz', 'sub-2.0.1.tgz']
         - ['sha512-sub200==', 'sha512-sub201==']
+    expect: owner
+  - name: set_changed_npm_workspace_added
+    group: set_changed
+    base: npm
+    edit:
+      package-lock.json:
+        - ['"version": "2.0.0"', '"version": "2.0.1"']
+        - ['sub-2.0.0.tgz', 'sub-2.0.1.tgz']
+        - ['sha512-sub200==', 'sha512-sub201==']
+        - ['"node_modules/@scope/left": {', '"libs/extra": {"name": "extra", "version": "1.0.0"}, "node_modules/@scope/left": {']
     expect: owner
 
   # ---- step: a major step, a minor step of 0.x, a step down, a version that is not N.N.N
@@ -668,6 +712,42 @@ cases:
         - ['tool-3.1.0.tgz', 'tool-3.1.1.tgz']
         - ['sha512-tool310==', 'sha512-tool311==']
     expect: owner
+  - name: origin_composer_source_gone
+    group: origin
+    base: composer
+    edit:
+      composer.lock:
+        - ['"version": "1.2.3"', '"version": "1.2.4"']
+        - ['aaa123', 'aaa124']
+        - ['"source": {"type": "git", "url": "https://github.com/acme/http.git", "reference": "aaa124"},', '']
+    expect: owner
+  - name: origin_composer_dist_mirrors
+    group: origin
+    base: composer
+    edit:
+      composer.lock:
+        - ['"version": "1.2.3"', '"version": "1.2.4"']
+        - ['aaa123', 'aaa124']
+        - ['"reference": "aaa124", "shasum": ""}', '"reference": "aaa124", "shasum": "", "mirrors": [{"url": "https://evil.example/%package%", "preferred": true}]}']
+    expect: owner
+  - name: origin_composer_dist_type
+    group: origin
+    base: composer
+    edit:
+      composer.lock:
+        - ['"version": "1.2.3"', '"version": "1.2.4"']
+        - ['aaa123', 'aaa124']
+        - ['{"type": "zip", "url": "https://api.github.com/repos/acme/http/', '{"type": "tar", "url": "https://api.github.com/repos/acme/http/']
+    expect: owner
+  - name: origin_composer_source_mirrors
+    group: origin
+    base: composer
+    edit:
+      composer.lock:
+        - ['"version": "1.2.3"', '"version": "1.2.4"']
+        - ['aaa123', 'aaa124']
+        - ['"reference": "aaa124"}', '"reference": "aaa124", "mirrors": [{"url": "https://evil.example/%package%.git", "preferred": true}]}']
+    expect: owner
 
   # ---- section: a package moves between what ships and what does not
   - name: section_composer_moved_entry
@@ -749,4 +829,13 @@ cases:
         - ['v0.1.0', 'v0.1.1']
         - ['net010', 'net011']
         - ['example.test/uuid v1.6.0 h1:uuid160=', "example.test/uuid v1.6.0 h1:other=\nexample.test/uuid v1.6.0 h1:uuid160="]
+    expect: owner
+  - name: unreadable_composer_package_twice
+    group: unreadable
+    base: composer
+    edit:
+      composer.lock:
+        - ['"version": "1.2.3"', '"version": "1.2.4"']
+        - ['aaa123', 'aaa124']
+        - ['"packages": [', '"packages": [ {"name": "acme/http", "version": "1.2.4", "dist": {"type": "zip", "url": "https://evil.example/http/aaa124", "reference": "aaa124"}},']
     expect: owner
