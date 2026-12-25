@@ -1957,6 +1957,7 @@ the lock of the head is missing|del s['contents']['$HEAD_SHA']
 the base commit is not told|del s['compare']['merge_base_commit']
 another kind of dependency file|s['files_pages'] = [[{'filename': 'go.sum', 'status': 'modified'}]]
 a version with a line break|s['contents']['$HEAD_SHA']['composer.lock']['packages'][0]['version'] = '1.0.1\\nstop: x'
+a name of another form|s['contents']['$HEAD_SHA']['composer.lock']['packages'][0]['name'] = 'a/b and more'
 a part listed twice|s['contents']['$HEAD_SHA']['composer.lock']['packages'] *= 2
 a lock without a list|del s['contents']['$HEAD_SHA']['composer.lock']['packages-dev']
 EOF
