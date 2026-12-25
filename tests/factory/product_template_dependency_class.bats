@@ -828,15 +828,15 @@ PY
 }
 
 @test "shape: any other file is owner" {
-  table_group other_file 6
+  table_group other_file 7
 }
 
 @test "shape: a change of scripts, config, replace, toolchain or overrides is owner" {
-  table_group settings 11
+  table_group settings 18
 }
 
 @test "shape: a package that is added or removed is owner" {
-  table_group set_changed 6
+  table_group set_changed 7
 }
 
 @test "shape: a major step, a minor step of 0.x, a step down or a dated version is owner" {
@@ -844,11 +844,11 @@ PY
 }
 
 @test "shape: other content under the same version is owner" {
-  table_group same_version 6
+  table_group same_version 7
 }
 
 @test "shape: a change of where a package comes from, of its kind or of its install mark is owner" {
-  table_group origin 15
+  table_group origin 23
 }
 
 @test "shape: a package that moves to another section is owner" {
@@ -856,7 +856,7 @@ PY
 }
 
 @test "shape: broken JSON, or a key that is given twice, is owner" {
-  table_group unreadable 8
+  table_group unreadable 10
 }
 
 @test "shape: the shared table has no case outside the groups that are run" {

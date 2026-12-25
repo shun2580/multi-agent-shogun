@@ -2508,6 +2508,28 @@ young() {
     expect has not_ok F1=ng
 }
 
+# ------------------------------------------------------------ what is read of the two sides
+
+@test "shape: the side before is read at the head of the main branch now, not at the base that the pull request records" {
+    deps_rules
+    # the recorded base is old and holds another lock there: it is not what the merge changes
+    deps_dark 'b(PR)["base"]["sha"] = "6" * 40; r[P + "contents/composer.lock?ref=" + "6" * 40] = content(json.dumps(lock([A0, B0], [DEV])))'
+}
+
+@test "shape: a side of go.sum that the contents answer does not carry is not read as an empty file" {
+    deps_rules
+    # a file above the size limit comes back with the encoding 'none' and no content: as an empty file, the sum of a
+    # module that stays could change unseen
+    deps_case unreadable D2 go 'r[P + "contents/go.sum?ref=" + M] = {"body": {"type": "file", "encoding": "none", "content": ""}}; r[P + "contents/go.sum?ref=" + H] = content(gosum(("example.com/lib", "v1.3.0"), ("example.com/other", "v0.4.0")).replace("example.com/other v0.4.0 h1:AAAA", "example.com/other v0.4.0 h1:BBBB"))'
+}
+
+@test "wait: a dependency contract that was never edited counts from its creation" {
+    deps_rules
+    local never='r[QUERY]["body"]["data"]["repository"]["issue"]["lastEditedAt"] = None'
+    deps_dark go "$never"
+    deps_dark npm "$never"
+}
+
 # ------------------------------------------------------------ the change notes, the day, the contracts
 
 @test "D3: the change notes are one row per raised package with the versions of the lock" {
@@ -2551,6 +2573,12 @@ EOF
     expect_deps exact dark
     deps ''
     deps_ledger other 1
+    judge
+    expect_deps exact dark
+    # a merge of another category does not count against the day of the dependency updates
+    deps ''
+    deps_ledger demo 1
+    sed -i "s/category: deps_only/category: docs_only/; s/, upgrades: '[^']*'}/}/" "$LEDGER"
     judge
     expect_deps exact dark
 }
