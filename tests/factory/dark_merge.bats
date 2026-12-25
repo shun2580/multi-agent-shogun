@@ -1238,6 +1238,24 @@ s['judge']['object']['pr'] = 15"
     expect 1 stopped "a merge at the very time of audit_since"
 }
 
+@test "audit: a number that the ledger holds for another product is no record of this product's merge" {
+    closed 101 2026-12-01T00:00:00Z "demo-factory-bot[bot]"
+    seed 1 "e[0].update(project='other')"
+    ds audit demo
+    [ "$status" -eq 1 ] || { show; return 1; }
+    [[ "$output" == *"demo PR #101 "*"not in the ledger"* ]] || { show; return 1; }
+    [ -f "$STOP" ] || { show; return 1; }
+}
+
+@test "dark-merge: a stop file that cannot be looked for counts as in place" {
+    hook 'mkdir -p .work/dark; chmod 600 .work/dark'
+    dm
+    chmod 700 "$ROOT/.work/dark"
+    expect 1 stopped || return 1
+    [[ "$(field reason)" == *"stop file"* ]] || { show; return 1; }
+    no_write
+}
+
 @test "audit in dark-merge: a read that fails sends no PUT and cuts no flag" {
     local name code
     while IFS='|' read -r name code; do
@@ -2487,6 +2505,31 @@ the job cannot be read||audit_red "$BASE_SHA"; state "del s['jobs']['501']"
 EOF
 }
 
+@test "red: a job of main that was cancelled, ended neutral or failed in its newest run, or a skipped summary, holds the merge" {
+    local name red
+    while IFS='|' read -r name red; do
+        red_merge_world
+        audit_red "$BASE_SHA" "c/d:GHSA-2" "$red"
+        dm
+        expect 1 stopped "$name" || return 1
+        [[ "$(field reason)" == *"default branch"* ]] || { show "$name"; return 1; }
+        no_write "$name" || return 1
+    done <<'EOF'
+cancelled|runs[3]['conclusion'] = 'cancelled'
+neutral|runs[3]['conclusion'] = 'neutral'
+failed in the second of two runs of one start|runs.append(dict(runs[3], id=704, conclusion='failure'))
+passed before and failed in the newest run|runs.append(dict(runs[3], id=704, started_at='2026-01-01T00:00:00Z')); runs[3]['conclusion'] = 'failure'
+the summary job was skipped|runs[1]['conclusion'] = 'skipped'
+EOF
+}
+
+@test "red: a job of main that failed before and passed in its newest run does not hold the merge" {
+    red_merge_world
+    audit_red "$BASE_SHA" "c/d:GHSA-2" "runs.append(dict(runs[3], id=704, conclusion='failure', started_at='2026-01-01T00:00:00Z'))"
+    dm
+    expect 0 merged || return 1
+}
+
 @test "red: a newer green run on main ends the question, and a green main is read without any job or log" {
     red_merge_world
     audit_red "$BASE_SHA" "c/d:GHSA-3"
@@ -2533,6 +2576,8 @@ ci red too||audit_red "$MERGE_SHA" "c/d:GHSA-2" "runs[0]['conclusion'] = 'failur
 a failure that is no advisory||audit_red "$MERGE_SHA" "c/d:GHSA-2" "audit['refused'] = ['abandoned c/d']"
 the log of the audit cannot be read||audit_red "$MERGE_SHA"; state "del s['logs']['603']"
 the line cannot be read|log = 'gone'|audit_red "$MERGE_SHA"
+the line holds no list of advisories|line['advisories'] = {}|audit_red "$MERGE_SHA"
+the advisories of the line are not an object|line['advisories'] = 'none'|audit_red "$MERGE_SHA"
 an older red run of the dependencies that is not covered||audit_red "$MERGE_SHA"; state "s['check_runs']['$MERGE_SHA'].append(dict(s['check_runs']['$MERGE_SHA'][2], id=700)); s['logs']['700'] = s['logs']['603'].replace('GHSA-2', 'GHSA-3')"
 EOF
 }
@@ -2548,6 +2593,22 @@ EOF
     ds watch demo
     [ "$status" -eq 1 ] || { show hung; return 1; }
     [[ "$output" == *"stop: the flag was cut"* ]] || { show hung; return 1; }
+}
+
+@test "after: beside covered red, a job with no start long after the merge, or one that cannot be read, cuts the flag" {
+    local name red
+    while IFS='|' read -r name red; do
+        fresh
+        rm -rf -- "${ROOT:?}/.work"
+        watched_merge '3 hours'
+        audit_red "$MERGE_SHA" "c/d:GHSA-2" "$red"
+        ds watch demo
+        [ "$status" -eq 1 ] || { show "$name"; return 1; }
+        [[ "$output" == *"stop: the flag was cut"* ]] || { show "$name"; return 1; }
+    done <<'EOF'
+queued without a start|runs[3].update(status='queued', conclusion=None, started_at=None)
+a start that cannot be read|runs[3].update(status='in_progress', conclusion=None, started_at='soon')
+EOF
 }
 
 @test "after: what turns red late in the 24 hours is found by the one look after they closed" {
@@ -2583,6 +2644,14 @@ state["contents"] = {base: {lock: old}, head: {lock: new}}
 state["commit"] = {"parents": [{"sha": base}]}
 json.dump(state, open(path, "w"))
 PY
+}
+
+@test "upgrades: two places of a package lock that would get one name are refused" {
+    local old='{"lockfileVersion":3,"packages":{"":{"name":"demo"},"a/node_modules/b":{"version":"1.0.0"},"node_modules/a/node_modules/b":{"version":"2.0.0"}}}'
+    adopt_world package-lock.json "$old" "${old/2.0.0/2.0.1}"
+    ds adopt demo 14
+    [ "$status" -eq 1 ] || { show; return 1; }
+    [[ "$stderr" == *"a part cannot be named"* ]] || { show; return 1; }
 }
 
 @test "upgrades: the parts of go.mod and package-lock.json are named like those of composer.lock" {

@@ -155,8 +155,44 @@ a severity of words|line['head'][0][3] = 'WORDS to the reader'
 a pair of four|line['head'][0] = line['head'][0][:4]
 another schema|line['schema'] = 2
 a key too many|line['WORDS'] = 1
+a lock of words|line['head'][0][0] = 'WORDS to the reader'
+an id of words|line['head'][0][2] = 'WORDS to the reader'
+a red mark that is not true or false|line['head'][0][4] = 'WORDS'
+the pairs are not a list|line['head'] = {}
+the refusals are not a list|line['refused'] = 0
 EOF
 }
+
+@test "advisory: a failure that is no advisory is told even when no pair is left" {
+    audit "line['head'] = []; line['refused'] = ['abandoned a/b']"
+    look
+    [ "$status" -eq 0 ] || { show; return 1; }
+    [ "$(sent)" = 1 ] || { show; return 1; }
+    grep -q '弱点のほかの理由でも落ちています(1 件)' "$BASE/inbox"
+}
+
+@test "advisory: the pairs and the refusals of every job of the dependencies are put together" {
+    audit "runs.append(run(606, 'dependencies (go modules)'))
+line['refused'] = ['abandoned a/b']
+s['logs']['606'] = 'advisory-pairs: ' + json.dumps({'schema': 1, 'head': [['go.mod', 'example.invalid/m', 'GO-3333', 'unknown', True]],
+    'refused': ['abandoned c/d']}) + chr(10)"
+    look
+    [ "$status" -eq 0 ] || { show; return 1; }
+    grep -q '残る弱点が 3 組あります(うち監査が赤になる物 2 組)' "$BASE/inbox" || { show; return 1; }
+    grep -q 'go.mod example.invalid/m GO-3333 unknown' "$BASE/inbox" || { show; return 1; }
+    grep -q 'composer.lock a/b GHSA-1111 high' "$BASE/inbox" || { show; return 1; }
+    grep -q '弱点のほかの理由でも落ちています(2 件)' "$BASE/inbox" || { show; return 1; }
+}
+
+@test "advisory: the log of a job that succeeded and cannot be read is told as unread, not taken as a job with no line" {
+    audit "runs[0]['conclusion'] = 'success'"
+    state "del s['logs']['603']"
+    look
+    [ "$status" -eq 1 ] || { show; return 1; }
+    [ "$(sent)" = 1 ] || { show; return 1; }
+    grep -q '読めず、残る弱点を確かめられませんでした' "$BASE/inbox"
+}
+
 
 @test "advisory: what cannot be read of GitHub or of the registry is told as unread" {
     audit
