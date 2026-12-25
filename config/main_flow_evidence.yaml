@@ -74,19 +74,51 @@ products:
         test: TestStageTablesCrossTableAndKindsAreTheExpectedOnes
         line: 'stages_test.go:158: the Markdown does not give the stage table:'
   time-slot-reservation-api:
-    value: manual
+    value: auto
     read_at: 2026-12-25
-    commit: 082c373aad260cfe76524cf9c14c862aa1fa2024
-    flow: '管理者が枠を作って公開し、利用者が予約し、管理者が代理取消して、利用者に通知のメールが届く'
+    commit: 0f742ec33d47475ee911dfe78ddecc0343dbc8c8
+    flow: '管理者が枠を作って公開し、利用者が予約して取り消すまでを HTTP で通し(TestMainFlowIntegration)、身元の無い予約・利用者による枠の作成・二重の予約・満席の予約・他人の予約の閲覧と取消が断られて何も書かれないことを見る(TestMainFlowRefusalsIntegration)。本物の Keycloak は通らない(テストの中で作った鍵の身元を使う)。管理者の代理取消と通知のメールが届くことはこのテストの外(手で確かめる手順は README.md の「代理取消から通知メールまでの通しの確かめ」の節)'
     watch:
-      - README.md
-      - http/slots.http
-    procedure: 'README.md の「代理取消から通知メールまでの通しの確かめ」の 1〜4(用意は「起動方法」の節)。docker compose up -d --build --wait の後、http/slots.http の 2・3・4・9・9a・9f を順に送る(枠の作成・公開・予約・代理取消。4 の日時は書き換えてから送る)。合格: 9f が 204、notification_outbox の行の status が sent、Mailpit に user1@example.test 宛ての件名「予約が取り消されました」が届く'
+      - cmd/api/main_flow_integration_test.go
+      - cmd/api/lock_wait_integration_test.go
+      - cmd/api/slot_create_lock_integration_test.go
+      - scripts/ci/test.sh
+      - scripts/ci/docker-tests.txt
+    tests: [TestMainFlowIntegration, TestMainFlowRefusalsIntegration]
+    breaks:
+      - change: '流れ(作成): internal/usecase/slot.go の Create の Status: entity.SlotDraft を entity.SlotPublished にする'
+        test: TestMainFlowIntegration
+        line: 'main_flow_integration_test.go:116: 作成: status=published, want draft (body=map[capacity:2 endAt:2027-01-04T13:43:44+09:00 id:3d3fccce-1aff-4bbb-befb-5fb581fc2ed3 remaining:2 reservationDeadlineAt:2027-01-04T11:43:44+09:00 startAt:2027-01-04T12:43:44+09:00 status:published title:it-flow-slot])'
+      - change: '流れ(予約): internal/usecase/reservation.go の Reserve の予約と履歴の書き込みを消し、書かずに成功と答える'
+        test: TestMainFlowIntegration
+        line: 'main_flow_integration_test.go:133: 予約の後の予約: status=404 body=map[instance:/reservations/4ada983b-52dc-49c5-8867-cf301b0301de status:404 title:Not Found type:about:blank], want 200'
+      - change: '流れ(取消): internal/usecase/reservation_cancel.go の Cancel の取り消しと履歴の書き込みを消し、書かずに成功と答える'
+        test: TestMainFlowIntegration
+        line: 'main_flow_integration_test.go:140: 取消の後の予約: status=active, want cancelled_by_user (body=map[createdAt:2026-12-25T12:43:59+09:00 id:30bbaa40-1660-43d9-a6f9-2cfcc17466a2 slot:map[endAt:2027-01-04T13:43:59+09:00 id:7f44fbcb-0104-4228-82a5-437747f10e54 startAt:2027-01-04T12:43:59+09:00 title:it-flow-slot] status:active])'
+      - change: '断り(身元の無い予約): internal/middleware/auth.go の Middleware が、Authorization の無い要求を利用者 anonymous として通す'
+        test: TestMainFlowRefusalsIntegration/reserve_without_token
+        line: 'main_flow_integration_test.go:196: 断り: status=201 Content-Type="application/json" body=map[createdAt:2026-12-25T12:44:14+09:00 id:ae656678-6485-4556-a616-51cb86689dfb slot:map[endAt:2027-01-04T13:44:14+09:00 id:48352016-1bc4-42fd-9332-e29f413bd282 startAt:2027-01-04T12:44:14+09:00 title:it-flow-slot] status:active], want 401 about:blank'
+      - change: '断り(利用者の枠の作成): internal/usecase/actor.go の役の確認の return ErrForbidden を return nil にする'
+        test: TestMainFlowRefusalsIntegration/create_slot_as_user
+        line: 'main_flow_integration_test.go:201: 断り: status=201 Content-Type="application/json" body=map[capacity:2 endAt:2027-01-04T13:44:31+09:00 id:920b2cdb-c704-48e5-b7a6-7002164f08b6 remaining:2 reservationDeadlineAt:2027-01-04T11:44:31+09:00 startAt:2027-01-04T12:44:31+09:00 status:draft title:it-flow-slot], want 403 about:blank'
+      - change: '断り(二重の予約): internal/usecase/reservation.go の Reserve の、有効な予約を持つ人を断る行を消す'
+        test: TestMainFlowRefusalsIntegration/reserve_twice
+        line: 'main_flow_integration_test.go:208: 断り: status=201 Content-Type="application/json" body=map[createdAt:2026-12-25T12:44:48+09:00 id:5daf50c2-fcf2-4362-af21-757825da2e1b slot:map[endAt:2027-01-04T13:44:48+09:00 id:bb7a8f11-34f6-4e9e-ab4e-d37d17a288f1 startAt:2027-01-04T12:44:48+09:00 title:it-flow-slot] status:active], want 409 /problems/already-reserved'
+      - change: '断り(満席の予約): internal/usecase/reservation.go の Reserve の、定員と比べて断る行を消す'
+        test: TestMainFlowRefusalsIntegration/reserve_full_slot
+        line: 'main_flow_integration_test.go:217: 断り: status=201 Content-Type="application/json" body=map[createdAt:2026-12-25T12:44:49+09:00 id:5e61d6e5-a6a5-4bf3-af65-5f5f6f6f5f0e slot:map[endAt:2027-01-04T13:44:49+09:00 id:46f71de9-42ab-4a96-8496-edf8db2156a3 startAt:2027-01-04T12:44:49+09:00 title:it-flow-slot] status:active], want 409 /problems/capacity-exceeded'
+      - change: '断り(他人の予約の閲覧): internal/usecase/reservation_query.go の、予約の読みを本人に絞る行を消す'
+        test: TestMainFlowRefusalsIntegration/read_reservation_of_another_user
+        line: 'main_flow_integration_test.go:225: 断り: status=200 Content-Type="application/json" body=map[createdAt:2026-12-25T12:46:54+09:00 id:fecda85f-0647-4508-8564-acd4195926ba slot:map[endAt:2027-01-04T13:46:54+09:00 id:0b27d71e-b26f-4e10-b166-eef1d4c10ad0 startAt:2027-01-04T12:46:54+09:00 title:it-flow-slot] status:active], want 404 about:blank'
+      - change: '断ったと答えながら書く(他人の予約の取消): internal/usecase/reservation_cancel.go の Cancel が、他人の予約を取り消してから 404 を返す'
+        test: TestMainFlowRefusalsIntegration/cancel_reservation_of_another_user
+        line: 'main_flow_integration_test.go:233: 断った呼びの前後で DB の行が変わった'
   portforio-v2:
     value: none
     read_at: 2026-12-25
-    commit: f4aee682465200e3fadc1272a7c77ab42aceaecb
+    commit: d5a192fba17c96e323a766b85220b193c650e3e6
     flow: '公開のサイトのページを開くと、トップ・About・Skills・Projects・Career・Contact の節が表示される'
     watch:
       - scripts/ci/test.sh
-    reason: 'テストが 1 本も無い(scripts/ci/test.sh は lint とビルドだけ)。テストを足す契約(イシュー) shun2580/portforio-v2#41 が main に入ったら見直す'
+      - tests/page.test.mjs
+    reason: '主な流れの「表示される」までを見るテストも、手で確かめる手順も無い。tests/page.test.mjs はビルドが書き出した HTML に 6 つの節と data/ の字があることを見るが、Projects・Career・Contact のカードや行はブラウザの JavaScript が動くまで透明(components/FadeInSection.tsx と app/globals.css の opacity: 0)で、そこが壊れてもテストは通る。サイトが起動して応答することと見た目も見ていない。表示まで見るテストか手順が main に入ったら見直す'
