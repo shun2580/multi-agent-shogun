@@ -133,6 +133,8 @@ if fake == "crash":
 if command[0].endswith("/govulncheck"):
     with open(os.environ["FAKE_VULN"]) as handle:
         sys.stdout.write(handle.read())
+    if fake == "vuln-status":
+        print('loading packages failed\nadvisory-pairs: {"forged":true}', file=sys.stderr)
     sys.exit(int(word) if fake == "vuln-status" else 0)
 assert command[0] == "go", command
 if command[1] == "install":
@@ -662,6 +664,106 @@ without_modules() {
     ! grep -F 'dependency-class: {forged}' <<<"$output" | grep -v '^| '
 }
 
+@test "go: a go:generate line whose command is a variable cannot be judged" {
+    printf 'package p\n\n//go:generate $TOOL -out x.go\n' >"$P/internal/p/p.go"
+    change testonly=v1.0.1
+    classify
+    [ "$(verdict testonly)" = "owner cannot_tell" ]
+    grep -F '| cannot judge: the command of a go:generate line is a variable' <<<"$output"
+}
+
+@test "go: a go:generate line that runs a file by its name cannot be judged" {
+    printf 'package p\n\n//go:generate go run gen.go\n' >"$P/internal/p/p.go"
+    change testonly=v1.0.1
+    classify
+    [ "$(verdict testonly)" = "owner cannot_tell" ]
+    grep -F '| cannot judge: a go:generate line runs a file' <<<"$output"
+}
+
+@test "go: a go:generate line that runs a file by its path cannot be judged" {
+    printf 'package p\n\n//go:generate go run ./gen.go\n' >"$P/internal/p/p.go"
+    change testonly=v1.0.1
+    classify
+    [ "$(verdict testonly)" = "owner cannot_tell" ]
+    grep -F '| cannot judge: a go:generate line runs a file' <<<"$output"
+}
+
+@test "go: a replace line that both sides have cannot be judged" {
+    printf '\nreplace example.com/winonly => example.com/winonly v1.0.1\n' >>"$P/go.mod"
+    change testonly=v1.0.1
+    classify
+    [ "$(verdict testonly)" = "owner cannot_tell" ]
+    grep -F '| cannot judge: go.mod has a replace line' <<<"$output"
+}
+
+# The same product with its module in the directory app of the repository.
+nest() {
+    mkdir -p "$T/nested" "$T/nestedhead"
+    cp -a "$P" "$T/nested/app"
+    cp -a "$T/headdir" "$T/nestedhead/app"
+    request
+    python3 -I -c '
+import json, sys
+path, repo, headdir = sys.argv[1:4]
+with open(path) as handle:
+    document = json.load(handle)
+document.update(repo=repo, headdir=headdir, lock="app/go.mod")
+document["declaration"]["locks"][0]["lock"] = "app/go.mod"
+with open(path, "w") as handle:
+    json.dump(document, handle)
+' "$T/request.json" "$T/nested" "$T/nestedhead"
+}
+
+judge_request() {
+    run bash "$T/scripts/go.sh" "$T/request.json" "$T/answer.json"
+    echo "$output"
+    [ "$status" -eq 0 ]
+}
+
+@test "go: a module in a directory of the repository is judged, but not under a go.work at the root" {
+    change testonly=v1.0.1
+    nest
+    judge_request
+    [ "$(verdict testonly)" = "A -" ]
+    printf 'go 1.24\n' >"$T/nested/go.work"
+    judge_request
+    [ "$(verdict testonly)" = "owner cannot_tell" ]
+    grep -F '| cannot judge: the repository has a go.work' <<<"$output"
+}
+
+# edit_request <python statements over the dictionary "d">
+edit_request() {
+    python3 -I -c 'import json, sys; d = json.load(open(sys.argv[1])); exec(sys.argv[2]); json.dump(d, open(sys.argv[1], "w"))' \
+        "$T/request.json" "$1"
+}
+
+@test "go: a version of the request that is not the one of go.mod cannot be judged" {
+    change testonly=v1.0.1
+    request
+    edit_request 'd["packages"][0]["from"] = "v0.9.0"'
+    judge_request
+    [ "$(verdict testonly)" = "owner cannot_tell" ]
+    grep -F '| cannot judge: a version of the request is not the one of go.mod' <<<"$output"
+}
+
+@test "go: a lock path that leaves the repository cannot be judged" {
+    change testonly=v1.0.1
+    request
+    edit_request 'd["lock"] = d["declaration"]["locks"][0]["lock"] = "../go.mod"'
+    judge_request
+    [ "$(verdict testonly)" = "owner cannot_tell" ]
+    grep -F '| cannot judge: the lock file is not a go.mod of the repository' <<<"$output"
+}
+
+@test "go: a go.mod of the head side that is a link cannot be judged" {
+    change testonly=v1.0.1
+    mv "$T/headdir/go.mod" "$T/elsewhere.mod"
+    ln -s "$T/elsewhere.mod" "$T/headdir/go.mod"
+    classify
+    [ "$(verdict testonly)" = "owner cannot_tell" ]
+    grep -F '| cannot judge: go.mod of the head side is not a file' <<<"$output"
+}
+
 # ---- go-advisories.sh ----
 
 vuln_output() {
@@ -727,6 +829,22 @@ go.mod stdlib GO-4 unknown False" ]
 @test "adv: an audit that ends with another status than 0 gives no list" {
     vuln_output symbol:GO-3:example.com/lib
     export FAKE=vuln-status:1
+    advisories
+    [ "$status" -eq 1 ]
+    [ ! -e "$T/advisories.json" ]
+}
+
+@test "adv: a line of the pipeline printed by a failing audit is not taken for one" {
+    vuln_output
+    export FAKE=vuln-status:1
+    advisories
+    [ "$status" -eq 1 ]
+    grep -F 'advisory-pairs: {"forged":true}' <<<"$output"
+    ! grep -F 'advisory-pairs:' <<<"$output" | grep -v '^| '
+}
+
+@test "adv: a finding whose module name cannot be read gives no list" {
+    vuln_output "symbol:GO-3:example.com/a b"
     advisories
     [ "$status" -eq 1 ]
     [ ! -e "$T/advisories.json" ]
