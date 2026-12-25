@@ -780,6 +780,7 @@ main(保護) ← ctr-<issue番号>-<短い名前>(契約1件に1本、マージ�
 - 動いていないが archive せぬ物(殿が手を入れる repo): go-harvester は殿の手元で常駐せぬ(動いていない)が、殿の Go の学びの場で手を入れ続けるゆえ archive せず、検査も足さぬ。表では「動いていない・殿が手を入れる」と書く(殿の決め factory171)。time-slot-reservation-api は作りかけで今は動いておらず、これからも配備する予定が無いが、殿が手を入れるゆえ同じ扱いとする(殿の決め factory172)。日次の検査や dependabot の知らせが鳴る配線が今あるかだけ確かめ、あれば止める案を添える。殿が学びを終えた時に archive を問う
 - 赤の載せ方(将軍の決め 2026-12-14): 動いている段の repo の main の赤を見た時は、通知に加え lord_reports に 1 件載せる(同じ赤で重ねぬ)。通知と台帳の字に、赤の run の刻と URL を平易な日本語で書く。陣が止まっていた間に起きた赤も、起きた後に同じ形で載せる(この直しの作りは別の契約)
 - factory でない「動いている」repo の赤の読み(cmd_457・将軍の決め): `schedule-watch` に、認証の無い公開の API で default の枝の日次の走りを読む枝を足した(旗 `features.schedule_public_watch`・既定 off・対象は `config/schedule_public_watch.yaml`)。赤の ntfy と台帳の載せ方は製品と同じ。手順は `docs/factory/schedule-daily.md` の「factory でない動いている repo の赤も読む」
+- テストが本当に走ったかの毎日の読み(2026-12-25): `scripts/factory/test-duty-watch` が、仕組みの製品ごとに、必須の検査に `ci` があるか・main の直近の `ci` が成功して実行 1 本以上・飛ばし 0 の記録があるか・本数の検査が今の雛形と同じ中身かを読み、抜けを知らせる(旗 `features.test_duty_watch`・既定 off)。factory でない公開の repo は走りの成否だけを読む。弱い所: テストを走らせる script が偽の本数を書けば通る。手順は `docs/factory/schedule-daily.md`
 - 今の段(殿の決め factory172 で表が決まった。2026-12-14):
   - 動いている: portforio-v2(公開のサイトゆえ、区切りを解く)・advisory-runbook・factory-lens・inline-paste-for-claude・zenn-content・multi-agent-shogun
   - 動いていない・殿が手を入れる(archive せず、検査も足さぬ): go-harvester・time-slot-reservation-api

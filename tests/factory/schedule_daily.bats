@@ -77,6 +77,14 @@ exit \$(cat "$BASE/img_rc" 2>/dev/null || echo 0)
 EOF
     chmod +x "$BASE/imgw"
     export SCHEDULE_DAILY_IMAGE_WATCH="$BASE/imgw"
+    # fake test-duty-watch: the real one is never called (it would read the real settings and GitHub)
+    cat > "$BASE/tduty" <<EOF
+#!/usr/bin/env bash
+echo "duty \$*" >> "$BASE/dutyruns"
+exit \$(cat "$BASE/duty_rc" 2>/dev/null || echo 0)
+EOF
+    chmod +x "$BASE/tduty"
+    export SCHEDULE_DAILY_TEST_DUTY="$BASE/tduty"
 }
 
 teardown() {
@@ -565,4 +573,24 @@ darkruns() { if [ -f "$BASE/darkruns" ]; then wc -l < "$BASE/darkruns" | tr -d '
     [ "$(notices)" = "1" ]
     grep -q '止めの file を書けず、自動マージは止まっていません' "$BASE/notices"
     ! grep -q '止めました' "$BASE/notices"
+}
+
+# the test-duty watch is called once a day, after the set time, and its failure stops nothing
+@test "test duty: called once a day, at or after the set time" {
+    SCHEDULE_DAILY_NOW="2026-12-07 07:29" "$TOOL" --tick
+    [ ! -f "$BASE/dutyruns" ]
+    SCHEDULE_DAILY_NOW="2026-12-07 07:30" "$TOOL" --tick
+    SCHEDULE_DAILY_NOW="2026-12-07 09:00" "$TOOL" --tick
+    [ "$(wc -l < "$BASE/dutyruns" | tr -d ' ')" = "1" ]
+    [ "$(cat "$SCHEDULE_DAILY_STATE/test_duty_date")" = "2026-12-07" ]
+}
+
+@test "test duty: a failing watch is logged and the other reads still run" {
+    printf '1\n' > "$BASE/duty_rc"
+    SCHEDULE_DAILY_NOW="2026-12-07 07:30" run "$TOOL" --tick
+    [ "$status" -eq 0 ]
+    grep -q "test-duty-watch finished rc=1" "$SCHEDULE_DAILY_STATE/schedule_daily.log"
+    [ "$(wc -l < "$BASE/imgruns" | tr -d ' ')" = "1" ]
+    [ "$(runs)" = "1" ]
+    [ "$(notices)" = "0" ]
 }

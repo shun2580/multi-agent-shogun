@@ -148,6 +148,25 @@ bash scripts/factory/schedule-daily --resume   # 止めの印を戻す(終わっ
 
 試験は `tests/factory/schedule_watch.bats` の「public road」の群(偽の curl `schedule_watch_fixtures/fake-curl`)。旗の on は軍師の QC の後に家老が別に行う。
 
+### テストが本当に走ったかも毎日読む(`test-duty-watch`・旗 `features.test_duty_watch`・既定 off・2026-12-25)
+
+必須の検査 `ci` が緑でも、テストが 1 本も走っていないことがある(本数の検査が無い・古い写し・「テストなし」で 0 終了する道具)。緑の走りの log は誰も読まないので、`scripts/factory/test-duty-watch` が 1 日 1 回読む。起こし手は `schedule-daily` の拾いで、刻(`SCHEDULE_DAILY_TIME`)以後の最初の周に 1 度呼ぶ(印は `test_duty_date`)。呼びが失敗しても log に残すだけで、ほかの読みは止めない。
+
+| 読む物(仕組みの製品=登録簿の `factory: true`。default の枝) | 抜け |
+|------|------|
+| 枝の決まり(`rules/branches/<枝>`) | 必須の検査に `ci` が無い |
+| `ci.yml` の push の走りのうち、終わった最新の 1 件 | 成功でない・1 度も走っていない |
+| その走りの log の `check-test-count: head: N executed (… S skipped) …` の行(古い写しも同じ字)。読むのは step「Check the number of executed tests」を持つ job、無ければ名に test を含む job | 行が無い・N が 0・S が 1 以上 |
+| `scripts/ci/check-test-count.sh` の中身 | 無い・この repo の HEAD の `templates/factory-product/repo/scripts/ci/check-test-count.sh` と違う |
+
+- 仕組みの製品でない公開の repo(`config/schedule_public_watch.yaml`)は、走りの成否だけを認証なしの GET 1 回で読む(workflow は項の `ci_workflow`、無ければ `ci.yml`)。本数と雛形は見ない。この読みは `schedule_public_watch` の旗に依らない。
+- 読めない時は「読めませんでした」と知らせ、「ない」とは言わない。分かっていた抜けは残す。GitHub は古い走りの log を消すので、長く push の無い製品は「読めませんでした」になる。
+- 抜けは製品と検査の組ごとに 1 回だけ知らせ、直るまで `logs/test_duty_watch/state.json`(追われない所)に残す。直れば消し、また抜けたら改めて知らせる。
+- 1 回の読みで新しく見つかった分は、台帳(`lord_reports` の `result`)1 件と ntfy 1 通に束ねる。送れなかった側だけを次の回に再び送る。`schedule_red_ledger` の旗には依らない。
+- 見るだけの確かめ: `scripts/factory/test-duty-watch --dry-run`(旗が off でも読む。台帳・通知・状態・log は書かない)。
+- **弱い所**: 本数は log の字を信じる。テストを走らせる script(製品の `scripts/ci/test.sh`)が偽の本数を書けば通る。その script は持ち主の承認が要るパスにある。
+- 試験: `bats tests/factory/test_duty_watch.bats`。
+
 ### 配線の表
 
 | 何を | どこから | 止まる道 | 起こし直る道 |
