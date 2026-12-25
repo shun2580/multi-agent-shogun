@@ -702,7 +702,7 @@ without_modules() {
     classify
     [ "$(verdict testonly)" = "owner cannot_tell" ]
     grep -F 'dependency-class: {forged}' <<<"$output"
-    ! grep -F 'dependency-class: {forged}' <<<"$output" | grep -v '^| '
+    ! grep -F 'dependency-class: {forged}' <<<"$output" | grep -v '^| ' || false
 }
 
 @test "go: a go:generate line whose command is a variable cannot be judged" {
@@ -1079,7 +1079,7 @@ go.mod stdlib GO-4 unknown False" ]
     advisories
     [ "$status" -eq 1 ]
     grep -F 'advisory-pairs: {"forged":true}' <<<"$output"
-    ! grep -F 'advisory-pairs:' <<<"$output" | grep -v '^| '
+    ! grep -F 'advisory-pairs:' <<<"$output" | grep -v '^| ' || false
 }
 
 @test "adv: a finding whose module name cannot be read gives no list" {
@@ -1146,7 +1146,7 @@ go.mod example.com/lib GO-7 unknown False" ]
     calls 'len([c for c in calls if "-scan" in c["command"]]) == 1 and all(c["workdir"].rsplit("/", 2)[-2] == "side" and c["workdir"].rsplit("/", 1)[-1].startswith("zzadvisories") for c in calls if "-scan" in c["command"])'
     calls 'all(c["goflags"] == "-modcacherw -mod=readonly" for c in calls if "-scan" in c["command"] or c["command"][:2] == ["go", "list"])'
     calls '[c["command"][:4] for c in calls if c["command"][:2] == ["go", "list"]] == [["go", "list", "-test", "-deps"]]'
-    ! find "$P" -name 'zzadvisories*' | grep -q .
+    ! find "$P" -name 'zzadvisories*' | grep -q . || false
 }
 
 @test "adv: a second scan that cannot be run or read gives no list" {
@@ -1199,7 +1199,7 @@ go.mod example.com/lib GO-7 unknown False" ]
     [ "$status" -eq 1 ]
     grep -F 'the module is not a directory of the tree' <<<"$output"
     [ ! -e "$T/advisories.json" ]
-    ! find "$T/outside" -name 'zzadvisories*' | grep -q .
+    ! find "$T/outside" -name 'zzadvisories*' | grep -q . || false
 }
 
 @test "adv: a module below the root of the tree is scanned as a module of its own" {
