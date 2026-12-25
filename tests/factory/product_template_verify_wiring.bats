@@ -51,10 +51,10 @@ PY
     run ci_query 'sorted(doc["jobs"])'
     echo "$output"
     [ "$status" -eq 0 ]
-    [ "$output" = '["ci", "contract", "test", "verify"]' ]
+    [ "$output" = '["ci", "contract", "dependency-class", "test", "verify"]' ]
     run ci_query 'sorted(doc["jobs"]["ci"]["needs"])'
     echo "$output"
-    [ "$output" = '["contract", "test", "verify"]' ]
+    [ "$output" = '["contract", "dependency-class", "test", "verify"]' ]
     # 集約の job は今までどおり always() で、名は ci
     run ci_query '[doc["jobs"]["ci"]["name"], "always()" in doc["jobs"]["ci"]["if"]]'
     [ "$output" = '["ci", true]' ]
@@ -266,7 +266,7 @@ STUB
     echo "$output"
     [ "$output" = '[{"GH_TOKEN": "${{ github.token }}", "BASE_SHA": "${{ github.event.pull_request.base.sha }}"}]' ]
     run ci_query '[doc["jobs"]["contract"]["outputs"], doc["jobs"]["verify"]["needs"]]'
-    [ "$output" = '[{"applicable": "${{ steps.find.outputs.applicable }}", "contract": "${{ steps.find.outputs.contract }}"}, ["contract"]]' ]
+    [ "$output" = '[{"applicable": "${{ steps.find.outputs.applicable }}", "contract": "${{ steps.find.outputs.contract }}", "standing": "${{ steps.find.outputs.standing }}"}, ["contract"]]' ]
     local run_file="$BATS_TEST_TMPDIR/contract.sh"
     extract_run contract "Find" "$run_file"
     run grep -c 'bash "$script" --github-output' "$run_file"

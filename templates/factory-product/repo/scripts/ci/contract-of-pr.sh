@@ -34,6 +34,8 @@
 #   - Every file the pull request changes is modified (not added, removed or renamed) and is listed, as written, in
 #     scope.allow of #M. Each entry of that list is a path without a glob whose file name is in LOCK_FILE_NAMES
 #     below. The list of files has as many entries as changed_files says, and the head is read again after it.
+#     What may change inside those files is not read here: check-lock-only.sh judges that, and the "ci" job fails a
+#     standing approval whose update dependency-class.sh does not let go without the owner.
 # A contract without that key is read as above, and no file of the pull request is read for it.
 #
 # A pull request that is not about a contract passes with a notice (nothing to check) only when its branch does not start
@@ -44,9 +46,10 @@
 # GITHUB_REPOSITORY_OWNER, GITHUB_API_URL (default https://api.github.com) and GH_TOKEN (read-only is enough; it is sent
 # to the API address only, never printed, and redirects are not followed).
 #
-# Output: one line of JSON on stdout, or, with --github-output <file>, the lines "applicable=true|false" and
-# "contract=<base64 of that JSON>" appended to the file (a description and a contract can hold any character, and base64
-# keeps them out of the format of that file). The JSON is
+# Output: one line of JSON on stdout, or, with --github-output <file>, the lines "applicable=true|false",
+# "contract=<base64 of that JSON>" and "standing=true|false" (the contract names a standing approval) appended to the
+# file (a description and a contract can hold any character, and base64 keeps them out of the format of that file).
+# The JSON is
 #   {"applicable": false, "reason": "..."}                      nothing to check
 #   {"applicable": true, "contract_number": N, "pr_number": n, "head_sha": "...", "base_sha": "...",
 #    "contract_yaml": "<the yaml block, without its fence>", "pr_body": "<the description>"}
@@ -110,7 +113,7 @@ STANDING_FOR = "deps_only"
 STOPPED_LABEL = "escalated"
 # the only file names a standing approval can be used for. It is this script, taken from the base commit, that says so
 # and not the standing contract, so a change of this list needs the owner's review
-LOCK_FILE_NAMES = ("composer.lock",)
+LOCK_FILE_NAMES = ("composer.lock", "go.mod", "go.sum", "package-lock.json")
 GLOB_CHARS = "*?[]{}\\"
 
 SHA_RE = re.compile(r"[0-9a-f]{40}")
@@ -493,9 +496,10 @@ def check_files(api, number, head_sha, allowed):
 
 
 def run():
+    """The JSON to hand on, and whether the contract names a standing approval."""
     event_name = os.environ.get("GITHUB_EVENT_NAME", "")
     if event_name == "push":
-        return {"applicable": False, "reason": "a push has no pull request: nothing to check"}
+        return {"applicable": False, "reason": "a push has no pull request: nothing to check"}, False
     if event_name != "pull_request":
         raise Stop("the event '%s' is not a pull request or a push" % event_name)
 
@@ -542,7 +546,7 @@ def run():
         login, kind = need(user, "login", str), need(user, "type", str)
         if (login.lower() == owner.lower() and kind == "User") or (login == "dependabot[bot]" and kind == "Bot"):
             return {"applicable": False,
-                    "reason": "the pull request is not about a contract (branch %s): nothing to check" % head_ref}
+                    "reason": "the pull request is not about a contract (branch %s): nothing to check" % head_ref}, False
         raise Stop("a pull request that is not about a contract is from neither the owner nor dependabot")
 
     match = CONTRACT_BRANCH_RE.fullmatch(head_ref)
@@ -558,7 +562,8 @@ def run():
     doc = peek_yaml(body_of_contract) if type(body_of_contract) is str else None
     if doc is not None and STANDING_FOR_KEY in doc:
         raise Stop("a standing contract is not the contract of a pull request")
-    if doc is not None and STANDING_KEY in doc:
+    standing = doc is not None and STANDING_KEY in doc
+    if standing:
         need_labels(issue, "the contract", (CONTRACT_LABEL,))
         text = contract_block(body_of_contract)
         doc = check_contract_yaml(text, contract)
@@ -576,11 +581,11 @@ def run():
         "base_sha": event_base,
         "contract_yaml": text,
         "pr_body": body,
-    }
+    }, standing
 
 
 try:
-    result = run()
+    result, standing = run()
 except Stop as error:
     fail(str(error))
 
@@ -594,6 +599,7 @@ if OUTPUT_FILE:
     with open(OUTPUT_FILE, "a", encoding="utf-8") as handle:
         handle.write("applicable=%s\n" % ("true" if result["applicable"] else "false"))
         handle.write("contract=%s\n" % encoded)
+        handle.write("standing=%s\n" % ("true" if standing else "false"))
 else:
     print(line)
 PYTHON
