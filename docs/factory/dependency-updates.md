@@ -307,7 +307,7 @@ For npm there is no code `shipped`: a package that is part of the finished produ
 
 ### 7.2 Approval
 
-A standing approval contract for the product states what may be merged without its own approval. The owner puts `approved` on it once. Its text is in [templates/factory-product/standing-approval.md](../../templates/factory-product/standing-approval.md): only the product id and the paths of the lock files differ. A dependency contract in scope names it and needs no `approved` of its own. The judge checks that the named contract is open, that the `approved` label was put by the registered approver and has not been removed, and that the criteria of the dependency contract are the same text as the standing one. Removing the label stops every unattended dependency merge of that product.
+A standing approval contract for the product states what may be merged without its own approval. The owner puts `approved` on it once. Its text is in [templates/factory-product/standing-approval.md](../../templates/factory-product/standing-approval.md): only the product id and the paths of the lock files differ. A dependency contract in scope names it and needs no `approved` of its own. The judge checks that the named contract is open, that the `approved` label was put by the registered approver and has not been removed, and that the criteria of the dependency contract are the same text as the standing one. Removing the label stops the unattended dependency merges of that product from the next judgement on; one that is already under way may still merge (the table of 7.5).
 
 The dependency contract names the standing contract with `standing_approval: <issue number>` in its yaml, and the standing contract says `standing_for: deps_only`. A contract without the key `standing_approval` is read as before, and a contract with `standing_for` is never the contract of a pull request. Besides the judge, the following read the standing approval, and they read it the same way: the standing contract is an open issue of the same repository with the labels `contract` and `approved` and not `escalated`; `approved` was put by the owner (the registered approver), not through an App, and not removed since; the body was not edited since (the same second does not pass); its yaml is that of the same product; the criteria of the dependency contract are the same text; the dependency contract has no `after_merge`. The cases they share are in `tests/factory/standing_contract_cases.yaml`.
 
@@ -327,7 +327,7 @@ The `evidence` of a contract in scope does not ask for the URL of the CI run of 
 
 **Handing a pull request to the owner.** A dependency pull request the judge or the CI finds out of scope is not handed to the owner as it is: the key `standing_approval` is removed from its contract (`pr-write edit-issue-body`), the owner approves that contract, and it goes the normal way (`recheck`, review, attestation, `ready`). Without the key, the contract is inside the check for `tests:` and `no_test_reason:`, so add `no_test_reason:` to each criterion in the same edit. Note the reason code (7.7).
 
-Removing `approved` from the standing contract stops new CI runs and the factory's tools. It does not undo a check that has already passed: a pull request whose checks are green stays green on GitHub. To stop completely, also close the open dependency pull requests with `scripts/factory/pr-write <id> close <PR number> <note file>`.
+Removing `approved` from the standing contract stops new CI runs, and the factory's tools from their next read of the contract (the table of 7.5). It does not undo a check that has already passed: a pull request whose checks are green stays green on GitHub. To stop completely, also close the open dependency pull requests with `scripts/factory/pr-write <id> close <PR number> <note file>`.
 
 ### 7.3 Gates
 
@@ -370,7 +370,15 @@ A main branch that is green is not read this way. An unattended merge of tests a
 
 **Starting points.** (1) A pull request of Dependabot for a security update. (2) A red daily `security` run. A morning tool, `advisory-watch`, reads the `advisory-pairs:` line of the newest `security` run on main and tells the coordinator once a day which pairs stay, development packages included; it runs no audit itself. A read that fails is told too, and is never taken as nothing left. The daily runner calls it, and it does nothing until `features.advisory_watch` is on (off by default). Either way the update is filed as a contract as in section 2.
 
-**Stopping.** Add one line to the stop file `.work/dark/STOP` in the base repository: the next judgement is `stopped`. It also stops unattended merges of tests and documents. To switch off only the dependency updates, set `dependencies.enabled: false` in `scripts/factory/dark-rules.yaml`, or remove `approved` from the standing contract of one product. Switching the unattended merge on again after it was cut needs the owner's word.
+**Stopping.** The ways of stopping do not take effect at the same point. When it is urgent, use the stop file.
+
+| Way of stopping | What it stops | In time until |
+| --- | --- | --- |
+| Add one line to the stop file `.work/dark/STOP` in the base repository. **The one for an urgent stop** | Every unattended merge, those of tests and documents included | The merge call: the judge reads the file, and `dark-merge` reads it again as its last look before the call |
+| Set a switch of `scripts/factory/dark-rules.yaml` to `false` and commit: `enabled` or `dependencies.enabled` | `enabled`: every unattended merge. `dependencies.enabled`: the dependency updates only | The last look of `dark-merge` before the merge call. For a dependency merge it reads both switches once more after the checks of the main branch, a read that takes a while |
+| Remove `approved` from the standing contract, edit its body, close it, or label it `escalated` | The dependency merges of that one product | The judge's read of the standing contract. A merge whose judgement has already started may still happen; every later one is stopped |
+
+None of these undoes a check that has already passed: a pull request whose checks are green stays green on GitHub, so to stop completely also close it (7.2). Switching the unattended merge on again after it was cut needs the owner's word.
 
 ### 7.6 Before it is switched on
 
@@ -410,6 +418,7 @@ Narrower than the owner's words, on purpose:
 - A tool that a file outside the declared builds imports by name (not with a blank name) and calls is not told apart from an unused module: it can be read as outside the finished product.
 - **Removing a manifest does not turn the audit red.** The audit counts the tracked manifests, so a change that removes `composer.json`, `package.json` or `go.mod` passes it, and that place is no longer audited, also when its lock file or `go.sum` stays. The guard is the code owner's review of these files: the owner of a product must not be taken off them in `CODEOWNERS`. The audit of the template is left as it is, so that a removal that is right is not stopped.
 - cgo builds are not judged: a product that declares one goes to the owner.
+- The check of the lock files in the CI of a product and the one of the judge do not refuse exactly the same forms: some small forms are refused by only one of the two. Either refusal keeps the pull request from an unattended merge, and it goes to the owner.
 - A package in class A runs in CI (with read permission and no secret) and on the development machine. A taken-over version of it can fake a test result there; "all of CI passes" is not evidence that it was not.
 - **The Go audit image is pinned by digest in `dependency-class/go-advisories.sh`, and Dependabot does not look at it.** Raise it by hand: keep it at the Go release the product uses, and check it in the monthly review of the version updates.
 

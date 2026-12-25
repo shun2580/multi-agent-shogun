@@ -659,7 +659,7 @@ main(保護) ← ctr-<issue番号>-<短い名前>(契約1件に1本、マージ�
   - 規則の `products` に無く `product_traits` に行がある製品は、依存の更新の時だけ読む(ほかは何も通らない。テストと文書の PR の答えは今のまま)。本番に出る製品はそのまま止まる
   - 監査の細部: Go は `govulncheck` を今の走査と module の段の 2 回打って組を合わせ、赤にするかは今の走査だけで決める(module の段は、写しの中に、製品の package とその試験が直に import する外の package を空の名で import する使い捨ての package を作って打つ)。試験のデータの dir を製品が名指すと、その下の lock の無い `composer.json`・`package.json` は監査しない(既定は空)。測りの確かめが効かなかった時も、部品ごとの理由の code は行に残し `controls_failed` を足す
   - 見分け: 製品の CI の job `dependency-class`(main の側の script で打ち、新しい版は入れず走らせない)。判定はその 1 行を、自分で作った部品の一覧との完全一致で読む。完成品は製品が `.github/dependency-class.json` で宣言する(持ち主の路)
-  - 承認: 製品ごとの常の承認の契約(雛形 `templates/factory-product/standing-approval.md`)を持ち主が 1 度 `approved` にし、依存の契約はそれを名指しする。ラベルを外せばその製品の依存の自動マージが止まる
+  - 承認: 製品ごとの常の承認の契約(雛形 `templates/factory-product/standing-approval.md`)を持ち主が 1 度 `approved` にし、依存の契約はそれを名指しする。ラベルを外せばその製品の依存の自動マージは次の判定から止まる(判定が始まった後の 1 件には間に合わないことがある。止める手と効く刻の表は `docs/factory/dependency-updates.md` の 7.5。急ぎは止めの file)
   - 関門: 公開から 3 日・形(7.1)・変更点の節・製品ごとに 24 時間に 1 本・CI の行・直しの条件・主な流れの値が `auto`(根拠の file `config/main_flow_evidence.yaml` は、規則の file と同じ照らし=追われていて HEAD と同じ字・index の印で隠れた書き換えも断る、を通った時だけ読む。違えば読めないと扱う)。必須の検査が通り飛ばし 0・審・照らしは今のまま
   - main が赤の時: 赤が依存の監査の job だけで、その赤の組が全部上げる前の一覧にある時だけ通す。マージの後は、上げる前の一覧から消えた組を引いた物で照らし、ほかの赤・読めない時は旗を切る。テストと文書の自動マージの動きは変わらない
   - 後: 24 時間の main の `ci`・`security` の見張り(窓が閉じた後に 1 度見るまで外さない)、判定の合格の記録が無いマージを毎日探して知らせる(旗 `features.dark_watch`)。main に残る弱点の組は毎日 `advisory-watch` が家老へ知らせる(旗 `features.advisory_watch`・既定 off・スイッチを入れる日に足す)。初めの 3 件は抜き取りで全て読み、指摘が 1 件でもあれば旗を切る(返事の `ng` は道具が切る)。切れた旗を入れ直すのは持ち主の一言の後
