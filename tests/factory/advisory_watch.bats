@@ -135,6 +135,50 @@ s['logs']['602'] = 'advisory-pairs: {\"schema\":1,\"head\":[],\"refused\":[]}' +
     grep -q '残る弱点が 2 組' "$BASE/inbox"
 }
 
+@test "advisory: a newer run that still runs does not hide an older success either" {
+    audit "runs[0]['conclusion'] = 'success'; runs += [run(605, status='in_progress', how=None)]"
+    look
+    [ "$status" -eq 0 ] || { show; return 1; }
+    grep -q '残る弱点が 2 組' "$BASE/inbox"
+}
+
+@test "advisory: a finished run that ended neither in success nor in failure is told as unread, once" {
+    local ending
+    for ending in "'timed_out'" "'cancelled'" "'startup_failure'" "'action_required'" "'neutral'" "'skipped'" \
+        "'stale'" "'an-ending-of-later'" None; do
+        rm -rf -- "${ROOT:?}/logs" "${BASE:?}/inbox"
+        audit "runs[0]['conclusion'] = $ending"
+        look
+        [ "$status" -eq 1 ] || { show "$ending"; return 1; }
+        [[ "$output" == *"cannot be read"* && "$output" != *"pairs left"* ]] || { show "$ending"; return 1; }
+        look
+        [ "$status" -eq 1 ] || { show "$ending again"; return 1; }
+        [ "$(sent)" = 1 ] || { show "$ending"; return 1; }
+        grep -q '読めず、残る弱点を確かめられませんでした' "$BASE/inbox" || { show "$ending"; return 1; }
+    done
+}
+
+@test "advisory: one job of two with an unread ending is not told as nothing left" {
+    audit "line['head'] = []
+runs += [run(606, 'dependencies (other)', 'cancelled')]
+s['logs']['606'] = 'advisory-pairs: {\"schema\":1,\"head\":[],\"refused\":[]}' + chr(10)"
+    look
+    [ "$status" -eq 1 ] || { show; return 1; }
+    [[ "$output" != *"pairs left"* ]] || { show; return 1; }
+    [ "$(sent)" = 1 ] || { show; return 1; }
+    grep -q '読めず、残る弱点を確かめられませんでした' "$BASE/inbox"
+}
+
+@test "advisory: an older success is not read in place of a newer run with an unread ending" {
+    audit "runs[0]['conclusion'] = 'success'; runs += [run(607, how='timed_out')]
+s['logs']['607'] = 'advisory-pairs: {\"schema\":1,\"head\":[],\"refused\":[]}' + chr(10)"
+    look
+    [ "$status" -eq 1 ] || { show; return 1; }
+    [[ "$output" != *"pairs left"* ]] || { show; return 1; }
+    [ "$(sent)" = 1 ] || { show; return 1; }
+    grep -q '読めず、残る弱点を確かめられませんでした' "$BASE/inbox"
+}
+
 @test "advisory: a line that is not of the known form is told as unread, once, and its words are not passed on" {
     local name setup
     while IFS='|' read -r name setup; do
