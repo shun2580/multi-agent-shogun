@@ -8,6 +8,9 @@ A function that cannot say yes raises. It never returns a half answer:
   Refused      the update goes to the owner
   Unreadable   (a Refused) something could not be read, so it goes to the owner as well
 A caller that tells "no" from "cannot read" catches Unreadable first.
+Nothing else comes out of the calls below that read or judge: whatever else goes wrong inside
+them (a number too long to convert, a nesting too deep to compare, an argument of another form)
+is raised as Unreadable.
 
 Words
   lock      the repository path of composer.lock, go.mod or package-lock.json. The kind of the
@@ -62,9 +65,11 @@ What check_shape holds to (the same cases as tests/factory/dep_shape_cases.yaml)
   or minor step (0.x: a patch step) of a N.N.N version; where a package comes from, its kind, what
   it loads and what it runs stay; a package whose version stays is the same; a version file differs
   in the version text of a raised package only.
+The judge alone also holds the reference of a raised composer package to a commit id (40 hex).
 """
 import collections
 import datetime
+import functools
 import json
 import re
 
@@ -124,6 +129,19 @@ class Refused(Exception):
 
 class Unreadable(Refused):
     """Something could not be read; the update goes to the owner."""
+
+
+def answers(function):
+    """Lets nothing but Refused (and Unreadable) out of 'function'."""
+    @functools.wraps(function)
+    def held(*args, **kwargs):
+        try:
+            return function(*args, **kwargs)
+        except Refused:
+            raise
+        except Exception as error:
+            raise Unreadable("%s could not judge its input (%s)" % (function.__name__, type(error).__name__))
+    return held
 
 
 # ------------------------------------------------------------------- reading
@@ -281,6 +299,7 @@ def read_go_sum(path, raw):
     return sums
 
 
+@answers
 def read_lock(path, raw):
     """{node: Package} of one lock file."""
     kind = lock_kind(path)
@@ -327,6 +346,8 @@ def check_composer_origin(name, old, new):
     old_host, old_path = address(old_dist.get("url"), name)
     new_host, new_path = address(new_dist.get("url"), name)
     reference = field(new_dist, "reference", str, name)
+    if not SHA_RE.fullmatch(reference):  # the source names the same text, see below
+        raise Refused("the reference of %s is not a commit id" % name)
     if new_host != old_host or old_path.rsplit("/", 1)[0] != new_path.rsplit("/", 1)[0]:
         raise Refused("the archive of %s comes from another place than before" % name)
     if new_path.rsplit("/", 1)[1] != reference:
@@ -540,6 +561,7 @@ def go_shape(lock, files):
 SHAPES = {"composer": composer_shape, "npm": npm_shape, "go": go_shape}
 
 
+@answers
 def check_shape(changed):
     """Shape of a pull request that changes nothing but versions; see the head of this file."""
     files = {}
@@ -588,6 +610,7 @@ def triples(value, what):
     return {tuple(row) for row in value}
 
 
+@answers
 def parse_class_line(log):
     text = one_line(log, CLASS_PREFIX)
     if len(text.encode("utf-8", "replace")) > MAX_LINE_BYTES:
@@ -598,6 +621,7 @@ def parse_class_line(log):
     return line
 
 
+@answers
 def pick_check_run(check_runs, head_sha, app_id):
     """The newest check run of the name, if it is the CI's, of this head, and it succeeded."""
     if type(check_runs) is not list:
@@ -619,6 +643,7 @@ def pick_check_run(check_runs, head_sha, app_id):
     return newest
 
 
+@answers
 def check_workflow_run(check_run, job, run, head_sha):
     """The job behind the check run belongs to the pull request run of ci.yml for this head."""
     if field(job, "id", int, "the job") != field(check_run, "id", int, "the check run"):
@@ -634,6 +659,7 @@ def check_workflow_run(check_run, job, run, head_sha):
             raise Refused("%s is of another commit" % what)
 
 
+@answers
 def check_line(line, shape, base_sha, head_sha):
     """The line of the CI is about these two commits and exactly these raises, all of them class A."""
     if not SHA_RE.fullmatch(base_sha or "") or not SHA_RE.fullmatch(head_sha or ""):
@@ -677,6 +703,7 @@ def states_raise(intent, name, version):
                      % (re.escape(name), re.escape(version)), intent) is not None
 
 
+@answers
 def check_wait(shape, line, now, days, intent=None, created=None, edited=None):
     """Every raised version has been public for 'days' days.
 
@@ -705,6 +732,7 @@ def check_wait(shape, line, now, days, intent=None, created=None, edited=None):
 
 # ----------------------------------------------------------------------- fix
 
+@answers
 def check_fix(line, shape):
     """The update fixes an advisory, adds none, and raises nothing that the fix does not need."""
     advisories = line.get("advisories")
@@ -742,6 +770,7 @@ def check_fix(line, shape):
 
 # ----------------------------------------------------------------------- red
 
+@answers
 def red_is_covered(log, before, fixed=()):
     """Every pair that makes the audit of the main branch red was known before the update.
 

@@ -316,6 +316,15 @@ refused(lambda: shape_of("composer_manifest_constraint_text", edit={"composer.js
 '
 }
 
+@test "shape: a composer reference that is not a commit id is refused, also when the address names it" {
+    py '
+commit = "aaa124" + "0" * 34
+for other in ("main", commit[:12], commit.upper(), commit + "0"):
+    refused(lambda: shape_of("composer_lock_patch", edit={"composer.lock": [[commit, other]]}),
+            "the reference of acme/http is not a commit id")
+'
+}
+
 @test "shape: requires of the head, for the three kinds" {
     py '
 assert shape_of("composer_lock_minor_with_dependency").requires["composer.lock"]["acme/http"] == {"acme/log"}
@@ -707,11 +716,47 @@ refused(lambda: lib.red_is_covered(None, [OLD]), "was not read", unreadable=True
 
 # ------------------------------------------------------------------- the library itself
 
+@test "nothing but Refused or Unreadable comes out: a huge number, a deep nesting, arguments of a wrong form" {
+    py '
+base, head = sides(CASES["composer_lock_patch"])
+def pull(change):
+    a, b = dict(base), dict(head)
+    change(a, b)
+    return lambda: lib.check_shape(changed(a, b))
+def huge(a, b):
+    b["composer.lock"] = b["composer.lock"].replace("\"1.2.4\"", "\"1.2." + "4" * 5000 + "\"")
+refused(pull(huge), "check_shape could not judge its input (ValueError)", unreadable=True)
+def deep(a, b):
+    for side in (a, b):
+        side["composer.lock"] = side["composer.lock"].replace("\"aliases\": []", "\"aliases\": " + "[" * 2000 + "]" * 2000)
+refused(pull(deep), "check_shape could not judge its input (RecursionError)", unreadable=True)
+def unhashable(a, b):
+    b["composer.lock"] = b["composer.lock"].replace("{\"php\": \"^8.1\", \"acme/log\": \"^0.3\"}", "[{}]")
+refused(pull(unhashable), "check_shape could not judge its input (TypeError)", unreadable=True)
+shape = shape_of("composer_lock_patch")
+line = line_for(shape)
+wrong = {
+    "read_lock": lambda: lib.read_lock(None, b""),
+    "check_shape": lambda: lib.check_shape([("composer.lock",)]),
+    "check_line": lambda: lib.check_line(None, shape, BASE_SHA, HEAD_SHA),
+    "check_wait": lambda: lib.check_wait(shape, line, now(), 10 ** 10),
+    "check_fix": lambda: lib.check_fix(None, shape),
+    "red_is_covered": lambda: lib.red_is_covered("advisory-pairs: {\"schema\":1,\"head\":[[\"a\",\"b\",\"c\",\"d\",true]],\"refused\":[]}", None),
+}
+for name, call in wrong.items():
+    refused(call, "%s could not judge its input" % name, unreadable=True)
+# every reading of the table of the head of the file is held the same way
+for name in ("read_lock", "check_shape", "parse_class_line", "pick_check_run", "check_workflow_run",
+             "check_line", "check_wait", "check_fix", "red_is_covered"):
+    assert hasattr(getattr(lib, name), "__wrapped__"), name
+'
+}
+
 @test "the library reads no file and no clock, and calls no tool" {
     run grep -nE '^(import|from) |\bopen\(|\.now\(|\.today\(|utcnow|\btime\.time\(' "$LIB"
     [ "$status" -eq 0 ]
     local found
     found="$(printf '%s\n' "$output" | sed 's/^[0-9]*://')"
     echo "$output"
-    [ "$found" = $'import collections\nimport datetime\nimport json\nimport re' ]
+    [ "$found" = $'import collections\nimport datetime\nimport functools\nimport json\nimport re' ]
 }

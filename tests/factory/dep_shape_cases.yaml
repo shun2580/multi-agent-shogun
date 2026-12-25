@@ -42,8 +42,8 @@ bases:
               {
                   "name": "acme/http",
                   "version": "1.2.3",
-                  "source": {"type": "git", "url": "https://github.com/acme/http.git", "reference": "aaa123"},
-                  "dist": {"type": "zip", "url": "https://api.github.com/repos/acme/http/zipball/aaa123", "reference": "aaa123", "shasum": ""},
+                  "source": {"type": "git", "url": "https://github.com/acme/http.git", "reference": "aaa1230000000000000000000000000000000000"},
+                  "dist": {"type": "zip", "url": "https://api.github.com/repos/acme/http/zipball/aaa1230000000000000000000000000000000000", "reference": "aaa1230000000000000000000000000000000000", "shasum": ""},
                   "require": {"php": "^8.1", "acme/log": "^0.3"},
                   "type": "library",
                   "autoload": {"psr-4": {"Acme\\Http\\": "src/"}},
@@ -53,8 +53,8 @@ bases:
               {
                   "name": "acme/log",
                   "version": "0.3.1",
-                  "source": {"type": "git", "url": "https://github.com/acme/log.git", "reference": "bbb031"},
-                  "dist": {"type": "zip", "url": "https://api.github.com/repos/acme/log/zipball/bbb031", "reference": "bbb031", "shasum": ""},
+                  "source": {"type": "git", "url": "https://github.com/acme/log.git", "reference": "bbb0310000000000000000000000000000000000"},
+                  "dist": {"type": "zip", "url": "https://api.github.com/repos/acme/log/zipball/bbb0310000000000000000000000000000000000", "reference": "bbb0310000000000000000000000000000000000", "shasum": ""},
                   "type": "library",
                   "published-time": "2026-01-02T00:00:00+00:00"
               }
@@ -63,7 +63,7 @@ bases:
               {
                   "name": "acme/phar",
                   "version": "1.0.0",
-                  "dist": {"type": "zip", "url": "https://api.github.com/repos/acme/phar/zipball/ccc100", "reference": "ccc100", "shasum": ""},
+                  "dist": {"type": "zip", "url": "https://api.github.com/repos/acme/phar/zipball/ccc1000000000000000000000000000000000000", "reference": "ccc1000000000000000000000000000000000000", "shasum": ""},
                   "bin": ["phar", "phar.phar"],
                   "type": "library",
                   "published-time": "2026-01-03T00:00:00+00:00"
@@ -71,8 +71,8 @@ bases:
               {
                   "name": "acme/unit",
                   "version": "v2.0.0",
-                  "source": {"type": "git", "url": "https://github.com/acme/unit.git", "reference": "ddd200"},
-                  "dist": {"type": "zip", "url": "https://api.github.com/repos/acme/unit/zipball/ddd200", "reference": "ddd200", "shasum": ""},
+                  "source": {"type": "git", "url": "https://github.com/acme/unit.git", "reference": "ddd2000000000000000000000000000000000000"},
+                  "dist": {"type": "zip", "url": "https://api.github.com/repos/acme/unit/zipball/ddd2000000000000000000000000000000000000", "reference": "ddd2000000000000000000000000000000000000", "shasum": ""},
                   "type": "library",
                   "published-time": "2026-01-04T00:00:00+00:00"
               }
@@ -160,7 +160,7 @@ cases:
     group: ok
     base: composer
     edit:
-      composer.lock: [['"version": "1.2.3"', '"version": "1.2.4"'], ['aaa123', 'aaa124']]
+      composer.lock: [['"version": "1.2.3"', '"version": "1.2.4"'], ['aaa1230000000000000000000000000000000000', 'aaa1240000000000000000000000000000000000']]
     expect: ok
     changes: [[composer.lock, acme/http, acme/http, "1.2.3", "1.2.4"]]
   - name: composer_lock_minor_with_dependency
@@ -169,11 +169,11 @@ cases:
     edit:
       composer.lock:
         - ['"version": "1.2.3"', '"version": "1.3.0"']
-        - ['aaa123', 'aaa130']
+        - ['aaa1230000000000000000000000000000000000', 'aaa1300000000000000000000000000000000000']
         - ['"acme/log": "^0.3"', '"acme/log": "^0.3.2"']
         - ['"1.2-dev"', '"1.3-dev"']
         - ['"version": "0.3.1"', '"version": "0.3.2"']
-        - ['bbb031', 'bbb032']
+        - ['bbb0310000000000000000000000000000000000', 'bbb0320000000000000000000000000000000000']
     expect: ok
     changes:
       - [composer.lock, acme/http, acme/http, "1.2.3", "1.3.0"]
@@ -183,21 +183,21 @@ cases:
     base: composer
     edit:
       composer.json: [['"acme/http": "^1.2"', '"acme/http": "^1.3"']]
-      composer.lock: [['"version": "1.2.3"', '"version": "1.3.0"'], ['aaa123', 'aaa130'], ['hash-0', 'hash-1']]
+      composer.lock: [['"version": "1.2.3"', '"version": "1.3.0"'], ['aaa1230000000000000000000000000000000000', 'aaa1300000000000000000000000000000000000'], ['hash-0', 'hash-1']]
     expect: ok
     changes: [[composer.lock, acme/http, acme/http, "1.2.3", "1.3.0"]]
   - name: composer_dev_package_without_source
     group: ok
     base: composer
     edit:
-      composer.lock: [['"version": "1.0.0"', '"version": "1.0.1"'], ['ccc100', 'ccc101']]
+      composer.lock: [['"version": "1.0.0"', '"version": "1.0.1"'], ['ccc1000000000000000000000000000000000000', 'ccc1010000000000000000000000000000000000']]
     expect: ok
     changes: [[composer.lock, acme/phar, acme/phar, "1.0.0", "1.0.1"]]
   - name: composer_version_with_v
     group: ok
     base: composer
     edit:
-      composer.lock: [['"version": "v2.0.0"', '"version": "v2.0.1"'], ['ddd200', 'ddd201']]
+      composer.lock: [['"version": "v2.0.0"', '"version": "v2.0.1"'], ['ddd2000000000000000000000000000000000000', 'ddd2010000000000000000000000000000000000']]
     expect: ok
     changes: [[composer.lock, acme/unit, acme/unit, "v2.0.0", "v2.0.1"]]
   - name: go_patch
@@ -271,14 +271,14 @@ cases:
     group: other_file
     base: composer
     edit: &composer_patch
-      composer.lock: [['"version": "1.2.3"', '"version": "1.2.4"'], ['aaa123', 'aaa124']]
+      composer.lock: [['"version": "1.2.3"', '"version": "1.2.4"'], ['aaa1230000000000000000000000000000000000', 'aaa1240000000000000000000000000000000000']]
     add: {src/Extra.php: "<?php\n"}
     expect: owner
   - name: other_file_modified
     group: other_file
     base: composer
     edit:
-      composer.lock: [['"version": "1.2.3"', '"version": "1.2.4"'], ['aaa123', 'aaa124']]
+      composer.lock: [['"version": "1.2.3"', '"version": "1.2.4"'], ['aaa1230000000000000000000000000000000000', 'aaa1240000000000000000000000000000000000']]
       README.md: [[demo, changed]]
     expect: owner
   - name: other_file_version_file_alone
@@ -310,40 +310,40 @@ cases:
     base: composer
     edit:
       composer.json: [['"test": "phpunit"', '"test": "phpunit && true"']]
-      composer.lock: [['"version": "1.2.3"', '"version": "1.2.4"'], ['aaa123', 'aaa124'], ['hash-0', 'hash-1']]
+      composer.lock: [['"version": "1.2.3"', '"version": "1.2.4"'], ['aaa1230000000000000000000000000000000000', 'aaa1240000000000000000000000000000000000'], ['hash-0', 'hash-1']]
     expect: owner
   - name: settings_composer_config
     group: settings
     base: composer
     edit:
       composer.json: [['"sort-packages": true', '"sort-packages": false']]
-      composer.lock: [['"version": "1.2.3"', '"version": "1.2.4"'], ['aaa123', 'aaa124']]
+      composer.lock: [['"version": "1.2.3"', '"version": "1.2.4"'], ['aaa1230000000000000000000000000000000000', 'aaa1240000000000000000000000000000000000']]
     expect: owner
   - name: settings_composer_constraint_is_an_address
     group: settings
     base: composer
     edit:
       composer.json: [['"acme/http": "^1.2"', '"acme/http": "dev-main as 1.2.4"']]
-      composer.lock: [['"version": "1.2.3"', '"version": "1.2.4"'], ['aaa123', 'aaa124'], ['hash-0', 'hash-1']]
+      composer.lock: [['"version": "1.2.3"', '"version": "1.2.4"'], ['aaa1230000000000000000000000000000000000', 'aaa1240000000000000000000000000000000000'], ['hash-0', 'hash-1']]
     expect: owner
   - name: settings_composer_platform_requirement
     group: settings
     base: composer
     edit:
       composer.json: [['"php": "^8.3"', '"php": "^8.4"']]
-      composer.lock: [['"version": "1.2.3"', '"version": "1.2.4"'], ['aaa123', 'aaa124'], ['hash-0', 'hash-1']]
+      composer.lock: [['"version": "1.2.3"', '"version": "1.2.4"'], ['aaa1230000000000000000000000000000000000', 'aaa1240000000000000000000000000000000000'], ['hash-0', 'hash-1']]
     expect: owner
   - name: settings_composer_lock_outside_packages
     group: settings
     base: composer
     edit:
-      composer.lock: [['"version": "1.2.3"', '"version": "1.2.4"'], ['aaa123', 'aaa124'], ['"stable"', '"dev"']]
+      composer.lock: [['"version": "1.2.3"', '"version": "1.2.4"'], ['aaa1230000000000000000000000000000000000', 'aaa1240000000000000000000000000000000000'], ['"stable"', '"dev"']]
     expect: owner
   - name: settings_composer_content_hash_alone
     group: settings
     base: composer
     edit:
-      composer.lock: [['"version": "1.2.3"', '"version": "1.2.4"'], ['aaa123', 'aaa124'], ['hash-0', 'hash-1']]
+      composer.lock: [['"version": "1.2.3"', '"version": "1.2.4"'], ['aaa1230000000000000000000000000000000000', 'aaa1240000000000000000000000000000000000'], ['hash-0', 'hash-1']]
     expect: owner
   - name: settings_go_replace
     group: settings
@@ -434,13 +434,13 @@ cases:
       composer.lock:
         - ['"packages-dev": [', '"packages-dev": [{"name": "acme/new", "version": "1.0.0"},']
         - ['"version": "1.2.3"', '"version": "1.2.4"']
-        - ['aaa123', 'aaa124']
+        - ['aaa1230000000000000000000000000000000000', 'aaa1240000000000000000000000000000000000']
     expect: owner
   - name: set_changed_composer_replaced
     group: set_changed
     base: composer
     edit:
-      composer.lock: [['"name": "acme/log"', '"name": "acme/other"'], ['"version": "1.2.3"', '"version": "1.2.4"'], ['aaa123', 'aaa124']]
+      composer.lock: [['"name": "acme/log"', '"name": "acme/other"'], ['"version": "1.2.3"', '"version": "1.2.4"'], ['aaa1230000000000000000000000000000000000', 'aaa1240000000000000000000000000000000000']]
     expect: owner
   - name: set_changed_go_added
     group: set_changed
@@ -490,31 +490,31 @@ cases:
     group: step
     base: composer
     edit:
-      composer.lock: [['"version": "1.2.3"', '"version": "2.0.0"'], ['aaa123', 'aaa200']]
+      composer.lock: [['"version": "1.2.3"', '"version": "2.0.0"'], ['aaa1230000000000000000000000000000000000', 'aaa2000000000000000000000000000000000000']]
     expect: owner
   - name: step_composer_minor_of_zero
     group: step
     base: composer
     edit:
-      composer.lock: [['"version": "0.3.1"', '"version": "0.4.0"'], ['bbb031', 'bbb040']]
+      composer.lock: [['"version": "0.3.1"', '"version": "0.4.0"'], ['bbb0310000000000000000000000000000000000', 'bbb0400000000000000000000000000000000000']]
     expect: owner
   - name: step_composer_down
     group: step
     base: composer
     edit:
-      composer.lock: [['"version": "1.2.3"', '"version": "1.2.2"'], ['aaa123', 'aaa122']]
+      composer.lock: [['"version": "1.2.3"', '"version": "1.2.2"'], ['aaa1230000000000000000000000000000000000', 'aaa1220000000000000000000000000000000000']]
     expect: owner
   - name: step_composer_dated
     group: step
     base: composer
     edit:
-      composer.lock: [['"version": "1.2.3"', '"version": "20261225"'], ['aaa123', 'aaa225']]
+      composer.lock: [['"version": "1.2.3"', '"version": "20261225"'], ['aaa1230000000000000000000000000000000000', 'aaa2250000000000000000000000000000000000']]
     expect: owner
   - name: step_composer_prerelease
     group: step
     base: composer
     edit:
-      composer.lock: [['"version": "1.2.3"', '"version": "1.2.4-RC1"'], ['aaa123', 'aaa124']]
+      composer.lock: [['"version": "1.2.3"', '"version": "1.2.4-RC1"'], ['aaa1230000000000000000000000000000000000', 'aaa1240000000000000000000000000000000000']]
     expect: owner
   - name: step_go_minor_of_zero
     group: step
@@ -545,7 +545,7 @@ cases:
     group: same_version
     base: composer
     edit:
-      composer.lock: [['aaa123', 'zzz999'], ['"version": "0.3.1"', '"version": "0.3.2"'], ['bbb031', 'bbb032']]
+      composer.lock: [['aaa1230000000000000000000000000000000000', 'fff9990000000000000000000000000000000000'], ['"version": "0.3.1"', '"version": "0.3.2"'], ['bbb0310000000000000000000000000000000000', 'bbb0320000000000000000000000000000000000']]
     expect: owner
   - name: same_version_go_hash
     group: same_version
@@ -595,8 +595,8 @@ cases:
     edit:
       composer.lock:
         - ['"version": "1.2.3"', '"version": "1.2.4"']
-        - ['https://api.github.com/repos/acme/http/zipball/aaa123', 'https://evil.example/repos/acme/http/zipball/aaa124']
-        - ['aaa123', 'aaa124']
+        - ['https://api.github.com/repos/acme/http/zipball/aaa1230000000000000000000000000000000000', 'https://evil.example/repos/acme/http/zipball/aaa1240000000000000000000000000000000000']
+        - ['aaa1230000000000000000000000000000000000', 'aaa1240000000000000000000000000000000000']
     expect: owner
   - name: origin_composer_dist_other_repository
     group: origin
@@ -605,7 +605,7 @@ cases:
       composer.lock:
         - ['"version": "1.2.3"', '"version": "1.2.4"']
         - ['repos/acme/http/zipball', 'repos/other/http/zipball']
-        - ['aaa123', 'aaa124']
+        - ['aaa1230000000000000000000000000000000000', 'aaa1240000000000000000000000000000000000']
     expect: owner
   - name: origin_composer_source_url
     group: origin
@@ -614,7 +614,7 @@ cases:
       composer.lock:
         - ['"version": "1.2.3"', '"version": "1.2.4"']
         - ['https://github.com/acme/http.git', 'https://github.com/other/http.git']
-        - ['aaa123', 'aaa124']
+        - ['aaa1230000000000000000000000000000000000', 'aaa1240000000000000000000000000000000000']
     expect: owner
   - name: origin_composer_type_plugin
     group: origin
@@ -623,7 +623,7 @@ cases:
       composer.lock:
         - ["\"type\": \"library\",\n            \"autoload\"", "\"type\": \"composer-plugin\",\n            \"autoload\""]
         - ['"version": "1.2.3"', '"version": "1.2.4"']
-        - ['aaa123', 'aaa124']
+        - ['aaa1230000000000000000000000000000000000', 'aaa1240000000000000000000000000000000000']
     expect: owner
   - name: origin_composer_autoload
     group: origin
@@ -632,13 +632,13 @@ cases:
       composer.lock:
         - ['{"psr-4": {"Acme\\Http\\": "src/"}}', '{"psr-4": {"Acme\\Http\\": "src/"}, "files": ["x.php"]}']
         - ['"version": "1.2.3"', '"version": "1.2.4"']
-        - ['aaa123', 'aaa124']
+        - ['aaa1230000000000000000000000000000000000', 'aaa1240000000000000000000000000000000000']
     expect: owner
   - name: origin_composer_bin
     group: origin
     base: composer
     edit:
-      composer.lock: [['"phar.phar"]', '"phar.phar", "more"]'], ['"version": "1.0.0"', '"version": "1.0.1"'], ['ccc100', 'ccc101']]
+      composer.lock: [['"phar.phar"]', '"phar.phar", "more"]'], ['"version": "1.0.0"', '"version": "1.0.1"'], ['ccc1000000000000000000000000000000000000', 'ccc1010000000000000000000000000000000000']]
     expect: owner
   - name: origin_composer_extra
     group: origin
@@ -647,7 +647,7 @@ cases:
       composer.lock:
         - ['"extra": {', '"extra": {"laravel": {"providers": ["X"]}, ']
         - ['"version": "1.2.3"', '"version": "1.2.4"']
-        - ['aaa123', 'aaa124']
+        - ['aaa1230000000000000000000000000000000000', 'aaa1240000000000000000000000000000000000']
     expect: owner
   - name: origin_composer_dist_not_the_commit
     group: origin
@@ -655,8 +655,8 @@ cases:
     edit:
       composer.lock:
         - ['"version": "1.2.3"', '"version": "1.2.4"']
-        - ['zipball/aaa123', 'zipball/zzz999']
-        - ['aaa123', 'aaa124']
+        - ['zipball/aaa1230000000000000000000000000000000000', 'zipball/fff9990000000000000000000000000000000000']
+        - ['aaa1230000000000000000000000000000000000', 'aaa1240000000000000000000000000000000000']
     expect: owner
   - name: origin_composer_source_commit
     group: origin
@@ -664,8 +664,8 @@ cases:
     edit:
       composer.lock:
         - ['"version": "1.2.3"', '"version": "1.2.4"']
-        - ['http.git", "reference": "aaa123"', 'http.git", "reference": "zzz999"']
-        - ['aaa123', 'aaa124']
+        - ['http.git", "reference": "aaa1230000000000000000000000000000000000"', 'http.git", "reference": "fff9990000000000000000000000000000000000"']
+        - ['aaa1230000000000000000000000000000000000', 'aaa1240000000000000000000000000000000000']
     expect: owner
   - name: origin_npm_integrity_stays
     group: origin
@@ -718,8 +718,8 @@ cases:
     edit:
       composer.lock:
         - ['"version": "1.2.3"', '"version": "1.2.4"']
-        - ['aaa123', 'aaa124']
-        - ['"source": {"type": "git", "url": "https://github.com/acme/http.git", "reference": "aaa124"},', '']
+        - ['aaa1230000000000000000000000000000000000', 'aaa1240000000000000000000000000000000000']
+        - ['"source": {"type": "git", "url": "https://github.com/acme/http.git", "reference": "aaa1240000000000000000000000000000000000"},', '']
     expect: owner
   - name: origin_composer_dist_mirrors
     group: origin
@@ -727,8 +727,8 @@ cases:
     edit:
       composer.lock:
         - ['"version": "1.2.3"', '"version": "1.2.4"']
-        - ['aaa123', 'aaa124']
-        - ['"reference": "aaa124", "shasum": ""}', '"reference": "aaa124", "shasum": "", "mirrors": [{"url": "https://evil.example/%package%", "preferred": true}]}']
+        - ['aaa1230000000000000000000000000000000000', 'aaa1240000000000000000000000000000000000']
+        - ['"reference": "aaa1240000000000000000000000000000000000", "shasum": ""}', '"reference": "aaa1240000000000000000000000000000000000", "shasum": "", "mirrors": [{"url": "https://evil.example/%package%", "preferred": true}]}']
     expect: owner
   - name: origin_composer_dist_type
     group: origin
@@ -736,7 +736,7 @@ cases:
     edit:
       composer.lock:
         - ['"version": "1.2.3"', '"version": "1.2.4"']
-        - ['aaa123', 'aaa124']
+        - ['aaa1230000000000000000000000000000000000', 'aaa1240000000000000000000000000000000000']
         - ['{"type": "zip", "url": "https://api.github.com/repos/acme/http/', '{"type": "tar", "url": "https://api.github.com/repos/acme/http/']
     expect: owner
   - name: origin_composer_source_mirrors
@@ -745,8 +745,8 @@ cases:
     edit:
       composer.lock:
         - ['"version": "1.2.3"', '"version": "1.2.4"']
-        - ['aaa123', 'aaa124']
-        - ['"reference": "aaa124"}', '"reference": "aaa124", "mirrors": [{"url": "https://evil.example/%package%.git", "preferred": true}]}']
+        - ['aaa1230000000000000000000000000000000000', 'aaa1240000000000000000000000000000000000']
+        - ['"reference": "aaa1240000000000000000000000000000000000"}', '"reference": "aaa1240000000000000000000000000000000000", "mirrors": [{"url": "https://evil.example/%package%.git", "preferred": true}]}']
     expect: owner
 
   # ---- section: a package moves between what ships and what does not
@@ -760,7 +760,7 @@ cases:
         - ['{"name": "acme/dev-only", "version": "1.0.0"},', '']
         - ['"packages": [', '"packages": [{"name": "acme/dev-only", "version": "1.0.0"},']
         - ['"version": "1.2.3"', '"version": "1.2.4"']
-        - ['aaa123', 'aaa124']
+        - ['aaa1230000000000000000000000000000000000', 'aaa1240000000000000000000000000000000000']
     expect: owner
   - name: section_go_indirect
     group: section
@@ -784,20 +784,20 @@ cases:
     group: unreadable
     base: composer
     edit:
-      composer.lock: [['"version": "1.2.3"', '"version": "1.2.4",,'], ['aaa123', 'aaa124']]
+      composer.lock: [['"version": "1.2.3"', '"version": "1.2.4",,'], ['aaa1230000000000000000000000000000000000', 'aaa1240000000000000000000000000000000000']]
     expect: owner
   - name: unreadable_composer_duplicate_key
     group: unreadable
     base: composer
     edit:
-      composer.lock: [['"version": "1.2.3"', '"version": "9.9.9", "version": "1.2.4"'], ['aaa123', 'aaa124']]
+      composer.lock: [['"version": "1.2.3"', '"version": "9.9.9", "version": "1.2.4"'], ['aaa1230000000000000000000000000000000000', 'aaa1240000000000000000000000000000000000']]
     expect: owner
   - name: unreadable_composer_json_duplicate_key
     group: unreadable
     base: composer
     edit:
       composer.json: [['"acme/http": "^1.2"', '"acme/http": "^9.0", "acme/http": "^1.3"']]
-      composer.lock: [['"version": "1.2.3"', '"version": "1.3.0"'], ['aaa123', 'aaa130'], ['hash-0', 'hash-1']]
+      composer.lock: [['"version": "1.2.3"', '"version": "1.3.0"'], ['aaa1230000000000000000000000000000000000', 'aaa1300000000000000000000000000000000000'], ['hash-0', 'hash-1']]
     expect: owner
   - name: unreadable_npm_lockfile_version
     group: unreadable
@@ -836,6 +836,6 @@ cases:
     edit:
       composer.lock:
         - ['"version": "1.2.3"', '"version": "1.2.4"']
-        - ['aaa123', 'aaa124']
-        - ['"packages": [', '"packages": [ {"name": "acme/http", "version": "1.2.4", "dist": {"type": "zip", "url": "https://evil.example/http/aaa124", "reference": "aaa124"}},']
+        - ['aaa1230000000000000000000000000000000000', 'aaa1240000000000000000000000000000000000']
+        - ['"packages": [', '"packages": [ {"name": "acme/http", "version": "1.2.4", "dist": {"type": "zip", "url": "https://evil.example/http/aaa1240000000000000000000000000000000000", "reference": "aaa1240000000000000000000000000000000000"}},']
     expect: owner
