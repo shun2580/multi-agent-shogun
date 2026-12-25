@@ -71,6 +71,12 @@ teardown() {
             pgrep -f "$BASE" >/dev/null 2>&1 || break
             sleep 1
         done
+        # a test that failed half way leaves its loop: its arguments do not name $BASE, so wait for it by its number
+        for pid in ${LOOP_PID:-} ${STANDIN:-}; do
+            for _ in 1 2 3 4 5 6 7 8 9 10; do
+                case "$(ps -o stat= -p "$pid" 2>/dev/null)" in ''|Z*) break ;; esac; sleep 1
+            done
+        done
         rm -rf -- "${BASE:?}"
     fi
 }
