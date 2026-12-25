@@ -121,4 +121,4 @@ products:
     watch:
       - scripts/ci/test.sh
       - tests/page.test.mjs
-    reason: '主な流れの「表示される」までを見るテストも、手で確かめる手順も無い。tests/page.test.mjs はビルドが書き出した HTML に 6 つの節と data/ の字があることを見るが、Projects・Career・Contact のカードや行はブラウザの JavaScript が動くまで透明(components/FadeInSection.tsx と app/globals.css の opacity: 0)で、そこが壊れてもテストは通る。サイトが起動して応答することと見た目も見ていない。表示まで見るテストか手順が main に入ったら見直す'
+    reason: '主な流れの「表示される」までを見るテストも、手で確かめる手順も無い。tests/page.test.mjs はビルドが書き出した HTML に 6 つの節と data/ の字があることを見るが、About・Skills・Projects・Career・Contact の中身はブラウザの JavaScript が動くまで透明(components/FadeInSection.tsx と app/globals.css の opacity: 0)で、その表示の仕組みが壊れてもテスト 8 件は緑のままだった(写しで確かめた)。サイトが起動して応答することと見た目も見ていない。表示まで見るテストか手順が main に入ったら見直す'
