@@ -124,7 +124,7 @@ while args[at].startswith("--"):
 image, command = args[at], args[at + 1:]
 log({"image": image, "network": options["--network"], "name": options.get("--name"), "command": command,
      "workdir": options.get("--workdir"), "proxy": env.get("GOPROXY"), "toolchain": env.get("GOTOOLCHAIN"), "cgo": env.get("CGO_ENABLED"),
-     "goflags": env.get("GOFLAGS")})
+     "goflags": env.get("GOFLAGS"), "gowork": env.get("GOWORK"), "sumdb": env.get("GOSUMDB")})
 fake, _, word = os.environ.get("FAKE", "").partition(":")
 if fake == "crash":
     print("docker: cannot run", file=sys.stderr)
@@ -212,7 +212,7 @@ if command[1] == "version":
 if status == 0 and fake == "no-download" and command[1:3] == ["mod", "download"]:
     base = os.path.join(modcache, "example.com")
     for name in os.listdir(base):
-        if name.startswith(word + "@"):
+        if name == word or name.startswith(word + "@"):
             shutil.rmtree(os.path.join(base, name))
 if status == 0 and build:
     output = command[command.index("-o") + 1]
@@ -822,6 +822,128 @@ with open(sys.argv[1], "w") as handle:
     [ "$(verdict testonly)" = "owner not_declared" ]
 }
 
+# The go:generate lines below each run a tool of a module in a form of its own.
+@test "go: every form in which go:generate may run a module keeps it from class A" {
+    mkdir -p "$P/internal/p/maker"
+    printf 'package main\n\nimport "example.com/gen"\n\nfunc main() { println(gen.Name()) }\n' >"$P/internal/p/maker/main.go"
+    printf 'gen:\n\tgentool -out x.go\n' >"$P/Makefile"
+    printf '#!/bin/sh\ngentool -out x.go\n' >"$P/internal/p/gen.sh"
+    change gen=v1.0.1
+    local form line reason
+    local forms=(
+        $'//go:generate\tgo run example.com/gen/cmd/gentool|build_tool'
+        '//go:generate make gen|cannot_tell'
+        '//go:generate ./gen.sh|cannot_tell'
+        '//go:generate mockgen -destination=m.go example.com/gen Namer|build_tool'
+        '//go:generate go -C maker run .|cannot_tell'
+        '//go:generate go run -tags x ./maker|cannot_tell'
+        '//go:generate go run $MAKER|cannot_tell'
+    )
+    for form in "${forms[@]}"; do
+        line=${form%|*} reason=${form##*|}
+        printf 'package p\n\n%s\n' "$line" >"$P/internal/p/p.go"
+        classify
+        echo "form: $line"
+        [ "$(verdict gen)" = "owner $reason" ]
+    done
+}
+
+@test "go: every command that may run anything is refused in go:generate" {
+    change testonly=v1.0.1
+    local command
+    for command in sh bash dash zsh env make python python3.12 perl ruby node xargs awk ./x.sh; do
+        printf 'package p\n\n//go:generate %s code\n' "$command" >"$P/internal/p/p.go"
+        classify
+        echo "command: $command"
+        [ "$(verdict testonly)" = "owner cannot_tell" ]
+    done
+}
+
+@test "go: a command of a module of a later major version is found by its name without the version" {
+    local version folder
+    for version in v2.0.0 v2.0.1; do
+        folder="$PROXY/example.com/tool/v2/@v"
+        mkdir -p "$folder"
+        python3 -I - "$folder" "$version" <<'PY'
+import json
+import sys
+import zipfile
+
+folder, version = sys.argv[1:3]
+module = "module example.com/tool/v2\n\ngo 1.24\n"
+with open(folder + "/list", "a") as handle:
+    handle.write(version + "\n")
+with open(folder + "/" + version + ".info", "w") as handle:
+    json.dump({"Version": version, "Time": "2026-01-01T00:00:00Z"}, handle)
+with open(folder + "/" + version + ".mod", "w") as handle:
+    handle.write(module)
+with zipfile.ZipFile(folder + "/" + version + ".zip", "w") as archive:
+    for path, text in {"go.mod": module, "main.go": 'package main\n\nfunc main() { println("%s") }\n' % version,
+                       "lib/lib.go": 'package lib\n\nconst Name = "%s"\n' % version}.items():
+        archive.writestr("example.com/tool/v2@%s/%s" % (version, path), text)
+PY
+    done
+    sed -i 's#example.com/winonly v1.0.0#example.com/winonly v1.0.0\n\texample.com/tool/v2 v2.0.0#' "$P/go.mod"
+    printf 'package p\n\nimport (\n\t"testing"\n\n\t"example.com/tool/v2/lib"\n)\n\nfunc TestTool(t *testing.T) { t.Log(lib.Name) }\n' >"$P/internal/p/tool_test.go"
+    printf 'package p\n\n//go:generate tool -out x.go\n' >"$P/internal/p/p.go"
+    change tool/v2=v2.0.1
+    classify
+    [ "$(verdict tool/v2)" = "owner build_tool" ]
+}
+
+@test "go: an import path written with an escape in a tools file cannot be judged" {
+    mkdir -p "$P/internal/tools"
+    printf '//go:build tools\n\npackage tools\n\nimport _ "example.com/g\\x65n/cmd/gentool"\n' >"$P/internal/tools/tools.go"
+    change gen=v1.0.1
+    classify
+    [ "$(verdict gen)" = "owner cannot_tell" ]
+    grep -F '| cannot judge: an import cannot be read' <<<"$output"
+}
+
+@test "go: a lock file declared twice is not declared" {
+    # the second entry ships testonly; reading only the first one would not see it
+    mkdir -p "$P/cmd/y"
+    printf 'package main\n\nimport "example.com/testonly"\n\nfunc main() { println(testonly.Name()) }\n' >"$P/cmd/y/main.go"
+    change testonly=v1.0.1
+    local entry="{\"lock\":\"go.mod\",\"image\":\"$IMAGE\",\"builds\":[{\"goos\":\"linux\",\"goarch\":\"amd64\",\"cgo\":false,\"tags\":[],\"packages\":"
+    DECLARATION="{\"schema\":1,\"locks\":[$entry[\"./cmd/x\"]}]},$entry[\"./cmd/y\"]}]}]}"
+    classify
+    [ "$(verdict testonly)" = "owner not_declared" ]
+}
+
+@test "go: a build whose system or processor is empty is not declared" {
+    change winonly=v1.0.1
+    local goos goarch
+    for goos in '|amd64' 'linux|'; do
+        goarch=${goos#*|} goos=${goos%|*}
+        BUILDS="[{\"goos\":\"$goos\",\"goarch\":\"$goarch\",\"cgo\":false,\"tags\":[],\"packages\":[\"./cmd/x\"]}]"
+        classify
+        [ "$(verdict winonly)" = "owner not_declared" ]
+    done
+}
+
+@test "common: a new release that was not downloaded is not taken as removed" {
+    change testonly=v1.0.1
+    export FAKE=no-download:testonly@v1.0.1
+    classify
+    [ "$(verdict testonly)" = "owner nothing_removed" ]
+}
+
+@test "go: a lock path from the root of the system cannot be judged and nothing there is touched" {
+    change testonly=v1.0.1
+    request
+    # without "..", which the path of a temporary directory may have and which is refused for its own reason
+    local victim
+    victim="$(realpath "$T")/victim"
+    mkdir "$victim"
+    cp "$P/go.mod" "$P/go.sum" "$victim/"
+    edit_request "d['lock'] = d['declaration']['locks'][0]['lock'] = '$victim/go.mod'"
+    judge_request
+    [ "$(verdict testonly)" = "owner cannot_tell" ]
+    grep -F '| cannot judge: the lock file is not a go.mod of the repository' <<<"$output"
+    cmp "$P/go.mod" "$victim/go.mod"
+}
+
 # edit_request <python statements over the dictionary "d">
 edit_request() {
     python3 -I -c 'import json, sys; d = json.load(open(sys.argv[1])); exec(sys.argv[2]); json.dump(d, open(sys.argv[1], "w"))' \
@@ -915,6 +1037,32 @@ go.mod stdlib GO-4 unknown False" ]
     [ -z "$(rows)" ]
     calls '[c["command"][1:] for c in calls if c["command"][0].endswith("/govulncheck")] == [["-format", "json", "-test", "./..."], ["-format", "json", "-scan", "module"]]'
     calls '[c["command"] for c in calls if c["command"][:2] == ["go", "install"]] == [["go", "install", "golang.org/x/vuln/cmd/govulncheck@v1.11.0"]]'
+}
+
+@test "adv: every step of the audit keeps to its own go settings" {
+    # no workspace, no other toolchain, the checksum database, and go.mod left as it is by every step that reads it
+    vuln_output
+    advisories
+    [ "$status" -eq 0 ]
+    calls 'len(calls) == 4 and all(c["gowork"] == "off" and c["toolchain"] == "local" and c["sumdb"] == "sum.golang.org" for c in calls)'
+    calls 'all(c["goflags"] == "-modcacherw -mod=readonly" for c in calls if c["command"][:2] != ["go", "install"])'
+}
+
+@test "adv: an output with a second configuration gives no list" {
+    vuln_output symbol:GO-3:example.com/lib
+    printf '\n{"config":{"protocol_version":"v1.0.0","db":"https://vuln.go.dev","scan_level":"symbol"}}\n' >>"$FAKE_VULN"
+    advisories
+    [ "$status" -eq 1 ]
+    [ ! -e "$T/advisories.json" ]
+}
+
+@test "adv: an output of another major version of the protocol gives no list" {
+    # a later major version may name its findings differently, and they would be read as none
+    vuln_output symbol:GO-3:example.com/lib
+    sed -i 's/"v1.0.0"/"v2.0.0"/; s/"finding"/"vulnerability"/' "$FAKE_VULN"
+    advisories
+    [ "$status" -eq 1 ]
+    [ ! -e "$T/advisories.json" ]
 }
 
 @test "adv: an audit that ends with another status than 0 gives no list" {
