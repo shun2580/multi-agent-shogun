@@ -274,7 +274,8 @@ two_raised() { world 'head["composer.lock"]=lock_of({"http":"1.2.4","log":"1.0.1
   owner not_a_dependency_update
   [ "$(field 'd["applies"] is False and d["packages"] == []')" = true ]
   grep -qx 'applies=false' "$BATS_TEST_TMPDIR/runner/output"
-  [ ! -e "$C/audit-env.txt" ] && [ ! -e "$C/lang-env.txt" ]
+  [ ! -e "$C/audit-env.txt" ]
+  [ ! -e "$C/lang-env.txt" ]
 }
 
 @test "line: a push has no head of a pull request: no line, no output, success" {
@@ -333,6 +334,14 @@ base['composer.lock']=many('1.0.0'); head['composer.lock']=many('1.0.1')"
     [ "$(field 'd["verdict"]')" = owner ]
     [ "$(field 'd["reasons"] in (["controls_failed"], ["bad_answer"])')" = true ]
   done
+}
+
+@test "common: the reasons a script gives stay in the line when its controls did not hold" {
+  world
+  answer 'answer["controls"]={"compare":"not_run","read":"not_run"}; answer["packages"][0].update({"class":"owner","reason":"not_declared","published":None,"emptied":0})'
+  classify
+  owner not_declared
+  [ "$(field 'd["reasons"]')" = '["controls_failed", "not_declared"]' ]
 }
 
 @test "common: an answer that does not name the same packages as the request is owner" {
@@ -433,7 +442,8 @@ for path in ("scripts/ci/dependency-class.sh", "scripts/ci/check-lock-only.sh", 
   owner other_file
   [ ! -e "$C/mark" ]
   # nothing after the form was run either
-  [ ! -e "$C/audit-env.txt" ] && [ ! -e "$C/lang-env.txt" ]
+  [ ! -e "$C/audit-env.txt" ]
+  [ ! -e "$C/lang-env.txt" ]
 }
 
 @test "common: a line of the verdict that a build or an audit prints is not counted" {
@@ -671,7 +681,8 @@ PY
     classify
     echo "$code: $change"
     owner "$code"
-    [ ! -e "$C/audit-env.txt" ] && [ ! -e "$C/lang-env.txt" ]
+    [ ! -e "$C/audit-env.txt" ]
+    [ ! -e "$C/lang-env.txt" ]
     [ "$(field 'd["packages"] == []')" = true ]
   done <<'EOF'
 other_file|head["src/a.php"]="<?php\n"

@@ -74,11 +74,12 @@ CODE = re.compile(r"[a-z][a-z0-9_]{0,39}")
 
 
 class Owner(Exception):
-    """The verdict is "owner" for this reason."""
+    """The verdict is "owner" for this reason (and for those in also)."""
 
-    def __init__(self, code):
+    def __init__(self, code, also=()):
         super().__init__(code)
         self.code = code
+        self.also = list(also)
 
 
 def say(text):
@@ -355,7 +356,11 @@ def classify(run, here, base, head, lock, declaration, packages, number):
     except (OSError, ValueError, KeyError, TypeError, UnicodeDecodeError, RecursionError):
         raise Owner("bad_answer")
     if type(controls) is not dict or not {"compare", "read"} <= set(controls) or any(v != "ok" for v in controls.values()):
-        raise Owner("controls_failed")
+        given = rows if type(rows) is list else []
+        raise Owner("controls_failed", [
+            row["reason"] for row in given
+            if type(row) is dict and type(row.get("reason")) is str and CODE.fullmatch(row["reason"])
+        ])
     if type(rows) is not list or len(rows) != len(packages):
         raise Owner("answer_mismatch")
     by_key = {}
@@ -450,7 +455,7 @@ def main(here, base, head, output):
         try:
             judge(Run(work, seconds), here, base, head, line)
         except Owner as error:
-            line["reasons"].append(error.code)
+            line["reasons"] += [error.code, *error.also]
         except Exception as error:  # whatever goes wrong, the owner decides
             say("the judgement did not finish (%s)" % type(error).__name__)
             line["reasons"].append("tool_failed")
