@@ -17,7 +17,7 @@ The template is `templates/factory-product/repo/.github/dependabot.yml`.
 
 Security updates are not governed by `groups` or `schedule`. They arrive as one pull request per package when an advisory is published.
 
-**Decided by the owner on 2026-12-25, not built yet.** Version updates of language packages (Composer, npm, Go modules) stop, product by product, once the owner has confirmed that security updates are on for that product. Version updates of GitHub Actions and Docker continue. time-slot-reservation-api stops them in the contract that adds its main-flow test, after that confirmation. On 2026-12-25 the owner confirmed that security updates are on for all four products. peak-sim does not stop them for now: the inquiry into why no security update pull request arrived for the three December vulnerability fixes (#53, #73, #92) found that stopping version updates would leave some fixes without any pull request. Stopping them there needs the owner's word again. Until a product's `dependabot.yml` is changed, the table above describes what happens.
+**Decided by the owner on 2026-12-25, not built yet.** Version updates of language packages (Composer, npm, Go modules) stop, product by product, once the owner has confirmed that security updates are on for that product. Version updates of GitHub Actions and Docker continue. time-slot-reservation-api stopped those of its Go modules in the contract that added its main-flow test (merged on 2026-12-25). On 2026-12-25 the owner confirmed that security updates are on for all four products. peak-sim does not stop them for now: the inquiry into why no security update pull request arrived for the three December vulnerability fixes (#53, #73, #92) found that stopping version updates would leave some fixes without any pull request. Stopping them there needs the owner's word again. Until a product's `dependabot.yml` is changed, the table above describes what happens.
 
 ## 2. Procedure
 
@@ -72,7 +72,7 @@ Not core components: an image that only the development compose file or the test
 
 **A package that only the tests use** is one that what the product ships is not built from and that takes no part in building it. The sorting report names the command that showed it: the modules of the shipped program (`go list -deps` of the main packages for Go, `npm ls <package> --omit=dev` for npm, `packages` versus `packages-dev` of `composer.lock`) and a search for where the code imports it. A compiler, a bundler or a CSS processor is not a test tool although it is a development dependency.
 
-**Section 7.** Updates inside the scope of 7.1 form their own contract and never share one with an update outside it: the first go by the standing approval (7.2), the others need the owner's `approved` on their own contract. Packages that must move together and include one out of scope are all out of scope.
+**Section 7.** Updates inside the scope of 7.1 form their own contract and never share one with an update outside it: the first go by the standing approval (7.2), the others need the owner's `approved` on their own contract. Packages that must move together and include one out of scope are all out of scope. Whether a package stays outside the finished product is decided by the CI; the sorting report only says what it expects, and a different answer of the CI is handed to the owner as in 7.2.
 
 **Security updates.** A security update is not held back for the preparation of another update. It is filed the same day with whatever is ready then, urgent or not. An update is ready when it has been sorted, has passed the trial in the form it is filed in (2.5) and, inside the scope of section 7, is past the wait of 7.3. What is not ready goes in a later contract. A security update that falls into one of the three cases gets its own contract, the same day.
 
@@ -141,6 +141,7 @@ Rules of the form:
 - `stop_when` must contain the line for a part that cannot go in (2.5).
 - `eslint.config.*` and `scripts/ci/**` are in `deny`, never in `allow`. An implementer must not be able to make lint pass by loosening the lint configuration or the checks.
 - The Dependabot pull request is not merged, so it is not the thing to fix: `fixes_pr` stays empty and its number is written in `intent`.
+- For a Go or npm contract inside the scope of section 7, `intent` also names each raised package followed by its new version (`<package> <new version>`, as the lock file writes it): the wait is read there (7.2).
 - Install an exact version (`<package>@<version>`), not a range, so the lock file matches the contract.
 - A `verify: command` criterion always carries either `run:` or both `rerun: false` and `rerun_reason:` (`scripts/ci/rerun-verify.sh --lint-contract` refuses the contract otherwise, and `file-contract` runs that check before filing). C1 is rerun by CI on the head. C2 and C3 are `rerun: false`: the verify job only checks out the head, it does not install packages or set up what `scripts/ci/test.sh` needs, and the answer of the audit changes from day to day with the advisory database. The same commands run on the same head in the required `ci` check (tests) and the `security` check (audit). Once a product has the audit that takes `--base` (section 7, built in the template on 2026-12-25), a green `security` check on a pull request says only that the change adds no advisory: it does not by itself show a criterion such as C3 ("reports nothing"), which then rests on the pasted output. A contract with any `rerun: false` criterion is never judged dark. A dependency contract outside the scope of section 7 is light, so this costs nothing. Inside that scope, the judge accepts such criteria for the category `deps_only` only (section 7).
 
@@ -148,10 +149,10 @@ Rules of the form:
 
 | Update | `class_hint` | Approval |
 | --- | --- | --- |
-| Inside the scope of section 7 | `dark` | Once the standing approval contract of the product carries `approved` (7.5), the contract names it and carries no `approved` label of its own. Until then it carries its own `approved` |
+| Inside the scope of section 7 | `dark` | Once the standing approval contract of the product carries `approved` (7.2), the contract names it and carries no `approved` label of its own. Until then it carries its own `approved` |
 | Everything else | `light` | The owner's `approved` label on the contract |
 
-While section 7 is switched off, an in-scope contract may already say `dark`, so that the dry run of 7.5 judges the same conditions. The hint changes nothing by itself: the pull request still touches CODEOWNERS paths, and the owner approves and merges it as in section 2.
+While section 7 is switched off, an in-scope contract may already say `dark`. The hint changes nothing by itself: the owner approves and merges the pull request as in section 2.
 
 ### 3.2 Change notes in the pull request body
 
@@ -214,7 +215,7 @@ The message to the owner keeps the three lines and the length limit of the repor
 
 - They go through contracts, with criteria C1 to C3 and the `stop_when` lines above.
 - Review and attestation stay required. The `security` checks (dependency audit, lock file check) stay required.
-- They are not dark. The dependency files are on the CODEOWNERS paths. Making them dark is a loosening of a guard and needs the owner's decision. The owner has made that decision for one scope only (section 7); every other product and every manifest file stays as above.
+- They are not dark. The dependency files are on the CODEOWNERS paths. Making them dark is a loosening of a guard and needs the owner's decision. The owner has made that decision for one kind of change only (section 7: fixes of advisories in lock files); every other change, and every product outside its scope, stays as above.
 - A product whose preview is not a required check needs the preview's success as evidence before the owner approves.
 
 ### 4.4 What the request says, by the main-flow value
@@ -230,7 +231,7 @@ Each product of the factory has a main-flow value: whether an automatic test, a 
 - An `auto` value whose watched files changed since it was recorded counts as `manual` until it is read again: give the steps that walk the main flow by hand. If no such steps are written, treat it as `none`.
 - A product with no value, or one that cannot be read (the script answers `missing` or `unreadable`: the field or the entry is not there, the two disagree, either is malformed, or a read failed), is treated as `none`, and the orchestrator is told.
 - Write only what was run. Before the pull request exists, that is the trial of 2.5; do not write that CI succeeded until it has run on the head.
-- Whichever value, the owner approves and merges, until the changes of section 7 are built and switched on. After that, only what section 7 lets through for an `auto` product is merged without the owner.
+- Whichever value, the owner approves and merges, until section 7 is switched on. After that, only what section 7 lets through for an `auto` product is merged without the owner.
 
 Examples of what the owner reads (in plain Japanese, as in a real body):
 
@@ -262,98 +263,168 @@ A product that has no `dependabot.yml` gets one from the template, by a contract
 
 - The reviewer still accepts pull requests whose author is `dependabot[bot]`, and `contract-of-pr.sh` still lets a pull request that is not a contract pass with "nothing to attest". If the owner approves and merges a Dependabot pull request by hand, it goes in without a contract. This is an owner's operation and is accepted. Closing it would need a change to a CI file, which is a contract and an owner's operation.
 
-## 7. Unattended merge of lock-only updates (peak-sim)
+## 7. Unattended merge of fixes of advisories
 
-Decided by the owner on 2026-12-22: the two lock files of peak-sim, patch and minor updates, approved once by a standing contract. **Switched off.** Until it is switched on, the owner approves and merges these pull requests as in sections 2 to 5, including the ones that change these two files; the one difference is the approval of the contract (3.1).
+Decided by the owner on 2026-12-25. **Switched off** until the steps of 7.6 are done. Until then, the owner approves and merges every dependency pull request as in sections 2 to 5; the one difference is the approval of a contract that names a standing approval (3.1).
 
-**Changed by the owner on 2026-12-25, decided and not built yet.** The rest of this section describes what is built today, and it stays in force until each change is built.
+What is merged without the owner: a fix of an advisory that changes only lock files and their version text, where none of the raised packages is part of what the product ships, all of CI passes and the versions have been public for 3 days. Everything else goes to the owner. When in doubt, when something cannot be read and when a tool fails, it goes to the owner.
 
-- Only fixes of advisories are merged unattended, and only for a product whose main-flow check is automatic.
-- **Withdrawn by the owner's later answer on 2026-12-25:** "peak-sim alone comes first" and the allow list of packages confirmed by hand. A general form is being redesigned as a proposal: every product whose main-flow value is automatic, with packages sorted by machine (not shipped, or shipped and really exercised by the tests: unattended when all of CI passes; shipped but not exercised, or undecidable: to the owner). No unattended merge is built from it, and the remaining steps of this section (the contract that removes the two CODEOWNERS lines, the switch, the edit of the standing approval contract) wait for the owner's answer to that proposal.
-- The audit of a pull request fails only on advisories that the base does not have. **Built in the template on 2026-12-25** (`audit-dependencies.sh --base`); a product gets it with its next contract, and no contract is filed for this change alone. Until then the audit of a product is as before. main and the daily run stay red on any advisory, and features can pile up on a vulnerability that is not fixed. While main is red, an unattended merge of tests and documents only can still happen: the judge reads the checks of the head only (`scripts/factory/dark-judge`, `check_S1`), and a green main is required only for a dependency update (`scripts/factory/dark-merge`, `require_green_head`).
-- Version updates of language packages stop (section 1).
-- The switch stays off until the owner says so.
+The rules of this section name no product and no package. What a product ships is declared by the product, and which packages stay outside it is found by a machine.
 
 ### 7.1 What is in scope
 
-| In scope | Out of scope |
-| --- | --- |
-| peak-sim only | Every other product (portforio-v2 deploys to production; factory-lens has no outside packages; time-slot-reservation-api has a `*` line in CODEOWNERS) |
-| `composer.lock` and `fixtures/laravel-app/composer.lock`, and no other file in the same pull request | `composer.json` and every other manifest, `package-lock.json`, images, `github-actions`, language versions, code, tests, documents, exception files of the security checks |
-| Patch and minor | Major, and for `0.x` the second number |
-| Packages that are none of the following | `laravel/framework`, `vlucas/phpdotenv`, and any package for authentication, encryption, a database driver or loading secrets |
-| A contract filed by section 3 | A Dependabot pull request itself (still a notice), and a contract with `after_merge` |
+**Products.** All of these hold. One that does not puts the product out of scope as a whole.
 
-Decided on 2026-12-25, not built yet: the scope narrows to fixes of advisories (a version update is out of scope), and the row "Packages that are none of the following" stays as built. Replacing it with an allow list was withdrawn the same day; how packages are sorted is being redesigned (top of this section).
+| Condition | Read from |
+| --- | --- |
+| The main-flow value is `auto` today (4.4) | `scripts/factory/main_flow.py`; `manual`, `none`, `missing` and `unreadable` are out of scope |
+| The product does not deploy to production | `product_traits` of `scripts/factory/dark-rules.yaml`; a product without a row there is out of scope. A product with a row that is not listed in `products` of the same file is read for dependency updates only: nothing else of it is merged unattended, and a pull request of tests or documents is judged as before |
+| The standing approval contract of the product carries `approved` (7.2) | GitHub |
+| The switch `dependencies.enabled` of `dark-rules.yaml` is on, and there is no stop file | 7.5 |
+
+**Changes.** All of these hold.
+
+- Only lock files and the version text of their version files are changed (`composer.json` and `composer.lock`, `package.json` and `package-lock.json`, `go.mod` and `go.sum`); each file is modified, not added, removed or renamed. The lock files that a standing approval can list are `composer.lock`, `go.mod`, `go.sum` and `package-lock.json`, so a change of `composer.json` or `package.json` needs the owner's own approval.
+- No package is added or removed, none changes its section, and a package whose version stays is the same entry. Every raised package goes up by a patch or minor step (for `0.x` a patch only) between versions written `N.N.N`, and keeps where it comes from, its type, its autoload, bin and install-script marks. A file that cannot be parsed or that writes a key twice is out of scope.
+- **It is a fix of an advisory.** At least one advisory of the base commit is gone, none is added, and every raised package is one that had a gone advisory or one that such a package requires in the lock file of the head (Go: only the former, as `go.mod` and `go.sum` do not say who requires whom). An advisory counts as gone only when every copy of the package has lost it (npm), and it is counted per lock file: one that stays in another lock file does not stop the fix. Advisories that are only in GitHub's list are not counted: what the audit of the product cannot see is not a fix here. For Go the audit runs `govulncheck` twice, the usual scan and a scan of the modules (the usual one can miss a module that only a test file of the same package imports), and joins the pairs; only the usual scan decides whether a pair fails the check, and a scan that cannot be run or read fails the audit. Both sides are audited this way. The module scan starts from a throwaway package, made in a copy of the repository, that imports with a blank name every outside package which the packages and tests of the product import directly (the usual scan runs on a copy without it). Every outside module of `go list -test -deps` has to be in the list of modules of that scan, or the audit fails; a product that imports no outside package passes this step with no pair.
+- **Every raised package is outside the finished product** (class A, below). One package of another class puts the whole pull request out of scope.
+
+A version update that fixes no advisory is never merged unattended.
+
+**Class A.** The CI job `dependency-class` decides it (`scripts/ci/dependency-class.sh` and, per language, `scripts/ci/dependency-class/`). What a product ships is declared in `.github/dependency-class.json` of the base branch (an owner path); without a declaration, or with one that cannot be read, the answer is `owner`. A package is class A when taking all candidates away at once leaves the finished product the same and the build of the product does not read them. The base side is used: the new versions are never installed and never run, only the text of their lock and version files is read. In the npm entry of the declaration, `build`, `ship` and `build_id_file` are paths relative to the directory of the lock file, and `ship` is removed before every build.
+
+| Language | Class A when | Goes to the owner, for example |
+| --- | --- | --- |
+| Composer | the package is in a lock that ships nothing, or is a development package of a lock that ships without them; with the files of the candidates emptied, the product builds again with no network and its files are the same; no file of a candidate was read while building | a shipped package, a plugin, a lock that ships all its packages |
+| Go | `go list -deps` of the declared builds names it on neither side; no tool use; the executables built with the pull request's `go.mod` and without the module's source are bit for bit the same as those of the base | a module in an executable, a `tool` or `go:generate` tool, a module imported for its side effect by a file that is not a test, a module whose path is written in a file other than `.go`, `go.mod`, `go.sum` and `.md` |
+| npm | the unchanged build reads no file of the package; with the changed packages moved out of `node_modules`, the product builds again and the output is the same | a package with an install script, a server that runs after delivery, an output that differs between two builds, a CSS-only package, a build that goes on although a package is missing |
+
+Each run also shows that its own measurement works (a file the build must read is seen as read; a difference is seen as a difference). A control that does not hold, or a check that removes no file, makes the answer `owner`.
+
+The answer of the job is one line of its log. The job is green also when the answer is `owner`, so that the owner can still approve and merge. The reasons are written as codes in that line; when a control of the measurement did not hold, the codes of the packages are kept and `controls_failed` is added, so that they can be looked at later (7.7).
+
+For npm there is no code `shipped`: a package that is part of the finished product shows as `read_while_building` or `output_differs`.
 
 ### 7.2 Approval
 
-A standing approval contract for the product states the scope of 7.1 and the fixed text of the criteria. The owner puts `approved` on it once. A dependency contract in scope names it and needs no `approved` of its own. The judge checks that the named contract is open, that the `approved` label was put by the registered approver and has not been removed, and that the criteria of the dependency contract are the same text as the standing one. Removing the label stops every unattended dependency merge of that product.
-
-Decided on 2026-12-25, not built yet: the body of the standing approval contract states the scope of 7.1 as decided on 2026-12-22. The edit to a new scope waits for the owner's answer on the redesigned form (top of this section); until then the contract is left as it is, and the lists the tools read are not widened.
+A standing approval contract for the product states what may be merged without its own approval. The owner puts `approved` on it once. Its text is in [templates/factory-product/standing-approval.md](../../templates/factory-product/standing-approval.md): only the product id and the paths of the lock files differ. A dependency contract in scope names it and needs no `approved` of its own. The judge checks that the named contract is open, that the `approved` label was put by the registered approver and has not been removed, and that the criteria of the dependency contract are the same text as the standing one. Removing the label stops the unattended dependency merges of that product from the next judgement on; one that is already under way may still merge (the table of 7.5).
 
 The dependency contract names the standing contract with `standing_approval: <issue number>` in its yaml, and the standing contract says `standing_for: deps_only`. A contract without the key `standing_approval` is read as before, and a contract with `standing_for` is never the contract of a pull request. Besides the judge, the following read the standing approval, and they read it the same way: the standing contract is an open issue of the same repository with the labels `contract` and `approved` and not `escalated`; `approved` was put by the owner (the registered approver), not through an App, and not removed since; the body was not edited since (the same second does not pass); its yaml is that of the same product; the criteria of the dependency contract are the same text; the dependency contract has no `after_merge`. The cases they share are in `tests/factory/standing_contract_cases.yaml`.
 
 | Where | What it reads in addition |
 | --- | --- |
-| CI check `contract` (`contract-of-pr.sh` of the product template) | Every file of the pull request is modified and is one of the lock files the standing contract allows |
+| CI check `contract` (`contract-of-pr.sh` of the product template) | Every file of the pull request is modified and is one of the lock files the standing contract allows. It also says whether a standing approval is named |
+| CI check `ci` | A standing approval with a verdict other than `auto` from `dependency-class` turns `ci` red |
 | `pr-write ready` | The base of the pull request is the default branch; the approval of the standing contract is before the start of the `contract` check; the dependency contract was last edited before that start; the latest passing review is later than both the approval and that edit |
 | `pr-write recheck` | Nothing: it is the way to have the CI and the review read again |
 | `assign-contract` | The `scope.allow` of the dependency contract is inside that of the standing contract |
+
+For Go and npm the dependency contract's `intent` names each raised package followed by its new version (`<package> <new version>`, the version as the lock file writes it, one for each package): the wait (7.3, D1) is counted from the contract and reads it there. A contract without it is out of scope.
 
 A dependency contract that carries `standing_approval` is outside the check for `tests:` and `no_test_reason:`: its criteria have to be the same text as those of the standing contract, so it cannot add a field of its own. The standing approval contract itself is inside that check.
 
 The `evidence` of a contract in scope does not ask for the URL of the CI run of the head. The judge and the CI attestation read that the required checks `ci` and `security` are green on that head. Adding the URL to the pull request body after the run has passed is an edit of the body that the judge stops on (C3). The body is not edited after a push; see item 25 of `instructions/karo.md`.
 
-A dependency pull request the judge finds out of scope is not handed to the owner as it is: the key is removed from its contract (`pr-write edit-issue-body`), the owner approves that contract, and it goes the normal way (`recheck`, review, attestation, `ready`). Without the key, the contract is inside the check for `tests:` and `no_test_reason:`, so add `no_test_reason:` to each criterion in the same edit.
+**Handing a pull request to the owner.** A dependency pull request the judge or the CI finds out of scope is not handed to the owner as it is: the key `standing_approval` is removed from its contract (`pr-write edit-issue-body`), the owner approves that contract, and it goes the normal way (`recheck`, review, attestation, `ready`). Without the key, the contract is inside the check for `tests:` and `no_test_reason:`, so add `no_test_reason:` to each criterion in the same edit. Note the reason code (7.7).
 
-Removing `approved` from the standing contract stops new CI runs and the factory's tools. It does not undo a check that has already passed: a pull request whose checks are green stays green on GitHub. To stop completely, also close the open dependency pull requests with `scripts/factory/pr-write <id> close <PR number> <note file>`.
+Removing `approved` from the standing contract stops new CI runs, and the factory's tools from their next read of the contract (the table of 7.5). It does not undo a check that has already passed: a pull request whose checks are green stays green on GitHub. To stop completely, also close the open dependency pull requests with `scripts/factory/pr-write <id> close <PR number> <note file>`.
 
 ### 7.3 Gates
 
-All of them hold, or the pull request goes the normal way to the owner.
+All of them hold, or the pull request goes the normal way to the owner. The conditions of the judge that apply to every unattended merge (green required checks on the head, review, attestation, stop file, one at a time and so on) stay; the ones below are for a dependency update. A pull request is read as one only when every file it changes is named `composer.json`, `composer.lock`, `go.mod`, `go.sum`, `package.json` or `package-lock.json`; one that mixes such a file with another file does not pass. A path that the rules give to tests or documents (for example a `composer.json` of test data) keeps that reading whatever its name is, and the gates below do not apply to it.
 
 | Gate | Rule |
 | --- | --- |
-| Wait after publication | 7 days for a version update, 3 days for a security update (the contract names the advisory id). Counted from `published-time` of each raised package in the lock file of the head. A package whose time cannot be read stops the merge |
-| Lock content | Only the two files changed; every raised package is named in the contract's `intent` or required by one that is; no package is added or removed; each step is patch or minor; the host of `dist.url` and `source.url` is the same as before or on the fixed list; no excluded package is raised; no `scripts` or `repositories` field changed |
-| Tests | The required checks pass with no skipped test |
-| Security | The dependency and image checks of `security` pass |
-| AI review | The change notes section of 3.2 is present and its versions match the lock diff. The reviewer reads it and fails the pull request when a change touches a function or a setting the product uses; "cannot decide" does not pass |
-| Rate | One dependency merge per product in 24 hours, so that a red main can be traced to one update |
+| D1 wait | 3 days from publication. Composer: the later of `published-time` of the lock and the time the CI reads from the registry, for each raised package. Go and npm: the later of the creation and the last edit of the dependency contract, whose `intent` names each raised package with its new version. Changing a version edits the contract, so the wait starts again. A time that cannot be read stops the merge |
+| D2 form | The change is of the form of 7.1 (the judge reads it itself, not only from the CI) |
+| D3 change notes | The section of 3.2 is in the body and its versions match the lock diff. The reviewer reads it and fails the pull request when a change touches a function or a setting the product uses; "cannot decide" does not pass |
+| D4 rate | One dependency merge per product in 24 hours, so that a red main can be traced to one update. The same product and lock file have one update at a time |
+| D5 CI line | The newest run of the check `dependency-class` of the CI's app on the head, of the workflow `.github/workflows/ci.yml` for `pull_request`; exactly one line in its log; it compared with the head of the main branch now; the answer is `auto`, every package is class A, and the list of packages is exactly the one the judge makes itself |
+| D6 fix | The fix conditions of 7.1 |
+| D7 main flow | The main-flow value of today is `auto`. The record `config/main_flow_evidence.yaml` is read only when it passes the same check as the rules file: tracked, the same text as in `HEAD`, and no rewrite hidden by a mark of the index; otherwise it is unreadable |
 
-Decided on 2026-12-25, not built yet: the row "Security" changes for pull requests, which fail only on advisories that the base does not have; the main branch and the daily run fail as they do today.
+A raised package comes from the same place as before, and nothing else in the lock or its version file changes than what the new versions bring (the form of 7.1; the judge refuses an unknown key).
 
-### 7.4 After the merge
+### 7.4 A red main branch
 
-- For 24 hours, the `ci` and `security` runs on main from the merge commit on are watched. A failure, or a run that cannot be read, switches the unattended merge off. Switching it on again needs the owner's word. A merge that has had no verdict yet is still looked at after the 24 hours (its commits of those 24 hours).
+While the main branch is red, an unattended dependency merge happens only when the red is one that this update is meant to fix.
+
+| When | The red that is let through | Everything else |
+| --- | --- | --- |
+| Before the merge (`dark-merge`) | Only the checks `security` and the jobs named `dependencies (`… are red, every pair that fails the audit in the line `advisory-pairs:` of their log is in the `before` of the CI line, and nothing is `refused` | Stops the merge |
+| After the merge (watch) | The same reading, and every red pair is in `before` minus `fixed` | Switches the unattended merge off: a fixed advisory that is still red, a newly published one, another red check, or a log that cannot be read |
+
+A product can name lock files in the line `DEVELOPMENT_NOT_FAILING` of its `audit-dependencies.sh` (empty by default): there, an advisory of a development-only package does not fail the audit. It is still listed in `advisory-pairs:`, so a fix of it still counts as a fix.
+
+A product can name directories of test data in the line `UNLOCKED_TEST_DATA` of the same script (empty by default): under them, a `composer.json` or `package.json` with no lock file beside it is not audited. Everything else is audited as before. An entry that is the root, holds `..`, starts with `/` or is empty, that does not exist, or under which nothing is left out fails the audit; the number left out is printed for each directory.
+
+A main branch that is green is not read this way. An unattended merge of tests and documents is not affected by this table: the judge reads the checks of its head only.
+
+### 7.5 After the merge, and how to stop it
+
+- For 24 hours, the `ci` and `security` runs on main from the merge commit on are watched (7.4), and they are looked at once more after the 24 hours have closed (the commits of those 24 hours), however old the merge is by then. A merge is done with only when it was found red and the switch was cut, or was found clean in a look made after the 24 hours.
+- **A merge without a record.** The factory's App can merge a pull request without going through the judge, and GitHub does not stop it (7.8). Every day the watch looks for a pull request merged by the App with no record of a passing judge, cuts the switch when it is not in the ledger, and tells the owner once per pull request. The daily call needs `features.dark_watch` on (`docs/factory/schedule-daily.md`).
 - The ledger records the category `deps_only` and the raised packages with their versions.
-- The first 3 merges of this category in a product are all read by the reader of the samples. After that it joins the normal sampling of one in ten.
+- The first 3 merges of this category in a product are all read by the reader of the samples. After that it joins the normal sampling of one in ten. A finding (`ng`) cuts the switch.
 - To undo an update, one contract reverts it.
 
-Decided on 2026-12-25, not built yet: a run on main that is red only because of advisories that were there before the merge does not switch the unattended merge off. Any other failure, and a run that cannot be read, still do.
+**Starting points.** (1) A pull request of Dependabot for a security update. (2) A red daily `security` run. A morning tool, `advisory-watch`, reads the `advisory-pairs:` line of the newest `security` run on main and tells the coordinator once a day which pairs stay, development packages included; it runs no audit itself. A read that fails is told too, and is never taken as nothing left. The daily runner calls it, and it does nothing until `features.advisory_watch` is on (off by default). Either way the update is filed as a contract as in section 2.
 
-### 7.5 Before it is switched on
+**Stopping.** The ways of stopping do not take effect at the same point. When it is urgent, use the stop file.
 
-The pieces above are built first. Then the judge is confirmed in two parts, which together stand for a dry run on four new pull requests (the owner's decision of 2026-12-23): a recount of four past pull requests of the scope, and one new pull request. The number of disagreements on the new one must be zero.
+| Way of stopping | What it stops | In time until |
+| --- | --- | --- |
+| Add one line to the stop file `.work/dark/STOP` in the base repository (create the directory `.work/dark` if it is not there). **The one for an urgent stop** | Every unattended merge, those of tests and documents included | The merge call: the judge reads the file, and `dark-merge` reads it again as its last look before the call |
+| Set a switch of `scripts/factory/dark-rules.yaml` to `false` and commit: `enabled` or `dependencies.enabled` | `enabled`: every unattended merge. `dependencies.enabled`: the dependency updates only | The last look of `dark-merge` before the merge call. For a dependency merge it reads both switches once more after the checks of the main branch, a read that takes a while |
+| Remove `approved` from the standing contract, edit its body, close it, or label it `escalated` | The dependency merges of that one product | The judge's read of the standing contract. A merge whose judgement has already started may still happen; every later one is stopped |
 
-**The recount.** peak-sim #54, #70, #74 and #95 were judged again as they were before their merge. Apart from the conditions that cannot pass on a merged pull request, it gave 3 disagreements in 2 pull requests: C3 on #54 and on #95 (the body was edited after the CI run), and C4 on #54 (the `contract` check did not exist yet). All three stop a pull request that was merged without harm; none lets through one that should have been stopped. #70 and #74 had no disagreement.
+None of these undoes a check that has already passed: a pull request whose checks are green stays green on GitHub, so to stop completely also close it (7.2). Switching the unattended merge on again after it was cut needs the owner's word.
 
-**The new pull request.** It is filed by the corrected procedure (7.2) with the new form of contract, which names the standing approval contract, and it is judged by the real `dark-judge` while the switch is off. The owner merges it as before.
+### 7.6 Before it is switched on
 
-- Run the judge after the pull request is marked ready for review and before the owner's Approve: a draft is `ng` on P1, and a pull request with a review is `ng` on P3.
-- Write down the expected result before the run. Four conditions cannot pass yet and are expected to be `ng`: the CODEOWNERS paths (F1d), the review that GitHub requests from the code owner of those paths (P2), the dependency switch (G1) and the mergeable state of GitHub (S6, which is not `clean` while the code owner's approval is required). The form of approval (C1) is expected to be `ok`, because the standing approval contract carries `approved` by then.
-- Every other condition is compared with the real result (the review and main after the merge).
-- A stop on any condition outside the expectation written beforehand means: fix the cause and confirm again with the next pull request.
+The order, on the day of the switch:
 
-The order is:
+1. The pieces above are on main, and every test of them passes with none skipped. When those pieces change `config/main_flow_evidence.yaml`, update the `main_flow_check` lines of the registry in the same step: while the two differ, the value of that product is unreadable and D7 does not pass.
+2. The watch switch `features.dark_watch` is on **before** any guard of a product is loosened (it only tightens). Turning it on: first run `scripts/factory/dark-sample audit <project_id>` once for each factory product of the registry (also one that the rules do not name) and resolve what it lists (a finding cuts the switch for tests and documents too), then add the line to `config/settings.yaml` and restart the daily runner so that it runs the script on main (`docs/factory/schedule-daily.md`). Stop `scripts/factory/schedule-guard`, which watches the runner, first and then the runner, and start them again only after both processes are gone: a start while an old one is still alive does nothing for it, and nothing runs in its place once it has ended. A product whose scheduled run was already read on that day is looked at from the next day on.
+3. The past fixes of advisories are judged again with the built tools and agree with the expected result (7.9). Any disagreement: stop and find out why.
+4. The product gets the pieces of the template by one contract: the CI job `dependency-class` and the check in `ci`, the scripts, the declaration, the audit with `--base`, and the removal of the CODEOWNERS lines of its lock files (only those: the lines of the version files stay). A product whose CODEOWNERS gives every file an owner is out of scope until that reading is built (7.7). Version updates of language packages are stopped only where section 1 allows it; this step does not stop them by itself. A pull request that is already open when these pieces reach the product can have a red `ci` until it takes in main; the red never lets one through.
+5. The standing approval contract of the product is filed or rewritten in the new form (7.2), and the owner is asked for `approved`. Do not ask before step 4 is merged: until then the CI of the product reads that contract as an ordinary approved contract.
+6. The switch is turned on by one commit that sets `dependencies.enabled: true` in `scripts/factory/dark-rules.yaml`. It takes effect at the commit, before any push; while the file differs from `HEAD`, every unattended merge is stopped, those of tests and documents too. The line `features.advisory_watch: on` is added to `config/settings.yaml` on the same day (7.5), and the owner is told: the products in scope, what goes without the owner, and how to stop it.
 
-1. The contract that teaches the CI script of the product (taken from the template) to read a standing approval is merged (done: peak-sim #98).
-2. The standing approval contract is filed, and the owner puts `approved` on it. From then on the CI of the product reads this approval even while the switch is off. The two lock lines stay in the CODEOWNERS of peak-sim until step 4, so a pull request that changes a lock file is not merged without the owner's Approve.
-3. The next dependency update is filed with the new form of contract and judged as above, with the switch off.
-4. The owner is asked for the word to switch on, with one page that shows the 3 disagreements of the recount, the result of the new pull request, and the correction of how the standing approval is stopped (7.2: removing `approved` does not undo a check that has passed). With that word, the contract that removes the two CODEOWNERS lines is merged.
-5. The dependency switch is turned on. The first 3 merges after that are all read, and a single finding switches it off.
+From step 4 until the switch is on, an unattended merge cannot happen (the switch is off, and a pull request that names no standing approval needs its own `approved`). The first dependency merge after the switch is compared by hand with the line of the CI and the record of the judge.
 
-Decided on 2026-12-25, not built yet: the switch is not turned on before the changes at the top of this section are built. The contract that removes the two CODEOWNERS lines is on hold until the owner answers on the redesigned form. It no longer carries a stop of version updates: peak-sim keeps them for now (section 1).
+### 7.7 What goes to the owner, and how the scope is widened
 
-Do not ask for `approved` on the standing approval contract before the CI contract is merged. Until then the CI of the product reads that contract as an ordinary approved contract, which would pass a change to any file. The contract that removes the CODEOWNERS lines is not filed before the new pull request has been judged: the guard is not loosened while the unattended merge is still being confirmed.
+Narrower than the owner's words, on purpose:
+
+1. The version files `composer.json` and `package.json` stay owner paths. A fix that needs a wider version constraint goes to the owner.
+2. A product whose CODEOWNERS gives every file an owner is not read with a "last matching line wins" rule. Such a product goes to the owner until that reading is built.
+3. For Go and npm the wait starts from the dependency contract, not from the date of the Dependabot pull request (it waits a little longer).
+4. An npm product whose server code runs after delivery goes to the owner.
+5. An advisory that is only in GitHub's list is not taken as a fix.
+6. Go: a package raised only because the fixed one requires it goes to the owner, as `go.mod` and `go.sum` do not say who requires whom.
+7. Go: a module that a `.go` file other than a `_test.go` file imports with a blank name is taken as a tool and always goes to the owner, also when that file only helps the tests. A version update in which such a module moves with others goes to the owner as a whole.
+8. Go: a repository that holds anything named `go.work` (a file, a link or a directory), at any depth, goes to the owner (`not_declared`): the builds are made with `GOWORK=off`, so a module that a product ships through its workspace would be read as left out.
+9. A lock file over 1 MB is not returned by the read of GitHub that the judge uses, so its pull request goes to the owner.
+10. Composer and npm: when the finished product holds a link whose end, followed to the last step, is not one of the things in the same list of the finished product (left out by the declaration, outside the list or the tree, missing, or an absolute path), every candidate is `cannot_tell` and goes to the owner. A link to a package would keep its text when the package is emptied and would be read as no difference.
+11. Go: the audit of weaknesses looks only at the files that are built for linux/amd64 with no build tag. An advisory of a module that only code behind another operating system or a build tag uses (a test behind one, for example) is not listed.
+
+**When a pull request goes to the owner, the reason code of the CI line or of the judge is noted with the request.** When one of them could have gone without the owner, propose a wider rule then, with the reason code and what it would let through. A wider rule needs the owner's answer.
+
+### 7.8 What stays open
+
+- **The factory's App can merge without the judge.** GitHub does not stop it: what remains are the four required checks and the stops of the development environment. The daily watch (7.5) finds such a merge and tells the owner; it does not prevent it.
+- A tool that a `go:generate` line calls by another name, or a tool that a script calls with a path put together from variables, is not seen: the module can be read as unused.
+- A tool that a file outside the declared builds imports by name (not with a blank name) and calls is not told apart from an unused module: it can be read as outside the finished product.
+- **Removing a manifest does not turn the audit red.** The audit counts the tracked manifests, so a change that removes `composer.json`, `package.json` or `go.mod` passes it, and that place is no longer audited, also when its lock file or `go.sum` stays. The guard is the code owner's review of these files: the owner of a product must not be taken off them in `CODEOWNERS`. The audit of the template is left as it is, so that a removal that is right is not stopped.
+- cgo builds are not judged: a product that declares one goes to the owner.
+- The check of the lock files in the CI of a product and the one of the judge do not refuse exactly the same forms: some small forms are refused by only one of the two. Either refusal keeps the pull request from an unattended merge, and it goes to the owner.
+- A package in class A runs in CI (with read permission and no secret) and on the development machine. A taken-over version of it can fake a test result there; "all of CI passes" is not evidence that it was not.
+- **The Go audit image is pinned by digest in `dependency-class/go-advisories.sh`, and Dependabot does not look at it.** Raise it by hand: keep it at the Go release the product uses, and check it in the monthly review of the version updates.
+
+### 7.9 History (not part of the rules)
+
+- 2026-12-22, decided by the owner: patch and minor updates of the two lock files of one product, approved once by a standing contract, with a fixed list of excluded packages. Built and left switched off. A recount of four past pull requests of that product, judged again as they were before their merge, gave 3 disagreements in 2 pull requests, all on the side of stopping.
+- 2026-12-25, decided by the owner (journal of that day): the scope above replaces it. Only fixes of advisories, every product with an automatic main-flow check that does not deploy to production, packages sorted by machine. The list of excluded packages and the confirmation on new pull requests of that earlier form are not used any more.
+- Rule 7 of 7.7 has happened in one past version update: one tool module among its modules sent the whole pull request to the owner.
+- The past fixes that the new rules are judged against again: twelve pull requests of four products, of which five are expected to go without the owner and seven are out of scope. The count shows how the rules work; it does not measure what they are worth.

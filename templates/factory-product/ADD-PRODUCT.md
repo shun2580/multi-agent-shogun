@@ -245,6 +245,35 @@ comm -23 <( { git ls-files | grep -E "$DEF"; git grep -l '^services:' -- '*.yml'
 - `git grep` の分は、名が自由な compose の file(中に `services:` を持つ YAML)を拾う。compose でない file が出たら、中を見て判じる
 - 照らしは gitignore の読み方を借りる。GitHub の CODEOWNERS の読み方と同じであることは確かめていない。1-6 の後に `GET …/codeowners/errors` が空であることも見る(4-3)
 
+#### 弱点の直しの自動マージ(任意。入れぬ製品は何もせぬ)
+
+lock の版上げで弱点を直す PR のうち、製品に入らない部品だけを上げる物を、持ち主の 1 件ずつの承認なしでマージする仕組み。条件と手順の正本は本陣の `docs/factory/dependency-updates.md` の 7 節。**守りを緩めるので、入れるのは持ち主の決め(6 つの 3)があった範囲だけ。** 対象にできるのは、主な流れの値が `auto` で本番に出ず(`scripts/factory/dark-rules.yaml` の `product_traits` に行がある)、全 file に持ち主のいる形(CODEOWNERS の `*` の行)でない製品。製品ごとに自分で書く物は 3 つ: `.github/dependency-class.json`(下の 1・必須)と、`scripts/ci/audit-dependencies.sh` の 1 行 `DEVELOPMENT_NOT_FAILING`(下の 5)と `UNLOCKED_TEST_DATA`(下の 6)。後の 2 つは既定が空で、要らぬ製品は書かぬ。
+
+1. **完成品の宣言** `.github/dependency-class.json` を書く(`.github/` は持ち主の路。読むのは main の側の物だけ)。無い・壊れている・image の digest が無い時は、全部持ち主へ回る。
+
+   ```json
+   {"schema":1,
+    "products":{"composer":{"image":"composer:2@sha256:<digest>","files":["src","vendor"],"exclude":["vendor/bin/*","*/tests/*"]}},
+    "locks":[
+     {"lock":"composer.lock","ships":"prod"},
+     {"lock":"tests/app/composer.lock","ships":"none"},
+     {"lock":"go.mod","image":"golang:<version>-alpine@sha256:<digest>",
+      "builds":[{"goos":"linux","goarch":"amd64","cgo":false,"tags":[],"packages":["./cmd/x"]}]},
+     {"lock":"package-lock.json","image":"node:<version>-alpine@sha256:<digest>",
+      "build":"npm run build","ship":["dist"],"server_runs":false,"build_id_file":null}]}
+   ```
+
+   - `ships`: `prod` は本番の部品だけが完成品に入る(開発用が候補)・`all` は全部入る(持ち主へ)・`none` はその lock の物は何も入らない
+   - `files` と `exclude` は完成品を成す file(PHP の製品で要る)。`ship` は npm の配る出力の dir(build の前に消されるので、元の file を指さぬ)
+   - npm の `build`・`ship`・`build_id_file` は、その lock のある dir からの相対の路で書く
+   - Go は `cgo` が `false` の build だけを判じる。npm の server のコードが配った後に動く時は `server_runs: true`(持ち主へ)
+2. **常の承認の契約**を [standing-approval.md](standing-approval.md) の字で起票し、持ち主が `approved` を付ける。3 より前に承認を乞わぬ(雛形の CI が入る前は、製品の CI がこの承認を普通の承認として読む)
+3. 雛形の `ci.yml` の `dependency-class` と `ci` の照らし、`scripts/ci/dependency-class*`・`check-lock-only.sh`・`contract-of-pr.sh`・`--base` つきの監査を入れ、**自動にする lock の CODEOWNERS の行だけ**を外す(`composer.json`・`package.json` の行は残す。Go は `go.mod` と `go.sum` の 2 行)。これは 1 本の契約にまとめ、持ち主の承認を経る。これが製品に入った時に既に開いている PR は、main を取り込むまで `ci` が赤になりうる(通す側には倒れない)
+4. 言語の部品の版の更新(`dependabot.yml` の version updates)を止めるかは、本陣の文書の 1 節の定めに従う(安全の更新の有無を持ち主が確かめた製品から)
+5. 試験だけが動かすアプリの lock の開発用の部品の弱点を赤にしたくない製品は、`scripts/ci/audit-dependencies.sh` の製品の 1 行 `DEVELOPMENT_NOT_FAILING=(…)` にその lock の路を並べる(既定は空)。書いた lock では、開発用だけの部品の弱点は検査を落とさない。一覧(`advisory-pairs:`)には出る
+6. 試験のデータとして lock の無い `composer.json`・`package.json` を置く製品は、同じ script の製品の 1 行 `UNLOCKED_TEST_DATA=(…)` にその dir を並べる(既定は空)。名指した dir の下で、lock が横に無い物だけを監査から外す。ルート・`..`・頭の `/`・空・在らぬ dir・外す物が 1 つも無い dir は検査が落ちる
+7. Go の監査の image は digest で固定しており、Dependabot は見ない。製品の Go の版と合わせ、月に 1 度の版の更新の見直しで `scripts/ci/dependency-class/go-advisories.sh` の固定を見る
+
 #### workflow・検査の script・dependabot・例外の file
 
 - `# product:` の注記を一覧にして順に埋める: `git grep -n '# product:' -- .github scripts/ci`
@@ -257,7 +286,7 @@ comm -23 <( { git ls-files | grep -E "$DEF"; git grep -l '^services:' -- '*.yml'
 - Semgrep の image の版を上げる時は、e2e(tests/ を読むこと・植えた素通りが落ちること)をやり直す。`--x-ignore-semgrepignore-files` は Semgrep の内部の旗で、版で変わりうる(書き方は `.github/workflows/README.md` の Notes)
 - lock file は追跡する。image は `name:tag@sha256:<digest>` で固定する
 - 雛形に監査の無い言語の定義を置くと、依存の監査は落ちる作り。監査を `scripts/ci/` に足してから入れる
-- 監査を自分で足した言語(Go など)でも、同じ `--base=<commit>` の形にする(渡された時は土台に無い弱点だけで落とす・渡されぬ時と空の時は 1 つで落とす・片方でも調べられねば落とす)
+- 雛形の監査は Composer・npm・Go(govulncheck)。ほかの言語の監査を自分で足す時も、同じ `--base=<commit>` の形にする(渡された時は土台に無い弱点だけで落とす・渡されぬ時と空の時は 1 つで落とす・片方でも調べられねば落とす)
 - workflow の `secrets.` の参照を足さぬ(repository secrets は 0)
 
 #### 観点表
