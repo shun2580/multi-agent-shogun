@@ -110,6 +110,7 @@ git -C "$HOME/projects/$REPO" config --get core.hooksPath     # 全リポジト�
     approver: "shun2580"                       # 契約の approved が有効になるログイン名(殿)
     app_login: "shun2580-factory-bot[bot]"     # 書き手の App のログイン名。審と ai-review が PR の作成者と照らす
     schedule_read_at: "13:30"                  # 任意。毎日の走り(security.yml の cron)を読む刻(日本時間・引用符つき)
+    # main_flow_check: "none 2026-12-25 0123abcd"  # 読んだ commit ができた後に足す(下の「主な流れの値を書く」)。最初の契約の起票の前に要る
 ```
 
 - `factory: true` は引用符なしで書く。字下げは例のとおり(発行の script と審の道具は決まった形だけを読む)
@@ -145,11 +146,38 @@ python3 -I -c 'import sys, yaml; p = [x for x in yaml.safe_load(open("config/pro
 | 手 | いつ | 中身 |
 | --- | --- | --- |
 | `context/<id>.md` を作る(在れば改める) | 登録簿に足した時 | 型は `context/README.md`。push と承認の扱い・main への反映で公開(配備)されるか・名と公開の扱い・**主な流れを 1 文**(主な流れのテストの対象。1-4) |
+| 主な流れの値を書く(下の節) | 読んだ commit ができた後(新しい repo は 1-4 の commit の後)、**最初の契約の起票の前**。中身のある repo は 1-7 の順 b | 台帳の `main_flow_check` の 1 行と、`config/main_flow_evidence.yaml` の項 |
 | `schedule_expected: true` を足す | **`security.yml` が main に入った後**(新しい repo は 1-6 の後・中身のある repo は雛形の PR のマージの後) | 引用符なし。毎日の走りの `schedule` だけを消す変更を `schedule-watch` が知らせる |
 | ダークの可否 | 無人のマージをさせる時だけ | 欄は登録簿でなく `scripts/factory/dark-rules.yaml` の `product_traits`(`deploy_on_merge`・`required_checks_run_tests`)と `products`。**どちらかに書かねばダークにならぬ**。可は `deploy_on_merge: false` かつ `required_checks_run_tests: true` の組だけ。足すのは 6 つの 3 |
 
 - 登録簿に足してから、`security.yml` が main に届き 3 の 1 行が済むまで、`schedule-watch` はこの製品を読めず、殿へ知らせ(`unreadable`)が出る。読む刻を跨がず通すか、知らせが出ると先に断る
 - 登録簿に足した後、3 の 1 行の前に `setup-reviewer.sh` の据え付けを打たぬ(まだ許していない製品があると止まる。code の読みで、実走はしていない)
+
+#### 主な流れの値を書く(将軍)
+
+製品ごとに、主な流れを何で確かめるかを「自動(`auto`)・手(`manual`)・無し(`none`)」で持つ。値の決め方・古び・根拠の書き方の正本は本陣の `docs/factory-design.md` の「主な流れの確かめ方」。欄と根拠が無い製品は、`file-contract` が新しい契約の起票を拒む。
+
+1. 主な流れを 1 文で書く。製品の使う人が最初にやる事の入り口から結果まで(1-4)。`context/<id>.md` の「主な流れ」と同じ字にする
+2. `config/main_flow_evidence.yaml` の `products:` の下に項を足し、本陣で commit する(この file は git で追う)。新しい製品はテストも手順も無いゆえ `none` で始める
+3. `config/projects.yaml` の製品の項に `main_flow_check` の 1 行を足す。値・日・commit の頭 8 字は、根拠の `value`・`read_at`・`commit` と揃える(食い違うと「読めぬ」で拒まれる)
+
+```yaml
+  my-product:                                   # config/main_flow_evidence.yaml の products: の下
+    value: none
+    read_at: "2026-12-25"                       # 読んだ日(date +%F)
+    commit: "0123456789abcdef0123456789abcdef01234567"   # git -C "$D" rev-parse HEAD の 40 字
+    flow: "使う人の入り口から結果までを 1 文で"
+    watch: []                                   # none は見る file が無い
+    reason: "まだ機能が無く、テストも手順も無い"
+```
+
+```yaml
+    main_flow_check: "none 2026-12-25 01234567" # config/projects.yaml の製品の項。commit は上の 40 字の頭 8 字
+```
+
+- 合格の印: `python3 scripts/factory/main_flow.py <id>`(本陣の repo の根で打つ)が、書いた値(`none` 等)の 1 行を出す。`missing`・`unreadable` は直す
+- 3 の 1 行(殿の `sudo`)より前に書けば、登録簿の写しに一緒に入る。後で値を替えると写しと違うと出るので、殿の `sudo` の行で写しを合わせる
+- 値を上げる時は、根拠を足してから台帳の 1 行を替える。`manual` は `procedure`(手順の file と節・何を打ち何が出れば良いか)を書く。`auto` は、主な流れのテストが入った後、使い捨ての写しをわざと壊してそのテストが落ちる事を確かめ、`tests` と `breaks`(壊した中身・落ちたテスト・落ちた行)を書く。記録が無ければ `auto` にしない
 
 ### 1-4. 雛形を写し、製品に合わせて commit する(将軍)
 
@@ -176,7 +204,7 @@ git -C "$BASE" log -1 --format=%H -- templates/factory-product/repo    # どの�
 - `scripts/ci/test.sh` は、試験の結果を JUnit XML で `test-results/` へ書く(先に `mkdir -p test-results`)。`test-results/` は製品の `.gitignore` に入れる。検査は、`test-results/` の下に git が追う file が 1 つでも在れば(誤って commit した XML は新しい clone でも数えられ、試験が走らずとも件数を満たし得るゆえ)落とす
 - 検査は、skip を除いた試験の数を XML から数え、**1 件以上**を求める。あわせて、**head の試験に飛ばしが 1 つでもあれば落とす**(PR でも main への push でも。base の commit の飛ばしは数えるだけで落とさぬ)。`<skipped>` を持つ testcase(PHPUnit の incomplete・pytest の xfail・`node --test` の todo もこの形)と、`setUpBeforeClass()` で class ごと飛ばした PHPUnit の形(`.php` の file の suite で、`class` が suite の名と同じ testcase が下に無い物。後の class の suite が中へ入れ子になることがある)が当たる。CI で走らせられぬ試験は、試験の中で飛ばさず、`test.sh` の側で走らせる物から外す(`scripts/ci/` は code owner の確認が要る)。**既にある製品へ写す時は、先にその製品の main の飛ばしが 0 であることを確かめる**。PR では base の commit の `test.sh` も別の checkout で走らせて数え、head の数が base より少なければ落ちる。base に `scripts/ci/test.sh` が無い・結果を書かぬ時(初めの PR)は、1 件以上だけを求める
 - したがって、**製品の code を入れる初めの PR には、実際に走る煙試験を 1 本以上入れる**。入れずに出すと `ci` が「no test was executed」か「no result」で赤になる(検査が 0 件を機械で縛る)。煙試験は、製品の最も小さな入口(起動・主な関数の 1 呼び・設定の読み込み等)を 1 つ呼ぶ物でよい。skip した試験は数えず、1 つでも在れば落ちる
-- **最初に動く機能の契約には、主な流れを通すテストを 1 本入れる。** 煙試験(起動などの軽い 1 本)はここまで広げる。「主な流れ」は、製品の使う人が最初にやる事の入り口から結果まで(例: 予約を作って、公開して、取る)を、登録の時に 1 文で書く(置き場は `context/<id>.md`。1-3 の「登録簿の後の手」)。そのテストは `scripts/ci/test.sh` が走らせ、飛ばさぬ。初めの PR に機能がまだ無ければ煙試験で通し、主な流れの 1 本は最初に動く機能の契約で足す
+- **最初に動く機能の契約には、主な流れを通すテストを 1 本入れる。** 煙試験(起動などの軽い 1 本)はここまで広げる。「主な流れ」は、製品の使う人が最初にやる事の入り口から結果まで(例: 予約を作って、公開して、取る)を、登録の時に 1 文で書く(置き場は `context/<id>.md`。1-3 の「登録簿の後の手」)。そのテストは `scripts/ci/test.sh` が走らせ、飛ばさぬ。初めの PR に機能がまだ無ければ煙試験で通し、主な流れの 1 本は最初に動く機能の契約で足す。その 1 本が main に入ったら、壊して落とす確かめをして値を `auto` に上げる(1-3 の「主な流れの値を書く」)
 - 契約の書式の正本は本陣の `docs/factory-design.md` の「契約(issue)の書式」。各基準に `tests:` か `no_test_reason:` のどちらか一方を置き、`tests:` の基準には落ちる事の証し(`fails before the fix` か `fails when broken` の字を含む `evidence:` の項)を添える。`file-contract` が呼ぶ lint が欠けを拒む。作成済みの契約と開いた PR は落ちぬ
 - 試験の道具を決めた後、その道具が JUnit XML を書く旗を `test.sh` に入れる。道具ごとの旗と、試験が 0 件の時の出力の違いは、写した先の `.github/workflows/README.md` の表
 - この検査は PR の時間を、試験の時間のおよそ 2 倍にする(head と base の両方で走る)。`ci` の job の timeout は 40 分
@@ -740,6 +768,7 @@ git -C "$D" push "$LORD" "$C:refs/heads/main"; echo "exit=$?"
 | 内部語の関門 `leak_gate.py` | git の push → 全リポジトリ共通の pre-push | 登録簿の正本の `factory: true` と `path`。登録簿に足すだけで効き、入れ直しは要らない |
 | 登録簿の正本 `config/projects.yaml` | 手で書く(1-3) | credential helper・`worktree.sh`・`assign-contract`・push の止めの hook・関門・`--add-project` |
 | 登録簿の写し(root 持ち) | `--add-project` が置く | `issue-token`・`review-gh`・`review-run` |
+| 主な流れの根拠 `config/main_flow_evidence.yaml` | 手で書く(1-3 の「主な流れの値を書く」)・git で追う | 起票の道具 `file-contract`・毎日の読み `test-duty-watch` |
 
 ## 元に戻す
 

@@ -1118,7 +1118,7 @@ External PRs are reinforcements. Treat with respect.
     - **配り**: PR 1 件につきレビューの task を 1 件、`bash scripts/dispatch.sh gunshi --type=clear_command` で配る(差し戻し後の再レビューも配り直す)。task には project・PR 番号・契約の issue 番号・レビューの回(1〜)を書く。書き手の作業の経緯や足軽の報告は task に写さぬ。`/clear` は軍師の途中の仕事を消すゆえ、軍師の前の task が済んでから配る。
     - **対象**: 作成者がその製品の GitHub App の PR だけ(S-75)。Dependabot の PR に `request-review` を呼ばず、見つけたら軍師の仕分けへ(依存の更新は契約で起票し直し、元の PR を閉じる。`docs/factory/dependency-updates.md`)。人・fork の PR は軍師に読ませず、ライトとして受け入れの判断へ回す。
     - **依存の更新の PR の本文**: 依存の更新の契約の task には「PR の本文に初めから `docs/factory/dependency-updates.md` の 3.2 節の変更点の節を置く」の 1 行を書く。
-    - **依存の更新の契約のまとめ方**: 軍師の仕分けを受ける時・起票を頼む時・依存の契約の task を配る時は、`docs/factory/dependency-updates.md` の 2.4 節(何本にするか)・2.5 節(起票の前の試しと承認の後)を読んで行う(中身はここに写さぬ)。
+    - **依存の更新の契約のまとめ方**: 軍師の仕分けを受ける時・起票を頼む時・依存の契約の task を配る時は、`docs/factory/dependency-updates.md` の 2.4 節(何本にするか)・2.5 節(起票の前の試しと承認の後)を読んで行う(中身はここに写さぬ)。お願いの「確かめ:」の字は、製品の主な流れの値で分ける(項 37)。
     - **可(pass)**: 受け入れの流れ(`docs/factory-design.md` の「AIレビューと受け入れ」)へ進める。
     - **否(fail)**: 書き手の足軽へ差し戻す(上流「Redo Protocol」の redo)。差し戻しは PR 1 件につき 3 回まで(書き手を替えても通して数える。項 3 の再割当ても内数)。**4 回目の否**(=上限を超えた)は差し戻さず、将軍へ上げる。
     - **判断できず(unsure)・対象外**: 差し戻さず、将軍へ上げる。
@@ -1312,3 +1312,7 @@ External PRs are reinforcements. Treat with respect.
     - **数え直し**: 旗を on にした後、compaction 30 回ほどで抜けの数を数え直し、`mandate/improvements/IMP-003.md` に足す(入れる前の数: compaction 132 回のうち 5 回・12-15 以後は 55 回のうち 5 回)。
     - 出典: `docs/factory/reread-guard.md`・`docs/factory-design.md` の「読み直しの前の呼びを拒む hook」・`mandate/decisions_journal.md`(cmd_526)。
 36. **足軽に rm を打たせる task を書かぬ(cmd_510・将軍の決め 2026-12-25)**: 足軽の席には rm の守り(`scripts/pretooluse_ashigaru_rm_guard.sh`・`docs/factory/ashigaru-rm-guard.md`)が在り、enforce に替えれば task が命じた rm も止まる(今は observe で記すだけ)。替わりの道: ① 証しの script が自ら消す ② 残った物は足軽が名を報告し、家老が片づける ③ 作業木の外の物は殿の手。
+37. **主な流れの値(自動・手・無し。殿の決め 2026-12-25・正本は `docs/factory-design.md` の「主な流れの確かめ方」)**: 仕組みの製品は、台帳の `main_flow_check` と `config/main_flow_evidence.yaml` に値と根拠を持つ。
+    - **製品の登録の時**: 「主な流れ」を 1 文で書き、欄と根拠の項を入れる(`templates/factory-product/ADD-PRODUCT.md` の 1-3。新しい製品は `none` で始める)。
+    - **契約の起票を頼む前・下書きを配る前**: その製品に欄と根拠の項があるかを見る。無い・食い違う・形が崩れる時は、先に値を入れる(起票の道具が拒む。止まるのは新しい契約の起票だけ)。`auto` は壊して落ちた記録がある時だけ書く。
+    - **依存の更新のお願いを出す時**: 軍師が仕分けに書いた値で「確かめ:」を書く(`docs/factory/dependency-updates.md` の 4.4。`auto`=CI の結果と主な流れのテストを含む事・`manual`=何を打ち何が出れば良いかの手順・`none`=「動作は未確認」)。どの値でも、自動マージの作りが入ってスイッチが on になるまで、承認とマージは殿の手。

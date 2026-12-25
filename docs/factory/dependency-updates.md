@@ -24,7 +24,7 @@ Security updates are not governed by `groups` or `schedule`. They arrive as one 
 | Step | Who | What |
 | --- | --- | --- |
 | Find | the coordinator, daily | For each product, list the open pull requests whose author is `dependabot[bot]` (a GET only). Do not call `request-review` on them |
-| Sort | the analyst, read only | From the diff of the manifest and lock files (`package.json`, `go.mod`, `composer.json` and their locks; not from the table in the pull request body), list what each update raises. Group packages that must move together (for example `react`, `react-dom` and their type packages). Say for each whether it shares a contract (2.4) and whether it is large (4.1). Read why CI or the preview fails. Write the result as a report for the coordinator |
+| Sort | the analyst, read only | From the diff of the manifest and lock files (`package.json`, `go.mod`, `composer.json` and their locks; not from the table in the pull request body), list what each update raises. Group packages that must move together (for example `react`, `react-dom` and their type packages). Say for each whether it shares a contract (2.4) and whether it is large (4.1). Read the product's main-flow value and write it with what it means for the check (4.4). Read why CI or the preview fails. Write the result as a report for the coordinator |
 | Try | the coordinator arranges it, the analyst confirms | Before filing, build each planned contract in its bundled form on a throwaway copy of `main` and run the checks of the product (2.5) |
 | File | the orchestrator | File the contracts with `file-contract` (section 3), as many as 2.4 says and no more, and only what passed the trial. At the same time close the Dependabot pull request with `scripts/factory/pr-write <id> close <PR number> <note file>`, with one sentence of reason and the contract numbers; the note is added to the end of the pull request body, not written as a comment |
 | Approve | the owner | `approved` on the contract. The request to the owner uses the summary of section 4.2; when the contract holds a large update it is a decision with options |
@@ -199,7 +199,7 @@ For example (the labels are written in Japanese in a real body):
 What changes:  3 updates of <product> in one contract; 1 is large (<a>). Only version lines change.
 Why:           <why now; which are security updates>
 What to watch: <production / guards / personal data / cost: touched or not>
-  - <a> <old> -> <new> (<what it is used for>): <what the owner will notice; "nothing" if so>. Checked: <what was run>. If not installed: <what happens>.
+  - <a> <old> -> <new> (<what it is used for>): <what the owner will notice; "nothing" if so>. Checked: <what was run, written by the main-flow value of the product, 4.4>. If not installed: <what happens>.
   - <b> <old> -> <new> (<used for>): <...>. Checked: <...>. If not installed: <...>.
   - <c> <old> -> <new> (<used for>, security): <...>. Checked: <...>. If not installed: not an option; "install" or an exception with an expiry.
   - <n> more packages only moved with them (listed in the detail). Undo: one contract that reverts this one. To leave one out, say so before approval; the contract is then filed again.
@@ -214,6 +214,29 @@ The message to the owner keeps the three lines and the length limit of the repor
 - Review and attestation stay required. The `security` checks (dependency audit, lock file check) stay required.
 - They are not dark. The dependency files are on the CODEOWNERS paths. Making them dark is a loosening of a guard and needs the owner's decision. The owner has made that decision for one scope only (section 7); every other product and every manifest file stays as above.
 - A product whose preview is not a required check needs the preview's success as evidence before the owner approves.
+
+### 4.4 What the request says, by the main-flow value
+
+Each product of the factory has a main-flow value: whether an automatic test, a hand procedure or nothing confirms its main flow. The value is `main_flow_check` in the product's entry of `config/projects.yaml`, and its basis is in `config/main_flow_evidence.yaml` (the rules are in `docs/factory-design.md`, the section on how the main flow is checked). Whoever sorts an update reads the value that holds today with `python3 scripts/factory/main_flow.py <project_id>` and the steps in the evidence file, and the value decides what the `Checked:` part of 4.2 and the message to the owner say.
+
+| Value | When | What `Checked:` says |
+| --- | --- | --- |
+| `auto` | A test that covers the main flow exists, and breaking a copy on purpose made it fail | The result of CI, and that it includes the main-flow test |
+| `manual` | A hand procedure exists | That it cannot be confirmed automatically, then the steps: what to run and what must appear |
+| `none` | Neither | That the behaviour is not confirmed, in the words 「動作は未確認」 |
+
+- An `auto` value whose watched files changed since it was recorded counts as `manual` until it is read again: give the steps that walk the main flow by hand. If no such steps are written, treat it as `none`.
+- A product with no value, or one that cannot be read (the script answers `missing` or `unreadable`: the field or the entry is not there, the two disagree, either is malformed, or a read failed), is treated as `none`, and the orchestrator is told.
+- Write only what was run. Before the pull request exists, that is the trial of 2.5; do not write that CI succeeded until it has run on the head.
+- Whichever value, the owner approves and merges, until the changes of section 7 are built and switched on. After that, only what section 7 lets through for an `auto` product is merged without the owner.
+
+Examples of what the owner reads (in plain Japanese, as in a real body):
+
+```
+(auto)    確かめ: 自動で確かめました。予約を作って公開して取る流れのテストを含め、CI は成功しました。
+(manual)  確かめ: 自動では確かめられません。手順: 1. docker compose up -d --build --wait を打つ。2. README の「通しの確かめ」を上から順に行う。3. 取消の通知メールが届けば合格です。
+(none)    確かめ: 動作は未確認です。ビルドは成功しました。プレビューの画面を見てからマージしてください。
+```
 
 ## 5. Differences between products
 

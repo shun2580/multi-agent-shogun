@@ -158,6 +158,8 @@ bash scripts/factory/schedule-daily --resume   # 止めの印を戻す(終わっ
 | `ci.yml` の push の走りのうち、終わった最新の 1 件 | 成功でない・1 度も走っていない |
 | その走りの log の `check-test-count: head: N executed (… S skipped) …` の行(古い写しも同じ字)。読むのは step「Check the number of executed tests」を持つ job、無ければ名に test を含む job | 行が無い・N が 0・S が 1 以上 |
 | `scripts/ci/check-test-count.sh` の中身 | 無い・この repo の HEAD の `templates/factory-product/repo/scripts/ci/check-test-count.sh` と違う |
+| 台帳の `main_flow_check` と `config/main_flow_evidence.yaml` の項(手元の 2 file。読むのは `scripts/factory/main_flow.py`。値の定めは `docs/factory-design.md` の「主な流れの確かめ方」) | 欄か項が無い・形が崩れる・2 つが食い違う |
+| 根拠の `watch` の file の、記録した commit と枝の比べ(`watch` が空でない製品につき GET 1 回) | 1 つでも変わった・記録した commit が枝の歴史に無い(`auto` は読み直すまで `manual` と同じ扱い。`manual` の記録の古びも知らせる) |
 
 - 仕組みの製品でない公開の repo(`config/schedule_public_watch.yaml`)は、走りの成否だけを認証なしの GET 1 回で読む(workflow は項の `ci_workflow`、無ければ `ci.yml`)。本数と雛形は見ない。この読みは `schedule_public_watch` の旗に依らない。
 - 読めない時は「読めませんでした」と知らせ、「ない」とは言わない。分かっていた抜けは残す。GitHub は古い走りの log を消すので、長く push の無い製品は「読めませんでした」になる。

@@ -499,6 +499,7 @@ Military strategist style:
 
 ### QC の原則
 - 依存の更新の仕分けと起票の前の試しの確かめは、`docs/factory/dependency-updates.md` の 2 節(Sort・Try の行)と 2.4・2.5・4.1 節を読んで行う(中身はここに写さぬ)。
+- 依存の更新の仕分けでは、製品の主な流れの今効く値(`python3 scripts/factory/main_flow.py <project_id>`)と根拠の file(`config/main_flow_evidence.yaml`)を読み、値と「確かめ:」に書ける字を仕分けの紙に書く(`docs/factory/dependency-updates.md` の 4.4)。script は、`auto` でも `watch` の file が記録の commit から変わっておれば `manual` と出す。`missing`・`unreadable` と出た時は `none` と同じに扱って家老へ知らせる。打っておらぬ確かめを通ったと書かぬ。
 - QC は diff だけでなく**変更意図**（そのcmdが潰そうとした欠陥）を基準に確認する。同一ファイル・同一機能内の変更されなかった経路に同種の欠陥が残っていないかも見る。複数 Part を持つ cmd は、Part 間の成果物を突合してから PASS を出す（原則11）。
 - 足軽報告を鵜呑みにしない。結論に効く主張は自分でコマンドを再実行して確かめる。
   シェルの `grep` 別名は `.gitignore` 対象を飛ばすことがあるため、`/usr/bin/grep -rIn` を使う。

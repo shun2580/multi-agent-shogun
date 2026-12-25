@@ -272,7 +272,59 @@ fixes_pr: []           # 直す対象の PR 番号(必須・正の整数の並�
 - 版を上げるだけの更新のように、壊して落とす試しが合わぬ基準は `tests:` を置かず `no_test_reason:` に理由を書く(依存の更新の見本は `docs/factory/dependency-updates.md` の 3 節)。
 - 形を拒むのは、起票(`file-contract`)と本文の直し(`pr-write edit-issue-body`)が内から呼ぶ契約の lint(`rerun-verify.sh --lint-contract`)だけ。製品の CI の `--check` と `--emit` は見ぬゆえ、作成済みの契約と開いた PR は落ちぬ。
 - 欄の字がその基準を本当に受け持つか・理由がもっともかは機械では分からぬ。審が観点表の C2・C5・C6 で読む。
-- 新しい製品は、最初に動く機能の契約に、主な流れを通すテストを 1 本入れる。「主な流れ」は登録の時に 1 文で書く(手順は `templates/factory-product/ADD-PRODUCT.md` の 1-4)。
+- 新しい製品は、最初に動く機能の契約に、主な流れを通すテストを 1 本入れる。「主な流れ」は登録の時に 1 文で書く(手順は `templates/factory-product/ADD-PRODUCT.md` の 1-4。そのテストで何を確かめられるかの値は下の「主な流れの確かめ方」)。
+
+### 主な流れの確かめ方(自動・手・無し)(2026-12-25)
+
+製品ごとに、主な流れを何で確かめるかを「自動」「手」「無し」の値で持つ。依存の更新の時に、持ち主へのお願いの中身をこの値で分ける(`docs/factory/dependency-updates.md` の 4.4)。値は、仕組みの製品(登録簿の `factory: true`)の項に書く。環境の repo の項は製品でないので対象外。
+
+**台帳の欄**(`config/projects.yaml` の製品の項に 1 行。台帳を読む道具の一部は 1 行ずつ読むゆえ、入れ子にしない):
+
+```yaml
+    main_flow_check: "manual 2026-12-25 806c53ae"   # 値(auto=自動・manual=手・none=無し)、読んだ日、読んだ製品の commit の頭 8 字
+```
+
+**根拠の file**(`config/main_flow_evidence.yaml`。台帳は git で追わぬゆえ、根拠はこの追う file に書き、履歴を残す):
+
+```yaml
+products:
+  my-product:                                   # 製品の id
+    value: auto                                 # auto・manual・none
+    read_at: "2026-12-25"
+    commit: "0123456789abcdef0123456789abcdef01234567"   # 読んだ製品の commit(40 字)
+    flow: "予約を作って、公開して、取る"          # 主な流れの 1 文
+    watch:                                      # 古びを見る file の路(製品の repo の中)
+      - tests/flow/booking_test.go
+    tests:                                      # auto のみ。主な流れを受け持つテストの名の並び
+      - TestBookingFlow
+    breaks:                                     # auto のみ。壊して落ちた記録(1 つ以上)
+      - change: "取消の後に枠を戻す行を消した"   # 壊した中身
+        test: TestBookingFlow                   # 落ちたテスト
+        line: "落ちた行を log のまま貼る"
+```
+
+`manual` は `tests`・`breaks` の代わりに `procedure`(手順の在り処の file と節・何を打ち何が出れば良いか)を、`none` は `reason`(理由)を持つ。台帳の 3 つ(値・日・commit の頭 8 字)は、根拠の file の `value`・`read_at`・`commit` と揃える。食い違うか形が崩れれば「読めぬ」とする。
+
+**値の決め方**:
+
+| 値 | 当たる時 |
+| --- | --- |
+| `auto`(自動) | 主な流れを通すテストがあり、わざと壊して落ちた記録(`breaks`)が 1 つ以上ある。記録が無ければ、テストがあっても `auto` にしない |
+| `manual`(手) | 手で確かめる手順があり、何を打ち何が出れば良いかまで書いてある |
+| `none`(無し) | どちらも無い。理由を書く |
+
+- 壊す試しは使い捨ての写しの上で打ち、製品の main は変えない。
+- **古び**: `watch` の file が、記録した commit と今の main で違えば(記録した commit が main の歴史に無い時も)、知らせを出し、読み直すまで `auto` は `manual` と同じに扱う。`watch` には記録の commit に在る file を書く(無い路は変わりを拾えない)。`watch` を空にできるのは `none` だけ。今効く値は `python3 scripts/factory/main_flow.py <製品の id>` が 1 行で出す。限り: テストの file が同じでも、製品のコードの変化でテストが主な流れを通らなくなる場合は、これでは分からない。
+- **拒む所**: 欄が無い・形が崩れる・根拠の file に項が無い・台帳と根拠が食い違う製品は、起票の道具 `file-contract` が新しい契約を書く前に拒む。止まるのは新しい契約の起票だけで、本文の直し(`pr-write edit-issue-body`)・`assign-contract`・鍵の発行・push・審・照らしは止めない。新しい製品は `none` で始められる。あわせて、毎日の読み(`test-duty-watch`・`docs/factory/schedule-daily.md`)が欄の欠けと古びを知らせる。台帳を手で書くこと自体は止められない。
+
+**移す順**(今の登録を壊さぬ順):
+
+| 順 | する事 | 壊れるか |
+| --- | --- | --- |
+| 1 | 欄を「あってもよい欄」として雛形と手順に足し、毎日の読みと台帳の読み手が欄を読み飛ばせるようにする | 壊れない |
+| 2 | 今の台帳の製品の項に値を書き、根拠の file に項を足す(環境の repo の項は除く) | 道具の働きは同じ。台帳の写し(`/etc` の下)と違うと出るので、殿の手の `sudo` の行が 1 回要る |
+| 3 | 毎日の確かめで、欄の欠けと古びを知らせる | 何も止まらない |
+| 4 | 欄が無い製品の契約の起票を拒む。台帳の見本を書く初期設定の script と登録の手順も同じ版で直す | 2 が済んでいれば壊れない |
 
 `fixes_pr` は起票の道具 `file-contract` が欠け・形の崩れ(正の整数の並びでない・重複・キーの二重・yaml の塊が 1 つでない)・要約の「直す対象」との食い違いを拒み、issue を作らぬ(fail-loud)。本文を後から `pr-write edit-issue-body` で差し替える時も同じ関数 `summary_gate.fixes_problem` で照らす(429a・429f)。製品の repo の issue form(`docs/factory/contract-issue-form.yml` の案)への写しは契約で流す(cmd_429 の外)。
 
