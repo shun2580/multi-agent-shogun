@@ -391,6 +391,7 @@ Narrower than the owner's words, on purpose:
 4. An npm product whose server code runs after delivery goes to the owner.
 5. An advisory that is only in GitHub's list is not taken as a fix.
 6. Go: a package raised only because the fixed one requires it goes to the owner, as `go.mod` and `go.sum` do not say who requires whom.
+7. Go: a module that a `.go` file other than a `_test.go` file imports with a blank name is taken as a tool and always goes to the owner, also when that file only helps the tests. A version update in which such a module moves with others goes to the owner as a whole.
 
 **When a pull request goes to the owner, the reason code of the CI line or of the judge is noted with the request.** When one of them could have gone without the owner, propose a wider rule then, with the reason code and what it would let through. A wider rule needs the owner's answer.
 
@@ -398,6 +399,7 @@ Narrower than the owner's words, on purpose:
 
 - **The factory's App can merge without the judge.** GitHub does not stop it: what remains are the four required checks and the stops of the development environment. The daily watch (7.5) finds such a merge and tells the owner; it does not prevent it.
 - A tool that a `go:generate` line calls by another name, or a tool that a script calls with a path put together from variables, is not seen: the module can be read as unused.
+- A tool that a file outside the declared builds imports by name (not with a blank name) and calls is not told apart from an unused module: it can be read as outside the finished product.
 - cgo builds are not judged: a product that declares one goes to the owner.
 - A package in class A runs in CI (with read permission and no secret) and on the development machine. A taken-over version of it can fake a test result there; "all of CI passes" is not evidence that it was not.
 - **The Go audit image is pinned by digest in `dependency-class/go-advisories.sh`, and Dependabot does not look at it.** Raise it by hand: keep it at the Go release the product uses, and check it in the monthly review of the version updates.
@@ -406,4 +408,5 @@ Narrower than the owner's words, on purpose:
 
 - 2026-12-22, decided by the owner: patch and minor updates of the two lock files of one product, approved once by a standing contract, with a fixed list of excluded packages. Built and left switched off. A recount of four past pull requests of that product, judged again as they were before their merge, gave 3 disagreements in 2 pull requests, all on the side of stopping.
 - 2026-12-25, decided by the owner (journal of that day): the scope above replaces it. Only fixes of advisories, every product with an automatic main-flow check that does not deploy to production, packages sorted by machine. The list of excluded packages and the confirmation on new pull requests of that earlier form are not used any more.
+- Rule 7 of 7.7 has happened in one past version update: one tool module among its modules sent the whole pull request to the owner.
 - The past fixes that the new rules are judged against again: twelve pull requests of four products, of which five are expected to go without the owner and seven are out of scope. The count shows how the rules work; it does not measure what they are worth.
