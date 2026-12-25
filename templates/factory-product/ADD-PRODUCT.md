@@ -268,7 +268,7 @@ lock の版上げで弱点を直す PR のうち、製品に入らない部品�
    - npm の `build`・`ship`・`build_id_file` は、その lock のある dir からの相対の路で書く
    - Go は `cgo` が `false` の build だけを判じる。npm の server のコードが配った後に動く時は `server_runs: true`(持ち主へ)
 2. **常の承認の契約**を [standing-approval.md](standing-approval.md) の字で起票し、持ち主が `approved` を付ける。3 より前に承認を乞わぬ(雛形の CI が入る前は、製品の CI がこの承認を普通の承認として読む)
-3. 雛形の `ci.yml` の `dependency-class` と `ci` の照らし、`scripts/ci/dependency-class*`・`check-lock-only.sh`・`contract-of-pr.sh`・`--base` つきの監査を入れ、**自動にする lock の CODEOWNERS の行だけ**を外す(`composer.json`・`package.json` の行は残す。Go は `go.mod` と `go.sum` の 2 行)。これは 1 本の契約にまとめ、持ち主の承認を経る
+3. 雛形の `ci.yml` の `dependency-class` と `ci` の照らし、`scripts/ci/dependency-class*`・`check-lock-only.sh`・`contract-of-pr.sh`・`--base` つきの監査を入れ、**自動にする lock の CODEOWNERS の行だけ**を外す(`composer.json`・`package.json` の行は残す。Go は `go.mod` と `go.sum` の 2 行)。これは 1 本の契約にまとめ、持ち主の承認を経る。これが製品に入った時に既に開いている PR は、main を取り込むまで `ci` が赤になりうる(通す側には倒れない)
 4. 言語の部品の版の更新(`dependabot.yml` の version updates)を止めるかは、本陣の文書の 1 節の定めに従う(安全の更新の有無を持ち主が確かめた製品から)
 5. 試験だけが動かすアプリの lock の開発用の部品の弱点を赤にしたくない製品は、`scripts/ci/audit-dependencies.sh` の製品の 1 行 `DEVELOPMENT_NOT_FAILING=(…)` にその lock の路を並べる(既定は空)。書いた lock では、開発用だけの部品の弱点は検査を落とさない。一覧(`advisory-pairs:`)には出る
 6. Go の監査の image は digest で固定しており、Dependabot は見ない。製品の Go の版と合わせ、月に 1 度の版の更新の見直しで `scripts/ci/dependency-class/go-advisories.sh` の固定を見る
