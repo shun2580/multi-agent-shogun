@@ -85,6 +85,7 @@ jobs:
     outputs:
       applicable: ${{ steps.find.outputs.applicable }}
       contract: ${{ steps.find.outputs.contract }}
+      standing: ${{ steps.find.outputs.standing }}
     steps:
       - name: Check out the whole history
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -200,10 +201,66 @@ jobs:
           fi
           bash "$script" --check --contract-json "$work/contract.json"
 
+  # Says whether a dependency update can be merged without the owner, as one line of the log that the judge of the
+  # factory reads. The job succeeds also when the answer is "owner": a red job would stop the owner's approval too. It
+  # fails only when the line cannot be written. Nothing here is taken from the pull request but the text of its lock and
+  # version files: every script and the declaration are those of the first parent of the merge commit, the base branch.
+  dependency-class:
+    name: dependency-class
+    runs-on: ubuntu-24.04
+    # The script stops itself after 30 minutes.
+    timeout-minutes: 40
+    permissions:
+      contents: read # check out the repository
+    outputs:
+      verdict: ${{ steps.classify.outputs.verdict }}
+      no_script: ${{ steps.classify.outputs.no_script }}
+    steps:
+      - name: Check out the whole history
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # the base commit and the head of the pull request have to be there
+          persist-credentials: false
+
+      - name: Classify the dependency update
+        id: classify
+        env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          if [ -z "$HEAD_SHA" ]; then
+            echo "::notice::this push has no pull request, so there is no dependency update to classify"
+            exit 0
+          fi
+          if ! base=$(git rev-parse --verify 'HEAD^1^{commit}'); then
+            echo "::error::the first parent of the checked out commit cannot be read" >&2
+            exit 1
+          fi
+          script=scripts/ci/dependency-class.sh
+          if ! entry=$(git ls-tree "$base" -- "$script"); then
+            echo "::error::the tree of the base commit $base cannot be read, so it is not known whether it has $script" >&2
+            exit 1
+          fi
+          if [ -z "$entry" ]; then
+            # The pull request's copy is never used: the base branch has none, so the owner decides.
+            echo "::notice::$script is not at the base commit: the owner decides this update"
+            printf '%s: {"schema":1,"base":"%s","head":"%s","applies":true,"verdict":"owner","reasons":["no_script_at_base"],"packages":[],"advisories":{"before":[],"fixed":[],"added":[]}}\n' \
+              dependency-class "$base" "$HEAD_SHA"
+            printf 'applies=true\nverdict=owner\nno_script=true\n' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          work=$(mktemp -d "$RUNNER_TEMP/base.XXXXXX")
+          paths=(scripts/ci)
+          if [ -n "$(git ls-tree "$base" -- .github/dependency-class.json)" ]; then
+            paths+=(.github/dependency-class.json)
+          fi
+          git archive --format=tar -o "$work.tar" "$base" -- "${paths[@]}"
+          tar -xf "$work.tar" -C "$work"
+          bash "$work/$script" --base="$base" --head="$HEAD_SHA" --github-output "$GITHUB_OUTPUT"
+
   # One stable name for a required status check.
   ci:
     name: ci
-    needs: [test, contract, verify]
+    needs: [test, contract, verify, dependency-class]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -217,3 +274,28 @@ jobs:
           for result in $RESULTS; do
             [ "$result" = success ] || exit 1
           done
+
+      # A standing approval covers an update that needs no look by the owner, and no other. An update that does goes the
+      # usual way: the name of the standing contract is taken out of its contract, and the owner approves it.
+      - name: Require that a standing approval is used only for an update that can go without the owner
+        env:
+          STANDING: ${{ needs.contract.outputs.standing }}
+          VERDICT: ${{ needs.dependency-class.outputs.verdict }}
+          NO_SCRIPT: ${{ needs.dependency-class.outputs.no_script }}
+        run: |
+          case "$STANDING" in
+            false) ;;
+            true)
+              if [ "$VERDICT" != auto ]; then
+                echo "::error::the contract names a standing approval, and this update is not one that can go without the owner (verdict '$VERDICT'): take the name out of the contract and ask the owner to approve it"
+                exit 1
+              fi
+              ;;
+            *)
+              # Empty only while the base branch has neither script: its contract-of-pr.sh does not write the word yet.
+              if [ -n "$STANDING" ] || [ "$NO_SCRIPT" != true ]; then
+                echo "::error::the contract job did not say whether a standing approval is named (standing is '$STANDING')"
+                exit 1
+              fi
+              ;;
+          esac

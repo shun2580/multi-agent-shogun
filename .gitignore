@@ -310,6 +310,7 @@ scripts/seo_qc.sh
 !templates/factory-product/repo/scripts/ci/contract-of-pr.sh
 !tests/factory/product_template_rerun_verify.bats
 !tests/factory/product_template_contract_of_pr.bats
+!tests/factory/product_template_dependency_class.bats
 !tests/factory/product_template_verify_wiring.bats
 !tests/factory/product_template_audit_increase.bats
 !tests/factory/product_template_image_base.bats

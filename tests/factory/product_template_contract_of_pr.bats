@@ -173,8 +173,9 @@ json_field() {
     GITHUB_API_URL="http://127.0.0.1:$PORT" GH_TOKEN="$FAKE_TOKEN" bash "$SCRIPT" --github-output "$WORK/gh_output"
   [ "$status" -eq 0 ]
   [ -z "$output" ]
-  [ "$(wc -l < "$WORK/gh_output")" -eq 2 ]
+  [ "$(wc -l < "$WORK/gh_output")" -eq 3 ]
   [ "$(sed -n 1p "$WORK/gh_output")" = "applicable=true" ]
+  [ "$(sed -n 3p "$WORK/gh_output")" = "standing=false" ]
   run python3 - "$WORK/gh_output" <<'PY'
 import base64
 import json
@@ -713,7 +714,7 @@ assert rows[-2]["path"].endswith("/pulls/7/files") and rows[-1]["path"].endswith
 @test "14c) the scope of the standing contract lists plain paths of lock files only, whatever it was approved with" {
   local allow
   for allow in '["*"]' '["**/composer.lock"]' '["composer.*"]' '["fixtures/*/composer.lock"]' '["composer.lock","src/Kernel.php"]' \
-    '["composer.json"]' '["package-lock.json"]' '["/composer.lock"]' '["a/../composer.lock"]' '["./composer.lock"]' \
+    '["composer.json"]' '["package.json"]' '["yarn.lock"]' '["/composer.lock"]' '["a/../composer.lock"]' '["./composer.lock"]' \
     '["composer.lock/"]' '[1]' '[]' '"composer.lock"'; do
     pair "S['scope']['allow']=$allow; w['issues']['40']['body']=body(S); $(files composer.lock)"
     go
@@ -733,6 +734,50 @@ assert rows[-2]["path"].endswith("/pulls/7/files") and rows[-1]["path"].endswith
   run grep -c '/pulls/7/files.*page=2' "$SRV/requests.jsonl"
   [ "$output" = "1" ]
   pair_ng "$many"'; w["files"]["7"][100]["filename"]="src/Kernel.php"' "not one the standing contract allows"
+}
+
+# gh_output: run the script with --github-output into a new file.
+gh_output() {
+  : > "$WORK/gh_output"
+  run --separate-stderr env -i PATH="$PATH" \
+    GITHUB_EVENT_NAME=pull_request GITHUB_EVENT_PATH="$WORK/event.json" GITHUB_HEAD_REF=ctr-5-thing \
+    GITHUB_REPOSITORY=fake-owner/fake-repo GITHUB_REPOSITORY_OWNER=fake-owner \
+    GITHUB_API_URL="http://127.0.0.1:$PORT" GH_TOKEN="$FAKE_TOKEN" "$@" bash "$SCRIPT" --github-output "$WORK/gh_output"
+}
+
+@test "14e) the lock files of Go and npm can be listed by a standing contract as well" {
+  local lock
+  for lock in go.mod go.sum package-lock.json tools/go.mod web/package-lock.json; do
+    pair "S['scope']['allow']=['$lock']; w['issues']['40']['body']=body(S); $(files "$lock")"
+    go
+    echo "$lock: $status $stderr"
+    [ "$status" -eq 0 ]
+  done
+}
+
+@test "14f) --github-output says whether a standing approval is named" {
+  pair ''
+  gh_output
+  [ "$status" -eq 0 ]
+  [ "$(grep '^standing=' "$WORK/gh_output")" = "standing=true" ]
+  # a contract with its own approval
+  world ''
+  gh_output
+  [ "$status" -eq 0 ]
+  [ "$(grep '^standing=' "$WORK/gh_output")" = "standing=false" ]
+  # nothing to check: a push, and a pull request that is not about a contract
+  gh_output GITHUB_EVENT_NAME=push
+  [ "$status" -eq 0 ]
+  [ "$(grep '^standing=' "$WORK/gh_output")" = "standing=false" ]
+  world 'w["pulls"]["7"]["head"]["ref"]="docs-thing"'
+  gh_output GITHUB_HEAD_REF=docs-thing
+  [ "$status" -eq 0 ]
+  [ "$(grep '^standing=' "$WORK/gh_output")" = "standing=false" ]
+  # a failure writes no word at all
+  pair 'del w["issues"]["40"]'
+  gh_output
+  [ "$status" -eq 1 ]
+  [ ! -s "$WORK/gh_output" ]
 }
 
 @test "15) a standing contract is never the contract of a pull request, approved or not" {
