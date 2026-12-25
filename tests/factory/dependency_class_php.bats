@@ -346,7 +346,7 @@ controls() {
         [ "$status" -eq 0 ]
         [ "$(classes)" = "acme/dev=owner:not_declared" ]
     done
-    ! grep -q '^docker run' "$CALLS"
+    ! grep -q '^docker run' "$CALLS" || false
 }
 
 @test "common: a tool that fails on either step sends the candidates to the owner" {
@@ -392,7 +392,7 @@ controls() {
     classify composer.lock acme/dev acme/tool
     [ "$(classes)" = "acme/dev=A: acme/tool=A:" ]
     grep -q '^installed .*acme/dev=1.0.0' "$CALLS"
-    ! grep -q '1\.0\.1' <(grep '^installed' "$CALLS")
+    ! grep -q '1\.0\.1' <(grep '^installed' "$CALLS") || false
     local runs
     runs=$(grep -c '^docker run' "$CALLS")
     # one install with network, then three builds without it
@@ -400,7 +400,7 @@ controls() {
     [ "$(grep '^docker run' "$CALLS" | grep -c -- ' install .*--no-scripts --no-plugins')" -eq 4 ]
     [ "$(grep '^docker run' "$CALLS" | grep -c -- '--network none .* install .*--no-dev$')" -eq 3 ]
     [ "$(grep '^docker run' "$CALLS" | grep -c -- '--cap-drop ALL --security-opt no-new-privileges')" -eq 4 ]
-    ! grep '^docker run' "$CALLS" | grep -q -e 'docker\.sock' -e GITHUB_
+    ! grep '^docker run' "$CALLS" | grep -q -e 'docker\.sock' -e GITHUB_ || false
     # the tree of the request is left as it was
     [ ! -e "$W/repo/vendor" ]
 }
@@ -409,7 +409,7 @@ controls() {
     FAKE_SAY=1 classify composer.lock acme/dev
     [ "$status" -eq 0 ]
     grep -q '^| dependency-class: ' <<<"$output"
-    ! grep -q -e '^dependency-class:' -e '^::' <<<"$output"
+    ! grep -q -e '^dependency-class:' -e '^::' <<<"$output" || false
 }
 
 @test "common: a product that needs a script or a plugin to be built is the owner's" {
