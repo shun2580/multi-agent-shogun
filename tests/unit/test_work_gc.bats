@@ -863,3 +863,283 @@ assert_store_untouched() { # $1=置き場
   [ ! -e "$W/ignored/gopath/pkg/mod" ]
   [ -f "$W/ignored/a.txt" ]
 }
+
+# safe_delete と置き場の判じの関数だけを読み込み、直に呼ぶ(呼び元の絞りを通さず、関門と順番を押さえる)
+load_delete_funcs() {
+  WORK_REAL="$(realpath -- "$W")"
+  DETAIL="$BATS_TEST_TMPDIR/detail"
+  eval "$(sed -n '/^is_gomod_store()/,/^# 的の dir D/p' "$GC")"
+}
+
+@test "20n) safe_delete 自身: .work の外・symlink・親が symlink の路・.work 自身は、権限を変える前に断る" {
+  local out="$BATS_TEST_TMPDIR/outer/pkg/mod" sub="example.com/m@v1.0.0/src" p
+  mkdir -p "$W/in" "$out/cache/download" "$out/$sub"
+  echo x >"$out/$sub/f"
+  chmod 555 "$out/$sub"
+  ln -s "$out" "$W/link"
+  ln -s "$BATS_TEST_TMPDIR/outer" "$W/in/up"
+  load_delete_funcs
+  is_gomod_store "$out"                          # 偽の置き場は置き場の形ゆえ、許しが先に走れば届く
+  for p in "$out" "$W/link" "$W/in/up/pkg/mod" "$W"; do
+    run safe_delete "$p"
+    [ "$status" -eq 1 ]
+    [ "$(mode_of "$out/$sub")" = 555 ]
+    [ -f "$out/$sub/f" ]
+  done
+  [ -d "$W" ]
+}
+
+@test "20o) 置き場の形を確かめる find が失敗した時は、置き場と見なさず、権限も変えぬ" {
+  # (a) 奥に読めぬ dir が在る=.git を探す find が失敗する
+  local s="$W/cmd5_ashigaru3/gopath/pkg/mod"
+  mkstore "$s"
+  mkdir "$s/example.com/hidden@v1.0.0"
+  lock_store "$s"
+  chmod 111 "$s/example.com/hidden@v1.0.0"
+  run bash "$GC" --apply --cmd 5
+  [ "$status" -eq 1 ]
+  assert_store_untouched "$s"
+  [ "$(mode_of "$s/example.com/hidden@v1.0.0")" = 111 ]
+  chmod 755 "$s/example.com/hidden@v1.0.0"
+
+  # (b) 直下を調べる find だけが失敗する(偽の find で作る。本物では (a) の find も一緒に落ちる)
+  local t="$W/cmd6_ashigaru3/gopath/pkg/mod" shim="$BATS_TEST_TMPDIR/shim"
+  mkstore "$t"
+  lock_store "$t"
+  mkdir -p "$shim"
+  printf '#!/bin/bash\nfor a in "$@"; do [ "$a" = "?*.?*" ] && { : >%q; exit 1; }; done\nexec %q "$@"\n' "$shim/fired" "$(command -v find)" >"$shim/find"
+  chmod +x "$shim/find"
+  PATH="$shim:$PATH" run bash "$GC" --apply --cmd 6
+  [ "$status" -eq 1 ]
+  [ -f "$shim/fired" ]                           # 偽の find が狙いの呼びに当たった
+  assert_store_untouched "$t"
+}
+
+@test "20p) 置き場の device が違うと出る時(別の file system)は、置き場に数えず、許しも付けぬ" {
+  # mount はできぬゆえ、stat の答えだけを偽る(find の -xdev はこの試験では押さえられぬ)
+  local s="$W/d/gopath/pkg/mod"
+  mkstore "$s"
+  lock_store "$s"
+  load_delete_funcs
+  [ "$(find_gomod_stores "$W/d" | tr '\0' '\n')" = "$s" ]        # 偽る前は置き場に数える
+  stat() { if [ "$2" = '%d' ] && [ "${4##*/}" = mod ]; then echo 999999999; else command stat "$@"; fi; }
+  [ -z "$(find_gomod_stores "$W/d" | tr '\0' '\n')" ]
+  # 的が置き場そのものの時: 中の dir の device が置き場の答えと違えば、書きの許しは付けぬ
+  run safe_delete "$s"
+  unset -f stat
+  [ "$status" -eq 2 ]
+  assert_store_untouched "$s"
+}
+
+@test "20q) safe_delete 自身: 空の路と .work の中を指す symlink は断り、解けぬ路は失敗と返し、前の呼びの字を持ち越さぬ" {
+  mkdir -p "$W/keep"
+  echo y >"$W/keep/f"
+  ln -s "$W/keep" "$W/inlink"
+  load_delete_funcs
+  run safe_delete ""
+  [ "$status" -eq 1 ]
+  run safe_delete "$W/inlink"
+  [ "$status" -eq 1 ]
+  [ -L "$W/inlink" ]
+  [ -f "$W/keep/f" ]
+  run safe_delete "$W/no/such/path"
+  [ "$status" -eq 2 ]
+  DETAIL_NOTE="前の呼びの字"
+  safe_delete "" || true
+  [ -z "$DETAIL_NOTE" ]
+}
+
+@test "20r) safe_delete 自身: 消しが成功と言っても物が残れば失敗、物が消えても失敗の終了の値なら失敗" {
+  mkdir -p "$W/a" "$W/b"
+  load_delete_funcs
+  rm() { return 0; }                             # 成功と言うが消さぬ
+  run safe_delete "$W/a"
+  [ "$status" -eq 2 ]
+  rm() { mv -- "${@: -1}" "$BATS_TEST_TMPDIR/moved"; return 1; }   # 路は空くが失敗と言う
+  run safe_delete "$W/b"
+  unset -f rm
+  [ "$status" -eq 2 ]
+  [ ! -e "$W/b" ]
+}
+
+@test "20s) 置き場の形の判じ自身: 名・symlink・cache/download の symlink・点の無い直下の dir は置き場でない" {
+  load_delete_funcs
+  local n
+  for n in ok/pkg/mod name/pkg/modx par/pkgx/mod dl/pkg/mod plain/pkg/mod; do mkstore "$W/$n"; done
+  mv "$W/dl/pkg/mod/cache/download" "$W/dl/elsewhere"
+  ln -s "$W/dl/elsewhere" "$W/dl/pkg/mod/cache/download"
+  mkdir "$W/plain/pkg/mod/results"
+  mkdir -p "$W/link/pkg"
+  ln -s "$W/ok/pkg/mod" "$W/link/pkg/mod"
+  run is_gomod_store "$W/ok/pkg/mod"             # 通る例
+  [ "$status" -eq 0 ]
+  for n in name/pkg/modx par/pkgx/mod link/pkg/mod dl/pkg/mod plain/pkg/mod; do
+    run is_gomod_store "$W/$n"
+    [ "$status" -eq 1 ]
+  done
+}
+
+@test "20t) 許しは dir にだけ・持ち主の書きだけ: 外と hardlink の読み取り専用 file と、残った置き場の mode で見る" {
+  mkgo go1
+  local s="$W/go1/gopath/pkg/mod" shared="$BATS_TEST_TMPDIR/shared"
+  echo x >"$shared"
+  chmod 444 "$shared"
+  touch -d '30 days ago' "$shared"
+  chmod u+w "$s/example.com/m@v1.0.0/pkg"
+  ln "$shared" "$s/example.com/m@v1.0.0/pkg/shared"
+  chmod a-w "$s/example.com/m@v1.0.0/pkg"
+  chmod a-w "$s" "$W/go1/gopath/pkg"             # 置き場の dir 自身は外せず残る
+  run bash "$GC" --apply
+  [ "$status" -ne 0 ]
+  [ "$(mode_of "$s")" = 755 ]
+  [ "$(mode_of "$shared")" = 444 ]
+}
+
+@test "20u) 置き場と一緒に消える物は「残した(内)」に記さぬ" {
+  mkdir -p "$W/go1"
+  local s="$W/go1/gopath/pkg/mod"
+  mkstore "$s"
+  : >"$s/example.com/m@v1.0.0/pkg/vulnerability.db"   # DB 以外も在る dir=単独なら「残した(内)」
+  age "$W/go1" '30 days ago'
+  lock_store "$s"
+  run bash "$GC" --apply
+  [ "$status" -eq 0 ]
+  [ ! -e "$s" ]
+  [ "$(grep -c '残した(内)' "$(latest_tsv)")" -eq 0 ]
+}
+
+@test "20v) 改行の入った名の失敗も、画面は 1 行" {
+  local d="$W/$(printf 'two\nlines')"
+  mkdir -p "$d/holder/vendor"
+  echo x >"$d/holder/vendor/x"
+  age "$d" '30 days ago'
+  chmod a-w "$d/holder/vendor" "$d/holder"
+  run --separate-stderr bash "$GC" --apply
+  [ "$status" -eq 1 ]
+  [ "${#stderr_lines[@]}" -eq 1 ]
+}
+
+@test "20w) 空になった dir を消せぬ時は、画面に 1 行が出る" {
+  mkdir -p "$W/e/node_modules"
+  echo x >"$W/e/node_modules/x"
+  age "$W/e" '30 days ago'
+  chmod 555 "$W"
+  run --separate-stderr bash "$GC" --apply
+  chmod 755 "$W"
+  [ "$status" -eq 0 ]
+  [ -d "$W/e" ]
+  [ "${#stderr_lines[@]}" -eq 1 ]
+  [[ "${stderr_lines[0]}" == *"空になった dir を消せなかった(残す): $W/e"* ]]
+}
+
+@test "20x) 読めぬ所が在って新しい file が無いと言い切れぬ dir は、何も消さず残す" {
+  mkdir -p "$W/u/node_modules" "$W/u/hidden"
+  echo x >"$W/u/node_modules/x"
+  age "$W/u" '30 days ago'
+  chmod 000 "$W/u/hidden"
+  run bash "$GC" --apply
+  chmod 755 "$W/u/hidden"
+  [ "$status" -eq 0 ]
+  [ -f "$W/u/node_modules/x" ]
+  grep -q '走査できず' "$(latest_tsv)"
+}
+
+@test "20y) .work が HOME そのものなら、何も消さず失敗で止まる" {
+  mkold old1
+  HOME="$(realpath -- "$W")" run bash "$GC" --apply
+  [ "$status" -eq 1 ]
+  [ -f "$W/old1/node_modules/pkg/index.js" ]
+}
+
+@test "20z) 固めの置き場が .work の中なら固めず、元を残して失敗と出る" {
+  mkold old1
+  WORK_GC_ARCHIVE_DIR="$W/old1/arch" run bash "$GC" --apply
+  [ "$status" -eq 1 ]
+  [ -f "$W/old1/evidence.txt" ]
+}
+
+# --- 固めの確かめを 1 つずつ(どれか 1 つでも通らねば元を残す) -------------------
+
+@test "4b) .git が file の clone(git の dir が別の所)は、清くても残す" {
+  local origin="$BATS_TEST_TMPDIR/origin_sep.git"
+  git init -q --bare "$origin"
+  git clone -q --separate-git-dir "$BATS_TEST_TMPDIR/sep.git" "$origin" "$W/sep" 2>/dev/null
+  git -C "$W/sep" checkout -q -b main
+  echo hello >"$W/sep/a.txt"
+  git -C "$W/sep" add a.txt
+  git -C "$W/sep" -c commit.gpgsign=false commit -q -m init
+  git -C "$W/sep" push -q -u origin main 2>/dev/null
+  age "$W/sep" '30 days ago'
+  run bash "$GC" --apply
+  [ "$status" -eq 0 ]
+  [ -f "$W/sep/a.txt" ]
+}
+
+@test "10d) clone の中の名の dir は、git が無視しておらねば残す" {
+  mkclone cl
+  echo "local note" >>"$W/cl/a.txt"              # clone は清くない=丸ごとは消さぬ
+  mkdir -p "$W/cl/vendor/own"
+  echo "my work" >"$W/cl/vendor/own/f"
+  age "$W/cl" '30 days ago'
+  run bash "$GC" --apply
+  [ "$status" -eq 0 ]
+  [ -f "$W/cl/vendor/own/f" ]
+}
+
+# 古い dir を固める走りを回し、元が残って失敗と出る事を見る: $1=偽の道具の置き場(空なら本物)
+assert_archive_refused() {
+  WORK_GC_ARCHIVE_DIR="$BATS_TEST_TMPDIR/arch" PATH="${1:+$1:}$PATH" run bash "$GC" --apply
+  [ "$status" -eq 1 ]
+  [ -f "$W/evid/evidence.txt" ]
+  grep -q '固めが通らな' "$(latest_tsv)"
+}
+
+mkevid() {
+  mkdir -p "$W/evid"
+  echo "keep me" >"$W/evid/evidence.txt"
+}
+
+@test "5c) 固める時に読めぬ file が在れば(tar が失敗)、元を残す" {
+  mkevid
+  echo secret >"$W/evid/unreadable"
+  age "$W/evid" '30 days ago'
+  chmod 000 "$W/evid/unreadable"
+  assert_archive_refused ""
+  [ -e "$W/evid/unreadable" ]
+}
+
+@test "5d) 固めた物が zstd -t だけ通らぬ時は、元を残す" {
+  mkevid
+  age "$W/evid" '30 days ago'
+  local stubs="$BATS_TEST_TMPDIR/stubs"
+  mkdir -p "$stubs"
+  printf '#!/bin/bash\nfor a in "$@"; do [ "$a" = "-t" ] && exit 1; done\nexec %q "$@"\n' "$(command -v zstd)" >"$stubs/zstd"
+  chmod +x "$stubs/zstd"
+  assert_archive_refused "$stubs"
+}
+
+@test "5e) 固めた物が zstd として正しくても tar でなければ(tar -tf が失敗)、元を残す" {
+  mkevid
+  age "$W/evid" '30 days ago'
+  local stubs="$BATS_TEST_TMPDIR/stubs"
+  mkdir -p "$stubs"
+  # 作る時(-o が在る)だけ、中身を tar でない字に差し替えて本物の zstd で固める。
+  # 1 ブロック(512 字)に満たぬ字は GNU tar -tf が空の書庫として通すゆえ、2000 字にする
+  printf '#!/bin/bash\nfor a in "$@"; do [ "$a" = "-o" ] && { cat >/dev/null; head -c 2000 /dev/zero | tr "\\0" x | %q "$@"; exit; }; done\nexec %q "$@"\n' \
+    "$(command -v zstd)" "$(command -v zstd)" >"$stubs/zstd"
+  chmod +x "$stubs/zstd"
+  assert_archive_refused "$stubs"
+}
+
+@test "5f) 同じ名の前の固めは、触れず(名も変えず)に別の名で固める" {
+  mkevid
+  age "$W/evid" '30 days ago'
+  local arch="$BATS_TEST_TMPDIR/arch"
+  mkdir -p "$arch"
+  echo "earlier archive" >"$arch/evid.tar.zst"
+  WORK_GC_ARCHIVE_DIR="$arch" run bash "$GC" --apply
+  [ "$status" -eq 0 ]
+  [ ! -e "$W/evid" ]
+  [ "$(cat "$arch/evid.tar.zst")" = "earlier archive" ]
+  [ ! -e "$arch/evid.tar.zst.broken" ]
+}
