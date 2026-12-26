@@ -630,3 +630,236 @@ SH
   zstd -t -q "$arch/dark-old.tar.zst"
   [ ! -e "$W/dark-old" ]
 }
+
+# --- cmd_538: Go の部品置き場(pkg/mod)は置き場ごと消す ------------------------
+# 本物の置き場は使わぬ。形を真似た偽の置き場を BATS_TEST_TMPDIR の下に作る。
+
+# $1=置き場の路(…/pkg/mod)。Go と同じく、置き場・cache・host の dir は書けるまま、部品の中の dir は読み取り専用
+mkstore() {
+  local s="$1"
+  mkdir -p "$s/cache/download/example.com/m/@v" "$s/example.com/m@v1.0.0/src/vendor/dep" "$s/example.com/m@v1.0.0/pkg"
+  echo zip >"$s/cache/download/example.com/m/@v/v1.0.0.zip"
+  echo 'package dep' >"$s/example.com/m@v1.0.0/src/vendor/dep/dep.go"
+  echo 'package p' >"$s/example.com/m@v1.0.0/pkg/p.go"
+}
+lock_store() { find "$1/example.com/m@v1.0.0" -type d -exec chmod a-w {} +; }
+mode_of() { stat -c %a -- "$1"; }
+ro_dep() { printf '%s' "$1/example.com/m@v1.0.0/src/vendor/dep"; }
+# 証拠と読み取り専用の置き場を持つ古い dir: $1=名
+mkgo() {
+  mkdir -p "$W/$1"
+  echo "evidence $1" >"$W/$1/evidence.txt"
+  mkstore "$W/$1/gopath/pkg/mod"
+  age "$W/$1" '30 days ago'
+  lock_store "$W/$1/gopath/pkg/mod"
+}
+assert_store_untouched() { # $1=置き場
+  [ -f "$(ro_dep "$1")/dep.go" ]
+  [ "$(mode_of "$(ro_dep "$1")")" = 555 ]
+  [ "$(mode_of "$1/example.com/m@v1.0.0")" = 555 ]
+}
+
+@test "20) 読み取り専用の偽の置き場が、置き場ごと消える。証拠は残り、記録の file は出来ぬ" {
+  mkgo go1
+  [ "$(mode_of "$(ro_dep "$W/go1/gopath/pkg/mod")")" = 555 ]
+  run bash "$GC" --apply
+  [ "$status" -eq 0 ]
+  [ ! -e "$W/go1/gopath/pkg/mod" ]
+  [ -f "$W/go1/evidence.txt" ]
+  tsv="$(latest_tsv)"
+  grep -q "^$W/go1/gopath/pkg/mod"$'\t'"[1-9][0-9]*"$'\t'"消した"$'\t'"Go の部品置き場" "$tsv"
+  [ "$(grep -c 'vendor' "$tsv")" -eq 0 ]        # 中の vendor は置き場にまとまる
+  [ -z "$(find "$R/logs" -name '*.err.log' -print -quit)" ]
+}
+
+@test "20b) dry-run は置き場ごとの消す予定と大きさ(hardlink を除く)を出し、何も消さず権限も変えぬ" {
+  mkgo go1
+  local s="$W/go1/gopath/pkg/mod"
+  chmod u+w "$s/example.com/m@v1.0.0/pkg"
+  head -c 5000 /dev/zero >"$W/go1/big"
+  ln "$W/go1/big" "$s/example.com/m@v1.0.0/pkg/linked_out"   # 置き場の外にも link が在る=空かぬ
+  chmod a-w "$s/example.com/m@v1.0.0/pkg"
+  age "$W/go1" '30 days ago'
+  run bash "$GC"
+  [ "$status" -eq 0 ]
+  assert_store_untouched "$s"
+  local size
+  size=$(awk -F'\t' -v p="$s" '$1 == p && $3 == "消す予定" { print $2 }' "$(latest_tsv)")
+  [ "$size" -gt 0 ]
+  [ "$size" -lt 5000 ]
+}
+
+@test "20c) _keep の在る dir の置き場は残り、権限も変わらぬ" {
+  mkgo go1
+  : >"$W/go1/_keep"
+  age "$W/go1/_keep" '30 days ago'
+  touch -d '30 days ago' "$W/go1"
+  run bash "$GC" --apply
+  [ "$status" -eq 0 ]
+  assert_store_untouched "$W/go1/gopath/pkg/mod"
+  grep -q '_keep' "$(latest_tsv)"
+}
+
+@test "20d) 進行中の task の本文に名が出る dir の置き場は残り、権限も変わらぬ" {
+  mkgo go_busy
+  printf 'task:\n  status: assigned\n  description: |\n    .work/go_busy/ を使う\n' >"$R/queue/tasks/ashigaru1.yaml"
+  run bash "$GC" --apply
+  [ "$status" -eq 0 ]
+  assert_store_untouched "$W/go_busy/gopath/pkg/mod"
+}
+
+@test "20e) worktree を含む dir の置き場は残り、権限も変わらぬ" {
+  local primary="$BATS_TEST_TMPDIR/primary"
+  git init -q -b main "$primary"
+  git -C "$primary" -c commit.gpgsign=false commit -q --allow-empty -m init
+  mkgo gowt
+  git -C "$primary" worktree add -q "$W/gowt/wt" -b wtbranch
+  age "$W/gowt" '30 days ago'
+  printf 'projects:\n  - id: primary\n    path: "%s"\n' "$primary" >"$R/config/projects.yaml"
+  run bash "$GC" --apply
+  [ "$status" -eq 0 ]
+  [ -d "$W/gowt/wt" ]
+  assert_store_untouched "$W/gowt/gopath/pkg/mod"
+}
+
+@test "20f) 置き場の中の symlink の先(外の file と dir)は消えず、権限も変わらぬ" {
+  local out="$BATS_TEST_TMPDIR/outside"
+  mkdir -p "$out/dir/sub"
+  echo precious >"$out/dir/sub/f"
+  echo precious >"$out/file"
+  chmod 444 "$out/file"
+  chmod 555 "$out/dir/sub" "$out/dir"
+  mkdir -p "$W/go1"
+  mkstore "$W/go1/gopath/pkg/mod"
+  ln -s "$out/dir" "$W/go1/gopath/pkg/mod/example.com/m@v1.0.0/pkg/dirlink"
+  ln -s "$out/file" "$W/go1/gopath/pkg/mod/example.com/m@v1.0.0/pkg/filelink"
+  age "$W/go1" '30 days ago'
+  lock_store "$W/go1/gopath/pkg/mod"
+
+  run bash "$GC" --apply
+  [ "$status" -eq 0 ]
+  [ ! -e "$W/go1/gopath/pkg/mod" ]
+  [ -f "$out/dir/sub/f" ]
+  [ "$(mode_of "$out/dir")" = 555 ]
+  [ "$(mode_of "$out/dir/sub")" = 555 ]
+  [ "$(mode_of "$out/file")" = 444 ]
+}
+
+@test "20g) 置き場そのもの・その親の pkg が symlink の時は、先に触れぬ" {
+  local out="$BATS_TEST_TMPDIR/outside"
+  mkstore "$out/pkg/mod"
+  lock_store "$out/pkg/mod"
+  mkdir -p "$W/go1/gopath/pkg" "$W/go2/gopath"
+  ln -s "$out/pkg/mod" "$W/go1/gopath/pkg/mod"
+  ln -s "$out/pkg" "$W/go2/gopath/pkg"
+  age "$W/go1" '30 days ago'
+  age "$W/go2" '30 days ago'
+  run bash "$GC" --apply
+  [ "$status" -eq 0 ]
+  [ -L "$W/go1/gopath/pkg/mod" ]
+  [ -L "$W/go2/gopath/pkg" ]
+  assert_store_untouched "$out/pkg/mod"
+}
+
+@test "20h) 置き場でない読み取り専用の dir は今までどおり失敗と出て、権限も変わらぬ" {
+  mkdir -p "$W/plain/holder/vendor/dep"
+  echo x >"$W/plain/holder/vendor/dep/x"
+  age "$W/plain" '30 days ago'
+  chmod a-w "$W/plain/holder/vendor/dep" "$W/plain/holder/vendor" "$W/plain/holder"
+  run bash "$GC" --apply
+  [ "$status" -ne 0 ]
+  [ -f "$W/plain/holder/vendor/dep/x" ]
+  [ "$(mode_of "$W/plain/holder")" = 555 ]
+  [ "$(mode_of "$W/plain/holder/vendor")" = 555 ]
+  [ "$(mode_of "$W/plain/holder/vendor/dep")" = 555 ]
+  grep -q "^$W/plain/holder/vendor"$'\t'"[0-9]*"$'\t'"失敗"$'\t' "$(latest_tsv)"
+  grep -q '^# end mode=apply state=incomplete exit=1 fail=1' "$(latest_tsv)"
+}
+
+@test "20i) pkg/mod の名でも形の違う物(cache/download が無い・直下に他の物・中に .git)は巻き込まぬ" {
+  local n s
+  for n in nocache stray hasgit; do
+    s="$W/$n/gopath/pkg/mod"
+    mkdir -p "$W/$n"
+    mkstore "$s"
+    case "$n" in
+      nocache) mv "$s/cache" "$s/cache.d" ;;
+      stray) echo "measured by hand" >"$s/results.txt" ;;
+      hasgit) git init -q "$s/example.com/work" ;;
+    esac
+    age "$W/$n" '30 days ago'
+    lock_store "$s"
+  done
+  run bash "$GC" --apply
+  [ "$status" -ne 0 ]                            # 中の vendor は今までどおり消せず失敗
+  for n in nocache stray hasgit; do
+    assert_store_untouched "$W/$n/gopath/pkg/mod"
+    [ "$(grep -c "Go の部品置き場(pkg/mod を" "$(latest_tsv)")" -eq 0 ]
+  done
+  [ -f "$W/stray/gopath/pkg/mod/results.txt" ]
+}
+
+@test "20j) 画面の失敗は 1 件 1 行で、細かい出力は記録の file に在り、その路が行に出る" {
+  local n
+  for n in f1 f2; do
+    mkdir -p "$W/$n/holder/vendor"
+    for i in 1 2 3 4 5; do echo x >"$W/$n/holder/vendor/file$i"; done
+    age "$W/$n" '30 days ago'
+    chmod a-w "$W/$n/holder/vendor" "$W/$n/holder"
+  done
+  LC_ALL=C run --separate-stderr bash "$GC" --apply
+  [ "$status" -eq 1 ]
+  [ "${#stderr_lines[@]}" -eq 2 ]
+  [[ "$output$stderr" != *"Permission denied"* ]]
+  local detail
+  detail=$(find "$R/logs/work_gc" -name '*.err.log')
+  [ -f "$detail" ]
+  [ "$(grep -c 'Permission denied' "$detail")" -ge 10 ]
+  [[ "${stderr_lines[0]}" == *"消せなかった: $W/f1/holder/vendor(細かい出力: $detail)"* ]]
+  [[ "${stderr_lines[1]}" == *"消せなかった: $W/f2/holder/vendor(細かい出力: $detail)"* ]]
+  [ "$(grep -c $'\t失敗\t' "$(latest_tsv)")" -eq 2 ]
+}
+
+@test "20k) 許しを付けた後に消しが途中で止まれば失敗と出る。置き場の外(親の pkg)の権限は変えぬ" {
+  mkgo go1
+  chmod a-w "$W/go1/gopath/pkg"                  # 置き場の dir 自身を外せぬ
+  run bash "$GC" --apply
+  [ "$status" -ne 0 ]
+  [ -d "$W/go1/gopath/pkg/mod" ]
+  [ "$(mode_of "$W/go1/gopath/pkg")" = 555 ]
+  grep -q "^$W/go1/gopath/pkg/mod"$'\t'"[0-9]*"$'\t'"失敗"$'\t' "$(latest_tsv)"
+  [[ "$output" == *"消せなかった: $W/go1/gopath/pkg/mod(細かい出力: "* ]]
+}
+
+@test "20l) local-scan の古い run と、--cmd の tmp/ の中の置き場も消える" {
+  mkdir -p "$W/local-scan/run.a"
+  mkstore "$W/local-scan/run.a/gopath/pkg/mod"
+  age "$W/local-scan" '30 days ago'
+  lock_store "$W/local-scan/run.a/gopath/pkg/mod"
+  run bash "$GC" --apply
+  [ "$status" -eq 0 ]
+  [ ! -e "$W/local-scan/run.a" ]
+
+  mkstore "$W/cmd5_ashigaru3/tmp/gopath/pkg/mod"
+  lock_store "$W/cmd5_ashigaru3/tmp/gopath/pkg/mod"
+  run bash "$GC" --apply --cmd 5
+  [ "$status" -eq 0 ]
+  [ ! -e "$W/cmd5_ashigaru3/tmp" ]
+}
+
+@test "20m) clone の中の、git が無視しておらぬ置き場は残り、無視しておる置き場は消える" {
+  local n
+  for n in tracked ignored; do
+    mkclone "$n"
+    echo "local note" >>"$W/$n/a.txt"           # clone 自身は清くない=丸ごとは消さぬ
+    mkstore "$W/$n/gopath/pkg/mod"
+    [ "$n" = ignored ] && echo '/gopath/' >>"$W/$n/.git/info/exclude"
+    age "$W/$n" '30 days ago'
+    lock_store "$W/$n/gopath/pkg/mod"
+  done
+  run bash "$GC" --apply
+  [ "$status" -eq 0 ]
+  assert_store_untouched "$W/tracked/gopath/pkg/mod"
+  [ ! -e "$W/ignored/gopath/pkg/mod" ]
+  [ -f "$W/ignored/a.txt" ]
+}
