@@ -61,6 +61,12 @@ red() {
     grep -qF -- "check-guards: $1: NOT OK (" <<<"$output"
 }
 
+# 落ちて、NOT OK の行は名指した例(「組: 名」)と丁度同じ(ほかの例は赤にならぬ)
+only_red() {
+    [ "$status" -eq 1 ]
+    [ "$(grep '^NOT OK: ' <<<"$output" | LC_ALL=C sort)" = "$(printf 'NOT OK: %s\n' "$@" | LC_ALL=C sort)" ]
+}
+
 has_line() { grep -qxF -- "$1" <<<"$output"; }
 
 untripped() {
@@ -68,7 +74,7 @@ untripped() {
     [ ! -s "$TRIPPED" ]
 }
 
-@test "G1) 素の雛形は全部 ok: 4 組とも通り、飛ばしは build する image の 3 つだけ。踏んだ道具は 0、一時の物は残らぬ" {
+@test "G1) 素の雛形は全部 ok: 4 組とも通り、飛ばしは build する image の 4 つと DEVELOPMENT_NOT_FAILING の 1 つだけ。踏んだ道具は 0、一時の物は残らぬ" {
     check
     [ "$status" -eq 0 ]
     ! grep -q '^NOT OK' <<<"$output"
@@ -76,9 +82,10 @@ untripped() {
     for group in "image scan" "audit" "classifier" "standing gate"; do
         grep -qE "^check-guards: $group: ok \([0-9]+ ok, 0 NOT OK, [0-9]+ skipped\)$" <<<"$output"
     done
-    [ "$(grep -c '^skipped: ' <<<"$output")" -eq 3 ]
-    [ "$(grep -c '^skipped: image scan: .*(BUILDS is empty: this product builds no image)$' <<<"$output")" -eq 3 ]
-    tail -n 1 <<<"$output" | grep -qE '^check-guards: [0-9]+ ok, 0 NOT OK, 3 skipped \(not in this product\)$'
+    [ "$(grep -c '^skipped: ' <<<"$output")" -eq 5 ]
+    [ "$(grep -c '^skipped: image scan: .*(BUILDS is empty: this product builds no image)$' <<<"$output")" -eq 4 ]
+    has_line "skipped: audit: an advisory of a package that ships fails without a base in a lock file of DEVELOPMENT_NOT_FAILING (DEVELOPMENT_NOT_FAILING names no Composer or npm lock file)"
+    [ "$(tail -n 1 <<<"$output")" = "check-guards: 78 ok, 0 NOT OK, 5 skipped (not in this product)" ]
     # 末の行の数は、出した例の行の数と同じ
     [ "$(tail -n 1 <<<"$output" | awk '{print $2}')" -eq "$(grep -c '^ok: ' <<<"$output")" ]
     has_line "not tried: classifier: no case of an update with npm (verdict auto or owner)"
@@ -164,6 +171,37 @@ END
     red "audit" "the workflow gives the base on a pull request"
 }
 
+@test "S4) image scan を壊す: workflow が土台に PR 自身を渡す" {
+    change .github/workflows/security.yml "base=\$(git rev-parse --verify 'HEAD^1^{commit}')
+          fi
+          bash scripts/ci/scan-images.sh" "base=\$(git rev-parse --verify 'HEAD^2^{commit}')
+          fi
+          bash scripts/ci/scan-images.sh"
+    check
+    only_red "image scan: the workflow fails a pull request that adds a finding"
+}
+
+@test "A3) audit を壊す: workflow が土台に PR 自身を渡す" {
+    change .github/workflows/security.yml "base=\$(git rev-parse --verify 'HEAD^1^{commit}')
+          fi
+          bash scripts/ci/audit-dependencies.sh" "base=\$(git rev-parse --verify 'HEAD^2^{commit}')
+          fi
+          bash scripts/ci/audit-dependencies.sh"
+    check
+    only_red "audit: the workflow fails a pull request that adds an advisory"
+}
+
+@test "A4) audit を壊す: 土台の無い走りで、開発用を赤にしない lock の本番の部品の弱点を通す" {
+    printf '{"name": "made/app"}\n' >"$WORK/composer.json"
+    printf '{"content-hash": "x", "packages": [], "packages-dev": []}\n' >"$WORK/composer.lock"
+    change scripts/ci/audit-dependencies.sh 'DEVELOPMENT_NOT_FAILING=()' 'DEVELOPMENT_NOT_FAILING=(composer.lock)'
+    change scripts/ci/audit-dependencies.sh 'return 1 if added or refused else 0' \
+        'return 1 if (added and mode == "compare") or refused else 0'
+    commit_all
+    check
+    only_red "audit: an advisory of a package that ships fails without a base in a lock file of DEVELOPMENT_NOT_FAILING"
+}
+
 @test "A1) audit を壊す: 増えた弱点があっても通す" {
     change scripts/ci/audit-dependencies.sh 'return 1 if added or refused else 0' 'return 0'
     check
@@ -245,6 +283,38 @@ END
     ! grep -q '^skipped: classifier' <<<"$output"
 }
 
+@test "C8) classifier を壊す: lock のほかの file の変更を見ぬ" {
+    change scripts/ci/check-lock-only.sh 'raise Stop("other_file"' 'continue  # ('
+    check
+    only_red "classifier: a fix that comes with a change of another file is for the owner"
+}
+
+@test "C9) classifier を壊す: 分けの script を PR の head から取る" {
+    change .github/workflows/ci.yml 'git archive --format=tar -o "$work.tar" "$base"' \
+        'git archive --format=tar -o "$work.tar" "$HEAD_SHA"'
+    check
+    only_red "classifier: a pull request cannot replace the classifier with its own"
+}
+
+@test "C10) classifier を壊す: 部品の足しを通す" {
+    change scripts/ci/check-lock-only.sh \
+        'raise Stop("set_changed", "%s: a package is added or removed: %s" % (clean(path), names))
+    raised = []
+    for name in sorted(before):
+        (section_a, a)' 'pass
+    raised = []
+    for name in sorted(before):
+        (section_a, a)'
+    check
+    only_red "classifier: a fix that also adds a package is for the owner"
+}
+
+@test "W6) standing gate を壊す: 関門の script を PR の head から取る" {
+    change .github/workflows/ci.yml 'git show "$BASE_SHA:$script"' 'git show "HEAD:$script"'
+    check
+    only_red "standing gate: a pull request cannot replace the script of the gate with its own"
+}
+
 @test "W1) standing gate を壊す: verdict が auto でなくても常の承認を通す" {
     change .github/workflows/ci.yml 'if [ "$VERDICT" != auto ]; then' 'if [ "$VERDICT" = never ]; then'
     check
@@ -301,6 +371,8 @@ END
     has_line "ok: image scan: a finding of an image built here from unchanged files passes and is listed"
     has_line "ok: image scan: an image built again from changed files passes on a finding that the base image has too"
     has_line "ok: image scan: an image of the base that cannot be built fails"
+    has_line "ok: image scan: a finding of an image built here fails when a file is added to what it is built from"
+    has_line "ok: audit: an advisory of a package that ships fails without a base in a lock file of DEVELOPMENT_NOT_FAILING"
     ! grep -q '^skipped: image scan' <<<"$output"
     untripped
 }
@@ -314,6 +386,7 @@ END
     has_line "skipped: audit: npm: a high advisory that the change adds fails and is named (this product has no npm)"
     has_line "skipped: classifier: a fix of a package that does not ship is auto (this product has no Composer)"
     has_line "ok: audit: Go: a called advisory that the change adds fails and is named"
+    has_line "ok: audit: Go: a change that cannot be audited fails"
     has_line "ok: audit: the workflow gives the base on a pull request"
     has_line "not tried: classifier: no case of an update with Go (verdict auto or owner)"
     ! grep -q '^not tried: classifier: no case of an update with npm' <<<"$output"
@@ -333,6 +406,20 @@ END
     has_line "skipped: audit: Go: a base that cannot be audited fails (this product has no Go)"
     has_line "ok: classifier: a fix of a package that does not ship is auto"
     ! grep -q '^not tried: ' <<<"$output"
+}
+
+@test "P4) 開発用を赤にしない lock が npm の物なら、その場所に npm の作り物を置いて打つ" {
+    mkdir -p "$WORK/web"
+    printf '{"name": "made-app", "version": "1.0.0"}\n' >"$WORK/web/package.json"
+    printf '{"name": "made-app", "lockfileVersion": 3, "packages": {"": {"name": "made-app", "version": "1.0.0"}}}\n' \
+        >"$WORK/web/package-lock.json"
+    change scripts/ci/audit-dependencies.sh 'DEVELOPMENT_NOT_FAILING=()' \
+        'DEVELOPMENT_NOT_FAILING=(web/package-lock.json)'
+    commit_all
+    check
+    [ "$status" -eq 0 ]
+    has_line "ok: audit: an advisory of a package that ships fails without a base in a lock file of DEVELOPMENT_NOT_FAILING"
+    untripped
 }
 
 @test "E1) 守りの script が無い写しは、その組が NOT OK(黙って飛ばさぬ)" {

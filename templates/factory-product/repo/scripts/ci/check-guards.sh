@@ -8,8 +8,9 @@
 # of a standing approval. It is not run by a workflow of its own.
 #
 # Every case is a throwaway repository with the guard files of this repository as they are in the working tree (scripts,
-# workflows, container and dependency definitions; nothing of them is rewritten, the header of the output names their
-# blob ids), a commit for the base and one for the change, checked out as the workflows do it. docker, curl, sha256sum,
+# workflows, container and dependency definitions; the header of the output names their blob ids), a commit for the base
+# and one for the change, checked out as the workflows do it. No guard is rewritten, but where a case is about a base or
+# a change that has another script in its place. docker, curl, sha256sum,
 # uname, the vulnerability scanner, the package registry and the GitHub API are small stand-ins with fixed answers: no
 # Docker, no database of the day, and no network but a server of this script on 127.0.0.1. The guards get an
 # environment of their own: no token, proxy or GITHUB_ variable of the caller reaches them.
@@ -40,6 +41,7 @@ import http.server
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -97,8 +99,11 @@ if "-euc" in args:
             sys.exit(1)
         found = {p["name"]: [{"advisoryId": "PKSA-made-up", "packageName": p["name"], "cve": None, "severity": "high"}]
                  for p in packages if p["name"].startswith("made-up/") and p["version"] == "1.0.0"}
-        print(json.dumps({"advisories": found or [], "abandoned": [], "filter": [], "cooldown": []}))
-        sys.exit(1 if found else 0)
+        abandoned = {p["name"]: None for p in packages if p["name"] == "made-up/abandoned"}
+        flagged = {p["name"]: [] for p in packages if p["name"] == "made-up/flagged"}
+        print(json.dumps({"advisories": found or [], "abandoned": abandoned or [], "filter": flagged or [],
+                          "cooldown": []}))
+        sys.exit(1 if found or abandoned or flagged else 0)
 
 if "composer" in args and "install" in args:
     tree = [v[:-len(":/app")] for v in volumes if v.endswith(":/app")][0]
@@ -114,6 +119,9 @@ if "composer" in args and "install" in args:
             code = os.path.join(folder, "code.php")
             if package["name"].endswith("/read-by-build") and os.path.isfile(code):
                 open(code).read()
+            # changes what is built from the size of a file, without reading it
+            if package["name"].endswith("/seen-by-size") and os.path.isfile(code):
+                open(os.path.join(here, "src", "size.txt"), "w").write(str(os.path.getsize(code)))
             if section == "packages-dev" and "--no-dev" in args:
                 shutil.rmtree(folder, ignore_errors=True)
             elif not os.path.isdir(folder):
@@ -156,7 +164,8 @@ while [ $# -gt 0 ]; do
 done
 exit 97
 ''',
-    "sha256sum": "#!/usr/bin/env bash\nexit 0\n",
+    # reads what is piped to it: one that ends without reading breaks the pipe of the caller on a busy machine
+    "sha256sum": "#!/usr/bin/env bash\ncat >/dev/null\nexit 0\n",
     "uname": '#!/usr/bin/env bash\ncase ${1:-} in -m) echo x86_64 ;; *) echo Linux ;; esac\n',
     # the scanner: the findings of an image are those of $FINDINGS, "<text in the reference>=<id>" each
     "pack/grype": r'''#!/usr/bin/env python3
@@ -167,6 +176,8 @@ if "status" in args:
 if "db" in args:
     sys.exit(0)
 reference = [a for a in args if a.startswith("docker:")][0]
+if os.environ.get("SCAN_FAILS") and os.environ["SCAN_FAILS"] in reference:
+    sys.exit(1)
 matches = [{"vulnerability": {"id": identifier, "severity": "Critical", "fix": {"state": "fixed", "versions": ["2"]}},
             "artifact": {"name": "openssl", "version": "1", "type": "deb", "locations": [{"path": "/lib/x"}]}}
            for text, identifier in (item.split("=") for item in os.environ["FINDINGS"].split()) if text in reference]
@@ -391,11 +402,12 @@ def image_scan():
     name = "a finding of an image built here from unchanged files passes and is listed"
     with open(os.path.join(root, "scripts/ci/scan-images.sh"), encoding="utf-8") as handle:
         builds = re.search(r"(?ms)^BUILDS=\((.*?)\)[ \t]*$", handle.read())
-    entries = re.findall(r'"([^" ]+) [^" ]+ ([^" ]+)', builds.group(1)) if builds else []
+    entries = re.findall(r'"([^" ]+) ([^" ]+) ([^" ]+)', builds.group(1)) if builds else []
     rebuilt = "an image built again from changed files passes on a finding that the base image has too"
     unbuilt = "an image of the base that cannot be built fails"
+    added = "a finding of an image built here fails when a file is added to what it is built from"
     if entries:
-        tag, dockerfile = entries[0]
+        tag, context, dockerfile = entries[0]
         built = "ci-scan:%s=CVE-3 ci-scan-base:%s=CVE-3" % (tag, tag)
         case(name, scanned((old,), built), 0, "0 added by this change, 1 already in the base", stand_in="docker")
 
@@ -411,21 +423,42 @@ def image_scan():
              stand_in="docker")
         case(unbuilt, touched(BUILD_FAILS="ci-scan-base:"), 2, "the image of the base commit could not be built",
              stand_in="docker")
+
+        def context_file():
+            path = os.path.normpath(os.path.join(context, "made-up-added.txt"))
+            place, base, _ = checkout({"made-up/compose.yaml": compose(old)}, {path: "added\n"})
+            return run(scan + ["--base=" + base], place, FINDINGS="ci-scan:%s=CVE-3" % tag)
+
+        case(added, context_file, 1, "added since the base commit: CVE-3", stand_in="docker")
     else:
-        for each in (name, rebuilt, unbuilt):
+        for each in (name, rebuilt, unbuilt, added):
             skip(each, "BUILDS is empty: this product builds no image")
 
-    def job(change, head_sha):
+    case("an image that cannot be scanned fails", scanned((old, other), "", SCAN_FAILS="madeup-two"), 2,
+         "the image could not be scanned", stand_in="docker")
+    case("an image of the change that cannot be pulled fails", scanned((new,), "", PULL_FAILS=B), 2,
+         "the image could not be pulled", stand_in="docker")
+
+    def unlisted():
+        place, base, _ = checkout({"made-up/compose.yaml": compose(old)}, {"made-up/Dockerfile": "FROM %s\n" % old})
+        return run(scan + ["--base=" + base], place)
+
+    case("a Dockerfile that BUILDS does not name fails", unlisted, 2, "Dockerfile(s) would not be scanned")
+
+    def job(change, head_sha, findings=both):
         def attempt():
             jobs = workflow("security.yml")
             script = one_step(jobs, "run scripts/ci/scan-images.sh",
                               lambda s: "scripts/ci/scan-images.sh" in s.get("run", ""))
             place, _, head = changed(change, depth_of(jobs, "scripts/ci/scan-images.sh"))
-            return step(script, place, PR_HEAD={"head": head, "": "", "other": "2" * 40}[head_sha], FINDINGS=both)
+            return step(script, place, PR_HEAD={"head": head, "": "", "other": "2" * 40}[head_sha], FINDINGS=findings)
         return attempt
 
     case("the workflow gives the base on a pull request", job((new,), "head"), 0,
          "0 added by this change, 1 already in the base", stand_in="docker")
+    case("the workflow fails a pull request that adds a finding",
+         job((old, other), "head", findings="madeup-two:1=CVE-4"), 1, "added since the base commit: CVE-4",
+         stand_in="docker")
     case("the workflow gives no base on a push or a daily run", job((new,), ""), 1,
          "vulnerabilities of severity Critical with a published fix: 1", stand_in="docker")
     case("the workflow stops on a checkout that is not this pull request", job((new,), "other"), 1,
@@ -491,6 +524,34 @@ def audit():
     case("Composer: an audit of the base that gives no answer fails",
          audited(project(lock(tool_name="no-answer")), {"made-up/composer.lock": lock("1.0.1", "1.0.1")}), 1,
          "the audit output cannot be judged", needs="Composer", stand_in="docker")
+    case("Composer: an advisory that the change adds to a package that does not ship fails as well",
+         audited(fixed, {"made-up/composer.lock": lock("1.0.1", "1.0.0")}), 1,
+         "added by this change: made-up/tool PKSA-made-up", needs="Composer", stand_in="docker")
+    case("Composer: an abandoned package fails",
+         audited(fixed, {"made-up/composer.lock": lock("1.0.1", "1.0.1", tool_name="abandoned")}), 1,
+         "packages abandoned: made-up/abandoned", needs="Composer", stand_in="docker")
+    case("Composer: a package that a composer policy flags fails",
+         audited(fixed, {"made-up/composer.lock": lock("1.0.1", "1.0.1", tool_name="flagged")}), 1,
+         "packages flagged by a composer policy: made-up/flagged", needs="Composer", stand_in="docker")
+
+    # The lock files of DEVELOPMENT_NOT_FAILING are named by the product: the case is made at the first such path.
+    with open(os.path.join(root, "scripts/ci/audit-dependencies.sh"), encoding="utf-8") as handle:
+        listed = re.search(r"(?ms)^DEVELOPMENT_NOT_FAILING=\((.*?)\)[ \t]*$", handle.read())
+    marked = [path for path in (shlex.split(listed.group(1), comments=True) if listed else [])
+              if path.rsplit("/", 1)[-1] in ("composer.lock", "package-lock.json")]
+    name = "an advisory of a package that ships fails without a base in a lock file of DEVELOPMENT_NOT_FAILING"
+    if marked:
+        folder, lock_name = os.path.split(marked[0])
+        if lock_name == "composer.lock":
+            manager, found = "Composer", "made-up/lib PKSA-made-up"
+            made = {"composer.json": '{"name": "made-up/app"}\n', "composer.lock": lock("1.0.0", "1.0.1")}
+        else:
+            manager, found = "npm", "made-up-lib GHSA-made-up high"
+            made = {path.rsplit("/", 1)[-1]: text for path, text in npm_project("1.0.0").items()}
+        files = {os.path.join(folder, path): text for path, text in made.items()}
+        case(name, audited(files, other, with_base=False), 1, found, needs=manager, stand_in="docker")
+    else:
+        skip(name, "DEVELOPMENT_NOT_FAILING names no Composer or npm lock file")
     case("npm: advisories that the base has too pass and are listed", audited(npm_project("1.0.0"), other), 0,
          "NOT FIXED", needs="npm", stand_in="docker")
     case("npm: a high advisory that the change adds fails and is named",
@@ -507,6 +568,9 @@ def audit():
     case("Go: a base that cannot be audited fails",
          audited(go_project("example.invalid/made-up/no-answer v1.0.0"), go_project(lib + "v1.0.1")), 1,
          "the base commit cannot be audited", needs="Go", stand_in="docker")
+    case("Go: a change that cannot be audited fails",
+         audited(go_project(lib + "v1.0.1"), go_project("example.invalid/made-up/no-answer v1.0.0")), 1,
+         "it cannot be audited", needs="Go", stand_in="docker")
 
     def job(base_files, head_files, head_sha):
         def attempt():
@@ -521,7 +585,10 @@ def audit():
     # whichever of the three the product uses
     first = next((m for m in ("Composer", "npm", "Go") if not used or m in used), "Composer")
     bad = {"Composer": vulnerable, "npm": npm_project("1.0.0"), "Go": go_project(lib + "v1.0.0")}[first]
+    good = {"Composer": fixed, "npm": npm_project("1.0.1"), "Go": go_project(lib + "v1.0.1")}[first]
     case("the workflow gives the base on a pull request", job(bad, other, "head"), 0, "NOT FIXED", stand_in="docker")
+    case("the workflow fails a pull request that adds an advisory", job(good, bad, "head"), 1,
+         "added by this change: ", stand_in="docker")
     case("the workflow gives no base on a push or a daily run", job(bad, other, ""), 1,
          "audit(s) did not pass: an advisory", stand_in="docker")
     case("the workflow stops on a checkout that is not this pull request", job(bad, other, "other"), 1,
@@ -530,8 +597,9 @@ def audit():
 
 # ------------------------------------------------------- the classification of a dependency update
 def classifier():
-    for name, versions in (("lib", ("1.0.0", "1.0.1", "1.0.2")), ("tool", ("1.0.0", "1.0.1")),
-                           ("read-by-build", ("1.0.0", "1.0.1"))):
+    for name, versions in (("lib", ("1.0.0", "1.0.1", "1.0.2")), ("tool", ("1.0.0", "1.0.1", "2.0.0")),
+                           ("read-by-build", ("1.0.0", "1.0.1")), ("seen-by-size", ("1.0.0", "1.0.1")),
+                           ("helper", ("1.0.1", "1.0.2"))):
         write(os.path.join(fakes, "packagist", name + ".json"), json.dumps({"packages": {"made-up/" + name: [
             {**package(name, version), "time": "2000-01-01T00:00:00+00:00"} for version in versions]}}))
 
@@ -611,6 +679,66 @@ def classifier():
     case("a push has no update to classify", classified({}, {"made-up/other.txt": "x\n"}, pull_request=False), 0,
          "no dependency update to classify")
 
+    def two(tool, helper):
+        """A project whose lock has two packages that do not ship."""
+        return project(json.dumps({"content-hash": "x", "packages": [package("lib", "1.0.1")],
+                                   "packages-dev": [package("tool", tool), package("helper", helper)]},
+                                  indent=1) + "\n")
+
+    def altered(change):
+        """The head lock of the fix of the package that does not ship, with its entry changed by change(entry)."""
+        document = json.loads(lock(tool="1.0.1"))
+        change(document["packages-dev"][0])
+        return {"made-up/composer.lock": json.dumps(document, indent=1) + "\n"}
+
+    fix = {"made-up/composer.lock": lock(tool="1.0.1")}
+    case("a fix that also raises a package without an advisory is for the owner",
+         classified(two("1.0.0", "1.0.1"), {"made-up/composer.lock": two("1.0.1", "1.0.2")["made-up/composer.lock"]}),
+         0, "verdict=owner reasons=unrelated_package", needs="Composer", stand_in="docker")
+    case("a fix that raises the major version is for the owner",
+         classified(project(lock("1.0.1", "1.0.0")), {"made-up/composer.lock": lock("1.0.1", "2.0.0")}), 0,
+         "verdict=owner reasons=not_patch_or_minor", needs="Composer")
+    case("a fix that comes with a change of another file is for the owner",
+         classified(project(lock()), {**fix, "made-up/src/app.php": "<?php echo 'changed';\n"}), 0,
+         "verdict=owner reasons=other_file", needs="Composer")
+    case("a fix that changes where a package comes from is for the owner",
+         classified(project(lock()), altered(lambda entry: entry["dist"].update(type="tar"))), 0,
+         "verdict=owner reasons=source_changed", needs="Composer")
+    case("a fix whose lock entry is not what the registry says is for the owner",
+         classified(project(lock()), altered(lambda entry: [entry[key].update(reference="another-commit")
+                                                            for key in ("source", "dist")])), 0,
+         "verdict=owner", "made-up/tool:owner:cannot_tell", needs="Composer", stand_in="curl")
+    case("a fix that changes the built product without being read is for the owner",
+         classified(project(lock(tool_name="seen-by-size")),
+                    {"made-up/composer.lock": lock(tool="1.0.1", tool_name="seen-by-size")}), 0,
+         "verdict=owner", "made-up/seen-by-size:owner:output_differs", needs="Composer", stand_in="docker")
+    own_classifier = ('#!/usr/bin/env bash\nfor last in "$@"; do :; done\n'
+                      "echo 'dependency-class: {\"reasons\": []}'\n"
+                      "printf 'applies=true\\nverdict=auto\\n' >>\"$last\"\n")
+    case("a pull request cannot replace the classifier with its own",
+         classified(project(lock()), {"made-up/composer.lock": lock("1.0.1", "1.0.1"),
+                                      "scripts/ci/dependency-class.sh": own_classifier}), 0,
+         "verdict=owner", "outputs: applies=true verdict=owner", needs="Composer")
+    # the audit of the base branch is replaced here by one that stops before it writes anything
+    case("an audit that leaves no report leaves the update to the owner",
+         classified({**project(lock()), "scripts/ci/audit-dependencies.sh": "#!/usr/bin/env bash\nexit 1\n"}, fix), 0,
+         "verdict=owner reasons=audit_failed", needs="Composer")
+
+    # the base of the next three: only the package that does not ship has an advisory
+    one_advisory = project(lock("1.0.1", "1.0.0"))
+    case("a fix that also adds a package is for the owner",
+         classified(one_advisory, {"made-up/composer.lock": two("1.0.1", "1.0.1")["made-up/composer.lock"]}), 0,
+         "verdict=owner reasons=set_changed", needs="Composer")
+    rewritten = json.loads(lock("1.0.1", "1.0.1"))
+    rewritten["packages"][0]["autoload"] = {"files": ["made-up.php"]}
+    case("a fix that also rewrites a package without a new version of it is for the owner",
+         classified(one_advisory, {"made-up/composer.lock": json.dumps(rewritten, indent=1) + "\n"}), 0,
+         "verdict=owner reasons=same_version_changed", needs="Composer")
+    scripted = {"made-up/composer.json": '{"name": "made-up/app", "scripts": {"post-install-cmd": "true"}}\n'}
+    case("a fix in a product that runs a script while it is installed is for the owner",
+         classified({**one_advisory, **scripted}, {"made-up/composer.lock": lock("1.0.1", "1.0.1")}), 0,
+         "verdict=owner", "made-up/tool:owner:install_script", needs="Composer")
+
 
 # ------------------------------------------------------- the gate of a standing approval
 OWNER = "made-up-owner"
@@ -676,12 +804,13 @@ def standing_gate():
     server = http.server.HTTPServer(("127.0.0.1", 0), Api)
     threading.Thread(target=server.serve_forever, daemon=True).start()
 
-    def found(standing=True, change=None, event="pull_request", **files):
+    def found(standing=True, change=None, event="pull_request", head_files=None, **files):
         """The step "find" of the job contract of ci.yml. The output ends with the words it wrote."""
         def attempt():
             script = one_step(workflow("ci.yml"), "have the id find", lambda s: s.get("id") == "find")
             place, base, head = checkout({"made-up/composer.lock": lock()},
-                                         {"made-up/composer.lock": lock(tool="1.0.1")}, depth=None)
+                                         {"made-up/composer.lock": lock(tool="1.0.1"), **(head_files or {})},
+                                         depth=None)
             runner = place + "-runner"
             os.mkdir(runner)
             output, happening = os.path.join(runner, "output"), os.path.join(runner, "event.json")
@@ -719,6 +848,36 @@ def standing_gate():
     case("a file that the standing contract does not list stops the job",
          found(changed="made-up/package-lock.json"), 1,
          "a changed file is not one the standing contract allows", "outputs: (none)")
+
+    def approved_by_another(number):
+        def change():
+            event = dict(world["issues/%d/events" % number][0] if world["issues/%d/events" % number]
+                         else world["issues/40/events"][0])
+            event["actor"] = {"type": "User", "login": "made-up-other"}
+            world["issues/%d/events" % number] = [event]
+        return change
+
+    def other_criteria():
+        world["issues/5"] = {**world["issues/5"],
+                             "body": world["issues/5"]["body"].replace("the audit passes", "anything at all")}
+
+    def escalated():
+        world["issues/40"] = {**world["issues/40"], "labels": world["issues/40"]["labels"] + [{"name": "escalated"}]}
+
+    case("a standing contract that somebody else than the owner approved stops the job",
+         found(change=approved_by_another(40)), 1,
+         "the approval of the standing contract was not added by the owner", "outputs: (none)")
+    case("a contract that somebody else than the owner approved stops the job",
+         found(standing=False, change=approved_by_another(5)), 1, "the approval was not added by the owner",
+         "outputs: (none)")
+    case("a contract with other criteria than its standing contract stops the job", found(change=other_criteria), 1,
+         "the criteria are not those of the standing contract", "outputs: (none)")
+    case("a standing contract with the label escalated stops the job", found(change=escalated), 1,
+         "the standing contract issue has the 'escalated' label", "outputs: (none)")
+    own_gate = ('#!/usr/bin/env bash\n'
+                'printf "applicable=false\\ncontract=e30=\\nstanding=false\\n" >>"$2"\n')
+    case("a pull request cannot replace the script of the gate with its own",
+         found(head_files={"scripts/ci/contract-of-pr.sh": own_gate}), 0, "outputs: applicable=true standing=true")
     server.shutdown()
 
     def gate(standing, verdict, no_script):
