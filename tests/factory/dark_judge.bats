@@ -378,6 +378,17 @@ EOF
     [ "$(value rules_commit)" = null ]
 }
 
+@test "G1: rules that only a repository around the root has committed are unreadable" {
+    mv "$ROOT/.git" "$BASE/git-away"
+    git init -q -b main "$BASE"
+    mkdir -p "$BASE/scripts/factory"
+    cp "$RULES" "$BASE/scripts/factory/dark-rules.yaml"
+    git -C "$BASE" add scripts/factory/dark-rules.yaml root/scripts/factory/dark-rules.yaml
+    git -C "$BASE" commit -q -m rules
+    judge
+    expect has not_ok G1=unreadable
+}
+
 # rules_refused <label> — the rules file as it is now must be unreadable everywhere it is read
 rules_refused() {
     echo "--- rules refused: $1"
@@ -1173,6 +1184,11 @@ PYEOF
     breaks unreadable F1d 'r[OWNERS] = {"exit": 1}'
     breaks unreadable F1d 'r[OWNERS] = {"body": {"type": "dir"}}'
     breaks unreadable F1d 'r[OWNERS] = {"body": {"type": "file", "encoding": "base64", "content": "@@@"}}'
+}
+
+@test "F1d: a CODEOWNERS that the contents answer does not carry, or that is not a file, is unreadable" {
+    breaks unreadable F1d 'r[OWNERS] = {"body": {"type": "file", "encoding": "none", "content": ""}}'
+    breaks unreadable F1d 'r[OWNERS] = {"body": {"type": "symlink", "encoding": "base64", "content": ""}}'
 }
 
 @test "F1e: the changed paths are inside the scope of the contract" {
