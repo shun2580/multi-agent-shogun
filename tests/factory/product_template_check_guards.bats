@@ -310,7 +310,8 @@ END
 }
 
 @test "W6) standing gate を壊す: 関門の script を PR の head から取る" {
-    change .github/workflows/ci.yml 'git show "$BASE_SHA:$script"' 'git show "HEAD:$script"'
+    change .github/workflows/ci.yml 'git show "$BASE_SHA:$script" > "$RUNNER_TEMP/contract-of-pr.sh"' \
+        'git show "HEAD:$script" > "$RUNNER_TEMP/contract-of-pr.sh"'
     check
     only_red "standing gate: a pull request cannot replace the script of the gate with its own"
 }
