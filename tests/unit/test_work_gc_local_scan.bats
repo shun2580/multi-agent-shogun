@@ -158,3 +158,26 @@ latest_tsv() { ls -1 "$R"/logs/work_gc/*.tsv | tail -n 1; }
   [ ! -e "$S/run.old1" ]
   grep -F "$W/oldother" "$(latest_tsv)" | grep -qF '残した'
 }
+
+@test "ls10) worktree の一覧が取れぬ時は、古い run.* も消さぬ" {
+  mkdir -p "$BATS_TEST_TMPDIR/broken"
+  echo 'gitdir: /nonexistent' >"$BATS_TEST_TMPDIR/broken/.git"
+  printf 'projects:\n  - id: broken\n    path: "%s"\n' "$BATS_TEST_TMPDIR/broken" >"$R/config/projects.yaml"
+  mkrun run.old1 '30 days ago'
+  run bash "$GC" --apply
+  [ "$status" -eq 1 ]
+  [ -f "$S/run.old1/scan.log" ]
+}
+
+@test "ls11) 古い symlink の run.* は、残したと記して失敗にしない" {
+  mkdir -p "$W/target"
+  echo keep >"$W/target/f"
+  ln -s "$W/target" "$S/run.link"
+  touch -h -d '30 days ago' "$S/run.link"
+  age "$W/target" '30 days ago'
+  run bash "$GC" --apply
+  [ "$status" -eq 0 ]
+  [ -L "$S/run.link" ]
+  [ -f "$W/target/f" ]
+  grep -F "$S/run.link" "$(latest_tsv)" | grep -qF 'symlink'
+}

@@ -362,3 +362,24 @@ close_cmd() { run bash "$R/scripts/done.sh" cmd "$1"; }
   [ "$status" -ne 0 ]
   [ -f "$W/cmd900_ashigaru1/tmp/x" ]
 }
+
+@test "21) a tmp that is a symlink is noted and left, without a failed row" {
+  mkplace cmd900_ashigaru1
+  mkdir -p "$W/cmd900_gunshi/real"
+  echo keep >"$W/cmd900_gunshi/real/f"
+  ln -s "$W/cmd900_gunshi/real" "$W/cmd900_gunshi/tmp"
+  close_cmd cmd_900
+  [ "$status" -eq 0 ]
+  [ -L "$W/cmd900_gunshi/tmp" ]
+  [ -f "$W/cmd900_gunshi/real/f" ]
+  grep -q 'tmp が symlink' "$(latest_tsv)"
+  [ "$(grep -c $'\t失敗\t' "$(latest_tsv)")" -eq 0 ]
+}
+
+@test "22) a plain file named tmp is left" {
+  mkdir -p "$W/cmd900_ashigaru1"
+  echo "a note, not a scratch dir" >"$W/cmd900_ashigaru1/tmp"
+  close_cmd cmd_900
+  [ "$status" -eq 0 ]
+  [ -f "$W/cmd900_ashigaru1/tmp" ]
+}

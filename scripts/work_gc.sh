@@ -44,6 +44,9 @@
 #      それ以外の物が 1 つでも在れば残して tsv に理由を書く
 #   3. git の clone のうち、git status --porcelain・git stash list・git log --branches --not --remotes --oneline の
 #      3 つが全て空の物。1 つでも空でなければ(確かめが失敗した時も)残し、訳を tsv に記す。
+#   4. Go の部品置き場(module cache)は置き場ごと消す(取り直せば戻る)。Go は中の dir を読み取り専用にするため、
+#      消す前の関門を全て通った後に、置き場の中の読み取り専用の dir にだけ書きの許しを付ける(symlink は辿らず、
+#      別の file system へは渡らぬ)。置き場と見なす形は is_gomod_store の注。
 #
 # 残った物: 環境変数 WORK_GC_ARCHIVE_DIR が在る時だけ、dir ごとに tar + zstd で固めてそこへ置く。zstd -t と
 #   tar -tf が両方通ったら元を消す。通らねば元を残して exit 非 0。WORK_GC_ARCHIVE_DIR が無ければ固めずに置く。
@@ -51,6 +54,7 @@
 # 記録: logs/work_gc/<日時>.tsv に「路・大きさ(byte)・した事・理由」を 1 行ずつ、末に合計。
 #   した事: 消した・消す予定(dry-run)・固めた・固める予定(dry-run)・残した・残した(内)(的の中の残した物・合計に数えぬ)・
 #           失敗・消さず(作業木の外)
+#   画面の失敗は 1 件 1 行。rm などの細かい出力は logs/work_gc/<日時>.err.log へ回し、画面の行にその路を出す。
 #   行は書くたびに追記する。途中で止まっても、それまでにした事は tsv に残る(末の合計は EXIT の罠が必ず書く)。
 #
 # 作業木の外(/tmp の下)は消さぬ(D002・将軍の決め): 古い session(中で一番新しい file が 3 日より前の dir)の
@@ -95,7 +99,7 @@ while [ $# -gt 0 ]; do
     --days=*) DAYS="${1#--days=}"; DAYS_GIVEN=1 ;;
     --cmd) shift; [ $# -gt 0 ] || die_usage "--cmd needs a number"; CMD_NUM="$1" ;;
     --cmd=*) CMD_NUM="${1#--cmd=}" ;;
-    -h|--help) sed -n '2,64p' "${BASH_SOURCE[0]}"; exit 0 ;;
+    -h|--help) sed -n '2,76p' "${BASH_SOURCE[0]}"; exit 0 ;;
     *) die_usage "unknown argument: $1" ;;
   esac
   shift
@@ -122,6 +126,8 @@ FINISHED=0
 SUM_DEL=0; SUM_PACK=0; SUM_KEEP=0; SUM_OUT=0
 UNMEASURED=0   # 量らずに残した dir の数(大きさの欄が「-」)
 TSV=""
+DETAIL=""      # rm などの細かい出力の記録(失敗が在る時だけ作られる)
+DETAIL_NOTE="" # 直前の safe_delete が記録へ書いた時の、画面の行に足す字
 
 # clean は結果を CLEANED に置く(呼びのたびの subshell を避ける。tsv の 1 行ごとに 3 度呼ばれる)
 CLEANED=""
@@ -180,6 +186,7 @@ fi
 
 TSV="$LOG_DIR/$(date +%Y%m%d_%H%M%S).tsv"
 [ -e "$TSV" ] && TSV="$LOG_DIR/$(date +%Y%m%d_%H%M%S)_$$.tsv"
+DETAIL="${TSV%.tsv}.err.log"
 if [ "$CMD_MODE" -eq 1 ]; then
   printf '# work_gc mode=%s root=%s cmd=%s started=%s\n' "$MODE" "$ROOT" "$CMD_NUM" "$(date '+%Y-%m-%dT%H:%M:%S%z')" >"$TSV"
 else
@@ -188,7 +195,7 @@ fi
 printf '路\t大きさ(byte)\tした事\t理由\n' >>"$TSV"
 echo "tsv: $TSV"
 
-fail() { FAIL=1; echo "work_gc.sh: $*" >&2; }
+fail() { FAIL=1; clean "$*"; echo "work_gc.sh: $CLEANED" >&2; }   # 1 件 1 行
 
 size_of() { # path → bytes (読めねば 0)
   local s=""
@@ -313,9 +320,47 @@ name_expr() { # find の式の名前部(名の dir)
   printf '%s\0' ')'
 }
 
-# 消す前の関門つきの消し。0=消した 1=関門で拒んだ(外・symlink) 2=消しの失敗
+# Go の部品置き場(module cache)か。名(pkg/mod)だけでは決めず、形も見て、違う物を巻き込まぬ側に倒す:
+#   - cache/download が本物の dir で在る(Go が部品を取る時に必ず作る)
+#   - 直下は cache と、点を含む名の dir(module の host 名)だけ。他の物が 1 つでも混じれば、人が何かを置いた物と見る
+#   - 中に .git が無い(Go は部品を展げる時に .git を入れぬ。在れば、push しておらぬ仕事を持ちうる clone かもしれぬ)
+# 確かめの find が失敗した(読めぬ所が在る)時も置き場と見なさぬ。見なさぬ物は今までどおりの決まりで扱う。
+is_gomod_store() { # 解いた路
+  local s="$1" par found
+  par="${s%/*}"
+  [ "${s##*/}" = mod ] && [ "${par##*/}" = pkg ] || return 1
+  [ ! -L "$s" ] && [ -d "$s" ] || return 1
+  [ ! -L "$s/cache" ] && [ ! -L "$s/cache/download" ] && [ -d "$s/cache/download" ] || return 1
+  found=$(find "$s" -mindepth 1 -maxdepth 1 ! \( -type d \( -name cache -o -name '?*.?*' \) \) -print -quit 2>/dev/null) || return 1
+  [ -z "$found" ] || return 1
+  found=$(find "$s" -xdev -name .git -print -quit 2>/dev/null) || return 1
+  [ -z "$found" ]
+}
+
+# $1 自身か中に在る置き場を NUL 区切りで出す(symlink は辿らず、$1 と別の file system の置き場は出さぬ)
+find_gomod_stores() { # 解いた路
+  local x dev
+  dev=$(stat -c %d -- "$1" 2>/dev/null) || return 0
+  while IFS= read -r -d '' x; do
+    [ "$(stat -c %d -- "$x" 2>/dev/null)" = "$dev" ] || continue
+    is_gomod_store "$x" && printf '%s\0' "$x"
+  done < <(find "$1" -xdev -type d -name mod -path '*/pkg/mod' -print0 2>/dev/null)
+}
+
+# 消す的の中の置き場に在る読み取り専用の dir にだけ、持ち主の書きの許しを付ける。呼ぶのは safe_delete の関門の後だけ。
+# find -type d は symlink に当たらず辿らぬ。-xdev でも mount の口の dir 自身は出るゆえ、device の番号でも絞る。
+unlock_gomod_stores() { # 解いた路
+  local store dev
+  while IFS= read -r -d '' store; do
+    dev=$(stat -c %d -- "$store") || continue
+    find "$store" -xdev -type d ! -perm -u+w -printf '%D %p\0' | sed -z -n "s/^$dev //p" | xargs -0 -r chmod u+w --
+  done < <(find_gomod_stores "$1")
+}
+
+# 消す前の関門つきの消し。0=消した 1=関門で拒んだ(外・symlink) 2=消しの失敗(細かい出力は DETAIL へ)
 safe_delete() {
-  local p="$1" real
+  local p="$1" real errs rc
+  DETAIL_NOTE=""
   [ -n "$p" ] || return 1
   [ -L "$p" ] && return 1
   real=$(realpath -- "$p" 2>/dev/null) || return 2
@@ -323,8 +368,13 @@ safe_delete() {
     "$WORK_REAL"/?*) ;;
     *) return 1 ;;
   esac
-  rm -rf -- "${real:?}" || return 2
-  [ -e "$real" ] && return 2
+  # ── ここまでが関門。書きの許しを付けるのも消すのも、この下でだけ ──
+  errs=$({ unlock_gomod_stores "$real"; rm -rf -- "${real:?}"; } 2>&1); rc=$?
+  if [ "$rc" -ne 0 ] || [ -e "$real" ]; then
+    printf '== %s (rm exit=%s)\n%s\n' "$real" "$rc" "$errs" >>"$DETAIL"
+    DETAIL_NOTE="(細かい出力: $DETAIL)"
+    return 2
+  fi
   return 0
 }
 
@@ -349,6 +399,20 @@ collect_candidates() { # D
   CAND_PATHS=(); CAND_WHY=(); KEPT_NOTES=()
   local -a nexpr=()
   while IFS= read -r -d '' x; do nexpr+=("$x"); done < <(name_expr)
+
+  # 0. Go の部品置き場は置き場ごと(中の vendor 等の候補は dedupe で置き場にまとまる)
+  local -a stores=()
+  while IFS= read -r -d '' x; do
+    if top=$(in_clone_top "$d" "$x"); then
+      GIT_OPTIONAL_LOCKS=0 git -C "$top" check-ignore -q -- "$x" 2>/dev/null; rc=$?
+      if [ "$rc" -ne 0 ]; then
+        KEPT_NOTES+=("$x"$'\t'"Go の部品置き場だが git の管理下で無視されておらぬか確かめられぬ(残す)")
+        continue
+      fi
+    fi
+    stores+=("$x")
+    CAND_PATHS+=("$x"); CAND_WHY+=("Go の部品置き場(pkg/mod を置き場ごと・取り直せる)")
+  done < <(find_gomod_stores "$d")
 
   # 1. 名の dir(中へ入らぬ)。D 自身が名の dir ならそれ全体。
   case "$(basename -- "$d")" in
@@ -406,6 +470,18 @@ collect_candidates() { # D
       KEPT_NOTES+=("$repo"$'\t'"git の clone を残す: $why")
     fi
   done < <(find "$d" -mindepth 1 \( "${nexpr[@]}" \) -prune -o -name .git -print0 -prune 2>/dev/null)
+
+  # 置き場ごと消す物の中は「残した(内)」に記さぬ(置き場と一緒に消える)
+  local -a notes=()
+  local note store inside
+  for note in "${KEPT_NOTES[@]+"${KEPT_NOTES[@]}"}"; do
+    inside=0
+    for store in "${stores[@]+"${stores[@]}"}"; do
+      [[ "${note%%$'\t'*}" == "$store" || "${note%%$'\t'*}" == "$store"/* ]] && inside=1
+    done
+    [ "$inside" -eq 0 ] && notes+=("$note")
+  done
+  KEPT_NOTES=("${notes[@]+"${notes[@]}"}")
 }
 
 # 候補から、他の候補の中に入る物を除く(広い物を残す)
@@ -484,7 +560,7 @@ process_target() { # D [tmp_only]  (D=.work 直下の dir の解いた路。tmp_
       case "$rc" in
         0) rec "$p" "$sz" 消した "$why"; del_sum=$((del_sum + sz)) ;;
         1) rec "$p" "$sz" 失敗 "root の .work の外か symlink ゆえ消さず($why)"; fail "拒んだ: $p(root の .work の外か symlink)" ;;
-        *) rec "$p" "$sz" 失敗 "消せなかった($why)"; fail "消せなかった: $p" ;;
+        *) rec "$p" "$sz" 失敗 "消せなかった($why)"; fail "消せなかった: $p$DETAIL_NOTE" ;;
       esac
     else
       rec "$p" "$sz" 消す予定 "$why"
@@ -514,6 +590,7 @@ process_target() { # D [tmp_only]  (D=.work 直下の dir の解いた路。tmp_
   if [ "$APPLY" -eq 1 ] && [ -d "$d" ] && [ -z "$(find "$d" -mindepth 1 -print -quit 2>/dev/null)" ] && [ "${#CAND_PATHS[@]}" -gt 0 ]; then
     # 消した結果、空になった dir を片づける
     if safe_delete "$d"; then rec "$d" 0 消した "中の物を消した結果、空になった dir"; return 0; fi
+    clean "$d"; echo "work_gc.sh: 空になった dir を消せなかった(残す): $CLEANED$DETAIL_NOTE" >&2
   fi
   if [ -n "$ARCHIVE_DIR" ]; then
     if [ "$APPLY" -eq 1 ]; then
@@ -522,7 +599,7 @@ process_target() { # D [tmp_only]  (D=.work 直下の dir の解いた路。tmp_
         if [ "$rc" -eq 0 ]; then
           rec "$d" "$remain" 固めた "tar+zstd で $ARCHIVE_DIR へ固め zstd -t と tar -tf が通った上で元を消した"
         else
-          rec "$d" "$remain" 失敗 "固めは通ったが元を消せなかった(元を残す)"; fail "元を消せなかった: $d"
+          rec "$d" "$remain" 失敗 "固めは通ったが元を消せなかった(元を残す)"; fail "元を消せなかった: $d$DETAIL_NOTE"
         fi
       else
         rec "$d" "$remain" 失敗 "固めが通らず(zstd -t か tar -tf が失敗)元を残す"; fail "固めが通らぬ: $d"
@@ -600,7 +677,7 @@ sweep_local_scan() { # D (= .work/local-scan の解いた路)
       case "$rc" in
         0) rec "$r" "$sz" 消した "local-scan の古い run(中の更新が ${DAYS} 日より前)" ;;
         1) rec "$r" "$sz" 失敗 "root の .work の外か symlink ゆえ消さず(local-scan の古い run)"; fail "拒んだ: $r(root の .work の外か symlink)" ;;
-        *) rec "$r" "$sz" 失敗 "消せなかった(local-scan の古い run)"; fail "消せなかった: $r" ;;
+        *) rec "$r" "$sz" 失敗 "消せなかった(local-scan の古い run)"; fail "消せなかった: $r$DETAIL_NOTE" ;;
       esac
     else
       rec "$r" "$sz" 消す予定 "local-scan の古い run(中の更新が ${DAYS} 日より前)"
