@@ -24,6 +24,8 @@ scripts, their flags and their tests are separate; only the lexer `lib/worktree_
   habit of deleting a temporary file, which `git rm` is not. If a task must not touch tracked files, say so in the task.
 - Not seen (a guard against mistakes, not a boundary): an rm inside a script file that is run, `rmdir`, `unlink`,
   `find -delete`, `python -c 'shutil.rmtree(…)'`, `rsync --delete`, a command name held in a variable.
+- As built, `command -v rm` also counts as a hit, although it deletes nothing (none has happened yet). The guard is
+  left as it is: use `which rm` or `type rm` to see where rm is.
 - If the checker itself breaks on an ashigaru seat: enforce refuses a call that has the word rm, observe logs it and
   passes; a call without the word rm passes.
 
