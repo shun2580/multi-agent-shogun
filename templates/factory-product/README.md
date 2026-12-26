@@ -19,7 +19,7 @@
 | `repo/.github/image-scan.openvex.json` | 写る | image の走査の例外。OpenVEX の文書(初めは statement 0) |
 | `repo/.github/CODEOWNERS` | 写る | 守りの file・依存と image の定義の持ち主。持ち主は印 `@OWNER` |
 | `repo/.github/pull_request_template.md` | 写る | PR の本文の形。頭の 1 つ目の節が、承認とマージを判断する人向けの日本語の要約(4 項)。`scripts/factory/pr-write` が、この節が無い・項が欠ける・項が空・4 項目が決まった 1 文と違う本文を GitHub へ送る前に拒む |
-| `repo/scripts/ci/` | 写る | workflow が呼ぶ検査の script。`test.sh` は試験の結果を JUnit XML で `test-results/` へ書き、`check-test-count.sh` が「実行された試験が 1 件以上」「飛ばしが 0」「base の commit より減っておらぬ」を機械で数えて見る |
+| `repo/scripts/ci/` | 写る | workflow が呼ぶ検査の script。`test.sh` は試験の結果を JUnit XML で `test-results/` へ書き、`check-test-count.sh` が「実行された試験が 1 件以上」「飛ばしが 0」「base の commit より減っておらぬ」を機械で数えて見る。`check-guards.sh` は、土台との比べ・依存の更新の判定・常の承認の関門が正しく答える事を作り物の例で打つ自己検査(workflow は呼ばない。契約の基準で打つ。書き方は ADD-PRODUCT.md の「弱点の直しの自動マージ」) |
 | `repo/docs/review-checklist.md` | 写る | 審の観点表。共通の節と製品の節 |
 
 雛形に無く、製品ごとに書く物: README・`.gitignore`・LICENSE・製品の code。README に入れる開示の節の元は ADD-PRODUCT.md の 1-4。
