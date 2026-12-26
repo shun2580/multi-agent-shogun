@@ -76,7 +76,7 @@ decision() {
 t = sys.stdin.read()
 print(json.loads(t).get("hookSpecificOutput", {}).get("permissionDecision", "none") if t.strip() else "silent")'
 }
-assert_denied() { [ "$(decision "$output")" = deny ] || { echo "expected deny, got: $output"; return 1; }; }
+assert_denied() { [ "$(decision "$output")" = deny ] || { echo "expected deny, got: $output"; [ ! -f "$LOG" ] || cat "$LOG"; return 1; }; }
 assert_silent() { [ "$status" -eq 0 ] && [ -z "$output" ] || { echo "expected silence, got($status): $output"; return 1; }; }
 
 # ---- mark present / absent ----
