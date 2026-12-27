@@ -16,6 +16,7 @@ features:
   yaml_guard_enabled: <off|observe|enforce>
   reporting_mode: <exception|verbose>
   reversibility_check_enabled: <off|observe>
+  wsl_state_write: off  # off|on(既定 off・欄が無ければ off)。on なら出陣の後に scripts/wsl_state.sh が 60 秒ごとに C:\WSL\wsl-state.txt へ中の使用と静けさを書く(cmd_541・Windows の側の scripts/windows/compact-wsl.ps1 が読む)
   volume_sweep_alert: off  # off|on(既定 off・欄が無い時も空も未知の値も off)。cmd_485: on なら schedule-daily が日に 1 度 scripts/volume_sweep_alert.sh を呼び、測りの片づけで消せぬ・決めが要る volume を dashboard.md の「最終更新」の下に出す
   parent_cmd_done_gate_enabled: <off|observe|enforce>
   git_push_block_enabled: <off|observe|enforce>  # scripts/pretooluse_git_push_block.sh

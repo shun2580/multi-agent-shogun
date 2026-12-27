@@ -546,6 +546,12 @@ if [ -f "$SCRIPT_DIR/scripts/work_gc_boot.sh" ]; then
     echo ""
 fi
 
+# STEP 3.6: WSL の静けさと使用量を書く見張り (cmd_541)
+# 旗 features.wsl_state_write が on の時だけ働く(既定 off・off なら直ぐ終わる)。AI は呼ばぬ。
+if [ -f "$SCRIPT_DIR/scripts/wsl_state.sh" ]; then
+    setsid nohup bash "$SCRIPT_DIR/scripts/wsl_state.sh" --loop >/dev/null 2>&1 &
+fi
+
 # ═══════════════════════════════════════════════════════════════════════════════
 # STEP 4: tmux の存在確認
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -1291,7 +1297,8 @@ fi
 # ─────────────────────────────────────────────────────────────────────────────
 # -s / --setup-only 時はスキップ（手動起動モードのため）
 # ═══════════════════════════════════════════════════════════════════════════════
-if [ "$SETUP_ONLY" = false ]; then
+# SHUTSUJIN_NO_ATTACH=1: 繋がずに終わる(WSL の起こし直し scripts/wsl_resume.sh が終わりの値を見る・cmd_541)
+if [ "$SETUP_ONLY" = false ] && [ "${SHUTSUJIN_NO_ATTACH:-0}" != 1 ]; then
     timing_step "STEP 9 attach"
     log_info "👑 将軍の本陣に接続中..."
     sleep 1
