@@ -1,5 +1,5 @@
 #!/usr/bin/env bats
-# Everything runs on a made-up root with fake tmux, docker, df and curl.
+# Everything runs on a made-up root with fake tmux, docker, stat, curl and a made-up mb_groups.
 
 settings() {  # $1 = value of the flag
   cat > "$R/config/settings.yaml" <<S
@@ -18,6 +18,18 @@ shogun_guard:
   agents: [x]
 S
 }
+
+# Two block groups of 128 MiB. $1 = free counts of group 1 by buddy order 0..13 (default: one free
+# 1 MiB chunk, one of 2 MiB, one of 32 MiB, and pieces smaller than 1 MiB that free no slot).
+groups() {
+  local counts=(${1:-3 0 0 0 0 0 0 1 1 1 0 0 0 1}) free=0 k
+  for k in "${!counts[@]}"; do free=$((free + counts[k] * (1 << k))); done
+  printf '#group: free  frags first [ 2^0   2^1   2^2   2^3   2^4   2^5   2^6   2^7   2^8   2^9   2^10  2^11  2^12  2^13  ]\n'
+  printf '#0    : 0     0     32768 [ 0     0     0     0     0     0     0     0     0     0     0     0     0     0     ]\n'
+  printf '#1    : %-5s 1     0     [ %s ]\n' "$free" "${counts[*]}"
+}
+# (2 * 128 - 35 free slots) * 1 MiB
+USED=231735296
 
 setup() {
   SRC="${SRC_DIR:-$BATS_TEST_DIRNAME/../scripts}"
@@ -45,7 +57,16 @@ echo "$*" >> "$FAKE_DIR/docker.calls"
 cat "$FAKE_DIR/containers" 2>/dev/null
 exit 0
 T
-  printf '#!/usr/bin/env bash\nprintf "Used\\n123456789\\n"\n' > "$B/df"
+  cat > "$B/stat" <<'T'
+#!/usr/bin/env bash
+[ "$*" = "-f -c %S %b /" ] && { cat "$FAKE_DIR/statfs" 2>/dev/null || echo "4096 65000"; exit 0; }
+exec /usr/bin/stat "$@"
+T
+  export WSL_STATE_MOUNTS="$BATS_TEST_TMPDIR/procmounts" WSL_STATE_EXT4DIR="$BATS_TEST_TMPDIR/ext4"
+  printf 'rootfs / rootfs rw 0 0\n/dev/sdz / ext4 rw,discard 0 0\n' > "$WSL_STATE_MOUNTS"
+  mkdir -p "$WSL_STATE_EXT4DIR/sdz"
+  MB="$WSL_STATE_EXT4DIR/sdz/mb_groups"
+  groups > "$MB"
   printf '#!/usr/bin/env bash\necho called >> "$FAKE_DIR/curl.calls"; exit 1\n' > "$B/curl"
   chmod +x "$B"/*
   export FAKE_DIR="$BATS_TEST_TMPDIR" PATH="$B:$PATH"
@@ -57,7 +78,49 @@ T
 
 run_state() { run bash "$SRC/wsl_state.sh" "$@"; [ "$status" -eq 0 ]; }
 line() { cat "$WSL_STATE_FILE"; }
-busy() { run_state; [ "$(line)" = "123456789 0 100000" ]; }
+busy() { run_state; [ "$(line)" = "$USED 0 100000" ]; }
+
+@test "used is the 1 MiB slots that are not all free" {
+  run_state
+  [ "$(line)" = "$USED 100000 100000" ]
+}
+@test "free pieces smaller than 1 MiB do not lower the figure" {
+  groups '9 9 9 9 9 9 9 9 0 0 0 0 0 0' > "$MB"
+  run_state
+  [ "$(line)" = "268435456 100000 100000" ]
+}
+cannot_count() {  # nothing is written, an earlier line stays, --check says why
+  run bash "$SRC/wsl_state.sh"
+  [ "$status" -ne 0 ]
+  [ ! -e "$WSL_STATE_FILE" ]
+  echo '1 2 3' > "$WSL_STATE_FILE"
+  run bash "$SRC/wsl_state.sh"
+  [ "$(line)" = "1 2 3" ]
+  run_state --check
+  [[ "$output" == *"used space unreadable"* ]]
+}
+@test "no mb_groups: nothing is written" { mv "$MB" "$MB.gone"; cannot_count; }
+@test "a cut off mb_groups: nothing is written" { echo "4096 98304" > "$FAKE_DIR/statfs"; cannot_count; }
+@test "counts that do not add up: nothing is written" {
+  sed -i '3s/: [0-9]*/: 7/' "$MB"
+  cannot_count
+}
+@test "a missing group line in the middle: nothing is written" {
+  groups | sed '3s/^#1 /#5 /' > "$MB"
+  cannot_count
+}
+@test "a list without its header: nothing is written" { groups | sed 1d > "$MB"; cannot_count; }
+@test "a short line of counts: nothing is written" { groups '5 0 0 0' > "$MB"; cannot_count; }
+@test "another block size: nothing is written" { echo "1024 100" > "$FAKE_DIR/statfs"; cannot_count; }
+@test "no root file system in the mounts list: nothing is written" {
+  echo 'rootfs / rootfs rw 0 0' > "$WSL_STATE_MOUNTS"
+  cannot_count
+}
+@test "df is not asked any more" {
+  printf '#!/usr/bin/env bash\necho called >> "$FAKE_DIR/df.calls"\n' > "$B/df"; chmod +x "$B/df"
+  run_state
+  [ ! -e "$FAKE_DIR/df.calls" ]
+}
 
 @test "flag off writes nothing" {
   settings off
@@ -71,17 +134,17 @@ busy() { run_state; [ "$(line)" = "123456789 0 100000" ]; }
 }
 @test "quiet fleet records the start of the quiet period" {
   run_state
-  [ "$(line)" = "123456789 100000 100000" ]
+  [ "$(line)" = "$USED 100000 100000" ]
 }
 @test "quiet period is kept across writes" {
   run_state
   WSL_STATE_NOW=100060 run_state
-  [ "$(line)" = "123456789 100000 100060" ]
+  [ "$(line)" = "$USED 100000 100060" ]
 }
 @test "a gap in writing restarts the quiet period" {
   run_state
   WSL_STATE_NOW=100500 run_state
-  [ "$(line)" = "123456789 100500 100500" ]
+  [ "$(line)" = "$USED 100500 100500" ]
 }
 @test "work clears an earlier quiet period" {
   run_state
@@ -101,7 +164,7 @@ busy() { run_state; [ "$(line)" = "123456789 0 100000" ]; }
 @test "no tmux server does not block" {
   mv "$FAKE_DIR/windows" "$FAKE_DIR/w.gone"; mv "$FAKE_DIR/clients" "$FAKE_DIR/c.gone"
   run_state
-  [ "$(line)" = "123456789 100000 100000" ]
+  [ "$(line)" = "$USED 100000 100000" ]
 }
 @test "load blocks" { echo '0.1 1.50 0.3 1/1 1' > "$WSL_STATE_LOADAVG"; busy; }
 @test "unreadable load blocks" { export WSL_STATE_LOADAVG="$BATS_TEST_TMPDIR/none"; busy; }
@@ -110,7 +173,7 @@ busy() { run_state; [ "$(line)" = "123456789 0 100000" ]; }
 @test "docker daemon down does not block" {
   : > "$FAKE_DIR/docker.down"
   run_state
-  [ "$(line)" = "123456789 100000 100000" ]
+  [ "$(line)" = "$USED 100000 100000" ]
 }
 @test "check prints reasons and writes nothing" {
   : > "$R/queue/.wsl_hold"
@@ -128,7 +191,7 @@ busy() { run_state; [ "$(line)" = "123456789 0 100000" ]; }
   printf 'messages:\n- id: m\n  read: false\n' > "$R/queue/inbox/test_timing_068.yaml"
   printf 'task:\n  status: assigned\n' > "$R/queue/tasks/old_trial.yaml"
   run_state
-  [ "$(line)" = "123456789 100000 100000" ]
+  [ "$(line)" = "$USED 100000 100000" ]
 }
 @test "every seat of the line-up is read, also shogun and gunshi" {
   for s in ashigaru2 shogun gunshi karo; do
@@ -287,7 +350,7 @@ teardown() { if [ -d "$BATS_TEST_TMPDIR/win" ]; then chmod 755 "$BATS_TEST_TMPDI
   run touch "$d/other"
   [ "$status" -ne 0 ]
   WSL_STATE_FILE="$d/state.txt" run_state
-  [ "$(cat "$d/state.txt")" = "123456789 100000 100000" ]
+  [ "$(cat "$d/state.txt")" = "$USED 100000 100000" ]
   resume verify WSL_RESUME_FILE="$d/resume.txt" WSL_RESUME_MARK="$d/mark"
   [ "$status" -eq 0 ]
   [[ "$(cat "$d/resume.txt")" == "ok "* ]]
@@ -339,4 +402,254 @@ step9() {
   for v in $(grep -ho '\${WSL_[A-Z_]*:-/mnt/' "$SRC/wsl_resume.sh" | tr -d '${' | cut -d: -f1 | sort -u); do
     [[ "$helper" == *"$v=\"\$BATS_TEST_TMPDIR/"* ]] || { echo "not redirected in resume(): $v"; return 1; }
   done
+}
+
+# PowerShell cannot run here. What follows only compares the text of the two Windows scripts; it
+# does not show that they work.
+win() { WIN="$SRC/windows"; ADMIN="$WIN/compact-wsl.ps1"; HELPER="$WIN/wsl-helper.ps1"; }
+code() { sed -e '/^<#/,/^#>/d' -e 's/^[[:space:]]*#.*//' "$1"; }  # without comments
+at() { code "$ADMIN" | grep -nF -- "$1" | head -n 1 | cut -d: -f1; }
+
+@test "ps1: the only root command is the fixed trim in the helper" {
+  win
+  local root="  'trim'          { & \$WslExe -d Ubuntu -u root --exec /usr/sbin/fstrim -v /; exit \$LASTEXITCODE }"
+  [ "$(code "$HELPER" | grep -cE -- '-u[ ]+root|--user')" -eq 1 ]
+  code "$HELPER" | grep -qxF -- "${root//\\$/$}"
+  [ "$(code "$ADMIN" | grep -cE -- '-u[ ]+root|--user|fstrim')" -eq 0 ]
+}
+@test "ps1: the elevated script only lists and shuts down WSL" {
+  win
+  [ "$(code "$ADMIN" | grep -F '& $WslExe' | sed 's/^.*& \$WslExe//' | tr -d ' ' | sort | tr '\n' ' ')" \
+    = '--shutdown --shutdown -l--running-q)-join"`n")-replace"`0",'"''"' ' ]
+}
+@test "ps1: trim after the quiet checks and before anything is stopped" {
+  win
+  local quiet trim stop off
+  quiet=$(at 'Start-Sleep -Seconds 180'); trim=$(at '$why = Invoke-Trim')
+  stop=$(at "Start-Helper 'stop-docker'"); off=$(at '& $WslExe --shutdown')
+  [ "$quiet" -lt "$trim" ] && [ "$trim" -lt "$stop" ] && [ "$stop" -lt "$off" ]
+}
+@test "ps1: a nightly run whose trim failed stops nothing, a forced one says so and goes on" {
+  win
+  code "$ADMIN" | grep -qF 'if (-not $Force) { throw "the trim failed ($why); nothing was stopped" }'
+  code "$ADMIN" | grep -qF 'Write-Log "the trim failed ($why); going on without it"'
+}
+@test "ps1: the trim has a time limit and reads its result from the task" {
+  win
+  code "$ADMIN" | grep -qF '$end = (Get-Date).AddMinutes($FstrimMinutes)'
+  code "$ADMIN" | grep -qF "Stop-ScheduledTask -TaskName \$HelperTask"
+  code "$ADMIN" | grep -qF "if (\$i.LastTaskResult -eq 0) { return '' }"
+  fn "$ADMIN" Invoke-Trim | grep -qF '$i.LastRunTime -ge $since'
+  fn "$ADMIN" Invoke-Trim | grep -qF "\$state -ne 'Running' -and \$state -ne 'Queued'"
+}
+@test "ps1: a quiet period broken by the trim is waited for again, not accepted" {
+  win
+  local trim again stop
+  trim=$(at '$why = Invoke-Trim'); again=$(at 'the fleet did not get quiet again after the trim')
+  stop=$(at "Start-Helper 'stop-docker'")
+  [ "$trim" -lt "$again" ] && [ "$again" -lt "$stop" ]
+  code "$ADMIN" | grep -qF '$end = (Get-Date).AddMinutes($QuietMinutes + 15)'
+}
+@test "ps1: a negative estimate is an estimate, not a missing one" {
+  win
+  [ "$(code "$ADMIN" | grep -c 'le \$size) {$')" -eq 0 ]
+  code "$ADMIN" | grep -qF 'if ($null -ne $q -and ($q.Used / 1GB) -ge 1) {'
+}
+@test "ps1: what a compaction gave back is kept and read by the judgment" {
+  win
+  code "$ADMIN" | grep -qF 'Join-Path $StateDir "gain-$name.txt"'
+  code "$ADMIN" | grep -qF '$last = Get-LastGainGB $t.Name'
+  code "$ADMIN" | grep -qF 'if ($small -and $days -lt $SmallRetryDays) {'
+  code "$ADMIN" | grep -qF '$maxSkip = $SmallProbeDays'
+  code "$ADMIN" | grep -qF '$dockerEvery = $SmallProbeDays'
+  [ "$(at '"$($beforeBytes - (Get-Item')" -gt "$(at "'compact vdisk'")" ]
+}
+
+# -Shrink. Text only, as above: order and words, not behaviour.
+fn() { code "$1" | sed -n "/^function $2 {/,/^}/p"; }
+hat() { code "$HELPER" | grep -nF -- "$1" | head -n 1 | cut -d: -f1; }
+order() { local prev=0 n; for s in "$@"; do n=$(at "$s"); [ -n "$n" ] && [ "$n" -gt "$prev" ] || { echo "out of order: $s"; return 1; }; prev=$n; done; }
+
+@test "ps1 shrink: taken only together with -Force, before anything is done" {
+  win
+  code "$ADMIN" | grep -qxF 'param([switch]$Force, [switch]$Check, [switch]$Shrink)'
+  order "if (\$Shrink -and -not \$Force) { '-Shrink needs -Force; nothing was done'; exit 1 }" 'New-Object System.Threading.Mutex'
+  code "$ADMIN" | grep -qF "if (\$Shrink -and \$name -eq 'wsl') {"
+  [ "$(code "$ADMIN" | grep -cF 'Invoke-Shrink')" -eq 2 ]
+  [ "$(code "$ADMIN" | grep -cE '\$Shrink[ ]*=')" -eq 0 ]
+}
+@test "ps1 shrink: trim, stop, verified copy, shrink, compact, start, in this order" {
+  win
+  order '$why = Invoke-Trim' '& $WslExe --shutdown' 'Backup-Disk $t $stamp' '$beforeBytes = (Get-Item' \
+    "'shrink' | Set-Content -LiteralPath \$marker" '$result = Invoke-Shrink' "'compact' | Set-Content -LiteralPath \$marker" \
+    "'compact vdisk'" 'Start-Helper $mode'
+}
+@test "ps1 shrink: command and size are fixed words in the helper, none in the elevated script" {
+  win
+  [ "$(code "$HELPER" | grep -cF -- '--manage')" -eq 1 ]
+  code "$HELPER" | grep -qxF '      $lines = & $WslExe --manage Ubuntu --resize 256GB 2>&1 | ForEach-Object { "$_" }'
+  [ "$(code "$ADMIN" | grep -cE -- '--manage|--resize')" -eq 0 ]
+  code "$ADMIN" | grep -qE '^\$ShrinkGB[ ]+= 256( |$)'
+}
+@test "ps1 shrink: the helper code tells a check-stage stop from a started resize2fs" {
+  win
+  code "$HELPER" | grep -qxF "    \$ErrorActionPreference = 'Continue'"
+  code "$HELPER" | grep -qxF '    $code = 32'
+  [ "$(hat 'if ($status -eq 0) { $code = 0 }')" -lt "$(hat "elseif (\$out -match 'resize2fs') { \$code = 31 }")" ]
+  [ "$(hat "elseif (\$out -match 'resize2fs') { \$code = 31 }")" -lt "$(hat "elseif (\$out -match 'e2fsck') { \$code = 30 }")" ]
+  [ "$(code "$HELPER" | grep -cE '\$code = ')" -eq 4 ]
+  code "$HELPER" | grep -qxF '    exit $code'
+}
+@test "ps1 shrink: while waiting nothing is stopped, shut down or started again" {
+  win
+  local body; body=$(fn "$ADMIN" Invoke-Shrink)
+  [ -n "$body" ]
+  [ "$(printf '%s\n' "$body" | grep -cE 'Stop-ScheduledTask|Stop-Process|shutdown|terminate|\$WslExe|Dismount')" -eq 0 ]
+  [ "$(printf '%s\n' "$body" | grep -cF 'Start-Helper')" -eq 1 ]
+  printf '%s\n' "$body" | grep -qF "Start-Helper 'shrink'"
+  printf '%s\n' "$body" | grep -qF '$end = (Get-Date).AddMinutes($ShrinkMinutes)'
+  code "$ADMIN" | grep -qE '^\$ShrinkMinutes[ ]+= 180( |$)'
+}
+@test "ps1 shrink: the answer is the task result only, and only the helper's own codes" {
+  win
+  local body; body=$(fn "$ADMIN" Invoke-Shrink)
+  [ "$(printf '%s\n' "$body" | grep -cE 'Get-Content|Test-Path|ResumeFile|StateFile|IdleFile|C:')" -eq 0 ]
+  printf '%s\n' "$body" | grep -qF '$i.LastRunTime -ge $since -and $i.LastTaskResult -ne 267009 -and $i.LastTaskResult -ne 267045 -and'
+  printf '%s\n' "$body" | grep -qxF "        \$state -eq 'Ready') {"
+  printf '%s\n' "$body" | grep -qF 'if (@(0, 30, 31, 32) -contains $i.LastTaskResult) { return [int]$i.LastTaskResult }'
+  [ "$(printf '%s\n' "$body" | grep -cF 'return -1')" -eq 2 ]
+}
+@test "ps1 shrink: with no known answer the disk, the marker and WSL are left alone" {
+  win
+  order '$shrinkPending = $true' '$result = Invoke-Shrink' 'if ($result -lt 0) {' 'and may still be running'
+  [ "$(code "$ADMIN" | grep -cxF '            $shrinkPending = $false')" -eq 1 ]
+  [ "$(code "$ADMIN" | grep -nxF '            $shrinkPending = $false' | cut -d: -f1)" -gt "$(at 'and may still be running')" ]
+  code "$ADMIN" | grep -qF 'if (-not $shrinkPending) { Remove-Item -LiteralPath $marker'
+  [ "$(code "$ADMIN" | grep -cF 'Remove-Item -LiteralPath $marker')" -eq 2 ]  # step 1 and the guarded one
+  order "if (\$shrinkPending) { Write-Log" 'elseif ($stoppedFleet) {'
+  code "$ADMIN" | grep -qxF "    elseif (\$stoppedFleet) { if (\$startDocker) { Start-Helper 'resume-docker' } else { Start-Helper 'resume' } }"
+  code "$ADMIN" | grep -qxF '    elseif ($dockerStopped) { Start-Helper '"'"'start-docker'"'"' }'
+}
+@test "ps1 shrink: after an answer WSL is shut down again and the disk must be free" {
+  win
+  local r s w
+  r=$(at '$result = Invoke-Shrink')
+  s=$(code "$ADMIN" | grep -nF '& $WslExe --shutdown' | cut -d: -f1 | tail -n 1)
+  w=$(at 'vhdx is still in use after the shrink')
+  [ "$r" -lt "$s" ] && [ "$s" -lt "$w" ] && [ "$w" -lt "$(at 'if ($result -ne 30) { break }')" ]
+}
+@test "ps1 shrink: tried at most twice, the second time only after a check-stage stop" {
+  win
+  code "$ADMIN" | grep -qF 'foreach ($attempt in 1..2) {'
+  code "$ADMIN" | grep -qF 'if ($result -ne 30) { break }'
+}
+@test "ps1 shrink: a failed one is not compacted, is checked, and keeps every backup" {
+  win
+  code "$ADMIN" | grep -qF 'if ($result -ne 0) { $shrinkError = "helper result $result" }'
+  code "$ADMIN" | grep -qF '    throw "the shrink failed ($shrinkError); the check after it passed'
+  order "if (\$shrinkError -ne '') { break }" "'compact' | Set-Content -LiteralPath \$marker" "'compact vdisk'" \
+    'Start-Helper $mode' '$answer = Wait-Resume $since 15' 'the shrink failed ($shrinkError)' \
+    '"$($t.Name)-$stamp.vhdx" | Set-Content' 'Remove-OldBackup $t.Name'
+}
+@test "ps1 shrink: skipped only when the size is read and is 256 GB or smaller" {
+  win
+  code "$ADMIN" | grep -qxF '        if ($null -ne $virtual -and $virtual -le $ShrinkGB) { $report += "shrink: not needed, the virtual size is $virtual GB" }'
+  [ "$(code "$ADMIN" | grep -cF 'the virtual size is unknown')" -eq 0 ]
+  code "$ADMIN" | grep -qF '$size = (Get-DiskImage -ImagePath $p).Size'
+}
+@test "ps1 shrink: a size that cannot be read is logged as unknown" {
+  win
+  order "\$from = 'unknown'" 'if ($null -ne $virtual) { $from = "$virtual GB" }' '$result = Invoke-Shrink' \
+    'Write-Log "shrink ${name}: virtual size $from -> $ShrinkGB GB"' '$report += "shrink: $from -> $ShrinkGB GB"'
+}
+@test "ps1 shrink: asked only when no run of the helper task is left" {
+  win
+  local busy="        elseif (-not (Wait-Helper)) { \$shrinkError = 'the helper task is still busy' }"
+  [ "$(code "$ADMIN" | grep -A2 -xF -- "$busy")" \
+    = "$busy"$'\n        else {\n          \'shrink\' | Set-Content -LiteralPath $marker' ]
+  local body; body=$(fn "$ADMIN" Wait-Helper)
+  printf '%s\n' "$body" | grep -qxF '  foreach ($i in 1..24) {'
+  printf '%s\n' "$body" | grep -qxF "    if ((Get-ScheduledTask -TaskName \$HelperTask).State -eq 'Ready') { return \$true }"
+  printf '%s\n' "$body" | grep -qxF '    Start-Sleep -Seconds 5'
+  printf '%s\n' "$body" | grep -qxF '  return $false'
+  [ "$(printf '%s\n' "$body" | grep -cF 'return ')" -eq 2 ]
+}
+@test "ps1 shrink: a failed look at the task keeps waiting, it is never an answer" {
+  win
+  local body; body=$(fn "$ADMIN" Invoke-Shrink)
+  printf '%s\n' "$body" | grep -qxF '    catch { continue }'
+  [ "$(printf '%s\n' "$body" | grep -cE 'return[ ]+[0-9]')" -eq 0 ]
+}
+@test "ps1 shrink: an unfinished shrink is never detached or cleared by the next run" {
+  win
+  order "if (\$step -eq 'shrink') {" 'a shrink was left unfinished' 'Dismount-Disk $t.Path'
+}
+@test "ps1 shrink: an old helper is refused before anything is stopped" {
+  win
+  order "if (\$Shrink -and -not (Test-HelperShrink)) { throw" '$why = Invoke-Trim' '& $WslExe --shutdown'
+  code "$ADMIN" | grep -qF -- "-SimpleMatch \"'shrink'\" -Quiet"
+}
+@test "ps1 shrink: -Check says size, whether it would shrink, the helper and a leftover" {
+  win
+  code "$ADMIN" | grep -qxF '    "check shrink: virtual size=$vs, target=$ShrinkGB GB, would shrink=$($null -eq $v -or $v -gt $ShrinkGB), helper ready=$(Test-HelperShrink), unfinished=$left"'
+}
+
+@test "ps1: a helper run that is accepted but not started yet is waited for" {
+  win
+  local body; body=$(fn "$ADMIN" Invoke-Trim)
+  printf '%s\n' "$body" | grep -qF '$i.LastTaskResult -ne 267009 -and $i.LastTaskResult -ne 267045 -and'
+  printf '%s\n' "$body" | grep -qxF "          \$state -ne 'Running' -and \$state -ne 'Queued') {"
+}
+@test "ps1: the limits and the figures of the judgment are the agreed ones" {
+  win
+  code "$ADMIN" | grep -qE "Name = 'wsl';.*ext4\.vhdx';[ ]+LimitGB = 100 }"
+  code "$ADMIN" | grep -qE "Name = 'docker';.*LimitGB = 30 }"
+  for c in 'MinReclaimGB   = 30' 'SmallGainGB    = 10' 'SmallRetryDays = 30' 'SmallProbeDays = 90' 'RetryDays      = 7' 'MaxSkipDays    = 30'; do
+    code "$ADMIN" | grep -qE "^\\\$$c( |\$)" || { echo "changed: $c"; return 1; }
+  done
+}
+@test "ps1: after a small gain every waiting time is the long one" {
+  win
+  local want
+  want=$(cat <<'P'
+  $small = ($null -ne $last) -and ($last -lt $SmallGainGB)
+  $retry = $RetryDays
+  $maxSkip = $MaxSkipDays
+  $dockerEvery = $DockerEveryDays
+  $together = $RetryDays
+  if ($small) {
+    $retry = $SmallProbeDays
+    $maxSkip = $SmallProbeDays
+    $dockerEvery = $SmallProbeDays
+    $together = $SmallRetryDays
+  }
+P
+)
+  [ "$(code "$ADMIN" | sed -n '/^  \$small = /,/^  }$/p')" = "$want" ]
+}
+@test "ps1: after the trim the quiet period is looked at again, as written" {
+  win
+  local want got
+  want=$(cat <<'P'
+    Start-Sleep -Seconds 90
+    if (-not (Test-Quiet) -or (Read-State $StaleMinutes).Since -ne $first) {
+      $end = (Get-Date).AddMinutes($QuietMinutes + 15)
+      while (-not (Test-Quiet)) {
+        if ((Get-Date) -ge $end -or (-not $Force -and (Get-Date).Hour -ge $WindowEnd)) {
+          $report += 'skip: the fleet did not get quiet again after the trim'; exit 0
+        }
+        Start-Sleep -Seconds 60
+      }
+      $first = (Read-State $StaleMinutes).Since
+      Start-Sleep -Seconds 180
+      if (-not (Test-Quiet) -or (Read-State $StaleMinutes).Since -ne $first) { $report += 'skip: work started again'; exit 0 }
+    }
+    if (-not $Force) {
+      if (-not (Test-Idle)) { $report += 'skip: someone used the keyboard or mouse'; exit 0 }
+      if (-not (Test-Quiet) -or (Read-State $StaleMinutes).Since -ne $first) { $report += 'skip: work started again'; exit 0 }
+    }
+P
+)
+  got=$(code "$ADMIN" | sed -n '/^    Start-Sleep -Seconds 90$/,/^    if (Test-DockerRunning) {$/p' | sed '$d' | grep -v '^[[:space:]]*$')
+  [ "$got" = "$want" ]
 }

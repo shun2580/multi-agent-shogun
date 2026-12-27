@@ -1,5 +1,8 @@
 #!/usr/bin/env bash
 # Writes one line for the Windows side: "<used_bytes> <quiet_since> <written_at>".
+# used_bytes is the size of the 1 MiB slots of / that hold at least one used block, not what df
+# calls used: a compact of the virtual disk cannot give back a slot with even one used block in it.
+# If it cannot be counted, nothing is written, so the Windows side sees a stale file and waits.
 # quiet_since is 0 while anything is going on. The Windows script treats a stale file as "not quiet".
 # usage: wsl_state.sh [--check | --loop]
 #   --check  print why it is (not) quiet and write nothing
@@ -8,6 +11,8 @@ set -u
 ROOT="${WSL_STATE_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 OUT="${WSL_STATE_FILE:-/mnt/c/WSL/wsl-state.txt}"
 LOADFILE="${WSL_STATE_LOADAVG:-/proc/loadavg}"
+MOUNTS="${WSL_STATE_MOUNTS:-/proc/mounts}"
+EXT4DIR="${WSL_STATE_EXT4DIR:-/proc/fs/ext4}"
 PANE_QUIET=600     # no pane output for this long
 CLIENT_QUIET=1800  # no key press from a person for this long
 GAP=180            # a longer gap between writes restarts the quiet period
@@ -16,6 +21,38 @@ now() { printf '%s\n' "${WSL_STATE_NOW:-$(date +%s)}"; }
 
 flag_on() {
   grep -Eq '^[[:space:]]+wsl_state_write:[[:space:]]*on([[:space:]]|#|$)' "$ROOT/config/settings.yaml" 2>/dev/null
+}
+
+# Prints the bytes of the 1 MiB slots of / that are not completely free; fails if that cannot be told.
+# mb_groups lists the free buddy chunks of each block group by order (2^0 .. 2^13 blocks); with 4 KiB
+# blocks an order 8 chunk or larger is a whole, aligned, free 1 MiB slot or several of them.
+used_bytes() {
+  local dev size blocks
+  dev=$(awk '$2 == "/" && $3 == "ext4" { d = $1 } END { sub(/.*\//, "", d); print d }' "$MOUNTS" 2>/dev/null)
+  [ -n "$dev" ] || return 1
+  read -r size blocks < <(stat -f -c '%S %b' / 2>/dev/null)
+  [ "${size:-}" = 4096 ] || return 1
+  case "${blocks:-x}" in *[!0-9]*) return 1 ;; esac
+  awk -v blocks="$blocks" '
+    /^#group:/ { header = 1; next }
+    /^#[0-9]+[ \t]*:/ {
+      line = $0; sub(/^#/, "", line); split(line, p, /[:\[\]]/)
+      if (p[1] + 0 != groups) bad = 1
+      split(p[2], head, " "); n = split(p[3], c, " ")
+      sum = 0
+      for (k = 1; k <= n; k++) {
+        sum += c[k] * 2 ^ (k - 1)
+        if (k > 8) slots += c[k] * 2 ^ (k - 9)
+      }
+      if (n < 9 || sum != head[1]) bad = 1
+      groups++
+    }
+    END {
+      # every group of the file system must be there, else a cut off read looks nearly empty
+      if (!header || bad || !groups || groups * 32768 < blocks) exit 1
+      printf "%.0f\n", (groups * 128 - slots) * 1048576
+    }
+  ' "$EXT4DIR/$dev/mb_groups" 2>/dev/null
 }
 
 # Names under cli.agents in config/settings.yaml.
@@ -88,7 +125,7 @@ write_once() {
   local t used since=0 prev_since prev_at why
   flag_on || return 0
   t=$(now)
-  used=$(df -B1 --output=used / 2>/dev/null | tail -n 1 | tr -d ' ')
+  used=$(used_bytes) || return 1
   case "$used" in ''|*[!0-9]*) return 1 ;; esac
   why=$(reasons)
   if [ -z "$why" ]; then
@@ -108,7 +145,7 @@ write_once() {
 
 case "${1:-}" in
   --check)
-    why=$(reasons)
+    why=$(reasons; used_bytes >/dev/null || echo "used space unreadable")
     if [ -z "$why" ]; then echo "quiet"; else printf 'not quiet: %s\n' "$why"; fi
     ;;
   --loop)
