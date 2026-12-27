@@ -1270,3 +1270,256 @@ load_copy_funcs() {
     [ "$REASON" = "印だけの路が dir でない(symlink か file)" ]
   done
 }
+
+# --- 消す直前の見直し: 借り手の走査の間に変わった物は残す (cmd_541) ------------------
+
+# 借り手の走査(info/alternates を引数に持つ唯一の timeout の呼び)の時に、$1 の 1 行を打つ
+scan_hook() {
+  mkdir -p "$BATS_TEST_TMPDIR/bin"
+  printf '#!/bin/bash\ncase "$*" in *info/alternates*) %s ;; esac\nexec %s "$@"\n' "$1" "$(command -v timeout)" \
+    >"$BATS_TEST_TMPDIR/bin/timeout"
+  chmod +x "$BATS_TEST_TMPDIR/bin/timeout"
+}
+
+kept_changed() { grep -q '見ている間に変わったか読めぬ' "$(latest_tsv)"; }
+
+@test "23a) --cmd: 走査の間に commit だけされた写しは残る" {
+  mkdir -p "$W/cmd5_ashigaru1"
+  mkclone cmd5_ashigaru1/repo
+  mkclosed 5
+  scan_hook "git -C '$W/cmd5_ashigaru1/repo' commit -q --allow-empty -m local"
+  PATH="$BATS_TEST_TMPDIR/bin:$PATH" run bash "$GC" --apply --cmd 5
+  [ "$(git -C "$W/cmd5_ashigaru1/repo" log -1 --format=%s)" = local ]
+  kept_changed
+}
+
+@test "23b) --apply: 走査の間に commit だけされた写しは残る" {
+  mkdir -p "$W/old1"
+  mkclone old1/repo
+  age "$W/old1" '30 days ago'
+  scan_hook "git -C '$W/old1/repo' commit -q --allow-empty -m local"
+  PATH="$BATS_TEST_TMPDIR/bin:$PATH" run bash "$GC" --apply
+  [ "$(git -C "$W/old1/repo" log -1 --format=%s)" = local ]
+  kept_changed
+}
+
+@test "23c) --cmd: 走査の間に追っている file を書き換えた写しは残る" {
+  mkdir -p "$W/cmd5_ashigaru1"
+  mkclone cmd5_ashigaru1/repo
+  mkclosed 5
+  scan_hook "echo unsaved >>'$W/cmd5_ashigaru1/repo/a.txt'"
+  PATH="$BATS_TEST_TMPDIR/bin:$PATH" run bash "$GC" --apply --cmd 5
+  grep -qx unsaved "$W/cmd5_ashigaru1/repo/a.txt"
+  kept_changed
+}
+
+@test "23d) 走査の間に何も変わらねば、object を hardlink で分け合う 2 つの置き場は両方消える" {
+  mkclone seed
+  local p
+  for p in old_a old_b; do
+    mkdir -p "$W/$p"
+    git clone -q "$W/seed" "$W/$p/repo"
+    git -C "$W/$p/repo" remote set-url origin https://github.com/x/y.git
+    age "$W/$p" '30 days ago'
+  done
+  [ -n "$(find "$W/old_b/repo/.git/objects" -type f -links +1 -print -quit)" ]
+  run bash "$GC" --apply
+  [ "$status" -eq 0 ]
+  [ ! -e "$W/old_a/repo" ]
+  [ ! -e "$W/old_b/repo" ]
+}
+
+@test "23e) local-scan の古い run: 走査の間に変わった物が在れば残る" {
+  mkdir -p "$W/local-scan/run.a"
+  mkclone local-scan/run.a/repo
+  age "$W/local-scan" '30 days ago'
+  scan_hook "echo late >'$W/local-scan/run.a/late.txt'"
+  PATH="$BATS_TEST_TMPDIR/bin:$PATH" run bash "$GC" --apply
+  [ -f "$W/local-scan/run.a/late.txt" ]
+  kept_changed
+}
+
+@test "23f) 走査の間に、link が 2 本の file を書き換えた写しは残る (更新の刻で見る)" {
+  mkdir -p "$W/cmd5_ashigaru1"
+  mkclone cmd5_ashigaru1/repo
+  ln "$W/cmd5_ashigaru1/repo/a.txt" "$BATS_TEST_TMPDIR/other_link"
+  mkclosed 5
+  scan_hook "echo unsaved >>'$W/cmd5_ashigaru1/repo/a.txt'"
+  PATH="$BATS_TEST_TMPDIR/bin:$PATH" run bash "$GC" --apply --cmd 5
+  grep -qx unsaved "$W/cmd5_ashigaru1/repo/a.txt"
+  kept_changed
+}
+
+# --- 消す間の変わりと hardlink の双子 (cmd_541) -------------------------------
+
+@test "23g) 1 つ目の写しを消している間に 2 つ目へ入った commit は残る" {
+  mkdir -p "$W/cmd5_ashigaru1"
+  mkclone cmd5_ashigaru1/a_repo
+  mkclone cmd5_ashigaru1/b_repo
+  mkclosed 5
+  mkdir -p "$BATS_TEST_TMPDIR/bin"
+  cat >"$BATS_TEST_TMPDIR/bin/rm" <<EOF
+#!/bin/bash
+other=
+case "\$*" in *a_repo*) other=b_repo ;; *b_repo*) other=a_repo ;; esac
+echo "\$*" >>"$BATS_TEST_TMPDIR/rm.log"
+if [ -n "\$other" ] && [ ! -e "$BATS_TEST_TMPDIR/once" ]; then
+  : >"$BATS_TEST_TMPDIR/once"
+  git -C "$W/cmd5_ashigaru1/\$other" commit -q --allow-empty -m local
+  echo "\$other" >"$BATS_TEST_TMPDIR/other"
+fi
+exec $(command -v rm) "\$@"
+EOF
+  chmod +x "$BATS_TEST_TMPDIR/bin/rm"
+  PATH="$BATS_TEST_TMPDIR/bin:$PATH" run bash "$GC" --apply --cmd 5
+  cat "$BATS_TEST_TMPDIR/rm.log"; grep cmd5_ "$(latest_tsv)"
+  other=$(cat "$BATS_TEST_TMPDIR/other")
+  [ "$(git -C "$W/cmd5_ashigaru1/$other" log -1 --format=%s)" = local ]
+}
+@test "23h) 走査の間に写しの中の dir が読めなくなったら残る" {
+  mkdir -p "$W/cmd5_ashigaru1"
+  mkclone cmd5_ashigaru1/repo
+  mkclosed 5
+  scan_hook "chmod 000 '$W/cmd5_ashigaru1/repo/.git/refs'"
+  PATH="$BATS_TEST_TMPDIR/bin:$PATH" run bash "$GC" --apply --cmd 5
+  chmod 755 "$W/cmd5_ashigaru1/repo/.git/refs"
+  [ -d "$W/cmd5_ashigaru1/repo/.git/objects" ]
+}
+
+twins() { # objects を 2 つの間だけで分け合う clone を作る: $1 $2
+  mkclone seed
+  mkdir -p "$W/${1%/*}" "$W/${2%/*}"
+  git clone -q "$W/seed" "$W/$1"; git clone -q "$W/seed" "$W/$2"
+  git -C "$W/$1" remote set-url origin https://github.com/x/y.git
+  git -C "$W/$2" remote set-url origin https://github.com/x/y.git
+  mv "$W/seed" "$BATS_TEST_TMPDIR/seed"
+  find "$BATS_TEST_TMPDIR/seed" -type f -delete
+  [ -n "$(find "$W/$1/.git/objects" -type f -links 2 -print -quit)" ]
+}
+@test "23i) 1 つの置き場の双子の写しは、変わりが無ければ両方消える" {
+  twins cmd5_ashigaru1/a cmd5_ashigaru1/b; mkclosed 5
+  run bash "$GC" --apply --cmd 5
+  grep cmd5_ "$(latest_tsv)"
+  [ ! -e "$W/cmd5_ashigaru1/a" ] && [ ! -e "$W/cmd5_ashigaru1/b" ]
+}
+@test "23j) 2 つの置き場の双子の写しは、変わりが無ければ両方消える" {
+  twins old_a/repo old_b/repo; age "$W/old_a" '30 days ago'; age "$W/old_b" '30 days ago'; sleep 1
+  run bash "$GC" --apply
+  grep old_ "$(latest_tsv)"
+  [ ! -e "$W/old_a/repo" ] && [ ! -e "$W/old_b/repo" ]
+}
+
+# 更新の刻を古いまま保って、走査の間に $1 へ上書きする
+overwrite_keeping_mtime() {
+  echo unsaved >"$BATS_TEST_TMPDIR/newer"
+  touch -d '10 days ago' "$BATS_TEST_TMPDIR/newer"
+  scan_hook "cp -p '$BATS_TEST_TMPDIR/newer' '$1'"
+}
+
+@test "23k) 写しの中の objects という名の dir(.git の外)の file を、刻を保って上書きした写しは残る" {
+  mkdir -p "$W/cmd5_ashigaru1"
+  mkclone cmd5_ashigaru1/repo
+  mkdir -p "$W/cmd5_ashigaru1/repo/src/objects"
+  echo v1 >"$W/cmd5_ashigaru1/repo/src/objects/m.txt"
+  git -C "$W/cmd5_ashigaru1/repo" add src/objects/m.txt
+  git -C "$W/cmd5_ashigaru1/repo" -c commit.gpgsign=false commit -q -m objects
+  git -C "$W/cmd5_ashigaru1/repo" push -q origin main
+  mkclosed 5
+  overwrite_keeping_mtime "$W/cmd5_ashigaru1/repo/src/objects/m.txt"
+  PATH="$BATS_TEST_TMPDIR/bin:$PATH" run bash "$GC" --apply --cmd 5
+  grep -qx unsaved "$W/cmd5_ashigaru1/repo/src/objects/m.txt"
+  kept_changed
+}
+
+@test "23l) tmp/objects の file を刻を保って上書きしたら残る" {
+  mkdir -p "$W/cmd5_ashigaru1/tmp/objects"
+  echo old >"$W/cmd5_ashigaru1/tmp/objects/result.txt"
+  mkclone cmd5_ashigaru1/repo
+  mkclosed 5
+  overwrite_keeping_mtime "$W/cmd5_ashigaru1/tmp/objects/result.txt"
+  PATH="$BATS_TEST_TMPDIR/bin:$PATH" run bash "$GC" --apply --cmd 5
+  grep -qx unsaved "$W/cmd5_ashigaru1/tmp/objects/result.txt"
+  kept_changed
+}
+
+kept_mark() { grep -q '_keep の印が在る' "$(latest_tsv)"; }
+kept_task() { grep -q '進行中(assigned / in_progress)の task の本文に名が出る' "$(latest_tsv)"; }
+# 走査の間に assigned の task を置く: $1=本文に挙げる置き場の名
+task_hook() {
+  scan_hook "printf 'task:\n  status: assigned\n  description: .work/$1\n' >'$R/queue/tasks/late.yaml'"
+}
+
+@test "23m) --cmd: 走査の間に置かれた _keep の置き場は何も消えぬ" {
+  mkdir -p "$W/cmd5_ashigaru1/tmp"
+  mkclone cmd5_ashigaru1/repo
+  mkclosed 5
+  scan_hook ": >'$W/cmd5_ashigaru1/_keep'"
+  PATH="$BATS_TEST_TMPDIR/bin:$PATH" run bash "$GC" --apply --cmd 5
+  [ "$status" -eq 0 ]
+  [ -d "$W/cmd5_ashigaru1/repo" ]
+  [ -d "$W/cmd5_ashigaru1/tmp" ]
+  kept_mark
+}
+
+@test "23n) --apply: 走査の間に置かれた _keep の置き場は何も消えぬ" {
+  mkdir -p "$W/old1"
+  mkclone old1/repo
+  age "$W/old1" '30 days ago'
+  scan_hook ": >'$W/old1/_keep'"
+  PATH="$BATS_TEST_TMPDIR/bin:$PATH" run bash "$GC" --apply
+  [ "$status" -eq 0 ]
+  [ -d "$W/old1/repo" ]
+  kept_mark
+}
+
+@test "23o) local-scan の古い run: 走査の間に置かれた _keep の run は残る" {
+  mkdir -p "$W/local-scan/run.a"
+  mkclone local-scan/run.a/repo
+  age "$W/local-scan" '30 days ago'
+  scan_hook ": >'$W/local-scan/run.a/_keep'"
+  PATH="$BATS_TEST_TMPDIR/bin:$PATH" run bash "$GC" --apply
+  [ -d "$W/local-scan/run.a/repo" ]
+  kept_mark
+}
+
+@test "23p) --cmd: 走査の間に assigned になった task が名を挙げる置き場は残る" {
+  mkdir -p "$W/cmd5_ashigaru1"
+  mkclone cmd5_ashigaru1/repo
+  mkclosed 5
+  task_hook cmd5_ashigaru1
+  PATH="$BATS_TEST_TMPDIR/bin:$PATH" run bash "$GC" --apply --cmd 5
+  [ -d "$W/cmd5_ashigaru1/repo" ]
+  kept_task
+}
+
+@test "23q) local-scan の古い run: 走査の間に assigned になった task が名を挙げる run は残る" {
+  mkdir -p "$W/local-scan/run.a"
+  mkclone local-scan/run.a/repo
+  age "$W/local-scan" '30 days ago'
+  task_hook local-scan/run.a
+  PATH="$BATS_TEST_TMPDIR/bin:$PATH" run bash "$GC" --apply
+  [ -d "$W/local-scan/run.a/repo" ]
+  kept_task
+}
+
+@test "23r) bare の写しの双子は、1 回目に残る物が在っても次の走りで消える" {
+  mkclone seed
+  local p
+  for p in old_a old_b; do
+    mkdir -p "$W/$p/node_modules"
+    git clone -q --bare "$W/seed" "$W/$p/node_modules/x.git"
+    git -C "$W/$p/node_modules/x.git" remote set-url origin https://github.com/x/y.git
+    git -C "$W/$p/node_modules/x.git" update-ref refs/remotes/origin/main main
+  done
+  mv "$W/seed" "$BATS_TEST_TMPDIR/seed"
+  find "$BATS_TEST_TMPDIR/seed" -type f -delete
+  [ -n "$(find "$W/old_a/node_modules/x.git/objects" -type f -links 2 -print -quit)" ]
+  age "$W/old_a" '30 days ago'
+  age "$W/old_b" '30 days ago'
+  run bash "$GC" --apply
+  [ ! -e "$W/old_a/node_modules" ]
+  [ -e "$W/old_b/node_modules" ]
+  sleep 1
+  run bash "$GC" --apply
+  [ ! -e "$W/old_b/node_modules" ]
+}

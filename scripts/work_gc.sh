@@ -284,6 +284,8 @@ if [ -n "$ARCHIVE_DIR" ]; then
 fi
 ARCHIVE_BAD="${ARCHIVE_BAD:-0}"
 
+START_AT=$(date +%s.%N)   # 見始めた刻。これより後に変わった物が在れば、判じが古いゆえ消さぬ
+
 # git worktree の路(本陣と登録簿の各 repo)。取れぬ repo が在れば --apply は何も消さぬ。
 WT_PATHS=()
 WT_OK=1
@@ -313,22 +315,26 @@ if [ "$WT_OK" -eq 0 ]; then
 fi
 
 # 進行中の task の本文(assigned / in_progress)
-ACTIVE_TXT=""
-CLOSING_ACTIVE_TXT=""   # ACTIVE_TXT のうち、閉じる cmd 自身(parent_cmd が cmd_<N>)の task の本文(残した理由を分けて記すため)
-shopt -s nullglob
-for tf in "$ROOT"/queue/tasks/*.yaml; do
-  st=$(sed -n 's/^[[:space:]]*status:[[:space:]]*"\{0,1\}\([A-Za-z_]*\).*/\1/p' "$tf" | head -n 1)
-  case "$st" in
-    assigned|in_progress)
-      ACTIVE_TXT+=$'\n'"$(cat -- "$tf")"
-      if [ "$CMD_MODE" -eq 1 ]; then
-        pc=$(sed -n 's/^[[:space:]]*parent_cmd:[[:space:]]*"\{0,1\}\([A-Za-z0-9_]*\).*/\1/p' "$tf" | head -n 1)
-        [ "$pc" = "cmd_$CMD_NUM" ] && CLOSING_ACTIVE_TXT+=$'\n'"$(cat -- "$tf")"
-      fi
-      ;;
-  esac
-done
-shopt -u nullglob
+read_active_tasks() {
+  local tf st pc
+  ACTIVE_TXT=""
+  CLOSING_ACTIVE_TXT=""   # ACTIVE_TXT のうち、閉じる cmd 自身(parent_cmd が cmd_<N>)の task の本文(残した理由を分けて記すため)
+  shopt -s nullglob
+  for tf in "$ROOT"/queue/tasks/*.yaml; do
+    st=$(sed -n 's/^[[:space:]]*status:[[:space:]]*"\{0,1\}\([A-Za-z_]*\).*/\1/p' "$tf" | head -n 1)
+    case "$st" in
+      assigned|in_progress)
+        ACTIVE_TXT+=$'\n'"$(cat -- "$tf")"
+        if [ "$CMD_MODE" -eq 1 ]; then
+          pc=$(sed -n 's/^[[:space:]]*parent_cmd:[[:space:]]*"\{0,1\}\([A-Za-z0-9_]*\).*/\1/p' "$tf" | head -n 1)
+          [ "$pc" = "cmd_$CMD_NUM" ] && CLOSING_ACTIVE_TXT+=$'\n'"$(cat -- "$tf")"
+        fi
+        ;;
+    esac
+  done
+  shopt -u nullglob
+}
+read_active_tasks
 
 # 走査が読めなかった所の訳(find の最初の 1 行)。.git の中は見ぬ
 unreadable_why() { # dir
@@ -880,6 +886,26 @@ add_tmp_candidate() { # D
   fi
 }
 
+# 0=見始めた後に変わった (か読めぬ)。.git の中も見る: 借り手の走査は長く、その間の commit や編集は判じに映らぬ。
+# 状態の刻 (ctime) は dir と link 1 本の file だけ見る: 写し同士は .git/objects を hardlink で分け合い、
+# この道具が片方を消すと、残る側の file の ctime が動くため (残りが 1 本になる時も在るゆえ .git/objects の file は見ぬ。
+# object が増えれば dir の刻が動く)
+moved_since_start() { # 路
+  local hit rc
+  hit=$(find "$1" \( -newermt "@$START_AT" -o \( \( -type d -o \( -links 1 ! -path '*/.git/objects/*' \) \) -newerct "@$START_AT" \) \) -print -quit 2>/dev/null); rc=$?
+  [ -n "$hit" ] || [ "$rc" -ne 0 ]
+}
+
+# 0=走りの間に残す決まりが当たった (REASON に訳)。読みは走りの頭と同じ。task の読みは subshell で行い、頭の読みは替えぬ
+# (替えると、走りの間に終わった task の置き場が消せる側へ回る)
+kept_meanwhile() { # 置き場の dir
+  if [ -e "$1/_keep" ]; then REASON="_keep の印が在る"; return 0; fi
+  if ( read_active_tasks; [ -n "$ACTIVE_TXT" ] && grep -qF -- "${1##*/}" <<<"$ACTIVE_TXT" ); then
+    REASON="進行中(assigned / in_progress)の task の本文に名が出る"; return 0
+  fi
+  return 1
+}
+
 process_target() { # D [tmp_only] [closed] [fresh]  (D=.work 直下の dir の解いた路。tmp_only=1 は tmp/ だけを見る=worktree を含む dir。
   #                  closed=1 は閉じた cmd の置き場=tmp/ も的。fresh=1 は --days より新しい=固めぬ)
   local d="$1" tmp_only="${2:-0}" closed="${3:-0}" fresh="${4:-0}" total=0 del_sum=0 i p why sz rc remain
@@ -897,6 +923,14 @@ process_target() { # D [tmp_only] [closed] [fresh]  (D=.work 直下の dir の�
     dedupe_candidates
   fi
 
+  # 借り手の走査は長い。消す直前に、見始めた後の変わりを見る (どの走りでも。1 つでも在れば置き場ごと残す)
+  for p in "${CAND_PATHS[@]+"${CAND_PATHS[@]}"}"; do
+    if moved_since_start "$p"; then
+      rec "$d" "$(size_of "$d")" 残した "見ている間に変わったか読めぬ (この置き場はこの回は何も消さぬ): ${p#"$d"/}"
+      return 0
+    fi
+  done
+
   local whole=0
   for i in "${!CAND_PATHS[@]}"; do
     p="${CAND_PATHS[$i]}"; why="${CAND_WHY[$i]}"
@@ -905,6 +939,16 @@ process_target() { # D [tmp_only] [closed] [fresh]  (D=.work 直下の dir の�
     if [ "$APPLY" -eq 1 ]; then
       if [ "$WT_OK" -eq 0 ]; then
         rec "$p" "$sz" 失敗 "worktree 一覧が取れぬゆえ消さず($why)"
+        continue
+      fi
+      # 走査の間に置かれた印と task は、置き場ごと残す
+      if kept_meanwhile "$d"; then
+        rec "$d" "$(size_of "$d")" 残した "$REASON"
+        return 0
+      fi
+      # 前の物を消している間に変わった物も残す
+      if moved_since_start "$p"; then
+        rec "$p" "$sz" "残した(内)" "見ている間に変わったか読めぬ"
         continue
       fi
       safe_delete "$p"; rc=$?
@@ -1032,6 +1076,12 @@ sweep_local_scan() { # D (= .work/local-scan の解いた路)
     if [ "${#KEEP_COPY[@]}" -gt 0 ]; then
       rec "$r" "$(size_of "$r")" 残した "中の写しの中身を借りている写しが残るか、借り手を数え切れぬ${BORROW_WHY:+($BORROW_WHY)}"
       continue
+    fi
+    if kept_meanwhile "$r"; then
+      rec "$r" "$(size_of "$r")" 残した "$REASON"; continue
+    fi
+    if moved_since_start "$r"; then
+      rec "$r" "$(size_of "$r")" 残した "見ている間に変わったか読めぬ"; continue
     fi
     sz=$(real_free "$r")
     if [ "$APPLY" -eq 1 ]; then
