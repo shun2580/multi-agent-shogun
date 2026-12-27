@@ -15,7 +15,7 @@ required_checks:          # what the ruleset of the default branch must require
   - {context: ai-review, integration_id: 6052903}
   - {context: ci-attest, integration_id: 6052903}
 dependencies:             # the unattended merge of dependency updates, the same for every product
-  enabled: false          # off until the owner says otherwise
+  enabled: true           # switched on 2026-12-27 by the decision of the owner
   cooldown_days: 3        # days since a version was published before it may be merged
   class_check: dependency-class   # the job of the product CI that tells what the raised packages are
 product_traits:           # what each product is (G4): dark only with deploy_on_merge false and the tests true
