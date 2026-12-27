@@ -8,7 +8,7 @@
 # 成功した時は、前の失敗の印が dashboard.md に残っておれば消す。
 #
 # --cmd <番号> (cmd を閉じる時の口。scripts/done.sh cmd が呼ぶ): 同じ旗 features.work_gc が on の時だけ、
-# bash scripts/work_gc.sh --apply --cmd <番号> を呼ぶ(その cmd の .work/cmd<番号>_<席>/ だけ・日数の待ち無し)。
+# bash scripts/work_gc.sh --apply --cmd <番号> を呼ぶ(名が cmd<番号> で始まるその cmd の置き場だけ・日数の待ち無し)。
 # 失敗した時は、端末に赤字で警告し、dashboard.md の同じ印に「work_gc 失敗(cmd<番号> を閉じる時): <tsv の路>」を書く。
 # 成功した時は印に触れぬ(陣立ての全体の走りの失敗の印を、一部の走りの成功で消さぬため)。常に exit 0 で返る。
 #

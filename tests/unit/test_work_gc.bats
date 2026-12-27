@@ -51,6 +51,14 @@ mkclone() {
 
 latest_tsv() { ls -1 "$R"/logs/work_gc/*.tsv | tail -n 1; }
 
+# cmd_$1 を閉じた形にする(archive に在り、台帳に無い)
+mkclosed() {
+  mkdir -p "$R/queue/archive/cmds"
+  printf "commands:\n- id: cmd_%s\n  status: done\n  completed_at: '%s'\n" "$1" "$(date +%Y-%m-%dT%H:%M:%S%:z)" \
+    >"$R/queue/archive/cmds/cmd_$1.yaml"
+  [ -f "$R/queue/shogun_to_karo.yaml" ] || printf 'commands:\n' >"$R/queue/shogun_to_karo.yaml"
+}
+
 # --- 殿の命の 6 つの場合 ---------------------------------------------------------
 
 @test "1) dry-run(既定)では何も消えぬ。消す予定が tsv に記される" {
@@ -447,8 +455,10 @@ SH
 }
 
 @test "17c) file が .git の中にしか無い dir は、dir 自身の刻で判じる(新しい dir は残り、古い dir は片づく)" {
-  git init -q "$W/gitonly_new"
-  git init -q "$W/gitonly_old"
+  local origin="$BATS_TEST_TMPDIR/origin_empty.git"
+  git init -q --bare "$origin"
+  git clone -q "$origin" "$W/gitonly_new" 2>/dev/null
+  git clone -q "$origin" "$W/gitonly_old" 2>/dev/null
   age "$W/gitonly_old" '30 days ago'
   [ -n "$(find "$W/gitonly_new/.git" -type f -print -quit)" ]
 
@@ -844,6 +854,7 @@ assert_store_untouched() { # $1=置き場
   [ "$status" -eq 0 ]
   [ ! -e "$W/local-scan/run.a" ]
 
+  mkclosed 5
   mkstore "$W/cmd5_ashigaru3/tmp/gopath/pkg/mod"
   lock_store "$W/cmd5_ashigaru3/tmp/gopath/pkg/mod"
   run bash "$GC" --apply --cmd 5
@@ -894,17 +905,19 @@ load_delete_funcs() {
 }
 
 @test "20o) 置き場の形を確かめる find が失敗した時は、置き場と見なさず、権限も変えぬ" {
-  # (a) 奥に読めぬ dir が在る=.git を探す find が失敗する
-  local s="$W/cmd5_ashigaru3/gopath/pkg/mod"
+  # (a) .git を探す find だけが失敗する(本物で奥に読めぬ dir が在ると、閉じた置き場は置き場の判じの前に丸ごと残るゆえ偽の find で作る)
+  local s="$W/cmd5_ashigaru3/gopath/pkg/mod" a="$BATS_TEST_TMPDIR/shim_a"
+  mkclosed 5
+  mkclosed 6
   mkstore "$s"
-  mkdir "$s/example.com/hidden@v1.0.0"
   lock_store "$s"
-  chmod 111 "$s/example.com/hidden@v1.0.0"
-  run bash "$GC" --apply --cmd 5
+  mkdir -p "$a"
+  printf '#!/bin/bash\ncase " $* " in *" -xdev -name .git -print -quit "*) : >%q; exit 1 ;; esac\nexec %q "$@"\n' "$a/fired" "$(command -v find)" >"$a/find"
+  chmod +x "$a/find"
+  PATH="$a:$PATH" run bash "$GC" --apply --cmd 5
   [ "$status" -eq 1 ]
+  [ -f "$a/fired" ]                              # 偽の find が狙いの呼びに当たった
   assert_store_untouched "$s"
-  [ "$(mode_of "$s/example.com/hidden@v1.0.0")" = 111 ]
-  chmod 755 "$s/example.com/hidden@v1.0.0"
 
   # (b) 直下を調べる find だけが失敗する(偽の find で作る。本物では (a) の find も一緒に落ちる)
   local t="$W/cmd6_ashigaru3/gopath/pkg/mod" shim="$BATS_TEST_TMPDIR/shim"
@@ -1045,7 +1058,7 @@ load_delete_funcs() {
   chmod 755 "$W/u/hidden"
   [ "$status" -eq 0 ]
   [ -f "$W/u/node_modules/x" ]
-  grep -q '走査できず' "$(latest_tsv)"
+  grep -q '走査できず(.*読めぬ: .*u/hidden' "$(latest_tsv)"
 }
 
 @test "20y) .work が HOME そのものなら、何も消さず失敗で止まる" {

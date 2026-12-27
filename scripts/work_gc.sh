@@ -8,23 +8,32 @@
 #   bash scripts/work_gc.sh [--apply] --cmd <番号>
 #     (既定)     見るだけ(dry-run)。何も消さず、何を消す・残すかを tsv に記すだけ。
 #     --apply    消す。消すのは root の .work の中だけ(下の「消す前の関門」)。
-#     --days N   中で一番新しい file の更新が N 日より前の dir だけを的にする(既定 7)。
-#     --cmd N    cmd を閉じる時の口。的は .work/cmd<N>_<席>/ の形に厳に合う dir だけ(席=ashigaru1〜7・gunshi・karo・shogun。
-#                番号の違う dir と形に合わぬ dir には触れぬ)。日数の待ちは無い(--days とは併せられぬ)。
-#                その dir の tmp/ は丸ごと消し、それ以外は下の「的の中で消す物」の決まりのまま(証拠・_keep・worktree は残す)。
+#     --days N   中で一番新しい file の更新が N 日より前の dir だけを的にする(既定 7)。下の「閉じた cmd の置き場」は日数を待たぬ。
+#     --cmd N    cmd を閉じる時の口。的は名が cmd<N> で始まる .work 直下の dir(cmd<N> の直後が数字でない物。cmd53 は
+#                cmd530_... に当たらぬ)だけ。cmd<N> が閉じたと確かめられねば何も消さぬ。日数の待ちは無い(--days とは併せられぬ)。
+#                その dir の tmp/ は消し(下の「残す写し」は除く)、それ以外は下の「的の中で消す物」の決まりのまま
+#                (証拠・_keep・worktree は残す)。
 #                _keep の在る dir は tmp/ も含めて何も消さぬ。worktree を含む dir は、worktree を含まぬ tmp/ だけ消す。
 #                進行中(assigned / in_progress)の task の本文に名が出る dir は、閉じる cmd 自身の task でも残す
 #                (done.sh cmd は配下の task の終わりを見ぬ。閉じが早ければ動く足軽の tmp/ を消しうるゆえ)。
 #                閉じる cmd の task が動いたままで残した時は、その旨を tsv に記す(閉じが早かったと気づけるように)。
 #                固めず(WORK_GC_ARCHIVE_DIR は見ぬ)・作業木の外の古い session も記さぬ。他の走りが動いていれば最大 120 秒待つ。
 #
-# 的: .work 直下の dir で、中の一番新しい file の更新が N 日より前の物。次は除く(的にせず残す):
+# 閉じた cmd の置き場: .work 直下の dir で名が cmd<番号> で始まり、その番号の cmd が閉じた物。閉じた = queue/archive/cmds/
+#   cmd_<番号>.yaml にその id が在り、台帳(queue/shogun_to_karo.yaml)に無い。番号が読めぬ・どちらかの file が無い・読めぬ時は
+#   閉じたと見ず、下の日数の決まりのまま。閉じた置き場は日数を待たず、tmp/ と「的の中で消す物」を消す(残りは置く)。
+#   台帳が空(中身の行が無い=書きかけ)の時も閉じたと見ない。
+#   閉じた後に中が変わった置き場は、閉じた扱いをやめて日数の決まりに戻す(--cmd の口では何も消さぬ)。変わった = archive の
+#   completed_at より 60 秒を超えて新しい file が 1 つでも在る(.git の中と dir の刻は見ぬ)。completed_at が無い・2 つ以上・
+#   読めぬ・先の刻の時と、読めぬ所が在って新しい file が無いと言い切れぬ時も戻す。訳は tsv に記す。
+#
+# 的: 閉じた cmd の置き場と、.work 直下の dir で中の一番新しい file の更新が N 日より前の物。次は除く(的にせず残す):
 #   - git worktree list に登録された路を中に含む dir(本陣と config/projects.yaml の各 repo の worktree list を読む)
 #   - queue/tasks/*.yaml で status が assigned / in_progress の task の本文に名が出る dir
 #   - _keep という file を置いた dir(殿か陣が「残す」と決めた印)
 #   - .work/dark(自動マージの止めの file と見張りの記録の置き場。固める時も触れぬ)
 #
-# --days より新しい dir は大きさを量らぬ(cmd_484・陣立てを速くするため)。新しい file を 1 つ見つけた所で走査を打ち切り、
+# --days より新しい dir(閉じた cmd の置き場を除く)は大きさを量らぬ(cmd_484・陣立てを速くするため)。新しい file を 1 つ見つけた所で走査を打ち切り、
 #   tsv の大きさの欄は「-」にする。「合計(残す)」はこの「-」の dir を含まず、含まぬ数を同じ行に記す。
 #   worktree を含む dir も、古さを調べず大きさも量らず、「-」で残す(1.6GB の dir を du で量って秒を食っていたため)。
 #
@@ -39,14 +48,27 @@
 # 的の中で消す物(機械の 3 つの決まりだけ。中身の推しでは消さぬ):
 #   1. 名が node_modules・vendor・.venv・venv・gocache・.next の dir
 #      (git の管理下で無視されておらぬ物は残す。clone の中の追跡された vendor 等を消さぬため)
+#      .git の中と bare の写しの中は、名や形が当たっても 1・2・4 の的にせぬ(枝の名が vendor/… の記録は dir の形を取るため)。
 #   2. vulnerability.db を含む dir(grype の DB)。中身が vulnerability.db と grype 自身の付属物
 #      (last_update_check・metadata.json・import.json)だけの時に限る。名の一覧で機械で決め、
 #      それ以外の物が 1 つでも在れば残して tsv に理由を書く
-#   3. git の clone のうち、git status --porcelain・git stash list・git log --branches --not --remotes --oneline の
-#      3 つが全て空の物。1 つでも空でなければ(確かめが失敗した時も)残し、訳を tsv に記す。
+#   3. git の clone のうち、下の「残す写し」に当たらぬ物。
 #   4. Go の部品置き場(module cache)は置き場ごと消す(取り直せば戻る)。Go は中の dir を読み取り専用にするため、
 #      消す前の関門を全て通った後に、置き場の中の読み取り専用の dir にだけ書きの許しを付ける(symlink は辿らず、
 #      別の file system へは渡らぬ)。置き場と見なす形は is_gomod_store の注。
+#
+# 残す写し: 消す物の中の git の写し(.git を持つ dir と bare の repo)は、tmp/ の中の物も 1 つずつ見る。次のどれかに
+#   当たれば残し、名と訳を tsv に記す。残す写しを含む消し先は丸ごと消さず、写しの外の物だけを消す(消し先自身が
+#   写しなら丸ごと残す)。
+#   - 変更か追跡外の file が在る・「変更を見ない」印(assume-unchanged / skip-worktree)の付いた file が在る
+#   - stash が在る・remote に無い commit が在る(reflog にだけ残る物も)
+#   - remote が無い・2 つ以上・指し先が .work の中か、もう無い所・読めぬ
+#   - .git が file か symlink(worktree や submodule)・消し先の外の worktree に中身を貸している・filter の設定が在る
+#     (確かめで外の命令が走るため)・git が読めぬ
+#   - 中身(objects)を借りている写しが残る。借り手は .work の中と本陣・登録簿の repo の objects/info/alternates を
+#     走査して数える(消し先に写しが在る時だけ、走りに 1 度。node_modules・vendor などの下も見る)。走査が読めぬか
+#     時間切れなら、写しは全て残し、訳にどちらか(読めなかった路か、時間切れ)を記す。
+#   local-scan の run.* は、この見分けのうち「借りている写しが残る」だけを見る。
 #
 # 残った物: 環境変数 WORK_GC_ARCHIVE_DIR が在る時だけ、dir ごとに tar + zstd で固めてそこへ置く。zstd -t と
 #   tar -tf が両方通ったら元を消す。通らねば元を残して exit 非 0。WORK_GC_ARCHIVE_DIR が無ければ固めずに置く。
@@ -71,7 +93,8 @@
 #   WORK_GC_ROOT          root (既定=この script の repo の root)。.work・queue/tasks・config・logs は全てこの下。
 #   WORK_GC_SESSIONS_DIR  古い session を記録する置き場 (既定=/tmp/claude-<uid>)。試験で本物を読まぬための口。
 #   WORK_GC_SESSION_DAYS  古い session とみなす日数 (既定 3)。
-#   WORK_GC_ARCHIVE_DIR   在れば、残った dir をここへ固める (既定=無し)。
+#   WORK_GC_ARCHIVE_DIR   在れば、残った dir をここへ固める (既定=無し)。残す写しを含む dir と、--days より新しい dir は固めず置く。
+#   WORK_GC_SCAN_TIMEOUT  借り手の走査の打ち切り秒 (既定 600・--cmd の口は 150)。
 #
 # 終了コード: 0=成功・1=失敗(消せぬ・固めが通らぬ・root の外・worktree 一覧が取れぬ等)・2=使い方の誤り・3=別の走りが動いている
 set -uo pipefail
@@ -99,7 +122,7 @@ while [ $# -gt 0 ]; do
     --days=*) DAYS="${1#--days=}"; DAYS_GIVEN=1 ;;
     --cmd) shift; [ $# -gt 0 ] || die_usage "--cmd needs a number"; CMD_NUM="$1" ;;
     --cmd=*) CMD_NUM="${1#--cmd=}" ;;
-    -h|--help) sed -n '2,76p' "${BASH_SOURCE[0]}"; exit 0 ;;
+    -h|--help) sed -n '2,/^set -uo pipefail$/{/^set /!p}' "${BASH_SOURCE[0]}"; exit 0 ;;
     *) die_usage "unknown argument: $1" ;;
   esac
   shift
@@ -116,6 +139,8 @@ if [ -n "$CMD_NUM" ]; then
   DAYS=0
 fi
 MIN=$((DAYS * 1440))
+if [ "$CMD_MODE" -eq 1 ]; then SCAN_TIMEOUT="${WORK_GC_SCAN_TIMEOUT:-150}"; else SCAN_TIMEOUT="${WORK_GC_SCAN_TIMEOUT:-600}"; fi
+[[ "$SCAN_TIMEOUT" =~ ^[0-9]+$ ]] || die_usage "WORK_GC_SCAN_TIMEOUT must be a non-negative integer"
 SESSION_MIN=$((SESSION_DAYS * 1440))
 MODE=dry-run
 [ "$APPLY" -eq 1 ] && MODE=apply
@@ -260,9 +285,11 @@ ARCHIVE_BAD="${ARCHIVE_BAD:-0}"
 # git worktree の路(本陣と登録簿の各 repo)。取れぬ repo が在れば --apply は何も消さぬ。
 WT_PATHS=()
 WT_OK=1
+REPO_GITDIRS=()
 collect_worktrees() {
   local repo="$1" out line
   [ -e "$repo/.git" ] || return 0
+  [ -d "$repo/.git" ] && REPO_GITDIRS+=("$(realpath -m -- "$repo/.git")")
   if ! out=$(GIT_OPTIONAL_LOCKS=0 git -C "$repo" worktree list --porcelain 2>/dev/null); then
     WT_OK=0
     return 0
@@ -300,6 +327,46 @@ for tf in "$ROOT"/queue/tasks/*.yaml; do
   esac
 done
 shopt -u nullglob
+
+# 走査が読めなかった所の訳(find の最初の 1 行)。.git の中は見ぬ
+unreadable_why() { # dir
+  local e
+  e=$(LC_ALL=C find "$1" -name .git -prune -o -false 2>&1 >/dev/null)
+  e="${e%%$'\n'*}"
+  printf '読めぬ: %s' "${e#find: }"
+}
+
+# cmd_<番号> が閉じたか: archive に在り、台帳に無い時だけ 0。どちらかが読めねば、台帳が空なら、閉じたと見ぬ
+cmd_closed() { # 番号
+  local arch="$ROOT/queue/archive/cmds/cmd_$1.yaml" ledger="$ROOT/queue/shogun_to_karo.yaml" re rc
+  re="^[[:space:]]*(-[[:space:]]+)?id:[[:space:]]*[\"']?cmd_$1[\"']?[[:space:]]*(#.*)?\$"
+  [ -f "$arch" ] && [ -f "$ledger" ] || return 1
+  grep -qE -- "$re" "$arch" 2>/dev/null || return 1
+  grep -qvE -- '^[[:space:]]*(#.*)?$' "$ledger" 2>/dev/null || return 1   # 空の台帳は書きかけ
+  grep -qE -- "$re" "$ledger" 2>/dev/null; rc=$?
+  [ "$rc" -eq 1 ]
+}
+
+# 閉じた置き場の中が、閉じた後に変わっておらぬか。0=変わっておらぬ 1=変わったか確かめられぬ(CHANGED_WHY に訳)
+CLOSE_MARGIN=60   # 閉じる口が completed_at を書いてから片づけるまでの数秒のずれの幅(秒)
+CHANGED_WHY=""
+unchanged_since_close() { # dir 番号
+  local arch="$ROOT/queue/archive/cmds/cmd_$2.yaml" val at="" newer rc
+  CHANGED_WHY=""
+  val=$(sed -n -E 's/^(  |- )?completed_at:[[:space:]]*//p' "$arch" 2>/dev/null)
+  val="${val%%[[:space:]]#*}"
+  val="${val//[\"\' ]/}"
+  # date は空や tomorrow も読むゆえ、形を先に見る。2 行以上(改行を含む)は形に当たらぬ
+  if [[ "$val" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}(:[0-9]{2}(\.[0-9]+)?)?(Z|[+-][0-9]{2}:?[0-9]{2})?$ ]]; then
+    at=$(date -d "$val" +%s 2>/dev/null) || at=""
+  fi
+  if [ -z "$at" ]; then CHANGED_WHY="閉じた刻(archive の completed_at)が無いか読めぬ"; return 1; fi
+  if [ "$at" -gt $(($(date +%s) + CLOSE_MARGIN)) ]; then CHANGED_WHY="閉じた刻(archive の completed_at)が先の刻"; return 1; fi
+  newer=$(find "$1" -mindepth 1 -name .git -prune -o ! -type d -newermt "@$((at + CLOSE_MARGIN))" -print -quit 2>/dev/null); rc=$?
+  if [ -n "$newer" ]; then CHANGED_WHY="閉じた後に中が変わった(completed_at より新しい file: $newer)"; return 1; fi
+  if [ "$rc" -ne 0 ]; then CHANGED_WHY="閉じた後の変化を確かめられぬ($(unreadable_why "$1"))"; return 1; fi
+  return 0
+}
 
 contains_worktree() { # dir
   local d="$1" p
@@ -394,8 +461,273 @@ in_clone_top() { # D path → path の親から D まで登って .git を持つ
   return 1
 }
 
+# ── git の写し ────────────────────────────────────────────────────────────────
+COPIES=()            # 見た写しの路
+declare -A KEEP_COPY # 残す写しの路 → 残す訳
+KEEP_COPY=()
+COPY_SCAN_OK=1       # 写しを探す走査が読み切れたか
+
+under() { [ "$1" = "$2" ] || [[ "$1" == "$2"/* ]]; }   # 路 $1 が $2 自身か中か
+
+is_bare_copy() { [ -f "$1/HEAD" ] && [ -d "$1/objects" ] && [ -d "$1/refs" ]; }
+
+# 路 $2 が bare の写しの中か($1 自身が bare の写しの時も。.git の dir も同じ形ゆえ当たる)。名や形が当たっても消し先にせぬ
+in_bare_copy() { # D path
+  local cur="${2%/*}"
+  while under "$cur" "$1"; do
+    is_bare_copy "$cur" && return 0
+    cur="${cur%/*}"
+  done
+  return 1
+}
+
+scan_copies() { # 解いた路。FOUND に写しの路。読めぬ所が在れば 1
+  local x ok=1
+  FOUND=()
+  while IFS= read -r -d '' x; do
+    case "$x" in
+      rc=*) [ "$x" = rc=0 ] || ok=0 ;;
+      */.git) FOUND+=("${x%/.git}") ;;
+      */HEAD) x="${x%/HEAD}"; is_bare_copy "$x" && FOUND+=("$x") ;;
+    esac
+  done < <(find "$1" \( -name .git -print0 -prune \) -o \( -type f -name HEAD -print0 \) 2>/dev/null; printf 'rc=%s\0' "$?")
+  [ "$ok" -eq 1 ]
+}
+
+# 写しの中の git を呼ぶ。git の dir を名指し(壊れた .git で親の repo を読まぬ)、写しの fsmonitor と hook は走らせぬ
+gitq() { # 写し git の dir 作業の dir(bare は空) 引数…
+  local c="$1" g="$2" w="$3"
+  shift 3
+  GIT_OPTIONAL_LOCKS=0 git -C "$c" -c core.fsmonitor=false -c core.hooksPath=/dev/null --git-dir="$g" ${w:+"--work-tree=$w"} "$@"
+}
+
+# remote の指し先が手元の残らぬ所なら訳を出す(空=よい)
+url_reason() { # url 相対の路の起点
+  local u="$1" r
+  case "$u" in
+    "" | *::*) echo "remote の指し先を読めぬ"; return 0 ;;
+    file://*) u="${u#file://}" ;;
+    *://*) return 0 ;;
+    *) [[ "$u" =~ ^[^/]*: ]] && return 0 ;;   # host:path の形
+  esac
+  [[ "$u" == /* ]] || u="$2/$u"
+  r=$(realpath -m -- "$u" 2>/dev/null) || { echo "remote の指し先を読めぬ"; return 0; }
+  if under "$r" "$WORK_REAL"; then echo "remote が .work の中を指す"
+  elif [ ! -e "$r" ]; then echo "remote の指し先が無い"
+  fi
+}
+
+copy_reason() { # 写しの路 → REASON (空=消してよい)
+  local c="$1" g w="" out rc name url gd wt
+  REASON=""
+  if [ -L "$c/.git" ]; then REASON=".git が symlink ゆえ確かめず残す"; return; fi
+  if [ -f "$c/.git" ]; then REASON="git の clone でない(.git が file=linked worktree か submodule)ゆえ確かめず残す"; return; fi
+  if [ -d "$c/.git" ]; then g="$c/.git"; w="$c"; else g="$c"; fi
+
+  # filter は status が外の命令を走らせるゆえ、何より先に見る
+  out=$(gitq "$c" "$g" "$w" config --local --includes --get-regexp '^filter\..*\.(clean|process)$' 2>/dev/null); rc=$?
+  if [ "$rc" -eq 0 ]; then REASON="filter の設定が在る(確かめで外の命令が走る)"; return; fi
+  if [ "$rc" -ne 1 ]; then REASON="git config が失敗(確かめられぬ)"; return; fi
+
+  out=$(gitq "$c" "$g" "$w" remote 2>&1); rc=$?
+  if [ "$rc" -ne 0 ]; then REASON="git remote が失敗(確かめられぬ)"; return; fi
+  if [ -z "$out" ]; then REASON="remote が無い"; return; fi
+  if [[ "$out" == *$'\n'* ]]; then REASON="remote が 2 つ以上"; return; fi
+  name="$out"
+  out=$(gitq "$c" "$g" "$w" remote get-url --all "$name" 2>/dev/null &&
+    gitq "$c" "$g" "$w" remote get-url --push --all "$name" 2>/dev/null); rc=$?
+  if [ "$rc" -ne 0 ] || [ -z "$out" ]; then REASON="remote の指し先を読めぬ"; return; fi
+  while IFS= read -r url; do
+    REASON=$(url_reason "$url" "$c")
+    [ -z "$REASON" ] || return
+  done <<<"$out"
+
+  if [ -n "$w" ]; then
+    out=$(gitq "$c" "$g" "$w" status --porcelain --untracked-files=normal --ignore-submodules=none 2>&1); rc=$?
+    if [ "$rc" -ne 0 ]; then REASON="git status が失敗(確かめられぬ)"; return; fi
+    if [ -n "$out" ]; then REASON="変更(git status --porcelain が空でない)"; return; fi
+    out=$(gitq "$c" "$g" "$w" ls-files -v 2>&1); rc=$?
+    if [ "$rc" -ne 0 ]; then REASON="git ls-files が失敗(確かめられぬ)"; return; fi
+    if LC_ALL=C grep -q '^[a-zS] ' <<<"$out"; then REASON="「変更を見ない」印の付いた file が在る"; return; fi
+    out=$(gitq "$c" "$g" "$w" stash list 2>&1); rc=$?
+    if [ "$rc" -ne 0 ]; then REASON="git stash list が失敗(確かめられぬ)"; return; fi
+    if [ -n "$out" ]; then REASON="stash が在る"; return; fi
+  fi
+  out=$(gitq "$c" "$g" "$w" rev-list -n 1 --all --reflog --not --remotes 2>&1); rc=$?
+  if [ "$rc" -ne 0 ]; then REASON="git rev-list が失敗(確かめられぬ)"; return; fi
+  if [ -n "$out" ]; then REASON="push しておらぬ commit が在る"; return; fi
+
+  for gd in "$g"/worktrees/*/gitdir; do
+    [ -e "$gd" ] || continue
+    wt=""
+    IFS= read -r wt 2>/dev/null <"$gd" || true
+    if [ -z "$wt" ]; then REASON="worktree の記録を読めぬ"; return; fi
+    [[ "$wt" == /* ]] || wt="${gd%/gitdir}/$wt"
+    wt=$(realpath -m -- "$wt")
+    if [ -e "$wt" ] && ! under "$wt" "$c"; then REASON="外の worktree に中身を貸している"; return; fi
+  done
+}
+
+judge_copies() { # 解いた路 (FOUND を見分けて COPIES と KEEP_COPY を作る。Go の部品置き場の中は見ぬ)
+  local c s skip
+  local -a st=()
+  COPIES=(); KEEP_COPY=(); COPY_SCAN_OK=1
+  scan_copies "$1" || COPY_SCAN_OK=0
+  [ "${#FOUND[@]}" -gt 0 ] || return 0
+  while IFS= read -r -d '' s; do st+=("$s"); done < <(find_gomod_stores "$1")
+  for c in "${FOUND[@]}"; do
+    skip=0
+    for s in "${st[@]+"${st[@]}"}"; do under "$c" "$s" && skip=1; done
+    [ "$skip" -eq 1 ] && continue
+    COPIES+=("$c")
+    copy_reason "$c"
+    [ -z "$REASON" ] && continue
+    case "$REASON" in
+      "git の clone でない"*) KEEP_COPY["$c"]="$REASON" ;;
+      *) if [ -e "$c/.git" ] || [ -L "$c/.git" ]; then KEEP_COPY["$c"]="git の clone を残す: $REASON"
+         else KEEP_COPY["$c"]="git の bare の写しを残す: $REASON"; fi ;;
+    esac
+  done
+}
+
+# ── 中身の貸し借り(objects/info/alternates) ──────────────────────────────────
+BORROW_SCANNED=0
+BORROW_OK=1
+BORROW_WHY=""      # 数え切れぬ訳(最初の 1 つ)
+BORROW_FILES=()     # alternates の file
+BORROW_TARGETS=()   # その行が指す objects の dir (解いた路)
+
+borrow_fail() { BORROW_OK=0; [ -n "$BORROW_WHY" ] || BORROW_WHY="$1"; }
+
+scan_borrowers() {
+  [ "$BORROW_SCANNED" -eq 1 ] && return 0
+  BORROW_SCANNED=1
+  local x f objs line err=""
+  while IFS= read -r -d '' x; do
+    case "$x" in
+      err=*) err="${x#err=}"; continue ;;
+      rc=0) continue ;;
+      rc=124) borrow_fail "時間切れ ${SCAN_TIMEOUT} 秒"; continue ;;
+      rc=*) borrow_fail "読めぬ: ${err#find: }"; continue ;;
+      */.git/objects) f="$x/info/alternates" ;;
+      *) f="$x" ;;
+    esac
+    [ -e "$f" ] || continue
+    objs="${f%/info/alternates}"
+    if [ ! -r "$f" ]; then borrow_fail "読めぬ: $f"; continue; fi
+    while IFS= read -r line || [ -n "$line" ]; do
+      case "$line" in
+        "" | \#*) continue ;;
+        \"*) borrow_fail "読めぬ形の行: $f"; continue ;;
+      esac
+      [[ "$line" == /* ]] || line="$objs/$line"
+      BORROW_FILES+=("$f")
+      BORROW_TARGETS+=("$(realpath -m -- "$line")")
+    done <"$f"
+  # fd 3 = 見つけた路。find の誤りの字は別に受け、最初の 1 行だけを後に流す
+  done < <({
+    e=$(LC_ALL=C timeout "$SCAN_TIMEOUT" find "$WORK_REAL" "${REPO_GITDIRS[@]+"${REPO_GITDIRS[@]}"}" \
+      \( -type d -path '*/.git/objects' -prune -print0 \) -o \
+      \( -type f -path '*/objects/info/alternates' -print0 \) 2>&1 >&3); rc=$?
+    printf 'err=%s\0rc=%s\0' "${e%%$'\n'*}" "$rc"
+  } 3>&1)
+}
+
+holds_keeper() { # dir: 中(自身は除く)に残す写しが在るか
+  local k
+  for k in "${!KEEP_COPY[@]}"; do [[ "$k" == "$1"/* ]] && return 0; done
+  return 1
+}
+
+in_candidates() { # 路: 消し先のどれかの中か
+  local x
+  for x in "${CAND_PATHS[@]+"${CAND_PATHS[@]}"}"; do under "$1" "$x" && return 0; done
+  return 1
+}
+
+survives() { # 借り手の路: この走りの消し先を消した後も残るか
+  local b="$1" k c
+  in_candidates "$b" || return 0
+  for k in "${!KEEP_COPY[@]}"; do under "$b" "$k" && return 0; done
+  for c in "${COPIES[@]+"${COPIES[@]}"}"; do under "$b" "$c" && holds_keeper "$c" && return 0; done
+  return 1
+}
+
+keep_lenders() { # CAND_PATHS と COPIES を見て、借り手が残る写しを KEEP_COPY に足す
+  local c i borrower lender changed=1 any=0
+  for c in "${COPIES[@]+"${COPIES[@]}"}"; do in_candidates "$c" && any=1; done
+  [ "$any" -eq 1 ] || return 0
+  scan_borrowers
+  if [ "$BORROW_OK" -ne 1 ]; then
+    for c in "${COPIES[@]}"; do
+      [ -n "${KEEP_COPY[$c]+set}" ] || KEEP_COPY["$c"]="git の写しを残す: 借り手を数え切れぬ($BORROW_WHY)"
+    done
+    return 0
+  fi
+  while [ "$changed" -eq 1 ]; do
+    changed=0
+    for i in "${!BORROW_FILES[@]}"; do
+      [ -e "${BORROW_FILES[$i]}" ] || continue   # この走りで借り手が消えた
+      lender="${BORROW_TARGETS[$i]%/objects}"; lender="${lender%/.git}"
+      borrower="${BORROW_FILES[$i]%/objects/info/alternates}"; borrower="${borrower%/.git}"
+      [ "$borrower" = "$lender" ] && continue
+      [ -n "${KEEP_COPY[$lender]+set}" ] && continue
+      in_candidates "${BORROW_TARGETS[$i]}" || continue
+      survives "$borrower" || continue
+      KEEP_COPY["$lender"]="git の写しを残す: 中身を借りている写しが残る($borrower)"
+      changed=1
+    done
+  done
+}
+
+# 消し先 $1 を、残す写しを避けた形にして OUT_PATHS・OUT_WHY に足す
+OUT_PATHS=()
+OUT_WHY=()
+protect() { # 路 訳
+  local x="$1" why="$2" child
+  [ -n "${KEEP_COPY[$x]+set}" ] && return 0   # 残す写しそのもの(訳は別に記す)
+  if ! holds_keeper "$x"; then
+    if [ "$COPY_SCAN_OK" -ne 1 ] && ! find "$x" -name .git -prune -o -false >/dev/null 2>&1; then
+      KEPT_NOTES+=("$x"$'\t'"読めぬ所が在り、中に残す写しが無いと言い切れぬ(残す・$(unreadable_why "$x"))")
+      return 0
+    fi
+    OUT_PATHS+=("$x"); OUT_WHY+=("$why")
+    return 0
+  fi
+  if [ -e "$x/.git" ] || is_bare_copy "$x"; then
+    KEPT_NOTES+=("$x"$'\t'"中に残す写しが在るゆえ丸ごと残す")
+    return 0
+  fi
+  case "$why" in *"(残す写しは除く)") ;; *) why="$why(残す写しは除く)" ;; esac
+  while IFS= read -r -d '' child; do
+    if [ -L "$child" ]; then
+      KEPT_NOTES+=("$child"$'\t'"残す写しを含む dir の中の symlink(辿らず残す)")
+      continue
+    fi
+    protect "$child" "$why"
+  done < <(find "$x" -mindepth 1 -maxdepth 1 -print0 2>/dev/null | sort -z)
+}
+
+# 消し先を全て、残す写しを避けた形に直し、残す写しを KEPT_NOTES に記す
+protect_candidates() {
+  local i k
+  keep_lenders
+  for k in "${!KEEP_COPY[@]}"; do KEPT_NOTES+=("$k"$'\t'"${KEEP_COPY[$k]}"); done
+  OUT_PATHS=(); OUT_WHY=()
+  for i in "${!CAND_PATHS[@]}"; do protect "${CAND_PATHS[$i]}" "${CAND_WHY[$i]}"; done
+  CAND_PATHS=("${OUT_PATHS[@]+"${OUT_PATHS[@]}"}")
+  CAND_WHY=("${OUT_WHY[@]+"${OUT_WHY[@]}"}")
+}
+
+# clone $1 の中の $2 を git が無視するか(0=する)。.git が dir の時は名指し(壊れておれば失敗になり、親の repo を読まぬ)
+is_ignored() {
+  local g=""
+  [ -d "$1/.git" ] && g="$1/.git"
+  GIT_OPTIONAL_LOCKS=0 git -C "$1" -c core.fsmonitor=false ${g:+"--git-dir=$g"} ${g:+"--work-tree=$1"} check-ignore -q -- "$2" 2>/dev/null
+}
+
 collect_candidates() { # D
-  local d="$1" x top why gitentry repo rc out f other
+  local d="$1" x top why rc f other c
   CAND_PATHS=(); CAND_WHY=(); KEPT_NOTES=()
   local -a nexpr=()
   while IFS= read -r -d '' x; do nexpr+=("$x"); done < <(name_expr)
@@ -403,8 +735,9 @@ collect_candidates() { # D
   # 0. Go の部品置き場は置き場ごと(中の vendor 等の候補は dedupe で置き場にまとまる)
   local -a stores=()
   while IFS= read -r -d '' x; do
+    in_bare_copy "$d" "$x" && continue
     if top=$(in_clone_top "$d" "$x"); then
-      GIT_OPTIONAL_LOCKS=0 git -C "$top" check-ignore -q -- "$x" 2>/dev/null; rc=$?
+      is_ignored "$top" "$x"; rc=$?
       if [ "$rc" -ne 0 ]; then
         KEPT_NOTES+=("$x"$'\t'"Go の部品置き場だが git の管理下で無視されておらぬか確かめられぬ(残す)")
         continue
@@ -420,8 +753,9 @@ collect_candidates() { # D
       CAND_PATHS+=("$d"); CAND_WHY+=("名の dir $(basename -- "$d")") ;;
   esac
   while IFS= read -r -d '' x; do
+    in_bare_copy "$d" "$x" && continue
     if top=$(in_clone_top "$d" "$x"); then
-      GIT_OPTIONAL_LOCKS=0 git -C "$top" check-ignore -q -- "$x" 2>/dev/null; rc=$?
+      is_ignored "$top" "$x"; rc=$?
       if [ "$rc" -eq 0 ]; then
         CAND_PATHS+=("$x"); CAND_WHY+=("名の dir $(basename -- "$x")(git が無視する・作り直せる)")
       else
@@ -430,11 +764,12 @@ collect_candidates() { # D
     else
       CAND_PATHS+=("$x"); CAND_WHY+=("名の dir $(basename -- "$x")")
     fi
-  done < <(find "$d" -mindepth 1 -type d "${nexpr[@]}" -prune -print0 2>/dev/null)
+  done < <(find "$d" -mindepth 1 -name .git -prune -o -type d "${nexpr[@]}" -prune -print0 2>/dev/null)
 
   # 2. vulnerability.db を含む dir(名の dir と .git の中は見ぬ)
   while IFS= read -r -d '' f; do
     x=$(dirname -- "$f")
+    in_bare_copy "$d" "$f" && continue
     other=$(find "$x" -mindepth 1 -maxdepth 1 ! \( -name vulnerability.db -o -name last_update_check -o -name metadata.json -o -name import.json \) -print -quit 2>/dev/null)
     if [ -n "$other" ]; then
       KEPT_NOTES+=("$x"$'\t'"vulnerability.db を含む dir だが DB 以外の物が在る(残す): $(basename -- "$other")")
@@ -443,33 +778,14 @@ collect_candidates() { # D
     fi
   done < <(find "$d" -mindepth 1 \( "${nexpr[@]}" -o -name .git \) -prune -o -type f -name vulnerability.db -print0 2>/dev/null)
 
-  # 3. git の clone(.git が dir の物だけ・名の dir の中は見ぬ)
-  while IFS= read -r -d '' gitentry; do
-    repo=$(dirname -- "$gitentry")
-    if [ ! -d "$gitentry" ]; then
-      KEPT_NOTES+=("$repo"$'\t'"git の clone でない(.git が file=linked worktree か submodule)ゆえ確かめず残す")
-      continue
-    fi
-    why=""
-    out=$(GIT_OPTIONAL_LOCKS=0 git -C "$repo" status --porcelain 2>&1); rc=$?
-    if [ "$rc" -ne 0 ]; then why="git status が失敗(確かめられぬ)"
-    elif [ -n "$out" ]; then why="変更(git status --porcelain が空でない)"; fi
-    if [ -z "$why" ]; then
-      out=$(GIT_OPTIONAL_LOCKS=0 git -C "$repo" stash list 2>&1); rc=$?
-      if [ "$rc" -ne 0 ]; then why="git stash list が失敗(確かめられぬ)"
-      elif [ -n "$out" ]; then why="stash が在る"; fi
-    fi
-    if [ -z "$why" ]; then
-      out=$(GIT_OPTIONAL_LOCKS=0 git -C "$repo" log --branches --not --remotes --oneline -n 1 2>&1); rc=$?
-      if [ "$rc" -ne 0 ]; then why="git log が失敗(確かめられぬ)"
-      elif [ -n "$out" ]; then why="push しておらぬ commit が在る"; fi
-    fi
-    if [ -z "$why" ]; then
-      CAND_PATHS+=("$repo"); CAND_WHY+=("git の clone(変更・stash・未 push の commit が全て無い)")
-    else
-      KEPT_NOTES+=("$repo"$'\t'"git の clone を残す: $why")
-    fi
-  done < <(find "$d" -mindepth 1 \( "${nexpr[@]}" \) -prune -o -name .git -print0 -prune 2>/dev/null)
+  # 3. git の clone(.git が dir の物だけ・名の dir の中の clone は名の dir の方で消える)
+  judge_copies "$d"
+  for c in "${COPIES[@]+"${COPIES[@]}"}"; do
+    [ -n "${KEEP_COPY[$c]+set}" ] && continue
+    [ -d "$c/.git" ] || continue
+    [[ "${c#"$d"}/" =~ /(node_modules|vendor|\.venv|venv|gocache|\.next)/ ]] && continue
+    CAND_PATHS+=("$c"); CAND_WHY+=("git の clone(変更・stash・未 push の commit が全て無い)")
+  done
 
   # 置き場ごと消す物の中は「残した(内)」に記さぬ(置き場と一緒に消える)
   local -a notes=()
@@ -530,19 +846,24 @@ add_tmp_candidate() { # D
   elif contains_worktree "$t"; then
     KEPT_NOTES+=("$t"$'\t'"tmp の中に git worktree に登録された路が在るゆえ残す")
   else
-    CAND_PATHS+=("$t"); CAND_WHY+=("使い捨ての tmp/(cmd を閉じる時に丸ごと消す)")
+    CAND_PATHS+=("$t"); CAND_WHY+=("使い捨ての tmp/(cmd を閉じる時に消す)")
   fi
 }
 
-process_target() { # D [tmp_only]  (D=.work 直下の dir の解いた路。tmp_only=1 は tmp/ だけを見る=worktree を含む dir)
-  local d="$1" tmp_only="${2:-0}" total=0 del_sum=0 i p why sz rc remain
+process_target() { # D [tmp_only] [closed] [fresh]  (D=.work 直下の dir の解いた路。tmp_only=1 は tmp/ だけを見る=worktree を含む dir。
+  #                  closed=1 は閉じた cmd の置き場=tmp/ も的。fresh=1 は --days より新しい=固めぬ)
+  local d="$1" tmp_only="${2:-0}" closed="${3:-0}" fresh="${4:-0}" total=0 del_sum=0 i p why sz rc remain
   if [ "$tmp_only" -eq 1 ]; then
     CAND_PATHS=(); CAND_WHY=(); KEPT_NOTES=()
     add_tmp_candidate "$d"
+    COPIES=(); KEEP_COPY=(); COPY_SCAN_OK=1
+    [ "${#CAND_PATHS[@]}" -gt 0 ] && judge_copies "$d/tmp"
+    protect_candidates
   else
     total=$(size_of "$d")
     collect_candidates "$d"
-    [ "$CMD_MODE" -eq 1 ] && add_tmp_candidate "$d"
+    [ "$closed" -eq 1 ] && add_tmp_candidate "$d"
+    protect_candidates
     dedupe_candidates
   fi
 
@@ -592,7 +913,11 @@ process_target() { # D [tmp_only]  (D=.work 直下の dir の解いた路。tmp_
     if safe_delete "$d"; then rec "$d" 0 消した "中の物を消した結果、空になった dir"; return 0; fi
     clean "$d"; echo "work_gc.sh: 空になった dir を消せなかった(残す): $CLEANED$DETAIL_NOTE" >&2
   fi
-  if [ -n "$ARCHIVE_DIR" ]; then
+  if [ -n "$ARCHIVE_DIR" ] && [ "$fresh" -eq 1 ]; then
+    rec "$d" "$remain" 残した "閉じた cmd の置き場だが中の更新が ${DAYS} 日以内ゆえ固めず置く"
+  elif [ -n "$ARCHIVE_DIR" ] && [ "${#KEEP_COPY[@]}" -gt 0 ]; then
+    rec "$d" "$remain" 残した "残す写しを含むゆえ固めず置く"
+  elif [ -n "$ARCHIVE_DIR" ]; then
     if [ "$APPLY" -eq 1 ]; then
       if archive_dir "$d"; then
         safe_delete "$d"; rc=$?
@@ -613,6 +938,8 @@ process_target() { # D [tmp_only]  (D=.work 直下の dir の解いた路。tmp_
       rec "$d" "$remain" 残した "WORK_GC_ARCHIVE_DIR が使えぬゆえ固めず"
     elif [ "$CMD_MODE" -eq 1 ]; then
       rec "$d" "$remain" 残した "cmd を閉じる時の片づけ: tmp/ と作り直せる物だけ消した。残りは証拠として残す"
+    elif [ "$closed" -eq 1 ]; then
+      rec "$d" "$remain" 残した "閉じた cmd の置き場: tmp/ と作り直せる物だけ消した。残りは証拠として残す"
     else
       rec "$d" "$remain" 残した "古いが消す決まりに当たらず・WORK_GC_ARCHIVE_DIR が無いゆえ固めず"
     fi
@@ -657,7 +984,7 @@ sweep_local_scan() { # D (= .work/local-scan の解いた路)
     tree_is_young "$r"; rc=$?
     case "$rc" in
       0) rec "$r" - 残した "新しい(中の更新が ${DAYS} 日以内・大きさは量らぬ)"; continue ;;
-      2) rec "$r" "$(size_of "$r")" 残した "走査できず(読めぬ所が在り、新しい file が無いと言い切れぬ)"; continue ;;
+      2) rec "$r" "$(size_of "$r")" 残した "走査できず(読めぬ所が在り、新しい file が無いと言い切れぬ・$(unreadable_why "$r"))"; continue ;;
     esac
     if [ -e "$r/_keep" ]; then
       rec "$r" "$(size_of "$r")" 残した "_keep の印が在る"
@@ -665,6 +992,15 @@ sweep_local_scan() { # D (= .work/local-scan の解いた路)
     fi
     if [ -n "$ACTIVE_TXT" ] && grep -qF -- "$name" <<<"$ACTIVE_TXT"; then
       rec "$r" "$(size_of "$r")" 残した "進行中(assigned / in_progress)の task の本文に名が出る"
+      continue
+    fi
+    COPIES=(); KEEP_COPY=()
+    scan_copies "$r" || { rec "$r" "$(size_of "$r")" 残した "走査できず(中の写しの貸し借りを見られぬ・$(unreadable_why "$r"))"; continue; }
+    COPIES=("${FOUND[@]+"${FOUND[@]}"}")
+    CAND_PATHS=("$r")
+    keep_lenders
+    if [ "${#KEEP_COPY[@]}" -gt 0 ]; then
+      rec "$r" "$(size_of "$r")" 残した "中の写しの中身を借りている写しが残るか、借り手を数え切れぬ${BORROW_WHY:+($BORROW_WHY)}"
       continue
     fi
     sz=$(real_free "$r")
@@ -685,8 +1021,8 @@ sweep_local_scan() { # D (= .work/local-scan の解いた路)
   done < <(find "$d" -mindepth 1 -maxdepth 1 -name 'run.*' -print0 2>/dev/null | sort -z)
 }
 
-# ── cmd を閉じる時: .work/cmd<番号>_<席>/ の形に厳に合う dir だけを見る ───────────────
-CMD_NAME_RE="^cmd${CMD_NUM}_(ashigaru[1-7]|gunshi|karo|shogun)$"
+# ── cmd を閉じる時: 名が cmd<番号> で始まる dir(番号の直後が数字でない物)だけを見る ───
+CMD_NAME_RE="^cmd${CMD_NUM}([^0-9]|$)"
 sweep_cmd_dirs() {
   local entry name real d
   while IFS= read -r -d '' entry; do
@@ -702,6 +1038,10 @@ sweep_cmd_dirs() {
     fi
     [ -d "$entry" ] || continue
     d="$WORK_REAL/$name"
+    if ! cmd_closed "$CMD_NUM"; then
+      rec "$d" "$(size_of "$d")" 残した "cmd_$CMD_NUM が閉じたと確かめられぬ(archive に在り台帳に無い時だけ閉じたと見る)"
+      continue
+    fi
     if [ -e "$d/_keep" ]; then
       rec "$d" "$(size_of "$d")" 残した "_keep の印が在る(tmp/ も消さぬ)"
       continue
@@ -714,13 +1054,17 @@ sweep_cmd_dirs() {
       fi
       continue
     fi
+    if ! unchanged_since_close "$d" "$CMD_NUM"; then
+      rec "$d" "$(size_of "$d")" 残した "$CHANGED_WHY。この口では消さぬ(後の日数の待ちの走りが判じる)"
+      continue
+    fi
     if contains_worktree "$d"; then
-      process_target "$d" 1
+      process_target "$d" 1 1
       rec "$d" - 残した "git worktree に登録された路を含む(tmp/ の外は触れず・大きさは量らぬ)"
       continue
     fi
-    process_target "$d"
-  done < <(find "$WORK" -mindepth 1 -maxdepth 1 -name "cmd${CMD_NUM}_*" -print0 2>/dev/null | sort -z)
+    process_target "$d" 0 1
+  done < <(find "$WORK" -mindepth 1 -maxdepth 1 -name "cmd${CMD_NUM}*" -print0 2>/dev/null | sort -z)
 }
 if [ "$CMD_MODE" -eq 1 ]; then
   sweep_cmd_dirs
@@ -761,20 +1105,32 @@ while IFS= read -r -d '' entry; do
     continue
   fi
 
-  # 新しいか(中の file の更新が N 日以内)。.git の中は見ぬ(clone の pack は本陣と hardlink で共有され、git の操作で刻が変わる)
-  young=$(find "$d" -mindepth 1 -name .git -prune -o -type f -mmin "-$MIN" -print -quit 2>/dev/null); frc=$?
-  if [ -z "$young" ] && [ "$frc" -ne 0 ]; then
-    rec "$d" "$(size_of "$d")" 残した "走査できず(読めぬ所が在り、新しい file が無いと言い切れぬ)"
-    continue
-  fi
-  if [ -z "$young" ]; then
-    if [ -z "$(find "$d" -mindepth 1 -name .git -prune -o -type f -print -quit 2>/dev/null)" ] && [ -n "$(find "$d" -maxdepth 0 -mmin "-$MIN" -print -quit 2>/dev/null)" ]; then
-      young="dir"
+  # 閉じた cmd の置き場は日数を待たぬ(固める時だけ、新しいかを下で見る)
+  closed=0; fresh=0
+  if [[ "$name" =~ ^cmd([0-9]+)([^0-9]|$) ]] && cmd_closed "${BASH_REMATCH[1]}"; then
+    num="${name#cmd}"; num="${num%%[^0-9]*}"
+    if unchanged_since_close "$d" "$num"; then closed=1
+    else rec "$d" 0 "残した(内)" "閉じた扱いをやめ日数の決まりで見る: $CHANGED_WHY"
     fi
   fi
-  if [ -n "$young" ]; then
-    rec "$d" - 残した "新しい(中の更新が ${DAYS} 日以内・大きさは量らぬ)"
-    continue
+  if [ "$closed" -eq 1 ]; then
+    if [ -n "$ARCHIVE_DIR" ] && { tree_is_young "$d"; [ $? -ne 1 ]; }; then fresh=1; fi
+  else
+    # 新しいか(中の file の更新が N 日以内)。.git の中は見ぬ(clone の pack は本陣と hardlink で共有され、git の操作で刻が変わる)
+    young=$(find "$d" -mindepth 1 -name .git -prune -o -type f -mmin "-$MIN" -print -quit 2>/dev/null); frc=$?
+    if [ -z "$young" ] && [ "$frc" -ne 0 ]; then
+      rec "$d" "$(size_of "$d")" 残した "走査できず(読めぬ所が在り、新しい file が無いと言い切れぬ・$(unreadable_why "$d"))"
+      continue
+    fi
+    if [ -z "$young" ]; then
+      if [ -z "$(find "$d" -mindepth 1 -name .git -prune -o -type f -print -quit 2>/dev/null)" ] && [ -n "$(find "$d" -maxdepth 0 -mmin "-$MIN" -print -quit 2>/dev/null)" ]; then
+        young="dir"
+      fi
+    fi
+    if [ -n "$young" ]; then
+      rec "$d" - 残した "新しい(中の更新が ${DAYS} 日以内・大きさは量らぬ)"
+      continue
+    fi
   fi
   # 除く物
   if [ -e "$d/_keep" ]; then
@@ -785,7 +1141,7 @@ while IFS= read -r -d '' entry; do
     rec "$d" "$(size_of "$d")" 残した "進行中(assigned / in_progress)の task の本文に名が出る"
     continue
   fi
-  process_target "$d"
+  process_target "$d" 0 "$closed" "$fresh"
 done < <(find "$WORK" -mindepth 1 -maxdepth 1 -print0 2>/dev/null | sort -z)
 
 record_old_sessions

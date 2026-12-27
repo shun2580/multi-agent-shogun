@@ -60,7 +60,39 @@ mkclone() {
   git -C "$W/$name" push -q -u origin main 2>/dev/null
 }
 
-latest_tsv() { ls -1 "$R"/logs/work_gc/*.tsv | tail -n 1; }
+# the tsv of the last run (its "tsv: " line); runs within one second get names whose order is not the order they ran in
+latest_tsv() {
+  local t; t=$(sed -n 's/^tsv: //p' <<<"${output:-}" | tail -n 1)
+  [ -n "$t" ] || t=$(ls -1 "$R"/logs/work_gc/*.tsv | tail -n 1)
+  echo "$t"
+}
+
+# cmd_$1 in the closed shape without running done.sh: in the archive, gone from the ledger
+mkclosed() {
+  mkdir -p "$R/queue/archive/cmds"
+  printf "commands:\n- id: cmd_%s\n  status: done\n  completed_at: '%s'\n" "$1" "$(date +%Y-%m-%dT%H:%M:%S%:z)" \
+    >"$R/queue/archive/cmds/cmd_$1.yaml"
+  sed -i "/^- id: cmd_$1\$/,+3d" "$R/queue/shogun_to_karo.yaml"
+}
+
+# cmd_900 closed with the line $1 (the whole completed_at line, or nothing) in its archive file
+closed_with() {
+  mkdir -p "$R/queue/archive/cmds"
+  printf 'commands:\n- id: cmd_900\n  status: done\n%s\n' "$1" >"$R/queue/archive/cmds/cmd_900.yaml"
+  sed -i "/^- id: cmd_900\$/,+3d" "$R/queue/shogun_to_karo.yaml"
+}
+# $1=epoch: the completed_at line in the shape done.sh writes
+at_line() { printf "  completed_at: '%s'" "$(date -d "@$1" +%Y-%m-%dT%H:%M:%S%:z)"; }
+# give every file of the place $1 the mtime $2 (epoch); directories keep theirs
+age_files() { find "$W/$1" ! -type d -exec touch -h -d "@$2" {} +; }
+
+# A place that has all three kinds of things and a clean clone beside them
+mkfull() {
+  mkplace "$1"
+  mkclone "$1/repo"
+}
+swept() { [ ! -e "$W/$1/tmp" ] && [ ! -e "$W/$1/node_modules" ] && [ -f "$W/$1/evidence.txt" ]; }
+untouched() { [ -f "$W/$1/tmp/sub/scratch.txt" ] && [ -f "$W/$1/node_modules/pkg/index.js" ] && [ -f "$W/$1/evidence.txt" ]; }
 
 # the task YAML of an ashigaru seat: $1=seat $2=parent_cmd $3=status $4=extra description text
 mktask() {
@@ -134,19 +166,15 @@ close_cmd() { run bash "$R/scripts/done.sh" cmd "$1"; }
 
 # --- 4: other numbers and other shapes are not touched ---------------------------
 
-@test "4) dirs of another cmd number or of another shape are not touched" {
-  mkplace cmd900_ashigaru1
-  for n in cmd9001_ashigaru1 cmd90_ashigaru1 cmd901_ashigaru1 c900 i900 qc_900a_gunshi cmd900_helper cmd900_ashigaru1_extra cmd900_ashigaru9 cmd900 xcmd900_ashigaru1; do
-    mkplace "$n"
-  done
+@test "4) every dir whose name starts with cmd<N> is swept; other numbers and other shapes are not touched" {
+  local mine="cmd900_ashigaru1 cmd900_helper cmd900_ashigaru1_extra cmd900_ashigaru9 cmd900 cmd900a cmd900-532"
+  local others="cmd9001_ashigaru1 cmd90_ashigaru1 cmd901_ashigaru1 cmd0900_ashigaru1 cmd_900 c900 i900 qc_900a_gunshi xcmd900_ashigaru1"
+  local n
+  for n in $mine $others; do mkplace "$n"; done
   close_cmd cmd_900
   [ "$status" -eq 0 ]
-  [ ! -e "$W/cmd900_ashigaru1/tmp" ]
-  for n in cmd9001_ashigaru1 cmd90_ashigaru1 cmd901_ashigaru1 c900 i900 qc_900a_gunshi cmd900_helper cmd900_ashigaru1_extra cmd900_ashigaru9 cmd900 xcmd900_ashigaru1; do
-    [ -f "$W/$n/tmp/sub/scratch.txt" ]
-    [ -f "$W/$n/node_modules/pkg/index.js" ]
-    [ -f "$W/$n/evidence.txt" ]
-  done
+  for n in $mine; do swept "$n"; done
+  for n in $others; do untouched "$n"; done
 }
 
 @test "5) a file named like a place and a symlink named like a place are left alone" {
@@ -285,6 +313,7 @@ close_cmd() { run bash "$R/scripts/done.sh" cmd "$1"; }
 }
 
 @test "14) work_gc.sh --cmd without --apply removes nothing and lists what it would" {
+  mkclosed 900
   mkplace cmd900_ashigaru1
   run env WORK_GC_ROOT="$R" bash "$R/scripts/work_gc.sh" --cmd 900
   [ "$status" -eq 0 ]
@@ -301,6 +330,7 @@ close_cmd() { run bash "$R/scripts/done.sh" cmd "$1"; }
   [ "$status" -eq 2 ]
   run env WORK_GC_ROOT="$R" bash "$R/scripts/work_gc.sh" --cmd
   [ "$status" -eq 2 ]
+  mkclosed 900
   mkplace cmd900_ashigaru1
   run env WORK_GC_ROOT="$R" bash "$R/scripts/work_gc.sh" --apply --cmd cmd_900
   [ "$status" -eq 0 ]
@@ -382,4 +412,236 @@ close_cmd() { run bash "$R/scripts/done.sh" cmd "$1"; }
   close_cmd cmd_900
   [ "$status" -eq 0 ]
   [ -f "$W/cmd900_ashigaru1/tmp" ]
+}
+
+# --- 23-: places of closed cmds, without the waiting days (the full sweep) -----------------
+
+full_sweep() { run env WORK_GC_ROOT="$R" bash "$R/scripts/work_gc.sh" --apply "$@"; }
+
+@test "23) the full sweep takes a place of a closed cmd at once; places of open or unknown cmds wait as before" {
+  mkclosed 900
+  mkfull cmd900_ashigaru1
+  mkfull cmd900_extra
+  mkfull cmd901_ashigaru1          # open: in the ledger
+  mkfull cmd902_ashigaru1          # neither in the ledger nor in the archive
+  mkfull cmd0900_ashigaru1         # the number does not read as 900
+  mkfull cmdX_900                  # no number
+  mkfull other900
+  full_sweep
+  [ "$status" -eq 0 ]
+  for n in cmd900_ashigaru1 cmd900_extra; do swept "$n"; [ ! -e "$W/$n/repo" ]; done
+  for n in cmd901_ashigaru1 cmd902_ashigaru1 cmd0900_ashigaru1 cmdX_900 other900; do
+    untouched "$n"; [ -f "$W/$n/repo/a.txt" ]
+  done
+}
+
+@test "24) cmd_53 closed does not reach cmd530, and cmd_530 closed does not reach cmd53 (full sweep and --cmd)" {
+  mkclosed 53
+  mkplace cmd530_ashigaru1
+  mkplace cmd5_ashigaru1
+  full_sweep
+  [ "$status" -eq 0 ]
+  untouched cmd530_ashigaru1
+  untouched cmd5_ashigaru1
+  full_sweep --cmd 53
+  [ "$status" -eq 0 ]
+  untouched cmd530_ashigaru1
+  untouched cmd5_ashigaru1
+  mkclosed 530
+  mkplace cmd53_ashigaru1
+  mkplace cmd5300_ashigaru1
+  : >"$R/queue/archive/cmds/cmd_53.yaml"    # cmd_53 can no longer be told closed
+  full_sweep
+  [ "$status" -eq 0 ]
+  swept cmd530_ashigaru1
+  untouched cmd53_ashigaru1
+  untouched cmd5300_ashigaru1
+  untouched cmd5_ashigaru1
+}
+
+@test "25) a cmd that cannot be told closed is left whole, by --cmd too: reopened, ledger gone, archive of another id" {
+  mkplace cmd900_ashigaru1
+  # still open (in the ledger, not in the archive)
+  full_sweep --cmd 900
+  [ "$status" -eq 0 ]
+  untouched cmd900_ashigaru1
+  grep -q '閉じたと確かめられぬ' "$(latest_tsv)"
+  # in the archive and in the ledger (reopened), also with the id quoted or not first in its block
+  mkdir -p "$R/queue/archive/cmds"
+  # (each archive file here has a good completed_at: only the check under test may hold the place)
+  local done_at; done_at=$(at_line "$(date +%s)")
+  printf 'commands:\n- id: cmd_900\n  status: done\n%s\n' "$done_at" >"$R/queue/archive/cmds/cmd_900.yaml"
+  for body in '- id: cmd_900\n' '- id: "cmd_900"\n' '  - status: waiting\n    id: cmd_900  # again\n'; do
+    printf "commands:\n$body" >"$R/queue/shogun_to_karo.yaml"
+    full_sweep
+    [ "$status" -eq 0 ]
+    untouched cmd900_ashigaru1
+  done
+  # the ledger is missing, then unreadable
+  mv "$R/queue/shogun_to_karo.yaml" "$R/queue/ledger.aside"
+  full_sweep
+  untouched cmd900_ashigaru1
+  mv "$R/queue/ledger.aside" "$R/queue/shogun_to_karo.yaml"
+  printf 'commands:\n' >"$R/queue/shogun_to_karo.yaml"
+  chmod 000 "$R/queue/shogun_to_karo.yaml"
+  full_sweep
+  untouched cmd900_ashigaru1
+  chmod 644 "$R/queue/shogun_to_karo.yaml"
+  # the ledger is empty, or holds only blank lines and comments (being written)
+  for body in '' '\n\n' '# head\n  # note\n'; do
+    printf "$body" >"$R/queue/shogun_to_karo.yaml"
+    full_sweep
+    [ "$status" -eq 0 ]
+    untouched cmd900_ashigaru1
+  done
+  printf 'commands:\n' >"$R/queue/shogun_to_karo.yaml"
+  # the archive file holds another id
+  printf 'commands:\n- id: cmd_9000\n%s\n' "$done_at" >"$R/queue/archive/cmds/cmd_900.yaml"
+  full_sweep
+  untouched cmd900_ashigaru1
+  # told closed again, the same place is swept
+  printf 'commands:\n- id: cmd_900\n%s\n' "$done_at" >"$R/queue/archive/cmds/cmd_900.yaml"
+  full_sweep
+  [ "$status" -eq 0 ]
+  swept cmd900_ashigaru1
+}
+
+@test "26) in a place of a closed cmd the full sweep still leaves _keep, a place a live task names, and worktrees" {
+  mkclosed 900
+  git init -q "$R"
+  git -C "$R" -c commit.gpgsign=false commit -q --allow-empty -m init
+  mkplace cmd900_keep; : >"$W/cmd900_keep/_keep"
+  mkplace cmd900_named; mktask ashigaru3 cmd_901 assigned "reads .work/cmd900_named/evidence.txt"
+  mkplace cmd900_wt; git -C "$R" worktree add -q "$W/cmd900_wt/wt" -b side 2>/dev/null
+  mkplace cmd900_plain
+  full_sweep
+  [ "$status" -eq 0 ]
+  untouched cmd900_keep
+  untouched cmd900_named
+  untouched cmd900_wt
+  [ -e "$W/cmd900_wt/wt/.git" ]
+  swept cmd900_plain
+}
+
+@test "27) an old place of a closed cmd loses tmp/ too; an old place that is no closed cmd's keeps its tmp/" {
+  mkclosed 900
+  mkplace cmd900_old
+  mkplace cmd901_old
+  mkplace olddir
+  find "$W" -exec touch -h -d '30 days ago' {} +
+  full_sweep
+  [ "$status" -eq 0 ]
+  swept cmd900_old
+  [ -f "$W/cmd901_old/tmp/sub/scratch.txt" ] && [ ! -e "$W/cmd901_old/node_modules" ]
+  [ -f "$W/olddir/tmp/sub/scratch.txt" ] && [ ! -e "$W/olddir/node_modules" ]
+}
+
+@test "28) with an archive dir, a young place of a closed cmd is swept but not archived; an old one is archived" {
+  mkclosed 900
+  mkplace cmd900_young
+  mkplace cmd900_old
+  find "$W/cmd900_old" -exec touch -h -d '30 days ago' {} +
+  WORK_GC_ARCHIVE_DIR="$BATS_TEST_TMPDIR/arch" full_sweep
+  [ "$status" -eq 0 ]
+  swept cmd900_young
+  [ ! -e "$W/cmd900_old" ] && [ -f "$BATS_TEST_TMPDIR/arch/cmd900_old.tar.zst" ]
+  [ ! -e "$BATS_TEST_TMPDIR/arch/cmd900_young.tar.zst" ]
+}
+
+@test "29) a dry-run of the full sweep over a young place of a closed cmd lists it and removes nothing" {
+  mkclosed 900
+  mkplace cmd900_ashigaru1
+  run env WORK_GC_ROOT="$R" bash "$R/scripts/work_gc.sh"
+  [ "$status" -eq 0 ]
+  untouched cmd900_ashigaru1
+  grep -q $'\t消す予定\t使い捨ての tmp/' "$(latest_tsv)"
+}
+
+# --- 30-: a place that changed after its cmd closed goes back to the waiting days ---------
+
+@test "30) a file or a symlink added after the close keeps the place, by the full sweep and by --cmd" {
+  local at=$(($(date +%s) - 3600))
+  closed_with "$(at_line "$at")"
+  mkplace cmd900_file; age_files cmd900_file $((at - 100)); echo late >"$W/cmd900_file/late.txt"
+  mkplace cmd900_link; age_files cmd900_link $((at - 100)); ln -s evidence.txt "$W/cmd900_link/late.link"
+  full_sweep
+  [ "$status" -eq 0 ]
+  untouched cmd900_file
+  untouched cmd900_link
+  grep -q "閉じた扱いをやめ日数の決まりで見る: 閉じた後に中が変わった.*$W/cmd900_file/late.txt" "$(latest_tsv)"
+  grep -q "閉じた後に中が変わった.*$W/cmd900_link/late.link" "$(latest_tsv)"
+  full_sweep --cmd 900
+  [ "$status" -eq 0 ]
+  untouched cmd900_file
+  untouched cmd900_link
+  grep -q "^$W/cmd900_file"$'\t'".*残した"$'\t'"閉じた後に中が変わった.*late.txt.*この口では消さぬ" "$(latest_tsv)"
+}
+
+@test "31) a changed place that is older than the waiting days is swept by the waiting-day rules (tmp/ stays)" {
+  local now; now=$(date +%s)
+  closed_with "$(at_line $((now - 40 * 86400)))"
+  mkplace cmd900_old
+  age_files cmd900_old $((now - 30 * 86400))
+  full_sweep
+  [ "$status" -eq 0 ]
+  [ -f "$W/cmd900_old/tmp/sub/scratch.txt" ] && [ ! -e "$W/cmd900_old/node_modules" ]
+  grep -q '閉じた後に中が変わった' "$(latest_tsv)"
+}
+
+@test "32) a file written within the margin of the close does not count; one past the margin does" {
+  local at=$(($(date +%s) - 3600))
+  closed_with "$(at_line "$at")"
+  mkplace cmd900_near; age_files cmd900_near $((at - 100)); touch -d "@$((at + 50))" "$W/cmd900_near/evidence.txt"
+  mkplace cmd900_past; age_files cmd900_past $((at - 100)); touch -d "@$((at + 70))" "$W/cmd900_past/evidence.txt"
+  full_sweep --cmd 900
+  [ "$status" -eq 0 ]
+  swept cmd900_near
+  untouched cmd900_past
+}
+
+@test "33) newer directory times and newer files inside .git do not count" {
+  local at=$(($(date +%s) - 3600))
+  closed_with "$(at_line "$at")"
+  mkfull cmd900_dirs
+  age_files cmd900_dirs $((at - 100))
+  touch "$W/cmd900_dirs" "$W/cmd900_dirs/tmp" "$W/cmd900_dirs/tmp/sub" "$W/cmd900_dirs/repo/.git/index"
+  full_sweep
+  [ "$status" -eq 0 ]
+  swept cmd900_dirs
+  [ ! -e "$W/cmd900_dirs/repo" ]
+}
+
+@test "34) without a readable completed_at the place is not swept as closed" {
+  local at=$(($(date +%s) - 3600)) line
+  mkplace cmd900_ashigaru1
+  age_files cmd900_ashigaru1 $((at - 100))
+  for line in "" "  completed_at: ''" "  completed_at: tomorrow" "  completed_at: '2026-13-45T99:00:00'" \
+    "$(at_line "$at")"$'\n'"$(at_line "$at")" "$(at_line $(($(date +%s) + 86400)))" "    completed_at: '2026-01-01T00:00:00'"; do
+    closed_with "$line"
+    full_sweep --cmd 900
+    [ "$status" -eq 0 ]
+    untouched cmd900_ashigaru1
+    grep -q '閉じた刻(archive の completed_at)が' "$(latest_tsv)"
+  done
+  # the shapes in the archive: with and without a zone, quoted either way, with a comment
+  local naive; naive=$(date -d "@$at" +%Y-%m-%dT%H:%M:%S)
+  for line in "  completed_at: '$naive'" "  completed_at: \"$naive\"" "  completed_at: $naive  # by hand"; do
+    mkplace cmd900_ashigaru1
+    age_files cmd900_ashigaru1 $((at - 100))
+    closed_with "$line"
+    full_sweep --cmd 900
+    [ "$status" -eq 0 ]
+    swept cmd900_ashigaru1
+  done
+}
+
+@test "35) a place with a part that cannot be read is not swept as closed, and the row names the part" {
+  mkclosed 900
+  mkplace cmd900_ashigaru1
+  mkdir -p "$W/cmd900_ashigaru1/shut"; chmod 000 "$W/cmd900_ashigaru1/shut"
+  full_sweep --cmd 900
+  chmod 755 "$W/cmd900_ashigaru1/shut"
+  [ "$status" -eq 0 ]
+  untouched cmd900_ashigaru1
+  grep -q "閉じた後の変化を確かめられぬ(読めぬ: .*cmd900_ashigaru1/shut" "$(latest_tsv)"
 }

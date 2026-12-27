@@ -181,3 +181,33 @@ latest_tsv() { ls -1 "$R"/logs/work_gc/*.tsv | tail -n 1; }
   [ -f "$W/target/f" ]
   grep -F "$S/run.link" "$(latest_tsv)" | grep -qF 'symlink'
 }
+
+@test "ls12) 読めぬ所が在る run.* と、借り手を数え切れぬ run.* は残し、読めなかった路を訳に記す" {
+  mkrun run.shut '30 days ago'
+  mkdir "$S/run.shut/hidden"
+  age "$S/run.shut" '30 days ago'
+  chmod 000 "$S/run.shut/hidden"
+  mkrun_git run.lends
+  mkdir -p "$W/other/closed"
+  chmod 000 "$W/other/closed"
+  run bash "$GC" --apply
+  chmod 755 "$S/run.shut/hidden" "$W/other/closed"
+  [ "$status" -eq 0 ]
+  [ -f "$S/run.shut/scan.log" ] && [ -f "$S/run.lends/tree/a.txt" ]
+  grep -F "$S/run.shut"$'\t' "$(latest_tsv)" | grep -q '走査できず(.*読めぬ: .*run.shut/hidden'
+  grep -F "$S/run.lends"$'\t' "$(latest_tsv)" | grep -q '借り手を数え切れぬ(読めぬ: .*other/closed'
+}
+
+@test "ls13) 中の写しを探し切れぬ run.* は残し、訳を記す" {
+  mkrun run.a '30 days ago'
+  local shim="$BATS_TEST_TMPDIR/shim"
+  mkdir -p "$shim"
+  # 写しを探す find と、読めぬ所を問う find だけを失敗させる
+  printf '%s\n' '#!/bin/bash' 'for a in "$@"; do' '  case "$a" in HEAD|-false) echo "find: x: Permission denied" >&2; exit 1 ;; esac' \
+    'done' "exec $(type -P find) \"\$@\"" >"$shim/find"
+  chmod +x "$shim/find"
+  PATH="$shim:$PATH" run bash "$GC" --apply
+  [ "$status" -eq 0 ]
+  [ -f "$S/run.a/scan.log" ]
+  grep -F "$S/run.a"$'\t' "$(latest_tsv)" | grep -qF '走査できず(中の写しの貸し借りを見られぬ・読めぬ: x: Permission denied'
+}

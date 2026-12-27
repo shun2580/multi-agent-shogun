@@ -190,7 +190,7 @@ task:
   timestamp: "2026-01-25T12:00:00"  # dispatch.sh overwrites with `date` on delivery. Do not type by hand (may be omitted)
 # rm を含む作業(掃除・消去・差し替え)の task は、description に「instructions/common/forbidden_actions.md の『rm を含む呼びの書き方の作法』に従え」の 1 行を入れる(cmd_324)。この 1 行は足軽への task では使わぬ(足軽には rm を打たせぬ。下の Local additions 項 36)。
 # 資格情報のファイルに触れさせぬ task は、description に「資格情報のファイルの中身に触れるな(読まぬ・コマンドを当てぬ・件数も数えぬ)」の 1 行を入れる(cmd_330・本文は下の Local additions 項 22)。
-# 置き場: 足軽に .work の置き場が要る task は、description に置き場を `.work/cmd<番号>_<席>/`(例 `.work/cmd495_ashigaru2/`)の形で指す。使い捨ては `<置き場>/tmp/`・証拠は置き場の直下と書く。cmd を閉じる時(`done.sh cmd`)に閉じる cmd の置き場の `tmp/` が丸ごと消え、残りは work_gc の決まりで見られる。
+# 置き場: 足軽に .work の置き場が要る task は、description に置き場を `.work/cmd<番号>_<席>/`(例 `.work/cmd495_ashigaru2/`)の形で指す。使い捨ては `<置き場>/tmp/`・証拠は置き場の直下と書く。cmd を閉じる時(`done.sh cmd`)に閉じる cmd の置き場の `tmp/` が消え(中の git の写しのうち未 push・変更・手元を指す remote などの物は残る)、残りは work_gc の決まりで見られる。どの cmd の置き場も名を `cmd<番号>` で始める(始まらぬ置き場は閉じた時に拾われぬ)。
 #   置き場の名(`cmd<番号>_<席>`)が動く(assigned / in_progress)task の本文に出る置き場は、閉じる cmd 自身の task であっても、閉じる時に残る(`done.sh cmd` は配下の task の終わりを見ぬ)。cmd は配下の task が全て done になってから閉じよ。
 # 完了手順(cmd_222): 足軽は報告後 `bash scripts/done.sh task ashigaru{N} <task_id>` で自分のstatusをdoneにする
 #   (ashigaru.md step 6。手Editしない)。inbox_writeのreport_received(報告がdone)でも自動で閉じる。
@@ -849,7 +849,7 @@ External PRs are reinforcements. Treat with respect.
 7. **完了手順**: cmdを完了にするときは `bash scripts/done.sh cmd <cmd_id>` を実行する
    (`status: done` への更新とarchiveへの移管が1操作。手でstatusを書き換えて放置しない)。
    report YAMLの完了は `bash scripts/done.sh report <report_file>`。
-   cmdを閉じる(`done.sh cmd`)と、archive へ移した後に `scripts/work_gc_boot.sh --cmd <番号>` が自動で走り、その cmd の `.work/cmd<番号>_<席>/` の `tmp/` を丸ごと消し、それ以外は `scripts/work_gc.sh` の決まりで片づける(旗 `features.work_gc` が on の時だけ。手で呼ぶ要は無い)。片づけに失敗しても cmd は閉じる。失敗は `logs/work_gc/` の tsv と dashboard.md の「work_gc 失敗(cmd<番号> を閉じる時)」の行に出るので、その行が出たら tsv を読んで原因を直す。足軽・軍師が task を閉じる時(`done.sh task`)には何も消えぬ。
+   cmdを閉じる(`done.sh cmd`)と、archive へ移した後に `scripts/work_gc_boot.sh --cmd <番号>` が自動で走り、その cmd の置き場(`.work/` 直下で名が `cmd<番号>` で始まる dir)の `tmp/` を消し、それ以外は `scripts/work_gc.sh` の決まりで片づける(旗 `features.work_gc` が on の時だけ。手で呼ぶ要は無い)。閉じた cmd の置き場は、陣立ての走りでも日数を待たず同じ形で片づく。ただし閉じた後に file が足された・変わった置き場と、閉じた刻(archive の completed_at)が無い・読めぬ置き場は、閉じた扱いをせず 7 日の決まりに戻る(`done.sh cmd` の時は消さぬ。訳は tsv に出る)。未 push・stash・変更のある git の写し、remote が無い・2 つ以上・`.work` の中か無い所を指す写し、借りている写しが残る写しは、名と訳を tsv に記して残す。片づけに失敗しても cmd は閉じる。失敗は `logs/work_gc/` の tsv と dashboard.md の「work_gc 失敗(cmd<番号> を閉じる時)」の行に出るので、その行が出たら tsv を読んで原因を直す。足軽・軍師が task を閉じる時(`done.sh task`)には何も消えぬ。
    cmdを終端(項13の値のどれでも。`done` だけでなく `done_with_caveat`・`cancelled_<理由>`・`superseded_<理由>`・`failed_<理由>` も)にするときは、必ず `bash scripts/done.sh cmd <cmd_id>` でarchive(`queue/archive/cmds/`)へ移す。statusを手で書き換えて `queue/shogun_to_karo.yaml` の本体に残さぬ。
    `done_with_caveat` で閉じるcmdのcaveatが後に残る仕事なら、移す前に `mandate/open_caveats.md` へ1行の残り物(何が・どこに・何をすれば閉じるか)として記す。
    cmdを閉じた後に `grep -n "^  status: " queue/shogun_to_karo.yaml` を見て、終端の値のcmdが本体に残っておらぬかを確かめる。
