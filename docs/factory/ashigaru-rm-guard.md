@@ -42,6 +42,10 @@ scripts, their flags and their tests are separate; only the lexer `lib/worktree_
 Log line: `<time> <seat> WOULD-DENY|DENY|SEAT-UNKNOWN cmd: <first 200 characters of the command>`.
 The path can be replaced with `ASHIGARU_RM_GUARD_LOG` (tests do).
 
+**Current value: `enforce`, since 2026-12-27 16:58** (the owner's answer of that day). The default in the code is still
+`observe`. On the first day after the switch the `DENY` lines are read once; if one of them is a mistaken stop, the value
+goes back to `observe` and the owner is told.
+
 ## Switching observe → enforce
 
 1. Put the script and the PreToolUse entry in `.claude/settings.json` (after the `pretooluse_rm_guard.sh` entry) with
