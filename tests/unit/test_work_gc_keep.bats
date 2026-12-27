@@ -465,3 +465,54 @@ bare_with() {
   kept_for "$T/l1" '中身を借りている写しが残る'
   kept_for "$T/l2" '中身を借りている写しが残る'
 }
+
+# --- folders that are only a mark of another repository (index mode 160000) ---------------
+
+# a pushed clone at $1 whose index holds the mark deep/lib; its folder is there and empty
+clone_linked() {
+  if ! git -C "$ORIGIN" rev-parse -q --verify refs/heads/linked >/dev/null; then
+    git -C "$BATS_TEST_TMPDIR/seed" checkout -q -b linked
+    git -C "$BATS_TEST_TMPDIR/seed" update-index --add --cacheinfo "160000,$(git -C "$BATS_TEST_TMPDIR/seed" rev-parse HEAD),deep/lib"
+    commit "$BATS_TEST_TMPDIR/seed" link
+    git -C "$BATS_TEST_TMPDIR/seed" push -q -u origin linked 2>/dev/null
+  fi
+  mkdir -p "$(dirname "$1")"
+  git clone -q -b linked "$ORIGIN" "$1" 2>/dev/null
+  mkdir -p "$1/deep/lib"
+}
+
+@test "k24) tmp/ of a closed place: a copy whose mark folder holds a file stays, one with an empty mark folder goes" {
+  clone_linked "$T/filled"; echo work >"$T/filled/deep/lib/work.txt"
+  clone_linked "$T/empty"
+  [ -z "$(git -C "$T/filled" status --porcelain --ignore-submodules=none)" ]
+  sweep
+  [ "$status" -eq 0 ]
+  [ -f "$T/filled/deep/lib/work.txt" ]
+  [ ! -e "$T/empty" ]
+  kept_for "$T/filled" '印だけの dir に中身が在る'
+  no_failure
+}
+
+@test "k25) tmp/ beside a registered worktree (only tmp/ is looked at): the same judgement is made" {
+  git init -q -b main "$R"
+  echo a >"$R/a.txt"; git -C "$R" add a.txt; commit "$R" init
+  git -C "$R" worktree add -q "$P/wt" -b side 2>/dev/null
+  clone_linked "$T/filled"; echo work >"$T/filled/deep/lib/work.txt"
+  clone_linked "$T/empty"
+  sweep
+  [ "$status" -eq 0 ]
+  [ -e "$P/wt/.git" ]
+  [ -f "$T/filled/deep/lib/work.txt" ]
+  [ ! -e "$T/empty" ]
+  kept_for "$T/filled" '印だけの dir に中身が在る'
+  no_failure
+}
+
+@test "k26) tmp/ that is itself such a copy stays as a whole" {
+  mkdir -p "$W/cmd900_whole"
+  clone_linked "$W/cmd900_whole/tmp"; echo work >"$W/cmd900_whole/tmp/deep/lib/work.txt"
+  sweep
+  [ "$status" -eq 0 ]
+  [ -f "$W/cmd900_whole/tmp/deep/lib/work.txt" ]
+  kept_for "$W/cmd900_whole/tmp" '印だけの dir に中身が在る'
+}

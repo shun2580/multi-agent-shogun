@@ -20,8 +20,8 @@ setup() {
 }
 
 teardown() {
-  # 書けぬ dir を作った試験の後始末(bats の掃除が消せるように)
-  chmod -R u+w "$BATS_TEST_TMPDIR" 2>/dev/null || true
+  # 書けぬ・読めぬ dir を作った試験の後始末(bats の掃除が消せるように)
+  chmod -R u+rwx "$BATS_TEST_TMPDIR" 2>/dev/null || true
 }
 
 # --- 道具 ---------------------------------------------------------------------
@@ -1159,4 +1159,114 @@ mkevid() {
   [ ! -e "$W/evid" ]
   [ "$(cat "$arch/evid.tar.zst")" = "earlier archive" ]
   [ ! -e "$arch/evid.tar.zst.broken" ]
+}
+
+# --- 別の repo への印(index の 160000 の行)の dir ---------------------------------
+
+# push 済みで清く、印の行 deep/lib を持つ clone を $W/$1 に作る(印の dir は空で在る)
+mklink() {
+  mkclone "$1"
+  git -C "$W/$1" update-index --add --cacheinfo "160000,$(git -C "$W/$1" rev-parse HEAD),deep/lib"
+  git -C "$W/$1" -c commit.gpgsign=false commit -q -m link
+  git -C "$W/$1" push -q origin main 2>/dev/null
+  mkdir -p "$W/$1/deep/lib"
+}
+
+# 行 $1 の写しが $2 を含む訳で残った
+kept_link() { awk -F'\t' -v p="$(realpath -- "$W")/$1" '$1 == p && $3 ~ /^残した/ { print $4 }' "$(latest_tsv)" | grep -qF -- "git の clone を残す: $2"; }
+
+@test "21a) 印の dir に file・隠し file・symlink・空の dir が在る clone は残り、理由が出る。status は空のまま" {
+  mklink file;   echo work >"$W/file/deep/lib/work.txt"
+  mklink hidden; echo work >"$W/hidden/deep/lib/.hidden"
+  mklink link;   ln -s /nonexistent "$W/link/deep/lib/door"
+  mklink subdir; mkdir "$W/subdir/deep/lib/empty"
+  local d
+  for d in file hidden link subdir; do
+    [ -z "$(git -C "$W/$d" status --porcelain --untracked-files=normal --ignore-submodules=none)" ]
+    age "$W/$d" '30 days ago'
+  done
+  run bash "$GC" --apply
+  [ "$status" -eq 0 ]
+  [ -f "$W/file/deep/lib/work.txt" ] && [ -f "$W/hidden/deep/lib/.hidden" ]
+  [ -L "$W/link/deep/lib/door" ] && [ -d "$W/subdir/deep/lib/empty" ]
+  for d in file hidden link subdir; do
+    [ -f "$W/$d/a.txt" ]
+    kept_link "$d" '印だけの dir に中身が在る'
+  done
+}
+
+@test "21b) 印の dir が空の clone は今までどおり消える。印の dir が無い clone は変更として残る" {
+  mklink empty
+  mklink gone
+  rmdir "$W/gone/deep/lib"
+  age "$W/empty" '30 days ago'
+  age "$W/gone" '30 days ago'
+  run bash "$GC" --apply
+  [ "$status" -eq 0 ]
+  [ ! -e "$W/empty" ]
+  [ -f "$W/gone/a.txt" ]
+  kept_link gone '変更'
+}
+
+@test "21c) 印の行の一覧が取れぬ(git ls-files -s が失敗。途中まで出して失敗した時も)clone は残る" {
+  mklink whole
+  mklink part
+  echo work >"$W/part/deep/lib/work.txt"
+  age "$W/whole" '30 days ago'
+  age "$W/part" '30 days ago'
+  local stubs="$BATS_TEST_TMPDIR/stubs" real
+  real="$(command -v git)"
+  mkdir -p "$stubs"
+  # ls-files -s だけを失敗させる。写し part では NUL の無い書きかけの字を出してから失敗する
+  cat >"$stubs/git" <<EOF
+#!/bin/bash
+case " \$* " in
+  *" ls-files -s "*)
+    case "\$2" in */part) printf '100644 half' ;; esac
+    exit 128 ;;
+esac
+exec "$real" "\$@"
+EOF
+  chmod +x "$stubs/git"
+  PATH="$stubs:$PATH" run bash "$GC" --apply
+  [ "$status" -eq 0 ]
+  [ -f "$W/whole/a.txt" ] && [ -f "$W/part/deep/lib/work.txt" ]
+  kept_link whole '印の行の一覧が取れぬ'
+  kept_link part '印の行の一覧が取れぬ'
+}
+
+# 写しの見分けの関数だけを読み込み、直に呼ぶ(読めぬ dir は走りの手前で置き場ごと残り、dir でない路は status が先に当たるため)
+load_copy_funcs() {
+  WORK_REAL="$(realpath -- "$W")"
+  eval "$(sed -n '/^under()/,/^judge_copies()/p' "$GC" | sed '$d')"
+}
+
+@test "21d) 読めぬ印の dir・読めぬ途中の dir が在る clone は、消してよいと言わぬ" {
+  [ "$(id -u)" -ne 0 ]
+  mklink leaf;   echo work >"$W/leaf/deep/lib/work.txt"
+  mklink mid;    echo work >"$W/mid/deep/lib/work.txt"
+  mklink noread; echo work >"$W/noread/deep/lib/work.txt"
+  load_copy_funcs
+  chmod 000 "$W/leaf/deep/lib"
+  chmod 000 "$W/mid/deep"
+  chmod 111 "$W/noread/deep/lib"   # 中は辿れるが一覧が取れぬ
+  REASON=""; gitlink_reason "$W/leaf/.git" "$W/leaf"
+  [ "$REASON" = "印だけの dir が読めぬ" ]
+  REASON=""; gitlink_reason "$W/mid/.git" "$W/mid"
+  [ "$REASON" = "印だけの dir が読めぬ" ]
+  REASON=""; gitlink_reason "$W/noread/.git" "$W/noread"
+  [ "$REASON" = "印だけの dir が読めぬ" ]
+}
+
+@test "21e) 印の路が file か symlink(途中の dir が symlink の時も)の clone は、消してよいと言わぬ" {
+  mklink asfile; rmdir "$W/asfile/deep/lib"; echo work >"$W/asfile/deep/lib"
+  mklink aslink; rmdir "$W/aslink/deep/lib"; ln -s "$BATS_TEST_TMPDIR" "$W/aslink/deep/lib"
+  mklink midlink; mkdir -p "$BATS_TEST_TMPDIR/else/lib"; rmdir "$W/midlink/deep/lib" "$W/midlink/deep"
+  ln -s "$BATS_TEST_TMPDIR/else" "$W/midlink/deep"
+  load_copy_funcs
+  local d
+  for d in asfile aslink midlink; do
+    REASON=""; gitlink_reason "$W/$d/.git" "$W/$d"
+    [ "$REASON" = "印だけの路が dir でない(symlink か file)" ]
+  done
 }

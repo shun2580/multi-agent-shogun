@@ -61,6 +61,8 @@
 #   当たれば残し、名と訳を tsv に記す。残す写しを含む消し先は丸ごと消さず、写しの外の物だけを消す(消し先自身が
 #   写しなら丸ごと残す)。
 #   - 変更か追跡外の file が在る・「変更を見ない」印(assume-unchanged / skip-worktree)の付いた file が在る
+#   - 別の repo への印(index の 160000 の行)の dir に中身が在る・dir でない・読めぬ(中に .git が無ければ中の file は
+#     git status に出ぬゆえ、別に見る。file は開かぬ)
 #   - stash が在る・remote に無い commit が在る(reflog にだけ残る物も)
 #   - remote が無い・2 つ以上・指し先が .work の中か、もう無い所・読めぬ
 #   - .git が file か symlink(worktree や submodule)・消し先の外の worktree に中身を貸している・filter の設定が在る
@@ -517,6 +519,32 @@ url_reason() { # url 相対の路の起点
   fi
 }
 
+# 別の repo への印(index の 160000 の行)の dir は、中に .git が無ければ中の file が status に出ぬ。空の dir と、路が
+# 無い時だけ通し、中身が在る・dir でない・読めぬ・一覧が取れぬ時は残す。中の file は開かぬ。
+gitlink_reason() { # git の dir 作業の dir → REASON (空=当たらぬ)
+  local g="$1" w="$2" rec cur rest part found listed=0
+  while IFS= read -r -d '' rec; do
+    case "$rec" in
+      rc=0) listed=1; continue ;;
+      "160000 "*) ;;
+      *) continue ;;
+    esac
+    cur="$w"; rest="${rec#*$'\t'}"
+    while [ -n "$rest" ]; do
+      [ -x "$cur" ] || { REASON="印だけの dir が読めぬ"; return; }
+      part="${rest%%/*}"
+      if [ "$rest" = "$part" ]; then rest=""; else rest="${rest#*/}"; fi
+      cur="$cur/$part"
+      if [ -L "$cur" ] || { [ -e "$cur" ] && [ ! -d "$cur" ]; }; then REASON="印だけの路が dir でない(symlink か file)"; return; fi
+      [ -e "$cur" ] || continue 2
+    done
+    found=$(find "$cur" -mindepth 1 -maxdepth 1 -print -quit 2>/dev/null) || { REASON="印だけの dir が読めぬ"; return; }
+    [ -z "$found" ] || { REASON="印だけの dir に中身が在る"; return; }
+  done < <(gitq "$w" "$g" "$w" ls-files -s -z 2>/dev/null; printf 'rc=%s\0' "$?")
+  # 末の rc=0 を読めた時だけ、一覧を読み切ったと見る(途中で切れた字は rc と繋がり、当たらぬ)
+  [ "$listed" -eq 1 ] || REASON="印の行の一覧が取れぬ(git ls-files が失敗)"
+}
+
 copy_reason() { # 写しの路 → REASON (空=消してよい)
   local c="$1" g w="" out rc name url gd wt
   REASON=""
@@ -552,6 +580,8 @@ copy_reason() { # 写しの路 → REASON (空=消してよい)
     out=$(gitq "$c" "$g" "$w" stash list 2>&1); rc=$?
     if [ "$rc" -ne 0 ]; then REASON="git stash list が失敗(確かめられぬ)"; return; fi
     if [ -n "$out" ]; then REASON="stash が在る"; return; fi
+    gitlink_reason "$g" "$w"
+    [ -z "$REASON" ] || return
   fi
   out=$(gitq "$c" "$g" "$w" rev-list -n 1 --all --reflog --not --remotes 2>&1); rc=$?
   if [ "$rc" -ne 0 ]; then REASON="git rev-list が失敗(確かめられぬ)"; return; fi
