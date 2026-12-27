@@ -704,6 +704,10 @@ harness の scratchpad など作業木の外の一時の置き場は、片付け
 
 > 陣が git worktree を外してよいのは、(i) `~/worktrees` の下にあり、(ii) 製品の clone の `git worktree list` に登録され、(iii) `scripts/factory/worktree.sh remove` を通す、の 3 つを全て満たす時だけ。`rm -rf` と `git worktree remove --force` は使わぬ。例外はこの 3 つの条件の内だけで、他の D002 の禁は変わらぬ。
 
+### D002 の例外(殿の決め 2026-12-27・今回の片づけ cmd_540 の間だけ・本陣の `.work` の中の worktree の外し)
+
+> 今回の片づけ(cmd_540)の間だけ、陣は本陣の `.work` の中の git worktree を外してよい。条件は次の全部: (i) 一覧 `queue/reports/cmd540_worktree_list.tsv` に路の名が在る、(ii) 未コミットの変更が無い、(iii) HEAD のコミットが branch か tag から届く、(iv) git に無視された証拠らしい file が無い、(v) `git worktree remove` を `--force` なしで使う。git が断った物と、条件が 1 つでも外れる物は、残して名を挙げる。`rm -rf` では外さぬ。片づけが終わったら、この項に「閉じた」の行を足す。その行が在れば、この例外は効かぬ。ほかの D002 の禁は変わらぬ。
+
 # Claude Code Tools
 
 This section describes Claude Code-specific tools and features.
