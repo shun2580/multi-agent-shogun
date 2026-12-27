@@ -23,6 +23,14 @@
 #                    blocked / failed の報告を done にしてしまわないための安全弁)。
 #   - --mentioned-in <text> : <text> に task_id (YAML の現在値) が文字列として含まれるときだけ進む。含まなければ何もせず exit 0。
 #
+# 写しが多い時の知らせ (cmd_540): task を done にした後、旗 features.copy_notice が on (既定 off) なら、その席の置き場 1 つ
+#   (.work/cmd<番号>_<agent>。番号は parent_cmd。その dir が無ければ task の本文に出る自分の席の置き場の 1 つ目) を測る。
+#   製品か本陣の写し (clone・書き出し・ワークツリー) が 2 個を超えるか、置き場の大きさが 1GB を超えれば、家老の inbox に 1 行
+#   (置き場・数・大きさ・task id) を書く。測りは DONE_COPY_TIMEOUT 秒 (既定と上限 20) で切り、切れたら「測れず」と書く。
+#   読めない所は黙って飛ばさず数え、1 つでも在れば「読めない所 N(これより多い事がある)」を添えて知らせる。
+#   読むだけ: 何も消さず、閉じる手も出力も終了コードも変えない。
+#   ただし測り(上限 20 秒)と inbox の待ちで、閉じの戻りが遅れる事がある。
+#
 # 週の使用量の記録 (cmd_448): task を done にした時 (task_done の末尾) と cmd を done にした時 (cmd_done の末尾) に、
 #   scripts/usage_gate.sh record-close --id=<id> を呼ぶ。最善の努め: 失敗しても出力せず、閉じる手は今のまま。旗 features.usage_gate が
 #   off (既定) の時は gate 側が何もせぬ。$DONE_ROOT/scripts/usage_gate.sh が無ければ呼ばぬ (試験の一時 root は記録を作らぬ)。
@@ -310,6 +318,83 @@ reported_status() {
   ' "$1"
 }
 
+# 写しと大きさの測り。引数=置き場。出力=「写しの数 byte 読めない所の数」。名と stat だけを見る (file は開かぬ・link は辿らぬ)。
+# 写し = 本陣の印 (shutsujin_departure.sh) か製品の印 (scripts/ci の dir) を持つ dir。写しの中の写しは数えぬ。
+# 大きさ = st_blocks*512。hardlink は置き場の中で 1 度だけ。
+COPY_MEASURE_PY='
+import os, stat, sys
+seen, total, copies, unreadable = set(), 0, 0, 0
+stack = [(sys.argv[1], False)]
+total += os.lstat(sys.argv[1]).st_blocks * 512
+while stack:
+    d, inside = stack.pop()
+    try:
+        entries = list(os.scandir(d))
+    except FileNotFoundError:
+        continue
+    except OSError:
+        unreadable += 1
+        continue
+    names = {e.name for e in entries}
+    if not inside and ("shutsujin_departure.sh" in names
+                       or ("scripts" in names and os.path.isdir(os.path.join(d, "scripts", "ci")))):
+        copies += 1
+        inside = True
+    for e in entries:
+        try:
+            st = e.stat(follow_symlinks=False)
+        except FileNotFoundError:
+            continue
+        except OSError:
+            unreadable += 1
+            continue
+        if stat.S_ISDIR(st.st_mode):
+            stack.append((e.path, inside))
+        elif st.st_nlink > 1:
+            if (st.st_dev, st.st_ino) in seen:
+                continue
+            seen.add((st.st_dev, st.st_ino))
+        total += st.st_blocks * 512
+print(copies, total, unreadable)
+'
+COPY_NOTICE_MAX_COPIES=2
+COPY_NOTICE_MAX_BYTES="${DONE_COPY_MAX_BYTES:-1073741824}"  # 変えるのは試験だけ
+
+# 上の知らせ。引数 $1=agent $2=task_id $3=task YAML。何があっても 0 で返り、何も出力せぬ。何も消さぬ。
+copy_notice() {
+  local agent="$1" tid="$2" file="$3" settings="$DONE_ROOT/config/settings.yaml" flag="" num="" dir="" out="" rc=0
+  local limit="${DONE_COPY_TIMEOUT:-20}" copies bytes unreadable more size msg
+  [[ -f "$settings" && -f "$DONE_ROOT/scripts/inbox_write.sh" ]] || return 0
+  flag="$(awk '/^features:/ {f=1; next} f && /^[^ #\t]/ {f=0} f && /^  copy_notice:/ {print $2; exit}' "$settings" 2>/dev/null | tr -d "\"'")"
+  [[ "$flag" == "on" ]] || return 0
+
+  num="$(task_field "$file" parent_cmd)"
+  num="${num#cmd_}"
+  if [[ "$num" =~ ^[0-9]+$ && -d "$DONE_ROOT/.work/cmd${num}_${agent}" ]]; then
+    dir=".work/cmd${num}_${agent}"
+  else
+    dir="$(grep -oE "\.work/cmd[0-9]+_${agent}([^A-Za-z0-9_-]|\$)" "$file" 2>/dev/null | head -n 1 | grep -oE "\.work/cmd[0-9]+_${agent}")"
+  fi
+  [[ -n "$dir" && -d "$DONE_ROOT/$dir" && ! -L "$DONE_ROOT/$dir" ]] || return 0
+
+  [[ "$limit" =~ ^([1-9]|1[0-9]|20)$ ]] || limit=20
+  out="$(timeout -k 2 "$limit" python3 -I -c "$COPY_MEASURE_PY" "$DONE_ROOT/$dir" 2>/dev/null)" || rc=$?
+  if [[ "$rc" -eq 0 && "$out" =~ ^([0-9]+)\ ([0-9]+)\ ([0-9]+)$ ]]; then
+    copies="${BASH_REMATCH[1]}"
+    bytes="${BASH_REMATCH[2]}"
+    unreadable="${BASH_REMATCH[3]}"
+    [[ "$copies" -gt "$COPY_NOTICE_MAX_COPIES" || "$bytes" -gt "$COPY_NOTICE_MAX_BYTES" || "$unreadable" -gt 0 ]] || return 0
+    size="$(awk -v b="$bytes" 'BEGIN { printf "%.2f", b / 1073741824 }')"
+    more=""
+    [[ "$unreadable" -eq 0 ]] || more="・読めない所 ${unreadable}(これより多い事がある)"
+    msg="写しの知らせ: ${tid} を閉じた。置き場 ${dir} の製品か本陣の写しは ${copies} 個・大きさ ${size}GB${more}(線は写し 2 個・1GB)。何も消しておらぬ。"
+  else
+    msg="写しの知らせ: ${tid} を閉じた。置き場 ${dir} の写しの数と大きさは測れず(上限 ${limit} 秒)。何も消しておらぬ。"
+  fi
+  bash "$DONE_ROOT/scripts/inbox_write.sh" karo "$msg" copy_notice "$agent" >/dev/null 2>&1
+  return 0
+}
+
 task_done() {
   local agent="" tid="" if_reported=0 have_mention=0 mention="" arg
   while [[ $# -gt 0 ]]; do
@@ -377,6 +462,7 @@ task_done() {
   mv "$tmp" "$file" || { rm -f "$tmp"; die "status書換の確定に失敗: $file"; }
   usage_record_close "$tid"
   echo "done: $file (task_id: $tid, status: $cur → done)"
+  copy_notice "$agent" "$tid" "$file" || true
 }
 
 [[ $# -ge 2 ]] || usage

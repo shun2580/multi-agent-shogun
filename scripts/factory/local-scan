@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
 # local-scan — a product's own Semgrep scan, run by hand on a work tree before CI does (factory)
 #
-# Usage: local-scan <project_id> [--worktree=<path>] [--base=<sha>] [--pr=<number>] [--out=<file>]
+# Usage: local-scan <project_id> [--worktree=<path>] [--base=<sha>] [--pr=<number>] [--out=<file>] [--keep-tree]
 #   project_id   an id of config/projects.yaml with factory: true
 #   --worktree   the work tree to scan (default: the current directory). The product's own checkout (the registry
 #                path) is refused: scan a contract work tree made by worktree.sh.
 #   --base       the commit the findings are judged against (see "base" below). Overrides the other ways.
 #   --pr         the pull request whose base is used (a read of its base.sha)
 #   --out        the file for the whole output of the scan (default: a file of the scan directory)
+#   --keep-tree  keep the clone this run makes of a linked work tree (default: remove it when the run ends)
 #
 # What it does (it reads and runs; it writes nothing to GitHub and nothing to a product repository):
 #   1. the registry must list the project with factory: true
@@ -30,6 +31,14 @@
 #      A linked work tree (its .git is a file) cannot be mounted into the scan's container: the scan then runs on a
 #      fresh clone of HEAD in the scan directory. A linked work tree with uncommitted changes of tracked files stops (3):
 #      commit first.
+#      That clone (<scan directory>/run.XXXXXX/tree) is removed when the run ends, however it ends: passed, a finding,
+#      a failure on the way, INT, TERM or HUP. Only the clone this run made: the work tree that was given is never
+#      removed, nor the clones of earlier runs, nor another directory put in the clone's place (the run makes the
+#      directory itself and notes its device and inode). It is removed only where its real path is
+#      <root>/.work/local-scan/run.XXXXXX/tree with no symlink on the way: a clone in another scan directory
+#      (LOCAL_SCAN_TMPDIR) stays. A file _keep in the run directory or in the clone keeps it. It stays, with one line on
+#      the standard error, when a check before the removal fails or the removal fails; neither changes the exit status.
+#      A TERM or a HUP is acted on (exit 143 or 129) after the command that is running ends.
 #   5. the whole output goes to --out; the last 15 lines, then a fixed block of key lines, go to the standard output.
 #
 # Exit status:
@@ -99,7 +108,7 @@ die() { # exit-code message
 
 usage() {
     printf '%s: %s\n' "$NAME" "$1" >&2
-    printf 'usage: %s <project_id> [--worktree=<path>] [--base=<sha>] [--pr=<number>] [--out=<file>]\n' "$NAME" >&2
+    printf 'usage: %s <project_id> [--worktree=<path>] [--base=<sha>] [--pr=<number>] [--out=<file>] [--keep-tree]\n' "$NAME" >&2
     exit 2
 }
 
@@ -109,12 +118,14 @@ worktree_arg=""
 base_arg=""
 pr_arg=""
 out_arg=""
+keep_tree=0
 for arg in "$@"; do
     case "$arg" in
         --worktree=*) worktree_arg="${arg#--worktree=}" ;;
         --base=*) base_arg="${arg#--base=}" ;;
         --pr=*) pr_arg="${arg#--pr=}" ;;
         --out=*) out_arg="${arg#--out=}" ;;
+        --keep-tree) keep_tree=1 ;;
         -*) usage "unknown option: $arg" ;;
         *)
             [ -z "$project" ] || usage "only one project id is taken"
@@ -268,6 +279,47 @@ docker info >/dev/null 2>&1 || die 3 "NOT SCANNED: docker does not answer (the d
 # ---- the scan directory and the tree to scan ----
 mkdir -p "$SCAN_DIR" || die 3 "NOT SCANNED: the scan directory cannot be made: $SCAN_DIR"
 run_dir="$(mktemp -d "$SCAN_DIR/run.XXXXXX")" || die 3 "NOT SCANNED: no temporary directory in $SCAN_DIR"
+
+# ---- the clone this run makes is removed when the run ends ----
+# tree_mark is set only just before this run clones; the same value is written beside the clone. tree_id is the device
+# and inode of the empty directory this run made for the clone.
+tree_mark=""
+tree_id=""
+remove_tree() {
+    [ -n "$tree_mark" ] && [ "$keep_tree" -eq 0 ] || return 0
+    local mark="$tree_mark" tree="$run_dir/tree" name="${run_dir##*/}" real home why=""
+    tree_mark=""
+    [ -e "$tree" ] || [ -L "$tree" ] || return 0
+    # home is written out, not resolved: a symlink at .work, local-scan, the run directory or the clone makes the
+    # real path of the clone differ from it
+    home="$(realpath -e -- "$SHOGUN_ROOT" 2>/dev/null)"
+    real="$(realpath -e -- "$tree" 2>/dev/null)"
+    if [ -L "$tree" ]; then
+        why="it is a symlink"
+    elif [ -e "$run_dir/_keep" ] || [ -L "$run_dir/_keep" ]; then
+        why="_keep is in the run directory"
+    elif [ -e "$tree/_keep" ] || [ -L "$tree/_keep" ]; then
+        why="_keep is in the clone"
+    elif [ -z "$home" ] || [ -z "$real" ]; then
+        why="its path cannot be resolved"
+    elif ! [[ "$name" =~ ^run\.[A-Za-z0-9]{6}$ ]] || [ "$real" != "$home/.work/local-scan/$name/tree" ]; then
+        why="its real path is not .work/local-scan/run.XXXXXX/tree of this run"
+    elif [ "$(stat -c '%d:%i' -- "$tree" 2>/dev/null)" != "$tree_id" ]; then
+        why="it is not the directory this run made"
+    elif [ "$(cat "$run_dir/tree.mark" 2>/dev/null)" != "$mark" ]; then
+        why="the mark of this run is not there"
+    elif [ ! -d "$tree/.git" ] || [ -L "$tree/.git" ]; then
+        # a clone that failed or was stopped leaves the directory empty; rmdir takes only an empty one
+        rmdir -- "$real" 2>/dev/null || why="its .git is not a directory"
+    elif ! (cd "$home/.work/local-scan" && rm -rf -- "$real") 2>/dev/null; then
+        why="it could not be removed; part of it may be gone"
+    fi
+    [ -z "$why" ] || printf '%s: the clone of this run is left in place (%s): %s\n' "$NAME" "$why" "$tree" >&2
+    return 0
+}
+trap remove_tree EXIT   # bash runs it on INT too
+trap 'exit 143' TERM    # without this a TERM ends bash without the removal
+trap 'exit 129' HUP     # the same for a HUP (the terminal or the pane is closed)
 [ -n "$out_arg" ] || out_arg="$run_dir/scan.log"
 [ ! -d "$out_arg" ] || usage "--out is a directory"
 mkdir -p "$(dirname "$out_arg")" || die 3 "NOT SCANNED: the directory of --out cannot be made"
@@ -282,6 +334,10 @@ if [ -f "$wt/.git" ]; then
         die 3 "NOT SCANNED: this linked work tree has uncommitted changes of tracked files; commit them first (the scan runs on a clone of HEAD)"
     fi
     scan_tree="$run_dir/tree"
+    mkdir -- "$scan_tree" && tree_id="$(stat -c '%d:%i' -- "$scan_tree")" ||
+        die 3 "NOT SCANNED: the directory of the clone cannot be made"
+    tree_mark="$$.$RANDOM$RANDOM"
+    printf '%s\n' "$tree_mark" >"$run_dir/tree.mark"
     git clone -q --no-checkout -- "$wt" "$scan_tree" >/dev/null 2>&1 ||
         die 3 "NOT SCANNED: a clone of the linked work tree could not be made"
     git -C "$scan_tree" checkout -q --detach "$head" >/dev/null 2>&1 ||

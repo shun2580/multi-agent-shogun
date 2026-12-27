@@ -217,3 +217,240 @@ setup_inbox_root() {
   grep -q "subtask_900_A完了" "$ROOT2/queue/inbox/gunshi.yaml"
   [ "$(status_of "$ROOT2/queue/tasks/ashigaru1.yaml")" = "assigned" ]
 }
+
+# ---- done.sh task: 写しが多い時の知らせ (cmd_540・旗 features.copy_notice) ----
+
+# 偽の inbox_write (呼びを記す) と、呼ばれたら記して落ちる docker・curl
+notice_box() {  # $1=旗の値 (空なら欄を書かぬ)
+  mkdir -p "$DONE_ROOT/scripts" "$DONE_ROOT/config" "$DONE_ROOT/.work" "$BATS_TEST_TMPDIR/bin"
+  export NOTICES="$BATS_TEST_TMPDIR/notices"
+  export CALLS="$BATS_TEST_TMPDIR/calls"
+  cat > "$DONE_ROOT/scripts/inbox_write.sh" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$1|$3|$4|$2" >> "$NOTICES"
+SH
+  for n in docker curl; do
+    printf '#!/usr/bin/env bash\necho "%s $*" >> "$CALLS"\nexit 1\n' "$n" > "$BATS_TEST_TMPDIR/bin/$n"
+    chmod +x "$BATS_TEST_TMPDIR/bin/$n"
+  done
+  export PATH="$BATS_TEST_TMPDIR/bin:$PATH"
+  printf 'features:\n  other: on\n' > "$DONE_ROOT/config/settings.yaml"
+  if [ -n "$1" ]; then printf '  copy_notice: %s  # x\n' "$1" >> "$DONE_ROOT/config/settings.yaml"; fi
+  PLACE="$DONE_ROOT/.work/cmd900_ashigaru1"
+}
+product_copy() { mkdir -p "$1/scripts/ci" "$1/.git"; echo x > "$1/scripts/ci/scan-code.sh"; }
+shogun_worktree() { mkdir -p "$1"; echo x > "$1/shutsujin_departure.sh"; echo "gitdir: elsewhere" > "$1/.git"; }
+three_copies() { product_copy "$PLACE/a"; product_copy "$PLACE/sub/b"; shogun_worktree "$PLACE/wt"; }
+notices() { if [ -f "$NOTICES" ]; then wc -l < "$NOTICES"; else echo 0; fi; }
+close_it() { run bash "$SCRIPT_PATH" task ashigaru1 subtask_900_A; [ "$status" -eq 0 ]; [ "$(status_of "$TASK")" = "done" ]; }
+
+@test "notice: flag off, absent or unknown: nothing is sent and the output is as before" {
+  for flag in "" off observe "true"; do
+    sed -i 's/^  status: .*/  status: assigned/; /^  completed_at:/d' "$TASK"
+    notice_box "$flag"
+    three_copies
+    close_it
+    [ "$output" = "done: $TASK (task_id: subtask_900_A, status: assigned → done)" ]
+    [ "$(notices)" -eq 0 ]
+  done
+}
+
+@test "notice: no settings file: nothing is sent" {
+  notice_box on
+  rm -f -- "$DONE_ROOT/config/settings.yaml"
+  three_copies
+  close_it
+  [ "$(notices)" -eq 0 ]
+}
+
+@test "notice: two copies are not over the line" {
+  notice_box on
+  product_copy "$PLACE/a"
+  shogun_worktree "$PLACE/wt"
+  close_it
+  [ "$(notices)" -eq 0 ]
+}
+
+@test "notice: three copies: one line to the karo with the place, the count, the size and the task" {
+  notice_box on
+  three_copies
+  close_it
+  [ "$output" = "done: $TASK (task_id: subtask_900_A, status: assigned → done)" ]
+  [ "$(notices)" -eq 1 ]
+  grep -q '^karo|copy_notice|ashigaru1|' "$NOTICES"
+  grep -q 'subtask_900_A を閉じた' "$NOTICES"
+  grep -q '置き場 .work/cmd900_ashigaru1 の' "$NOTICES"
+  grep -q '写しは 3 個・大きさ 0.00GB' "$NOTICES"
+  # nothing is removed
+  [ -f "$PLACE/a/scripts/ci/scan-code.sh" ]
+  [ -f "$PLACE/sub/b/scripts/ci/scan-code.sh" ]
+  [ -f "$PLACE/wt/shutsujin_departure.sh" ]
+  [ ! -e "$CALLS" ]
+}
+
+@test "notice: a copy inside a copy and a small fixture repository are not counted" {
+  notice_box on
+  product_copy "$PLACE/a"
+  product_copy "$PLACE/a/fixtures/inner"
+  product_copy "$PLACE/a/tmp/other"
+  mkdir -p "$PLACE/repo1/.git" "$PLACE/repo2/.git" "$PLACE/repo3/.git"
+  shogun_worktree "$PLACE/wt"
+  close_it
+  [ "$(notices)" -eq 0 ]
+}
+
+@test "notice: the size line: over it is told, under it is not" {
+  notice_box on
+  mkdir -p "$PLACE"
+  head -c 300000 /dev/urandom > "$PLACE/big"
+  DONE_COPY_MAX_BYTES=10000000 close_it
+  [ "$(notices)" -eq 0 ]
+  sed -i 's/^  status: .*/  status: assigned/; /^  completed_at:/d' "$TASK"
+  DONE_COPY_MAX_BYTES=100000 close_it
+  [ "$(notices)" -eq 1 ]
+  grep -q '写しは 0 個' "$NOTICES"
+}
+
+@test "notice: the default size line is 1 GiB of used blocks, not of apparent size" {
+  notice_box on
+  mkdir -p "$PLACE"
+  truncate -s 2G "$PLACE/sparse"
+  close_it
+  [ "$(notices)" -eq 0 ]
+  grep -q '^COPY_NOTICE_MAX_BYTES="${DONE_COPY_MAX_BYTES:-1073741824}"' "$SCRIPT_PATH"
+}
+
+@test "notice: a hard linked file is counted once" {
+  notice_box on
+  mkdir -p "$PLACE"
+  head -c 300000 /dev/urandom > "$PLACE/f"
+  for i in 1 2 3 4 5; do ln "$PLACE/f" "$PLACE/f$i"; done
+  DONE_COPY_MAX_BYTES=600000 close_it
+  [ "$(notices)" -eq 0 ]
+}
+
+@test "notice: a measure that runs out of time is told as not measured, and the task still closes" {
+  notice_box on
+  three_copies
+  printf '#!/bin/sh\nsleep 30\n' > "$BATS_TEST_TMPDIR/bin/python3"
+  chmod +x "$BATS_TEST_TMPDIR/bin/python3"
+  local t0=$SECONDS
+  DONE_COPY_TIMEOUT=1 close_it
+  [ $((SECONDS - t0)) -lt 15 ]
+  [ "$(notices)" -eq 1 ]
+  grep -q '測れず(上限 1 秒)' "$NOTICES"
+}
+
+@test "notice: a time limit above 20 or not a number is 20" {
+  notice_box on
+  three_copies
+  printf '#!/bin/sh\nexit 1\n' > "$BATS_TEST_TMPDIR/bin/python3"
+  chmod +x "$BATS_TEST_TMPDIR/bin/python3"
+  DONE_COPY_TIMEOUT=999 close_it
+  grep -q '測れず(上限 20 秒)' "$NOTICES"
+}
+
+@test "notice: a failing inbox_write changes neither the close nor the exit" {
+  notice_box on
+  three_copies
+  printf '#!/usr/bin/env bash\nexit 1\n' > "$DONE_ROOT/scripts/inbox_write.sh"
+  close_it
+  [ "$output" = "done: $TASK (task_id: subtask_900_A, status: assigned → done)" ]
+}
+
+@test "notice: a task that was already closed tells nothing" {
+  notice_box on
+  three_copies
+  sed -i 's/^  status: .*/  status: done/' "$TASK"
+  close_it
+  [ "$(notices)" -eq 0 ]
+}
+
+@test "notice: the gunshi's task is measured the same way" {
+  notice_box on
+  PLACE="$DONE_ROOT/.work/cmd900_gunshi"
+  three_copies
+  sed 's/ashigaru1/gunshi/' "$TASK" > "$DONE_ROOT/queue/tasks/gunshi.yaml"
+  run bash "$SCRIPT_PATH" task gunshi subtask_900_A
+  [ "$status" -eq 0 ]
+  grep -q '^karo|copy_notice|gunshi|.*置き場 .work/cmd900_gunshi の' "$NOTICES"
+}
+
+@test "notice: without the place of the parent cmd, the seat's own place named in the text is measured" {
+  notice_box on
+  PLACE="$DONE_ROOT/.work/cmd777_ashigaru1"
+  three_copies
+  sed -i 's#^    status: failed#    置き場は .work/cmd555_ashigaru2 ではなく .work/cmd777_ashigaru1/wt。#' "$TASK"
+  product_copy "$DONE_ROOT/.work/cmd555_ashigaru2/x"
+  close_it
+  [ "$(notices)" -eq 1 ]
+  grep -q '置き場 .work/cmd777_ashigaru1 の' "$NOTICES"
+}
+
+@test "notice: another seat's place in the text is not measured" {
+  notice_box on
+  PLACE="$DONE_ROOT/.work/cmd900_ashigaru2"
+  three_copies
+  sed -i 's#^    status: failed#    元は .work/cmd900_ashigaru2/a。#' "$TASK"
+  close_it
+  [ "$(notices)" -eq 0 ]
+}
+
+@test "notice: a place that is a symlink is not measured" {
+  notice_box on
+  PLACE="$BATS_TEST_TMPDIR/away"
+  three_copies
+  ln -s "$PLACE" "$DONE_ROOT/.work/cmd900_ashigaru1"
+  close_it
+  [ "$(notices)" -eq 0 ]
+}
+
+@test "notice: an unreadable directory is told, not skipped" {
+  notice_box on
+  product_copy "$PLACE/a"
+  product_copy "$PLACE/locked/b"
+  product_copy "$PLACE/locked/c"
+  chmod 000 "$PLACE/locked"
+  run bash "$SCRIPT_PATH" task ashigaru1 subtask_900_A
+  chmod 700 "$PLACE/locked"   # before the checks, so that the box can be removed when one fails
+  [ "$status" -eq 0 ]
+  [ "$(status_of "$TASK")" = "done" ]
+  [ "$(notices)" -eq 1 ]
+  grep -q '写しは 1 個・大きさ 0.00GB・読めない所 1(これより多い事がある)' "$NOTICES"
+}
+
+@test "notice: a link inside the place is not followed" {
+  notice_box on
+  PLACE="$BATS_TEST_TMPDIR/away"
+  three_copies
+  mkdir -p "$DONE_ROOT/.work/cmd900_ashigaru1"
+  ln -s "$PLACE" "$DONE_ROOT/.work/cmd900_ashigaru1/link"
+  close_it
+  [ "$(notices)" -eq 0 ]
+}
+
+@test "notice: the output of inbox_write is not shown" {
+  notice_box on
+  three_copies
+  cat > "$DONE_ROOT/scripts/inbox_write.sh" <<'SH'
+#!/usr/bin/env bash
+echo "to the standard output"
+echo "to the standard error" >&2
+printf '%s\n' "$1|$3|$4|$2" >> "$NOTICES"
+SH
+  close_it
+  [ "$(notices)" -eq 1 ]
+  [ "$output" = "done: $TASK (task_id: subtask_900_A, status: assigned → done)" ]
+}
+
+@test "notice: a directory that can be listed but not entered is counted too" {
+  notice_box on
+  product_copy "$PLACE/a"
+  mkdir -p "$PLACE/locked/x" "$PLACE/locked/y"
+  chmod 400 "$PLACE/locked"
+  run bash "$SCRIPT_PATH" task ashigaru1 subtask_900_A
+  chmod 700 "$PLACE/locked"   # before the checks, so that the box can be removed when one fails
+  [ "$status" -eq 0 ]
+  [ "$(notices)" -eq 1 ]
+  grep -q '読めない所 2(これより多い事がある)' "$NOTICES"
+}

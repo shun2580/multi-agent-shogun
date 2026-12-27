@@ -30,10 +30,19 @@ setup() {
     cat > "$BASE/bin/docker" <<'EOF'
 #!/usr/bin/env bash
 [ "${1:-}" = "info" ] && exit 0
+echo "docker $*" >> "${FAKE_CALLS_LOG:-/dev/null}"
 echo "the fake docker runs nothing" >&2
 exit 1
 EOF
     chmod +x "$BASE/bin/docker"
+    # a fake curl: nothing here may reach the network
+    cat > "$BASE/bin/curl" <<'EOF'
+#!/usr/bin/env bash
+echo "curl $*" >> "${FAKE_CALLS_LOG:-/dev/null}"
+exit 1
+EOF
+    chmod +x "$BASE/bin/curl"
+    export FAKE_CALLS_LOG="$BASE/calls.log"
     export PATH="$BASE/bin:$PATH"
 
     # a fake reader of GitHub: it answers the two reads the tool makes and logs the paths it was asked
@@ -72,6 +81,9 @@ RULES_COMMIT="0123456789abcdef0123456789abcdef01234567"
 RULE_DIRS=(go/lang)
 echo "$*" > "${FAKE_SCAN_ARGS:-/dev/null}"
 pwd >> "${FAKE_SCAN_ARGS:-/dev/null}"
+# what a test makes the scan do to its own run directory (TMPDIR is <run dir>/tmp)
+run_dir="${TMPDIR%/tmp}"
+[ -z "${FAKE_SCAN_HOOK:-}" ] || eval "$FAKE_SCAN_HOOK"
 echo "scan-code: judging the findings added since ${1#--base=}"
 echo "${FAKE_SCAN_TEXT:-}"
 echo "Ran 66 rules on 3 files: ${FAKE_FINDINGS:-0} findings."
@@ -117,6 +129,10 @@ EOF
 
 teardown() {
     cd "$REPO" || return 0
+    # a directory a test made read-only, so that the box can be removed
+    for d in "${BASE:-/nonexistent}"/root/.work/local-scan/run.*/tree/locked; do
+        if [ -d "$d" ]; then chmod u+w "$d"; fi
+    done
     if [ -n "${BASE:-}" ] && [ -d "$BASE" ]; then
         rm -rf -- "${BASE:?}"
     fi
@@ -385,4 +401,298 @@ teardown() {
     [ "$status" -eq 0 ]
     after="$(git -C "$DEMO" status --porcelain; git -C "$DEMO" rev-parse HEAD)"
     [ "$before" = "$after" ]
+}
+
+# the clone this run makes of a linked work tree
+# The clone is removed only under <root>/.work/local-scan, so these tests run a copy of the tool from a throw-away root
+# with its default scan directory.
+own_root() {
+    mkdir -p "$BASE/root/scripts/factory"
+    cp "$LS" "$BASE/root/scripts/factory/local-scan"
+    LS="$BASE/root/scripts/factory/local-scan"
+    unset LOCAL_SCAN_TMPDIR
+    SCAN="$BASE/root/.work/local-scan"
+}
+linked_tree() {
+    own_root
+    git -C "$DEMO" worktree add -q --detach "$BASE/linked" "$HEAD_SHA"
+}
+run_dir_of_the_run() {
+    local d=("$SCAN"/run.*)
+    [ "${#d[@]}" -eq 1 ] && printf '%s\n' "${d[0]}"
+}
+left_line() { [[ "$output" == *"the clone of this run is left in place ($1)"* ]]; }
+
+@test "clone: removed when the scan passes; the log and the key lines stay" {
+    linked_tree
+    run bash "$LS" demo --worktree="$BASE/linked" --base="$BASE_SHA"
+    echo "$output"
+    [ "$status" -eq 0 ]
+    R="$(run_dir_of_the_run)"
+    [ -n "$R" ]
+    [ ! -e "$R/tree" ]
+    grep -q 'Ran 66 rules' "$R/scan.log"
+    [[ "$output" == *"log=$R/scan.log"* ]]
+    [[ "$output" != *"left in place"* ]]
+    [ -f "$BASE/linked/app.txt" ]
+    [ -f "$DEMO/app.txt" ]
+    [ ! -e "$BASE/calls.log" ]
+}
+
+@test "clone: removed when the scan has a finding, and the exit stays 1" {
+    linked_tree
+    FAKE_SCAN_RC=1 FAKE_FINDINGS=2 run bash "$LS" demo --worktree="$BASE/linked" --base="$BASE_SHA" --out="$BASE/whole.log"
+    echo "$output"
+    [ "$status" -eq 1 ]
+    R="$(run_dir_of_the_run)"
+    [ -n "$R" ]
+    [ ! -e "$R/tree" ]
+    grep -q '2 findings' "$BASE/whole.log"
+}
+
+@test "clone: removed when the run stops after the clone was made (the checkout fails)" {
+    linked_tree
+    real_git="$(command -v git)"
+    cat > "$BASE/bin/git" <<EOF
+#!/usr/bin/env bash
+case " \$* " in *" checkout -q --detach "*) exit 1 ;; esac
+exec "$real_git" "\$@"
+EOF
+    chmod +x "$BASE/bin/git"
+    run bash "$LS" demo --worktree="$BASE/linked" --base="$BASE_SHA"
+    echo "$output"
+    [ "$status" -eq 3 ]
+    [[ "$output" == *"HEAD could not be checked out"* ]]
+    R="$(run_dir_of_the_run)"
+    [ -f "$R/tree.mark" ]
+    [ ! -e "$R/tree" ]
+    [ ! -e "$FAKE_SCAN_ARGS" ]
+}
+
+@test "clone: removed when INT stops the run during the scan" {
+    linked_tree
+    FAKE_SCAN_HOOK='sleep 20' run timeout --preserve-status -s INT 5 bash "$LS" demo --worktree="$BASE/linked" --base="$BASE_SHA"
+    echo "$output"
+    [ "$status" -eq 130 ]
+    [ -e "$FAKE_SCAN_ARGS" ]
+    R="$(run_dir_of_the_run)"
+    [ -f "$R/tree.mark" ]
+    [ ! -e "$R/tree" ]
+}
+
+@test "clone: removed when TERM stops the run during the scan" {
+    linked_tree
+    FAKE_SCAN_HOOK='sleep 20' run timeout --preserve-status -s TERM 5 bash "$LS" demo --worktree="$BASE/linked" --base="$BASE_SHA"
+    echo "$output"
+    [ "$status" -eq 143 ]
+    [ -e "$FAKE_SCAN_ARGS" ]
+    R="$(run_dir_of_the_run)"
+    [ -f "$R/tree.mark" ]
+    [ ! -e "$R/tree" ]
+}
+
+@test "clone: the work tree that was given is never removed, even with a tree in the run directory" {
+    own_root
+    FAKE_SCAN_HOOK='mkdir -p "$run_dir/tree/.git"; : > "$run_dir/tree.mark"' run bash "$LS" demo --worktree="$DEMO"
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ -f "$DEMO/app.txt" ]
+    [ -d "$DEMO/.git" ]
+    [ -d "$(run_dir_of_the_run)/tree/.git" ]
+    [[ "$output" != *"left in place"* ]]
+}
+
+@test "clone: the trees of earlier runs are not touched" {
+    linked_tree
+    mkdir -p "$SCAN/run.OLD123/tree/.git"
+    printf 'old\n' > "$SCAN/run.OLD123/tree/keep.txt"
+    run bash "$LS" demo --worktree="$BASE/linked" --base="$BASE_SHA"
+    [ "$status" -eq 0 ]
+    [ -f "$SCAN/run.OLD123/tree/keep.txt" ]
+    [ "$(ls -d "$SCAN"/run.*/tree | wc -l)" -eq 1 ]
+}
+
+@test "clone: --keep-tree keeps it" {
+    linked_tree
+    run bash "$LS" demo --worktree="$BASE/linked" --base="$BASE_SHA" --keep-tree
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ -f "$(run_dir_of_the_run)/tree/app.txt" ]
+    [[ "$output" != *"left in place"* ]]
+}
+
+@test "clone: the output and the exit are the same with and without the removal" {
+    linked_tree
+    FAKE_SCAN_RC=1 FAKE_FINDINGS=1 run bash "$LS" demo --worktree="$BASE/linked" --base="$BASE_SHA" --out="$BASE/a.log" --keep-tree
+    kept_status="$status"
+    kept="$output"
+    FAKE_SCAN_RC=1 FAKE_FINDINGS=1 run bash "$LS" demo --worktree="$BASE/linked" --base="$BASE_SHA" --out="$BASE/a.log"
+    [ "$status" -eq "$kept_status" ]
+    [ "$output" = "$kept" ]
+}
+
+@test "clone: a tree that became a symlink is left, and what it points at is not touched" {
+    linked_tree
+    mkdir -p "$BASE/outside/.git"
+    printf 'mine\n' > "$BASE/outside/file.txt"
+    export OUTSIDE="$BASE/outside"
+    FAKE_SCAN_HOOK='mv "$run_dir/tree" "$run_dir/moved"; ln -s "$OUTSIDE" "$run_dir/tree"' run bash "$LS" demo --worktree="$BASE/linked" --base="$BASE_SHA"
+    echo "$output"
+    [ "$status" -eq 0 ]
+    left_line "it is a symlink"
+    [ -L "$(run_dir_of_the_run)/tree" ]
+    [ -f "$BASE/outside/file.txt" ]
+}
+
+@test "clone: a tree whose real path is outside the scan directory is left" {
+    linked_tree
+    export AWAY="$BASE/away"
+    FAKE_SCAN_HOOK='mv "$run_dir" "$AWAY"; ln -s "$AWAY" "$run_dir"' run bash "$LS" demo --worktree="$BASE/linked" --base="$BASE_SHA"
+    echo "$output"
+    [ "$status" -eq 0 ]
+    left_line "its real path is not .work/local-scan/run.XXXXXX/tree of this run"
+    [ -f "$BASE/away/tree/app.txt" ]
+}
+
+@test "clone: a tree without the mark of this run is left" {
+    linked_tree
+    FAKE_SCAN_HOOK='echo other > "$run_dir/tree.mark"' run bash "$LS" demo --worktree="$BASE/linked" --base="$BASE_SHA"
+    echo "$output"
+    [ "$status" -eq 0 ]
+    left_line "the mark of this run is not there"
+    [ -f "$(run_dir_of_the_run)/tree/app.txt" ]
+}
+
+@test "clone: a tree whose .git is not a directory is left" {
+    linked_tree
+    FAKE_SCAN_HOOK='mv .git ../git-moved; echo "gitdir: ../git-moved" > .git' run bash "$LS" demo --worktree="$BASE/linked" --base="$BASE_SHA"
+    echo "$output"
+    [ "$status" -eq 0 ]
+    left_line "its .git is not a directory"
+    [ -f "$(run_dir_of_the_run)/tree/app.txt" ]
+}
+
+@test "clone: a removal that fails says so and does not change the result" {
+    linked_tree
+    FAKE_SCAN_HOOK='mkdir locked; echo x > locked/file; chmod 500 locked' run bash "$LS" demo --worktree="$BASE/linked" --base="$BASE_SHA"
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"RESULT=PASSED"* ]]
+    [[ "$output" == *"EXIT=0"* ]]
+    left_line "it could not be removed; part of it may be gone"
+    [ -f "$(run_dir_of_the_run)/tree/locked/file" ]
+}
+
+@test "clone: _keep in the run directory keeps it" {
+    linked_tree
+    FAKE_SCAN_HOOK=': > "$run_dir/_keep"' run bash "$LS" demo --worktree="$BASE/linked" --base="$BASE_SHA"
+    echo "$output"
+    [ "$status" -eq 0 ]
+    left_line "_keep is in the run directory"
+    [ -f "$(run_dir_of_the_run)/tree/app.txt" ]
+}
+
+@test "clone: _keep in the clone keeps it" {
+    linked_tree
+    FAKE_SCAN_HOOK=': > _keep' run bash "$LS" demo --worktree="$BASE/linked" --base="$BASE_SHA"
+    echo "$output"
+    [ "$status" -eq 0 ]
+    left_line "_keep is in the clone"
+    [ -f "$(run_dir_of_the_run)/tree/app.txt" ]
+}
+
+@test "clone: a scan directory that is not .work/local-scan keeps its clone" {
+    linked_tree
+    LOCAL_SCAN_TMPDIR="$BASE/elsewhere" run bash "$LS" demo --worktree="$BASE/linked" --base="$BASE_SHA"
+    echo "$output"
+    [ "$status" -eq 0 ]
+    left_line "its real path is not .work/local-scan/run.XXXXXX/tree of this run"
+    [ "$(ls -d "$BASE"/elsewhere/run.*/tree | wc -l)" -eq 1 ]
+}
+
+@test "clone: a .work/local-scan that is a symlink is not followed" {
+    linked_tree
+    mkdir -p "$BASE/root/.work" "$BASE/far"
+    ln -s "$BASE/far" "$SCAN"
+    run bash "$LS" demo --worktree="$BASE/linked" --base="$BASE_SHA"
+    echo "$output"
+    [ "$status" -eq 0 ]
+    left_line "its real path is not .work/local-scan/run.XXXXXX/tree of this run"
+    [ "$(ls -d "$BASE"/far/run.*/tree | wc -l)" -eq 1 ]
+}
+
+@test "clone: a tree replaced by another directory is left" {
+    linked_tree
+    FAKE_SCAN_HOOK='mv "$run_dir/tree" "$run_dir/moved"; mkdir -p "$run_dir/tree/.git"; echo mine > "$run_dir/tree/file.txt"' run bash "$LS" demo --worktree="$BASE/linked" --base="$BASE_SHA"
+    echo "$output"
+    [ "$status" -eq 0 ]
+    left_line "it is not the directory this run made"
+    R="$(run_dir_of_the_run)"
+    [ -f "$R/tree/file.txt" ]
+    [ -d "$R/tree/.git" ]
+}
+
+@test "clone: nothing is left when the clone itself fails" {
+    linked_tree
+    real_git="$(command -v git)"
+    cat > "$BASE/bin/git" <<EOF
+#!/usr/bin/env bash
+case " \$* " in *" clone "*) exit 1 ;; esac
+exec "$real_git" "\$@"
+EOF
+    chmod +x "$BASE/bin/git"
+    run bash "$LS" demo --worktree="$BASE/linked" --base="$BASE_SHA"
+    echo "$output"
+    [ "$status" -eq 3 ]
+    [[ "$output" == *"a clone of the linked work tree could not be made"* ]]
+    [[ "$output" != *"left in place"* ]]
+    R="$(run_dir_of_the_run)"
+    [ -f "$R/tree.mark" ]
+    [ ! -e "$R/tree" ]
+}
+
+@test "clone: removed when HUP stops the run during the scan" {
+    linked_tree
+    FAKE_SCAN_HOOK='sleep 20' run timeout --preserve-status -s HUP 5 bash "$LS" demo --worktree="$BASE/linked" --base="$BASE_SHA"
+    echo "$output"
+    [ "$status" -eq 129 ]
+    [ -e "$FAKE_SCAN_ARGS" ]
+    R="$(run_dir_of_the_run)"
+    [ -f "$R/tree.mark" ]
+    [ ! -e "$R/tree" ]
+}
+
+@test "clone: a dangling _keep link keeps it" {
+    linked_tree
+    FAKE_SCAN_HOOK='ln -s /nonexistent/keep "$run_dir/_keep"' run bash "$LS" demo --worktree="$BASE/linked" --base="$BASE_SHA"
+    echo "$output"
+    [ "$status" -eq 0 ]
+    left_line "_keep is in the run directory"
+    R="$(run_dir_of_the_run)"
+    [ -f "$R/tree/app.txt" ]
+    mv "$R" "$BASE/first_run"
+    FAKE_SCAN_HOOK='ln -s /nonexistent/keep _keep' run bash "$LS" demo --worktree="$BASE/linked" --base="$BASE_SHA"
+    echo "$output"
+    [ "$status" -eq 0 ]
+    left_line "_keep is in the clone"
+    [ -f "$(run_dir_of_the_run)/tree/app.txt" ]
+}
+
+@test "clone: a tree whose .git is a symlink is left" {
+    linked_tree
+    FAKE_SCAN_HOOK='mv .git ../git-moved; ln -s ../git-moved .git' run bash "$LS" demo --worktree="$BASE/linked" --base="$BASE_SHA"
+    echo "$output"
+    [ "$status" -eq 0 ]
+    left_line "its .git is not a directory"
+    R="$(run_dir_of_the_run)"
+    [ -L "$R/tree/.git" ]
+    [ -f "$R/tree/app.txt" ]
+}
+
+@test "clone: a tree that is already gone is not reported" {
+    linked_tree
+    FAKE_SCAN_HOOK='mv "$run_dir/tree" "$run_dir/moved"' run bash "$LS" demo --worktree="$BASE/linked" --base="$BASE_SHA"
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [[ "$output" != *"left in place"* ]]
 }

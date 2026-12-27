@@ -21,6 +21,18 @@
 - 網に出る所は 2 つだけ: `docker.io` の image(digest 固定)と `https://github.com/semgrep/semgrep-rules`(commit 固定の `git fetch --depth 1`)。Semgrep 本体は `--network none`・metrics off。docker は `run --rm` と `pull` だけ。
 - 登録簿(`config/projects.yaml`)で `factory: true` の製品だけ。製品の本体の checkout は拒み、契約の作業木(`worktree.sh` が作る物)を打つ。linked worktree(`.git` が file)は scan の container に載らぬため、HEAD の clone を走査の dir に作って打つ(未 commit の tracked の変えがあれば 3 で止まる: 先に commit する)。
 
+### 走りが作った clone の後始末
+
+linked worktree を打つ時に走りが作る clone(`<走査の dir>/run.XXXXXX/tree`)は、走りの終わりに消す。通った時・指摘のあった時・途中で止まった時・INT・TERM・HUP のどれでも消す。出力の file(`scan.log`・`--out`)・要の行・exit は変わらない。
+
+- 消すのは**その走りが自分で作った `tree` だけ**。渡した作業木そのものを打った時(clone を作らない道)は何も消さない。前の走りの `run.*` にも触れない。
+- 消すのは、実の路(`realpath`)が本陣の `.work/local-scan/run.XXXXXX/tree` の時だけ。途中のどこかが symlink なら残す。`LOCAL_SCAN_TMPDIR` で走査の dir を他へ向けた走りの clone は残る。
+- `run.XXXXXX` か `tree` に `_keep` が在れば残す。
+- 消す前に 1 つずつ確かめる: symlink でない・実の路が上の形・走りが clone の前に自分で作った dir のまま(dev と inode が同じ)・その走りの印(`run.XXXXXX/tree.mark`)が在る・`.git` が dir。1 つでも外れるか、消せなければ、標準エラーに 1 行(`the clone of this run is left in place (<訳>): <路>`)を出して残す。exit は変えない。消しが途中で失敗した時は、一部が消えた形で残り得る。
+- clone が失敗するか clone の途中で止まって `tree` が空の時は、空の dir を `rmdir` で片づける。
+- 残して中を見る時は `--keep-tree`。
+- TERM と HUP は、打っている最中の命令が終わってから効く(exit 143 / 129)。
+
 ### base の取り方
 
 1. `--base=<sha>` を指せばそれ。
