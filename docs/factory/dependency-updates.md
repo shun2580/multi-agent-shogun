@@ -30,7 +30,7 @@ Security updates are not governed by `groups` or `schedule`. They arrive as one 
 | Approve | the owner | `approved` on the contract. The request to the owner uses the summary of section 4.2; when the contract holds a large update it is a decision with options |
 | Implement | an implementer | In the contract's worktree: each package of the contract at its exact version, for npm `npm install <package>@<exact version>` (this may rewrite the range in `package.json` to `^<version>`, because the lock file fixes the version; do not change the ranges of other packages), rebuild the lock file, run `scripts/ci/test.sh`, push the contract branch, open a pull request with `Closes #N`. The body carries the change notes section from the start (section 3.2). A part that cannot go in as the contract says is not left out to go on with the rest (2.5) |
 | Review | the coordinator | Same as for any contract pull request. Up to three send-backs, because there is a writer to send back to |
-| Accept | the owner | `package.json` and the lock file are on the CODEOWNERS paths, so the pull request is light, never dark, except in the scope of section 7 once that is switched on. The owner approves and merges. The pull request is opened as a draft and the factory marks it ready for review after the AI review passes and the CI attestation is in |
+| Accept | the owner | `package.json` and the lock file are on the CODEOWNERS paths, so the pull request is light, never dark, except in the scope of section 7. Outside that scope the owner approves and merges. The pull request is opened as a draft and the factory marks it ready for review after the AI review passes and the CI attestation is in |
 
 A product may have its own rule for which Dependabot pull requests are filed. The others are closed without a contract, with the reason in the closing note. These rules are in section 5.
 
@@ -231,7 +231,7 @@ Each product of the factory has a main-flow value: whether an automatic test, a 
 - An `auto` value whose watched files changed since it was recorded counts as `manual` until it is read again: give the steps that walk the main flow by hand. If no such steps are written, treat it as `none`.
 - A product with no value, or one that cannot be read (the script answers `missing` or `unreadable`: the field or the entry is not there, the two disagree, either is malformed, or a read failed), is treated as `none`, and the orchestrator is told.
 - Write only what was run. Before the pull request exists, that is the trial of 2.5; do not write that CI succeeded until it has run on the head.
-- Whichever value, the owner approves and merges, until section 7 is switched on. After that, only what section 7 lets through for an `auto` product is merged without the owner.
+- Whichever value, the owner approves and merges, except what section 7 lets through for an `auto` product while it is switched on.
 
 Examples of what the owner reads (in plain Japanese, as in a real body):
 
@@ -265,7 +265,7 @@ A product that has no `dependabot.yml` gets one from the template, by a contract
 
 ## 7. Unattended merge of fixes of advisories
 
-Decided by the owner on 2026-12-25. **Switched off** until the steps of 7.6 are done. Until then, the owner approves and merges every dependency pull request as in sections 2 to 5; the one difference is the approval of a contract that names a standing approval (3.1).
+Decided by the owner on 2026-12-25. **Switched on** on 2026-12-27, after the steps of 7.6. Whenever it is switched off (7.5), the owner approves and merges every dependency pull request as in sections 2 to 5; the one difference is the approval of a contract that names a standing approval (3.1).
 
 What is merged without the owner: a fix of an advisory that changes only lock files and their version text, where none of the raised packages is part of what the product ships, all of CI passes and the versions have been public for 3 days. Everything else goes to the owner. When in doubt, when something cannot be read and when a tool fails, it goes to the owner.
 
