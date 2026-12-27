@@ -491,3 +491,4 @@ tests/specs/osato_lms_*
 
 # Work area for agents (local clones and scratch; never tracked)
 /.work/
+/.keep/
