@@ -44,6 +44,8 @@ setup() {
     fi
     # 試験の設定は常に既定(busy_guard の節は一度消す。個別の試験が必要なら足す)
     sed -i '/^busy_guard:/,/^[a-z_]*:/{/^busy_guard:/d;/^  /d}' "$WORK/config/settings.yaml"
+    # the idle-seats notice has tests of its own; a flag that is on in the copied settings stays out of these
+    sed -i '/^  idle_seats_notify:/d' "$WORK/config/settings.yaml"
     ln -s "$SCRIPT_DIR/.venv" "$WORK/.venv"
     : > "$WORK/recv.log"
     : > "$WORK/notify.out"

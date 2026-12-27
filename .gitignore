@@ -153,6 +153,7 @@ mods/**/*.log
 !scripts/githooks/common/hook_names.txt
 !scripts/inbox_write.sh
 !scripts/inbox_watcher.sh
+!scripts/idle_seats_ack.sh
 !scripts/inbox_watcher.sh.new
 !scripts/watcher_supervisor.sh
 !scripts/ntfy.sh

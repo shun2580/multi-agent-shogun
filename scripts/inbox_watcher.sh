@@ -356,6 +356,22 @@ BUSYGUARD_ALLIDLE_MIN=$(_bg_posint "${BUSYGUARD_ALLIDLE_MIN:-$(_read_busy_guard_
 BUSYGUARD_ALLIDLE_REPEAT_MIN=$(_bg_posint "${BUSYGUARD_ALLIDLE_REPEAT_MIN:-$(_read_busy_guard_setting all_idle_repeat_minutes 30)}" 30)
 BUSYGUARD_ALLIDLE_NTFY_AFTER_MIN=$(_bg_posint "${BUSYGUARD_ALLIDLE_NTFY_AFTER_MIN:-$(_read_busy_guard_setting all_idle_ntfy_after_minutes 20)}" 20)
 BUSYGUARD_ALLIDLE_AGENTS=${BUSYGUARD_ALLIDLE_AGENTS:-"karo gunshi ashigaru1 ashigaru2 ashigaru3 ashigaru4 ashigaru5 ashigaru6 ashigaru7"}
+
+# ─── Idle-seats notice config ───
+# Some of the worker seats have no task while commands are open: one inbox message to the coordinator.
+# Flag features.idle_seats_notify: off | observe | on (default off; missing, empty and unknown values are off).
+#   idle_seats_minutes         how long the condition has to hold (default 15)
+#   idle_seats_min_count       how many of the counted seats have to be without a task (default 4)
+#   idle_seats_repeat_minutes  shortest gap between two notices of one run; also the window in which a
+#                              recent all-idle notice keeps this one quiet (default 30)
+# Not a positive integer = the default. env: BUSYGUARD_IDLESEATS_MIN / _COUNT / _REPEAT_MIN / _UNKNOWN_MIN
+# The counted seats: BUSYGUARD_IDLESEATS_AGENTS (the light-work seat is left out).
+BUSYGUARD_IDLESEATS_MIN=$(_bg_posint "${BUSYGUARD_IDLESEATS_MIN:-$(_read_busy_guard_setting idle_seats_minutes 15)}" 15)
+BUSYGUARD_IDLESEATS_COUNT=$(_bg_posint "${BUSYGUARD_IDLESEATS_COUNT:-$(_read_busy_guard_setting idle_seats_min_count 4)}" 4)
+BUSYGUARD_IDLESEATS_REPEAT_MIN=$(_bg_posint "${BUSYGUARD_IDLESEATS_REPEAT_MIN:-$(_read_busy_guard_setting idle_seats_repeat_minutes 30)}" 30)
+BUSYGUARD_IDLESEATS_UNKNOWN_MIN=$(_bg_posint "${BUSYGUARD_IDLESEATS_UNKNOWN_MIN:-}" 10)
+BUSYGUARD_IDLESEATS_AGENTS=${BUSYGUARD_IDLESEATS_AGENTS:-"ashigaru1 ashigaru2 ashigaru3 ashigaru4 ashigaru5 ashigaru6"}
+IDLESEATS_ACK_MAX_SEC=10800   # an acknowledgement silences for three hours at most
 # ─── Silence notify config (cmd_410 P1) ───
 # 陣が待ちに入ったまま殿へ何も上がらぬ時、殿へ 1 通知らせる(_ai_silence_notify。_ai_tick の not_karo の return の直後から呼ばれる)。
 # 旗: config/settings.yaml の features.silence_notify_enabled(off|on・既定 off。節も鍵も無ければ off=一切入らぬ)。
@@ -2791,6 +2807,7 @@ _bg_load() {
     BG_AI_SINCE=0; BG_AI_SENT=0; BG_AI_SENT_SIG=0; BG_AI_RUN_FIRST=0
     BG_AI_NTFY_SENT=0; BG_AI_ATTEMPT=0; BG_AI_NTFY_ATTEMPT=0; BG_AI_STATE=0
     BG_AI_SIL_SENT=0; BG_AI_SIL_LR=0   # cmd_410: 無音の知らせ(P1)。最後に知らせた時刻・その時の最後の lord_report の時刻
+    _is_state_zero   # idle-seats notice (is_* keys)
     BG_UNREAD_KARO=0; BG_UNREAD_KARO_ATTEMPT=0
     BG_LR_WOKE=(); BG_LR_NTFY=(); BG_LR_NTFY_ATTEMPT=0
     BG_SI_SEEN=(); BG_SI_RECHECK=0; BG_SI_NOTIFIED=0; BG_SI_EP_FIRST=0; BG_SI_ATTEMPT=0
@@ -2833,6 +2850,16 @@ _bg_load() {
             ai_state) BG_AI_STATE=$v ;;
             ai_sil_sent) BG_AI_SIL_SENT=$v ;;
             ai_sil_lr) BG_AI_SIL_LR=$v ;;
+            is_since) BG_IS_SINCE=$v ;;
+            is_sent) BG_IS_SENT=$v ;;
+            is_attempt) BG_IS_ATTEMPT=$v ;;
+            is_unk_since) BG_IS_UNK_SINCE=$v ;;
+            is_unk_sent) BG_IS_UNK_SENT=$v ;;
+            is_unk_attempt) BG_IS_UNK_ATTEMPT=$v ;;
+            is_ack_ts) BG_IS_ACK_TS=$v ;;
+            is_ack_sig) BG_IS_ACK_SIG=$v ;;
+            is_ack_log) BG_IS_ACK_LOG=$v ;;
+            is_state) BG_IS_STATE=$v ;;
             unread_karo) BG_UNREAD_KARO=$v ;;
             unread_karo_attempt) BG_UNREAD_KARO_ATTEMPT=$v ;;
             lr_ntfy_attempt) BG_LR_NTFY_ATTEMPT=$v ;;
@@ -2901,6 +2928,17 @@ _bg_save() {
         # cmd_410: 無音の知らせ。0 の鍵は書かぬ(旗 off の間は状態ファイルの中身が変わらぬ)
         if [ "${BG_AI_SIL_SENT:-0}" != 0 ]; then echo "ai_sil_sent=$BG_AI_SIL_SENT"; fi
         if [ "${BG_AI_SIL_LR:-0}" != 0 ]; then echo "ai_sil_lr=$BG_AI_SIL_LR"; fi
+        # idle-seats notice: keys with a 0 value are not written (flag off leaves the file as it was)
+        if [ "${BG_IS_SINCE:-0}" != 0 ]; then echo "is_since=$BG_IS_SINCE"; fi
+        if [ "${BG_IS_SENT:-0}" != 0 ]; then echo "is_sent=$BG_IS_SENT"; fi
+        if [ "${BG_IS_ATTEMPT:-0}" != 0 ]; then echo "is_attempt=$BG_IS_ATTEMPT"; fi
+        if [ "${BG_IS_UNK_SINCE:-0}" != 0 ]; then echo "is_unk_since=$BG_IS_UNK_SINCE"; fi
+        if [ "${BG_IS_UNK_SENT:-0}" != 0 ]; then echo "is_unk_sent=$BG_IS_UNK_SENT"; fi
+        if [ "${BG_IS_UNK_ATTEMPT:-0}" != 0 ]; then echo "is_unk_attempt=$BG_IS_UNK_ATTEMPT"; fi
+        if [ "${BG_IS_ACK_TS:-0}" != 0 ]; then echo "is_ack_ts=$BG_IS_ACK_TS"; fi
+        if [ "${BG_IS_ACK_SIG:-0}" != 0 ]; then echo "is_ack_sig=$BG_IS_ACK_SIG"; fi
+        if [ "${BG_IS_ACK_LOG:-0}" != 0 ]; then echo "is_ack_log=$BG_IS_ACK_LOG"; fi
+        if [ "${BG_IS_STATE:-0}" != 0 ]; then echo "is_state=$BG_IS_STATE"; fi
         echo "unread_karo=$BG_UNREAD_KARO"
         echo "unread_karo_attempt=$BG_UNREAD_KARO_ATTEMPT"
         # cmd_274: 殿への報告(lord_reports)の合図済み・ntfy 済みの id(将軍の state だけが持つ。空なら1行も出さぬ)
@@ -4025,6 +4063,325 @@ _ai_tick() {
     return 0
 }
 
+# ─── Idle-seats notice ───
+# The all-idle wake-up needs every seat to be idle. This one looks at the worker seats only: when at least
+# BUSYGUARD_IDLESEATS_COUNT of them have had no task for BUSYGUARD_IDLESEATS_MIN minutes while a command is
+# open, the coordinator (karo) gets one inbox message. Evaluated by the karo watcher only, inside
+# busy_guard_tick. No new process, no keys, no ntfy, nothing to any other inbox.
+# A seat is "without a task" when queue/tasks/<seat>.yaml says a status other than assigned / in_progress.
+# A file that cannot be read or has no status is neither (undecidable); so is an unreadable command ledger.
+# The coordinator silences the notice with scripts/idle_seats_ack.sh (reason and time; three hours at most;
+# void as soon as the set of open commands changes). State: is_* keys of the busy_guard state file.
+
+# _is_flag — off / observe / on on stdout (features.idle_seats_notify; anything else is off)
+_is_flag() {
+    local f="${SCRIPT_DIR}/config/settings.yaml" v=""
+    if [ -f "$f" ]; then
+        v=$(awk '
+            /^features:/ { inf = 1; next }
+            inf && /^[^ #\t]/ { inf = 0 }
+            inf && /^[ \t]+idle_seats_notify:/ {
+                sub(/^[ \t]+idle_seats_notify:[ \t]*/, ""); sub(/[ \t]*#.*$/, ""); sub(/[ \t\r]+$/, "")
+                gsub(/["\047]/, ""); print; exit
+            }
+        ' "$f" 2>/dev/null) || v=""
+    fi
+    case "$v" in on|observe) echo "$v" ;; *) echo off ;; esac
+}
+
+_is_state_zero() {
+    BG_IS_SINCE=0; BG_IS_SENT=0; BG_IS_ATTEMPT=0
+    BG_IS_UNK_SINCE=0; BG_IS_UNK_SENT=0; BG_IS_UNK_ATTEMPT=0
+    BG_IS_ACK_TS=0; BG_IS_ACK_SIG=0; BG_IS_ACK_LOG=0; BG_IS_STATE=0
+}
+
+# _is_reset_run — the watcher was away: every clock starts again (the acknowledgement stays)
+_is_reset_run() {
+    BG_IS_SINCE=0; BG_IS_SENT=0; BG_IS_ATTEMPT=0
+    BG_IS_UNK_SINCE=0; BG_IS_UNK_SENT=0; BG_IS_UNK_ATTEMPT=0
+}
+
+# _is_log_state <key> <text...> — log only when the key changes
+_is_log_state() {
+    local key="$1" sig
+    shift
+    sig=$(printf '%s' "$key" | cksum | cut -d' ' -f1)
+    if [ "${BG_IS_STATE:-0}" != "$sig" ]; then
+        BG_IS_STATE=$sig
+        echo "[$(date)] [IDLE-SEATS] $*" >&2
+    fi
+    return 0
+}
+
+# _is_read_seats — IS_IDLE (seats without a task) and IS_UNKNOWN (seat:reason), space separated.
+# The task files are parsed again only when one of them changes (mtime, size).
+_is_read_seats() {
+    local a msig="" out
+    local -a files=()
+    for a in $BUSYGUARD_IDLESEATS_AGENTS; do files+=("${SCRIPT_DIR}/queue/tasks/${a}.yaml"); done
+    msig=$(stat -c '%n %.9Y %s' "${files[@]}" 2>/dev/null) || msig=""
+    if [ -n "$msig" ] && [ "${IS_SEATS_SIG:-}" = "$msig" ]; then return 0; fi
+    out=$("$SCRIPT_DIR/.venv/bin/python3" -c "
+import os, sys, yaml
+loader = getattr(yaml, 'CSafeLoader', yaml.SafeLoader)
+idle, unknown = [], []
+for p in sys.argv[1:]:
+    seat = os.path.basename(p)[:-len('.yaml')]
+    try:
+        with open(p, encoding='utf-8') as f:
+            d = yaml.load(f, Loader=loader)
+        t = d.get('task')
+        s = str(t.get('status') or '').strip()
+        if not s:
+            unknown.append(seat + ':no_status')
+        elif s not in ('assigned', 'in_progress'):
+            idle.append(seat)
+    except FileNotFoundError:
+        unknown.append(seat + ':no_file')
+    except Exception:
+        unknown.append(seat + ':unreadable')
+print('OK')
+print(' '.join(idle))
+print(' '.join(unknown))
+" "${files[@]}" 2>/dev/null) || out="ERR"
+    if [ "$(printf '%s\n' "$out" | sed -n '1p')" != "OK" ]; then
+        IS_IDLE=""; IS_UNKNOWN="all:reader_failed"; IS_SEATS_SIG=""
+        return 0
+    fi
+    IS_IDLE=$(printf '%s\n' "$out" | sed -n '2p')
+    IS_UNKNOWN=$(printf '%s\n' "$out" | sed -n '3p')
+    IS_SEATS_SIG=$msig
+    return 0
+}
+
+# _is_read_ack <now> — the last line of the acknowledgement file: IS_ACK_TS / IS_ACK_UNTIL (0 = none).
+# A damaged line is no reason to stay quiet. It is logged once per line, with a mark of its own: sharing the
+# mark of _is_log_state would log both lines again every cycle.
+_is_read_ack() {
+    local now="$1" f="${BUSYGUARD_STATE_DIR}/idle_seats_ack.tsv" line ts until_ rest sig
+    IS_ACK_TS=0; IS_ACK_UNTIL=0
+    [ -f "$f" ] || return 0
+    line=$(tail -n 1 "$f" 2>/dev/null) || return 0
+    IFS=$'\t' read -r ts until_ rest <<< "$line" || true
+    if ! [[ "${ts:-}" =~ ^[0-9]{1,12}$ && "${until_:-}" =~ ^[0-9]{1,12}$ && -n "${rest:-}" ]]; then
+        sig=$(printf '%s' "$line" | cksum | cut -d' ' -f1)
+        if [ "${BG_IS_ACK_LOG:-0}" != "$sig" ]; then
+            BG_IS_ACK_LOG=$sig
+            echo "[$(date)] [IDLE-SEATS] ack-ignored agent=$AGENT_ID reason=damaged_line — the last line of idle_seats_ack.tsv cannot be read; it silences nothing" >&2
+        fi
+        return 0
+    fi
+    ts=$((10#$ts)); until_=$((10#$until_))
+    [ "$ts" -le "$((now + 60))" ] || return 0
+    [ "$until_" -le "$((ts + IDLESEATS_ACK_MAX_SEC))" ] || until_=$((ts + IDLESEATS_ACK_MAX_SEC))
+    IS_ACK_TS=$ts; IS_ACK_UNTIL=$until_
+    return 0
+}
+
+# _is_read_inbox — IS_UNREAD_ALLIDLE / IS_UNREAD_SEATS: 1 = the newest all-idle / idle-seats message in the
+# coordinator's inbox is still unread. Parsed again only when the inbox changes (mtime, size).
+_is_read_inbox() {
+    local msig out
+    msig=$(stat -c '%.9Y %s' "$INBOX" 2>/dev/null) || msig=""
+    if [ -n "$msig" ] && [ "${IS_INBOX_SIG:-}" = "$msig" ]; then return 0; fi
+    out=$(INBOX_PATH="$INBOX" "$SCRIPT_DIR/.venv/bin/python3" -c "
+import os, yaml
+loader = getattr(yaml, 'CSafeLoader', yaml.SafeLoader)
+with open(os.environ['INBOX_PATH'], encoding='utf-8') as f:
+    d = yaml.load(f, Loader=loader) or {}
+last = {}
+for m in (d.get('messages') or []):
+    if m.get('from') == 'inbox_watcher' and m.get('type') == 'info':
+        last[str(m.get('task_id') or '').split('_')[0]] = 0 if m.get('read', False) else 1
+print(last.get('allidle', 0), last.get('idleseats', 0))
+" 2>/dev/null) || out=""
+    IS_INBOX_SIG=$msig
+    if ! read -r IS_UNREAD_ALLIDLE IS_UNREAD_SEATS <<< "$out" || [ -z "${IS_UNREAD_SEATS:-}" ]; then
+        IS_UNREAD_ALLIDLE=0; IS_UNREAD_SEATS=0; IS_INBOX_SIG=""   # unreadable: nothing is known to be unread
+    fi
+    return 0
+}
+
+# _is_review_line <now> — one line about the reviewer: what the screen says, and how many finished-task
+# messages of the last three hours have no review report yet (an estimate, read from inbox and reports).
+_is_review_line() {
+    local now="$1" cls word n
+    cls=$(_ai_peer_screen gunshi 2>/dev/null) || cls=failed
+    case "$cls" in
+        idle) word="空いている" ;;
+        working|confirm) word="働き中" ;;
+        *) word="判じられない" ;;
+    esac
+    n=$("$SCRIPT_DIR/.venv/bin/python3" -c "
+import datetime, glob, os, re, sys, yaml
+root, now = sys.argv[1], int(sys.argv[2])
+try:
+    with open(os.path.join(root, 'queue/inbox/gunshi.yaml'), encoding='utf-8') as f:
+        d = yaml.safe_load(f) or {}
+    want = {}
+    for m in (d.get('messages') or []):
+        tid = str(m.get('task_id') or '')
+        if m.get('type') != 'report_received' or not str(m.get('from') or '').startswith('ashigaru') or not tid:
+            continue
+        ts = m.get('timestamp')
+        ts = ts if isinstance(ts, datetime.datetime) else datetime.datetime.fromisoformat(str(ts))
+        ts = (ts if ts.tzinfo else ts.astimezone()).timestamp()
+        if now - 10800 <= ts <= now + 60:
+            want[tid] = ts
+    if want:
+        oldest = min(want.values())
+        for p in glob.glob(os.path.join(root, 'queue/reports/gunshi_report*.yaml')):
+            if os.path.getmtime(p) < oldest:
+                continue
+            with open(p, encoding='utf-8', errors='replace') as f:
+                for value in re.findall(r'^[ \t]*ashigaru_task_id:(.*(?:\n[ \t]*-[ \t].*)*)', f.read(), re.M):
+                    for got in re.findall(r'[A-Za-z0-9_.-]+', value):
+                        want.pop(got, None)
+    print(len(want))
+except Exception:
+    print('?')
+" "$SCRIPT_DIR" "$now" 2>/dev/null) || n="?"
+    case "$n" in ''|*[!0-9]*) n="不明" ;; *) n="${n} 件" ;; esac
+    printf '軍師: %s。点検待ち: %s(見当)。' "$word" "$n"
+}
+
+# _is_send <task_id の後ろ> <本文> — 0 = written to the coordinator's inbox
+_is_send() {
+    local rc=0
+    timeout 20 bash "${SCRIPT_DIR}/scripts/inbox_write.sh" "$AGENT_ID" "$2" info inbox_watcher \
+        --cmd_id="$1" --task_id="idleseats_$1" >/dev/null 2>&1 || rc=$?
+    return "$rc"
+}
+
+# _is_unknown_notice <now> <mode> <what cannot be decided, empty = nothing>
+_is_unknown_notice() {
+    local now="$1" mode="$2" what="$3" mins primary
+    if [ -z "$what" ]; then
+        BG_IS_UNK_SINCE=0; BG_IS_UNK_SENT=0; BG_IS_UNK_ATTEMPT=0
+        return 0
+    fi
+    if [ "$BG_IS_UNK_SINCE" -eq 0 ]; then
+        BG_IS_UNK_SINCE=$now
+        echo "[$(date)] [IDLE-SEATS] undecidable agent=$AGENT_ID what=$what — neither counted as idle nor as busy" >&2
+    fi
+    [ "$((now - BG_IS_UNK_SINCE))" -ge "$((BUSYGUARD_IDLESEATS_UNKNOWN_MIN * 60))" ] || return 0
+    [ "$BG_IS_UNK_SENT" -eq 0 ] || return 0   # one notice for one stretch
+    [ "$BG_IS_UNK_ATTEMPT" -eq 0 ] || [ "$((now - BG_IS_UNK_ATTEMPT))" -ge "$BUSYGUARD_RETRY_SEC" ] || return 0
+    mins=$(( (now - BG_IS_UNK_SINCE) / 60 ))
+    if [ "$mode" = "observe" ]; then
+        echo "[$(date)] [IDLE-SEATS] observe agent=$AGENT_ID undecidable_for=${mins}m what=$what — flag is observe: log only" >&2
+        BG_IS_UNK_SENT=$now
+        return 0
+    fi
+    BG_IS_UNK_ATTEMPT=$now
+    primary=${AI_CMDS_ACTIVE%% *}
+    if _is_send "${primary:-unknown}" "足軽の空きを判じられない状態が ${mins} 分続いている(${what})。task の file と queue/shogun_to_karo.yaml を確かめよ。この通知を既読(read: true)にしてから手番を終えよ。"; then
+        BG_IS_UNK_SENT=$now
+        echo "[$(date)] [IDLE-SEATS] notify(undecidable) agent=$AGENT_ID for=${mins}m what=$what" >&2
+    else
+        echo "[$(date)] [IDLE-SEATS] notify-FAIL agent=$AGENT_ID — inbox_write.sh failed; retry in ${BUSYGUARD_RETRY_SEC}s" >&2
+    fi
+    return 0
+}
+
+# _is_tick <いま(epoch秒)> — once per cycle from busy_guard_tick, after _ai_tick
+_is_tick() {
+    local now="$1" mode a count=0 unknown=0 names="" ids="" disp sig mins primary what="" body review
+    [ "$AGENT_ID" = "karo" ] || return 0
+    mode=$(_is_flag)
+    if [ "$mode" = "off" ]; then
+        _is_state_zero
+        return 0
+    fi
+
+    _is_read_seats
+    _ai_read_cmds
+    for a in $IS_IDLE; do count=$((count + 1)); names="${names:+${names}・}${a}"; done
+    for a in $IS_UNKNOWN; do unknown=$((unknown + 1)); done
+    case "$AI_CMDS_OK" in
+        0) what="cmds_missing" ;;
+        2) what="cmds_unreadable" ;;
+    esac
+    [ "$unknown" -eq 0 ] || what="${what:+${what} }${IS_UNKNOWN}"
+    _is_unknown_notice "$now" "$mode" "$what"
+
+    # open commands: without the ledger nothing is decided and the clock is kept
+    [ "$AI_CMDS_OK" = 1 ] || return 0
+    ids="$AI_CMDS_ACTIVE"
+    sig=$(printf '%s' "$ids" | cksum | cut -d' ' -f1)
+
+    # acknowledgement: bound to the set of open commands seen when it is first read
+    _is_read_ack "$now"
+    if [ "$IS_ACK_TS" -gt 0 ]; then
+        if [ "$BG_IS_ACK_TS" != "$IS_ACK_TS" ]; then
+            BG_IS_ACK_TS=$IS_ACK_TS; BG_IS_ACK_SIG=$sig
+        elif [ "$BG_IS_ACK_SIG" != "$sig" ]; then
+            BG_IS_ACK_SIG=1   # void for good, even if the same set comes back
+        fi
+    fi
+
+    if [ -z "$ids" ]; then
+        BG_IS_SINCE=0; BG_IS_SENT=0; BG_IS_ATTEMPT=0
+        _is_log_state "no_open_cmd" "skip agent=$AGENT_ID reason=seats_no_open_cmd"
+        return 0
+    fi
+    if [ "$count" -lt "$BUSYGUARD_IDLESEATS_COUNT" ]; then
+        if [ "$((count + unknown))" -lt "$BUSYGUARD_IDLESEATS_COUNT" ]; then
+            BG_IS_SINCE=0; BG_IS_SENT=0; BG_IS_ATTEMPT=0
+            _is_log_state "few_idle" "skip agent=$AGENT_ID reason=few_idle_seats — fewer than ${BUSYGUARD_IDLESEATS_COUNT} seats without a task"
+        fi
+        return 0   # could be enough with the undecidable ones: keep the clock
+    fi
+
+    if [ "$BG_IS_SINCE" -eq 0 ]; then
+        BG_IS_SINCE=$now
+        _is_log_state "track:$now" "track agent=$AGENT_ID idle=$count seats=$names — notice after ${BUSYGUARD_IDLESEATS_MIN}m"
+    fi
+    [ "$((now - BG_IS_SINCE))" -ge "$((BUSYGUARD_IDLESEATS_MIN * 60))" ] || return 0
+    mins=$(( (now - BG_IS_SINCE) / 60 ))
+    disp=$(_ai_ids_disp "$ids")
+
+    if [ "$IS_ACK_TS" -gt 0 ] && [ "$BG_IS_ACK_SIG" = "$sig" ] && [ "$now" -lt "$IS_ACK_UNTIL" ]; then
+        _is_log_state "acked:$IS_ACK_TS" "skip agent=$AGENT_ID reason=acknowledged for=$(( (IS_ACK_UNTIL - now) / 60 ))m more"
+        return 0
+    fi
+    # repeat gap. An acknowledgement written after the last notice has ended (time or command set): no gap
+    if [ "$BG_IS_SENT" -gt 0 ] && [ "$((now - BG_IS_SENT))" -lt "$((BUSYGUARD_IDLESEATS_REPEAT_MIN * 60))" ] \
+       && ! { [ "$IS_ACK_TS" -gt 0 ] && [ "$IS_ACK_TS" -ge "$BG_IS_SENT" ]; }; then
+        return 0
+    fi
+    # the all-idle wake-up covers the case where everybody is idle: never both
+    _is_read_inbox
+    if [ "${BG_AI_SINCE:-0}" -gt 0 ] \
+       || { [ "${BG_AI_SENT:-0}" -gt 0 ] && [ "$((now - BG_AI_SENT))" -lt "$((BUSYGUARD_IDLESEATS_REPEAT_MIN * 60))" ]; } \
+       || [ "$IS_UNREAD_ALLIDLE" = 1 ]; then
+        _is_log_state "allidle_covers" "skip agent=$AGENT_ID reason=all_idle_covers — the all-idle wake-up is running, recent or unread"
+        return 0
+    fi
+    if [ "$mode" = "on" ] && [ "$IS_UNREAD_SEATS" = 1 ]; then
+        _is_log_state "prev_unread" "skip agent=$AGENT_ID reason=previous_notice_unread"
+        return 0
+    fi
+    [ "$BG_IS_ATTEMPT" -eq 0 ] || [ "$((now - BG_IS_ATTEMPT))" -ge "$BUSYGUARD_RETRY_SEC" ] || return 0
+
+    review=$(_is_review_line "$now")
+    if [ "$mode" = "observe" ]; then
+        echo "[$(date)] [IDLE-SEATS] observe agent=$AGENT_ID idle=$count seats=$names for=${mins}m cmds=$disp ${review} — flag is observe: log only, nothing sent" >&2
+        BG_IS_SENT=$now
+        return 0
+    fi
+    BG_IS_ATTEMPT=$now
+    primary=${ids%% *}
+    body="足軽の空き: ${count} 席(${names})が ${mins} 分、任を持っていない。開いた cmd: ${disp}。${review}配れる仕事を配るか、bash scripts/idle_seats_ack.sh で配れない訳と次に配れる刻(HH:MM)を記せ。この通知を既読(read: true)にしてから手番を終えよ。"
+    if _is_send "$primary" "$body"; then
+        BG_IS_SENT=$now; BG_IS_ATTEMPT=0
+        echo "[$(date)] [IDLE-SEATS] notify agent=$AGENT_ID idle=$count seats=$names for=${mins}m cmds=$disp" >&2
+    else
+        echo "[$(date)] [IDLE-SEATS] notify-FAIL agent=$AGENT_ID — inbox_write.sh failed; retry in ${BUSYGUARD_RETRY_SEC}s" >&2
+    fi
+    return 0
+}
+
 # _st_only_stall_notices <get_unread_info の JSON> — 未読がすべて 1段目(from=inbox_watcher の info)なら 1 を出す
 _st_only_stall_notices() {
     printf '%s' "$1" | "$SCRIPT_DIR/.venv/bin/python3" -c "
@@ -4269,6 +4626,7 @@ busy_guard_tick() {
         _st_reset_run
         _ai_reset_run
         _fz_state_zero
+        _is_reset_run
     fi
 
     case "$cls" in
@@ -4293,6 +4651,8 @@ busy_guard_tick() {
     _st_tick "$cls" "$now" || true
     # cmd_255: 進行中の cmd があるのに全員が待機のまま続く陣全体の沈黙を、家老の見張り役だけが2段で起こす
     _ai_tick "$cls" "$now" || true
+    # some worker seats without a task while commands are open (flag features.idle_seats_notify)
+    _is_tick "$now" || true
     # a screen that cannot be judged and does not change while work or a pending command waits
     _fz_tick "$cls" "$now" || true
 
