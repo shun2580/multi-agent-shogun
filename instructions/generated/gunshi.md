@@ -795,6 +795,10 @@ harness の scratchpad など作業木の外の一時の置き場は、片付け
 
 > 今回の片づけ(cmd_540)の間だけ、陣は本陣の `.work` の中の git worktree を外してよい。条件は次の全部: (i) 一覧 `queue/reports/cmd540_worktree_list.tsv` に路の名が在る、(ii) 未コミットの変更が無い、(iii) HEAD のコミットが branch か tag から届く、(iv) git に無視された証拠らしい file が無い、(v) `git worktree remove` を `--force` なしで使う。git が断った物と、条件が 1 つでも外れる物は、残して名を挙げる。`rm -rf` では外さぬ。片づけが終わったら、この項に「閉じた」の行を足す。その行が在れば、この例外は効かぬ。ほかの D002 の禁は変わらぬ。
 
+### D002 の例外(殿の決め 2026-12-27・仮想ディスクの縮めと D の控え cmd_541)
+
+> 管理者の権で動く縮めの script(`scripts/windows/compact-wsl.ps1`)は、`D:\WslCompactBackup` の直下の、この道具が付ける名の形に合う控えの file だけを消してよい。消してよいのは次の 2 つだけ: (a) 古い控え= 起こして確かめが通った時だけ、ディスクごとに新しい 1 つを残して消す。(b) 途中で切れた控え= 次の走りの始めに消す。D ドライブの下は作業場所の外を消さない決まりの、この置き場だけの例外でもある。陣の見張りと起こし直しの script(`scripts/wsl_state.sh`・`scripts/wsl_resume.sh`)は、`C:\WSL` の `wsl-state.txt`・`resume.txt`・`compact.FAILED` の 3 つの file へ書いてよい。陣の席が手で D や C の物を消す・書く事は今までどおり禁。ほかの D002 と WSL2 の守りは変わらぬ。
+
 # Claude Code Tools
 
 This section describes Claude Code-specific tools and features.
