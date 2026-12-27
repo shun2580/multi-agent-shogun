@@ -136,3 +136,67 @@ md_ts_of() { sed -n 's/^- 刻: \([0-9T:-]*\)(.*$/\1/p'; }
     run bash -n "$SKEL"
     [ "$status" -eq 0 ]
 }
+
+# ---- subtask_541aa: task の redo_of を報告へ写す ----
+
+@test "redo_of: 引数つきで task_id 一致・redo_of 在り→報告に行が出て YAML として読める" {
+    printf 'task:\n  task_id: subtask_77a\n  parent_cmd: cmd_77\n  redo_of: subtask_70z\n  status: assigned\n' > "$TEST_ROOT/queue/tasks/ashigaru3.yaml"
+    run bash "$SKEL" ashigaru3 subtask_77a cmd_77
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"redo_of: subtask_70z"* ]]
+    printf '%s\n' "$output" | python3 -c "
+import sys,yaml
+d=yaml.safe_load(sys.stdin)
+assert d['redo_of']=='subtask_70z' and d['task_id']=='subtask_77a' and d['parent_cmd']=='cmd_77'
+"
+}
+
+@test "redo_of: 無い時は redo_of 行が出ず、従来どおりの出力" {
+    run bash "$SKEL" ashigaru3 subtask_77a cmd_77
+    [ "$status" -eq 0 ]
+    [[ "$output" != *"redo_of"* ]]
+    [[ "$output" == "worker_id: ashigaru3"* ]]
+}
+
+@test "redo_of: task_id が違えば出ない" {
+    printf 'task:\n  task_id: subtask_77a\n  parent_cmd: cmd_77\n  redo_of: subtask_70z\n' > "$TEST_ROOT/queue/tasks/ashigaru3.yaml"
+    run bash "$SKEL" ashigaru3 subtask_99 cmd_77
+    [ "$status" -eq 0 ]
+    [[ "$output" != *"redo_of"* ]]
+}
+
+@test "redo_of: 並び・空・字の形が違う値は出ない" {
+    for v in "[a, b]" "''" "'a b'" "'../x'" "'- y'" "123"; do
+        printf 'task:\n  task_id: subtask_77a\n  parent_cmd: cmd_77\n  redo_of: %s\n' "$v" > "$TEST_ROOT/queue/tasks/ashigaru3.yaml"
+        run bash "$SKEL" ashigaru3 subtask_77a cmd_77
+        [ "$status" -eq 0 ]
+        [[ "$output" != *"redo_of"* ]]
+    done
+}
+
+@test "redo_of: task の file が無くても従来どおり通る" {
+    rm -f "$TEST_ROOT/queue/tasks/ashigaru5.yaml"
+    run bash "$SKEL" ashigaru5 subtask_9 cmd_9
+    [ "$status" -eq 0 ]
+    [[ "$output" != *"redo_of"* ]]
+    [[ "$output" == *"task_id: subtask_9"* ]]
+}
+
+@test "redo_of: task YAML が読めなくても従来どおり通る" {
+    printf 'task: [unclosed\n  redo_of: [\n' > "$TEST_ROOT/queue/tasks/ashigaru3.yaml"
+    run bash "$SKEL" ashigaru3 subtask_77a cmd_77
+    [ "$status" -eq 0 ]
+    [[ "$output" != *"redo_of"* ]]
+}
+
+@test "redo_of: 軍師の形でも出て YAML として読める" {
+    printf 'task:\n  task_id: gunshi_qc_1\n  parent_cmd: cmd_1\n  redo_of: gunshi_qc_0\n' > "$TEST_ROOT/queue/tasks/gunshi.yaml"
+    run bash "$SKEL" gunshi gunshi_qc_1 cmd_1
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"redo_of: gunshi_qc_0"* ]]
+    printf '%s\n' "$output" | python3 -c "
+import sys,yaml
+d=yaml.safe_load(sys.stdin)
+assert d['worker_id']=='gunshi' and d['redo_of']=='gunshi_qc_0'
+"
+}

@@ -100,6 +100,29 @@ fi
 [ -n "$TASK_ID" ] || die "task_id is empty"
 [ -n "$PARENT_CMD" ] || die "parent_cmd is empty"
 
+# redo_of (subtask_541aa): queue/tasks/<席>.yaml の task_id が今の TASK_ID と同じ時だけ、その redo_of を写す。
+# 字の形(英数字・下線・ハイフン)に合わぬ値・並び・空・読めぬ file・task_id 違いは、何も足さぬ。
+REDO_OF=""
+REDO_FILE="$ROOT/queue/tasks/${AGENT_ID}.yaml"
+if [ -f "$REDO_FILE" ]; then
+    REDO_OF="$(python3 - "$REDO_FILE" "$TASK_ID" <<'PY' 2>/dev/null
+import re
+import sys
+import yaml
+try:
+    with open(sys.argv[1], encoding="utf-8") as f:
+        doc = yaml.safe_load(f)
+    t = (doc or {}).get("task") or {}
+    tid = str(t.get("task_id") or "").strip()
+    redo = t.get("redo_of")
+    if tid == sys.argv[2] and isinstance(redo, str) and re.fullmatch(r"[A-Za-z0-9_-]+", redo.strip()):
+        print(redo.strip())
+except Exception:
+    pass
+PY
+)" || REDO_OF=""
+fi
+
 TS="$(date '+%Y-%m-%dT%H:%M:%S')"
 
 if [ "$AGENT_ID" = "gunshi" ]; then
@@ -107,6 +130,9 @@ if [ "$AGENT_ID" = "gunshi" ]; then
 worker_id: gunshi
 task_id: $TASK_ID
 parent_cmd: $PARENT_CMD
+EOF
+    if [ -n "$REDO_OF" ]; then printf 'redo_of: %s\n' "$REDO_OF"; fi
+    cat <<EOF
 timestamp: "$TS"   # report_skeleton.sh が date で入れた値。手で打ち直さぬ
 status: done  # done | failed | blocked
 result:
@@ -121,6 +147,9 @@ else
 worker_id: $AGENT_ID
 task_id: $TASK_ID
 parent_cmd: $PARENT_CMD
+EOF
+    if [ -n "$REDO_OF" ]; then printf 'redo_of: %s\n' "$REDO_OF"; fi
+    cat <<EOF
 timestamp: "$TS"   # report_skeleton.sh が date で入れた値。手で打ち直さぬ
 status: done  # done | failed | blocked
 result:
