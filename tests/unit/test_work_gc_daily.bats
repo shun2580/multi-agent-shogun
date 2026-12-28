@@ -559,3 +559,129 @@ verdict() { # seat task_id cmd pass|fail
   WORK_GC_NOW=$(($(date +%s) + 172800)) run gc --apply --daily
   [ ! -e "$W/cmd${C901}_ashigaru1/tmp/x" ]
 }
+
+# --- cmd_541: a task that arrives while the things of a place are being removed -------------------
+
+# runs the shell text once, when the first thing under a place whose path matches $2 is removed
+at_first_removal() { # shell text, place name
+  mkdir -p "$BATS_TEST_TMPDIR/bin"
+  printf '#!/bin/bash\ncase "$*" in *"/%s/"*) if [ ! -e "%s" ]; then : >"%s"; %s; fi ;; esac\nexec %s "$@"\n' \
+    "$2" "$BATS_TEST_TMPDIR/hit.$2" "$BATS_TEST_TMPDIR/hit.$2" "$1" "$(command -v rm)" >"$BATS_TEST_TMPDIR/bin/rm"
+  chmod +x "$BATS_TEST_TMPDIR/bin/rm"
+}
+# one of the two rebuildable things went before the task was there, the other one stayed
+one_left() { # place
+  local n=0
+  if has_dep "$1"; then n=$((n + 1)); fi
+  if [ -e "$W/$1/tmp/x/f" ]; then n=$((n + 1)); fi
+  [ -e "$BATS_TEST_TMPDIR/hit.$1" ] && [ "$n" -eq 1 ]
+}
+seat_gets_task() { # the text of a task file for ashigaru1, written at the first removal in place $1
+  printf '%b' "$2" >"$BATS_TEST_TMPDIR/late.$1"
+  at_first_removal "cp '$BATS_TEST_TMPDIR/late.$1' '$R/queue/tasks/ashigaru1.yaml'" "$1"
+}
+assigned_task() { printf 'task:\\n  task_id: subtask_y\\n  parent_cmd: cmd_%s\\n  status: assigned\\n  description: other work\\n' "$C901"; }
+
+@test "cmd_541 --daily: the seat gets a task of the cmd while its things are being removed: the rest stays" {
+  local p=cmd${C901}_ashigaru1
+  mkplace $p
+  seat_gets_task $p "$(assigned_task)"
+  PATH="$BATS_TEST_TMPDIR/bin:$PATH" run gc --apply --daily
+  one_left $p
+  tsv_line $p | grep -q '置き場の席がこの cmd の task で動いている'
+}
+
+@test "cmd_541 --place: the seat gets a task of the cmd while its things are being removed: the rest stays" {
+  local p=cmd${C901}_ashigaru1
+  mkplace $p
+  seat_gets_task $p "$(assigned_task)"
+  PATH="$BATS_TEST_TMPDIR/bin:$PATH" run gc --apply --place $p
+  one_left $p
+}
+
+@test "cmd_541 --cmd: the seat gets a task of the cmd while its things are being removed: the rest stays" {
+  local p=cmd${C901}_ashigaru1
+  mkplace $p
+  close_cmd $C901 now
+  seat_gets_task $p "$(assigned_task)"
+  PATH="$BATS_TEST_TMPDIR/bin:$PATH" run gc --apply --cmd $C901
+  one_left $p
+}
+
+@test "cmd_541 --apply: the seat gets a task of the cmd while its things are being removed: the rest stays" {
+  local p=cmd${C901}_ashigaru1
+  mkplace $p
+  close_cmd $C901 now
+  seat_gets_task $p "$(assigned_task)"
+  PATH="$BATS_TEST_TMPDIR/bin:$PATH" run gc --apply
+  one_left $p
+}
+
+@test "cmd_541: a task file that is only half written while things are being removed keeps the rest" {
+  local i=0 text p
+  for text in "task:\\n  task_id: subtask_y\\n  parent_cmd: cmd_${C901}\\n" \
+    "task:\\n  task_id: subtask_y\\n  parent_cmd: cmd_${C901}\\n  status: assi" \
+    "task:\\n  task_id: subtask_y\\n  status: assigned\\n" ""; do
+    i=$((i + 1)); p=cmd${C901}_ashigaru1_$i
+    mkplace $p
+    task ashigaru1 cmd_1 done
+    seat_gets_task $p "$text"
+    PATH="$BATS_TEST_TMPDIR/bin:$PATH" run gc --apply --place $p
+    one_left $p
+  done
+}
+
+@test "cmd_541: a task file that cannot be read through holds its seat and the places without an owner, not other seats" {
+  mkplace cmd${C901}_ashigaru1
+  mkplace cmd${C901}_ashigaru2
+  mkplace cmd${C901}_notes
+  mkplace local-scan/run.a
+  printf 'task:\n  task_id: subtask_y\n  parent_cmd: cmd_%s\n' "$C901" >"$R/queue/tasks/ashigaru2.yaml"
+  run gc --apply --daily
+  [ "$status" -eq 0 ]
+  ! has_dep cmd${C901}_ashigaru1
+  has_dep cmd${C901}_ashigaru2
+  has_dep cmd${C901}_notes
+  has_dep local-scan/run.a
+  tsv_line cmd${C901}_ashigaru2 | grep -q 'task の file を読み切れぬ'
+  tsv_line cmd${C901}_notes | grep -q '持ち主の分からぬ置き場'
+  # the file is whole again: the same things go
+  task ashigaru2 cmd_1 done
+  run gc --apply --daily
+  ! has_dep cmd${C901}_ashigaru2
+  ! has_dep cmd${C901}_notes
+  [ ! -e "$W/local-scan/run.a" ]
+}
+
+@test "cmd_541: a run that only looks says what it would remove, not that it removed" {
+  mkplace cmd${C901}_ashigaru1
+  run gc --daily
+  [ "$status" -eq 0 ]
+  has_dep cmd${C901}_ashigaru1
+  tsv_line cmd${C901}_ashigaru1 | grep -q '作り直せる物だけ消す予定'
+  ! tsv_line cmd${C901}_ashigaru1 | grep -q '作り直せる物だけ消した'
+}
+
+# a find that fails for one kind of question only
+failing_find() { # case pattern over the arguments
+  mkdir -p "$BATS_TEST_TMPDIR/bin"
+  printf '#!/bin/bash\ncase "$*" in %s) exit 1 ;; esac\nexec %s "$@"\n' "$1" "$(command -v find)" >"$BATS_TEST_TMPDIR/bin/find"
+  chmod +x "$BATS_TEST_TMPDIR/bin/find"
+}
+
+@test "cmd_541: when the 24 hour look cannot be made, nothing goes" {
+  mkplace cmd${C901}_ashigaru1
+  failing_find '*-links*) ;; *-prune*-newerct*'
+  PATH="$BATS_TEST_TMPDIR/bin:$PATH" run gc --apply --daily
+  has_dep cmd${C901}_ashigaru1
+  [ -f "$W/cmd${C901}_ashigaru1/tmp/x/f" ]
+}
+
+@test "cmd_541: when the look for changes since the run began cannot be made, nothing goes" {
+  mkplace cmd${C901}_ashigaru1
+  failing_find '*-links*'
+  PATH="$BATS_TEST_TMPDIR/bin:$PATH" run gc --apply --daily
+  has_dep cmd${C901}_ashigaru1
+  [ -f "$W/cmd${C901}_ashigaru1/tmp/x/f" ]
+  tsv_line cmd${C901}_ashigaru1 | grep -q '見ている間に変わったか読めぬ'
+}

@@ -362,27 +362,55 @@ fi
 
 # 進行中の task の本文(assigned / in_progress)。--daily と --place は消す直前にもう 1 度読む
 read_active_tasks() {
-  local tf st pc
+  local tf st pc body seat
   ACTIVE_TXT=""
   CLOSING_ACTIVE_TXT=""   # ACTIVE_TXT のうち、閉じる cmd 自身(parent_cmd が cmd_<N>)の task の本文(残した理由を分けて記すため)
   ACTIVE_NUMS=" "         # 動いている task の parent_cmd の番号 (前後に空白)
   ACTIVE_SEATS=" "        # 動いている席と番号の組 (" 席:番号 ")
+  UNKNOWN_SEATS=" "       # task の file を読み切れぬ席 (読めぬ・status が無いか知らぬ字。書きかけを含む)
+  NOCMD_SEATS=" "         # 動いているが parent_cmd が読めぬ席 (どの cmd の置き場も持ち得る)
   shopt -s nullglob
   for tf in "$ROOT"/queue/tasks/*.yaml; do
-    st=$(sed -n 's/^[[:space:]]*status:[[:space:]]*"\{0,1\}\([A-Za-z_]*\).*/\1/p' "$tf" | head -n 1)
+    seat="${tf##*/}"; seat="${seat%.yaml}"
+    if ! body=$(cat -- "$tf" 2>/dev/null); then UNKNOWN_SEATS+="$seat "; continue; fi
+    st=$(sed -n 's/^[[:space:]]*status:[[:space:]]*"\{0,1\}\([A-Za-z_]*\).*/\1/p' <<<"$body" | head -n 1)
     case "$st" in
       assigned|in_progress)
-        ACTIVE_TXT+=$'\n'"$(cat -- "$tf")"
-        pc=$(sed -n 's/^[[:space:]]*parent_cmd:[[:space:]]*"\{0,1\}\([A-Za-z0-9_]*\).*/\1/p' "$tf" | head -n 1)
+        ACTIVE_TXT+=$'\n'"$body"
+        pc=$(sed -n 's/^[[:space:]]*parent_cmd:[[:space:]]*"\{0,1\}\([A-Za-z0-9_]*\).*/\1/p' <<<"$body" | head -n 1)
         if [[ "$pc" =~ ^cmd_([0-9]+)$ ]]; then
           ACTIVE_NUMS+="${BASH_REMATCH[1]} "
-          st="${tf##*/}"; ACTIVE_SEATS+="${st%.yaml}:${BASH_REMATCH[1]} "
+          ACTIVE_SEATS+="$seat:${BASH_REMATCH[1]} "
+        else
+          NOCMD_SEATS+="$seat "
         fi
-        if [ "$CMD_MODE" -eq 1 ] && [ "$pc" = "cmd_$CMD_NUM" ]; then CLOSING_ACTIVE_TXT+=$'\n'"$(cat -- "$tf")"; fi
+        if [ "$CMD_MODE" -eq 1 ] && [ "$pc" = "cmd_$CMD_NUM" ]; then CLOSING_ACTIVE_TXT+=$'\n'"$body"; fi
         ;;
+      # 動いていないと分かる字 (done.sh の終端の字と、止まっている字)
+      done|done_with_caveat|superseded*|cancelled*|failed*|idle|blocked*|pending|paused|waiting) ;;
+      *) UNKNOWN_SEATS+="$seat "; ACTIVE_TXT+=$'\n'"$body" ;;
     esac
   done
   shopt -u nullglob
+}
+# 0=この置き場は、席か cmd の task が動いているゆえ残す (訳を標準出力へ)。read_active_tasks の後に呼ぶ。
+# task の file を読み切れぬ席が在れば、その席の置き場と、持ち主の席が名で分からぬ置き場を残す
+task_holds() { # 置き場の名
+  if [[ "$1" =~ ^cmd([0-9]+)_(ashigaru[0-9]+|gunshi)(_|$) ]]; then
+    if [[ "$ACTIVE_SEATS" == *" ${BASH_REMATCH[2]}:${BASH_REMATCH[1]} "* ]]; then
+      echo "置き場の席がこの cmd の task で動いている(本文に名が無くても残す)"; return 0
+    fi
+    if [[ "$UNKNOWN_SEATS" == *" ${BASH_REMATCH[2]} "* ]]; then echo "置き場の席の task の file を読み切れぬ(残す)"; return 0; fi
+    if [[ "$NOCMD_SEATS" == *" ${BASH_REMATCH[2]} "* ]]; then echo "置き場の席が動いているが cmd が読めぬ(残す)"; return 0; fi
+    return 1
+  fi
+  if [[ "$1" =~ ^cmd([0-9]+)([^0-9]|$) ]] && [[ "$ACTIVE_NUMS" == *" ${BASH_REMATCH[1]} "* ]]; then
+    echo "同じ cmd の task が動いている(席の名が無い置き場ゆえ残す)"; return 0
+  fi
+  if [ "$UNKNOWN_SEATS" != " " ]; then
+    echo "task の file を読み切れぬ席が在る(持ち主の分からぬ置き場ゆえ残す):${UNKNOWN_SEATS% }"; return 0
+  fi
+  return 1
 }
 read_active_tasks
 
@@ -992,10 +1020,15 @@ moved_since_start() { # 路
 # 0=走りの間に残す決まりが当たった (REASON に訳)。読みは走りの頭と同じ。task の読みは subshell で行い、頭の読みは替えぬ
 # (替えると、走りの間に終わった task の置き場が消せる側へ回る)
 kept_meanwhile() { # 置き場の dir
+  local why
   if [ -e "$1/_keep" ]; then REASON="_keep の印が在る"; return 0; fi
-  if ( read_active_tasks; [ -n "$ACTIVE_TXT" ] && grep -qF -- "${1##*/}" <<<"$ACTIVE_TXT" ); then
-    REASON="進行中(assigned / in_progress)の task の本文に名が出る"; return 0
-  fi
+  if why=$(
+    read_active_tasks
+    if [ -n "$ACTIVE_TXT" ] && grep -qF -- "${1##*/}" <<<"$ACTIVE_TXT"; then
+      echo "進行中(assigned / in_progress)の task の本文に名が出る"; exit 0
+    fi
+    task_holds "${1##*/}"
+  ); then REASON="$why"; return 0; fi
   return 1
 }
 
@@ -1115,6 +1148,7 @@ process_target() { # D [tmp_only] [closed] [fresh]  (D=.work 直下の dir の�
 
   # 残った物(dir の残り)
   remain=$((total - del_sum)); [ "$remain" -lt 0 ] && remain=0
+  local did="消した"; [ "$APPLY" -eq 1 ] || did="消す予定"
   if [ "$APPLY" -eq 1 ] && [ "$PLACE_MODE" -eq 0 ] && [ -d "$d" ] && [ -z "$(find "$d" -mindepth 1 -print -quit 2>/dev/null)" ] && [ "${#CAND_PATHS[@]}" -gt 0 ]; then
     # 消した結果、空になった dir を片づける
     if safe_delete "$d"; then rec "$d" 0 消した "中の物を消した結果、空になった dir"; return 0; fi
@@ -1144,13 +1178,13 @@ process_target() { # D [tmp_only] [closed] [fresh]  (D=.work 直下の dir の�
     if [ "$ARCHIVE_BAD" -eq 1 ]; then
       rec "$d" "$remain" 残した "WORK_GC_ARCHIVE_DIR が使えぬゆえ固めず"
     elif [ "$DAILY" -eq 1 ]; then
-      rec "$d" "$remain" 残した "日の片づけ: 24 時間変わらぬ tmp/ の中と作り直せる物だけ消した。残りは置く"
+      rec "$d" "$remain" 残した "日の片づけ: 24 時間変わらぬ tmp/ の中と作り直せる物だけ$did。残りは置く"
     elif [ "$PLACE_MODE" -eq 1 ]; then
-      rec "$d" "$remain" 残した "作業 1 件ごとの片づけ: tmp/ と作り直せる物だけ消した。残りは証拠として残す"
+      rec "$d" "$remain" 残した "作業 1 件ごとの片づけ: tmp/ と作り直せる物だけ$did。残りは証拠として残す"
     elif [ "$CMD_MODE" -eq 1 ]; then
-      rec "$d" "$remain" 残した "cmd を閉じる時の片づけ: tmp/ と作り直せる物だけ消した。残りは証拠として残す"
+      rec "$d" "$remain" 残した "cmd を閉じる時の片づけ: tmp/ と作り直せる物だけ$did。残りは証拠として残す"
     elif [ "$closed" -eq 1 ]; then
-      rec "$d" "$remain" 残した "閉じた cmd の置き場: tmp/ と作り直せる物だけ消した。残りは証拠として残す"
+      rec "$d" "$remain" 残した "閉じた cmd の置き場: tmp/ と作り直せる物だけ$did。残りは証拠として残す"
     else
       rec "$d" "$remain" 残した "古いが消す決まりに当たらず・WORK_GC_ARCHIVE_DIR が無いゆえ固めず"
     fi
@@ -1420,13 +1454,7 @@ place_keep_reason() ( # 解いた路 名
   if [ -n "$ACTIVE_TXT" ] && grep -qF -- "$2" <<<"$ACTIVE_TXT"; then
     echo "進行中(assigned / in_progress)の task の本文に名が出る"; return 1
   fi
-  if [[ "$2" =~ ^cmd([0-9]+)_(ashigaru[0-9]+|gunshi)(_|$) ]]; then
-    if [[ "$ACTIVE_SEATS" == *" ${BASH_REMATCH[2]}:${BASH_REMATCH[1]} "* ]]; then
-      echo "置き場の席がこの cmd の task で動いている(本文に名が無くても残す)"; return 1
-    fi
-  elif [[ "$2" =~ ^cmd([0-9]+)([^0-9]|$) ]] && [[ "$ACTIVE_NUMS" == *" ${BASH_REMATCH[1]} "* ]]; then
-    echo "同じ cmd の task が動いている(席の名が無い置き場ゆえ残す)"; return 1
-  fi
+  task_holds "$2" && return 1
   process_keep_reason "$1" "$2"
 )
 

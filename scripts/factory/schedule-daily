@@ -74,7 +74,7 @@
 #                            tick; it has its own flag (features.test_duty_watch, off = it exits 0 at once). Its failure is
 #                            only logged (the script itself tells the owner). Stamp: test_duty_date in the state directory.
 #   SCHEDULE_DAILY_STORAGE_NOTICE  command that tells what piles up on this machine (disk images, free space, leftover
-#                            work files; default scripts/storage_notice.sh, called as `<command> daily`). It only
+#                            work files; default scripts/storage_notice.sh, called as `bash <script> daily`). It only
 #                            tells, it removes nothing. Called once a day, after SCHEDULE_DAILY_TIME, on the first
 #                            tick, in the background: measuring may take many minutes and must not stop the
 #                            heartbeat of this loop. It has its own flag (features.storage_notice, off = it exits 0
@@ -508,9 +508,9 @@ storage_notice_daily() {
     local today="$1" hm="$2"
     [ "$hm" -ge "$TARGET" ] || return 0
     [ "$(cat "$STATE/storage_notice_date" 2>/dev/null || true)" = "$today" ] && return 0
-    [ -x "$STORN" ] || return 0
+    [ -f "$STORN" ] || return 0
     printf '%s\n' "$today" > "$STATE/storage_notice_date"
-    "$STORN" daily 3>&- 8>&- 9>&- < /dev/null >> "$LOG" 2>&1 &
+    bash "$STORN" daily 3>&- 8>&- 9>&- < /dev/null >> "$LOG" 2>&1 &
     log "storage-notice started"
     return 0
 }

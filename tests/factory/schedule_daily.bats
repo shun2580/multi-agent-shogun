@@ -1050,3 +1050,12 @@ wait_storn() {
     [ ! -f "$BASE/stornruns" ]
     wait_storn 1
 }
+
+# cmd_541: a new script comes without the run permission unless it is set by hand; the notice must not go silent
+@test "storage notice: the script is run with bash, also without the run permission" {
+    chmod -x "$BASE/storn"
+    SCHEDULE_DAILY_NOW="2026-01-05 07:30" run "$TOOL" --tick
+    [ "$status" -eq 0 ]
+    wait_storn 1
+    [ "$(cat "$BASE/stornruns")" = "storn daily" ]
+}
