@@ -46,6 +46,8 @@ features:
   storage_notice: off  # off|on(既定 off・欄が無い時も空も未知の値も off)。cmd_541: on なら scripts/storage_notice.sh が、仮想ディスク 2 つの大きさ・最後に縮んだ日・C: の空き・縮めの失敗の印を知らせる(出陣の画面に 1〜2 行・日に 1 度 dashboard.md の塊・ntfy は、C: の空きが線より下・Docker の仮想ディスクが 30GB を超えた・Docker の片づけが 3 日続けてできない(logs/docker_gc/runs.tsv)・Go の部品が合わせて 5GB を超えた(usage_daily の記録)の時。上のままなら 7 日ごと)。中の使用は見張り(wsl_state_write)が書く値を使い、無い・3 日より古い時は差を赤にしない。何も消さず、縮めない
   report_unread_gate: off  # off|on(既定 off・欄が無い時も空も未知の値も off)。cmd_541: on なら scripts/inbox_write.sh が、足軽の report_received を、自分の inbox に家老か軍師の未読が在る間は送らない(終了の値 4・未読の id と頭の 1 行を出す)。同じ文を同じ未読のままもう 1 度送れば通し、文の末に (未読 N 件のまま) を付ける。inbox が読めない時は通す
   night_stop: off  # off|observe|on(既定 off・欄が無い時も空も未知の値も off)。cmd_541: on なら夜の詰め直しが要る夜、2:00〜5:15 の配りを止める(lib/night_stop.sh・dispatch.sh と inbox_write.sh)。observe は記録だけ。on にする時は night_quiet も一緒に on(知らせと片づけの便りを控えるのは night_quiet)
+  night_quiet: off  # off|on(既定 off・欄が無い時も空も未知の値も off)。cmd_541: on なら詰め直しが走り得る夜の 2:00〜6:00 は、待機・空きの知らせと片づけの便りを控え、6 時の後に家老へ 1 通で出す(lib/night_quiet.sh)
+  held_clear_drop: off  # off|on(既定 off・欄が無い時も空も未知の値も off)。cmd_541: on なら送りを保留した /clear は、席がその task に手を着けて作業を進めた後なら、送らずに捨てる(scripts/inbox_watcher.sh)
   work_archive: off  # off|on(既定 off・欄が無い時も空も未知の値も off)。cmd_487: on なら scripts/work_archive.sh が週 1 度、.work の 7 日より古い dir を D(/mnt/d/archive/work-gc)へ固め、確かめた後に元を消す(dark・shogun・karo・install-guided は固めぬ)。off なら何も読まず書かず抜ける。on にするのは殿の済みの後、初回の走りを見てから家老が別の task で行う
 auto_heal:
   silent_heal_enabled: <true|false>
