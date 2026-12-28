@@ -213,6 +213,8 @@ scripts/seo_qc.sh
 !scripts/windows/compact-wsl.ps1
 !scripts/windows/wsl-helper.ps1
 !tests/unit/test_wsl_state.bats
+!scripts/export_tree.sh
+!scripts/run_box.sh
 !scripts/work_archive.sh
 !tests/unit/test_work_archive.bats
 !scripts/lord_reports.sh
