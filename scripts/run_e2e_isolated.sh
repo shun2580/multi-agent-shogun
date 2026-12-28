@@ -65,6 +65,20 @@ server_state() {
     echo unknown
 }
 
+# server_state_settled — unknown は一時の事が在る(サーバが終わる途中の読みは "server exited unexpectedly"・混んでいると 5 秒の
+# 打ち切り)ので読み直す。alive と gone は読めた回で決まり、判じ方は server_state のまま(gone の証しは緩めない)。
+# 読み直しても unknown なら unknown を返す(呼び手は置場を消さず 3)。読むのは多くて 5 回・0.5 秒おき。
+# 最初の読みから 8 秒を過ぎたら次は読まない(応えないサーバは 2 回で止まる)。
+server_state_settled() {
+    local s n start=$SECONDS
+    for n in 1 2 3 4 5; do
+        s="$(server_state)"
+        [ "$s" = "unknown" ] && [ "$n" -lt 5 ] && [ $((SECONDS - start)) -lt 8 ] || break
+        sleep 0.5
+    done
+    echo "$s"
+}
+
 # 隔離サーバのソケットを実 tmux から取得し、専用ディレクトリ配下・既定ソケットでないことを確認
 iso_socket() {
     local s d
@@ -140,7 +154,7 @@ cleanup() {
     [ -n "$ISO_DIR" ] || exit "$rc"
 
     rm -f -- "$KEEP_FILE"          # 番人が自分で終わる
-    state="$(server_state)"
+    state="$(server_state_settled)"
     if [ "$state" = "alive" ]; then
         if sock="$(iso_socket)"; then
             # 残ったペインへ、人が端末でやるのと同じ C-c → exit を送る (専用ソケットと証明できたときだけ。kill は使わぬ)
@@ -153,7 +167,7 @@ cleanup() {
             done
         fi
         for n in $(seq 1 20); do
-            state="$(server_state)"
+            state="$(server_state_settled)"
             [ "$state" = "alive" ] || break
             sleep 1
         done

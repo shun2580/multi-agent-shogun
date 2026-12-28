@@ -8,7 +8,8 @@
 
 setup() {
     REPO_ROOT="$(cd "$BATS_TEST_DIRNAME/../.." && pwd -P)"
-    RUNNER="$REPO_ROOT/scripts/run_e2e_isolated.sh"
+    # RUN_E2E_ISOLATED_UNDER_TEST は別の file を試す口(下の「読み直し」の試験は偽の根へ写して走らせる)
+    RUNNER="${RUN_E2E_ISOLATED_UNDER_TEST:-$REPO_ROOT/scripts/run_e2e_isolated.sh}"
     FAKE_REPO="$BATS_TEST_TMPDIR/repo"
     mkdir -p "$FAKE_REPO/.e2e_work"
     FAKE_REPO="$(cd -P "$FAKE_REPO" && pwd -P)"
@@ -276,4 +277,128 @@ run_runner() { env -u TMUX -u TMUX_PANE SCRATCH_DIRFILE="$BATS_TEST_TMPDIR/dir.t
     run git -C "$REPO_ROOT" check-ignore -q .e2e_work/iso.abc123/.e2e_disposable_marker
     [ "$status" -eq 0 ]
     grep -qx '\.e2e_work/' "$REPO_ROOT/.gitignore"
+}
+
+# ── 片づけの時のサーバの生死の読み(cmd_541)。tmux は全部偽物で、本物のサーバへは読みも送らない ──
+
+# fake_world <答えの並び> — 偽の根に runner を写し、偽の tmux を置く。list-sessions は並びの順に答え、尽きたら最後を繰り返す。
+# 答え: alive=生きている / gone=no server running / exited=終わる途中の "server exited unexpectedly" / hang=応えない
+fake_world() {
+    W="$BATS_TEST_TMPDIR/w"; F="$W/fake"
+    mkdir -p "$W/scripts" "$W/tests/e2e/helpers/bin" "$F/bin" "$F/foreign"
+    W="$(cd -P "$W" && pwd -P)"; F="$W/fake"
+    cp "$RUNNER" "$W/scripts/run_e2e_isolated.sh"
+    cp "$REPO_ROOT/tests/e2e/helpers/bin/tmux" "$W/tests/e2e/helpers/bin/tmux"
+    echo "$*" > "$F/answers"
+    cat > "$F/bin/tmux" <<EOF
+#!/usr/bin/env bash
+F="$F"
+case "\${TMUX_TMPDIR:-}" in "$W"/.e2e_work/iso.*) ;; *) echo "outside the work dir: \$*" >> "\$F/bad"; exit 1 ;; esac
+sock="\$TMUX_TMPDIR/tmux-\$(id -u)/default"
+case "\$1" in
+    new-session) mkdir -p "\${sock%/*}" ;;
+    display-message)
+        echo x >> "\$F/display"
+        # the second and later asks (the clean-up) name a socket outside the work dir when told to
+        if [ -e "\$F/foreign_socket" ] && [ "\$(wc -l < "\$F/display")" -ge 2 ]; then echo "\$F/foreign/default"; else echo "\$sock"; fi ;;
+    list-sessions)
+        echo x >> "\$F/reads"
+        read -ra a < "\$F/answers"
+        i=\$(( \$(wc -l < "\$F/reads") - 1 )); [ "\$i" -lt "\${#a[@]}" ] || i=\$(( \${#a[@]} - 1 ))
+        case "\${a[\$i]}" in
+            alive) echo "e2e_keeper: 1 windows" ;;
+            gone) echo "no server running on \$sock" >&2; exit 1 ;;
+            exited) echo "server exited unexpectedly" >&2; exit 1 ;;
+            hang) exec sleep 30 ;;
+        esac ;;
+    list-panes) echo "%0" ;;
+    send-keys) echo "\$*" >> "\$F/keys" ;;
+    *) echo "unexpected: \$*" >> "\$F/bad"; exit 1 ;;
+esac
+EOF
+    chmod +x "$F/bin/tmux"
+}
+
+# fake_run [bats の中身] — 偽の根の runner を走らせる
+fake_run() {
+    printf '@test "inner" {\n%s\n}\n' "${1:-true}" > "$W/inner.bats"
+    run env -u TMUX -u TMUX_PANE -u E2E_TMUX_WRAPPER_LOG PATH="$F/bin:$PATH" bash "$W/scripts/run_e2e_isolated.sh" "$W/inner.bats"
+    [ ! -e "$F/bad" ] || { cat "$F/bad"; return 1; }
+}
+left_dirs() { find "$W/.e2e_work" -maxdepth 1 -name 'iso.*' | wc -l; }
+reads() { wc -l < "$F/reads"; }
+
+@test "読み直し: 待ちの中で 1 度だけ読めず次に gone → 試験の結果どおり 0 で、置場は消える" {
+    fake_world alive exited gone
+    fake_run
+    [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+    [ "$(left_dirs)" -eq 0 ]
+    [ "$(reads)" -eq 3 ]
+}
+
+@test "読み直し: 最初の読みが 1 度だけ読めず次に gone → 0 で、置場は消える" {
+    fake_world exited gone
+    fake_run
+    [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+    [ "$(left_dirs)" -eq 0 ]
+}
+
+@test "読み直し: 落ちた試験の値は、読み直しの後もそのまま(1)" {
+    fake_world alive exited gone
+    fake_run false
+    [ "$status" -eq 1 ] || { echo "$output"; return 1; }
+    [ "$(left_dirs)" -eq 0 ]
+}
+
+@test "読み直し: 1 度だけ応えない(5 秒の打ち切り)後に gone → 0 で、置場は消える" {
+    fake_world hang gone
+    fake_run
+    [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+    [ "$(left_dirs)" -eq 0 ]
+}
+
+@test "読み直し: ずっと読めない → 5 回読んで 3。置場は残る" {
+    fake_world exited
+    fake_run
+    [ "$status" -eq 3 ] || { echo "$output"; return 1; }
+    [ "$(left_dirs)" -eq 1 ]
+    [ "$(reads)" -eq 5 ]
+    [[ "$output" == *"isolated tmux server is still 'unknown'"* ]]
+    [ ! -e "$F/keys" ]
+}
+
+@test "読み直し: ずっと応えない → 2 回読んで止め、3。置場は残る" {
+    fake_world hang
+    local start=$SECONDS
+    fake_run
+    [ "$status" -eq 3 ] || { echo "$output"; return 1; }
+    [ "$(left_dirs)" -eq 1 ]
+    [ "$(reads)" -eq 2 ]
+    [ $((SECONDS - start)) -lt 25 ]
+}
+
+@test "読み直し: 本当に残っているサーバ → 3。置場は残る" {
+    fake_world alive
+    fake_run
+    [ "$status" -eq 3 ] || { echo "$output"; return 1; }
+    [ "$(left_dirs)" -eq 1 ]
+    [[ "$output" == *"isolated tmux server is still 'alive'"* ]]
+    grep -q ' C-c$' "$F/keys"
+}
+
+@test "読み直し: 1 度読めなかった後に生きていると分かれば、残っているサーバとして扱う(3)" {
+    fake_world exited alive
+    fake_run
+    [ "$status" -eq 3 ] || { echo "$output"; return 1; }
+    [ "$(left_dirs)" -eq 1 ]
+    [[ "$output" == *"isolated tmux server is still 'alive'"* ]]
+}
+
+@test "読み直し: 片づけの時のソケットが置場の外なら、生きていても何も送らない" {
+    fake_world alive
+    : > "$F/foreign_socket"
+    fake_run
+    [ "$status" -eq 3 ] || { echo "$output"; return 1; }
+    [ ! -e "$F/keys" ]
+    [ "$(left_dirs)" -eq 1 ]
 }
