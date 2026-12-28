@@ -155,6 +155,49 @@ bytes() { awk -F'\t' -v p="$2" '$1 == p { print $2 }' "$(tsv "$1")"; }
     [ -f "$(tsv 2026-01-02)" ]
 }
 
+calls() { wc -l <"$R/inbox.log" | tr -d ' '; }
+mark() { echo "$R/logs/usage_daily/$1"; }
+
+@test "the message cannot be sent: the next run of the same day sends it, once" {
+    day 2026-01-01 $((100 * GB))
+    echo 1 >"$R/inbox_rc"
+    run day 2026-01-02 $((111 * GB))
+    [ -f "$(mark 2026-01-02.unsent)" ]
+    run day 2026-01-02 $((111 * GB))
+    [ "$status" -eq 1 ]
+    [ "$(calls)" = "2" ]
+    echo 0 >"$R/inbox_rc"
+    day 2026-01-02 $((111 * GB))
+    [ "$(calls)" = "3" ]
+    [ -f "$(mark 2026-01-02.sent)" ]
+    [ ! -e "$(mark 2026-01-02.unsent)" ]
+    day 2026-01-02 $((111 * GB))
+    day 2026-01-03 $((111 * GB))
+    [ "$(calls)" = "3" ]
+    [ "$(sed -n 1p "$R/inbox.log")" = "$(sed -n 3p "$R/inbox.log")" ]
+}
+
+@test "the message cannot be sent: a run on a later day sends it" {
+    day 2026-01-01 $((100 * GB))
+    echo 1 >"$R/inbox_rc"
+    run day 2026-01-02 $((111 * GB))
+    echo 0 >"$R/inbox_rc"
+    day 2026-01-03 $((111 * GB))
+    [ "$(calls)" = "2" ]
+    grep -q 'usage_growth_2026-01-02.md' <(sed -n 2p "$R/inbox.log")
+    [ -f "$(mark 2026-01-02.sent)" ]
+}
+
+@test "a sent paper is not sent again when its day is measured again" {
+    day 2026-01-01 $((100 * GB))
+    day 2026-01-02 $((111 * GB))
+    [ "$(calls)" = "1" ]
+    mv "$(tsv 2026-01-02)" "$R/moved.tsv"
+    day 2026-01-02 $((112 * GB))
+    [ -f "$(tsv 2026-01-02)" ]
+    [ "$(calls)" = "1" ]
+}
+
 @test "table: at most 14 days with the difference and the days between" {
     for d in 01 02 03 04 05 06 07 08 09 10 11 12 13 14 15 17; do
         day "2026-01-$d" $(( (100 + 10#$d) * GB ))
@@ -197,6 +240,48 @@ runs() { wc -l <"$BATS_TEST_TMPDIR/s/runs" | tr -d ' '; }
     sleep 0.3
     [ "$(runs)" = "1" ]
     grep -qx -- "--settings $BATS_TEST_TMPDIR/s/settings.yaml" "$BATS_TEST_TMPDIR/s/runs"
+}
+
+@test "schedule-daily: a failed run is tried again 60 minutes later, at most 3 times a day" {
+    fake_tool 1
+    sd "2026-01-01 07:30"
+    settle 1
+    sd "2026-01-01 08:29"
+    sleep 0.3
+    [ "$(runs)" = "1" ]
+    sd "2026-01-01 08:30"
+    settle 2
+    sd "2026-01-01 09:30"
+    settle 3
+    sd "2026-01-01 23:00"
+    sleep 0.3
+    [ "$(runs)" = "3" ]
+    sd "2026-01-02 07:30"
+    settle 4
+    [ "$(runs)" = "4" ]
+}
+
+@test "schedule-daily: a run that never ended (WSL went down) is tried again the same day" {
+    fake_tool 0
+    mkdir -p "$BATS_TEST_TMPDIR/state"
+    printf '2026-01-01 1 450\n' >"$BATS_TEST_TMPDIR/state/usage_daily_try"
+    sd "2026-01-01 08:29"
+    sleep 0.3
+    [ ! -e "$BATS_TEST_TMPDIR/s/runs" ]
+    sd "2026-01-01 08:30"
+    settle 1
+    sd "2026-01-01 10:00"
+    sleep 0.3
+    [ "$(runs)" = "1" ]
+}
+
+@test "schedule-daily: a busy lock does not use up a try" {
+    mkdir -p "$BATS_TEST_TMPDIR/state"
+    printf '2026-01-01 2 450\n' >"$BATS_TEST_TMPDIR/state/usage_daily_try"
+    fake_tool 3
+    sd "2026-01-01 09:00"
+    settle 1
+    [ "$(cat "$BATS_TEST_TMPDIR/state/usage_daily_try")" = "2026-01-01 2 450" ]
 }
 
 @test "schedule-daily: a busy lock (exit 3) is tried again on a later tick" {

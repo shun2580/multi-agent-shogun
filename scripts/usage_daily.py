@@ -7,6 +7,8 @@
   usage_daily.py --table    近い 14 日分の使用と仮想ディスクの表を出す(測らない)
 記録は logs/usage_daily/<日>.tsv。前の記録から df の使用が 10GB(1GB=1024 の 3 乗)以上増えていたら
 queue/reports/usage_growth_<日>.md を書き、家老の inbox へ 1 通。
+送る文は logs/usage_daily/<日>.unsent に置き、送れたら .sent に名を替える。.unsent が残っていれば次の走りで送る。
+.sent の在る日の紙は、測り直しても 2 度は送らない。
 終了コード: 0=済んだ(旗 off・今日の分が在る を含む) / 1=知らせを出せなかった / 2=使い方の誤り / 3=錠が取れない
 """
 import argparse
@@ -263,6 +265,25 @@ def paper(prev, now):
     return '\n'.join(out) + '\n'
 
 
+def send_pending(root, state):
+    """送れていない知らせを送る。送れたら印の名を .sent に替える(何も消さない)。1 つでも残れば 1。"""
+    rc = 0
+    for mark in sorted(glob.glob(os.path.join(glob.escape(state), '????-??-??.unsent'))):
+        try:
+            with open(mark, encoding='utf-8', errors='replace') as f:
+                text = f.read().strip()
+            ok = subprocess.run(['bash', os.path.join(root, 'scripts', 'inbox_write.sh'), 'karo', text, 'info', 'usage_daily'],
+                                capture_output=True, timeout=120).returncode == 0
+        except (OSError, subprocess.TimeoutExpired):
+            ok = False
+        if ok:
+            os.replace(mark, mark[:-len('.unsent')] + '.sent')
+        else:
+            print('usage_daily: 家老の inbox へ書けなかった(次の回に送る。印は %s)' % mark)
+            rc = 1
+    return rc
+
+
 def main(argv):
     here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     p = argparse.ArgumentParser(add_help=True)
@@ -285,7 +306,7 @@ def main(argv):
         return 0
     today = a.today or datetime.date.today()
     final = os.path.join(state, '%s.tsv' % today)
-    if read_record(final):
+    if read_record(final) and not glob.glob(os.path.join(glob.escape(state), '????-??-??.unsent')):
         return 0
     os.makedirs(os.path.join(root, '.work'), exist_ok=True)
     os.makedirs(state, exist_ok=True)
@@ -300,6 +321,9 @@ def main(argv):
                 print('usage_daily: 別の走りが錠を持つ。次の回に測る')
                 return 3
             time.sleep(5)
+    rc = send_pending(root, state)  # 前の回の分。この後の測りが落ちても先に届く
+    if read_record(final):
+        return rc
     used_before = used_bytes(top)
     started = datetime.datetime.now()
     sizes, unreadable = walk(root, home, top)
@@ -314,7 +338,6 @@ def main(argv):
                            ('walked_bytes', sum(sizes.values())), ('unreadable_dirs', unreadable)], sizes)
     now = read_record(partial)
     earlier = [r for r in records(state) if r[0]['date'] < today]
-    rc = 0
     if earlier and now[0]['used_bytes'] - earlier[-1][0]['used_bytes'] >= THRESHOLD:
         prev = earlier[-1]
         report = os.path.join(root, 'queue', 'reports', 'usage_growth_%s.md' % today)
@@ -325,13 +348,13 @@ def main(argv):
         grown = now[0]['used_bytes'] - prev[0]['used_bytes']
         text = ('使用が %d 日分で %s GB 増えた(1 日あたり %s GB)。増やした置き場の紙は queue/reports/usage_growth_%s.md'
                 % (days, signed(grown), signed(grown / days), today))
-        sent = subprocess.run(['bash', os.path.join(root, 'scripts', 'inbox_write.sh'), 'karo', text, 'info', 'usage_daily'],
-                              capture_output=True, timeout=120)
-        if sent.returncode != 0:
-            print('usage_daily: 家老の inbox へ書けなかった(紙は %s)' % report)
-            rc = 1
+        mark = os.path.join(state, str(today))
+        if not os.path.exists(mark + '.sent'):
+            with open(mark + '.unsent.partial', 'w', encoding='utf-8') as f:
+                f.write(text + '\n')
+            os.replace(mark + '.unsent.partial', mark + '.unsent')  # 記録より先。間で落ちても知らせは残る
     os.replace(partial, final)
-    return rc
+    return send_pending(root, state)
 
 
 if __name__ == '__main__':

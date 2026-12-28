@@ -472,18 +472,28 @@ tick() {
 }
 
 # cmd_541: one usage record a day, and a paper when the disk grew by 10GB or more. Runs behind the loop (a walk takes
-# minutes). The script has its own flag (features.usage_daily, off = exits 0 at once) and removes nothing. Exit 3 =
-# another walk holds the lock: the stamp is cleared and a later tick tries again.
+# minutes). The script has its own flag (features.usage_daily, off = exits 0 at once) and removes nothing. Only exit 0
+# stamps the day. Any other end (a failed send, a crash, WSL going down mid-walk) is tried again the same day, 60 minutes
+# apart and at most 3 times (usage_daily_try: day, count, minute). Exit 3 = another walk holds the lock: not counted.
 usage_daily() {
     local today="$1" hm="$2" tool="${SCHEDULE_DAILY_USAGE:-$ROOT/scripts/usage_daily.py}"
     [ "$hm" -ge "$TARGET" ] || return 0
     [ "$(cat "$STATE/usage_daily_date" 2>/dev/null || true)" = "$today" ] && return 0
     [ -f "$tool" ] || return 0
-    printf '%s\n' "$today" > "$STATE/usage_daily_date"
+    local prev day="" n=0 at=0 now=$((hm / 100 * 60 + hm % 100))
+    prev="$(cat "$STATE/usage_daily_try" 2>/dev/null || true)"
+    read -r day n at <<< "$prev" || true
+    if [ "$day" = "$today" ]; then
+        [ "$n" -lt 3 ] && [ $((now - at)) -ge 60 ] || return 0
+    else
+        n=0
+    fi
+    printf '%s %s %s\n' "$today" $((n + 1)) "$now" > "$STATE/usage_daily_try"
     (
         rc=0
         timeout -k 30 3600 nice -n 19 ionice -c 3 python3 -I "$tool" --settings "$SETTINGS" >> "$LOG" 2>&1 || rc=$?
-        [ "$rc" -ne 3 ] || : > "$STATE/usage_daily_date"
+        [ "$rc" -ne 0 ] || printf '%s\n' "$today" > "$STATE/usage_daily_date"
+        [ "$rc" -ne 3 ] || printf '%s\n' "$prev" > "$STATE/usage_daily_try"
         log "usage-daily finished rc=$rc"
     ) 3>&- 8>&- 9>&- < /dev/null &
 }
