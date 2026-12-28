@@ -243,7 +243,9 @@ end_loop() {
     SCHEDULE_DAILY_NOW="2026-12-07 09:40" "$GUARD" --check
     [ "$(notices)" = "1" ]
     # the reader finally runs: the alert clears
+    end_loop      # the loop of 12-06 would write its older day back over the mark of the run below
     SCHEDULE_DAILY_NOW="2026-12-07 10:00" "$DAILY" --force
+    healthy_loop  # a loop on the same day: today is marked, so it does not run the reader again
     SCHEDULE_DAILY_NOW="2026-12-07 10:05" "$GUARD" --check
     [ ! -e "$SCHEDULE_DAILY_STATE/ALERT" ]
     end_loop
