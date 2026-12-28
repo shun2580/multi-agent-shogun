@@ -71,6 +71,7 @@ os.environ['TASK_GC_ROOT'] = ROOT
 os.environ['OUTCOMES_ROOT'] = ROOT
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import finished_copies_fix as fix  # noqa: E402
+import finished_copies_nohead as nohead  # noqa: E402
 import outcomes  # noqa: E402
 import task_gc  # noqa: E402
 
@@ -706,6 +707,9 @@ def judge_copy(records, path, rel, kind, keep, refs, mains, deadline=None):
     got = records.judge(rel)
     mapped = records.mapped(rel)[0] is not None
     why = mark_of(path, rel, kind, keep, mapped)
+    headless = why == nohead.WHY and kind == 'clone'     # HEAD の無い写しは nohead が中身で判じる
+    if headless:
+        why = ''
     if not why and got['ok'] and got['cut']:
         names = [rel.split('/')[0], os.path.basename(path)]
         if any(n in got['body'] for n in names):
@@ -720,8 +724,15 @@ def judge_copy(records, path, rel, kind, keep, refs, mains, deadline=None):
     if files is None:
         return dict(got, ok=False, reason=why), [], []
     try:
+        if headless:
+            more, patches = nohead.judge(path, mains[0], CRED, LOGDIR)
+            files = sorted(set(files) | set(more))
+            return dict(got, reason='%s。%s (commit も ref も無い)。本陣に無い file %d 本と一覧を _evidence/ へ移してから消す'
+                        % (got['reason'], nohead.MARK, len(more))), files, patches
         patches = fix.local_fixes(path, mains[0], mains[1], CRED, LOGDIR)
     except fix.Unreadable as e:
+        if headless:
+            return dict(got, ok=False, reason='判じられない: %s: %s: %s' % (nohead.MARK, e, nohead.WHY.split(': ', 1)[1])), [], []
         return dict(got, ok=False, reason='判じられない: 直しの案を見切れない: %s' % e), [], []
     except OSError as e:
         return dict(got, ok=False, reason='判じられない: 直しの案を見切れない: %s' % type(e).__name__), [], []
@@ -804,11 +815,15 @@ def plan(o):
             total = freed(sizes[r['rel']] for r in ok_rows)
             line = size_line(runs)
             first = len(runs) < GATE_RUNS
-            if ok_rows and (first or total > line):
+            # この形が初めて通る一覧は、回と量に依らず軍師の合格を通す
+            newform = (any(nohead.MARK in r['reason'] for r in ok_rows)
+                       and not os.path.isfile(os.path.join(LOGDIR, nohead.PASSED)))
+            if ok_rows and (first or newform or total > line):
                 got = find_pass({r[1] for r in state_rows()})
                 if not got:
                     mode = 'list'
                     why = ('軍師の合格の記しが無い (初めの %d 回・済 %d 回)' % (GATE_RUNS, len(runs)) if first else
+                           '%sを消す形が初めて。軍師の合格の記しが要る' % nohead.MARK if newform else
                            '1 回の量が線を超えた (%.2f GB > %.2f GB)。軍師の合格の記しが要る' % (total / GIB, line / GIB))
                 else:
                     mark, at, approved = got
@@ -1102,6 +1117,11 @@ def finish(o):
     if mode == 'apply':
         with open(STATE, 'a', encoding='utf-8') as f:
             f.write('%s\t%s\t%d\t%d\n' % (stamp, head.get('pass', '-') if gone else '-', len(gone), freed(gone)))
+        # この形の行は、記しが無い間は合格の一覧でしか消えない。初めの 1 回の記録を残す
+        passed = os.path.join(LOGDIR, nohead.PASSED)
+        if not os.path.isfile(passed) and any(row[6] == '消した' and nohead.MARK in row[7] for row in out_rows):
+            with open(passed, 'w', encoding='utf-8') as f:
+                f.write('%s\t%s\n' % (stamp, head.get('pass', '-')))
     if not failed and os.environ.get('FINISHED_COPIES_DAILY') == '1':
         with open(os.path.join(LOGDIR, 'last_ok'), 'w', encoding='utf-8') as f:
             f.write('%d\n' % time.time())

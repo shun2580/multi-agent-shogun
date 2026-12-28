@@ -205,6 +205,7 @@ scripts/seo_qc.sh
 !scripts/kept_copies.py
 !scripts/finished_copies.py
 !scripts/finished_copies_fix.py
+!scripts/finished_copies_nohead.py
 !scripts/outcomes.py
 !scripts/storage_notice.sh
 !scripts/tmp_clean.py

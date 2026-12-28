@@ -17,7 +17,7 @@ setup() {
   unset WORK_GC_ARCHIVE_DIR WORK_GC_SCRIPT WORK_GC_TIMEOUT WORK_GC_STAMP WORK_GC_TODAY FINISHED_COPIES_LEDGER FINISHED_COPIES_PLACES FINISHED_COPIES_BUDGET FINISHED_COPIES_KEEP
   unset FINISHED_COPIES_LINE_FLOOR
   mkdir -p "$R/scripts" "$R/config" "$R/queue/tasks" "$R/queue/reports" "$R/queue/archive/cmds" "$W" "$WORK_GC_SESSIONS_DIR"
-  for f in work_gc.sh work_gc_boot.sh finished_copies.py finished_copies_fix.py outcomes.py task_gc.py done.sh; do cp "$REPO/scripts/$f" "$R/scripts/"; done
+  for f in work_gc.sh work_gc_boot.sh finished_copies.py finished_copies_fix.py finished_copies_nohead.py outcomes.py task_gc.py done.sh; do cp "$REPO/scripts/$f" "$R/scripts/"; done
   printf '最終更新: 2026-01-01\n\n本文\n' >"$R/dashboard.md"
   printf 'commands:\n- id: cmd_%s\n  status: in_progress\n' "$N" >"$R/queue/shogun_to_karo.yaml"
   printf '# none\n' >"$R/config/finished_copies_keep.tsv"
@@ -552,6 +552,7 @@ reapply() { # patch dir, HEAD -> the HEAD patch, then the uncommitted one, in an
   finished ashigaru3
   git init -q --bare "$W/cmd${N}_ashigaru3/bare.git"
   git init -q "$W/cmd${N}_ashigaru3/broken"
+  printf '%040d\n' 1 >"$W/cmd${N}_ashigaru3/broken/.git/refs/heads/lost"
   list_and_approve
   log_line "cmd${N}_ashigaru1/tree" | grep -q '直しの案を見切れない: 写しの中に別の写し'
   log_line "cmd${N}_ashigaru2/tree" | grep -q '直しの案を見切れない'
@@ -1739,4 +1740,252 @@ PY
     "$REPO/scripts/work_gc.sh" "$REPO/scripts/work_gc_boot.sh"
   [ "$(wc -l <<<"$output")" -eq 1 ]
   [[ "$output" == *"'worktree', 'remove', '--force'"* ]]
+}
+
+# ── copies without a HEAD (finished_copies_nohead.py) ─────────────────────────
+# a copy with `git init` and no commit, written by hand: one file the source repository has, one it has not
+headless() { # seat [copy name] -> D
+  local t="subtask_$1"
+  D="$W/cmd${N}_$1/${2:-tree}"
+  mkdir -p "$D"
+  git -C "$D" init -q -b main
+  cp "$R/known.txt" "$D/known.txt"
+  report "$1" "$t"
+  verdict "$1" "$t"
+  row "$t" "$1" none "queue/reports/$1_report_$t.yaml"
+}
+known_root() {
+  echo 'held by the source repository' >"$R/known.txt"
+  git -C "$R" add known.txt
+  git -C "$R" commit -q -m known
+}
+three_runs_done() {
+  mkdir -p "$R/logs/finished_copies"
+  printf 'a\t-\t1\t10\nb\t-\t1\t10\nc\t-\t1\t10\n' >"$R/logs/finished_copies/state.tsv"
+}
+ev_of() { printf '%s\n' "$W/cmd${N}_${1:-ashigaru1}/_evidence"; }
+nh_list() { printf '%s\n' "$(ev_of "${1:-}")/fix/${2:-tree}/nohead_files.tsv"; }
+
+@test "no HEAD: files the source lacks and index-only content are moved, the rest is listed by path and sha" {
+  known_root
+  headless ashigaru1
+  printf 'only here\n' >"$D/only.txt"
+  printf '#!/bin/sh\n' >"$D/tool"; chmod +x "$D/tool"
+  ln -s known.txt "$D/alias"
+  printf 'staged only\n' >"$D/staged.txt"
+  git -C "$D" add staged.txt known.txt
+  printf 'changed after add\n' >"$D/staged.txt"
+  printf 'node_modules/\n' >"$D/.gitignore"
+  mkdir -p "$D/node_modules/p" "$D/.work/pr_size_test/run.ABC123"
+  echo dep >"$D/node_modules/p/i.js"
+  echo out >"$D/.work/pr_size_test/run.ABC123/out.log"
+  echo 'token=1' >"$D/.env"
+  want=$(sha256sum "$D/only.txt" | cut -d' ' -f1)
+  old "$D"
+  list_and_approve
+  log_line "cmd${N}_ashigaru1/tree" | grep -q 'HEAD の無い写し'
+  run gc --apply
+  [ "$status" -eq 0 ]
+  [ ! -e "$D" ]
+  [ "$(sha256sum "$(ev_of)/tree/only.txt" | cut -d' ' -f1)" = "$want" ]
+  grep -q "^$want	" "$(ev_of)/index.tsv"
+  [ -f "$(ev_of)/tree/tool" ] && [ -f "$(ev_of)/tree/staged.txt" ]
+  L=$(nh_list)
+  grep -qP "^main\t100644\t$(git -C "$R" rev-parse HEAD:known.txt)\tknown.txt$" "$L"
+  grep -qP "^link\t120000\t[0-9a-f]{40}\talias\tknown.txt$" "$L"
+  grep -qP "^index-moved\t100644\t[0-9a-f]{40}\tstaged.txt$" "$L"
+  grep -qP "^index-main\t100644\t[0-9a-f]{40}\tknown.txt$" "$L"
+  grep -qP "^test-output\t" "$L"
+  grep -qP "^dir\tnode_modules/\t1 files$" "$L"
+  grep -q '^credential-like names	1 files$' "$L"
+  [ ! -e "$(ev_of)/tree/.env" ] && ! grep -rq 'token=1' "$(ev_of)" || false
+  [ ! -e "$(ev_of)/tree/node_modules" ] && [ ! -e "$(ev_of)/tree/known.txt" ]
+  [ "$(cat "$(ev_of)"/fix/tree/blob_*)" = 'staged only' ]
+}
+
+@test "no HEAD: a commit, a ref, a reflog or stash, a worktree, packed refs, a hook or a strange .git entry keeps it" {
+  known_root
+  headless ashigaru1 commit
+  # a commit object that no ref points at
+  git -C "$D" commit-tree -m x "$(git -C "$D" mktree </dev/null)" >/dev/null
+  for n in ref log worktree packed hook odd merge detached; do headless ashigaru1 "$n"; done
+  printf '%040d\n' 1 >"$W/cmd${N}_ashigaru1/ref/.git/refs/heads/x"
+  mkdir -p "$W/cmd${N}_ashigaru1/log/.git/logs/refs"; echo x >"$W/cmd${N}_ashigaru1/log/.git/logs/refs/stash"
+  mkdir -p "$W/cmd${N}_ashigaru1/worktree/.git/worktrees/w"
+  printf '%040d refs/heads/x\n' 1 >"$W/cmd${N}_ashigaru1/packed/.git/packed-refs"
+  echo 'echo 1' >"$W/cmd${N}_ashigaru1/hook/.git/hooks/pre-commit"
+  echo x >"$W/cmd${N}_ashigaru1/odd/.git/notes-by-hand"
+  printf '%040d\n' 1 >"$W/cmd${N}_ashigaru1/merge/.git/MERGE_HEAD"
+  printf '%040d\n' 1 >"$W/cmd${N}_ashigaru1/detached/.git/HEAD"
+  old "$W/cmd${N}_ashigaru1"
+  run gc
+  [ "$status" -eq 0 ]
+  for n in commit ref log worktree packed hook odd merge detached; do
+    log_line "cmd${N}_ashigaru1/$n" | grep -q '残した' || { echo "$n"; false; }
+  done
+  log_line "cmd${N}_ashigaru1/commit" | grep -q 'commit か tag が在る'
+  log_line "cmd${N}_ashigaru1/ref" | grep -q 'ref か reflog'
+  log_line "cmd${N}_ashigaru1/log" | grep -q 'ref か reflog'
+  log_line "cmd${N}_ashigaru1/worktree" | grep -q 'worktrees'
+  log_line "cmd${N}_ashigaru1/packed" | grep -q 'packed-refs'
+  log_line "cmd${N}_ashigaru1/hook" | grep -q 'hook'
+  log_line "cmd${N}_ashigaru1/odd" | grep -q '見知らぬ物'
+  log_line "cmd${N}_ashigaru1/detached" | grep -q 'HEAD が commit'
+}
+
+@test "no HEAD: unlisted objects, content without a name, a nested copy, a big file or a secret dir keeps it" {
+  known_root
+  for n in unlisted junk packless loose nested big many secretdir secretidx conflict; do headless ashigaru1 "$n"; done
+  P="$W/cmd${N}_ashigaru1"
+  mkdir -p "$P/unlisted/.git/objects/ab"; echo x >"$P/unlisted/.git/objects/ab/tmp_obj_1"
+  echo x >"$P/junk/.git/objects/junk"
+  mkdir -p "$P/packless/.git/objects/pack"; echo x >"$P/packless/.git/objects/pack/pack-1.pack"
+  echo 'no name' | git -C "$P/loose" hash-object -w --stdin >/dev/null
+  git init -q "$P/nested/inner"
+  head -c 6000000 /dev/urandom >"$P/big/big.bin"
+  for i in $(seq 1 501); do echo "$i" >"$P/many/f$i"; done
+  mkdir -p "$P/secretdir/secrets"; echo x >"$P/secretdir/secrets/plain.txt"
+  mkdir -p "$P/secretidx/secrets"; echo only-in-index >"$P/secretidx/secrets/plain.txt"
+  git -C "$P/secretidx" add -f secrets/plain.txt
+  mv "$P/secretidx/secrets" "$BATS_TEST_TMPDIR/away"
+  blob=$(echo c | git -C "$P/conflict" hash-object -w --stdin)
+  printf '100644 %s 2\tc.txt\n' "$blob" | git -C "$P/conflict" update-index --index-info
+  old "$P"
+  run gc
+  [ "$status" -eq 0 ]
+  log_line "cmd${N}_ashigaru1/unlisted" | grep -q 'object を並べられない'
+  log_line "cmd${N}_ashigaru1/junk" | grep -q 'object を並べられない'
+  log_line "cmd${N}_ashigaru1/packless" | grep -q 'object を並べられない'
+  log_line "cmd${N}_ashigaru1/loose" | grep -q '名の分からぬ中身'
+  log_line "cmd${N}_ashigaru1/nested" | grep -q '別の写し'
+  log_line "cmd${N}_ashigaru1/big" | grep -q '多すぎるか大きい'
+  log_line "cmd${N}_ashigaru1/many" | grep -q '多すぎるか大きい'
+  log_line "cmd${N}_ashigaru1/secretdir" | grep -q '資格情報らしい名の dir'
+  log_line "cmd${N}_ashigaru1/secretidx" | grep -q '資格情報らしい名の dir'
+  log_line "cmd${N}_ashigaru1/conflict" | grep -q '衝突'
+  [ "$(grep -c '消す予定	' "$(log_of)")" -eq 0 ]
+}
+
+@test "no HEAD: a copy that lends its objects to a copy that stays is kept" {
+  known_root
+  headless ashigaru1
+  old "$D"
+  mkdir -p "$W/cmd${N}_ashigaru2/borrow/.git/objects/info"
+  git init -q "$W/cmd${N}_ashigaru2/borrow"
+  echo "$D/.git/objects" >"$W/cmd${N}_ashigaru2/borrow/.git/objects/info/alternates"
+  run gc
+  log_line "cmd${N}_ashigaru1/tree" | grep -q '借りている写し'
+}
+
+@test "no HEAD: the first list with this form needs the approval even after three runs, later ones do not" {
+  known_root
+  three_runs_done
+  headless ashigaru1
+  echo mine >"$D/only.txt"
+  old "$D"
+  run gc --apply
+  [ "$status" -eq 0 ]
+  [ -d "$D" ]
+  grep -q 'HEAD の無い写しを消す形が初めて' "$SENT"
+  [ ! -e "$R/logs/finished_copies/nohead_passed" ]
+  approve "$(log_of)"
+  run gc --apply
+  [ "$status" -eq 0 ]
+  [ ! -e "$D" ]
+  [ -f "$R/logs/finished_copies/nohead_passed" ]
+  headless ashigaru2
+  old "$D"
+  run gc --apply
+  [ "$status" -eq 0 ]
+  [ ! -e "$D" ]
+}
+
+@test "no HEAD: an approval of a list without this form does not open it" {
+  known_root
+  three_runs_done
+  headless ashigaru1
+  old "$D"
+  printf 'list: logs/finished_copies/old.tsv\n' >/dev/null
+  printf '# finished_copies mode=list listed_at=%s.000000\nx\tc\tt\tnone\te\t1\t消す予定\tr\n' "$(($(date +%s) + 100))" >"$R/logs/finished_copies/old.tsv"
+  approve "$R/logs/finished_copies/old.tsv"
+  run gc --apply
+  [ -d "$D" ]
+  [ ! -e "$R/logs/finished_copies/nohead_passed" ]
+}
+
+@test "no HEAD: a moved file whose sha256 does not match keeps the copy" {
+  known_root
+  headless ashigaru1
+  echo mine >"$D/only.txt"
+  old "$D"
+  list_and_approve
+  python3 -I - "$R/scripts/finished_copies.py" <<'PY'
+import sys
+p = sys.argv[1]
+s = open(p, encoding='utf-8').read()
+old = "            shutil.copyfile(src, tmp, follow_symlinks=False)\n"
+assert s.count(old) == 1
+open(p, 'w', encoding='utf-8').write(s.replace(old, old + "            open(tmp, 'ab').write(b'x')\n"))
+PY
+  run gc --apply
+  [ -f "$D/only.txt" ]
+}
+
+@test "no HEAD: under a dir with a credential-like name, only what the source tracks at that path lets the copy go" {
+  known_root
+  mkdir -p "$R/credential_fixtures"; echo fixture >"$R/credential_fixtures/a.txt"
+  git -C "$R" add credential_fixtures/a.txt
+  git -C "$R" commit -q -m fixtures
+  for n in same changed staged; do
+    headless ashigaru1 "$n"
+    mkdir -p "$D/credential_fixtures"; cp "$R/credential_fixtures/a.txt" "$D/credential_fixtures/a.txt"
+  done
+  P="$W/cmd${N}_ashigaru1"
+  echo other >"$P/changed/credential_fixtures/a.txt"
+  echo other >"$P/staged/credential_fixtures/a.txt"
+  git -C "$P/staged" add credential_fixtures/a.txt
+  cp "$R/credential_fixtures/a.txt" "$P/staged/credential_fixtures/a.txt"
+  old "$P"
+  run gc
+  [ "$status" -eq 0 ]
+  log_line "cmd${N}_ashigaru1/same" | grep -q '消す予定'
+  log_line "cmd${N}_ashigaru1/changed" | grep -q '資格情報らしい名の dir'
+  log_line "cmd${N}_ashigaru1/staged" | grep -q '資格情報らしい名の dir'
+}
+
+@test "no HEAD: a link in .git, an odd info entry, a half written pack, a filled submodule dir, a fifo or a strange name keeps it" {
+  known_root
+  for n in link info pack part fifo name; do headless ashigaru1 "$n"; done
+  P="$W/cmd${N}_ashigaru1"
+  ln -s config "$P/link/.git/description2"; mv "$P/link/.git/description2" "$P/link/.git/description"
+  echo '* -diff' >"$P/info/.git/info/attributes"
+  mkdir -p "$P/pack/.git/objects/pack"; echo x >"$P/pack/.git/objects/pack/tmp_pack_1"
+  printf '160000 %040d 0\tsub\n' 1 | git -C "$P/part" update-index --index-info
+  mkdir "$P/part/sub"; echo mine >"$P/part/sub/f"
+  mkfifo "$P/fifo/pipe"
+  echo x >"$P/name/$(printf 'a\tb')"
+  old "$P"
+  run gc
+  [ "$status" -eq 0 ]
+  log_line "cmd${N}_ashigaru1/link" | grep -q '.git の中に link が在る'
+  log_line "cmd${N}_ashigaru1/info" | grep -q 'info に見知らぬ物'
+  log_line "cmd${N}_ashigaru1/pack" | grep -q 'object を並べられない'
+  log_line "cmd${N}_ashigaru1/part" | grep -q '別の写し'
+  log_line "cmd${N}_ashigaru1/fifo" | grep -q 'file でも link でもない'
+  log_line "cmd${N}_ashigaru1/name" | grep -q '制御の字'
+  [ "$(grep -c '消す予定	' "$(log_of)")" -eq 0 ]
+}
+
+@test "no HEAD: a dependency dir that git does not ignore is moved like any other file" {
+  known_root
+  headless ashigaru1
+  mkdir -p "$D/vendor/p"
+  echo 'written by hand' >"$D/vendor/p/fix.go"
+  old "$D"
+  list_and_approve
+  run gc --apply
+  [ "$status" -eq 0 ]
+  [ ! -e "$D" ]
+  [ "$(cat "$(ev_of)/tree/vendor/p/fix.go")" = 'written by hand' ]
+  grep -qP "^moved\t100644\t[0-9a-f]{40}\tvendor/p/fix.go$" "$(nh_list)"
 }
