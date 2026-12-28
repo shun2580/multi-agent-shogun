@@ -39,6 +39,9 @@
       qa_decision: pass
       checked_by: gunshi
   消した物は logs/session_prune/deleted.tsv(刻・路・大きさ・更新の刻・sha256・D の固め物と sha256)に、消す前に書く。
+  片づけの走りは終わりに 1 行 `prune_end result=ok|held|failed reason=<訳> at=<刻>` を出す(見張りの証し)。ok = 済んだ
+  (消す物が 0 件・dry-run も)・held = 軍師の合格待ちか量の線で止めた・failed = 失敗(D が無いか読めない・D の写しが
+  読めないか元と違う・写しが失敗して片づけなかった)。3 時から 6 時の見送りと旗 off は、この行を出さない。
   3 時から 6 時(手元の時刻)は何もしない。1 回の時間の上限(既定 600 秒)で切り、残りは次の回。
 
 保管の形(置き場 = /mnt/d/archive/claude-projects):
@@ -1220,6 +1223,11 @@ def alert_prune_held(hold, files, size, listed, digest):
          % (why, files, size / 1024 ** 2))
 
 
+def prune_end(result, reason):
+    """片づけの走りの終わりの 1 行。見張り(config/cleanup_jobs.yaml の session_prune)がこの行だけを読む。"""
+    print("prune_end result=%s reason=%s at=%s" % (result, reason, stamp()))
+
+
 # -- 本体 --
 
 def verify_archive(name, known):
@@ -1384,10 +1392,15 @@ def prune(mode):
             alert_prune_damaged(damaged)
         if held:
             alert_prune_held(hold, len(final), sum(c.item.size for c in final), listed, digest)
+        if damaged:
+            prune_end("failed", "d_damaged")
+        else:
+            prune_end("held" if held else "ok", hold if held else "none")
         return 0
     except Exception as e:      # 想定外の誤りも片づけの失敗として知らせる(写しの失敗の知らせにしない)
         reason = str(e) if isinstance(e, Failed) else type(e).__name__
         print("prune result=failed reason=%s at=%s" % (reason, stamp()))
+        prune_end("failed", reason)
         alert_prune_failed(reason)
         return 1
 
@@ -1517,10 +1530,14 @@ def main(argv):
             alert_unreadable(bad_files, bad_dirs)
         if mode != "off" and rc == 0:
             rc = prune(mode)
+        elif mode != "off":
+            prune_end("failed", "copy_failed")
         return rc
     except Exception as e:  # 想定外の誤りも知らせる(traceback は file の名を含み得るので出さない)
         reason = str(e) if isinstance(e, Failed) else type(e).__name__
         print("result=failed reason=%s at=%s" % (reason, stamp()))
+        if mode != "off":
+            prune_end("failed", reason)     # 知らせより先に出す(知らせの中で落ちても行が残る)
         if argv == ["--prune"]:
             alert_prune_failed(reason)
         elif argv != ["--dry-run"] and not restoring:

@@ -651,3 +651,140 @@ EOF
     run python3 "$SCRIPT" --restore-check "proj-b/none.jsonl"
     [ "$status" -eq 1 ]
 }
+
+# ---- 見張りの欄(config/cleanup_jobs.yaml の session_prune)----------------------
+# 道具の本物の出力を日の log の形に貯め、本陣の台帳の欄と scripts/job_watch.py で読む。
+
+daily() {
+    mkdir -p "$T/root/logs/schedule_daily"
+    run python3 "$SCRIPT" --daily
+    printf '%s\n' "$output" >> "$T/root/logs/schedule_daily/schedule_daily.log"
+}
+# 1 回の走りの終わりの行は 1 つだけ
+ended() { [ "$(grep -c '^prune_end ' <<< "$output")" -eq 1 ] && grep -q "^prune_end result=$1 reason=$2 at=" <<< "$output"; }
+# jw <python の式>: 本陣の台帳の session_prune の欄を job にして、job_watch の中で式を打つ
+jw() {
+    JOB_WATCH_ROOT="$T/root" JOB_WATCH_CATALOG="$REPO/config/cleanup_jobs.yaml" \
+        JOB_WATCH_SETTINGS="$T/root/config/settings.yaml" python3 - "$REPO/scripts/job_watch.py" "$1" <<'PY'
+import datetime, importlib.util, sys, time
+spec = importlib.util.spec_from_file_location("jw", sys.argv[1]); jw = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(jw)
+jobs, bad = jw.load_catalog()
+assert not bad, bad
+job = [j for j in jobs if j["name"] == "session_prune"][0]
+def states():
+    return [s for _, s in jw.read_runs(job["evidence"], int(time.time()))]
+def kinds(day=None):
+    now = datetime.datetime.fromisoformat(day + "T10:00").timestamp() if day else time.time() + 10 * 86400
+    return [k for k, *_ in jw.judge_job(job, None, int(now))]
+print(eval(sys.argv[2]))
+PY
+}
+
+@test "見張りの欄: 値と、予定の日(一覧 12-31・on 01-04)の見方" {
+    [ "$(jw '[job[k] for k in ("flag","list_date","on_date","list_want","runs_in","every_hours","grace_hours","runner","owner","told_by_itself")]')" = \
+        "['session_prune', '2026-12-31', '2027-01-04', ['dry-run', 'on'], ['dry-run', 'on'], 24.0, 2.0, 'schedule-daily', '家老', True]" ]
+    flags on off
+    [ "$(jw 'kinds("2026-12-31")')" = "[]" ]
+    [ "$(jw 'kinds("2027-01-01")')" = "['a']" ]
+    flags on dry-run
+    [ "$(jw 'kinds("2027-01-04")')" = "[]" ]
+    [ "$(jw 'kinds("2027-01-05")')" = "['a']" ]
+    flags on on
+    [ "$(jw 'kinds("2027-01-05")')" = "[]" ]
+}
+
+@test "見張りの読み: 消す物が 0 件の回と dry-run の回は成功" {
+    mkdir -p "$T/dest"
+    flags off on
+    daily
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"planned_files=0"*"deleted_files=0"* ]]
+    ended ok none
+    copy
+    flags off dry-run
+    daily
+    [[ "$output" == *"hold=need_pass"* ]]
+    ended ok none
+    [ "$(jw 'states()')" = "['ok', 'ok']" ]
+}
+
+@test "見張りの読み: 軍師の合格待ちと量の線で止めた回は見送り(失敗にしない・知らせを重ねない)" {
+    copy
+    flags off on
+    daily
+    ended held need_pass
+    first_done
+    export SESSION_PRUNE_LINE_FLOOR=1
+    daily
+    ended held too_large
+    [ "$(jw 'states()')" = "['blocked', 'blocked']" ]
+    [ "$(jw 'kinds()')" = "[]" ]
+    all_there
+}
+
+@test "見張りの読み: 3〜6 時の回と旗 off の回は、走った回に数えない" {
+    copy
+    at_hour 4
+    flags off on
+    daily
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"reason=quiet_hours"* ]]
+    [[ "$output" != *prune_end* ]]
+    at_hour 12
+    flags on off
+    daily
+    [[ "$output" != *prune* ]]
+    [ "$(jw 'states()')" = "[]" ]
+}
+
+@test "見張りの読み: D が無い・読めない・D の写しが読めない・写しが失敗した回は失敗。知らせは道具が出す" {
+    flags off on
+    daily
+    [ "$status" -eq 1 ]
+    ended failed dest_not_mounted
+    [ "$(wc -l < "$T/notices")" -eq 1 ]
+    copy
+    chmod 000 "$T/dest"
+    daily
+    chmod 700 "$T/dest"
+    ended failed PermissionError
+    local a
+    a="$(archive_of_dest)"
+    chmod 000 "$a"
+    first_done
+    daily
+    chmod 600 "$a"
+    ended failed d_damaged
+    flags on on
+    export SESSION_ARCHIVE_MOUNT="$T/not-mounted"
+    daily
+    [ "$status" -eq 1 ]
+    ended failed copy_failed
+    [ "$(jw 'states()')" = "['fail', 'fail', 'fail', 'fail']" ]
+    # 見張りからは b も c も出さない(道具が知らせている)
+    [ "$(jw 'kinds()')" = "[]" ]
+    all_there
+}
+
+@test "見張りの読み: 片づけの途中の想定外の誤りも、終わりの行を 1 つ出す" {
+    copy
+    flags off on
+    printf 'x\n' > "$T/root/logs/session_prune"
+    daily
+    [ "$status" -eq 1 ]
+    ended failed FileExistsError
+    [ "$(jw 'states()')" = "['fail']" ]
+}
+
+@test "見張りの読み: 片づけに入る前の誤りでも、旗が入っていれば終わりの行を出す" {
+    copy
+    flags off on
+    mv "$T/root/logs/session_archive" "$T/session_archive.kept"
+    printf 'x\n' > "$T/root/logs/session_archive"
+    daily
+    [ "$status" -eq 1 ]
+    ended failed FileExistsError
+    [ "$(jw 'states()')" = "['fail']" ]
+    all_there
+}

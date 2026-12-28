@@ -117,6 +117,26 @@ jobs:
       kind: stamp
       path: logs/session_archive/last_ok
 
+  - name: session_prune
+    title: 会話の記録の古い元の片づけ
+    flag: session_prune          # 値は off|dry-run|on
+    list_date: 2026-12-31        # 家老が入れる
+    on_date: 2027-01-04          # 家老が入れる
+    list_want: [dry-run, on]
+    owner: 家老                  # 家老が入れる
+    runs_in: [dry-run, on]
+    every_hours: 24              # 家老が入れる
+    grace_hours: 2               # 家老が入れる
+    runner: schedule-daily
+    # 失敗と止めは道具が知らせる。走っていない事は、同じ回の先に走る写しの知らせ(--check-stale・26 時間)が受ける
+    told_by_itself: true
+    evidence:                    # 道具の終わりの 1 行(日の log)。見送り = 軍師の合格待ちと量の線
+      kind: log
+      path: logs/schedule_daily/schedule_daily.log
+      pattern: '^prune_end result=ok reason=\S+ at=(?P<time>\d{4}-\d\d-\d\d \d\d:\d\d:\d\d)$'
+      blocked_pattern: '^prune_end result=held reason=\S+ at=(?P<time>\d{4}-\d\d-\d\d \d\d:\d\d:\d\d)$'
+      fail_pattern: '^prune_end result=failed reason=\S+ at=(?P<time>\d{4}-\d\d-\d\d \d\d:\d\d:\d\d)$'
+
   - name: usage_daily
     title: 使った容量の毎日の記録
     flag: usage_daily
