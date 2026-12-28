@@ -1164,9 +1164,12 @@ image_dir() {
   chmod 600 "$R/config/released_refs.tsv"
 }
 
-@test "released: the table in the repo releases nothing until a row is added" {
-  run grep -c -v -e '^#' -e '^$' "$REPO/config/released_refs.tsv"
-  [ "$output" = 0 ]
+@test "released: every row of the table in the repo has a path in .work, a day and all five columns" {
+  run awk -F'\t' '/^#/ || /^$/ { next }
+    NF != 5 || $1 !~ /^\.work\/[^\/]+\/[^\/]/ || $2 !~ /^20[0-9][0-9]-[0-9][0-9]-[0-9][0-9]$/ || $3 == "" || $4 == "" || $5 == "" { print NR }' \
+    "$REPO/config/released_refs.tsv"
+  [ "$status" -eq 0 ]
+  [ -z "$output" ]
 }
 
 # ── names (refs) ──
