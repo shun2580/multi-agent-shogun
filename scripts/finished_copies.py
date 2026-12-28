@@ -295,7 +295,7 @@ class Records:
         if now_task:
             verdicts = (dict(verdicts[0], **{}), verdicts[1])
             verdicts[0][(seat, now_task)] = 'pass'
-        skip = set(self.verdicts[1])
+        skip = task_gc.gone_of(seat, self.verdicts)
         if seat == 'gunshi':
             why = task_gc.checking(num, self.verdicts)
             if why:

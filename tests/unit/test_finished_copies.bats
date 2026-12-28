@@ -1149,3 +1149,30 @@ PY
   ! has "cmd${N}_ashigaru1/tree" || false
   has "cmd${N}_ashigaru2/tree"
 }
+
+# supersedes is a bare number: two seats can hold the same one (the same functions task_gc.py uses)
+@test "supersedes of another seat's task with the same number does not drop this seat's need of a row" {
+  finished ashigaru1 subtask_ok
+  report ashigaru1 subtask_dup
+  verdict ashigaru1 subtask_dup
+  report ashigaru2 subtask_dup
+  printf 'worker_id: gunshi\nashigaru_worker_id: ashigaru2\nsupersedes: [subtask_dup]\n' >"$R/queue/reports/gunshi_report_sup.yaml"
+  run gc
+  [ "$status" -eq 0 ]
+  log_line "cmd${N}_ashigaru1/tree" | grep -q '行き先の記録が無い (subtask_dup)'
+  printf 'worker_id: gunshi\nashigaru_worker_id: ashigaru1\nsupersedes: [subtask_dup]\n' >"$R/queue/reports/gunshi_report_sup.yaml"
+  run gc
+  log_line "cmd${N}_ashigaru1/tree" | grep -q '消す予定'
+}
+
+@test "supersedes of the reviewer's own current task is still read" {
+  mkcopy "cmd${N}_gunshi/c"
+  printf 'x qc_1\n' >"$R/queue/reports/r.md"
+  row qc_1 gunshi none queue/reports/r.md
+  task gunshi done qc_x
+  run gc
+  log_line "cmd${N}_gunshi/c" | grep -q '行き先の記録が無い (qc_x)'
+  printf 'worker_id: gunshi\nsupersedes: [qc_x]\n' >"$R/queue/reports/gunshi_report_sup.yaml"
+  run gc
+  log_line "cmd${N}_gunshi/c" | grep -q '消す予定'
+}

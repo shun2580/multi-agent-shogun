@@ -986,3 +986,79 @@ kept_the_other() {
   [ ! -e "$W/a_repo" ]
   [ ! -e "$W/b_repo" ]
 }
+
+# ── verdicts are read by seat and task together ──
+sup() { # task_id [seats]
+  printf 'worker_id: gunshi\ntask_id: s\nparent_cmd: cmd_%s\n%ssupersedes: [%s]\n' "$C1" "${2:+ashigaru_worker_id: $2$'\n'}" "$1" \
+    >"$R/queue/reports/gunshi_report_sup.yaml"
+}
+pairs() { # file seats tasks decision
+  printf 'worker_id: gunshi\ntask_id: %s\nparent_cmd: cmd_%s\nashigaru_worker_id: [%s]\nashigaru_task_id: [%s]\nqa_decision: %s\n' \
+    "$1" "$C1" "$2" "$3" "$4" >"$R/queue/reports/gunshi_report_$1.yaml"
+}
+waits() { run gc waiting "$1" ${C1}; [ "$status" -eq 0 ] && [ "$output" = "$2" ]; }
+passed() { run gc waiting "$1" ${C1}; [ "$status" -eq 1 ]; }
+
+@test "supersedes of an id two seats hold takes out only the seat the report names" {
+  report ashigaru2 sub_d cmd_${C1}
+  report ashigaru6 sub_d cmd_${C1}
+  sup sub_d
+  waits ashigaru2 sub_d
+  waits ashigaru6 sub_d
+  sup sub_d ashigaru2
+  passed ashigaru2
+  waits ashigaru6 sub_d
+  waits gunshi 'ashigaru6 sub_d'     # the checker's place reads it by seat too
+  sup sub_d 'ashigaru2, ashigaru6'
+  waits ashigaru2 sub_d
+  waits ashigaru6 sub_d
+  sup sub_d ashigaru3
+  waits ashigaru2 sub_d
+  waits ashigaru6 sub_d
+}
+
+@test "supersedes: the current task holds an id too, and a sole holder needs no name in the report" {
+  report ashigaru2 sub_e cmd_${C1}
+  sup sub_e ashigaru3
+  passed ashigaru2
+  task ashigaru6 sub_e cmd_${C2} done
+  sup sub_e
+  waits ashigaru2 sub_e
+}
+
+@test "a pass naming two seats and two tasks passes only the pairs the ids decide" {
+  report ashigaru2 sub_g cmd_${C1}
+  report ashigaru6 sub_h cmd_${C1}
+  pairs two 'ashigaru2, ashigaru6' 'sub_g, sub_h' pass
+  passed ashigaru2
+  passed ashigaru6
+  run python3 -I -B -c 'import sys; sys.path.insert(0, sys.argv[1]); import task_gc; print(sorted(task_gc.verdicts()[0]))' "$R/scripts"
+  [ "$output" = "[('ashigaru2', 'sub_g'), ('ashigaru6', 'sub_h')]" ]
+  # an id both listed seats hold is decided for neither of them; the other pair still passes
+  report ashigaru2 sub_i cmd_${C1}
+  report ashigaru6 sub_i cmd_${C1}
+  report ashigaru6 sub_j cmd_${C1}
+  pairs shared 'ashigaru2, ashigaru6' 'sub_i, sub_j' pass
+  waits ashigaru2 sub_i
+  waits ashigaru6 sub_i
+  qc_report one ashigaru2 sub_i pass
+  passed ashigaru2
+  waits ashigaru6 sub_i
+}
+
+@test "two seats and one task, and a FAIL naming two of each, are read for every pair" {
+  report ashigaru2 sub_m cmd_${C1}
+  report ashigaru6 sub_m cmd_${C1}
+  pairs one 'ashigaru2, ashigaru6' sub_m pass
+  passed ashigaru2
+  passed ashigaru6
+  report ashigaru2 sub_n cmd_${C1}
+  report ashigaru6 sub_o cmd_${C1}
+  qc_report n ashigaru2 sub_n pass
+  qc_report o ashigaru6 sub_o pass
+  sleep_tick
+  pairs bad 'ashigaru2, ashigaru6' 'sub_m, sub_n, sub_o' fail
+  waits ashigaru2 sub_m
+  waits ashigaru6 sub_m
+}
+sleep_tick() { touch -d '-5 seconds' "$R"/queue/reports/gunshi_report_*.yaml; }

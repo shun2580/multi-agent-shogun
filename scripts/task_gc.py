@@ -17,6 +17,9 @@
 席のその cmd の task が assigned / in_progress の間は触れない。
 足軽の置き場は、その席のその cmd の報告 (と今の task) に、軍師の一番新しい判じが pass でない物が 1 つでも在れば残す。
 外すのは、後の task の redo_of、軍師の報告の supersedes: [<task_id>]、qc: none の task の 3 つだけ。
+判じは席と task の組で引く (同じ task_id を 2 つの席が持つ事が在る)。supersedes は、その番号の報告か今の task を持つ席が
+1 つならその席、2 つ以上ならその報告の ashigaru_worker_id に在る 1 席の物とし、決まらねば誰の物も外さぬ。合格の報告に席と
+task が 2 つ以上ずつ在る時は総当たりにせず、挙げた席の中でその番号を持つのが 1 席だけの組を合格にする (他は点検待ち)。
 qc: none は今の task の字で読み、席が次の task へ移った後の分は tick が控える (logs/task_gc/qc_none.tsv: 席・task_id・
 移った時の報告の刻)。控えは、判じが 1 つも無く、その後に報告が書き直されていない物だけに効く。同じ task_id が
 qc: none なしで配り直されれば捨てる。控える tick より先に次の task を配れば控えは残らない (置き場は残る側)。
@@ -130,16 +133,41 @@ def gunshi_reports():
     return sorted(out)
 
 
+def holders():
+    """{task_id: その番号の報告か今の task を持つ席}。"""
+    out = {}
+    for seat in ['ashigaru%d' % n for n in range(1, 8)] + ['gunshi']:
+        t = task_of(seat)
+        for tid in set(reports(seat)) | ({t['task_id']} if t and t['task_id'] else set()):
+            out.setdefault(tid, set()).add(seat)
+    return out
+
+
 def verdicts():
-    """({(席, task_id): いちばん新しい qa_decision}, 軍師が supersedes に挙げた task_id の集まり)。"""
+    """({(席, task_id): いちばん新しい qa_decision}, 軍師の supersedes で外す (席, task_id) の集まり)。"""
     best, gone = {}, set()
+    held = holders()
     for _, _, text in gunshi_reports():
-        gone.update(list_field(text, 'supersedes'))
+        seats = set(ids(field(text, 'ashigaru_worker_id')))
+        tids = set(ids(field(text, 'ashigaru_task_id')))
+        for tid in list_field(text, 'supersedes'):
+            who = held.get(tid, set())
+            if len(who) > 1:
+                who = who & seats
+            if len(who) == 1:
+                gone.update((seat, tid) for seat in who)
         decision = field(text, 'qa_decision').lower()
-        for seat in ids(field(text, 'ashigaru_worker_id')):
-            for tid in ids(field(text, 'ashigaru_task_id')):
-                best[(seat, tid)] = decision
+        paired = decision == 'pass' and len(seats) > 1 and len(tids) > 1
+        for seat in seats:
+            for tid in tids:
+                if not paired or held.get(tid, set()) & seats == {seat}:
+                    best[(seat, tid)] = decision
     return best, gone
+
+
+def gone_of(seat, judged):
+    """supersedes で外す、その席の task_id。"""
+    return {tid for s, tid in judged[1] if s == seat}
 
 
 def reports(seat, num=None):
@@ -256,11 +284,11 @@ def busy(seat, num):
 
 def waiting_qc(seat, num, judged):
     """その席のその cmd に、まだ点検が通っていない task。無ければ ''。"""
-    best, gone = judged
+    best = judged[0]
     done = reports(seat, num)
     t = task_of(seat)
     mine = t['task_id'] if t and cmd_num(t['parent_cmd']) == num else ''
-    skip = gone | redone(seat, done)
+    skip = gone_of(seat, judged) | redone(seat, done)
     if mine and t['qc'] == 'none':
         skip.add(mine)
     skip |= {tid for tid in qc_noted(seat, done) if (seat, tid) not in best}
@@ -273,11 +301,11 @@ def waiting_qc(seat, num, judged):
 def checking(num, judged):
     """軍師が点検の途中かも知れぬ: この cmd の、判じの無い報告が 24 時間の内に書かれている。"""
     limit = time.time() - IDLE_HOURS * 3600
-    best, gone = judged
+    best = judged[0]
     for n in range(1, 8):
         seat = 'ashigaru%d' % n
         done = reports(seat, num)
-        skip = gone | redone(seat, done)
+        skip = gone_of(seat, judged) | redone(seat, done)
         for tid, (at, _) in done.items():
             if at > limit and tid not in skip and (seat, tid) not in best:
                 return '%s %s' % (seat, tid)
