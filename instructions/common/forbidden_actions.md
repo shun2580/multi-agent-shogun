@@ -142,11 +142,15 @@ harness の scratchpad など作業木の外の一時の置き場は、片付け
 >
 > (b) `/tmp` の残り: `/tmp` の直下の `bats-run-*`・`go-build*`・`node-compile-cache`・`.<16桁>-<8桁>.so` の 4 つの名(紙 `queue/reports/cmd541_tmp_clean.md` の「消す」)で、3 日より古く、使っていない物だけ。消すのは道具だけ。軍師が合格にした一覧 1 回分で、消してはいけない物が無ければ、伺いなしで on にしてよい(1 回分は殿の決め 2026-12-28・factory287・守りを緩める向き)。在れば止めて殿に伺う。
 >
-> (c) 会話の記録の D への毎日の写し: 道具 `session_archive.py` が `D:\archive\claude-projects` の下へ書く事だけ。D ドライブの作業場所の外に触れない決まりの、この置き場への書きだけの例外でもある。元の記録は上書きしない・消さない。D の物は消さない。
+> (c) 会話の記録の D への毎日の写し: 道具 `session_archive.py` が `D:\archive\claude-projects` の下へ書く事だけ。D ドライブの作業場所の外に触れない決まりの、この置き場への書きだけの例外でもある。元の記録は上書きしない・消さない(「消さない」は、下の (c の足し) の範囲に限り替わる)。D の物は消さない。
 >
 > (a の足し・殿の決め 2026-12-28・factory288 の 3・守りを緩める向き) 片づけの道具(終わった作業の写しの片づけ= `scripts/work_gc.sh --finished` と `scripts/finished_copies.py`)だけは、変更を patch に書き出して中身を照らした後に限り、`git worktree remove --force` で写しを外してよい。今後の同じ条件の写しにも使ってよい。照らしが合わない物と、追われていない file を書き出せない物は外さない。終わった作業の写しの条件(作業の終わりと点検・行き先・24 時間・使用中・借りる写し・残す物)は今までどおり。陣の席が手で打つ `--force` の禁は変わらぬ。
 >
-> 変わらないもの: `rm -rf` の広い禁・`git worktree remove --force` の禁(殿の決め 2026-12-28・factory288 の 3 の、片づけの道具だけの例外は別に記す)・ほかの D002 と WSL2 の守り。登録の在る worktree を git が断ったら、残して数と訳を報告し、要るなら殿に伺う。今夜(2026-12-28 の夜)の紙(`queue/reports/cmd541_tonight.md`)と `scripts/windows` の 2 本は替えない(殿の決め factory281 の 6)。この縛りは 2026-12-28 の factory286 で解かれた(今夜の紙の固まりは打たない)。
+> (a の足し・殿の決め 2026-12-28・factory295 の ②・守りを緩める向き) 部品の形で git が断る写し 8 個(0.50GB): 中身を書き出して照らした後に、片づけの道具(`scripts/work_gc.sh --finished` と `scripts/finished_copies.py`)だけが `git worktree remove --force` で外してよい。条件は factory288 の 3 と同じ(照らしが合わない物と、追われていない file を書き出せない物は外さない。終わった作業の写しの条件も今までどおり。陣の席が手で打つ `--force` は禁のまま)。対象はこの 8 個だけで、今後の同じ形の写しには効かない。8 個= `cmd511_ashigaru5` の `wt`、`cmd513_ashigaru1` の `wt`、`cmd513_ashigaru3` の `wt` と `wt2`、`cmd513_ashigaru4` の `wt2` と `wt3`、`cmd513_ashigaru6` の `wt`、`cmd534_ashigaru7` の `wt-full`(本陣の `.work` の中・出典 `queue/reports/ashigaru6_report_subtask_541ek.yaml` の `list_on_real_data`)。
+>
+> (c の足し・殿の決め 2026-12-28・factory295 の ①・守りを緩める向き) 会話の記録の古い元: D へ写し、中身が同じだと確かめた物に限り、最後に変わってから 14 日たった元(`~/.claude/projects` の下)を、道具(`session_archive.py` の側)が消してよい。覚え書き(memory)は消さない。替わるのは (c) の元の記録を「消さない」字だけで、この足しの範囲に限る。「上書きしない」と「D の物は消さない」は変わらない。条件は次の全部: (i) 消す前に、`~/.claude/projects` を読む道具を全部洗い出し、14 日より古い記録が要る物が無い事を確かめる。在れば消さずに知らせる (ii) D の写しから 1 件を実際に戻し、元と中身が同じ事も確かめる (iii) 最初の 1 回は、消す一覧を軍師が点検してから行う。消すのは道具だけで、席が手で打つ消しは今までどおり禁。
+>
+> 変わらないもの: `rm -rf` の広い禁・`git worktree remove --force` の禁(殿の決め 2026-12-28・factory288 の 3 と factory295 の ② の、片づけの道具だけの例外は別に記す)・ほかの D002 と WSL2 の守り。登録の在る worktree を git が断ったら、残して数と訳を報告し、要るなら殿に伺う。今夜(2026-12-28 の夜)の紙(`queue/reports/cmd541_tonight.md`)と `scripts/windows` の 2 本は替えない(殿の決め factory281 の 6)。この縛りは 2026-12-28 の factory286 で解かれた(今夜の紙の固まりは打たない)。
 
 Docker の消し(殿の決め 2026-12-28・factory283・cmd_541)は道具だけ・名指しだけで、`docs/factory-design.md` の「作業で作ったコンテナ・volume・イメージと build cache の片づけ」の項の範囲だけ。`docker system prune`・`docker volume prune`・`docker image prune -a` は使わない(build cache だけは、7 日使っていない物と 5GB を超えた分という条件を付けた `builder prune` を使ってよい)。
 
