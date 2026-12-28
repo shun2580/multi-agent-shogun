@@ -1,15 +1,18 @@
 #!/usr/bin/env bash
 # Run inside Ubuntu by the unprivileged Windows helper task after a compaction.
 # usage: wsl_resume.sh verify | resume
-#   verify  check the disk and the tools, then write "ok <time>" or "ng <time> <why>"
+#   verify  check the disk and the tools, then write "ok <time> root_gb=<n>" or "ng <time> <why>"
+#           (root_gb is the size of / in GB, left out when it cannot be told)
 #   resume  the same check, start the fleet, and write "ok" only when the fleet is up
 # A failure is also appended to compact.FAILED, which the 'shogun' function shows in red.
+# After the answer, "storage_notice.sh compact" sends the phone notice about the run, once per event.
 set -u
 ROOT="${WSL_STATE_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 OUT="${WSL_RESUME_FILE:-/mnt/c/WSL/resume.txt}"
 MARK="${WSL_RESUME_MARK:-/mnt/c/WSL/compact.FAILED}"
 WAIT="${WSL_RESUME_WAIT:-60}"   # seconds to wait for every seat to be running
 AGENTS=9                        # panes of multiagent:agents (shutsujin_departure.sh)
+NOTICE="${WSL_RESUME_NOTICE:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/storage_notice.sh}"
 
 # "wsl.exe ... bash -lc" does not read ~/.bashrc, which is where the claude path comes from.
 export PATH="$HOME/.npm-global/bin:$HOME/.local/bin:$PATH"
@@ -18,10 +21,25 @@ export LANG="${LANG:-C.UTF-8}" TERM="${TERM:-xterm-256color}"
 # Written straight into the file: no other name may appear in C:\WSL.
 answer() { printf '%s\n' "$1" > "$OUT"; }
 
+# The notice never changes the answer or the exit code, and cannot hold the run for long.
+notify() {
+  [ -f "$NOTICE" ] || return 0
+  STORAGE_NOTICE_ROOT="$ROOT" timeout -k 10 90 bash "$NOTICE" compact </dev/null >/dev/null 2>&1 || true
+}
+
+# " root_gb=<n>": the size of / in whole GB, for the Windows side to see whether it grew back.
+root_gb() {
+  local size blocks
+  read -r size blocks < <(stat -f -c '%S %b' / 2>/dev/null)
+  case "${size:-x}${blocks:-x}" in *[!0-9]*) return 0 ;; esac
+  printf ' root_gb=%s' $((size * blocks / 1073741824))
+}
+
 fail() {
   answer "ng $(date +%s) $1" || echo "cannot write $OUT" >&2
   printf '%s fleet check failed: %s\n' "$(date +%Y-%m-%dT%H:%M:%S)" "$1" >> "$MARK" || echo "cannot write $MARK" >&2
   echo "failed: $1" >&2
+  notify
   exit 1
 }
 
@@ -59,7 +77,8 @@ why=$(check)
 [ -z "$why" ] || fail "$why"
 
 if [ "$1" = verify ]; then
-  answer "ok $(date +%s)" || { echo "cannot write $OUT" >&2; exit 1; }
+  answer "ok $(date +%s)$(root_gb)" || { echo "cannot write $OUT" >&2; exit 1; }
+  notify
   exit 0
 fi
 
@@ -76,6 +95,7 @@ end=$(($(date +%s) + WAIT))
 while why=$(fleet_problem); [ -n "$why" ] && [ "$(date +%s)" -lt "$end" ]; do sleep 5; done
 [ -z "$why" ] || fail "$why"
 
-answer "ok $(date +%s)" || { echo "cannot write $OUT" >&2; exit 1; }
+answer "ok $(date +%s)$(root_gb)" || { echo "cannot write $OUT" >&2; exit 1; }
+notify
 if [ -t 0 ]; then exec tmux attach-session -t shogun; fi
 exit 0

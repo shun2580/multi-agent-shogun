@@ -25,6 +25,7 @@ EOF
     chmod +x "$T/ntfy"
     export PATH="$BIN:$PATH"
     export STORAGE_NOTICE_ROOT="$R" STORAGE_NOTICE_WIN="$W" STORAGE_NOTICE_NTFY="$T/ntfy"
+    export STORAGE_NOTICE_ROOT_GB=251 STORAGE_NOTICE_ROOT_FREE="$(bytes 120)"   # 本物の / は読まない
     B="$R/dashboard.md"
     printf '# board\n最終更新: now\n\n## section\ntext\n' > "$B"
     cp "$B" "$T/board.orig"
@@ -33,7 +34,7 @@ EOF
     at 2026-01-20
     ubuntu 90
     docker_disk 14
-    inner 70
+    estimate 70 85   # 90GB の disk から 5GB 戻る見込み = 線より下
     cfree 400
     compacted 2026-01-19 2026-01-19
 }
@@ -44,7 +45,8 @@ bytes() { awk -v g="$1" 'BEGIN { printf "%.0f", g * 1073741824 }'; }
 ubuntu() { truncate -s "$(bytes "$1")" "$W/WSL/Ubuntu/ext4.vhdx"; }
 docker_disk() { truncate -s "$(bytes "$1")" "$W/Users/someone/AppData/Local/Docker/wsl/disk/docker_data.vhdx"; }
 # 見張り (wsl_state.sh) が書く wsl-state.txt の形。$2 は file の刻(古さは file の刻で見る)
-inner() { state_line "$(bytes "$1") 0 0" "${2:-}"; }
+inner() { state_line "$(bytes "$1") 0 0" "${2:-}"; }                       # 3 つの形 (見込みなし)
+estimate() { state_line "$(bytes "$1") 0 0 80 $(bytes "$2")" "${3:-}"; }   # 中の使用 GB・詰め直しの後 GB
 state_line() {
     printf '%s\n' "$1" > "$W/WSL/wsl-state.txt"
     # touch に日付の字を渡すと UTC と読む版があるゆえ、秒で渡す
@@ -67,12 +69,25 @@ not_red() { if red; then echo "red in: $output"; return 1; fi; }
 lacks() { if block | grep -q -- "$1"; then echo "in the block: $1"; return 1; fi; }
 lacks_in() { if grep -q -- "$1" "$2"; then echo "in $2: $1"; return 1; fi; }
 snapshot() { (cd "$T" && find root/.work win -printf '%p %s\n' | sort); }
+compact() { run bash "$SCRIPT" compact; [ "$status" -eq 0 ]; }
+# compact.log を Windows の形 (BOM・CRLF) で書く。$@=行
+winlog() { printf '\xef\xbb\xbf' > "$W/WSL/compact.log"; printf '%s\r\n' "$@" >> "$W/WSL/compact.log"; }
+result() { # $1=日と刻 $2=ok|skip|fail $3=訳 $4=前後の欄 (省けば実の形の例)
+    printf '%s RESULT %s reason=%s est=41.2 %s' "$1" "$2" "$3" \
+        "${4:-ubuntu=122.0/80.4 docker=21.2/20.9 cfree=426.7/468.6}"
+}
+mark() { # $1=file の刻 $2..=行
+    local when="$1"; shift
+    printf '\xef\xbb\xbf' > "$W/WSL/compact.FAILED"; printf '%s\r\n' "$@" >> "$W/WSL/compact.FAILED"
+    touch -d "@$(date -d "$when" +%s)" "$W/WSL/compact.FAILED"
+}
 
 @test "flag off: nothing is read, written or said, in both modes" {
     set_flag off
     : > "$W/WSL/compact.FAILED"
     cfree 1
-    for m in boot daily; do
+    winlog "$(result '2026-01-20 04:12:09' ok done)"
+    for m in boot daily compact; do
         run bash "$SCRIPT" "$m"
         [ "$status" -eq 0 ]
         [ -z "$output" ]
@@ -102,117 +117,123 @@ snapshot() { (cd "$T" && find root/.work win -printf '%p %s\n' | sort); }
 }
 
 @test "daily: one block under the last-update line, the same after a second run, the rest of the board untouched" {
-    ubuntu 110
+    docker_disk 31
     daily
     [ "$status" -eq 0 ]
     [ "$(blocks)" -eq 1 ]
     [ "$(sed -n 3p "$B")" = '<!-- STORAGE_NOTICE_START -->' ]
-    block | grep -q '^> - Ubuntu の仮想ディスクが上限 100GB を超えている(110.0GB)$'
+    block | grep -q '^> - Docker の仮想ディスクが上限 30GB を超えている(31.0GB)$'
     cp "$B" "$T/board.first"
     daily
     [ "$status" -eq 0 ]
     cmp "$B" "$T/board.first"
     [ "$(sed '/^<!-- STORAGE_NOTICE_START -->$/,/^<!-- STORAGE_NOTICE_END -->$/d' "$B")" = "$(cat "$T/board.orig")" ]
-    [ ! -e "$T/notices" ]
+    [ "$(notices)" -eq 1 ]     # Docker が線を越えた 1 通だけ
     [ ! -e "$T/called" ]
 }
 
-@test "over the limit but compacted lately: told, not red" {
-    ubuntu 250; inner 190; docker_disk 33
+@test "Ubuntu has no upper limit: a big disk with little to give back is not told as too big" {
+    ubuntu 250; estimate 200 245; docker_disk 33
+    compacted 2026-01-01 2026-01-19
     boot
-    [[ "$output" == *"Ubuntu の仮想ディスク 250.0GB"* ]]
+    [[ "$output" == *"Ubuntu の仮想ディスク 250.0GB("*"詰め直しの後の見込み 245.0GB・戻る見込み 5.0GB"* ]]
     not_red
     daily
-    block | grep -q '^> - Ubuntu の仮想ディスクが上限 100GB を超えている(250.0GB)$'
+    block | grep -q '^> - Ubuntu の仮想ディスクは 18 日縮んでいない$'
     block | grep -q '^> - Docker の仮想ディスクが上限 30GB を超えている(33.0GB)$'
+    lacks 'Ubuntu の仮想ディスクが上限'
     lacks '手が要る'
 }
 
-@test "over the limit, 7 days without compaction and a large gap: red" {
-    ubuntu 250; inner 190
+@test "10GB to give back and 7 days without compaction: red; 9.9GB or 6 days: not red" {
+    ubuntu 120; estimate 70 110
     compacted 2026-01-13 2026-01-19
     at 2026-01-20 23:40:00
     boot
     red
-    [[ "$output" == *"手が要る: Ubuntu の仮想ディスクが上限 100GB を超えたまま、7 日縮んでいない(250.0GB)"* ]]
-}
-
-@test "6 days without compaction: not red" {
-    ubuntu 250; inner 190
+    [[ "$output" == *"手が要る: Ubuntu の仮想ディスクは 10.0GB 戻る見込みのまま、7 日縮んでいない"* ]]
+    estimate 70 110.1 "2026-01-20 23:39:00"
+    boot
+    not_red
+    estimate 70 110 "2026-01-20 23:39:00"
     compacted 2026-01-14 2026-01-19
-    at 2026-01-20 23:40:00
     boot
     not_red
-}
-
-@test "over and stale, but the gap is small (compaction would give little back): not red" {
-    ubuntu 110; inner 85
-    compacted 2026-01-01 2026-01-19
-    boot
-    not_red
-    daily
-    block | grep -q '上限 100GB を超えている'
-}
-
-@test "the gap: 30GB is not red, 30.1GB is" {
-    ubuntu 120; inner 90
-    compacted 2026-01-01 2026-01-19
-    boot
-    not_red
-    ubuntu 120.1
+    compacted 2026-01-13 2026-01-19
+    printf '2026-01-20 01:55:46 skip: x\r\n' > "$W/WSL/compact.log"   # 縮めた行が無い
     boot
     red
 }
 
-@test "today's real figures (110.1GB disk, 112.5GB of used slots), weeks without compaction: told, not red" {
-    ubuntu 110.1; inner 112.5
+@test "three numbers (no estimate): told, never red" {
+    ubuntu 250; inner 70
     compacted 2026-01-01 2026-01-19
     boot
     not_red
-    [[ "$output" == *"中の使用(1MB の区切りで数えた) 112.5GB・差 -2.4GB"* ]]
+    [[ "$output" == *"中の使用(1MB の区切りで数えた) 70.0GB・詰め直しの見込みなし"* ]]
     daily
-    block | grep -q '^> - Ubuntu の仮想ディスクが上限 100GB を超えている(110.1GB)$'
+    block | grep -q '^> - Ubuntu の詰め直しの見込みが出ていない$'
+    block | grep -q '^> - Ubuntu の仮想ディスクは 18 日縮んでいない$'
     lacks '手が要る'
 }
 
-@test "the used figure is missing, odd, too small or older than 3 days: told, never red" {
+@test "the state line is read with three or five numbers, with BOM and CRLF too; anything else is unreadable" {
     ubuntu 250
     compacted 2026-01-01 2026-01-19
-    state_line "$(bytes 100) 0 0" "2026-01-17 12:00:01"   # 3 days less a second: still used
+    for line in "$(bytes 70) 0 0 80 $(bytes 90)" $'\xef\xbb\xbf'"$(bytes 70) 0 0 80 $(bytes 90)"$'\r'; do
+        state_line "$line"
+        boot
+        red
+        [[ "$output" == *"戻る見込み 160.0GB"* ]]
+    done
+    state_line $'\xef\xbb\xbf'"$(bytes 70) 0 0"$'\r'
+    boot
+    [[ "$output" == *"中の使用(1MB の区切りで数えた) 70.0GB・詰め直しの見込みなし"* ]]
+    for line in '' 'abc 0 0' '100 0' "$(bytes 70)" '1000 0 0' "$(bytes 70) 0 0 9" "$(bytes 70) 0 0 80 $(bytes 90) 7" \
+        "$(bytes 70) 0 0 x $(bytes 90)"; do
+        state_line "$line"
+        boot
+        not_red
+        [[ "$output" == *"中の使用 読めない・詰め直しの見込みなし"* ]] || { echo "line=$line: $output"; return 1; }
+    done
+    state_line "$(bytes 70) 0 0 80 0"   # 見込みの数が 1GB に満たぬ
+    boot
+    not_red
+    [[ "$output" == *"詰め直しの見込みなし"* ]]
+}
+
+@test "a state line older than 3 days is not used" {
+    ubuntu 250
+    compacted 2026-01-01 2026-01-19
+    estimate 70 90 "2026-01-17 12:00:01"   # 3 days less a second: still used
     boot
     red
-    state_line "$(bytes 100) 0 0" "2026-01-17 11:59:59"
+    estimate 70 90 "2026-01-17 11:59:59"
     boot
     not_red
     [[ "$output" == *"中の使用 3 日より古い"* ]]
     daily
     block | grep -q '^> - Ubuntu の中の使用(C:\\WSL\\wsl-state.txt)は3 日より古い$'
-    for line in '' 'abc 0 0' '100 0' "$(bytes 100)" '1000 0 0' "$(bytes 100) 0 0 9"; do
-        state_line "$line"
-        boot
-        not_red
-        [[ "$output" == *"中の使用 読めない"* ]]
-    done
     mv "$W/WSL/wsl-state.txt" "$W/WSL/wsl-state.gone"
     boot
     not_red
     [[ "$output" == *"中の使用 読めない"* ]]
 }
 
-@test "the last run gave back little: no red while the compaction tool stays away, red from 31 days" {
-    ubuntu 250; inner 100
-    compacted 2026-01-11 2026-01-19 "110 GB -> 100.1 GB"   # 8 full days, 9.9GB
+@test "after a small gain (under 5GB) the compaction side waits: no red until 31 days" {
+    ubuntu 250; estimate 70 90
+    compacted 2026-01-11 2026-01-19 "105 GB -> 100.1 GB"   # 8 full days, 4.9GB
     boot
     not_red
     daily
-    block | grep -q '^> - Ubuntu は前の縮めの戻りが 9.9GB と小さく、縮めの側は間を空けている$'
-    compacted 2025-12-20 2026-01-19 "110 GB -> 100.1 GB"   # 30 full days
+    block | grep -q '^> - Ubuntu は前の縮めの戻りが 4.9GB と小さく、縮めの側は間を空けている$'
+    compacted 2025-12-20 2026-01-19 "105 GB -> 100.1 GB"   # 30 full days
     boot
     not_red
-    compacted 2025-12-19 2026-01-19 "110 GB -> 100.1 GB"   # 31 full days
+    compacted 2025-12-19 2026-01-19 "105 GB -> 100.1 GB"   # 31 full days
     boot
     red
-    compacted 2026-01-11 2026-01-19 "110.1 GB -> 100.1 GB"   # 10.0GB is not little
+    compacted 2026-01-11 2026-01-19 "105.1 GB -> 100.1 GB"   # 5.0GB is not little
     boot
     red
 }
@@ -234,9 +255,8 @@ snapshot() { (cd "$T" && find root/.work win -printf '%p %s\n' | sort); }
     theirs() { sed -n "s/^\$$1 *= *\([0-9][0-9]*\).*/\1/p" "$ps"; }
     ours() { sed -n "s/^$1=\([0-9][0-9]*\).*/\1/p" "$SCRIPT"; }
     same() { [ -n "$1" ] && [ "$1" = "$2" ] || { echo "$3: notice=$1 compaction=$2"; return 1; }; }
-    same "$(ours LIMIT_UBUNTU_GB)" "$(limit wsl)" 'Ubuntu limit'
     same "$(ours LIMIT_DOCKER_GB)" "$(limit docker)" 'Docker limit'
-    same "$(ours GAP_GB)" "$(theirs MinReclaimGB)" 'gap'
+    same "$(ours START_GB)" "$(theirs MinReclaimGB)" 'start line'
     same "$(ours STATE_MAX_DAYS)" "$(theirs UsedMaxDays)" 'age of the used figure'
     same "$(ours SMALL_GAIN_GB)" "$(theirs SmallGainGB)" 'small gain'
     same "$(ours SMALL_STALE_DAYS_UBUNTU)" "$(( $(theirs SmallRetryDays) + 1 ))" 'wait after a small gain, Ubuntu'
@@ -274,12 +294,12 @@ snapshot() { (cd "$T" && find root/.work win -printf '%p %s\n' | sort); }
 }
 
 @test "the limit itself is not over; 0.1GB above it is" {
-    ubuntu 100; docker_disk 30
+    docker_disk 30
     daily
     lacks '超え'
-    ubuntu 100.1
+    docker_disk 30.1
     daily
-    block | grep -q 'Ubuntu の仮想ディスクが上限 100GB を超えている(100.1GB)'
+    block | grep -q 'Docker の仮想ディスクが上限 30GB を超えている(30.1GB)'
 }
 
 @test "a log with no compaction line says so" {
@@ -365,10 +385,10 @@ snapshot() { (cd "$T" && find root/.work win -printf '%p %s\n' | sort); }
 }
 
 @test "nothing left to tell: the block is taken off the board" {
-    ubuntu 110
+    docker_disk 31
     daily
     [ "$(blocks)" -eq 1 ]
-    ubuntu 90
+    docker_disk 14
     daily
     [ "$status" -eq 0 ]
     [ "$(blocks)" -eq 0 ]
@@ -550,4 +570,318 @@ three_lines() {
     [ "$(notices)" -eq 1 ]
     last_notice | grep -q '中の使用は 3.7GB'
     lacks 'Go の部品'
+}
+
+# ── 詰め直しの知らせ ─────────────────────────────────────────────────
+@test "a run that passed: one notice with the sizes and C free, once; unknown figures say so" {
+    winlog "$(result '2026-01-20 04:12:09' ok done)"
+    compact
+    [ "$(notices)" -eq 1 ]
+    three_lines
+    [ "$(last_notice | sed -n 1p)" = "済んだこと: 仮想ディスクの詰め直しが通りました。Ubuntu 122.0→80.4GB・Docker 21.2→20.9GB・C の空き 426.7→468.6GB。" ]
+    compact
+    daily
+    [ "$(notices)" -eq 1 ]
+    at 2026-01-21
+    winlog "$(result '2026-01-21 04:00:00' ok done 'ubuntu=122.0/80.4 docker=-/- cfree=426.7/- stage1=130 stage2=106')"
+    compact
+    [ "$(notices)" -eq 2 ]
+    last_notice | grep -q 'Ubuntu 122.0→80.4GB・Docker 分からない・C の空き 分からない'
+}
+
+@test "skip lines, broken lines and an old ok line are not told" {
+    winlog "$(result '2026-01-20 04:12:09' skip below-line)"
+    compact
+    winlog "2026-01-20 04:12:09 RESULT okay reason=done ubuntu=1.0/1.0" "x 2026-01-20 04:12:09 RESULT ok reason=done "
+    compact
+    winlog "$(result '2026-01-16 04:12:09' ok done)"   # 4 日前
+    compact
+    [ ! -e "$T/notices" ]
+    winlog "$(result '2026-01-17 04:12:09' ok done)"
+    compact
+    [ "$(notices)" -eq 1 ]
+}
+
+@test "only the last result counts: an ok followed by a failed check is one failure notice" {
+    winlog "$(result '2026-01-20 04:12:09' ok done)" "$(result '2026-01-20 04:13:00' fail check)"
+    compact
+    [ "$(notices)" -eq 1 ]
+    three_lines
+    last_notice | grep -q '詰め直しの失敗を見つけました(訳: 起こした後の確かめに落ちた)'
+}
+
+@test "a mark made after the ok line: no word of success, one of failure" {
+    winlog "$(result '2026-01-20 04:12:09' ok done)"
+    mark '2026-01-20 04:13:00' '2026-01-20 04:13:00 fleet check failed: cannot find claude'
+    compact
+    [ "$(notices)" -eq 1 ]
+    last_notice | grep -q '失敗を見つけました(訳: 印(C:\\WSL\\compact.FAILED)に書いてある)'
+}
+
+@test "an older mark that was left there does not hold back a later success" {
+    mark '2026-01-19 04:00:00' 'old'
+    winlog "$(result '2026-01-20 04:12:09' ok done)"
+    compact
+    [ "$(notices)" -eq 2 ]
+    last_notice | grep -q '詰め直しが通りました'
+}
+
+@test "one failure is told once, also when the mark grows that day; a later change is told again" {
+    mark '2026-01-20 04:00:00' 'first'
+    compact; compact; daily
+    [ "$(notices)" -eq 1 ]
+    mark '2026-01-20 04:05:00' 'first' 'second'
+    compact
+    [ "$(notices)" -eq 1 ]
+    at 2026-01-21; compact
+    [ "$(notices)" -eq 1 ]
+    mark '2026-01-21 04:00:00' 'first' 'second' 'third'
+    compact
+    [ "$(notices)" -eq 2 ]
+    mv "$W/WSL/compact.FAILED" "$W/WSL/compact.gone"
+    at 2026-01-22; compact
+    mark '2026-01-22 04:00:00' 'first' 'second' 'third'   # 消えた後の同じ中身は新しい事
+    compact
+    [ "$(notices)" -eq 3 ]
+}
+
+@test "the mark reads the same with or without BOM and CRLF" {
+    mark '2026-01-20 04:00:00' 'first' 'second'
+    compact
+    printf 'first\nsecond\n' > "$W/WSL/compact.FAILED"
+    at 2026-01-21; compact
+    [ "$(notices)" -eq 1 ]
+}
+
+@test "a failed result without a mark is told with its reason, also a reason not known here" {
+    winlog "$(result '2026-01-20 04:12:09' fail grow)"
+    compact; compact
+    [ "$(notices)" -eq 1 ]
+    last_notice | grep -q '訳: 広げ戻しに失敗した'
+    at 2026-01-21
+    winlog "$(result '2026-01-21 04:12:09' fail new-word)"
+    compact
+    [ "$(notices)" -eq 2 ]
+    last_notice | grep -q '訳: new-word'
+}
+
+@test "a result notice that could not be sent is sent the next time" {
+    echo 1 > "$T/ntfy_rc"
+    winlog "$(result '2026-01-20 04:12:09' ok done)"
+    compact
+    mark '2026-01-19 04:00:00' 'x'
+    compact
+    echo 0 > "$T/ntfy_rc"
+    : > "$T/notices"
+    compact
+    [ "$(notices)" -eq 2 ]
+    compact
+    [ "$(notices)" -eq 2 ]
+    grep -q 'notice could not be sent (compact ok)' "$S/daily.log"
+    grep -q 'notice could not be sent (compact failed)' "$S/daily.log"
+}
+
+@test "10GB to give back and no run for 7 days: told with the last reason, again 7 days later" {
+    ubuntu 120
+    for d in 20 21 22 23 24 25 26; do
+        at 2026-01-$d; estimate 70 100 "2026-01-$d 11:00:00"
+        winlog "$(result "2026-01-$d 04:00:00" skip in-use)"
+        daily
+    done
+    [ ! -e "$T/notices" ]
+    at 2026-01-27; estimate 70 100 "2026-01-27 11:00:00"; daily
+    [ "$(notices)" -eq 1 ]
+    three_lines
+    last_notice | grep -q '詰め直しが 7 日走れていないのを見つけました(戻る見込み 20.0GB・訳: 使っている人が居た)'
+    at 2026-01-28; estimate 70 100 "2026-01-28 11:00:00"; daily
+    [ "$(notices)" -eq 1 ]
+    at 2026-02-03; estimate 70 100 "2026-02-03 11:00:00"; daily
+    [ "$(notices)" -eq 2 ]
+}
+
+@test "the count of days starts again after a run, or when there is little to give back" {
+    ubuntu 120; estimate 70 100
+    daily
+    at 2026-01-26; estimate 70 100
+    winlog "$(result '2026-01-26 04:00:00' ok done)"; : > "$T/notices"
+    daily
+    at 2026-01-28; estimate 70 100; daily
+    lacks_in '走れていない' "$T/notices"
+    at 2026-02-04; estimate 70 115; daily
+    at 2026-02-05; estimate 70 100; daily
+    at 2026-02-11; estimate 70 100; daily
+    lacks_in '走れていない' "$T/notices"
+    at 2026-02-12; estimate 70 100; daily
+    grep -q '走れていない' "$T/notices"
+}
+
+@test "an ok run of the Docker disk alone does not start the count again" {
+    ubuntu 120; estimate 70 100
+    daily
+    at 2026-01-26; estimate 70 100
+    winlog "$(result '2026-01-26 04:00:00' ok done 'ubuntu=120.0/- docker=41.0/30.0 cfree=400.0/411.0')"
+    daily
+    at 2026-01-27; estimate 70 100; daily
+    grep -q '詰め直しが 7 日走れていない' "$T/notices"
+}
+
+@test "no estimate for 7 days is told too" {
+    for d in 20 27; do at 2026-01-$d; inner 70; daily; done
+    [ "$(notices)" -eq 1 ]
+    last_notice | grep -q '見込みが出ていない・訳: 走った記録が無い'
+}
+
+@test "a small / means it was not grown back: told every day, and red" {
+    export STORAGE_NOTICE_ROOT_GB=199 STORAGE_NOTICE_ROOT_FREE="$(bytes 12.5)"
+    winlog "$(result '2026-01-20 04:00:00' fail grow)"
+    boot
+    red
+    [[ "$output" == *"中の / が 199GB しかない(広げ戻しが済んでいない・空き 12.5GB)"* ]]
+    daily; daily
+    grep -c '中の / が 199GB のまま' "$T/notices" | grep -qx 1
+    at 2026-01-21; daily
+    grep -c '中の / が 199GB のまま' "$T/notices" | grep -qx 2
+    grep -q '空き 12.5GB・訳: 広げ戻しに失敗した' "$T/notices"
+    export STORAGE_NOTICE_ROOT_GB=200
+    : > "$T/notices"
+    at 2026-01-22; daily
+    boot
+    not_red
+    lacks_in '広げ戻しが済んでいない' "$T/notices"
+}
+
+@test "given up growing back: the failure is told the first night only, the small / every day" {
+    export STORAGE_NOTICE_ROOT_GB=88 STORAGE_NOTICE_ROOT_FREE="$(bytes 12.5)"
+    for d in 20 21 22; do
+        at 2026-01-$d
+        winlog "$(result "2026-01-$d 04:00:00" fail grow-stopped)"
+        compact; daily
+    done
+    grep -c '詰め直しの失敗を見つけました' "$T/notices" | grep -qx 1
+    grep -c '中の / が 88GB のまま' "$T/notices" | grep -qx 3
+    # 通った回の後にまた諦めたら、新しい事
+    at 2026-01-23; winlog "$(result '2026-01-23 04:00:00' ok done)"; compact
+    at 2026-01-24; winlog "$(result '2026-01-24 04:00:00' fail grow-stopped)"; compact
+    grep -c '詰め直しの失敗を見つけました' "$T/notices" | grep -qx 2
+}
+
+@test "reason=shrink: the stage is told only as far as the stage fields say" {
+    local d=20 fields want
+    for fields in 'stage1=- stage2=-|縮めの途中で失敗した' 'stage1=105 stage2=93|広げ戻しの途中で失敗した' \
+                  'stage1=80 stage2=-|縮めか広げ戻しの途中で失敗した' '|縮めか広げ戻しの途中で失敗した'; do
+        want="${fields#*|}"; fields="${fields%|*}"
+        at 2026-01-$d
+        mkdir -p "$S"; : > "$S/compact_failed.sent"   # 同じ訳は続けて送らないので、1 件ごとに控えを空にする
+        winlog "$(result "2026-01-$d 04:00:00" fail shrink "ubuntu=150.0/- docker=20.0/- cfree=600.0/- $fields")"
+        compact
+        last_notice | grep -qF "(訳: $want)"
+        d=$((d + 1))
+    done
+    [ "$(notices)" -eq 4 ]
+}
+
+@test "a disk that was not touched says so, not that its size is unknown" {
+    winlog "$(result '2026-01-20 04:12:09' ok done 'ubuntu=150.0/105.0 docker=20.0/- cfree=600.0/600.0')"
+    compact
+    last_notice | grep -q 'Ubuntu 150.0→105.0GB・Docker 触っていない・'
+    at 2026-01-21
+    winlog "$(result '2026-01-21 04:12:09' ok done 'ubuntu=105.0/- docker=40.0/28.0 cfree=600.0/-')"
+    compact
+    last_notice | grep -q 'Ubuntu 触っていない・Docker 40.0→28.0GB・C の空き 分からない'
+}
+
+@test "the new failure words are told in plain words" {
+    local d=20 pair want
+    for pair in 'selftest|試しが通らず、今夜は詰め直していない' 'size-unknown|大きさが読めず詰め直していない' \
+                'disk-busy|ディスクが時間内に空かず、途中でやめた'; do
+        want="${pair#*|}"
+        at 2026-01-$d
+        winlog "$(result "2026-01-$d 04:00:00" fail "${pair%|*}")"
+        compact
+        three_lines
+        last_notice | grep -qF "詰め直しの失敗を見つけました(訳: $want)"
+        d=$((d + 1))
+    done
+    [ "$(notices)" -eq 3 ]
+}
+
+@test "only ok done is told as passed: refused and unknown ok reasons are not" {
+    winlog "$(result '2026-01-20 04:12:09' ok refused)"
+    compact; compact
+    [ "$(notices)" -eq 1 ]
+    three_lines
+    last_notice | grep -q 'これ以上小さくできないと断られたのを見つけました(失敗ではありません)。Ubuntu 122.0→80.4GB'
+    at 2026-01-21
+    winlog "$(result '2026-01-21 04:12:09' ok new-word)"
+    compact
+    last_notice | grep -q '記録を見つけました(訳: new-word)'
+    lacks_in '通りました' "$T/notices"
+    [ "$(notices)" -eq 2 ]
+}
+
+
+@test "a failed self test that left its disk: the notice gives the one line to type later, others do not" {
+    winlog "$(result '2026-01-20 04:00:00' fail selftest)"
+    compact
+    lacks_in '試しが不合格と出た時' "$T/notices"
+    mkdir -p "$W/WSL/shrinktest"; : > "$W/WSL/shrinktest/ext4.vhdx"
+    at 2026-01-21; winlog "$(result '2026-01-21 04:00:00' fail selftest)"; compact
+    three_lines
+    last_notice | grep -qF '1 行(C:\WSL\lord_sheet.md の「試しが不合格と出た時」の行)を打っていただきます。今は打たなくてよいです。'
+    # 控えから戻す確かめの写しだけが残った形も、残り
+    mv "$W/WSL/shrinktest/ext4.vhdx" "$W/WSL/shrinktest/ext4.vhdx.before"
+    : > "$S/compact_failed.sent"
+    at 2026-01-23; winlog "$(result '2026-01-23 04:00:00' fail selftest)"; compact
+    last_notice | grep -q '試しが不合格と出た時'
+    mv "$W/WSL/shrinktest/ext4.vhdx.before" "$W/WSL/shrinktest/ext4.vhdx"
+    at 2026-01-24; winlog "$(result '2026-01-24 04:00:00' fail compact)"; compact
+    [ "$(notices)" -eq 4 ]
+    if last_notice | grep -q '試しが不合格と出た時'; then return 1; fi
+    [ -e "$W/WSL/shrinktest/ext4.vhdx" ]
+}
+
+@test "a night of the Docker disk alone, and a night without a target, are told in plain words" {
+    winlog "$(result '2026-01-20 04:00:00' ok compact-only 'ubuntu=150.0/- docker=40.0/28.0 cfree=600.0/600.0')"
+    compact
+    three_lines
+    last_notice | grep -q 'Ubuntu は詰め直さず、Docker の仮想ディスクだけを詰めました。Ubuntu 触っていない・Docker 40.0→28.0GB'
+    lacks_in '通りました' "$T/notices"
+    at 2026-01-21; winlog "$(result '2026-01-21 04:00:00' fail no-target)"; compact
+    last_notice | grep -q '訳: 詰め直しの目安が出せず詰め直していない'
+}
+
+
+
+@test "the same failure night after night: the first one, then one every 7 days" {
+    local seen=()
+    for d in 20 21 22 23 24 25 26 27; do
+        at 2026-01-$d
+        seen+=("$(result "2026-01-$d 04:00:00" fail selftest)")
+        winlog "${seen[@]}"
+        mark "2026-01-$d 04:00:00" "${seen[@]}"      # 本体は晩ごとに印へ書き足す
+        compact; daily
+        # 走らない晩の行が最後でも、同じ失敗を送り直さない
+        winlog "${seen[@]}" "$(result "2026-01-$d 05:30:00" skip cooldown)"
+        compact
+        [ "$d" != 26 ] || [ "$(grep -c '詰め直しの失敗を見つけました' "$T/notices")" -eq 1 ]
+    done
+    [ "$(grep -c '詰め直しの失敗を見つけました' "$T/notices")" -eq 2 ]
+    # 通った回の後の同じ失敗は、すぐ知らせる
+    at 2026-01-28; winlog "$(result '2026-01-28 04:30:00' ok done)"; compact
+    at 2026-01-29; winlog "$(result '2026-01-29 04:00:00' fail selftest)"; compact
+    [ "$(grep -c '詰め直しの失敗を見つけました' "$T/notices")" -eq 3 ]
+    # 行が古いまま (本体が走っていない) なら、7 日ごとには送らない
+    at 2026-02-08; compact
+    [ "$(grep -c '詰め直しの失敗を見つけました' "$T/notices")" -eq 3 ]
+}
+
+@test "another reason is told at once, and a failure after the leftover was taken away is new" {
+    mkdir -p "$W/WSL/shrinktest"; : > "$W/WSL/shrinktest/ext4.vhdx"
+    winlog "$(result '2026-01-20 04:00:00' fail selftest)"; compact
+    mv "$W/WSL/shrinktest/ext4.vhdx" "$W/WSL/shrinktest/gone"
+    at 2026-01-21; winlog "$(result '2026-01-21 04:00:00' fail selftest)"; compact
+    [ "$(notices)" -eq 2 ]
+    at 2026-01-22; winlog "$(result '2026-01-22 04:00:00' fail no-target)"; compact
+    at 2026-01-23; winlog "$(result '2026-01-23 04:00:00' fail no-target)"; compact
+    [ "$(notices)" -eq 3 ]
 }

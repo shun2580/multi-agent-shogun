@@ -1,5 +1,9 @@
 #!/usr/bin/env bash
-# Writes one line for the Windows side: "<used_bytes> <quiet_since> <written_at>".
+# Writes one line for the Windows side: "<used_bytes> <quiet_since> <written_at> <first_gb> <after_bytes>".
+# first_gb is the size in GB the shrink of / is first asked for (the Windows side goes up from what the tool
+# answers), after_bytes the size the virtual disk is expected to have after the shrink and the grow back to
+# GROW_GB (the high side). When the two cannot be told (or a shrink would not be safe), the line has the
+# first three only and nothing is stopped.
 # used_bytes is the size of the 1 MiB slots of / that hold at least one used block, not what df
 # calls used: a compact of the virtual disk cannot give back a slot with even one used block in it.
 # If it cannot be counted, nothing is written, so the Windows side sees a stale file and waits.
@@ -23,34 +27,69 @@ flag_on() {
   grep -Eq '^[[:space:]]+wsl_state_write:[[:space:]]*on([[:space:]]|#|$)' "$ROOT/config/settings.yaml" 2>/dev/null
 }
 
-# Prints the bytes of the 1 MiB slots of / that are not completely free; fails if that cannot be told.
+# The figures of the repack, in one place. GB is 1024 based.
+FIRST_RATIO=1.25     # size first asked for: contents x this. The tool refuses it if it is too small
+# AFTER_RATIO is the worst value of the trial runs (a run close to the real disk gave up to 1.26): high, so
+# that the fleet is not stopped for nothing, at the price of nights without a run. To be set from the first
+# real run (size after / U). Only this line changes; nothing has to be installed on Windows again.
+AFTER_RATIO=1.45     # size after the repack as a multiple of U below
+FIRST_MAX_GB=200     # above this there is not enough room to shrink safely: no estimate
+GROW_GB=256          # the virtual size after growing back
+INODE_BYTES=256      # one entry of the inode table
+INODES_PER_GB=65536  # 8192 inodes in each 128 MiB block group
+INODE_SPARE=1.2      # the shrunk file system keeps 20% more inodes than are used now
+
+# Prints "<used_bytes>" or "<used_bytes> <first_gb> <after_bytes>"; fails if the used slots cannot be told.
+# used_bytes is the size of the 1 MiB slots of / that are not completely free. The other two need the
+# inode counts too; without them only the first is printed.
+#   contents = used blocks - the inode tables of now
+#   first    = contents x FIRST_RATIO, at least what holds the used inodes
+#   U        = contents + the inode tables of a GROW_GB file system (4 GB)
+#   after    = U x AFTER_RATIO. An estimate from where the blocks are now is not mixed in: taking the
+#              smaller of the two told too little to give back on the real disk
 # mb_groups lists the free buddy chunks of each block group by order (2^0 .. 2^13 blocks); with 4 KiB
 # blocks an order 8 chunk or larger is a whole, aligned, free 1 MiB slot or several of them.
-used_bytes() {
-  local dev size blocks
+figures() {
+  local dev size blocks itotal ifree
   dev=$(awk '$2 == "/" && $3 == "ext4" { d = $1 } END { sub(/.*\//, "", d); print d }' "$MOUNTS" 2>/dev/null)
   [ -n "$dev" ] || return 1
-  read -r size blocks < <(stat -f -c '%S %b' / 2>/dev/null)
+  read -r size blocks itotal ifree < <(stat -f -c '%S %b %c %d' / 2>/dev/null)
   [ "${size:-}" = 4096 ] || return 1
   case "${blocks:-x}" in *[!0-9]*) return 1 ;; esac
-  awk -v blocks="$blocks" '
+  case "${itotal:-x}${ifree:-x}" in *[!0-9]*) itotal=0 ifree=0 ;; esac
+  awk -v blocks="$blocks" -v itotal="${itotal:-0}" -v ifree="${ifree:-0}" \
+      -v k="$FIRST_RATIO" -v after="$AFTER_RATIO" -v max="$FIRST_MAX_GB" \
+      -v grow="$GROW_GB" -v ibytes="$INODE_BYTES" -v ipg="$INODES_PER_GB" -v spare="$INODE_SPARE" '
+    function ceil(x) { return (x > int(x)) ? int(x) + 1 : int(x) }
     /^#group:/ { header = 1; next }
     /^#[0-9]+[ \t]*:/ {
       line = $0; sub(/^#/, "", line); split(line, p, /[:\[\]]/)
       if (p[1] + 0 != groups) bad = 1
       split(p[2], head, " "); n = split(p[3], c, " ")
-      sum = 0
-      for (k = 1; k <= n; k++) {
-        sum += c[k] * 2 ^ (k - 1)
-        if (k > 8) slots += c[k] * 2 ^ (k - 9)
+      sum = 0; free_slots = 0
+      for (i = 1; i <= n; i++) {
+        sum += c[i] * 2 ^ (i - 1)
+        if (i > 8) free_slots += c[i] * 2 ^ (i - 9)
       }
       if (n < 9 || sum != head[1]) bad = 1
+      total_used += 32768 - head[1]; total_slots += 128 - free_slots
       groups++
     }
     END {
       # every group of the file system must be there, else a cut off read looks nearly empty
       if (!header || bad || !groups || groups * 32768 < blocks) exit 1
-      printf "%.0f\n", (groups * 128 - slots) * 1048576
+      printf "%.0f", total_slots * 1048576
+      if (itotal + 0 > 0 && ifree + 0 <= itotal + 0) {
+        gib = 1073741824
+        data = total_used / 262144 - itotal * ibytes / gib      # 4 KiB blocks in a GB
+        first = ceil(data * k)
+        floor_gb = ceil((itotal - ifree) * spare / ipg)
+        if (floor_gb > first) first = floor_gb
+        # 8 block groups in a GB: a size not below the virtual size of now would grow the disk
+        if (data > 0 && first <= max && first < groups / 8)
+          printf " %d %.0f", first, (data + grow * ipg * ibytes / gib) * after * gib
+      }
+      printf "\n"
     }
   ' "$EXT4DIR/$dev/mb_groups" 2>/dev/null
 }
@@ -122,11 +161,14 @@ reasons() {
 }
 
 write_once() {
-  local t used since=0 prev_since prev_at why
+  local t figs used first est since=0 prev_since prev_at why
   flag_on || return 0
   t=$(now)
-  used=$(used_bytes) || return 1
+  figs=$(figures) || return 1
+  read -r used first est <<< "$figs"
   case "$used" in ''|*[!0-9]*) return 1 ;; esac
+  case "${first:-x}" in *[!0-9]*) first="" ;; esac
+  case "${est:-x}" in *[!0-9]*) first="" ;; esac
   why=$(reasons)
   if [ -z "$why" ]; then
     since=$t
@@ -140,12 +182,12 @@ write_once() {
   fi
   # Written straight into the file: no other name may appear in C:\WSL. A reader that catches it
   # empty or cut off finds no quiet period in it and takes it as "not quiet".
-  printf '%s %s %s\n' "$used" "$since" "$t" > "$OUT"
+  printf '%s %s %s%s\n' "$used" "$since" "$t" "${first:+ $first $est}" > "$OUT"
 }
 
 case "${1:-}" in
   --check)
-    why=$(reasons; used_bytes >/dev/null || echo "used space unreadable")
+    why=$(reasons; figures >/dev/null || echo "used space unreadable")
     if [ -z "$why" ]; then echo "quiet"; else printf 'not quiet: %s\n' "$why"; fi
     ;;
   --loop)
