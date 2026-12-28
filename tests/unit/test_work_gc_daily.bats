@@ -248,6 +248,9 @@ EOF
   [ "$status" -eq 0 ]
   has_dep cmd${C901}_ashigaru1
   grep -q '^cmd'"${C901}"'_ashigaru1/clone' "$R/queue/kept_copies.tsv"
+  # the day it is first listed it is not over yet, however old the directory is
+  [ ! -s "$SENT" ]
+  KEPT_COPIES_TODAY="$(date -d '+8 days' +%F)" KEPT_COPIES_ROOT="$R" python3 -I "$R/scripts/kept_copies.py" notify
   grep -q 'cmd'"${C901}"'_ashigaru1/clone' "$SENT"
 }
 

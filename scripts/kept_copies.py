@@ -23,6 +23,10 @@ _keep で残す) → (3) 知らせて 7 日なお残れば、その旨を添え�
 
 同じ路の add は書き直し。載せた日と延ばした期限は前の物を保つ (日の走りが毎日 add しても期限は延びない)。
 消えた物は notify が台帳から外す。
+scan が足す行の載せた日は、その走りの日 (前から在る物も、期限はそこから数える)。写しの元の刻 (dir の更新の刻) は訳の頭に
+「元の刻 YYYY-MM-DD」と残し、期限が同じ物の中の古い順に使う。写し取った時に古い刻を保った物が、初日から期限超えにならない。
+知らせの文は、期限を過ぎた物が SHOW 件を越えたら置き場(.work の直下の dir)ごとにまとめる。一覧の頭にも置き場ごとの件数を書く。
+台帳の外の物も、その中か .keep・.trials の直下に _keep が在れば数えない。
 
 環境変数 (試験の差替口): KEPT_COPIES_ROOT (既定=この script の repo)・KEPT_COPIES_TODAY (YYYY-MM-DD)・
 KEPT_COPIES_SEND (知らせの command。文を $1 で受ける。既定=bash scripts/inbox_write.sh karo …)。
@@ -51,6 +55,7 @@ REPEAT_DAYS = 7        # 同じ中身はこの日数に 1 度
 OUTSIDE = ('.keep', '.trials')  # 台帳の外の置き場 (.work の外)。直下の名だけを見る
 OUTSIDE_DAYS = 30
 SHOW = 5               # 文に名を出す数
+BORN = re.compile(r'台帳に無かった置き去り\(元の刻 ([0-9]{4}-[0-9]{2}-[0-9]{2})\)')
 
 
 class Usage(Exception):
@@ -129,6 +134,12 @@ def due(row):
     return date_of(row['until']) or date_of(row['added']) + datetime.timedelta(days=DAYS[row['kind']])
 
 
+def born(row):
+    """写しの元の刻。scan が訳の頭に残した日。無ければ載せた日。"""
+    m = BORN.match(row['reason'])
+    return (date_of(m.group(1)) if m else None) or date_of(row['added'])
+
+
 def marked_keep(path):
     """置き場かその親 (.work の下) に _keep が在る。"""
     parts = path.split('/')
@@ -156,12 +167,12 @@ def stage(row, now):
     return 2 if told and (now - told).days >= STAGE2_DAYS else 1
 
 
-def add(rows, path, seat, cmd, task, kind, reason, added=None):
+def add(rows, path, seat, cmd, task, kind, reason):
     old = next((r for r in rows if r['path'] == path), None)
     if old:
         rows.remove(old)
     rows.append({'path': path, 'seat': seat, 'cmd': cmd, 'task': task, 'kind': kind, 'reason': reason,
-                 'added': old['added'] if old else (added or today()).isoformat(),
+                 'added': old['added'] if old else today().isoformat(),
                  'until': old['until'] if old else '', 'told': old['told'] if old else ''})
 
 
@@ -221,7 +232,7 @@ def cmd_list(a):
     with locked():
         rows, bad = load()
     now = today()
-    for r in sorted(rows, key=lambda r: (due(r), r['path'])):
+    for r in sorted(rows, key=lambda r: (due(r), born(r), r['path'])):
         if not a.expired or stage(r, now):
             print(line_of(r, now))
     if bad:
@@ -251,7 +262,7 @@ def cmd_scan(a):
     for rel, kind, why in kept_in_tsv(a.tsv):
         try:
             path = rel_path(rel)
-            # 前からの物は、置き場の dir の刻を載せた日の代わりにする (中の刻を全部は見ない)
+            # 写しの元の刻は置き場の dir の刻 (中の刻を全部は見ない)。載せた日には使わず、訳に残す
             seen = datetime.date.fromtimestamp(os.lstat(os.path.join(WORK, path)).st_mtime)
         except (Usage, OSError):
             continue
@@ -265,12 +276,24 @@ def cmd_scan(a):
                 continue
             m = re.match(r'cmd([0-9]+)(?:_(ashigaru[1-7]|gunshi))?', path)
             add(rows, path, (m and m.group(2)) or '-', 'cmd_' + m.group(1) if m else '-', '-', kind,
-                one_line('台帳に無かった置き去り: ' + why), added=seen)
+                one_line('台帳に無かった置き去り(元の刻 %s): %s' % (seen.isoformat(), why)))
             known.add(path)
             new += 1
         if new:
             save(rows, bad)
     print('kept_copies: 台帳に無かった %d 件を載せた' % new)
+
+
+def by_place(old, now):
+    """期限を過ぎた行を置き場ごとに。[(置き場, 件数, いちばん長い超過の日数, 席, 元の刻の最古)]・超過の長い順。"""
+    places = {}
+    for _, r in old:   # old は期限の古い順 (同じ期限は元の刻の古い順)
+        name = r['path'].split('/')[0]
+        if name not in places:
+            places[name] = [name, 0, (now - due(r)).days, r['seat'], born(r)]
+        places[name][1] += 1
+        places[name][4] = min(places[name][4], born(r))
+    return list(places.values())
 
 
 def outside_old(now):
@@ -281,7 +304,11 @@ def outside_old(now):
             names = sorted(os.listdir(os.path.join(ROOT, top)))
         except OSError:
             continue
+        if os.path.lexists(os.path.join(ROOT, top, '_keep')):
+            continue
         for n in names:
+            if os.path.lexists(os.path.join(ROOT, top, n, '_keep')):
+                continue
             day = None
             m = re.search(r'-(20[0-9]{2})([0-9]{2})([0-9]{2})', n)
             if m:
@@ -321,11 +348,14 @@ def cmd_notify(a):
         if len(left) != len(rows):
             save(left, bad)
     old = [(stage(r, now), r) for r in left]
-    old = sorted([(s, r) for s, r in old if s], key=lambda x: (due(x[1]), x[1]['path']))
+    old = sorted([(s, r) for s, r in old if s], key=lambda x: (due(x[1]), born(x[1]), x[1]['path']))
     outside = outside_old(now)
+    places = by_place(old, now)
 
     with open(os.path.join(LOGDIR, 'expired.txt'), 'w', encoding='utf-8', errors='surrogateescape') as f:
         f.write('置き去りの一覧 %s (期限を過ぎた物。路は .work から)\n' % now.isoformat())
+        for name, n, days, seat, first in places:
+            f.write('# 置き場 %s\t%d 件\t超過 最長 %d 日\t%s\t元の刻 最古 %s\n' % (name, n, days, seat, first.isoformat()))
         for _, r in old:
             f.write(line_of(r, now) + '\n')
         for n in outside:
@@ -349,14 +379,17 @@ def cmd_notify(a):
         return 0
 
     stale = sum(1 for s, _ in old if s == 2)
-    text = '置き去りの一覧: 期限を過ぎた写し %d 件(うち知らせて %d 日超 %d 件)・台帳の外の古い控えと試し %d 件。' % (
-        len(old), STAGE2_DAYS, stale, len(outside))
-    if old:
-        text += '古い順: ' + '、'.join('%s(%s・超過 %d 日)' % (r['path'], r['seat'], (now - due(r)).days)
-                                    for _, r in old[:SHOW])
-        if len(old) > SHOW:
-            text += ' ほか %d 件' % (len(old) - SHOW)
+    text = '置き去りの一覧: 期限を過ぎた写し %d 件・置き場 %d か所(うち知らせて %d 日超 %d 件)・台帳の外の古い控えと試し %d 件。' % (
+        len(old), len(places), STAGE2_DAYS, stale, len(outside))
+    if len(old) > SHOW:
+        text += '古い順の置き場: ' + '、'.join('%s(%s・%d 件・超過 %d 日)' % (name, seat, n, days)
+                                          for name, n, days, seat, _ in places[:SHOW])
+        if len(places) > SHOW:
+            text += ' ほか %d か所' % (len(places) - SHOW)
         text += '。'
+    elif old:
+        text += '古い順: ' + '、'.join('%s(%s・超過 %d 日)' % (r['path'], r['seat'], (now - due(r)).days)
+                                    for _, r in old) + '。'
     if bad:
         text += '台帳に読めない行が %d 在る。' % len(bad)
     text += ('持ち主の席か家老が決める: 延ばす(kept_copies.py extend)・プッシュか控えの後は日の片づけに任せる・'

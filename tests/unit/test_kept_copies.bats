@@ -207,6 +207,35 @@ sent_count() { if [ -f "$SENT" ]; then wc -l <"$SENT"; else echo 0; fi; }
   ! grep -q '.trials/new' "$R/logs/kept_copies/expired.txt" || false
 }
 
+@test "notify: many copies are told as places with their counts, not one by one" {
+  local i
+  for i in 1 2 3 4 5 6; do mkdir -p "$W/cmd900_ashigaru1/n$i"; addc "cmd900_ashigaru1/n$i"; done
+  addc cmd901_gunshi/e
+  at 2026-03-09
+  kc notify
+  [ "$(sent_count)" = 1 ]
+  grep -q '期限を過ぎた写し 7 件・置き場 2 か所' "$SENT"
+  grep -q 'cmd900_ashigaru1(ashigaru1・6 件・超過 1 日)' "$SENT"
+  grep -q 'cmd901_gunshi(ashigaru1・1 件' "$SENT"
+  ! grep -q 'cmd900_ashigaru1/n1' "$SENT" || false
+  grep -q '^# 置き場 cmd900_ashigaru1'$'\t''6 件' "$R/logs/kept_copies/expired.txt"
+  grep -q '^cmd900_ashigaru1/n1'$'\t' "$R/logs/kept_copies/expired.txt"
+}
+
+@test "old backups and trials with _keep are not told" {
+  mkdir -p "$R/.keep/wsl-20260101" "$R/.keep/wsl-20260102" "$R/.trials/old"
+  : >"$R/.keep/wsl-20260101/_keep"
+  touch -d '2026-01-01' "$R/.trials/old"
+  kc notify
+  grep -q '台帳の外の古い控えと試し 2 件' "$SENT"
+  ! grep -q '^.keep/wsl-20260101' "$R/logs/kept_copies/expired.txt" || false
+  : >"$R/.trials/_keep"
+  at 2026-03-02
+  kc notify
+  ! grep -q '^.trials/' "$R/logs/kept_copies/expired.txt" || false
+  grep -q '^.keep/wsl-20260102' "$R/logs/kept_copies/expired.txt"
+}
+
 @test "names that a shell could read as a command do not reach the message" {
   mkdir -p "$W/cmd900_ashigaru1/x\`id\`\$y\\z"
   addc "cmd900_ashigaru1/x\`id\`\$y\\z"
@@ -250,13 +279,46 @@ sent_count() { if [ -f "$SENT" ]; then wc -l <"$SENT"; else echo 0; fi; }
   [ "$(col cmd902_ashigaru2/clone 2)" = ashigaru2 ]
   [ "$(col cmd902_ashigaru2/clone 3)" = cmd_902 ]
   [ "$(col cmd902_ashigaru2/clone 5)" = clone ]
-  [ "$(col cmd902_ashigaru2/clone 7)" = 2026-02-01 ]
+  [ "$(col cmd902_ashigaru2/clone 7)" = 2026-03-01 ]
+  [[ "$(col cmd902_ashigaru2/clone 6)" == '台帳に無かった置き去り(元の刻 2026-02-01): '* ]]
   [ "$(col cmd902_ashigaru2/wt 5)" = worktree ]
   [ "$(col old 2)" = - ]
   [ "$(col cmd900_ashigaru1/c 6)" = "unpushed commit" ]
   [ -z "$(col cmd901_gunshi/e 1)" ]
+  at 2026-03-09
   run kc list --expired
   [[ "$output" == *cmd902_ashigaru2/clone* ]]
+}
+
+@test "scan: an old directory time is kept in the reason, the deadline counts from the run, older copies first" {
+  mkdir -p "$W/cmd902_ashigaru2/a_new" "$W/cmd902_ashigaru2/z_old" "$W/cmd903_ashigaru3/m"
+  touch -d '2026-02-20' "$W/cmd902_ashigaru2/a_new" "$W/cmd903_ashigaru3/m"
+  touch -d '2025-10-01' "$W/cmd902_ashigaru2/z_old"
+  local base n
+  base="$(realpath "$W")"
+  for n in cmd902_ashigaru2/a_new cmd902_ashigaru2/z_old cmd903_ashigaru3/m; do
+    printf '%s\t10\t残した(内)\tgit の clone を残す: 変更\n' "$base/$n"
+  done >"$R/t.tsv"
+  kc scan --tsv "$R/t.tsv"
+  [ "$(col cmd902_ashigaru2/z_old 7)" = 2026-03-01 ]
+  # a row a task wrote is over earlier than the scanned ones: it comes first but is not the oldest copy of the place
+  mkdir -p "$W/cmd902_ashigaru2/t"
+  addc cmd902_ashigaru2/t tmp
+  kc notify
+  [ "$(sent_count)" = 0 ]
+  at 2026-03-08
+  run kc list --expired
+  [[ "$output" != *a_new* && "$output" != *z_old* ]]
+  at 2026-03-09
+  kc scan --tsv "$R/t.tsv"
+  kc notify
+  [ "$(sent_count)" = 1 ]
+  ! grep -q '超過 [0-9][0-9]' "$SENT" || false
+  run kc list --expired
+  [[ "${lines[0]}" == cmd902_ashigaru2/t$'\t'* ]]
+  [[ "${lines[1]}" == cmd902_ashigaru2/z_old$'\t'* ]]
+  [[ "${lines[2]}" == cmd902_ashigaru2/a_new$'\t'* ]]
+  grep -q '^# 置き場 cmd902_ashigaru2'$'\t''3 件.*元の刻 最古 2025-10-01$' "$R/logs/kept_copies/expired.txt"
 }
 
 @test "no command removes or changes anything in .work, .keep or .trials" {
