@@ -60,7 +60,9 @@ if [ "$DRY_RUN" -eq 1 ]; then
     exit 0
 fi
 
+# cmd_541: 時間の上限。網が詰まっても呼び手の待ちの上限より先に返る(時間切れは curl の終了 28 で下の失敗になる)。
 HTTP_STATUS=$(curl -s -o /dev/null -w "%{http_code}" \
+    --connect-timeout 5 --max-time 10 \
     "${AUTH_ARGS[@]}" \
     -H "Tags: outbound" \
     -d "$1" \

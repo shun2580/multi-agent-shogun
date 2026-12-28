@@ -22,6 +22,10 @@
 # T-NTFY-012: ダミーtopicが通知先URLに使われる(curlスタブで検証)・ntfy.logにtopic値は出ない
 # T-NTFY-013: 余計な式を含む secrets.env を実行しない(sourceでなくパース)
 # T-NTFY-014: settings.yaml の ntfy_topic は読まれない(旧方式への fallback なし)
+#
+# cmd_541: 送りの時間の上限。
+# T-NTFY-015: curl につなぎの上限と全体の上限が付く
+# T-NTFY-016: 時間切れ(curl の終了 28) → exit 1 + stderr + ntfy.log に FAIL記録
 
 setup_file() {
     export PROJECT_ROOT="$(cd "$(dirname "$BATS_TEST_FILENAME")/../.." && pwd)"
@@ -297,4 +301,40 @@ CURL
     run env -C "$MOCK_PROJECT" bash "$MOCK_PROJECT/scripts/ntfy.sh" "テスト通知"
     [ "$status" -ne 0 ]
     [ ! -f "$MOCK_PROJECT/CURL_WAS_CALLED" ]
+}
+
+# T-NTFY-015: curl につなぎの上限と全体の上限が付く(cmd_541)
+@test "T-NTFY-015: curl is called with a connect limit and a total limit" {
+    cat > "$MOCK_BIN/curl" << 'CURL'
+#!/bin/bash
+printf '%s\n' "$@" > "$MOCK_PROJECT/curl_args.txt"
+echo "200"
+CURL
+    chmod +x "$MOCK_BIN/curl"
+
+    unset NTFY_DRY_RUN __PREFLIGHT_TESTING__ __INBOX_WATCHER_TESTING__
+    run env -C "$MOCK_PROJECT" bash "$MOCK_PROJECT/scripts/ntfy.sh" "テスト通知"
+    [ "$status" -eq 0 ]
+    grep -A1 -x -- '--connect-timeout' "$MOCK_PROJECT/curl_args.txt" | grep -qx '5'
+    grep -A1 -x -- '--max-time' "$MOCK_PROJECT/curl_args.txt" | grep -qx '10'
+}
+
+# T-NTFY-016: 時間切れ(curl の終了 28)は、今までの失敗と同じ終了コードと log の形(cmd_541)
+# 偽の curl は --max-time が付く時だけ 28 を返す(上限を外すと 200 が返り、この試験は赤になる)。
+@test "T-NTFY-016: a timed-out send (curl exit 28) exits 1 and logs FAIL" {
+    cat > "$MOCK_BIN/curl" << 'CURL'
+#!/bin/bash
+for a in "$@"; do
+    [ "$a" = "--max-time" ] && exit 28
+done
+echo "200"
+CURL
+    chmod +x "$MOCK_BIN/curl"
+
+    unset NTFY_DRY_RUN __PREFLIGHT_TESTING__ __INBOX_WATCHER_TESTING__
+    run env -C "$MOCK_PROJECT" bash "$MOCK_PROJECT/scripts/ntfy.sh" "テスト通知"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"curl exit=28"* ]]
+    grep -qF "FAIL (curl error=28) msg=テスト通知" "$MOCK_PROJECT/logs/ntfy.log"
+    ! grep -q "OK (HTTP" "$MOCK_PROJECT/logs/ntfy.log"
 }
