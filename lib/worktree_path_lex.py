@@ -36,6 +36,8 @@ ASSIGN_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)(\+?)=")
 BLOCK_WORDS = {"{", "}", "do", "done", "then", "else", "elif", "fi", "if", "while", "until", "for", "case", "esac",
                "select", "coproc", "function", "exec"}
 MAX_DEPTH = 8
+# the only readers a heredoc may have when a closed ( ) group on its line is looked past: they never run their input
+PLAIN_READERS = {"cat", "tee"}
 
 
 # ---------------------------------------------------------------- lexer
@@ -152,13 +154,26 @@ def runs_shell(words):
     return False
 
 
-def heredoc_readers(items, start, owner):
+def heredoc_readers(items, start, owner, closed_groups=False):
     """The commands a heredoc can reach: items[owner], the one it is written on, and the ones a | leads to from there.
     items[start:] is the line that opens it. None when this cannot be told (a group or a block on the line, exec, a |
-    that ends the line, no command, a command name that is not plain text): the caller then looks at the whole line."""
+    that ends the line, no command, a command name that is not plain text): the caller then looks at the whole line.
+    closed_groups=True looks past a ( ) group of the line only when nothing on the line can take the body but the
+    readers: the group opens and closes on that line without holding the heredoc or a shell, no f() is defined anywhere
+    before, the line has no &, every reader is in PLAIN_READERS and nothing runs after the readers on that line."""
+    level = 0
+    grouped = False
+    aside = False  # a shell inside a group, or a command sent to the background: it may read what a reader writes
     for it in items[start:]:
         if it[0] == "op" and it[1] in ("(", ")"):
-            return None
+            if not closed_groups:
+                return None
+            grouped = True
+            level += 1 if it[1] == "(" else -1
+            if level < 0:
+                return None
+        if it == ("op", "&") or (level and it[0] == "cmd" and runs_shell(it[1])):
+            aside = True
         if it[0] == "cmd":
             for w in it[1]:
                 t = unq_text(w)
@@ -166,24 +181,28 @@ def heredoc_readers(items, start, owner):
                     return None
                 if t not in ("!", "time"):
                     break
+    if level or (grouped and (aside or any(a == ("op", "(") and b == ("op", ")") for a, b in zip(items, items[1:])))):
+        return None
     readers = []
     k = owner
     while k < len(items) and items[k][0] == "cmd":
         words = items[k][1]
         name = next((w for w in words if not is_assign(w)), None)
-        if name is None or lit_text(name) is None:
+        if name is None or lit_text(name) is None or (grouped and lit_text(name) not in PLAIN_READERS):
             return None
         readers.append(words)
         k += 1
         while k < len(items) and items[k][0] == "redir":
             k += 1
         if k >= len(items) or items[k] != ("op", "|"):
+            if grouped and any(x not in (("op", ";"), ("op", "\n")) for x in items[k:]):
+                return None
             return readers
         k += 1
     return None
 
 
-def lex(s, redirects=False, heredoc_owner_only=False):
+def lex(s, redirects=False, heredoc_owner_only=False, heredoc_closed_groups=False):
     """Return items: ('cmd', [word...]) | ('op', str) | ('nested', str). A word is a list of pieces:
     ('lit', text, quoted) | ('var', name, quoted) | ('sub', text) | ('unk',).
     redirects=True (the outside-write guard) also returns ('redir', op, word) right after the command it belongs to
@@ -192,7 +211,8 @@ def lex(s, redirects=False, heredoc_owner_only=False):
     A heredoc body becomes ('nested', body) when it is shell text. By default that is when any command on the line that
     opens it is a shell or eval. heredoc_owner_only=True (the ashigaru rm guard) asks only the command that reads the
     heredoc and the ones it is piped into, and falls back to the default when heredoc_readers() cannot tell them or the
-    line writes into a >(...)."""
+    line writes into a >(...).
+    heredoc_closed_groups=True (the total cap only) is handed to heredoc_readers as closed_groups."""
     items = []
     words = []
     redirs = []
@@ -351,7 +371,7 @@ def lex(s, redirects=False, heredoc_owner_only=False):
                 body = "\n".join(body_lines)
                 readers = None
                 if heredoc_owner_only and not line_procsub:
-                    readers = heredoc_readers(items, lcs, owner)
+                    readers = heredoc_readers(items, lcs, owner, heredoc_closed_groups)
                 if readers is None:
                     readers = [it[1] for it in items[lcs:] if it[0] == "cmd"]
                 if any(runs_shell(words) for words in readers):
@@ -688,7 +708,8 @@ def sub_texts(word):
     return [p[1] for p in word if p[0] == "sub"]
 
 
-def analyze(text, st, run_cmd, depth=0, on_redir=None, follow_nested=True, walk_subs=False, heredoc_owner_only=False):
+def analyze(text, st, run_cmd, depth=0, on_redir=None, follow_nested=True, walk_subs=False, heredoc_owner_only=False,
+            heredoc_closed_groups=False):
     """Walk a command string: operators, ( ) groups, pipes (a pipeline stage cannot change the cwd or the variables
     of the caller), do/then/case blocks (what they set is unknown afterwards) and, when follow_nested, heredoc
     bodies that a shell runs. run_cmd(words, st, prev_op, depth) judges one simple command and returns a list
@@ -696,11 +717,12 @@ def analyze(text, st, run_cmd, depth=0, on_redir=None, follow_nested=True, walk_
     walk_subs=True (the outside-write guard) also walks the commands inside $(...), `...`, <(...) and >(...) of every
     word and redirection target, on a copy of the state (a substitution runs in a subshell), with the same run_cmd and
     on_redir; the rm guard leaves it False because its run_cmd already walks the substitutions of its words itself.
-    heredoc_owner_only is handed to every lex, also of nested texts (see lex).
+    heredoc_owner_only and heredoc_closed_groups are handed to every lex, also of nested texts (see lex).
     The variable named in depth: more than MAX_DEPTH levels of nesting raise Unparsable."""
     if depth > MAX_DEPTH:
         raise Unparsable("depth")
-    items = lex(text, redirects=on_redir is not None, heredoc_owner_only=heredoc_owner_only)
+    items = lex(text, redirects=on_redir is not None, heredoc_owner_only=heredoc_owner_only,
+                heredoc_closed_groups=heredoc_closed_groups)
     out = []
 
     def walk(word, base):
@@ -708,7 +730,7 @@ def analyze(text, st, run_cmd, depth=0, on_redir=None, follow_nested=True, walk_
         if walk_subs:
             for sub in sub_texts(word):
                 res += analyze(sub, base.copy(), run_cmd, depth + 1, on_redir, follow_nested, walk_subs,
-                               heredoc_owner_only)
+                               heredoc_owner_only, heredoc_closed_groups)
         return res
 
     stack = []
@@ -729,7 +751,7 @@ def analyze(text, st, run_cmd, depth=0, on_redir=None, follow_nested=True, walk_
         if it[0] == "nested":
             if follow_nested:
                 out += analyze(it[1], st.copy(), run_cmd, depth + 1, on_redir, follow_nested, walk_subs,
-                               heredoc_owner_only)
+                               heredoc_owner_only, heredoc_closed_groups)
             continue
         if it[0] == "redir":
             out += walk(it[2], last_st)

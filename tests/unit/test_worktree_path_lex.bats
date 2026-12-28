@@ -206,3 +206,23 @@ except L.Unparsable:
     [ "${lines[0]##*:}" -eq 0 ]
     [ "${lines[1]##*:}" -eq 0 ]
 }
+
+@test "lex: only heredoc_closed_groups looks past a closed group, the rm guard form does not" {
+    py 's = "(true); bash x; cat <<EOF\necho a\nEOF\n"
+for kw in ({}, {"heredoc_closed_groups": True}):
+    print([i[0] for i in L.lex(s, heredoc_owner_only=True, **kw)].count("nested"))'
+    [ "$status" -eq 0 ]
+    [ "${lines[0]}" = "1" ]
+    [ "${lines[1]}" = "0" ]
+}
+
+@test "analyze: a closed group is looked past only when asked, so the rm guards still read the body" {
+    py 's = "(true); bash x; cat <<EOF\nrm a\nEOF\n"
+for kw in ({}, {"heredoc_closed_groups": True}):
+    seen = []
+    L.analyze(s, L.State("/w"), lambda w, st, op, d: seen.append(L.lit_text(w[0])) or [], heredoc_owner_only=True, **kw)
+    print("rm" in seen)'
+    [ "$status" -eq 0 ]
+    [ "${lines[0]}" = "True" ]
+    [ "${lines[1]}" = "False" ]
+}

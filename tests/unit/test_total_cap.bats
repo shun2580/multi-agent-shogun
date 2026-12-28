@@ -655,3 +655,32 @@ open(p, "w", encoding="utf-8").write(t.replace(a, a + "    raise RuntimeError(1)
   no_ 'cp -r big d'
 }
 
+
+@test "heredoc: a report body behind a closed group and a shell on the opening line is not read as commands" {
+  export TOTAL_CAP_USED_GB=120
+  passed $'F=r.yaml; (cd d && sha256sum x); bash s.sh a >$F && cat >>$F <<\'EOF\'\nnote: |\n  git archive HEAD\n  git clone a b\nEOF\nbash scripts/inbox_write.sh karo x'
+  passed $'(true); bash a.sh; cat <<\'E\' | tee f\ngit clone a b\nE'
+}
+
+@test "heredoc: a body that may run is still read behind a group" {
+  export TOTAL_CAP_USED_GB=120
+  denied $'(true); bash <<\'E\'\ngit clone a b\nE'
+  denied $'(true); cat <<\'E\' | bash\ngit clone a b\nE'
+  denied $'(true); bash a.sh; cat <<\'E\' > >(bash)\ngit clone a b\nE'
+  denied $'(true); bash a.sh; cat <<E\n$(git clone a b)\nE'
+  denied $'(cat <<\'E\') | bash\ngit clone a b\nE'
+  denied $'f() (bash); f <<\'E\'\ngit clone a b\nE'
+  denied $'cat()\n(bash); cat <<\'E\'\ngit clone a b\nE'
+  denied $'(true); bash a.sh; python3 - <<\'E\'\ngit clone a b\nE'
+  denied $'(true\n); bash a.sh; (cat <<\'E\'\ngit clone a b\nE\n)'
+  denied $'bash a.sh; cat <<\'E\'; (\ngit clone a b\nE\ntrue)'
+  # nothing may run after the reader, sit in the group or run beside it on the line
+  denied $'(true); cat >x.sh <<\'E\'; bash x.sh\ngit clone a b\nE'
+  denied $'(true); bash a.sh; cat >x.sh <<\'E\' && ./x.sh\ngit clone a b\nE'
+  denied $'(bash a.sh); cat <<\'E\'\ngit clone a b\nE'
+  denied $'bash p & (true); cat >p <<\'E\'\ngit clone a b\nE'
+  # a cat that is a function of this call, a group opened on the heredoc line or on an earlier one
+  denied $'cat()\n(. /dev/stdin); bash a.sh; cat <<\'E\'\ngit clone a b\nE'
+  denied $'bash a.sh; (true; cat <<\'E\'\ngit clone a b\nE\n)'
+  denied $'(true\n); (bash a.sh; cat <<\'E\'\ngit clone a b\nE\n)'
+}

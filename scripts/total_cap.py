@@ -315,7 +315,8 @@ def creators(command, cwd=None):
         return []
 
     def inner(text, st, depth):
-        lex.analyze(text, st, run_cmd, depth, on_redir=redirect, walk_subs=True, heredoc_owner_only=True)
+        lex.analyze(text, st, run_cmd, depth, on_redir=redirect, walk_subs=True, heredoc_owner_only=True,
+                    heredoc_closed_groups=True)
 
     def add(name, spec):
         copies.append((name, spec))
