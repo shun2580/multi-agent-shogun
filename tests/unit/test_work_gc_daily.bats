@@ -16,7 +16,7 @@ setup() {
   export WORK_GC_ROOT="$R" WORK_GC_SESSIONS_DIR="$BATS_TEST_TMPDIR/sessions"
   export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.invalid GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.invalid
   export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
-  unset WORK_GC_ARCHIVE_DIR WORK_GC_SCRIPT WORK_GC_TIMEOUT WORK_GC_STAMP WORK_GC_TODAY
+  unset WORK_GC_ARCHIVE_DIR WORK_GC_SCRIPT WORK_GC_TIMEOUT WORK_GC_STAMP WORK_GC_TODAY WORK_GC_SEND
   mkdir -p "$R/scripts" "$R/config" "$R/queue/tasks" "$R/queue/reports" "$R/queue/archive/cmds" "$W" "$WORK_GC_SESSIONS_DIR"
   cp "$REPO/scripts/work_gc.sh" "$REPO/scripts/work_gc_boot.sh" "$REPO/scripts/kept_copies.py" "$REPO/scripts/task_gc.py" "$R/scripts/"
   printf '最終更新: 2026-01-01\n\n本文\n' >"$R/dashboard.md"
@@ -684,4 +684,122 @@ failing_find() { # case pattern over the arguments
   has_dep cmd${C901}_ashigaru1
   [ -f "$W/cmd${C901}_ashigaru1/tmp/x/f" ]
   tsv_line cmd${C901}_ashigaru1 | grep -q '見ている間に変わったか読めぬ'
+}
+
+# --- cmd_541: sizes are what the disk really holds ------------------------------------------------
+
+# the size column of the row whose path is $1 and whose action is $2, in the run just made
+size_at() { local t; t=$(sed -n 's/^tsv: //p' <<<"$output" | tail -n 1); awk -F'\t' -v p="$1" -v a="$2" '$1 == p && $3 == a { print $2 }' "$t"; }
+
+@test "cmd_541: sizes are counted in allocated blocks: a sparse file does not swell the kept or the removed rows" {
+  local p=cmd${C901}_ashigaru1 k=cmd${C901}_ashigaru2 t
+  mkplace $p
+  mkplace $k
+  truncate -s 1G "$W/$p/image.raw" "$W/$p/node_modules/a/hole.bin" "$W/$k/image.raw"
+  : >"$W/$k/_keep"
+  find "$W/$p" "$W/$k" -exec touch -d '10 days ago' {} +
+  run gc --apply --daily
+  [ "$status" -eq 0 ]
+  [ -f "$W/$p/image.raw" ]
+  [ "$(size_at "$W/$p/node_modules" 消した)" -lt 1048576 ]
+  [ "$(size_at "$W/$p" 残した)" -gt 0 ]
+  [ "$(size_at "$W/$p" 残した)" -lt 1048576 ]
+  [ "$(size_at "$W/$k" 残した)" -gt 0 ]
+  [ "$(size_at "$W/$k" 残した)" -lt 1048576 ]
+  t=$(sed -n 's/^tsv: //p' <<<"$output" | tail -n 1)
+  [ "$(awk -F'\t' '$1 == "合計(残す)" { print $2 }' "$t")" -lt 1048576 ]
+}
+
+# --- cmd_541: the daily run tells karo about a task file it cannot read through -------------------
+
+broken() { printf 'task:\n  task_id: subtask_y\n  parent_cmd: cmd_%s\n' "$C901" >"$R/queue/tasks/$1.yaml"; }
+teller() { # exit code of the sender
+  export WORK_GC_SEND="$BATS_TEST_TMPDIR/tell" TOLD="$BATS_TEST_TMPDIR/told.log"
+  printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$1" >>"%s"\nexit %s\n' "$TOLD" "${1:-0}" >"$WORK_GC_SEND"
+  chmod +x "$WORK_GC_SEND"
+}
+told() { [ -f "$TOLD" ] && wc -l <"$TOLD" || echo 0; }
+boot_on() { WORK_GC_STAMP="$STAMP" WORK_GC_TODAY="$1" bash "$R/scripts/work_gc_boot.sh" --daily; }
+
+@test "cmd_541: a task file without a status is told once a day, with the seat, the file and the reason" {
+  teller
+  broken ashigaru3
+  mkplace cmd${C901}_notes
+  run boot_on 2026-03-01
+  [ "$status" -eq 0 ]
+  [ "$(told)" -eq 1 ]
+  grep -qF 'ashigaru3(queue/tasks/ashigaru3.yaml・status の行が無いか字が読めない)' "$TOLD"
+  has_dep cmd${C901}_notes
+  run boot_on 2026-03-01
+  [ "$(told)" -eq 1 ]
+  run boot_on 2026-03-02
+  [ "$(told)" -eq 2 ]
+}
+
+@test "cmd_541: another seat that cannot be read is new content and is told the same day" {
+  teller
+  broken ashigaru3
+  run boot_on 2026-03-01
+  printf 'task:\n  status: asigned\n' >"$R/queue/tasks/ashigaru4.yaml"
+  run boot_on 2026-03-01
+  [ "$(told)" -eq 2 ]
+  tail -n 1 "$TOLD" | grep -qF 'ashigaru4(queue/tasks/ashigaru4.yaml・知らない status の字(asigned))'
+  run boot_on 2026-03-01
+  [ "$(told)" -eq 2 ]
+}
+
+@test "cmd_541: nothing is told when every task file can be read" {
+  teller
+  task ashigaru2 cmd_${C901} assigned
+  task ashigaru3 cmd_1 done
+  run boot_on 2026-03-01
+  [ "$status" -eq 0 ]
+  [ "$(told)" -eq 0 ]
+}
+
+@test "cmd_541: a task file that is whole again by the end of the run is not told" {
+  teller
+  broken ashigaru3
+  mkplace cmd${C901}_ashigaru1
+  printf 'task:\n  status: done\n' >"$BATS_TEST_TMPDIR/whole.yaml"
+  at_first_removal "cp '$BATS_TEST_TMPDIR/whole.yaml' '$R/queue/tasks/ashigaru3.yaml'" cmd${C901}_ashigaru1
+  PATH="$BATS_TEST_TMPDIR/bin:$PATH" run boot_on 2026-03-01
+  [ "$status" -eq 0 ]
+  [ -e "$BATS_TEST_TMPDIR/hit.cmd${C901}_ashigaru1" ]
+  [ "$(told)" -eq 0 ]
+}
+
+@test "cmd_541: a notice that could not be sent is sent by the next run" {
+  teller 1
+  broken ashigaru3
+  run boot_on 2026-03-01
+  [ "$status" -eq 0 ]
+  teller 0
+  : >"$TOLD"
+  run boot_on 2026-03-01
+  [ "$(told)" -eq 1 ]
+}
+
+@test "cmd_541: without a test sender the notice goes to karo through inbox_write.sh" {
+  printf '#!/usr/bin/env bash\nprintf "%%s|%%s|%%s|%%s\\n" "$1" "$2" "$3" "$4" >>"%s"\n' "$BATS_TEST_TMPDIR/inbox.log" >"$R/scripts/inbox_write.sh"
+  broken ashigaru3
+  run boot_on 2026-03-01
+  [ "$status" -eq 0 ]
+  grep -q '^karo|日の片づけ: .*ashigaru3.*|work_gc_unreadable|bgjob$' "$BATS_TEST_TMPDIR/inbox.log"
+}
+
+@test "cmd_541: a task file that may not be opened keeps its seat and the places without an owner" {
+  mkplace cmd${C901}_ashigaru1
+  mkplace cmd${C901}_ashigaru2
+  mkplace cmd${C901}_notes
+  task ashigaru2 cmd_1 done
+  chmod 000 "$R/queue/tasks/ashigaru2.yaml"
+  run gc --apply --daily
+  chmod 644 "$R/queue/tasks/ashigaru2.yaml"
+  [ "$status" -eq 0 ]
+  ! has_dep cmd${C901}_ashigaru1
+  has_dep cmd${C901}_ashigaru2
+  has_dep cmd${C901}_notes
+  tsv_line cmd${C901}_ashigaru2 | grep -q 'task の file を読み切れぬ'
+  grep -qP '^# unreadable_task\tashigaru2\tfile を読めない$' "$R"/logs/work_gc/*.tsv
 }

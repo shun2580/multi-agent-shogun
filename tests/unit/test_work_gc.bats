@@ -381,7 +381,7 @@ SH
   [ -f "$W/young1/node_modules/x.js" ]
 
   # 古い dir: 量って消す。大きさの欄は数字
-  grep -q "^du -sb -- $W/old1" "$calls"
+  grep -q "^du -s -B1 -- $W/old1" "$calls"
   grep -q "^$W/old1/node_modules"$'\t'"[1-9][0-9]*"$'\t'"消した"$'\t' "$tsv"
   grep -q "^$W/old1"$'\t'"[1-9][0-9]*"$'\t'"残した"$'\t' "$tsv"
   [ ! -e "$W/old1/node_modules" ]
@@ -502,7 +502,7 @@ SH
   [ -d "$W/wtold/wt" ]
   [ -d "$W/wtnew/wt" ]
   # 他の古い dir は今どおり量って片づく
-  grep -q "^du -sb -- $W/plainold" "$calls"
+  grep -q "^du -s -B1 -- $W/plainold" "$calls"
   [ ! -e "$W/plainold/node_modules" ]
   [[ "$output" == *"量らぬ dir 2 個を除く"* ]]
   grep -q $'^合計(残す)\t[0-9]*\t-\t.*量らぬ dir 2 個を除く' "$tsv"
@@ -691,7 +691,7 @@ assert_store_untouched() { # $1=置き場
   mkgo go1
   local s="$W/go1/gopath/pkg/mod"
   chmod u+w "$s/example.com/m@v1.0.0/pkg"
-  head -c 5000 /dev/zero >"$W/go1/big"
+  head -c 1048576 /dev/zero >"$W/go1/big"
   ln "$W/go1/big" "$s/example.com/m@v1.0.0/pkg/linked_out"   # 置き場の外にも link が在る=空かぬ
   chmod a-w "$s/example.com/m@v1.0.0/pkg"
   age "$W/go1" '30 days ago'
@@ -701,7 +701,7 @@ assert_store_untouched() { # $1=置き場
   local size
   size=$(awk -F'\t' -v p="$s" '$1 == p && $3 == "消す予定" { print $2 }' "$(latest_tsv)")
   [ "$size" -gt 0 ]
-  [ "$size" -lt 5000 ]
+  [ "$size" -lt 1048576 ]
 }
 
 @test "20c) _keep の在る dir の置き場は残り、権限も変わらぬ" {

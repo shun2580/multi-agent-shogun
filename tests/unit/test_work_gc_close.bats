@@ -350,18 +350,22 @@ close_cmd() { run bash "$R/scripts/done.sh" cmd "$1"; }
 
 # --- 17: the amount is the real free space (hardlinks excluded) ------------------------
 
+# the bytes on disk (allocated blocks) of the paths given, each path on its own
+blocks() { local p t=0; for p in "$@"; do t=$((t + $(stat -c %b -- "$p") * 512)); done; echo "$t"; }
+
 @test "17) the size of a removed tmp/ leaves out files that are hardlinked from outside it" {
   mkdir -p "$W/cmd900_ashigaru1/tmp"
   head -c 100 /dev/zero >"$W/cmd900_ashigaru1/tmp/own.bin"
-  head -c 1000 /dev/zero >"$R/shared.bin"
+  head -c 100000 /dev/zero >"$R/shared.bin"
   ln "$R/shared.bin" "$W/cmd900_ashigaru1/tmp/shared.bin"
   echo evidence >"$W/cmd900_ashigaru1/evidence.txt"
+  local want; want=$(blocks "$W/cmd900_ashigaru1/tmp" "$W/cmd900_ashigaru1/tmp/own.bin")
   close_cmd cmd_900
   [ "$status" -eq 0 ]
   [ ! -e "$W/cmd900_ashigaru1/tmp" ]
   [ -f "$R/shared.bin" ]
   line="$(grep $'\t消した\t使い捨ての tmp/' "$(latest_tsv)")"
-  [ "$(printf '%s' "$line" | cut -f2)" = "100" ]
+  [ "$(printf '%s' "$line" | cut -f2)" = "$want" ]
 }
 
 @test "18) hardlinks all inside the removed dir count once as freed" {
@@ -369,10 +373,11 @@ close_cmd() { run bash "$R/scripts/done.sh" cmd "$1"; }
   head -c 300 /dev/zero >"$W/cmd900_ashigaru1/tmp/a.bin"
   ln "$W/cmd900_ashigaru1/tmp/a.bin" "$W/cmd900_ashigaru1/tmp/b.bin"
   echo evidence >"$W/cmd900_ashigaru1/evidence.txt"
+  local want; want=$(blocks "$W/cmd900_ashigaru1/tmp" "$W/cmd900_ashigaru1/tmp/a.bin")
   close_cmd cmd_900
   [ "$status" -eq 0 ]
   line="$(grep $'\t消した\t使い捨ての tmp/' "$(latest_tsv)")"
-  [ "$(printf '%s' "$line" | cut -f2)" = "300" ]
+  [ "$(printf '%s' "$line" | cut -f2)" = "$want" ]
 }
 
 # --- 19: nothing to do ---------------------------------------------------------------------

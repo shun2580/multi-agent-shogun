@@ -26,6 +26,7 @@
 #   WORK_GC_ROOT     root (既定=この script の repo の root)。settings.yaml・dashboard.md はこの下。
 #   WORK_GC_SCRIPT   呼ぶ script (既定=同じ dir の work_gc.sh)。
 #   WORK_GC_TIMEOUT  work_gc.sh の打ち切り秒 (既定 1800)。切れた時は失敗として扱う。
+#   WORK_GC_SEND     日の走りの知らせの command。文を $1 で受ける (既定=scripts/inbox_write.sh で家老へ)。
 set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -122,6 +123,29 @@ dashboard_mark() {
   return 0
 }
 
+# 日の走りが、task の file を読み切れぬ席を見たら家老へ 1 通 (その席の置き場の片づけが黙って止まるため)。
+# 同じ中身は 1 日 1 度。送れなかった時は記さず、次の走りでまた送る。$1=work_gc の tsv
+tell_unreadable() {
+  local tsv="$1" text key told today
+  [ -f "$tsv" ] || return 0
+  text=$(awk -F'\t' '$1 == "# unreadable_task" { printf "%s%s(queue/tasks/%s.yaml・%s)", sep, $2, $2, $3; sep = "、" }' "$tsv" | LC_ALL=C tr -d "'\"\\\\\`")
+  [ -n "$text" ] || return 0
+  text="日の片づけ: task の file を読み切れない席が在る: ${text}。直すまで、その席の置き場と持ち主の分からない置き場は片づかない。"
+  told="$ROOT/logs/work_gc/unreadable_told"
+  today="${WORK_GC_TODAY:-$(date +%F)}"
+  key="$today $(printf '%s' "$text" | sha256sum | cut -d' ' -f1)"
+  grep -qxF -- "$key" "$told" 2>/dev/null && return 0
+  if [ -n "${WORK_GC_SEND:-}" ]; then
+    timeout 60 "$WORK_GC_SEND" "$text" 7>&- 8>&- || { echo "work_gc(日): 読み切れぬ席の知らせに失敗" >&2; return 0; }
+  else
+    timeout 60 bash "$ROOT/scripts/inbox_write.sh" karo "$text" work_gc_unreadable bgjob >/dev/null 7>&- 8>&- \
+      || { echo "work_gc(日): 読み切れぬ席の知らせに失敗" >&2; return 0; }
+  fi
+  # 今日の分だけを残す
+  { grep -- "^$today " "$told" 2>/dev/null; printf '%s\n' "$key"; } >"$told.tmp" && mv -f -- "$told.tmp" "$told"
+  return 0
+}
+
 if [ "$DAILY" -eq 1 ]; then
   if [ "$DAILY_APPLY" -eq 0 ] && [ "$DAILY_LIST" -eq 0 ]; then daily_stamp; exit 0; fi
   mkdir -p "$ROOT/logs/work_gc" || exit 0
@@ -144,6 +168,7 @@ if [ "$DAILY" -eq 1 ]; then
     printf '【警告】work_gc 失敗(日の片づけ): %s (exit %s)\n' "${tsv:-(tsv の路は不明)}" "$rc" >&2
     dashboard_mark "work_gc 失敗(日の片づけ・exit $rc): ${tsv:-(tsv の路は不明)}"
   fi
+  [ -n "$tsv" ] && tell_unreadable "$tsv"
   if [ "$DAILY_LIST" -eq 1 ] && [ -f "$KEPT" ]; then
     # 一覧の元は今の走りの tsv。途中で切れた走りの tsv でも、載っている行は使える
     if [ -n "$tsv" ]; then

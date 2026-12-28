@@ -12,6 +12,8 @@
 # cmd_541: つながったまま何も来なくなる相手に気づく上限を付ける。ntfy は既定で 45 秒ごとに
 #          keepalive を送る(docs.ntfy.sh の keepalive-interval)。3 回分より長く何も来なければ
 #          切ってつなぎ直す。切れた間の文は since= で取り直す。すぐ切れる事が続く時は間を空ける。
+#          出力は logs/ntfy_listener.log(追われぬ。陣立てが足して書く)に残る。受けた文の本文は書かず、
+#          id・刻・長さだけ。LOG_MAX_BYTES を超えたら .1 へ写して空にする(残るのは今の分と 1 つ前)。
 # ═══════════════════════════════════════════════════════════════
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -19,6 +21,8 @@ INBOX="$SCRIPT_DIR/queue/ntfy_inbox.yaml"
 LOCKFILE="${INBOX}.lock"
 CORRUPT_DIR="$SCRIPT_DIR/logs/ntfy_inbox_corrupt"
 LAST_ID_FILE="$SCRIPT_DIR/logs/ntfy_listener.last_id"
+LOG_FILE="$SCRIPT_DIR/logs/ntfy_listener.log"
+LOG_MAX_BYTES=1048576   # 記録の大きさの上限(byte)
 FIRST_SINCE="12h"
 CONNECT_TIMEOUT=30      # つながるまでの上限(秒)
 STALL_SECONDS=150       # この秒の間 何も届かねば切る(keepalive 45 秒の 3 回分より長く)
@@ -29,6 +33,17 @@ RETRY_STABLE=60         # これ以上つながっていた後の切れは、間
 # ntfy_auth.sh読み込み
 # shellcheck source=../lib/ntfy_auth.sh
 source "$SCRIPT_DIR/lib/ntfy_auth.sh"
+
+# 記録の 1 行を stderr へ出す。陣立ては stderr を LOG_FILE へ足して書くゆえ、超えた分は写してから空にする
+# (開いたままの file を名で替えると書き先が付いて行くため、mv は使わぬ)。
+log_line() {
+    local size=0
+    [ -f "$LOG_FILE" ] && size=$(wc -c < "$LOG_FILE" 2>/dev/null)
+    if [ "${size:-0}" -ge "$LOG_MAX_BYTES" ] 2>/dev/null; then
+        cp -f "$LOG_FILE" "$LOG_FILE.1" 2>/dev/null && : > "$LOG_FILE"
+    fi
+    echo "[$(date)] $1" >&2
+}
 
 # fail-loud: secrets.env が無い/NTFY_TOPIC が空なら理由(パスのみ)をstderrへ出して非0終了
 TOPIC="$(ntfy_get_topic)" || { echo "[ntfy_listener] cannot start: topic unavailable" >&2; exit 1; }
@@ -177,13 +192,13 @@ except Exception as e:
         os.unlink(tmp_path)
     except Exception:
         pass
-    print(f"[ntfy_listener] failed to write inbox: {e}", file=sys.stderr)
+    print(f"[ntfy_listener] failed to write inbox: {type(e).__name__}", file=sys.stderr)
     sys.exit(1)
 PY
     ) 200>"$LOCKFILE"
 }
 
-echo "[$(date)] ntfy listener started — topic: <設定済み> (auth: $AUTH_LABEL)" >&2
+log_line "ntfy listener started — topic: <設定済み> (auth: $AUTH_LABEL)"
 
 RETRY_WAIT="$RETRY_MIN"
 
@@ -192,10 +207,10 @@ while true; do
     LAST_ID="$(read_last_id)"
     if [ -n "$LAST_ID" ]; then
         SINCE="$LAST_ID"
-        echo "[$(date)] subscribing (since: last message id)" >&2
+        log_line "subscribing (since: last message id)"
     else
         SINCE="$FIRST_SINCE"
-        echo "[$(date)] subscribing (since: $FIRST_SINCE)" >&2
+        log_line "subscribing (since: $FIRST_SINCE)"
     fi
     # Stream new messages (long-lived connection, blocks until message arrives)
     # --speed-limit/--speed-time: STALL_SECONDS の間 1 byte/秒 を下回り続けたら curl が終わる。
@@ -217,21 +232,24 @@ while true; do
         MSG_ID=$(echo "$line" | parse_json id)
         TIMESTAMP=$(date "+%Y-%m-%dT%H:%M:%S%:z")
 
-        echo "[$(date)] Received: $MSG" >&2
+        # 本文は記録に書かぬ(id と長さだけ。刻は行の頭)
+        LOG_ID="$MSG_ID"
+        [[ "$LOG_ID" =~ ^[A-Za-z0-9_-]{1,64}$ ]] || LOG_ID="(形の違う id)"
+        log_line "Received: id=$LOG_ID chars=${#MSG}"
 
         # Append to inbox YAML (flock + atomic write; multiline-safe)
         append_ntfy_inbox "$MSG_ID" "$TIMESTAMP" "$MSG"
         APPEND_RC=$?
         if [ "$APPEND_RC" -eq 3 ]; then
             # 同じ id が既に ntfy_inbox にある(since= の取り直し)。足さず・起こさず、id だけ進める。
-            echo "[$(date)] [ntfy_listener] duplicate message id skipped" >&2
+            log_line "[ntfy_listener] duplicate message id skipped"
             save_last_id "$MSG_ID"
             continue
         elif [ "$APPEND_RC" -ne 0 ]; then
             # 書けておらぬ文では id を進めぬ。同じ流れで次の文 B を書いて id が B へ進むと、
             # 書けなかった文 A を取りこぼす。ゆえに流れを断ち(break)、5 秒の後に
             # 最後に書けた id から since= でつなぎ直して A から受け直す。
-            echo "[$(date)] [ntfy_listener] WARNING: failed to append ntfy_inbox entry; reconnecting from last stored id" >&2
+            log_line "[ntfy_listener] WARNING: failed to append ntfy_inbox entry; reconnecting from last stored id"
             break
         fi
         # ntfy_inbox へ書けた後にだけ id を進める
@@ -249,7 +267,7 @@ while true; do
     if (( SECONDS - CONNECTED_AT >= RETRY_STABLE )); then
         RETRY_WAIT="$RETRY_MIN"
     fi
-    echo "[$(date)] Connection lost, reconnecting in ${RETRY_WAIT}s..." >&2
+    log_line "Connection lost, reconnecting in ${RETRY_WAIT}s..."
     sleep "$RETRY_WAIT"
     RETRY_WAIT=$(( RETRY_WAIT * 2 < RETRY_MAX ? RETRY_WAIT * 2 : RETRY_MAX ))
 done

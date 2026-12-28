@@ -108,9 +108,9 @@
 # 消す前の関門: 消す的の路を realpath で解き、root の .work の下(.work 自身を除く)であることを確かめる。外なら
 #   消さず tsv に記して exit 非 0。symlink は辿らず、symlink 自体を的にもせぬ。
 #
-# 消す量の数え方: 消した・消す予定の行の大きさは、hardlink を除いた実の空き(その dir の中の file のうち、全ての link が
-#   消す物の中に在る物だけの byte)。ローカルの clone は本陣の pack を hardlink で共有し、du の値は実の空きより大きく出るため。
-#   残した行の大きさは今までどおり du -sb。
+# 大きさの数え方: どの行も、実に使っている大きさ(割り当ての塊の byte)。見かけの大きさは使わぬ(中身の無い疎な file が
+#   大きく出るため)。消した・消す予定の行は、さらに hardlink を除いた実の空き(全ての link が消す物の中に在る物だけ)。
+#   ローカルの clone は本陣の pack を hardlink で共有し、du の値は実の空きより大きく出るため。残した行は du -s -B1。
 #
 # 環境変数(試験のための差替口):
 #   WORK_GC_ROOT          root (既定=この script の repo の root)。.work・queue/tasks・config・logs は全てこの下。
@@ -231,6 +231,7 @@ finish() {
     [ "$rc" -ne 0 ] && state=incomplete
     [ "$UNMEASURED" -gt 0 ] && note="(量らぬ dir ${UNMEASURED} 個を除く)"
     {
+      declare -F note_unreadable >/dev/null && note_unreadable
       printf '合計(消す)\t%s\t-\t%s\n' "$SUM_DEL" "$(gb "$SUM_DEL")"
       printf '合計(固める)\t%s\t-\t%s\n' "$SUM_PACK" "$(gb "$SUM_PACK")"
       printf '合計(残す)\t%s\t-\t%s\n' "$SUM_KEEP" "$(gb "$SUM_KEEP")$note"
@@ -273,16 +274,17 @@ fail() { FAIL=1; clean "$*"; echo "work_gc.sh: $CLEANED" >&2; }   # 1 件 1 行
 
 size_of() { # path → bytes (読めねば 0)
   local s=""
-  read -r s _ < <(du -sb -- "$1" 2>/dev/null)
+  read -r s _ < <(du -s -B1 -- "$1" 2>/dev/null)
   [[ "$s" =~ ^[0-9]+$ ]] || s=0
   printf '%s' "$s"
 }
 
-# 消した時に実際に空く byte(hardlink を除く)。dir の中の file を (device:inode) ごとにまとめ、その inode の link の数が
-# 「この dir の中で見つかった数」以下の物(=全ての link が消す物の中に在る物)だけ数える。外にも link が在れば空かぬ。
+# 消した時に実際に空く byte(割り当ての塊 %b × 512・hardlink を除く)。中の物を (device:inode) ごとにまとめ、その inode の
+# link の数が「この中で見つかった数」以下の物(=全ての link が消す物の中に在る物)だけ数える。外にも link が在れば空かぬ。
+# dir の link の数は子の dir の数ゆえ見ず、dir の塊はいつも数える (残した行の du と揃える)。
 real_free() { # path → bytes
   local s
-  s=$(find "$1" -type f -printf '%D:%i %n %s\n' 2>/dev/null | awk '{ c[$1]++; n[$1] = $2; sz[$1] = $3 } END { t = 0; for (k in c) if (c[k] >= n[k]) t += sz[k]; print t + 0 }')
+  s=$(find "$1" -printf '%y %D:%i %n %b\n' 2>/dev/null | awk '{ c[$2]++; n[$2] = ($1 == "d" ? 1 : $3); b[$2] = $4 } END { t = 0; for (k in c) if (c[k] >= n[k]) t += b[k]; printf "%.0f\n", t * 512 }')
   [[ "$s" =~ ^[0-9]+$ ]] || s=0
   printf '%s' "$s"
 }
@@ -362,17 +364,18 @@ fi
 
 # 進行中の task の本文(assigned / in_progress)。--daily と --place は消す直前にもう 1 度読む
 read_active_tasks() {
-  local tf st pc body seat
+  local tf st pc body seat why
   ACTIVE_TXT=""
   CLOSING_ACTIVE_TXT=""   # ACTIVE_TXT のうち、閉じる cmd 自身(parent_cmd が cmd_<N>)の task の本文(残した理由を分けて記すため)
   ACTIVE_NUMS=" "         # 動いている task の parent_cmd の番号 (前後に空白)
   ACTIVE_SEATS=" "        # 動いている席と番号の組 (" 席:番号 ")
   UNKNOWN_SEATS=" "       # task の file を読み切れぬ席 (読めぬ・status が無いか知らぬ字。書きかけを含む)
   NOCMD_SEATS=" "         # 動いているが parent_cmd が読めぬ席 (どの cmd の置き場も持ち得る)
+  UNKNOWN_NOTES=()        # 読み切れぬ席ごとの "席<TAB>訳" (--daily の知らせの元)
   shopt -s nullglob
   for tf in "$ROOT"/queue/tasks/*.yaml; do
     seat="${tf##*/}"; seat="${seat%.yaml}"
-    if ! body=$(cat -- "$tf" 2>/dev/null); then UNKNOWN_SEATS+="$seat "; continue; fi
+    if ! body=$(cat -- "$tf" 2>/dev/null); then UNKNOWN_SEATS+="$seat "; UNKNOWN_NOTES+=("$seat"$'\t'"file を読めない"); continue; fi
     st=$(sed -n 's/^[[:space:]]*status:[[:space:]]*"\{0,1\}\([A-Za-z_]*\).*/\1/p' <<<"$body" | head -n 1)
     case "$st" in
       assigned|in_progress)
@@ -388,7 +391,9 @@ read_active_tasks() {
         ;;
       # 動いていないと分かる字 (done.sh の終端の字と、止まっている字)
       done|done_with_caveat|superseded*|cancelled*|failed*|idle|blocked*|pending|paused|waiting) ;;
-      *) UNKNOWN_SEATS+="$seat "; ACTIVE_TXT+=$'\n'"$body" ;;
+      *) UNKNOWN_SEATS+="$seat "; ACTIVE_TXT+=$'\n'"$body"
+         why="status の行が無いか字が読めない"; [ -z "$st" ] || why="知らない status の字($st)"
+         UNKNOWN_NOTES+=("$seat"$'\t'"$why") ;;
     esac
   done
   shopt -u nullglob
@@ -413,6 +418,19 @@ task_holds() { # 置き場の名
   return 1
 }
 read_active_tasks
+UNKNOWN_AT_START="$UNKNOWN_SEATS"
+
+# --daily の終わりにもう 1 度読み、走りの頭と終わりの両方で読み切れぬ席だけを tsv に「# unreadable_task」の行で記す
+# (書きかけの一瞬を知らせぬため)。知らせるのは work_gc_boot.sh。消す判じには使わぬ。
+note_unreadable() (
+  [ "$DAILY" -eq 1 ] || exit 0
+  read_active_tasks
+  for n in "${UNKNOWN_NOTES[@]+"${UNKNOWN_NOTES[@]}"}"; do
+    seat="${n%%$'\t'*}"
+    [[ "$UNKNOWN_AT_START" == *" $seat "* ]] || continue
+    printf '# unreadable_task\t%s\t%s\n' "${seat//[^A-Za-z0-9_.-]/_}" "${n#*$'\t'}"
+  done
+)
 
 # 走査が読めなかった所の訳(find の最初の 1 行)。.git の中は見ぬ
 unreadable_why() { # dir

@@ -320,3 +320,36 @@ CURL_DROP
     waits="$(sed -n 's/.*reconnecting in \([0-9]*\)s.*/\1/p' "$TEST_TMPDIR/listener_stderr.log" | head -5 | tr '\n' ' ')"
     [ "$waits" = "1 2 3 1 2 " ]
 }
+
+# ── cmd_541: 受けの記録(logs/ntfy_listener.log)──
+#   T-LOG-001: 受けた文の本文は書かず、id と長さだけ(topic・認証の値も出ない)
+#   T-LOG-002: 上限を超えた記録は .1 へ写して空にする。足して書く形のまま増え続けない
+#   T-LOG-003: 陣立ては受けの出力を logs/ntfy_listener.log へ足して書く
+
+@test "T-LOG-001: a received message is logged by id and length, never by its text" {
+    write_message "logChk000009" "himitsu-no-honbun"
+    run_listener
+    grep -qF "Received: id=logChk000009 chars=17" "$TEST_TMPDIR/listener_stderr.log"
+    [ "$(grep -cF "himitsu-no-honbun" "$TEST_TMPDIR/listener_stderr.log" || true)" -eq 0 ]
+    [ "$(grep -cF "$DUMMY_TOPIC" "$TEST_TMPDIR/listener_stderr.log" || true)" -eq 0 ]
+    [ "$(grep -cF "$DUMMY_TOKEN" "$TEST_TMPDIR/listener_stderr.log" || true)" -eq 0 ]
+    grep -qF "himitsu-no-honbun" "$MOCK_PROJECT/queue/ntfy_inbox.yaml"
+}
+
+@test "T-LOG-002: a log over the cap is copied to .1 and emptied while the listener appends to it" {
+    local log="$MOCK_PROJECT/logs/ntfy_listener.log"
+    sed -i 's|^LOG_MAX_BYTES=.*|LOG_MAX_BYTES=2000|' "$MOCK_PROJECT/ntfy_listener_test.sh"
+    head -c 5000 /dev/zero | tr '\0' 'o' > "$log"
+    timeout 3 bash "$MOCK_PROJECT/ntfy_listener_test.sh" >>"$log" 2>&1 || true
+    [ "$(wc -c < "$log.1")" -ge 5000 ]
+    [ "$(wc -c < "$log")" -lt 2200 ]
+    grep -q "subscribing" "$log"
+    [ "$(tr -cd '\000' < "$log" | wc -c)" -eq 0 ]
+}
+
+@test "T-LOG-003: the departure script appends the listener output to logs/ntfy_listener.log" {
+    local line
+    line="$(grep -F 'nohup bash "$SCRIPT_DIR/scripts/ntfy_listener.sh"' "$PROJECT_ROOT/shutsujin_departure.sh")"
+    [[ "$line" == *'>>"$SCRIPT_DIR/logs/ntfy_listener.log" 2>&1 &'* ]]
+    [[ "$line" != *'/dev/null'* ]]
+}

@@ -1160,7 +1160,8 @@ NTFY_TOPIC=$(ntfy_get_topic) || NTFY_TOPIC=""
 if [ -n "$NTFY_TOPIC" ]; then
     pkill -f "ntfy_listener.sh" 2>/dev/null || true
     [ ! -f ./queue/ntfy_inbox.yaml ] && echo "inbox:" > ./queue/ntfy_inbox.yaml
-    nohup bash "$SCRIPT_DIR/scripts/ntfy_listener.sh" &>/dev/null &
+    mkdir -p "$SCRIPT_DIR/logs"   # 受けの出力は残す(本文は書かれぬ。大きさの上限は受けの側)
+    nohup bash "$SCRIPT_DIR/scripts/ntfy_listener.sh" >>"$SCRIPT_DIR/logs/ntfy_listener.log" 2>&1 &
     disown
     log_info "📱 ntfy入力リスナー起動 (topic: 設定済み)"
 else
