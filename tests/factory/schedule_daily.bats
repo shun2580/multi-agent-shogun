@@ -50,6 +50,13 @@ exit \$(cat "$BASE/gc_rc" 2>/dev/null || echo 0)
 EOF
     chmod +x "$BASE/wtgc"
     export SCHEDULE_DAILY_WORKTREE_GC="$BASE/wtgc"
+    # fake total_cap (cmd_541): the real one is never called (with its flag on it would message the real inbox)
+    cat > "$BASE/totalcap" <<EOF
+import sys
+open("$BASE/totalcapruns", "a").write(" ".join(sys.argv[1:]) + "\\n")
+sys.exit(1)
+EOF
+    export SCHEDULE_DAILY_TOTAL_CAP="$BASE/totalcap"
     # fake volume alert (cmd_485): the real one is never called (it would read the real settings and dashboard)
     cat > "$BASE/volalert" <<EOF
 #!/usr/bin/env bash
@@ -471,6 +478,25 @@ gcruns() { if [ -f "$BASE/gcruns" ]; then wc -l < "$BASE/gcruns" | tr -d ' '; el
     [ "$status" -eq 0 ]
     [ "$(runs)" = "1" ]
     [ ! -e "$SCHEDULE_DAILY_STATE/worktree_gc_date" ]
+}
+
+# ── cmd_541: the used space is looked at on every tick ──────────────────────────────
+
+@test "cmd_541: total_cap is called with check on every tick, before and after the set time; a failure is only logged" {
+    SCHEDULE_DAILY_NOW="2026-12-07 07:29" run "$TOOL" --tick
+    [ "$status" -eq 0 ]
+    SCHEDULE_DAILY_NOW="2026-12-07 07:30" "$TOOL" --tick
+    SCHEDULE_DAILY_NOW="2026-12-07 07:31" "$TOOL" --tick
+    [ "$(grep -cx check "$BASE/totalcapruns")" -eq 3 ]
+    [ "$(runs)" = "1" ]
+    [ "$(notices)" = "0" ]
+    grep -q 'total-cap check failed' "$SCHEDULE_DAILY_STATE/schedule_daily.log"
+}
+
+@test "cmd_541: a total_cap that does not exist is skipped and the reader still runs" {
+    SCHEDULE_DAILY_TOTAL_CAP="$BASE/none" SCHEDULE_DAILY_NOW="2026-12-07 07:30" run "$TOOL" --tick
+    [ "$status" -eq 0 ]
+    [ "$(runs)" = "1" ]
 }
 
 # ── cmd_485: the daily look at the measurement volumes that are still there ─────────

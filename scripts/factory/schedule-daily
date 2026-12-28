@@ -42,6 +42,10 @@
 #                            scripts/factory/worktree-gc). Called once a day, after SCHEDULE_DAILY_TIME, on the first tick;
 #                            it has its own flag (features.worktree_gc, off = it exits 0 at once). Its failure is only logged
 #                            (the script itself writes the dashboard line). Stamp: worktree_gc_date in the state directory.
+#   SCHEDULE_DAILY_TOTAL_CAP  python script that looks at the used space of the disk (cmd_541; default
+#                            scripts/total_cap.py). Called as "check" on EVERY tick (one system call, no walk); it has
+#                            its own flag (features.total_cap), tells the coordinator and the owner only when a line is
+#                            crossed, and writes one line an hour to logs/total_cap/hourly.tsv.
 #   SCHEDULE_DAILY_VOLUME_ALERT  command that puts the measurement volumes the products could not remove on the
 #                            dashboard (cmd_485; default scripts/volume_sweep_alert.sh). Called once a day, like
 #                            worktree-gc; it has its own flag (features.volume_sweep_alert, off = it exits 0 at
@@ -110,6 +114,7 @@ RTIMEOUT="${SCHEDULE_DAILY_TIMEOUT:-300}"
 GUARD_WAIT="${SCHEDULE_DAILY_GUARD_WAIT_SEC:-120}"
 WTGC="${SCHEDULE_DAILY_WORKTREE_GC:-$ROOT/scripts/factory/worktree-gc}"
 WTGC_TIMEOUT="${SCHEDULE_DAILY_WORKTREE_GC_TIMEOUT:-600}"
+TCAP="${SCHEDULE_DAILY_TOTAL_CAP:-$ROOT/scripts/total_cap.py}"
 VOLALERT="${SCHEDULE_DAILY_VOLUME_ALERT:-$ROOT/scripts/volume_sweep_alert.sh}"
 IMGW="${SCHEDULE_DAILY_IMAGE_WATCH:-$ROOT/scripts/factory/image-watch}"
 IMGW_TIMEOUT="${SCHEDULE_DAILY_IMAGE_WATCH_TIMEOUT:-300}"
@@ -389,6 +394,13 @@ worktree_gc_daily() {
     return 0
 }
 
+# cmd_541: the used space of the disk, on every tick. A failure is logged only.
+total_cap_tick() {
+    [ -f "$TCAP" ] || return 0
+    timeout 45 python3 -I "$TCAP" check 8>&- 9>&- < /dev/null >> "$LOG" 2>&1 || log "total-cap check failed"
+    return 0
+}
+
 # cmd_485: the volumes of measurements that are still there go on the dashboard. Once a day, like the pick-up above.
 # The script has its own flag (off = exits 0 at once) and reads only a table file. A failure is logged only.
 volume_alert_daily() {
@@ -436,6 +448,7 @@ tick() {
     today="$(now_date)"
     hm="$(now_hm)"
     check_guard "$today" "$hm"
+    total_cap_tick
     worktree_gc_daily "$today" "$hm"
     volume_alert_daily "$today" "$hm"
     image_watch_daily "$today" "$hm"
@@ -511,6 +524,6 @@ case "${1:---loop}" in
             sleep "$INTERVAL"
         done
         ;;
-    -h|--help) sed -n '2,95p' "${BASH_SOURCE[0]}" ;;
+    -h|--help) sed -n '2,103p' "${BASH_SOURCE[0]}" ;;
     *) echo "usage: schedule-daily [--loop|--tick|--force|--status|--stop|--resume]" >&2; exit 2 ;;
 esac
