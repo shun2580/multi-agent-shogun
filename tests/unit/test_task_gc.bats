@@ -1359,3 +1359,334 @@ rep() { printf -- "$@" >"$R/queue/reports/${RF:-gunshi_report_left.yaml}"; }
   [ ! -e "$W/f9/tmp/gone" ]
   [ -f "$W/f9/tmp/kept/f" ]
 }
+
+# ── a place that was passed over is written down and looked at again on every tick ──
+pend() { cat "$R/logs/task_gc/pending.tsv" 2>/dev/null || true; }
+held_as() { pend | awk -F'\t' -v n="cmd${C1}_ashigaru6" '$3 == n { print $5 }'; }
+# the seat has moved on to another cmd: nothing new is passed, but it is free for this one
+moved_on() { task ashigaru6 sub_z cmd_${C2} assigned; }
+skip_busy() {
+  task ashigaru6 sub_b cmd_${C1} assigned
+  report ashigaru6 sub_a cmd_${C1}
+  qc_report qc_a ashigaru6 sub_a pass
+  gc tick
+}
+said() { grep -c '控えは残す' "$R"/logs/task_gc/2*.log || true; }
+runs() { ls "$R"/logs/work_gc/*.tsv 2>/dev/null | wc -l; }
+
+@test "retry 1: a place passed over because the seat is busy is written down, nothing is removed" {
+  skip_busy
+  intact "$W"
+  [ "$(held_as)" = "席の task が動いている" ]
+  [ "$(pend | cut -f4)" = sub_a ]
+  [ -s "$R/logs/task_gc/seen" ]
+}
+
+@test "retry 2: once the seat is free it goes on a tick with no new report, and the line leaves" {
+  skip_busy
+  moved_on
+  gc tick
+  gone "$W"
+  [ -z "$(pend)" ]
+}
+
+@test "retry 3: still busy stays; the same skip is logged once, not on every tick" {
+  skip_busy
+  gc tick
+  gc tick
+  gc tick
+  intact "$W"
+  [ "$(said)" -eq 0 ]
+  [ "$(runs)" -eq 0 ]
+  # a new day is told once more
+  awk -F'\t' -v OFS='\t' '{ $6 = "2000-01-01"; print }' "$R/logs/task_gc/pending.tsv" >"$R/p.new"
+  mv "$R/p.new" "$R/logs/task_gc/pending.tsv"
+  gc tick
+  gc tick
+  [ "$(said)" -eq 1 ]
+}
+
+@test "retry 4: a task of the seat that has not passed keeps it; a changed reason is logged once" {
+  skip_busy
+  report ashigaru6 sub_b cmd_${C1}
+  moved_on
+  gc tick
+  gc tick
+  intact "$W"
+  [ "$(held_as)" = "点検が通っていない: sub_b" ]
+  [ "$(said)" -eq 1 ]
+}
+
+@test "retry 5: the pass that was written down must still stand" {
+  skip_busy
+  moved_on
+  qc_report qc_a ashigaru6 sub_a fail
+  gc tick
+  intact "$W"
+  [ "$(held_as)" = "点検が通っていない: sub_a" ]
+}
+
+@test "retry 6: a place named by a running task of another seat is not even handed to work_gc" {
+  skip_busy
+  moved_on
+  printf 'task:\n  task_id: sub_n\n  parent_cmd: cmd_%s\n  status: assigned\n  description: |\n    read .work/cmd%s_ashigaru6/result.txt\n' \
+    "$C2" "$C1" >"$R/queue/tasks/ashigaru2.yaml"
+  gc tick
+  intact "$W"
+  [ "$(runs)" -eq 0 ]
+  [ "$(held_as)" = "進行中の task の本文に名が出る" ]
+  sed -i 's/status: assigned/status: done/' "$R/queue/tasks/ashigaru2.yaml"
+  gc tick
+  gone "$W"
+}
+
+@test "retry 7: another work_gc holds the lock: written down, the report is not read again, taken later" {
+  cp "$R/scripts/work_gc.sh" "$R/work_gc.real"
+  printf '#!/bin/bash\nexit 3\n' >"$R/scripts/work_gc.sh"
+  pass_qc
+  intact "$W"
+  [ "$(held_as)" = "他の work_gc が錠を持つ" ]
+  m1=$(cat "$R/logs/task_gc/seen")
+  gc tick
+  intact "$W"
+  cp "$R/work_gc.real" "$R/scripts/work_gc.sh"
+  gc tick
+  gone "$W"
+  [ -z "$(pend)" ]
+  [ "$(cat "$R/logs/task_gc/seen")" = "$m1" ]
+}
+
+@test "retry 8: work_gc keeps the place for a process inside: called again only after an hour" {
+  holding 'cd "$W/tmp"'
+  pass_qc
+  intact "$W"
+  [[ "$(held_as)" == "work_gc: "*"process"* ]]
+  [ "$(pend | cut -f7)" -gt "$(($(date +%s) + 3000))" ]
+  let_go
+  n=$(runs)
+  sleep 1
+  gc tick
+  intact "$W"
+  [ "$(runs)" -eq "$n" ]
+  awk -F'\t' -v OFS='\t' '{ $7 = 0; print }' "$R/logs/task_gc/pending.tsv" >"$R/p.new"
+  mv "$R/p.new" "$R/logs/task_gc/pending.tsv"
+  sleep 1
+  gc tick
+  gone "$W"
+  [ -z "$(pend)" ]
+}
+
+@test "retry 9: a broken or cut list is neither used nor rewritten, and is told once a day" {
+  skip_busy
+  moved_on
+  for bad in 'junk' "ashigaru6	${C1}	cmd${C1}_ashigaru6/../x	sub_a	w	d	0	0" "gunshi	${C1}	cmd${C1}_gunshi	sub_a	w	d	0	0"; do
+    printf '%s\n' "$bad" >>"$R/logs/task_gc/pending.tsv"
+    cp "$R/logs/task_gc/pending.tsv" "$R/before"
+    gc tick
+    gc tick
+    cmp "$R/before" "$R/logs/task_gc/pending.tsv"
+    intact "$W"
+    sed -i '$d' "$R/logs/task_gc/pending.tsv"
+  done
+  [ "$(grep -c '控え logs/task_gc/pending.tsv が読めぬ' "$R"/logs/task_gc/2*.log)" -eq 1 ]
+  printf 'ashigaru6\t%s' "$C1" >>"$R/logs/task_gc/pending.tsv"   # a line with no end
+  gc tick
+  intact "$W"
+}
+
+@test "retry 10: with a broken list a held lock still makes the next tick read the report again" {
+  mkdir -p "$R/logs/task_gc"
+  echo junk >"$R/logs/task_gc/pending.tsv"
+  cp "$R/scripts/work_gc.sh" "$R/work_gc.real"
+  printf '#!/bin/bash\nexit 3\n' >"$R/scripts/work_gc.sh"
+  pass_qc
+  cp "$R/work_gc.real" "$R/scripts/work_gc.sh"
+  gc tick
+  gone "$W"
+  [ "$(pend)" = junk ]
+}
+
+@test "retry 11: while another tick holds the script lock the list is left as it is" {
+  skip_busy
+  moved_on
+  cp "$R/logs/task_gc/pending.tsv" "$R/before"
+  holding 'exec 7>>"$R/logs/task_gc/.lock" && flock 7'
+  gc tick
+  intact "$W"
+  cmp "$R/before" "$R/logs/task_gc/pending.tsv"
+  let_go
+  gc tick
+  gone "$W"
+}
+
+@test "retry 12: lines leave when the place is gone or carries _keep; _keep stays untouched" {
+  fill_place "$R/.work/cmd${C1}_ashigaru6_two"
+  skip_busy
+  [ "$(pend | wc -l)" -eq 2 ]
+  : >"$W/_keep"
+  mv "$R/.work/cmd${C1}_ashigaru6_two" "$R/elsewhere"
+  moved_on
+  gc tick
+  intact "$W"
+  intact "$R/elsewhere"
+  [ -z "$(pend)" ]
+  [ "$(runs)" -eq 0 ]
+}
+
+@test "retry 13: with no list yet, one is made from the passes of the last day, once" {
+  task ashigaru6 sub_z cmd_${C2} assigned
+  report ashigaru6 sub_a cmd_${C1}
+  qc_report qc_a ashigaru6 sub_a pass
+  mkdir -p "$R/logs/task_gc"
+  date +%s.%N >"$R/logs/task_gc/seen"   # the old code had read the report already
+  gc tick
+  gone "$W"
+  [ -e "$R/logs/task_gc/pending.tsv" ]
+  fill_place "$W"
+  gc tick
+  intact "$W"   # the list is there (empty): no second seeding
+}
+
+@test "retry 14: an old pass or a fail is not seeded" {
+  task ashigaru6 sub_z cmd_${C2} assigned
+  report ashigaru6 sub_a cmd_${C1}
+  qc_report qc_a ashigaru6 sub_a pass
+  old "$R/queue/reports/gunshi_report_qc_a.yaml"
+  mkdir -p "$R/logs/task_gc"
+  date +%s.%N >"$R/logs/task_gc/seen"
+  gc tick
+  intact "$W"
+  [ -e "$R/logs/task_gc/pending.tsv" ]
+  [ -z "$(pend)" ]
+}
+
+@test "retry 15: fifty written lines are looked at within five seconds" {
+  for i in $(seq 1 49); do mkdir -p "$R/.work/cmd${C1}_ashigaru6_n$i/tmp"; done
+  for i in $(seq 1 150); do report ashigaru6 sub_h$i cmd_${C1}; qc_report qc_h$i ashigaru6 sub_h$i pass; done
+  date +%s.%N >"$R/logs.seen"
+  skip_busy
+  [ "$(pend | wc -l)" -eq 50 ]
+  task ashigaru6 sub_b cmd_${C1} done   # free of the busy check, held by its own unpassed task
+  s=$(date +%s%N)
+  gc tick
+  ms=$((($(date +%s%N) - s) / 1000000))
+  echo "# tick with 50 lines: ${ms} ms" >&3
+  [ "$ms" -lt 5000 ]
+  [ "$(pend | wc -l)" -eq 50 ]
+}
+
+@test "retry 16: after the first refusal for the lock the other written places are not tried in that tick" {
+  fill_place "$R/.work/cmd${C1}_ashigaru6_two"
+  skip_busy
+  moved_on
+  cp "$R/scripts/work_gc.sh" "$R/work_gc.real"
+  printf '#!/bin/bash\necho x >>"$WORK_GC_ROOT/calls"\nexit 3\n' >"$R/scripts/work_gc.sh"
+  gc tick
+  [ "$(wc -l <"$R/calls")" -eq 1 ]
+  [ "$(pend | wc -l)" -eq 2 ]
+  [ "$(pend | cut -f5 | sort -u)" = "他の work_gc が錠を持つ" ]
+}
+
+@test "retry 17: when the reports that passed it are gone, the written line alone removes nothing" {
+  skip_busy
+  moved_on
+  mv "$R/queue/reports/gunshi_report_qc_a.yaml" "$R/queue/reports/ashigaru6_report_sub_a.yaml" "$R/"
+  gc tick
+  intact "$W"
+  [ "$(held_as)" = "点検が通っていない: sub_a" ]
+}
+
+@test "retry 18: a list is never made from a task that did not pass" {
+  task ashigaru6 sub_z cmd_${C2} assigned
+  report ashigaru6 sub_a cmd_${C1}
+  qc_report qc_a ashigaru6 sub_a fail
+  mkdir -p "$R/logs/task_gc"
+  date +%s.%N >"$R/logs/task_gc/seen"
+  gc tick
+  intact "$W"
+  [ -z "$(pend)" ]
+}
+
+# a work_gc that outlives the limit (exec: the process that is cut is the one that sleeps)
+slow_gc() {
+  cp "$R/scripts/work_gc.sh" "$R/work_gc.real"
+  printf '#!/bin/bash\necho x >>"$WORK_GC_ROOT/calls"\nexec sleep 30\n' >"$R/scripts/work_gc.sh"
+}
+fast_gc() { cp "$R/work_gc.real" "$R/scripts/work_gc.sh"; }
+told() { cat "$R/told" 2>/dev/null || true; }
+fake_inbox() { printf 'printf "%%s|" "$@" >>"$TASK_GC_ROOT/told"; echo >>"$TASK_GC_ROOT/told"\n' >"$R/scripts/inbox_write.sh"; }
+
+@test "retry 19: a place cut off by the time limit is written down and finished on the next tick" {
+  fake_inbox
+  slow_gc
+  TASK_GC_TIMEOUT=1 pass_qc
+  intact "$W"
+  [ "$(held_as)" = "打ち切り 1 回" ]
+  [ "$(pend | cut -f7)" -eq 0 ]
+  [ "$(pend | cut -f8)" -eq 1 ]
+  fast_gc
+  gc tick
+  gone "$W"
+  [ -z "$(pend)" ]
+  [ -z "$(told)" ]
+}
+
+@test "retry 20: three cuts leave the reason, send karo one line, and it is not called again" {
+  fake_inbox
+  slow_gc
+  TASK_GC_TIMEOUT=1 pass_qc
+  TASK_GC_TIMEOUT=1 gc tick
+  [ -z "$(told)" ]
+  # a busy tick in between does not reset the count
+  task ashigaru6 sub_b cmd_${C1} assigned
+  gc tick
+  [ "$(pend | cut -f8)" -eq 2 ]
+  task ashigaru6 sub_b cmd_${C1} done
+  moved_on
+  TASK_GC_TIMEOUT=1 gc tick
+  [ "$(held_as)" = "打ち切り 3 回 (見直しでは呼ばない)" ]
+  [ "$(told | wc -l)" -eq 1 ]
+  [[ "$(told)" == "karo|"*"cmd${C1}_ashigaru6"*"|warning|task_gc|" ]]
+  fast_gc
+  gc tick
+  gc tick
+  intact "$W"
+  [ "$(wc -l <"$R/calls")" -eq 3 ]
+  [ "$(told | wc -l)" -eq 1 ]
+  [ "$(pend | wc -l)" -eq 1 ]
+}
+
+@test "retry 21: while any task file cannot be read, a look again does not call work_gc" {
+  skip_busy
+  moved_on
+  mkdir "$R/queue/tasks/karo.yaml"   # read fails, for root too
+  gc tick
+  intact "$W"
+  [ "$(runs)" -eq 0 ]
+  [ "$(pend | wc -l)" -eq 1 ]
+  rmdir "$R/queue/tasks/karo.yaml"
+  gc tick
+  gone "$W"
+}
+
+@test "retry 22: a line carrying the passed task_id of another cmd removes nothing; no record of the cmd, no call" {
+  never="$R/.work/cmd97${BATS_ROOT_PID}_ashigaru6"
+  fill_place "$never"
+  task ashigaru6 sub_z cmd_${C2} assigned
+  report ashigaru6 sub_a cmd_${C1}
+  qc_report qc_a ashigaru6 sub_a pass
+  qc_report qc_q ashigaru6 sub_q pass   # passed, but the seat has no record that says its cmd
+  mkdir -p "$R/logs/task_gc"
+  date +%s.%N >"$R/logs/task_gc/seen"
+  printf 'ashigaru6\t97%s\t%s\tsub_q\tx\td\t0\t0\n' "$BATS_ROOT_PID" "${never##*/}" >"$R/logs/task_gc/pending.tsv"
+  gc tick
+  intact "$never"
+  [ "$(runs)" -eq 0 ]
+  [ "$(pend | cut -f5)" = "task_id の cmd を記録から読めない: sub_q" ]
+  printf 'ashigaru6\t97%s\t%s\tsub_a\tx\td\t0\t0\n' "$BATS_ROOT_PID" "${never##*/}" >"$R/logs/task_gc/pending.tsv"
+  gc tick
+  intact "$never"
+  [ "$(runs)" -eq 0 ]
+  [ -z "$(pend)" ]
+  [ "$(grep -c 'task_id がその行の cmd の物でない' "$R"/logs/task_gc/2*.log)" -eq 1 ]
+}
