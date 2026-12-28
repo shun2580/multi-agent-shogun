@@ -404,6 +404,63 @@ copy_notice() {
 }
 
 # 上の注意。引数 $1=task_id $2=task YAML $3=席。何があっても 0 で返る。
+# 閉じた作業の置き場で、tmp/・git の写し(使い回しの木 tree/ を含む)・_evidence の外に大きい物が残っていれば 1 行で注意する
+# (cmd_541)。数えるのは task の timestamp より後に書かれた(置かれた)file の量。timestamp が読めぬ時は今の量。
+# 閉じは止めない・家老へ便りは出さない・何も消さない。数えは 5 秒で打ち切り、切れたら何も出さない。
+PLACE_MEASURE_PY='
+import datetime, os, sys
+root, num, agent, since = sys.argv[1:5]
+try:
+    since = datetime.datetime.fromisoformat(since).timestamp()
+except ValueError:
+    since = None
+work, mine = os.path.join(root, ".work"), "cmd%s_%s" % (num, agent)
+places = [n for n in os.listdir(work) if n == mine or n.startswith(mine + "_")]
+files, seen = [], set()
+stack = [(os.path.join(work, n), True) for n in places if not os.path.islink(os.path.join(work, n))]
+while stack:
+    top, is_place = stack.pop()
+    try:
+        entries = list(os.scandir(top))
+    except OSError:
+        continue
+    names = {e.name for e in entries}
+    if ".git" in names or {"HEAD", "objects", "refs"} <= names:
+        continue
+    for e in entries:
+        try:
+            st = e.stat(follow_symlinks=False)
+            if e.is_dir(follow_symlinks=False):
+                if e.name not in ("tmp", "_evidence") and not (is_place and e.name == "tree"):
+                    stack.append((e.path, False))
+            elif e.is_file(follow_symlinks=False) and (st.st_dev, st.st_ino) not in seen:
+                seen.add((st.st_dev, st.st_ino))
+                if since is None or st.st_ctime >= since:
+                    files.append((st.st_blocks * 512, os.path.relpath(e.path, work)))
+        except OSError:
+            continue
+total = sum(f[0] for f in files)
+if total > 10 * 1024 * 1024:
+    top3 = "・".join("%s (%.1fMB)" % ("".join(c if c.isprintable() else "?" for c in name), size / 1048576)
+                    for size, name in sorted(files, reverse=True)[:3])
+    how = "が今 %.1fMB ある" if since is None else "に、この task で %.1fMB 増えた"
+    line = "done.sh: 注意(閉じた): .work/%s の tmp/・git の写し・_evidence の外%s(10MB を超える)。一時の物なら tmp/ へ移せ: %s" % (
+        mine, how % (total / 1048576), top3)
+    sys.stdout.buffer.write((line + "\n").encode("utf-8", "replace"))
+'
+place_notice() {
+  local agent="$1" file="$2" num="" since="" limit="${DONE_PLACE_TIMEOUT:-5}" out=""
+  [[ -d "$DONE_ROOT/.work" ]] || return 0
+  num="$(task_field "$file" parent_cmd)"
+  num="${num#cmd_}"
+  [[ "$num" =~ ^[0-9]+$ ]] || return 0
+  since="$(task_field "$file" timestamp)"
+  [[ "$limit" =~ ^([1-5]|0\.[0-9]+)$ ]] || limit=5
+  out="$(timeout -k 1 "$limit" python3 -I -B -c "$PLACE_MEASURE_PY" "$DONE_ROOT" "$num" "$agent" "$since" 2>/dev/null)" || return 0
+  [[ -z "$out" ]] || printf '%s\n' "$out" >&2
+  return 0
+}
+
 outcome_note() {
   local tid="$1" file="$2" seat="$3" settings="$DONE_ROOT/config/settings.yaml" ledger="$DONE_ROOT/queue/outcomes.tsv" flag="" cmd=""
   [[ -f "$settings" ]] || return 0
@@ -503,6 +560,7 @@ task_done() {
   echo "done: $file (task_id: $tid, status: $cur → done)"
   copy_notice "$agent" "$tid" "$file" || true
   outcome_note "$tid" "$file" "$agent" || true
+  place_notice "$agent" "$file" || true
 }
 
 [[ $# -ge 2 ]] || usage
