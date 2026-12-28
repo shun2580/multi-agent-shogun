@@ -82,6 +82,8 @@ EOF
     export SCHEDULE_DAILY_VOLUME_ALERT="$BASE/volalert"
     # the daily look through .work (cmd_541): a fake, so that a test never starts the real one
     export SCHEDULE_DAILY_WORK_GC="$BASE/wgc"
+    # the Docker clean-up: the real one is never called (it would read the real settings and Docker)
+    export SCHEDULE_DAILY_DOCKER_GC="$BASE/no-such-docker-gc"
     cat > "$BASE/wgc" <<'WGC'
 #!/usr/bin/env bash
 d="$(dirname "$0")"

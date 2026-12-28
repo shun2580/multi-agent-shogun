@@ -28,6 +28,9 @@ on でも scripts/kept_copies.py (残した物の台帳) が無ければ消さ�
 記録 logs/task_gc/<日>.log。失敗は dashboard.md に 1 行 (次の走りが全部通れば消える)。
 何があっても終了コード 0 (引数の誤りだけ 2)。
 
+軍師の PASS を読んだ走りは、その後に scripts/docker_gc.py を 1 回呼ぶ (作業で作った Docker の物の片づけ。旗と錠と
+消す条件はその script が持ち、合否の読みはこの script の物を使う)。
+
 環境変数 (試験の差替口): TASK_GC_ROOT (既定=この script の repo の root)・TASK_GC_TIMEOUT (work_gc 1 回の秒・既定 900)。
 """
 import datetime
@@ -47,7 +50,7 @@ ACTIVE = ('assigned', 'in_progress')
 IDLE_HOURS = 24
 FIRST_HOURS = 24          # 初めての tick が遡る時間
 STATE = os.path.join(ROOT, 'logs/task_gc')
-RUN = {'cleaned': 0, 'failed': 0}
+RUN = {'cleaned': 0, 'failed': 0, 'passed': 0}
 
 
 def log(line):
@@ -406,11 +409,26 @@ def tick(mode):
                 if (seat, num) in done:
                     continue
                 done.add((seat, num))
+                RUN['passed'] += 1
                 if not on_pass(seat, num, tid, judged, mode) and held is None:
                     held = at - 0.001
     os.makedirs(STATE, exist_ok=True)
     with open(mark, 'w', encoding='utf-8') as f:
         f.write('%r\n' % (latest if held is None else max(seen, held)))
+
+
+def docker_gc():
+    """作業で作った Docker の物の片づけを 1 回。失敗は記録と dashboard の 1 行 (その script も自分で知らせる)。"""
+    script = os.path.join(ROOT, 'scripts/docker_gc.py')
+    if not os.path.isfile(script):
+        return
+    try:
+        r = subprocess.run([sys.executable, script], cwd=ROOT, capture_output=True, text=True, errors='replace',
+                           timeout=900)
+    except subprocess.TimeoutExpired:
+        failed('docker_gc: 900 秒で打ち切り')
+        return
+    log('docker_gc rc=%d %s' % (r.returncode, r.stdout.strip()[-200:]))
 
 
 def ask_waiting(seat, num):
@@ -448,6 +466,8 @@ def main(argv):
             note_redos()
             note_qc_none()
             tick(mode)
+            if RUN['passed']:
+                docker_gc()
             if not RUN['failed'] and RUN['cleaned']:
                 dashboard('')
     except Exception as e:  # 呼び元 (schedule-daily) を止めない

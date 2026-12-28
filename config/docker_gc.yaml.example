@@ -1,0 +1,6 @@
+# scripts/docker_gc.py の残す印の一覧の雛形。写して config/docker_gc.yaml(追わない)を作る。
+# file が無い・形が違う時は、何も消さず、一覧も作らない(手の --dry-run は作る)。
+# 名(札なしは latest)か ID と、残す訳。コンテナ・volume・network・イメージのどれにも効く。
+keep:
+  - name: "example-app:handmade"
+    why: "手元だけの source から組んだ物"

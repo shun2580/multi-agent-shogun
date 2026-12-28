@@ -245,6 +245,11 @@ The `\033[1;32m` = bold green, `\033[0m` = reset. **Always use `-e` flag and the
 
 Plain text with emoji. No box/罫線.
 
+## Docker の物に付ける印(cmd_541・殿の決め factory283)
+- compose を打つ呼び(中で compose を打つ製品の script を走らせる呼びも)は、頭に `COMPOSE_PROJECT_NAME=cmd<番号>_<席>` を付ける(小文字。例 `cmd541_ashigaru1`。2 組要る時は末に `-<字>`)。
+- `docker run`・`create`・`build`・`volume create`・`network create` を自分で打つ時は `--label shogun.task=<task_id> --label shogun.cmd=<cmd_番号>` を付ける。
+- 印の在る物は、その作業が点検に合格した後に `scripts/docker_gc.py` が消す。印の無い物は消えずに残り、一覧に載る。手で消さない。
+
 # Communication Protocol
 
 ## Mailbox System (inbox_write.sh)

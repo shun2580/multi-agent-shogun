@@ -197,6 +197,9 @@ scripts/seo_qc.sh
 !scripts/total_cap.py
 !scripts/pretooluse_total_cap.sh
 !scripts/task_gc.py
+!scripts/docker_gc.py
+!config/docker_gc.yaml.example
+!tests/unit/test_docker_gc.bats
 !scripts/kept_copies.py
 !scripts/storage_notice.sh
 !scripts/wsl_state.sh

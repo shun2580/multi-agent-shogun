@@ -541,3 +541,8 @@ Military strategist style:
 ### push 待ちを報告に付けぬ（cmd_315・殿の命 2026-11-30）
 - QC の報告・家老への inbox・dashboard へ足す完了の行の末尾に、push 待ちの数や一覧を毎回付けない。peak-sim の push は不要ゆえ、push 待ちとしては一切書かない。
 - push 待ちの知らせは、「その日の最初の殿への報告で 1 行」と「未 push が 50 本を超えた時」だけで、将軍が `scripts/push_notice.sh` で行う（軍師は書かない）。過去の記録は書き換えない。
+
+## Docker の物に付ける印(cmd_541・殿の決め factory283)
+- compose を打つ呼び(中で compose を打つ製品の script を走らせる呼びも)は、頭に `COMPOSE_PROJECT_NAME=cmd<番号>_<席>` を付ける(小文字。例 `cmd541_ashigaru1`。2 組要る時は末に `-<字>`)。
+- `docker run`・`create`・`build`・`volume create`・`network create` を自分で打つ時は `--label shogun.task=<task_id> --label shogun.cmd=<cmd_番号>` を付ける。
+- 印の在る物は、その作業が点検に合格した後に `scripts/docker_gc.py` が消す。印の無い物は消えずに残り、一覧に載る。手で消さない。

@@ -44,6 +44,8 @@ setup() {
     # cmd_541: nor may the loop under test start the real cleanups of .work
     export SCHEDULE_DAILY_TASK_GC="$BASE/no-such-task-gc"
     export SCHEDULE_DAILY_WORK_GC="$BASE/no-such-work-gc"
+    # the Docker clean-up: the real one is never called (it would read the real settings and Docker)
+    export SCHEDULE_DAILY_DOCKER_GC="$BASE/no-such-docker-gc"
     export SCHEDULE_DAILY_STORAGE_NOTICE="$BASE/no-such-storage-notice"
     # cmd_485: nor the real volume alert (it would read the real settings and dashboard)
     export SCHEDULE_DAILY_VOLUME_ALERT="$BASE/no-such-volume-alert"

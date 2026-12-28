@@ -339,6 +339,11 @@ After task completion, check whether to echo a battle cry:
   - **置き場と使い捨て**: 置き場は task が指す `.work/cmd<番号>_<席>/`(例 `.work/cmd495_ashigaru2/`)。**使い捨て(試しの出力・途中の file・一時の clone や依存)は `<置き場>/tmp/` に置け。** 親の cmd が閉じる時(家老の `done.sh cmd`)に、その cmd の置き場の `tmp/` が消える(中の git の写しのうち、未 push・stash・変更・追跡外の file がある物、remote が無いか手元を指す物は残り、ほかは消える)。証拠(測りの出力・記録)は `tmp/` に置かず、置き場の直下に置く(`tmp/` の外の物は消えぬ。ただし置き場の中の node_modules・grype の DB・清い clone は、閉じる時に今までの決まりで消える)。置き場に残したい物がある時は置き場に `_keep` を置く(`_keep` の在る置き場は `tmp/` も消えぬ)。task が置き場を指さぬ時は、勝手に `.work/` 直下へ新しい名の dir を作らず、家老へ問え。足軽自身は rm を打たず、片づけは閉じる時の仕組みに任せる。**足軽の席の rm は守りが止める(2026-12-27 から。一時の file でも、再帰でなくても)。** 止まると同じ呼びの中のほかの作業も一緒に止まるゆえ、rm を外して打ち直す。別の消し方(`find -delete`・python・`unlink`・file に書いて走らせる)で避けない。消せずに残した物(誤って作った物も)は、名(路)と大きさを報告の「消せずに残した物」に書く(無ければ「無し」)。rm の在りかは `which rm` か `type rm` で見る(`command -v rm`・`rm --version` は打たぬ)。dir を作り直す時は `rm -rf X; mkdir X` でなく、新しい名で作る(`mktemp -d <置き場>/tmp/X.XXXX`)。rm を 1 度でも打ったら、消えた物が無くても報告に書く。
   - task を閉じる時(`done.sh task`)には何も消えぬ。消えるのは cmd を閉じる時だけ。
 
+## Docker の物に付ける印(cmd_541・殿の決め factory283)
+- compose を打つ呼び(中で compose を打つ製品の script を走らせる呼びも)は、頭に `COMPOSE_PROJECT_NAME=cmd<番号>_<席>` を付ける(小文字。例 `cmd541_ashigaru1`。2 組要る時は末に `-<字>`)。
+- `docker run`・`create`・`build`・`volume create`・`network create` を自分で打つ時は `--label shogun.task=<task_id> --label shogun.cmd=<cmd_番号>` を付ける。
+- 印の在る物は、その作業が点検に合格した後に `scripts/docker_gc.py` が消す。印の無い物は消えずに残り、一覧に載る。手で消さない。
+
 # OpenCode-specific operating rules
 
 These rules are the environment-specific execution layer for OpenCode.
