@@ -46,7 +46,8 @@
 #                外の worktree に中身を貸している・中に登録の worktree が在る・24 時間の内 (か合格の一覧の後) に変わった
 #                (.git の中も見る)・中身を借りている写しが残る。消す直前にも見直す。
 #                登録の在る worktree は git worktree remove で外し、git が断れば残す。変更か追っていない file が
-#                在って断られた時だけ、finished_copies.py force-remove が書き出して照らした後に外す
+#                在って断られた時と、部品の形で断られた名指しの写し (config/finished_copies_parts.tsv) だけ、
+#                finished_copies.py force-remove が書き出して照らした後に外す
 #                (殿の決め factory288 の 3。このscriptは強制の外しを打たない)。
 #                --apply でも、旗 features.finished_copies が on で、判じが消してよいと返す時だけ消す。
 #
@@ -1898,8 +1899,11 @@ fin_delete() { # 写しの路。0=消した 1=残した (記録は中で書く) 
     if err=$(LC_ALL=C GIT_OPTIONAL_LOCKS=0 git -C "${FIN_REPO[$d]}" -c core.hooksPath=/dev/null -c core.fsmonitor=false worktree remove -- "$d" 2>&1) && [ ! -e "$d" ]; then
       rec "$d" "$sz" 消した "終わった作業の worktree (git worktree remove)"; return 0
     fi
-    # 断った訳が「変更か追っていない file」の時だけ、移して照らす道へ (lock・部品・壊れは残す)
-    if [ -d "$d" ] && [[ "$err" == *"contains modified or untracked files"* ]]; then
+    # 移して照らす道へ回すのは 3 つの訳だけ (lock・壊れは残す)。「変更か追っていない file」のほかの 2 つは部品の形で、
+    # 道具が名指しの一覧と軍師の記しを見て、当たらぬ写しは残す
+    if [ -d "$d" ] && [[ "$err" == *"contains modified or untracked files"* ||
+      "$err" == *"working trees containing submodules cannot be moved or removed"* ||
+      "$err" == *"failed to run 'git status'"* ]]; then
       local said
       said=$(fin_py force-remove --plan "$FIN_PLAN" --rel "${d#"$WORK_REAL"/}" --closed "$FIN_CLOSED") || said=$'fail\t道具が止まった'
       case "$said" in

@@ -557,9 +557,15 @@ def local_fixes(path, main_repos, main_shas, cred, scratch):
 MIDWAY = ('MERGE_HEAD', 'CHERRY_PICK_HEAD', 'REVERT_HEAD', 'BISECT_LOG', 'rebase-merge', 'rebase-apply', 'sequencer')
 
 
-def worktree_refusal(path):
+PART_FILLED = '中身の在る部品が在る'
+UNREADABLE = 'git status が失敗するか読めぬ'
+
+
+def worktree_refusal(path, safe_parts=None):
     """git worktree remove が、変更の有無の他の訳で断る形か → (訳か '', 変更か追っていない file が在るか)。
-    git の強制の外しは部品の見も飛ばすので、同じ形を先にここで見る。写しには何も書かない。"""
+    git の強制の外しは部品の見も飛ばすので、同じ形を先にここで見る。写しには何も書かない。
+    safe_parts = 消しても何も失わないと照らした部品の路 (Repo.safe_parts)。渡すのは名指しの一覧に在る写しだけで、
+    その時は、index の部品が全部この中に在るか空なら、中身の在る部品を断る訳にせず、status は部品を見ない。"""
     env = {k: v for k, v in os.environ.items() if not k.startswith('GIT_')}
     env['GIT_OPTIONAL_LOCKS'] = '0'
 
@@ -576,16 +582,32 @@ def worktree_refusal(path):
         for line in git('ls-files', '-s', '-z').split(b'\0'):
             if not line.startswith(b'160000 '):
                 continue
-            part = os.path.join(path, os.fsdecode(line.split(b'\t', 1)[1]))
+            name = os.fsdecode(line.split(b'\t', 1)[1])
+            part = os.path.join(path, name)
+            if safe_parts is not None:
+                if name in safe_parts or not os.path.lexists(part) or (
+                        not os.path.islink(part) and os.path.isdir(part) and not os.listdir(part)):
+                    continue
+                return PART_FILLED, False
             dot = os.path.join(part, '.git')
             if os.path.isfile(dot):
                 with open(dot, encoding='utf-8', errors='surrogateescape') as f:
                     dot = os.path.join(part, f.read().split('\n')[0].partition('gitdir: ')[2])
             if os.path.isdir(dot):
-                return '中身の在る部品が在る', False
-        return '', bool(git('status', '--porcelain', '--untracked-files=normal', '--ignore-submodules=none'))
+                return PART_FILLED, False
+        skip = 'none' if safe_parts is None else 'all'
+        return '', bool(git('status', '--porcelain', '--untracked-files=normal', '--ignore-submodules=' + skip))
     except (Unreadable, OSError):
-        return 'git status が失敗するか読めぬ', False
+        return UNREADABLE, False
+
+
+def part_refusal(path, main_repos, cred, scratch):
+    """名指しの一覧の写しの、部品の形の見 → 訳か ''。lock と部品の git の dir は今までどおり断り、部品は
+    本陣の部品への link か記された commit と同じ中身の物だけを通す (部品の中の commit・変更・追っていない
+    file は書き出さず、在れば残す)。"""
+    with tempfile.TemporaryDirectory(dir=scratch) as tmp:
+        safe = Repo(path, tmp, main_repos, cred).safe_parts(main_repos)
+    return worktree_refusal(path, safe)[0]
 
 
 def entry_on_disk(root, name):

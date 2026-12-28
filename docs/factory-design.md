@@ -523,6 +523,7 @@ evidence:
   - (a の足し・殿の決め 2026-12-28・factory288 の 3・守りを緩める向き) 片づけの道具(終わった作業の写しの片づけ= `scripts/work_gc.sh --finished` と `scripts/finished_copies.py`)だけは、変更を patch に書き出して中身を照らした後に限り、`git worktree remove --force` で写しを外してよい。今後の同じ条件の写しにも使ってよい。照らしが合わない物と、追われていない file を書き出せない物は外さない。終わった作業の写しの条件(作業の終わりと点検・行き先・24 時間・使用中・借りる写し・残す物)は今までどおり。陣の席が手で打つ `--force` の禁は変わらぬ。正典は同じ項の factory288 の足し
     - 外し方: まず `--force` なしで外し、git が変更の在る事で断った時だけ、道具が書き出して照らした後に外す(`--force` の字は `scripts/finished_copies.py` の 1 か所だけ)。
     - 部品の訳・lock・途中の merge や rebase・資格情報らしい名の file の変更・照らしの合わない写しは残す。
+    - 部品の訳の例外の作り(殿の決め 2026-12-28・factory295 の ②・条件は factory288 の 3 と同じ): `config/finished_copies_parts.tsv` に路の名が在る写し(今の 8 個)だけ、部品を照らした後に道具が外す。部品が本陣の部品への link か、記された commit と同じ中身(余分なし)で、残りの作業の木が書き出した物と合う時だけ。部品の中の独自の commit・変更・追っていない file は書き出さず、在れば残す(部品の git の dir が在る形も残す)。軍師の合格の記し(`form: parts`)の一覧に載る行だけで、初めてに限らず毎回要る。
   - `rm -rf` の広い禁・`git worktree remove --force` の禁(殿の決め 2026-12-28・factory288 の 3 の、片づけの道具だけの例外は別に記す)・ほかの D002 と WSL2 の守りは変わらない。今夜(2026-12-28 の夜)の紙と `scripts/windows` の 2 本は替えない(factory281 の 6。この縛りは factory286 で解かれた)。正典は `instructions/common/forbidden_actions.md` の「D002 の例外」の 4 つ目の項
 - 会話の記録の古い元を消す道具(cmd_541・殿の決め 2026-12-28・factory295 の ①): `scripts/session_archive.py` の `--prune`。旗 `features.session_prune` = `off`(既定・欄なしも)/ `dry-run` / `on`
   - 相手は `~/.claude/projects` の `.jsonl` だけ。会話の dir の中のほかの file は残して量を出す。memory の dir は歩く所と消す所の 2 か所で外す。symlink・普通の file でない物・hardlink の在る物・置き場の外へ解ける路は触らない

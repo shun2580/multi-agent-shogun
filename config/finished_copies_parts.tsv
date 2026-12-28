@@ -1,0 +1,10 @@
+# 部品が在って git が外しを断る worktree のうち、照らした後に片づけの道具が強制の外しで外してよい写し (cmd_541)
+# .work からの相対の路 <TAB> 2026-12-29 に見た部品の形。名が無い写しは今までどおり残る
+cmd511_ashigaru5/wt	部品の路が本陣の部品への link
+cmd513_ashigaru1/wt	部品の路が本陣の部品への link
+cmd513_ashigaru3/wt	部品の路が本陣の部品への link
+cmd513_ashigaru3/wt2	部品の路が本陣の部品への link
+cmd513_ashigaru4/wt2	部品の路が本陣の部品への link
+cmd513_ashigaru4/wt3	部品の路が本陣の部品への link
+cmd513_ashigaru6/wt	部品の路が本陣の部品への link
+cmd534_ashigaru7/wt-full	部品が記された commit と同じ中身の素の写し

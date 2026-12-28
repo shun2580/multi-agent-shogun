@@ -1742,6 +1742,132 @@ PY
   [[ "$output" == *"'worktree', 'remove', '--force'"* ]]
 }
 
+# ── worktrees with parts, named one by one (subtask_541gr) ────────────────────
+named() { local c; for c in "$@"; do printf 'cmd%s_ashigaru1/%s\tfixture\n' "$N" "$c"; done >"$R/config/finished_copies_parts.tsv"; }
+linked() { # name -> a worktree whose part is a link to the source repository's part, with one change of its own
+  local d
+  d=$(wt "$1"); rmdir "$d/tests/h"; ln -s "$R/tests/h" "$d/tests/h"
+  echo "work of $1" >"$d/untracked"
+  printf '%s\n' "$d"
+}
+copied() { # name -> a worktree whose part is a plain copy, with the source part's one line .git pointing nowhere
+  local d
+  d=$(wt "$1"); cp -a "$R/tests/h/." "$d/tests/h/"
+  printf '%s\n' "$d"
+}
+approve_parts() { # list file -> an approval of that list that reaches the rows of worktrees with parts
+  printf 'list: %s\nsha256: %s\nform: parts\nqa_decision: pass\nchecked_by: gunshi\n' "${1#"$R"/}" "$(sha256sum "$1" | cut -d' ' -f1)" \
+    >"$R/queue/reports/finished_copies_pass_parts$RANDOM$RANDOM.yaml"
+}
+part_files() { (cd "$R/tests/h" && find . -type f ! -name .git | sort | xargs sha256sum); }
+part_says() { # worktree -> what the part-aware look itself says about it (the second layer behind the patch export)
+  python3 -B -c 'import sys; sys.path.insert(0, sys.argv[1]); import finished_copies as f
+print(f.fix.part_refusal(sys.argv[2], [f.ROOT], f.CRED, sys.argv[3]))' "$R/scripts" "$1" "$BATS_TEST_TMPDIR"
+}
+
+@test "listed parts: nothing goes without an approval with form: parts, every time; with it the parts' source stays" {
+  part_root
+  finished ashigaru1
+  link=$(linked link); copy=$(copied copy); echo 'work of copy' >"$copy/untracked"
+  mkdir "$BATS_TEST_TMPDIR/outside"; echo keep >"$BATS_TEST_TMPDIR/outside/f"
+  echo out >>"$R/.git/info/exclude"; ln -s "$BATS_TEST_TMPDIR/outside" "$link/out"    # an ignored link to a dir outside
+  named link copy later
+  three_runs_done                        # past the first three runs: only the parts ask for an approval
+  before=$(part_files)
+  old "$W/cmd${N}_ashigaru1" "$R/.git/worktrees"
+  run gc --apply
+  [ "$status" -eq 0 ]
+  [ -d "$link" ] && [ -d "$copy" ]
+  head -n 1 "$(log_of)" | grep -q 'mode=list'
+  grep -q 'form: parts の行の在る物' "$SENT"
+  approve "$(log_of)"                    # an approval without the form does not reach these rows
+  run gc --apply                         # the ordinary copy goes under it, the two with parts are held
+  [ -d "$link" ] && [ -d "$copy" ] && ! has "cmd${N}_ashigaru1/tree"
+  log_line "cmd${N}_ashigaru1/link" | grep -q '合格の記しがこの形に効かぬ'
+  run gc
+  approve_parts "$(log_of)"
+  run gc --apply
+  [ "$status" -eq 0 ]
+  [ ! -e "$link" ] || { cat "$(log_of)"; false; }
+  [ ! -e "$copy" ] || { cat "$(log_of)"; false; }
+  if listed_in_git "$link" || listed_in_git "$copy"; then false; fi
+  [ "$(part_files)" = "$before" ]
+  [ -f "$R/tests/h/.git" ]
+  [ "$(cat "$BATS_TEST_TMPDIR/outside/f")" = keep ]
+  log_line "cmd${N}_ashigaru1/link" | grep -q '部品つきの worktree'
+  log_line "cmd${N}_ashigaru1/copy" | grep -q 'git の強制の外し (force)・書き出し .work/'
+  y=$(on_source "$(fix_of copy)"/uncommitted_on_*.patch)
+  [ "$(cat "$y/untracked")" = 'work of copy' ]
+  later=$(linked later)                  # the next one asks again
+  old "$W/cmd${N}_ashigaru1" "$R/.git/worktrees"
+  run gc --apply
+  [ -d "$later" ]
+  grep -q 'mode=list' "$(log_of)"
+}
+
+@test "parts: not named, anything of its own in a part, or a failed comparison keeps the worktree" {
+  part_root
+  finished ashigaru1
+  ok=$(linked ok)
+  unnamed=$(linked unnamed)
+  commit=$(wt commit); git -C "$commit" -c protocol.file.allow=always submodule update -q --init tests/h
+  echo mine >"$commit/tests/h/mine"; git -C "$commit/tests/h" add mine; git -C "$commit/tests/h" commit -q -m mine
+  mine=$(git -C "$commit/tests/h" rev-parse HEAD)
+  deinit=$(wt deinit); git -C "$deinit" -c protocol.file.allow=always submodule update -q --init tests/h
+  echo mine >"$deinit/tests/h/mine"; git -C "$deinit/tests/h" add mine; git -C "$deinit/tests/h" commit -q -m mine
+  gone=$(git -C "$deinit/tests/h" rev-parse HEAD); git -C "$deinit" submodule deinit -q -f tests/h; echo x >"$deinit/untracked"
+  own=$(wt own); rmdir "$own/tests/h"; git clone -q "$BATS_TEST_TMPDIR/lib" "$own/tests/h"
+  git -C "$own/tests/h" commit -q --allow-empty -m mine
+  changed=$(copied changed); echo other >"$changed/tests/h/load.bash"
+  extra=$(copied extra); echo mine >"$extra/tests/h/mine"
+  bare=$(wt bare); git -C "$R/tests/h" archive HEAD | tar -x -C "$bare/tests/h"; echo mine >"$bare/tests/h/mine"
+  hid=$(linked hid); git -C "$hid" update-index --assume-unchanged .gitmodules; echo '# x' >>"$hid/.gitmodules"
+  lock=$(linked lock); git -C "$R" worktree lock "$lock"
+  [ -z "$(part_says "$ok")" ]
+  for c in "$changed" "$extra" "$bare" "$own"; do [ "$(part_says "$c")" = '中身の在る部品が在る' ] || { echo "passed: $c"; false; }; done
+  [ "$(part_says "$deinit")" = '部品の git の dir が在る' ]
+  named ok commit deinit own changed extra bare hid lock
+  old "$W/cmd${N}_ashigaru1" "$R/.git/worktrees"
+  run gc
+  approve_parts "$(log_of)"
+  run gc --apply
+  [ "$status" -eq 0 ]
+  [ ! -e "$ok" ]
+  for c in unnamed commit deinit own changed extra bare hid lock; do
+    [ -d "$W/cmd${N}_ashigaru1/$c" ] || { echo "gone: $c"; false; }
+    listed_in_git "$W/cmd${N}_ashigaru1/$c"
+  done
+  [ "$(git -C "$commit/tests/h" rev-parse HEAD)" = "$mine" ]
+  git --git-dir "$(git -C "$deinit" rev-parse --absolute-git-dir)/modules/tests/h" cat-file -e "$gone^{commit}"
+  log_line "cmd${N}_ashigaru1/unnamed" | grep -q '中身の在る部品が在る'
+  log_line "cmd${N}_ashigaru1/commit" | grep -q '写しの中に別の写しが在る'
+  log_line "cmd${N}_ashigaru1/deinit" | grep -q '部品の git の dir が在る'
+  log_line "cmd${N}_ashigaru1/own" | grep -q '写しの中に別の写しが在る'
+  log_line "cmd${N}_ashigaru1/changed" | grep -q '写しの中に別の写しが在る'
+  log_line "cmd${N}_ashigaru1/extra" | grep -q '写しの中に別の写しが在る'
+  log_line "cmd${N}_ashigaru1/bare" | grep -q '写しの中に別の写しが在る'
+  log_line "cmd${N}_ashigaru1/hid" | grep -q '変更を見ない印'
+  log_line "cmd${N}_ashigaru1/lock" | grep -q 'lock の付いた worktree'
+}
+
+@test "parts: the force verb asks for the approval with form: parts itself" {
+  part_root
+  finished ashigaru1
+  link=$(linked link)
+  named link
+  old "$W/cmd${N}_ashigaru1" "$R/.git/worktrees"
+  run gc
+  [ "$status" -eq 0 ]
+  plan="$R/logs/finished_copies/.plan.test"
+  python3 "$R/scripts/finished_copies.py" plan --out "$plan" --apply
+  grep -q "^ok.cmd${N}_ashigaru1/link.worktree" "$plan"
+  sed -i 's/^# mode=list/# mode=apply/' "$plan"
+  run python3 "$R/scripts/finished_copies.py" force-remove --plan "$plan" --rel "cmd${N}_ashigaru1/link"
+  [ "$status" -eq 0 ]
+  [[ "$output" == keep$'\t'*'form: parts'* ]]
+  [ -d "$link" ]
+}
+
 # ── copies without a HEAD (finished_copies_nohead.py) ─────────────────────────
 # a copy with `git init` and no commit, written by hand: one file the source repository has, one it has not
 headless() { # seat [copy name] -> D

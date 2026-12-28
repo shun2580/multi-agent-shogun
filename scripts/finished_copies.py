@@ -43,9 +43,15 @@ bare の写しは、finished_copies_bare.py の最小の形 (試験が作った�
   初めて通る形の行は、回と量に依らず記しが要る。形ごとの記しは別で、片方の記しではもう片方の行は消えない:
     HEAD の無い写し = form: の行の無い記し。bare の最小の形 = 上の 4 行に「form: bare」を足した記し。
     (form: nohead bare と両方を書いた記しは、両方に効く)
+    部品つきの worktree (下) = 「form: parts」を足した記し。初めてに限らず毎回要る。
     線 = 「2 回目より後の消した量の、直近 7 回の中央の値の 3 倍」と 2 GB の大きい方 (初めの 1 回は数えない)。
 
 旗 config/settings.yaml の features.finished_copies = off | list | on (欄が無い・空・未知の値は off)。
+部品つきの worktree: git が部品の訳で外しを断る worktree は残す。例外は config/finished_copies_parts.tsv に路の名が
+在る写しだけ (殿の許し 2026-12-28)。部品が本陣の部品への link か記された commit と同じ中身で、残りの作業の木が
+書き出した物と照らして合い、合格の記し (form: parts) の一覧に載る時だけ、強制の外しで外す。lock・部品の git の dir・
+部品の中の独自の commit や変更や追っていない file は残す。
+
 残す一覧 = 1 行に「.work からの相対の路 <TAB> 訳」。git で追わない。無ければ何も消さない。
 環境変数 (試験の差替口): FINISHED_COPIES_ROOT・FINISHED_COPIES_SEND (知らせの command。文を $1 で受ける)・
 FINISHED_COPIES_LINE_FLOOR (線の下限の byte)・
@@ -87,6 +93,10 @@ SETTINGS = os.environ.get('FINISHED_COPIES_SETTINGS') or os.path.join(ROOT, 'con
 STALE_SEC = 26 * 3600
 STATE = os.path.join(LOGDIR, 'state.tsv')
 KEEP_FILE = os.path.join(ROOT, 'config/finished_copies_keep.tsv')
+# 部品が在って git が外しを断る worktree のうち、照らした後に強制の外しで外してよい写しの名指し (追う file)
+PARTS_FILE = os.path.join(ROOT, 'config/finished_copies_parts.tsv')
+PARTS_MARK = '部品つきの worktree'
+PARTS_FORM = 'parts'
 PLACES_FILE = os.path.join(ROOT, 'config/finished_copies_places.tsv')
 NONE_DELETABLE = True                      # 殿の答え factory284: none (調べ・点検だけ) は消せる側
 SEAT_RE = re.compile(r'(ashigaru[1-7]|gunshi)\Z')
@@ -656,16 +666,20 @@ def read_list(path):
     return at, rels
 
 
-def find_pass(used):
-    """使っていない合格の記しのいちばん新しい物 → (記しの sha, 一覧の刻, 路の集まり, form の集まり)。無ければ None。"""
+def parts_list():
+    """部品つきの外しを許す写し (.work からの相対の路) の集まり。file が無いか読めねば空 (1 つも外さない)。"""
+    return {line.split('\t')[0] for line in (task_gc.read(PARTS_FILE) or '').split('\n')
+            if line and not line.startswith('#')}
+
+
+def passes():
+    """生きている合格の記し (新しい順) → (記しの sha, 一覧の刻, 路の集まり, form の集まり)。"""
     paths = glob.glob(os.path.join(ROOT, 'queue/reports/finished_copies_pass*.yaml'))
     for path in sorted(paths, key=os.path.getmtime, reverse=True):
         text = task_gc.read(path) or ''
         if task_gc.field(text, 'qa_decision') != 'pass' or task_gc.field(text, 'checked_by') != 'gunshi':
             continue
         mark = sha_of(path)
-        if mark in used:
-            continue
         lst = os.path.realpath(os.path.join(ROOT, task_gc.field(text, 'list')))
         if not under(lst, os.path.realpath(LOGDIR)) or not os.path.isfile(lst):
             continue
@@ -673,25 +687,38 @@ def find_pass(used):
             continue
         at, rels = read_list(lst)
         if at:
-            return mark, at, rels, set(task_gc.field(text, 'form').replace(',', ' ').split())
-    return None
+            yield mark, at, rels, set(task_gc.field(text, 'form').replace(',', ' ').split())
+
+
+def find_pass(used):
+    """使っていない合格の記しのいちばん新しい物。無ければ None。"""
+    return next((p for p in passes() if p[0] not in used), None)
+
+
+def parts_passed(mark, rel):
+    """一覧の頭の pass= の記しが、今も在って form: parts を持ち、その一覧に rel が消す予定で載るか。"""
+    return any(p[0] == mark and PARTS_FORM in p[3] and rel in p[2] for p in passes())
 
 
 # 初めて通る形: (形の名, 消してよい行の訳の字, 1 度消した記しの file, 記しの form に効くか, 要る記しの字)
+# file が None の形は、初めてでなくても毎回その記しが要る
 NEW_FORMS = (
     ('HEAD の無い写し', nohead.MARK, nohead.PASSED, lambda forms: not forms or 'nohead' in forms, 'form: の行の無い物'),
     ('bare の最小の形の写し', bare.MARK, bare.PASSED, lambda forms: bare.FORM in forms, 'form: bare の行の在る物'),
+    ('部品つきの worktree', PARTS_MARK, None, lambda forms: PARTS_FORM in forms, 'form: parts の行の在る物'),
 )
 
 
 def new_forms(rows):
     """rows の内に在って、まだ 1 度も消した記しの無い形。"""
     return [f for f in NEW_FORMS
-            if any(f[1] in r['reason'] for r in rows) and not os.path.isfile(os.path.join(LOGDIR, f[2]))]
+            if any(f[1] in r['reason'] for r in rows)
+            and not (f[2] and os.path.isfile(os.path.join(LOGDIR, f[2])))]
 
 
 def wanted(forms):
-    return '・'.join('%sを消す形が初めて。軍師の合格の記し (%s) が要る' % (f[0], f[4]) for f in forms)
+    return '・'.join('%sを消す%s。軍師の合格の記し (%s) が要る'
+                    % (f[0], '形が初めて' if f[2] else '時は毎回', f[4]) for f in forms)
 
 
 # ── plan / recheck / finish ──────────────────────────────────────────────────
@@ -766,9 +793,16 @@ def judge_copy(records, path, rel, kind, keep, refs, mains, deadline=None):
         return dict(got, ok=False, reason='判じられない: 直しの案を見切れない: %s' % e), [], []
     except OSError as e:
         return dict(got, ok=False, reason='判じられない: 直しの案を見切れない: %s' % type(e).__name__), [], []
-    forced = False
+    forced = parted = False
     if kind == 'worktree':
         refusal, forced = fix.worktree_refusal(path)
+        # 部品の訳の 2 つは、名指しの一覧に在る写しだけ、部品を照らし直して通す (強制の外しになる)
+        if refusal in (fix.PART_FILLED, fix.UNREADABLE) and rel in parts_list():
+            try:
+                refusal = fix.part_refusal(path, mains[0], CRED, LOGDIR)
+            except (fix.Unreadable, OSError) as e:
+                refusal = '部品を照らせぬ (%s)' % type(e).__name__
+            parted = forced = not refusal
         if refusal:
             return dict(got, ok=False, reason='git が worktree の外しを断る形: %s' % refusal), [], []
         if forced:
@@ -781,6 +815,8 @@ def judge_copy(records, path, rel, kind, keep, refs, mains, deadline=None):
         moved.append('移さない物の一覧 1 枚')
     if moved:
         got = dict(got, reason='%s。%s を _evidence/ へ移してから消す' % (got['reason'], 'と'.join(moved)))
+    if parted:
+        got = dict(got, reason='%s。%s (名指しの一覧に在る)' % (got['reason'], PARTS_MARK))
     if forced:
         got = dict(got, reason='%s。変更を移してから外す' % got['reason'])
     return got, files, patches
@@ -847,7 +883,7 @@ def plan(o):
             first = len(runs) < GATE_RUNS
             # この形が初めて通る一覧は、回と量に依らず軍師の合格を通す
             fresh = new_forms(ok_rows)
-            if ok_rows and (first or fresh or total > line):
+            if ok_rows and (first or fresh or total > line):    # fresh は部品つきの行が在れば毎回
                 got = find_pass({r[1] for r in state_rows()})
                 if not got:
                     mode = 'list'
@@ -1005,6 +1041,8 @@ def force_remove(o):
                                          lambda: found, mains)
         if not got['ok']:
             return say('keep', got['reason'])
+        if PARTS_MARK in got['reason'] and not parts_passed(head.get('pass'), o.rel):
+            return say('keep', '部品つきの worktree の合格の記し (form: parts) が無い')
         written = move_evidence(o.rel, files, patches)
         stored = []
         for name, dest in written:
@@ -1157,6 +1195,8 @@ def finish(o):
             f.write('%s\t%s\t%d\t%d\n' % (stamp, head.get('pass', '-') if gone else '-', len(gone), freed(gone)))
         # この形の行は、記しが無い間は合格の一覧でしか消えない。初めの 1 回の記録を残す
         for _, word, name, _, _ in NEW_FORMS:
+            if not name:
+                continue
             passed = os.path.join(LOGDIR, name)
             if not os.path.isfile(passed) and any(row[6] == '消した' and word in row[7] for row in out_rows):
                 with open(passed, 'w', encoding='utf-8') as f:

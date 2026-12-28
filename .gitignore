@@ -120,6 +120,7 @@
 !config/self_push_guards.tsv
 !config/metrics_period.yaml
 !config/schedule_public_watch.yaml
+!config/finished_copies_parts.tsv
 !config/main_flow_evidence.yaml
 !config/released_refs.tsv
 
