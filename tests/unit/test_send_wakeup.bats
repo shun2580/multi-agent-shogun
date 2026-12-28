@@ -860,6 +860,65 @@ YAML
     echo "$output" | grep -q "OK"
 }
 
+# --- T-CODEX-017..020: the real task file keeps status under task: (cmd_541) ---
+
+_recover_with_task() {   # $1 = text of queue/tasks/test_agent.yaml ('' = no file); prints the result
+    run bash -c '
+        source "'"$TEST_HARNESS"'"
+        echo "messages: []" > "$INBOX"
+        mkdir -p "$(dirname "$INBOX")/../tasks"
+        if [ -n "$1" ]; then printf "%s\n" "$1" > "$(dirname "$INBOX")/../tasks/test_agent.yaml"; fi
+        r=$(enqueue_recovery_task_assigned)
+        printf "r=%s\n" "$r"
+        printf "queued=%s\n" "$(grep -c "auto-recovery" "$INBOX")"
+    ' _ "$1"
+    [ "$status" -eq 0 ]
+}
+
+_real_task() {   # $1 = status line under task: ('' = none)
+    printf "task:\n  task_id: subtask_test\n  parent_cmd: cmd_999\n%s  description: |\n    work\n    status: cancelled\n  timestamp: \"2026-01-01T00:00:00\"" "${1:+  status: $1
+}"
+}
+
+_stops() { echo "$output" | grep -qx "r=SKIP_CANCELLED:$1" && echo "$output" | grep -qx "queued=0"; }
+_wakes() { echo "$output" | grep -qx "r=msg_auto_recovery_.*" && echo "$output" | grep -qx "queued=1"; }
+
+@test "T-CODEX-017: recovery is skipped for a cancelled task written under task:" {
+    _recover_with_task "$(_real_task cancelled)"
+    _stops cancelled
+}
+
+@test "T-CODEX-018: recovery is skipped for an idle task written under task: (quoted too)" {
+    _recover_with_task "$(_real_task idle)"
+    _stops idle
+    _recover_with_task "$(_real_task '"idle"')"
+    _stops idle
+}
+
+@test "T-CODEX-019: a task that should run still wakes; a status inside the description is not read" {
+    local s
+    for s in assigned in_progress done; do
+        _recover_with_task "$(_real_task "$s")"
+        _wakes
+    done
+    # task.status wins over a top level one
+    _recover_with_task "$(_real_task assigned)"$'\nstatus: idle'
+    _wakes
+}
+
+@test "T-CODEX-020: no status, broken file, no file and an odd shape all wake (safety net)" {
+    _recover_with_task "$(_real_task '')"
+    _wakes
+    _recover_with_task $'task:\n  status: [unclosed'
+    _wakes
+    _recover_with_task ""
+    _wakes
+    _recover_with_task "task: cancelled"
+    _wakes
+    _recover_with_task $'- status: cancelled'
+    _wakes
+}
+
 # --- T-COPILOT-001: copilot /clear → Ctrl-C + restart ---
 
 @test "T-COPILOT-001: send_cli_command sends Ctrl-C + copilot restart for copilot /clear" {

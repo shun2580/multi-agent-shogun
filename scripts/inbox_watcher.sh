@@ -663,6 +663,7 @@ try:
 
     # Task YAML status guard: skip auto-recovery if task is cancelled or idle.
     # This prevents restarting a task that Karo intentionally cancelled via clear_command.
+    # Task files keep status under task: (cmd_541); the older top-level status is still read when that one is absent.
     task_yaml_path = os.path.join(
         os.path.dirname(os.path.dirname(inbox)), "tasks", f"{agent_id}.yaml"
     )
@@ -670,7 +671,11 @@ try:
         try:
             with open(task_yaml_path, "r", encoding="utf-8") as tf:
                 task_data = yaml.safe_load(tf) or {}
-            task_status = str(task_data.get("status") or "").strip().strip("'\"")
+            task = task_data.get("task")
+            raw_status = task.get("status") if isinstance(task, dict) else None
+            if raw_status is None:
+                raw_status = task_data.get("status")
+            task_status = str(raw_status or "").strip().strip("'\"")
             if task_status in ("cancelled", "idle"):
                 print(f"SKIP_CANCELLED:{task_status}")
                 raise SystemExit(0)
