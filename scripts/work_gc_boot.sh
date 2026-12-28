@@ -12,6 +12,16 @@
 # 失敗した時は、端末に赤字で警告し、dashboard.md の同じ印に「work_gc 失敗(cmd<番号> を閉じる時): <tsv の路>」を書く。
 # 成功した時は印に触れぬ(陣立ての全体の走りの失敗の印を、一部の走りの成功で消さぬため)。常に exit 0 で返る。
 #
+# --daily (日の片づけの口。scripts/factory/schedule-daily が裏で呼ぶ・cmd_541): 陣が動いている間に 1 日 1 度走る。
+#   - 旗 features.work_gc と features.work_gc_daily が両方 on: work_gc.sh --apply --daily で消す。
+#   - 消す旗が揃わず features.kept_copies が on: work_gc.sh --daily で見るだけ(置き去りの一覧の元を作る)。
+#   - features.kept_copies が on: 走りの後に scripts/kept_copies.py scan と notify(期限を過ぎた物が在れば家老へ 1 通)。
+#   - どの旗も on でなければ何もせぬ。
+#   - nice -n 19・ionice -c3・打ち切り WORK_GC_TIMEOUT 秒(既定 1800。写しの借り手の走査だけで 600 秒まで)。重ねぬ錠は logs/work_gc/.daily.lock と
+#     .archive.lock(古い dir を固める走り)。どちらかが握られているか work_gc が別の走り(終了 3)なら、今日の印を
+#     書かずに抜ける(次の tick がまた呼ぶ)。
+#   - WORK_GC_STAMP が在れば、走り終えた日(WORK_GC_TODAY)をそこへ書く。失敗した日も書く(毎分やり直さぬ)。
+#
 # 環境変数(試験の差替口。本番では使わぬ):
 #   WORK_GC_ROOT     root (既定=この script の repo の root)。settings.yaml・dashboard.md はこの下。
 #   WORK_GC_SCRIPT   呼ぶ script (既定=同じ dir の work_gc.sh)。
@@ -23,8 +33,11 @@ ROOT="${WORK_GC_ROOT:-$(cd "$SCRIPT_DIR/.." && pwd)}"
 GC="${WORK_GC_SCRIPT:-$SCRIPT_DIR/work_gc.sh}"
 SETTINGS="$ROOT/config/settings.yaml"
 DASHBOARD="$ROOT/dashboard.md"
+KEPT="$SCRIPT_DIR/kept_copies.py"
 CMD_NUM=""
+DAILY=0
 case "${1:-}" in
+  --daily) DAILY=1 ;;
   --cmd) CMD_NUM="${2:-}" ;;
   --cmd=*) CMD_NUM="${1#--cmd=}" ;;
   "") ;;
@@ -35,27 +48,44 @@ if [ "${1:-}" = "--cmd" ] || [[ "${1:-}" == --cmd=* ]]; then
   [[ "$CMD_NUM" =~ ^[0-9]+$ ]] || { echo "work_gc_boot.sh: --cmd needs a number: ${CMD_NUM}" >&2; exit 0; }
   TIMEOUT_SEC="${WORK_GC_TIMEOUT:-300}"
   [[ "$TIMEOUT_SEC" =~ ^[0-9]+$ ]] || TIMEOUT_SEC=300
+elif [ "$DAILY" -eq 1 ]; then
+  TIMEOUT_SEC="${WORK_GC_TIMEOUT:-1800}"
+  [[ "$TIMEOUT_SEC" =~ ^[0-9]+$ ]] || TIMEOUT_SEC=1800
 else
   TIMEOUT_SEC="${WORK_GC_TIMEOUT:-1800}"
   [[ "$TIMEOUT_SEC" =~ ^[0-9]+$ ]] || TIMEOUT_SEC=1800
 fi
 
-# 旗を読む。on 以外は全て off。
-flag=""
-if [ -f "$SETTINGS" ]; then
-  flag=$(awk '
+# 旗を読む。on 以外は全て off。$1=features の下の名
+feature() {
+  [ -f "$SETTINGS" ] || return 0
+  awk -v key="$1:" '
     /^features:/ { f = 1; next }
     f && /^[^[:space:]#]/ { f = 0 }
-    f && /^[[:space:]]+work_gc:/ {
-      sub(/^[[:space:]]+work_gc:[[:space:]]*/, "")
+    f && /^[[:space:]]+/ && $1 == key {
+      sub(/^[[:space:]]+[A-Za-z0-9_]+:[[:space:]]*/, "")
       sub(/[[:space:]]*#.*$/, "")
       gsub(/["\047[:space:]]/, "")
       print
       exit
     }
-  ' "$SETTINGS" 2>/dev/null)
+  ' "$SETTINGS" 2>/dev/null
+}
+flag=$(feature work_gc)
+DAILY_APPLY=0
+DAILY_LIST=0
+if [ "$DAILY" -eq 1 ]; then
+  [ "$flag" = "on" ] && [ "$(feature work_gc_daily)" = "on" ] && DAILY_APPLY=1
+  [ "$(feature kept_copies)" = "on" ] && DAILY_LIST=1
+else
+  [ "$flag" = "on" ] || exit 0
 fi
-[ "$flag" = "on" ] || exit 0
+
+# 日の走りを終えた印
+daily_stamp() {
+  [ -n "${WORK_GC_STAMP:-}" ] || return 0
+  printf '%s\n' "${WORK_GC_TODAY:-$(date +%F)}" >"$WORK_GC_STAMP"
+}
 
 # dashboard.md の失敗の印の差し替え。$1=書く字(空なら印を消す)
 dashboard_mark() {
@@ -91,6 +121,38 @@ dashboard_mark() {
   ' "$DASHBOARD" >"$tmp" && mv -f -- "$tmp" "$DASHBOARD"
   return 0
 }
+
+if [ "$DAILY" -eq 1 ]; then
+  if [ "$DAILY_APPLY" -eq 0 ] && [ "$DAILY_LIST" -eq 0 ]; then daily_stamp; exit 0; fi
+  mkdir -p "$ROOT/logs/work_gc" || exit 0
+  exec 7>"$ROOT/logs/work_gc/.daily.lock"
+  flock -n 7 || exit 0
+  exec 8>"$ROOT/logs/work_gc/.archive.lock"
+  flock -n 8 || exit 0   # 固める走りの間は黙って抜ける(毎分呼ばれる)
+  io=()
+  command -v ionice >/dev/null 2>&1 && io=(ionice -c3)
+  args=(--daily)
+  [ "$DAILY_APPLY" -eq 1 ] && args=(--apply --daily)
+  out=$(cd "$ROOT" && WORK_GC_ROOT="$ROOT" nice -n 19 "${io[@]+"${io[@]}"}" timeout -k 30 "$TIMEOUT_SEC" bash "$GC" "${args[@]}" 2>&1 7>&- 8>&-)
+  rc=$?
+  if [ "$rc" -eq 3 ]; then exit 0; fi   # 別の走りが動いている。黙って抜け、次の tick がまた呼ぶ
+  echo "🧹 work_gc(日): ${args[*]}"
+  [ -n "$out" ] && printf '%s\n' "$out"
+  daily_stamp
+  tsv=$(printf '%s\n' "$out" | sed -n 's/^tsv: //p' | tail -n 1)
+  if [ "$rc" -ne 0 ]; then
+    printf '【警告】work_gc 失敗(日の片づけ): %s (exit %s)\n' "${tsv:-(tsv の路は不明)}" "$rc" >&2
+    dashboard_mark "work_gc 失敗(日の片づけ・exit $rc): ${tsv:-(tsv の路は不明)}"
+  fi
+  if [ "$DAILY_LIST" -eq 1 ] && [ -f "$KEPT" ]; then
+    # 一覧の元は今の走りの tsv。途中で切れた走りの tsv でも、載っている行は使える
+    if [ -n "$tsv" ]; then
+      KEPT_COPIES_ROOT="$ROOT" timeout 120 nice -n 19 python3 -I "$KEPT" scan --tsv "$tsv" 7>&- 8>&- || echo "work_gc(日): 置き去りの拾いに失敗" >&2
+    fi
+    KEPT_COPIES_ROOT="$ROOT" timeout 120 nice -n 19 python3 -I "$KEPT" notify 7>&- 8>&- || echo "work_gc(日): 置き去りの知らせに失敗" >&2
+  fi
+  exit 0
+fi
 
 if [ -n "$CMD_NUM" ]; then
   echo "🧹 work_gc: cmd${CMD_NUM} の .work を片づける(--apply --cmd ${CMD_NUM})"

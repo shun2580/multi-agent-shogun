@@ -1,0 +1,550 @@
+#!/usr/bin/env bats
+# cmd_541: the daily look through .work while the camp is working (work_gc.sh --daily, work_gc_boot.sh --daily).
+# Everything runs in a fake root under BATS_TEST_TMPDIR. Nothing here calls rm; BATS removes BATS_TEST_TMPDIR itself.
+# The cmd numbers C900-C903 are made up and differ for every run (900..903 + the pid of this bats run), so two runs at the
+# same time do not take each other for a user of their places, and no real directory can be confused with the fixtures.
+
+# The process check matches .work/<place name> in the arguments of any process, and tests here use the same names,
+# so a git of one test would look like a user of the place of another: run the tests of this file one by one.
+setup_file() { export BATS_NO_PARALLELIZE_WITHIN_FILE=true; }
+
+setup() {
+  C900="900$BATS_ROOT_PID" C901="901$BATS_ROOT_PID" C902="902$BATS_ROOT_PID" C903="903$BATS_ROOT_PID"
+  REPO="$(cd "$BATS_TEST_DIRNAME/../.." && pwd)"
+  R="$BATS_TEST_TMPDIR/root"
+  W="$R/.work"
+  export WORK_GC_ROOT="$R" WORK_GC_SESSIONS_DIR="$BATS_TEST_TMPDIR/sessions"
+  export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.invalid GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.invalid
+  export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+  unset WORK_GC_ARCHIVE_DIR WORK_GC_SCRIPT WORK_GC_TIMEOUT WORK_GC_STAMP WORK_GC_TODAY
+  mkdir -p "$R/scripts" "$R/config" "$R/queue/tasks" "$R/queue/reports" "$R/queue/archive/cmds" "$W" "$WORK_GC_SESSIONS_DIR"
+  cp "$REPO/scripts/work_gc.sh" "$REPO/scripts/work_gc_boot.sh" "$REPO/scripts/kept_copies.py" "$REPO/scripts/task_gc.py" "$R/scripts/"
+  printf '最終更新: 2026-01-01\n\n本文\n' >"$R/dashboard.md"
+  printf 'commands:\n- id: cmd_'"${C900}"'\n  status: in_progress\n' >"$R/queue/shogun_to_karo.yaml"
+  export KEPT_COPIES_SEND="$BATS_TEST_TMPDIR/send"
+  SENT="$BATS_TEST_TMPDIR/sent.log"
+  printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$1" >>"%s"\n' "$SENT" >"$KEPT_COPIES_SEND"
+  chmod +x "$KEPT_COPIES_SEND"
+  flags on on off
+  STAMP="$BATS_TEST_TMPDIR/stamp"
+  # a change time cannot be set on a fixture: the daily look is told that two days have passed
+  export WORK_GC_NOW=$(($(date +%s) + 172800))
+}
+
+# a thing that changed within the last 24 hours of that later "now"
+fresh() { touch -d '+47 hours' "$@"; }
+
+teardown() { chmod -R u+w "$BATS_TEST_TMPDIR" 2>/dev/null || true; }
+
+flags() { printf 'features:\n  work_gc: %s\n  work_gc_daily: %s\n  kept_copies: %s\n' "$1" "$2" "$3" >"$R/config/settings.yaml"; }
+
+# a place whose newest file is $2 old: node_modules, tmp/ and one evidence file
+mkplace() {
+  mkdir -p "$W/$1/tmp/x" "$W/$1/node_modules/a"
+  echo scratch >"$W/$1/tmp/x/f"
+  echo dep >"$W/$1/node_modules/a/i.js"
+  echo proof >"$W/$1/result.txt"
+  find "$W/$1" -exec touch -d "${2:-10 days ago}" {} +
+}
+has_dep() { [ -f "$W/$1/node_modules/a/i.js" ]; }
+
+task() { # agent cmd status [description]
+  printf 'task:\n  task_id: subtask_x\n  parent_cmd: %s\n  status: %s\n  description: |\n    %s\n' "$2" "$3" "${4:-work}" \
+    >"$R/queue/tasks/$1.yaml"
+}
+
+close_cmd() { # number, how long ago it was closed
+  printf "commands:\n- id: cmd_%s\n  status: done\n  completed_at: '%s'\n" "$1" "$(date -d "$2" +%Y-%m-%dT%H:%M:%S%:z)" \
+    >"$R/queue/archive/cmds/cmd_$1.yaml"
+}
+
+gc() { bash "$R/scripts/work_gc.sh" "$@"; }
+boot() { WORK_GC_STAMP="$STAMP" WORK_GC_TODAY=2026-03-01 bash "$R/scripts/work_gc_boot.sh" --daily; }
+tsv_line() { local t; t=$(sed -n 's/^tsv: //p' <<<"$output" | tail -n 1); grep -F -- "$1" "$t"; }
+
+@test "--daily removes what can be made again in an old place and keeps the evidence" {
+  mkplace cmd${C901}_ashigaru1
+  run gc --apply --daily
+  [ "$status" -eq 0 ]
+  ! has_dep cmd${C901}_ashigaru1
+  [ -f "$W/cmd${C901}_ashigaru1/result.txt" ]
+  head -n 1 "$R"/logs/work_gc/*.tsv | grep -q 'days=7 daily'
+}
+
+@test "--daily keeps the places of a seat that works on that cmd, and those with no seat in the name" {
+  mkplace cmd${C901}_ashigaru1
+  mkplace cmd${C901}_ashigaru2
+  mkplace cmd${C901}_ashigaru2_b
+  mkplace cmd${C901}_gunshi_qc
+  mkplace cmd${C901}_tools
+  mkplace cmd${C902}_ashigaru2
+  task ashigaru2 cmd_${C901} assigned
+  run gc --apply --daily
+  [ "$status" -eq 0 ]
+  has_dep cmd${C901}_ashigaru2
+  has_dep cmd${C901}_ashigaru2_b
+  has_dep cmd${C901}_tools
+  ! has_dep cmd${C901}_ashigaru1
+  ! has_dep cmd${C901}_gunshi_qc
+  ! has_dep cmd${C902}_ashigaru2
+  tsv_line cmd${C901}_ashigaru2 | grep -q '席がこの cmd の task で動いている'
+  tsv_line cmd${C901}_tools | grep -q '席の名が無い'
+}
+
+@test "--daily keeps a place that a running task of another cmd names" {
+  mkplace cmd${C901}_ashigaru1
+  task ashigaru2 cmd_${C902} in_progress "read .work/cmd${C901}_ashigaru1/result.txt"
+  run gc --apply --daily
+  has_dep cmd${C901}_ashigaru1
+}
+
+@test "--daily looks at each thing: a place with one new file still loses what has not changed" {
+  mkplace cmd${C901}_ashigaru1
+  mkdir -p "$W/cmd${C901}_ashigaru1/tmp/new" "$W/cmd${C901}_ashigaru1/vendor/b"
+  echo n >"$W/cmd${C901}_ashigaru1/tmp/new/f"
+  echo v >"$W/cmd${C901}_ashigaru1/vendor/b/v.php"
+  echo log >"$W/cmd${C901}_ashigaru1/today.log"
+  fresh "$W/cmd${C901}_ashigaru1/tmp/new/f" "$W/cmd${C901}_ashigaru1/vendor/b/v.php" "$W/cmd${C901}_ashigaru1/today.log"
+  run gc --apply --daily
+  [ "$status" -eq 0 ]
+  ! has_dep cmd${C901}_ashigaru1
+  [ ! -e "$W/cmd${C901}_ashigaru1/tmp/x" ]
+  [ -f "$W/cmd${C901}_ashigaru1/tmp/new/f" ]
+  [ -f "$W/cmd${C901}_ashigaru1/vendor/b/v.php" ]
+  [ -f "$W/cmd${C901}_ashigaru1/result.txt" ]
+  [ -f "$W/cmd${C901}_ashigaru1/today.log" ]
+  tsv_line cmd${C901}_ashigaru1/tmp/new | grep -q '24 時間'
+}
+
+@test "--daily does not wait seven days for a cmd place; other places still do" {
+  mkplace cmd${C901}_ashigaru1 "now"
+  mkplace other "now"
+  run gc --apply --daily
+  ! has_dep cmd${C901}_ashigaru1
+  has_dep other
+}
+
+@test "--daily keeps a thing made just now even when its files carry an old date" {
+  mkplace cmd${C901}_ashigaru1
+  export WORK_GC_NOW=$(date +%s)
+  run gc --apply --daily
+  has_dep cmd${C901}_ashigaru1
+  [ -f "$W/cmd${C901}_ashigaru1/tmp/x/f" ]
+}
+
+@test "--daily cleans the tmp/ of a place that holds a worktree, and nothing else of it" {
+  mkplace cmd${C901}_ashigaru1
+  git init -q "$R"
+  git -C "$R" commit -q --allow-empty -m init
+  git -C "$R" worktree add -q "$W/cmd${C901}_ashigaru1/wt" -b w1
+  run gc --apply --daily
+  [ "$status" -eq 0 ]
+  [ ! -e "$W/cmd${C901}_ashigaru1/tmp/x" ]
+  has_dep cmd${C901}_ashigaru1
+  [ -d "$W/cmd${C901}_ashigaru1/wt" ]
+}
+
+@test "--daily keeps a place that is the working directory of a process" {
+  mkplace cmd${C901}_ashigaru1
+  ( cd "$W/cmd${C901}_ashigaru1/tmp" && exec sleep 6 ) 3>&- &
+  sleep 0.3
+  run gc --apply --daily
+  wait
+  has_dep cmd${C901}_ashigaru1
+  tsv_line cmd${C901}_ashigaru1 | grep -q 'process'
+}
+
+@test "--daily keeps a place with a file held open by a process" {
+  mkplace cmd${C901}_ashigaru1
+  sleep 6 3>&- 5<"$W/cmd${C901}_ashigaru1/result.txt" &
+  sleep 0.3
+  run gc --apply --daily
+  wait
+  has_dep cmd${C901}_ashigaru1
+}
+
+@test "--daily looks at the tasks again right before it removes: a task that starts during the run is seen" {
+  mkplace cmd${C901}_ashigaru1
+  local real
+  real="$(command -v du)"
+  mkdir -p "$BATS_TEST_TMPDIR/bin"
+  # du is called for the place before the removal: at that moment a task appears
+  cat >"$BATS_TEST_TMPDIR/bin/du" <<EOF
+#!/usr/bin/env bash
+case "\$*" in
+  *cmd${C901}_ashigaru1) printf 'task:\n  parent_cmd: cmd_'"${C903}"'\n  status: assigned\n  description: use cmd'"${C901}"'_ashigaru1\n' >"$R/queue/tasks/ashigaru3.yaml" ;;
+esac
+exec "$real" "\$@"
+EOF
+  chmod +x "$BATS_TEST_TMPDIR/bin/du"
+  PATH="$BATS_TEST_TMPDIR/bin:$PATH" run gc --apply --daily
+  [ -f "$R/queue/tasks/ashigaru3.yaml" ]
+  has_dep cmd${C901}_ashigaru1
+}
+
+@test "--daily: an old local-scan run that a process is using stays" {
+  mkplace local-scan/run.aaa$BATS_ROOT_PID
+  mkplace local-scan/run.bbb$BATS_ROOT_PID
+  ( cd "$W/local-scan/run.aaa$BATS_ROOT_PID" && exec sleep 6 ) 3>&- &
+  sleep 0.3
+  run gc --apply --daily
+  wait
+  [ -d "$W/local-scan/run.aaa$BATS_ROOT_PID" ]
+  [ ! -e "$W/local-scan/run.bbb$BATS_ROOT_PID" ]
+}
+
+@test "--daily never packs and cannot be combined with --cmd or --place" {
+  mkplace cmd${C901}_ashigaru1
+  mkdir -p "$BATS_TEST_TMPDIR/arch"
+  WORK_GC_ARCHIVE_DIR="$BATS_TEST_TMPDIR/arch" run gc --apply --daily
+  [ "$status" -eq 0 ]
+  [ -z "$(ls -A "$BATS_TEST_TMPDIR/arch")" ]
+  [ -f "$W/cmd${C901}_ashigaru1/result.txt" ]
+  run gc --apply --daily --cmd ${C901}
+  [ "$status" -eq 2 ]
+  run gc --apply --daily --place cmd${C901}_ashigaru1
+  [ "$status" -eq 2 ]
+}
+
+@test "boot --daily: every flag off does nothing but stamp the day" {
+  flags off off off
+  mkplace cmd${C901}_ashigaru1
+  run boot
+  [ "$status" -eq 0 ]
+  [ -z "$output" ]
+  has_dep cmd${C901}_ashigaru1
+  [ "$(cat "$STAMP")" = 2026-03-01 ]
+  [ ! -d "$R/logs/work_gc" ]
+}
+
+@test "boot --daily: removes only when work_gc and work_gc_daily are both on" {
+  local pair
+  mkplace cmd${C901}_ashigaru1
+  for pair in "on off" "off on" "dry-run on" "on yes"; do
+    flags $pair off
+    run boot
+    has_dep cmd${C901}_ashigaru1 || { echo "removed with: $pair"; return 1; }
+  done
+  flags on on off
+  run boot
+  [ "$status" -eq 0 ]
+  ! has_dep cmd${C901}_ashigaru1
+  [ "$(cat "$STAMP")" = 2026-03-01 ]
+}
+
+@test "boot --daily: kept_copies alone lists a left-behind copy and tells the karo, removing nothing" {
+  flags off off on
+  mkplace cmd${C901}_ashigaru1
+  git init -q "$W/cmd${C901}_ashigaru1/clone"
+  echo x >"$W/cmd${C901}_ashigaru1/clone/x"
+  find "$W/cmd${C901}_ashigaru1" -exec touch -d '40 days ago' {} +
+  run boot
+  [ "$status" -eq 0 ]
+  has_dep cmd${C901}_ashigaru1
+  grep -q '^cmd'"${C901}"'_ashigaru1/clone' "$R/queue/kept_copies.tsv"
+  grep -q 'cmd'"${C901}"'_ashigaru1/clone' "$SENT"
+}
+
+@test "boot --daily: after removing, the copy with unsaved work stays and is in the ledger" {
+  flags on on on
+  mkplace cmd${C901}_ashigaru1
+  git init -q "$W/cmd${C901}_ashigaru1/clone"
+  echo x >"$W/cmd${C901}_ashigaru1/clone/x"
+  find "$W/cmd${C901}_ashigaru1" -exec touch -d '40 days ago' {} +
+  run boot
+  [ "$status" -eq 0 ]
+  ! has_dep cmd${C901}_ashigaru1
+  [ -f "$W/cmd${C901}_ashigaru1/clone/x" ]
+  grep -q '^cmd'"${C901}"'_ashigaru1/clone' "$R/queue/kept_copies.tsv"
+}
+
+@test "boot --daily: while another run holds a lock there is no stamp and nothing is removed" {
+  mkplace cmd${C901}_ashigaru1
+  mkdir -p "$R/logs/work_gc"
+  local lock
+  for lock in .daily.lock .archive.lock .lock; do
+    exec 5>"$R/logs/work_gc/$lock"
+    flock -n 5
+    run boot
+    [ "$status" -eq 0 ]
+    [ -z "$output" ] || { echo "$lock: $output"; return 1; }
+    [ ! -f "$STAMP" ] || { echo "stamped under $lock"; return 1; }
+    has_dep cmd${C901}_ashigaru1
+    exec 5>&-
+  done
+  run boot
+  ! has_dep cmd${C901}_ashigaru1
+  [ -f "$STAMP" ]
+}
+
+@test "boot --daily: a failed sweep is stamped and put on the dashboard" {
+  printf '#!/usr/bin/env bash\necho "tsv: /x/y.tsv"\nexit 1\n' >"$BATS_TEST_TMPDIR/fail.sh"
+  WORK_GC_SCRIPT="$BATS_TEST_TMPDIR/fail.sh" run boot
+  [ "$status" -eq 0 ]
+  [ -f "$STAMP" ]
+  grep -q 'work_gc 失敗(日の片づけ・exit 1): /x/y.tsv' "$R/dashboard.md"
+}
+
+@test "boot --daily: the sweep is stopped at the time limit" {
+  printf '#!/usr/bin/env bash\nsleep 8\n' >"$BATS_TEST_TMPDIR/slow.sh"
+  WORK_GC_SCRIPT="$BATS_TEST_TMPDIR/slow.sh" WORK_GC_TIMEOUT=1 run boot
+  grep -q 'exit 124' "$R/dashboard.md"
+}
+
+@test "boot --daily: the sweep runs with a low priority" {
+  printf '#!/usr/bin/env bash\nnice >"%s"\n' "$BATS_TEST_TMPDIR/nice" >"$BATS_TEST_TMPDIR/n.sh"
+  WORK_GC_SCRIPT="$BATS_TEST_TMPDIR/n.sh" run boot
+  [ "$(cat "$BATS_TEST_TMPDIR/nice")" = 19 ]
+}
+
+@test "--daily: a task that names a local-scan run during the run is seen before the removal" {
+  mkplace local-scan/run.aaa
+  local real
+  real="$(command -v find)"
+  mkdir -p "$BATS_TEST_TMPDIR/bin"
+  printf '#!/usr/bin/env bash\ncase "$*" in\n  *run.aaa*-mmin*) printf "task:\\n  status: assigned\\n  description: use run.aaa\\n" >"%s" ;;\nesac\nexec "%s" "$@"\n' \
+    "$R/queue/tasks/ashigaru3.yaml" "$real" >"$BATS_TEST_TMPDIR/bin/find"
+  chmod +x "$BATS_TEST_TMPDIR/bin/find"
+  PATH="$BATS_TEST_TMPDIR/bin:$PATH" run gc --apply --daily
+  [ -f "$R/queue/tasks/ashigaru3.yaml" ]
+  [ -d "$W/local-scan/run.aaa" ]
+}
+
+@test "--daily: when the processes cannot be looked at, nothing is removed" {
+  mkplace cmd${C901}_ashigaru1
+  mkdir -p "$BATS_TEST_TMPDIR/bin"
+  # only the look at the processes fails; the review check still works, so it cannot stand in for this guard
+  local real
+  real="$(command -v python3)"
+  printf '#!/usr/bin/env bash\ncase "$*" in\n  *task_gc.py*) exec "%s" "$@" ;;\nesac\nexit 2\n' "$real" >"$BATS_TEST_TMPDIR/bin/python3"
+  chmod +x "$BATS_TEST_TMPDIR/bin/python3"
+  PATH="$BATS_TEST_TMPDIR/bin:$PATH" run gc --apply --daily
+  has_dep cmd${C901}_ashigaru1
+  tsv_line cmd${C901}_ashigaru1 | grep -q '確かめられぬ'
+}
+
+@test "--daily leaves a place marked with _keep" {
+  mkplace cmd${C901}_ashigaru1
+  : >"$W/cmd${C901}_ashigaru1/_keep"
+  run gc --apply --daily
+  has_dep cmd${C901}_ashigaru1
+  [ -f "$W/cmd${C901}_ashigaru1/tmp/x/f" ]
+}
+
+# ── E1: the age look comes before the borrower check ──
+# A is an old clone, B borrows A's objects (clone --shared). Both are clean and pushed as far as git can tell.
+mkborrow() { # dir
+  git init -q "$BATS_TEST_TMPDIR/up"
+  echo a >"$BATS_TEST_TMPDIR/up/f"
+  git -C "$BATS_TEST_TMPDIR/up" add f
+  git -C "$BATS_TEST_TMPDIR/up" commit -qm c
+  mkdir -p "$1"
+  git clone -q "$BATS_TEST_TMPDIR/up" "$1/A"
+  git clone -q --shared "$1/A" "$1/B"
+  git -C "$1/A" remote set-url origin https://github.com/x/y.git
+  git -C "$1/B" remote set-url origin https://github.com/x/y.git
+  grep -q '/A/.git/objects' "$1/B/.git/objects/info/alternates"
+}
+
+@test "--daily keeps the lender of a new copy: the two in tmp/" {
+  local d="$W/cmd${C901}_ashigaru1/tmp"
+  mkborrow "$d"
+  fresh "$d/B/f"
+  run gc --apply --daily
+  [ "$status" -eq 0 ]
+  [ -d "$d/A" ]
+  [ -d "$d/B" ]
+  git -C "$d/B" log -1 --oneline
+  tsv_line cmd${C901}_ashigaru1/tmp/A | grep -q '借りている写しが残る'
+}
+
+@test "--daily keeps the lender of a new copy: the two in another dir" {
+  local d="$W/cmd${C901}_ashigaru1/work"
+  mkborrow "$d"
+  fresh "$d/B/f"
+  run gc --apply --daily
+  [ "$status" -eq 0 ]
+  [ -d "$d/A" ]
+  [ -d "$d/B" ]
+  git -C "$d/B" log -1 --oneline
+}
+
+@test "--daily removes the lender and the borrower when both are old" {
+  mkborrow "$W/cmd${C901}_ashigaru1/tmp"
+  mkborrow2="$W/cmd${C901}_ashigaru2/work"
+  mkdir -p "$mkborrow2"
+  git clone -q "$BATS_TEST_TMPDIR/up" "$mkborrow2/A"
+  git clone -q --shared "$mkborrow2/A" "$mkborrow2/B"
+  git -C "$mkborrow2/A" remote set-url origin https://github.com/x/y.git
+  git -C "$mkborrow2/B" remote set-url origin https://github.com/x/y.git
+  run gc --apply --daily
+  [ "$status" -eq 0 ]
+  [ ! -e "$W/cmd${C901}_ashigaru1/tmp/A" ]
+  [ ! -e "$W/cmd${C901}_ashigaru1/tmp/B" ]
+  [ ! -e "$mkborrow2/A" ]
+  [ ! -e "$mkborrow2/B" ]
+}
+
+@test "--daily removes nothing of a place when something changes after the age look" {
+  local d="$W/cmd${C901}_ashigaru1/tmp" real
+  mkborrow "$d"
+  mkdir -p "$W/cmd${C901}_ashigaru1/node_modules/a"
+  echo dep >"$W/cmd${C901}_ashigaru1/node_modules/a/i.js"
+  real="$(command -v python3)"
+  mkdir -p "$BATS_TEST_TMPDIR/bin"
+  # the review check runs right before the removal: at that moment B changes
+  printf '#!/usr/bin/env bash\ncase "$*" in\n  *task_gc.py*) [ -e "%s" ] && touch -d "+47 hours" "%s"; : >"%s" ;;\nesac\nexec "%s" "$@"\n' \
+    "$BATS_TEST_TMPDIR/asked" "$d/B/f" "$BATS_TEST_TMPDIR/asked" "$real" >"$BATS_TEST_TMPDIR/bin/python3"
+  chmod +x "$BATS_TEST_TMPDIR/bin/python3"
+  PATH="$BATS_TEST_TMPDIR/bin:$PATH" run gc --apply --daily
+  [ "$status" -eq 0 ]
+  [ -d "$d/A" ]
+  [ -d "$d/B" ]
+  has_dep cmd${C901}_ashigaru1
+  tsv_line cmd${C901}_ashigaru1 | grep -q '見の後に変わった物'
+}
+
+# ── the review check (scripts/task_gc.py) ──
+report() { # seat task_id cmd
+  printf 'worker_id: %s\ntask_id: %s\nparent_cmd: %s\nstatus: done\n' "$1" "$2" "$3" >"$R/queue/reports/$1_report_$2.yaml"
+}
+verdict() { # seat task_id cmd pass|fail
+  printf 'worker_id: gunshi\ntask_id: qc_%s\nparent_cmd: %s\nresult:\n  ashigaru_worker_id: %s\n  ashigaru_task_id: %s\n  qa_decision: %s\n' \
+    "$2" "$3" "$1" "$2" "$4" >"$R/queue/reports/gunshi_report_qc_$2.yaml"
+}
+
+@test "--daily keeps the place of a seat whose work of that cmd is not passed yet" {
+  mkplace cmd${C901}_ashigaru1
+  mkplace cmd${C901}_ashigaru2
+  mkplace cmd${C901}_ashigaru3
+  report ashigaru1 subtask_a cmd_${C901}
+  report ashigaru2 subtask_b cmd_${C901}
+  verdict ashigaru2 subtask_b cmd_${C901} fail
+  report ashigaru3 subtask_c cmd_${C901}
+  verdict ashigaru3 subtask_c cmd_${C901} pass
+  run gc --apply --daily
+  [ "$status" -eq 0 ]
+  has_dep cmd${C901}_ashigaru1
+  has_dep cmd${C901}_ashigaru2
+  ! has_dep cmd${C901}_ashigaru3
+  tsv_line cmd${C901}_ashigaru1 | grep -q '点検が通っていない'
+  tsv_line cmd${C901}_ashigaru1 | grep -q 'subtask_a'
+}
+
+@test "T3c: --daily takes what has not changed for 72 hours even while a review waits" {
+  mkplace cmd${C901}_ashigaru1
+  report ashigaru1 subtask_a cmd_${C901}
+  WORK_GC_NOW=$(($(date +%s) + 345600)) run gc --apply --daily
+  [ "$status" -eq 0 ]
+  ! has_dep cmd${C901}_ashigaru1
+  [ ! -e "$W/cmd${C901}_ashigaru1/tmp/x" ]
+  [ -f "$W/cmd${C901}_ashigaru1/result.txt" ]
+  tsv_line cmd${C901}_ashigaru1/node_modules | grep -q '72 時間変わらぬ'
+}
+
+@test "T3c: while a review waits, what changed within 72 hours stays, what is older goes" {
+  mkplace cmd${C901}_ashigaru1
+  mkdir -p "$W/cmd${C901}_ashigaru1/tmp/two_days"
+  echo n >"$W/cmd${C901}_ashigaru1/tmp/two_days/f"
+  report ashigaru1 subtask_a cmd_${C901}
+  # "now" is four days on; this thing changed two days before that
+  touch -d '+2 days' "$W/cmd${C901}_ashigaru1/tmp/two_days/f" "$W/cmd${C901}_ashigaru1/tmp/two_days"
+  WORK_GC_NOW=$(($(date +%s) + 345600)) run gc --apply --daily
+  [ -f "$W/cmd${C901}_ashigaru1/tmp/two_days/f" ]
+  [ ! -e "$W/cmd${C901}_ashigaru1/tmp/x" ]
+  tsv_line cmd${C901}_ashigaru1/tmp/two_days | grep -q '72 時間の内に変わった物'
+}
+
+@test "T3c: a report that arrives during the run raises the age before anything is removed" {
+  mkborrow "$W/cmd${C901}_ashigaru1/tmp"
+  mkdir -p "$BATS_TEST_TMPDIR/bin"
+  printf '#!/usr/bin/env bash\ncase "$*" in *info/alternates*) printf "worker_id: ashigaru1\\ntask_id: subtask_a\\nparent_cmd: cmd_'"${C901}"'\\n" >"%s" ;; esac\nexec "%s" "$@"\n' \
+    "$R/queue/reports/ashigaru1_report_subtask_a.yaml" "$(command -v timeout)" >"$BATS_TEST_TMPDIR/bin/timeout"
+  chmod +x "$BATS_TEST_TMPDIR/bin/timeout"
+  PATH="$BATS_TEST_TMPDIR/bin:$PATH" run gc --apply --daily
+  [ -f "$R/queue/reports/ashigaru1_report_subtask_a.yaml" ]
+  [ -d "$W/cmd${C901}_ashigaru1/tmp/A" ]
+  tsv_line cmd${C901}_ashigaru1 | grep -q '72 時間の見の後に変わった物'
+}
+
+@test "--daily: a place with no seat in its name waits for every seat of that cmd" {
+  mkplace cmd${C901}_tools
+  mkplace cmd${C902}_tools
+  report ashigaru4 subtask_a cmd_${C901}
+  run gc --apply --daily
+  has_dep cmd${C901}_tools
+  ! has_dep cmd${C902}_tools
+}
+
+@test "--daily keeps the gunshi place while a report of that cmd waits for its verdict" {
+  mkplace cmd${C901}_gunshi
+  report ashigaru4 subtask_a cmd_${C901}
+  run gc --apply --daily
+  has_dep cmd${C901}_gunshi
+}
+
+@test "--daily does not ask for reviews of a closed cmd" {
+  mkplace cmd${C900}_ashigaru1
+  printf 'commands:\n- id: cmd_999\n  status: in_progress\n' >"$R/queue/shogun_to_karo.yaml"
+  close_cmd ${C900} '3 days ago'
+  report ashigaru1 subtask_a cmd_${C900}
+  run gc --apply --daily
+  ! has_dep cmd${C900}_ashigaru1
+}
+
+@test "--daily keeps the cmd places when the review check is not there or does not work" {
+  local how
+  for how in missing broken no-function; do
+    mkplace cmd${C901}_ashigaru1
+    case "$how" in
+      missing) mv "$R/scripts/task_gc.py" "$R/scripts/task_gc.py.off" ;;
+      broken) printf 'def (\n' >"$R/scripts/task_gc.py" ;;
+      no-function) printf 'x = 1\n' >"$R/scripts/task_gc.py" ;;
+    esac
+    WORK_GC_NOW=$(($(date +%s) + 8640000)) run gc --apply --daily   # age does not open this door
+    has_dep cmd${C901}_ashigaru1 || { echo "removed with: $how"; return 1; }
+    tsv_line cmd${C901}_ashigaru1 | grep -q '点検' || { echo "no reason with: $how"; return 1; }
+  done
+}
+
+@test "--daily keeps a tmp/ that is itself a copy with unsaved work" {
+  mkplace cmd${C901}_ashigaru1
+  local t="$W/cmd${C901}_ashigaru1/tmp"
+  git init -q "$t"
+  find "$t" -exec touch -d '10 days ago' {} +
+  run gc --apply --daily
+  [ "$status" -eq 0 ]
+  [ -d "$t/.git" ]
+  [ -f "$t/x/f" ]
+}
+
+@test "--daily in a place that holds a worktree: old things of tmp/ go, new ones and their lenders stay" {
+  mkplace cmd${C901}_ashigaru1
+  git init -q "$R"
+  git -C "$R" commit -q --allow-empty -m init
+  git -C "$R" worktree add -q "$W/cmd${C901}_ashigaru1/wt" -b w1
+  local d="$W/cmd${C901}_ashigaru1/tmp"
+  mkborrow "$d"
+  fresh "$d/B/f"
+  run gc --apply --daily
+  [ "$status" -eq 0 ]
+  [ ! -e "$d/x" ]
+  [ -d "$d/A" ]
+  [ -d "$d/B" ]
+  git -C "$d/B" log -1 --oneline
+  [ -d "$W/cmd${C901}_ashigaru1/wt" ]
+}
+
+# --- a commit made while the borrower scan walks ----------------------------------------------
+
+@test "--daily keeps a copy that gets a commit during the borrower scan" {
+  mkborrow "$W/cmd${C901}_ashigaru1/tmp"
+  mkdir -p "$BATS_TEST_TMPDIR/bin"
+  printf '#!/usr/bin/env bash\ncase "$*" in *info/alternates*) git -C "%s" commit -q --allow-empty -m local ;; esac\nexec "%s" "$@"\n' \
+    "$W/cmd${C901}_ashigaru1/tmp/A" "$(command -v timeout)" >"$BATS_TEST_TMPDIR/bin/timeout"
+  chmod +x "$BATS_TEST_TMPDIR/bin/timeout"
+  # four days on: the copy is old for the age look, only the change since the run began can keep it
+  WORK_GC_NOW=$(($(date +%s) + 345600)) PATH="$BATS_TEST_TMPDIR/bin:$PATH" run gc --apply --daily
+  [ "$(git -C "$W/cmd${C901}_ashigaru1/tmp/A" log -1 --format=%s)" = local ]
+  tsv_line cmd${C901}_ashigaru1 | grep -q '見ている間に変わったか読めぬ'
+}

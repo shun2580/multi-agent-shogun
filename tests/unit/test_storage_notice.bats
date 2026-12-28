@@ -1,0 +1,314 @@
+#!/usr/bin/env bats
+# test_storage_notice.bats — scripts/storage_notice.sh
+#
+# 全て一時の root と、作り物の Windows の側($W)で動かす。本物の config・dashboard.md・queue・.work・
+# /mnt/c・ntfy は読まず触れない。docker と curl は、呼ばれたら記録して落ちる偽物にする。
+# 仮想ディスクは中身の無い疎な file(大きさの字だけで、disk は使わない。bats が片づける)。
+
+setup() {
+    SCRIPT="${STORAGE_NOTICE_UNDER_TEST:-$BATS_TEST_DIRNAME/../../scripts/storage_notice.sh}"
+    T="$BATS_TEST_TMPDIR"
+    R="$T/root"
+    W="$T/win"
+    BIN="$T/bin"
+    mkdir -p "$R/config" "$R/queue" "$R/.work/alpha" "$W/WSL/Ubuntu" "$W/Users/someone/AppData/Local/Docker/wsl/disk" "$BIN"
+    head -c 200000 /dev/zero > "$R/.work/alpha/f"
+    for c in docker curl; do
+        printf '#!/usr/bin/env bash\necho "%s $*" >> "%s/called"\nexit 97\n' "$c" "$T" > "$BIN/$c"
+        chmod +x "$BIN/$c"
+    done
+    cat > "$T/ntfy" <<EOF
+#!/usr/bin/env bash
+printf '%s\n---\n' "\$1" >> "$T/notices"
+exit \$(cat "$T/ntfy_rc" 2>/dev/null || echo 0)
+EOF
+    chmod +x "$T/ntfy"
+    export PATH="$BIN:$PATH"
+    export STORAGE_NOTICE_ROOT="$R" STORAGE_NOTICE_WIN="$W" STORAGE_NOTICE_NTFY="$T/ntfy"
+    B="$R/dashboard.md"
+    printf '# board\n最終更新: now\n\n## section\ntext\n' > "$B"
+    cp "$B" "$T/board.orig"
+    S="$R/logs/storage_notice"
+    set_flag on
+    at 2026-01-20
+    ubuntu 60
+    docker_disk 14
+    inner 40
+    cfree 400
+    compacted 2026-01-19 2026-01-19
+}
+
+set_flag() { printf 'features:\n  storage_notice: %s\n' "$1" > "$R/config/settings.yaml"; }
+at() { export STORAGE_NOTICE_NOW="$1 ${2:-12:00:00}"; }
+bytes() { awk -v g="$1" 'BEGIN { printf "%.0f", g * 1073741824 }'; }
+ubuntu() { truncate -s "$(bytes "$1")" "$W/WSL/Ubuntu/ext4.vhdx"; }
+docker_disk() { truncate -s "$(bytes "$1")" "$W/Users/someone/AppData/Local/Docker/wsl/disk/docker_data.vhdx"; }
+inner() { export STORAGE_NOTICE_INNER_USED="$(bytes "$1")"; }
+cfree() { export STORAGE_NOTICE_C_FREE="$(bytes "$1")"; }
+# BOM と CRLF は Windows の記録の形
+compacted() {
+    printf '\xef\xbb\xbf%s 23:32:34 compact wsl: 207.4 GB -> 206.1 GB\r\n%s 23:33:31 compact docker: 34.5 GB -> 32.7 GB\r\n2026-01-20 01:55:46 skip: Ubuntu is running\r\n' \
+        "$1" "$2" > "$W/WSL/compact.log"
+}
+boot() { run bash "$SCRIPT" boot; [ "$status" -eq 0 ]; }
+daily() { run bash "$SCRIPT" daily; }
+red() { [[ "$output" == *$'\033[1;31m'* ]]; }
+block() { sed -n '/^<!-- STORAGE_NOTICE_START -->$/,/^<!-- STORAGE_NOTICE_END -->$/p' "$B"; }
+blocks() { grep -c '^<!-- STORAGE_NOTICE_START -->$' "$B" || true; }
+notices() { grep -c '^---$' "$T/notices" 2>/dev/null || true; }
+# bats は途中の行の「! コマンド」が外れても落とさない。無い事の確かめは下の関数で書く
+not_red() { if red; then echo "red in: $output"; return 1; fi; }
+lacks() { if block | grep -q -- "$1"; then echo "in the block: $1"; return 1; fi; }
+lacks_in() { if grep -q -- "$1" "$2"; then echo "in $2: $1"; return 1; fi; }
+snapshot() { (cd "$T" && find root/.work win -printf '%p %s\n' | sort); }
+
+@test "flag off: nothing is read, written or said, in both modes" {
+    set_flag off
+    : > "$W/WSL/compact.FAILED"
+    cfree 1
+    for m in boot daily; do
+        run bash "$SCRIPT" "$m"
+        [ "$status" -eq 0 ]
+        [ -z "$output" ]
+    done
+    [ ! -e "$R/logs" ]
+    [ ! -e "$T/notices" ]
+    cmp "$B" "$T/board.orig"
+}
+
+@test "flag missing, empty, unknown, outside features, commented, or no settings file: off" {
+    for body in 'features:\n  work_gc: on\n' 'features:\n  storage_notice:\n' 'features:\n  storage_notice: yes\n' \
+        'features:\n  work_gc: on\nother:\n  storage_notice: on\n' 'features:\n  # storage_notice: on\n'; do
+        printf "$body" > "$R/config/settings.yaml"
+        boot
+        [ -z "$output" ]
+    done
+    mv "$R/config/settings.yaml" "$R/config/settings.gone"
+    boot
+    [ -z "$output" ]
+}
+
+@test "boot, nothing wrong: one size line, no red" {
+    boot
+    [ "${#lines[@]}" -eq 1 ]
+    [[ "${lines[0]}" == "📦 容量: "* ]]
+    not_red
+}
+
+@test "daily: one block under the last-update line, the same after a second run, the rest of the board untouched" {
+    ubuntu 80
+    daily
+    [ "$status" -eq 0 ]
+    [ "$(blocks)" -eq 1 ]
+    [ "$(sed -n 3p "$B")" = '<!-- STORAGE_NOTICE_START -->' ]
+    block | grep -q '^> - Ubuntu の仮想ディスクが上限 70GB を超えている(80.0GB)$'
+    cp "$B" "$T/board.first"
+    daily
+    [ "$status" -eq 0 ]
+    cmp "$B" "$T/board.first"
+    [ "$(sed '/^<!-- STORAGE_NOTICE_START -->$/,/^<!-- STORAGE_NOTICE_END -->$/d' "$B")" = "$(cat "$T/board.orig")" ]
+    [ ! -e "$T/notices" ]
+    [ ! -e "$T/called" ]
+}
+
+@test "over the limit but compacted lately: told, not red" {
+    ubuntu 250; inner 190; docker_disk 33
+    boot
+    [[ "$output" == *"Ubuntu の仮想ディスク 250.0GB"* ]]
+    not_red
+    daily
+    block | grep -q '^> - Ubuntu の仮想ディスクが上限 70GB を超えている(250.0GB)$'
+    block | grep -q '^> - Docker の仮想ディスクが上限 30GB を超えている(33.0GB)$'
+    lacks '手が要る'
+}
+
+@test "over the limit, 7 days without compaction and a large gap: red" {
+    ubuntu 250; inner 190
+    compacted 2026-01-13 2026-01-19
+    at 2026-01-20 23:40:00
+    boot
+    red
+    [[ "$output" == *"手が要る: Ubuntu の仮想ディスクが上限 70GB を超えたまま、7 日縮んでいない(250.0GB)"* ]]
+}
+
+@test "6 days without compaction: not red" {
+    ubuntu 250; inner 190
+    compacted 2026-01-14 2026-01-19
+    at 2026-01-20 23:40:00
+    boot
+    not_red
+}
+
+@test "over and stale, but the gap is small (compaction would give little back): not red" {
+    ubuntu 90; inner 65
+    compacted 2026-01-01 2026-01-19
+    boot
+    not_red
+    daily
+    block | grep -q '上限 70GB を超えている'
+}
+
+@test "Docker over the limit: not red at 8 days, not at 30 days, red from 31 days" {
+    docker_disk 40
+    compacted 2026-01-19 2026-01-11   # the record is 23:33, now is 12:00: 8 full days
+    boot
+    not_red
+    compacted 2026-01-19 2025-12-20   # 30 full days: the run of that day is due, not missed
+    boot
+    not_red
+    compacted 2026-01-19 2025-12-19
+    boot
+    red
+    [[ "$output" == *"Docker の仮想ディスクが上限 30GB を超えたまま、31 日縮んでいない"* ]]
+}
+
+@test "the leftovers of .work, .keep and .trials are not listed (the ledger of kept copies has them)" {
+    mkdir -p "$R/.keep/wsl-20251201" "$R/.trials/one"
+    daily
+    [ "$status" -eq 0 ]
+    lacks '\.work の残り'
+    lacks '\.keep'
+    lacks '\.trials'
+}
+
+@test "not over but long without compaction: told, not red" {
+    compacted 2026-01-01 2026-01-01
+    daily
+    block | grep -q '^> - Ubuntu の仮想ディスクは 18 日縮んでいない$'
+    lacks '手が要る'
+}
+
+@test "the limit itself is not over; 0.1GB above it is" {
+    ubuntu 70; docker_disk 30
+    daily
+    lacks '超え'
+    ubuntu 70.1
+    daily
+    block | grep -q 'Ubuntu の仮想ディスクが上限 70GB を超えている(70.1GB)'
+}
+
+@test "a log with no compaction line says so" {
+    printf '2026-01-20 01:55:46 skip: Ubuntu is running\r\n' > "$W/WSL/compact.log"
+    boot
+    [[ "$output" == *"縮めた日 記録に無い"* ]]
+    not_red
+}
+
+@test "compact.FAILED: red" {
+    : > "$W/WSL/compact.FAILED"
+    boot
+    red
+    [[ "$output" == *"compact.FAILED"* ]]
+    daily
+    block | grep -q '手が要る: .*compact.FAILED'
+}
+
+@test "the Windows side cannot be read: it says so, without red and without silence" {
+    export STORAGE_NOTICE_WIN="$T/nowhere"
+    unset STORAGE_NOTICE_C_FREE
+    boot
+    [[ "$output" == *"Ubuntu の仮想ディスク 読めない"* ]]
+    [[ "$output" == *"Docker の仮想ディスク 読めない"* ]]
+    [[ "$output" == *"縮めた日 読めない"* ]]
+    [[ "$output" == *"C: の空き 読めない"* ]]
+    not_red
+    daily
+    block | grep -q '^> - C: の空きは読めない$'
+    block | grep -q '縮めが失敗した印の有無も分からない'
+    block | grep -q '^> - Ubuntu の仮想ディスクの大きさは読めない$'
+}
+
+@test "the used size inside cannot be read: it says so" {
+    export STORAGE_NOTICE_INNER_USED=""
+    daily
+    block | grep -q '^> - Ubuntu の中の使用は読めない$'
+}
+
+@test "C: below the line: red, and one notice in 3 plain lines" {
+    cfree 149.9
+    boot
+    red
+    [ ! -e "$T/notices" ]
+    daily
+    [ "$(notices)" -eq 1 ]
+    [ "$(sed -n 1p "$T/notices")" = "済んだこと: C: の空きが 149.9GB まで減ったのを見つけました(知らせの線は 150GB)。" ]
+    grep -q '^頼むこと: ' "$T/notices"
+    grep -q '^急ぎ: .*あと約 5 日分です。$' "$T/notices"
+}
+
+@test "C: exactly on the line: no notice, not red" {
+    cfree 150
+    boot
+    not_red
+    daily
+    [ ! -e "$T/notices" ]
+}
+
+@test "C: stays low: not repeated the next day, again after 7 days; after a recovery, at once" {
+    cfree 100
+    daily
+    at 2026-01-21; daily
+    at 2026-01-26; daily
+    [ "$(notices)" -eq 1 ]
+    at 2026-01-27; daily
+    [ "$(notices)" -eq 2 ]
+    cfree 400; at 2026-01-28; daily
+    cfree 100; at 2026-01-29; daily
+    [ "$(notices)" -eq 3 ]
+}
+
+@test "a notice that could not be sent is tried again" {
+    cfree 100
+    echo 1 > "$T/ntfy_rc"
+    daily
+    grep -q 'notice could not be sent' "$S/daily.log"
+    echo 0 > "$T/ntfy_rc"
+    at 2026-01-21; daily
+    [ "$(notices)" -eq 2 ]
+    at 2026-01-22; daily
+    [ "$(notices)" -eq 2 ]
+}
+
+@test "nothing left to tell: the block is taken off the board" {
+    ubuntu 80
+    daily
+    [ "$(blocks)" -eq 1 ]
+    ubuntu 60
+    daily
+    [ "$status" -eq 0 ]
+    [ "$(blocks)" -eq 0 ]
+    cmp "$B" "$T/board.orig"
+}
+
+@test "broken marks on the board: not written, and it fails" {
+    printf '<!-- STORAGE_NOTICE_START -->\nhand written\n' >> "$B"
+    cp "$B" "$T/board.broken"
+    daily
+    [ "$status" -eq 1 ]
+    cmp "$B" "$T/board.broken"
+}
+
+@test "it only tells: every watched file is still there with the same size" {
+    : > "$W/WSL/compact.FAILED"
+    cfree 1; ubuntu 250; inner 100
+    before="$(snapshot)"
+    daily
+    boot
+    [ "$(snapshot)" = "$before" ]
+    [ ! -e "$T/called" ]
+}
+
+@test "the script has no line that removes, shrinks or stops anything" {
+    run grep -vE '^[[:space:]]*#' "$SCRIPT"
+    [ "$status" -eq 0 ]
+    code="$output"
+    run grep -nE '(^|[^A-Za-z_-])(rm|rmdir|shred|truncate|unlink|fstrim|diskpart|kill)([^A-Za-z_-]|$)|-delete|--shutdown|wsl\.exe' <<< "$code"
+    [ "$status" -eq 1 ]
+}
+
+@test "bad arguments: exit 2" {
+    run bash "$SCRIPT"
+    [ "$status" -eq 2 ]
+    run bash "$SCRIPT" prune
+    [ "$status" -eq 2 ]
+}

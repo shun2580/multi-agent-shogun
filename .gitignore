@@ -195,6 +195,9 @@ scripts/seo_qc.sh
 !scripts/work_gc_boot.sh
 !scripts/total_cap.py
 !scripts/pretooluse_total_cap.sh
+!scripts/task_gc.py
+!scripts/kept_copies.py
+!scripts/storage_notice.sh
 !scripts/wsl_state.sh
 !scripts/wsl_resume.sh
 !scripts/windows/

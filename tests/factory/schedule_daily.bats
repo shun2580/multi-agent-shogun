@@ -57,7 +57,22 @@ open("$BASE/totalcapruns", "a").write(" ".join(sys.argv[1:]) + "\\n")
 sys.exit(1)
 EOF
     export SCHEDULE_DAILY_TOTAL_CAP="$BASE/totalcap"
+    # fake task_gc (cmd_541): the real one is never called (it would sweep the real .work when its flag is on)
+    cat > "$BASE/taskgc" <<EOF
+import sys
+open("$BASE/taskgcruns", "a").write(" ".join(sys.argv[1:]) + "\\n")
+sys.exit(1)
+EOF
+    export SCHEDULE_DAILY_TASK_GC="$BASE/taskgc"
     # fake volume alert (cmd_485): the real one is never called (it would read the real settings and dashboard)
+    # fake storage notice: the real one is never called (it would read the real settings and measure the real .work)
+    cat > "$BASE/storn" <<EOF
+#!/usr/bin/env bash
+sleep \$(cat "$BASE/storn_sleep" 2>/dev/null || echo 0)
+echo "storn \$*" >> "$BASE/stornruns"
+EOF
+    chmod +x "$BASE/storn"
+    export SCHEDULE_DAILY_STORAGE_NOTICE="$BASE/storn"
     cat > "$BASE/volalert" <<EOF
 #!/usr/bin/env bash
 echo "alert \$*" >> "$BASE/alertruns"
@@ -65,6 +80,23 @@ exit \$(cat "$BASE/alert_rc" 2>/dev/null || echo 0)
 EOF
     chmod +x "$BASE/volalert"
     export SCHEDULE_DAILY_VOLUME_ALERT="$BASE/volalert"
+    # the daily look through .work (cmd_541): a fake, so that a test never starts the real one
+    export SCHEDULE_DAILY_WORK_GC="$BASE/wgc"
+    cat > "$BASE/wgc" <<'WGC'
+#!/usr/bin/env bash
+d="$(dirname "$0")"
+printf '%s stamp=%s today=%s\n' "$*" "$WORK_GC_STAMP" "$WORK_GC_TODAY" >> "$d/wgc.calls"
+[ -f "$d/wgc.wait" ] && sleep "$(cat "$d/wgc.wait")"
+[ -f "$d/wgc.busy" ] || printf '%s\n' "$WORK_GC_TODAY" > "$WORK_GC_STAMP"
+WGC
+    # fake storage notice: the real one is never called (it would read the real settings and stat the real disks)
+    cat > "$BASE/storn" <<EOF
+#!/usr/bin/env bash
+sleep \$(cat "$BASE/storn_sleep" 2>/dev/null || echo 0)
+echo "storn \$*" >> "$BASE/stornruns"
+EOF
+    chmod +x "$BASE/storn"
+    export SCHEDULE_DAILY_STORAGE_NOTICE="$BASE/storn"
     # fake look after the dependency merges, and a settings file without its flag (the real ones are never read)
     cat > "$BASE/darkwatch" <<EOF
 #!/usr/bin/env bash
@@ -499,6 +531,60 @@ gcruns() { if [ -f "$BASE/gcruns" ]; then wc -l < "$BASE/gcruns" | tr -d ' '; el
     [ "$(runs)" = "1" ]
 }
 
+# ── cmd_541: the sweeps of the places left behind by finished tasks ─────────────────
+# both calls run in the background, so wait for what the fake writes
+tg_calls() { grep -cx "$1" "$BASE/taskgcruns" 2>/dev/null || true; }
+tg_wait() { # word, number
+    local i
+    for i in $(seq 1 100); do
+        [ "$(tg_calls "$1")" = "$2" ] && return 0
+        sleep 0.05
+    done
+    return 1
+}
+
+@test "cmd_541: task_gc is only asked for its tick, never for a daily look; its failure does not stop the reader" {
+    SCHEDULE_DAILY_NOW="2026-12-07 07:30" run "$TOOL" --tick
+    [ "$status" -eq 0 ]
+    tg_wait tick 1
+    SCHEDULE_DAILY_NOW="2026-12-08 07:30" "$TOOL" --tick
+    tg_wait tick 2
+    sleep 0.3
+    [ "$(tg_calls daily)" = "0" ]
+    [ ! -e "$SCHEDULE_DAILY_STATE/task_gc_date" ]
+    [ "$(runs)" = "2" ]
+    [ "$(notices)" = "0" ]
+}
+
+@test "cmd_541: task_gc tick is called every 10 minutes, also before the set time of the day" {
+    SCHEDULE_DAILY_NOW="2026-12-07 05:00" "$TOOL" --tick
+    tg_wait tick 1
+    SCHEDULE_DAILY_NOW="2026-12-07 05:09" "$TOOL" --tick
+    sleep 0.3
+    [ "$(tg_calls tick)" = "1" ]
+    SCHEDULE_DAILY_NOW="2026-12-07 05:10" "$TOOL" --tick
+    tg_wait tick 2
+    [ "$(tg_calls daily)" = "0" ]
+    # a clock that was set back does not stop the calls
+    SCHEDULE_DAILY_NOW="2026-12-07 04:00" "$TOOL" --tick
+    tg_wait tick 3
+}
+
+@test "cmd_541: a long task_gc does not make the tick or the reader wait" {
+    printf 'import time\ntime.sleep(5)\n' > "$BASE/slow.py"
+    local from=$SECONDS
+    SCHEDULE_DAILY_TASK_GC="$BASE/slow.py" SCHEDULE_DAILY_NOW="2026-12-07 08:00" "$TOOL" --tick
+    [ $((SECONDS - from)) -lt 4 ]
+    [ "$(runs)" = "1" ]
+}
+
+@test "cmd_541: a task_gc that does not exist is skipped without a stamp" {
+    SCHEDULE_DAILY_TASK_GC="$BASE/none" SCHEDULE_DAILY_NOW="2026-12-07 07:30" run "$TOOL" --tick
+    [ "$status" -eq 0 ]
+    [ "$(runs)" = "1" ]
+    [ ! -e "$SCHEDULE_DAILY_STATE/task_gc_tick_at" ]
+}
+
 # ── cmd_485: the daily look at the measurement volumes that are still there ─────────
 
 alertruns() { if [ -f "$BASE/alertruns" ]; then wc -l < "$BASE/alertruns" | tr -d ' '; else echo 0; fi; }
@@ -888,4 +974,79 @@ EOF
     [ "$(wc -l < "$BASE/imgruns" | tr -d ' ')" = "1" ]
     [ "$(runs)" = "1" ]
     [ "$(notices)" = "0" ]
+}
+
+# cmd_541: the daily look through .work is started in the background, so wait for what the fake writes.
+wait_for_line() { # file, number of lines
+    local i
+    for i in $(seq 1 100); do
+        [ -f "$1" ] && [ "$(wc -l < "$1")" -ge "$2" ] && return 0
+        sleep 0.05
+    done
+    return 1
+}
+
+@test "work_gc daily: not before the set time, once on the first tick after it, and again the next day" {
+    SCHEDULE_DAILY_NOW="2026-12-07 07:29" "$TOOL" --tick
+    sleep 0.3
+    [ ! -f "$BASE/wgc.calls" ]
+    SCHEDULE_DAILY_NOW="2026-12-07 19:00" "$TOOL" --tick
+    wait_for_line "$BASE/wgc.calls" 1
+    wait_for_line "$SCHEDULE_DAILY_STATE/work_gc_daily_date" 1
+    SCHEDULE_DAILY_NOW="2026-12-07 19:01" "$TOOL" --tick
+    sleep 0.3
+    [ "$(wc -l < "$BASE/wgc.calls")" = 1 ]
+    grep -qxF -- "--daily stamp=$SCHEDULE_DAILY_STATE/work_gc_daily_date today=2026-12-07" "$BASE/wgc.calls"
+    SCHEDULE_DAILY_NOW="2026-12-08 07:30" "$TOOL" --tick
+    wait_for_line "$BASE/wgc.calls" 2
+}
+
+@test "work_gc daily: without a stamp (another run holds the lock) a later tick calls it again" {
+    : > "$BASE/wgc.busy"
+    SCHEDULE_DAILY_NOW="2026-12-07 08:00" "$TOOL" --tick
+    wait_for_line "$BASE/wgc.calls" 1
+    SCHEDULE_DAILY_NOW="2026-12-07 08:01" "$TOOL" --tick
+    wait_for_line "$BASE/wgc.calls" 2
+}
+
+@test "work_gc daily: a long sweep does not make the tick or the reader wait" {
+    printf '5\n' > "$BASE/wgc.wait"
+    local from=$SECONDS
+    SCHEDULE_DAILY_NOW="2026-12-07 08:00" "$TOOL" --tick
+    [ $((SECONDS - from)) -lt 4 ]
+    [ "$(cat "$SCHEDULE_DAILY_STATE/last_run_date")" = "2026-12-07" ]
+}
+
+# the storage notice runs in the background: wait for its line
+wait_storn() {
+    local i
+    for i in $(seq 1 50); do
+        [ "$(wc -l < "$BASE/stornruns" 2>/dev/null || echo 0)" -ge "$1" ] && return 0
+        sleep 0.1
+    done
+    return 1
+}
+
+@test "storage notice: not before the set time, once a day after it" {
+    SCHEDULE_DAILY_NOW="2026-01-05 07:29" run "$TOOL" --tick
+    [ "$status" -eq 0 ]
+    [ ! -f "$SCHEDULE_DAILY_STATE/storage_notice_date" ]
+    SCHEDULE_DAILY_NOW="2026-01-05 07:30" run "$TOOL" --tick
+    [ "$status" -eq 0 ]
+    wait_storn 1
+    SCHEDULE_DAILY_NOW="2026-01-05 09:00" run "$TOOL" --tick
+    [ "$status" -eq 0 ]
+    sleep 0.5
+    [ "$(cat "$BASE/stornruns")" = "storn daily" ]
+    SCHEDULE_DAILY_NOW="2026-01-06 07:30" run "$TOOL" --tick
+    wait_storn 2
+}
+
+@test "storage notice: a long one does not hold up the tick or the reader" {
+    echo 3 > "$BASE/storn_sleep"
+    SCHEDULE_DAILY_NOW="2026-01-05 07:30" run "$TOOL" --tick
+    [ "$status" -eq 0 ]
+    [ -f "$BASE/runs" ]
+    [ ! -f "$BASE/stornruns" ]
+    wait_storn 1
 }

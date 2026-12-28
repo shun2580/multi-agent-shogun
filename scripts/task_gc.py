@@ -1,0 +1,410 @@
+#!/usr/bin/env python3
+"""task_gc.py — 作業 1 件ごとの片づけ (cmd_541)。
+
+打ち方:
+  python3 -I scripts/task_gc.py tick    (schedule-daily が 10 分に 1 度。軍師の PASS の報告がきっかけ)
+  python3 -I scripts/task_gc.py waiting <席> <cmd の番号>
+          (読むだけの問い。日の片づけ work_gc.sh --daily が呼ぶ。0 = 点検が通っていない物が在る (名を 1 行出す)・1 = 無い・
+           2 = 使い方の誤り・3 = 読めない (呼び元は残す)。旗に依らない)
+
+消す範囲は引数で渡せない。消してよい置き場は queue/tasks と足軽・軍師の報告から決める。
+消してよい物の判じは scripts/work_gc.sh --place が持つ (ここには書かない)。このscriptは何も消さない。
+
+いつ消すか (置き場 .work/cmd<番号>_<席>[_…]):
+  tick  … 前に見た刻より新しい gunshi_report*.yaml の qa_decision が pass の時、その足軽のその cmd の置き場。
+          初めての走りは直近 24 時間の報告だけを見る。軍師の置き場は触れない (日の片づけが拾う)。
+日の片づけは work_gc.sh --daily の 1 つで、この script は持たない。
+席のその cmd の task が assigned / in_progress の間は触れない。
+足軽の置き場は、その席のその cmd の報告 (と今の task) に、軍師の一番新しい判じが pass でない物が 1 つでも在れば残す。
+外すのは、後の task の redo_of、軍師の報告の supersedes: [<task_id>]、今の task の qc: none、それに
+末の数だけが大きい後の task が在る前の物 (541e は 541e2 が在れば外す。541e2 が pass でなければ、そちらが残す側に働く)。
+waiting の軍師の席は、その cmd の判じの無い報告が 24 時間の内に書かれていれば待ちと見る (軍師が点検の途中と見る)。
+
+旗 config/settings.yaml の features.task_gc = off | dry-run | on (欄が無い・空・未知の値は off)。
+on でも scripts/kept_copies.py (残した物の台帳) が無ければ消さない。
+記録 logs/task_gc/<日>.log。失敗は dashboard.md に 1 行 (次の走りが全部通れば消える)。
+何があっても終了コード 0 (引数の誤りだけ 2)。
+
+環境変数 (試験の差替口): TASK_GC_ROOT (既定=この script の repo の root)・TASK_GC_TIMEOUT (work_gc 1 回の秒・既定 900)。
+"""
+import datetime
+import fcntl
+import glob
+import os
+import re
+import subprocess
+import sys
+import time
+
+ROOT = os.environ.get('TASK_GC_ROOT') or os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+WORK = os.path.join(ROOT, '.work')
+SEAT = r'(?:ashigaru[1-7]|gunshi)'
+ID = re.compile(r'[A-Za-z0-9_.-]+\Z')
+ACTIVE = ('assigned', 'in_progress')
+IDLE_HOURS = 24
+FIRST_HOURS = 24          # 初めての tick が遡る時間
+STATE = os.path.join(ROOT, 'logs/task_gc')
+RUN = {'cleaned': 0, 'failed': 0}
+
+
+def log(line):
+    d = os.path.join(ROOT, 'logs/task_gc')
+    os.makedirs(d, exist_ok=True)
+    now = datetime.datetime.now()
+    with open(os.path.join(d, now.strftime('%Y%m%d.log')), 'a', encoding='utf-8') as f:
+        f.write('%s %s\n' % (now.strftime('%H:%M:%S'), line.replace('\n', ' ')))
+
+
+def read(path):
+    try:
+        with open(path, encoding='utf-8', errors='replace') as f:
+            return f.read()
+    except OSError:
+        return None
+
+
+def field(text, key):
+    """字下げ 0 か 2 の key の値。説明の段 (字下げ 4 以上) の字は読まない。"""
+    m = re.search(r'^(?:  )?%s:[ \t]*["\']?([^"\'#\n]*)' % re.escape(key), text, re.M)
+    return m.group(1).strip() if m else ''
+
+
+def flag():
+    text = read(os.path.join(ROOT, 'config/settings.yaml')) or ''
+    m = re.search(r'^features:[ \t]*\n((?:(?:[ \t#].*)?\n)*)', text + '\n', re.M)
+    if not m:
+        return 'off'
+    v = re.search(r'^  task_gc:[ \t]*["\']?([A-Za-z-]*)', m.group(1), re.M)
+    return v.group(1) if v and v.group(1) in ('on', 'dry-run') else 'off'
+
+
+def task_of(seat):
+    """席の今の task。file が無ければ None。読めても欄が欠ければ空の字。"""
+    path = os.path.join(ROOT, 'queue/tasks/%s.yaml' % seat)
+    text = read(path)
+    if text is None:
+        if os.path.exists(path):
+            raise RuntimeError('task が読めない: %s' % seat)
+        return None
+    return {k: field(text, k) for k in ('task_id', 'parent_cmd', 'status', 'qc', 'redo_of')}
+
+
+def cmd_num(value):
+    m = re.fullmatch(r'cmd_([0-9]+)', value or '')
+    return m.group(1) if m else ''
+
+
+def ids(value):
+    """欄の字 (1 つ・「a, b」・「a・b」・[a, b]) から id の列。括弧の中の字は落とす。"""
+    text, n = value or '', 1
+    while n:
+        text, n = re.subn(r'\([^()]*\)|（[^（）]*）', ' ', text)
+    return [x for x in re.split(r'[\s,、・･\[\]"\']+', text) if ID.match(x)]
+
+
+def list_field(text, key):
+    """key: [a, b] か、下に「- a」が並ぶ形。字下げ 0 か 2 の key だけ。"""
+    out = []
+    for m in re.finditer(r'^( {0,2})%s:[ \t]*([^#\n]*)((?:\n[ \t]*-[ \t]+[^\n]*)*)' % re.escape(key), text, re.M):
+        out += ids(m.group(2)) + ids(re.sub(r'^[ \t]*-[ \t]+', '', m.group(3), flags=re.M))
+    return out
+
+
+def gunshi_reports():
+    """[(刻, path, 本文)] 古い順。"""
+    out = []
+    for path in glob.glob(os.path.join(ROOT, 'queue/reports/gunshi_report*.yaml')):
+        try:
+            at = os.path.getmtime(path)
+        except OSError:
+            continue
+        text = read(path)
+        if text is not None:
+            out.append((at, path, text))
+    return sorted(out)
+
+
+def verdicts():
+    """({(席, task_id): いちばん新しい qa_decision}, 軍師が supersedes に挙げた task_id の集まり)。"""
+    best, gone = {}, set()
+    for _, _, text in gunshi_reports():
+        gone.update(list_field(text, 'supersedes'))
+        decision = field(text, 'qa_decision').lower()
+        for seat in ids(field(text, 'ashigaru_worker_id')):
+            for tid in ids(field(text, 'ashigaru_task_id')):
+                best[(seat, tid)] = decision
+    return best, gone
+
+
+def reports(seat, num):
+    """その席のその cmd の足軽の報告。{task_id: (刻, redo_of)}"""
+    out = {}
+    base = os.path.join(ROOT, 'queue/reports', seat)
+    for path in glob.glob(base + '_report.yaml') + glob.glob(base + '_report_*.yaml'):
+        text = read(path)
+        if text is None or cmd_num(field(text, 'parent_cmd')) != num:
+            continue
+        tid = field(text, 'task_id')
+        if ID.match(tid):
+            at = os.path.getmtime(path)
+            old = out.get(tid, (0.0, ''))
+            out[tid] = (max(at, old[0]), field(text, 'redo_of') or old[1])
+    return out
+
+
+def redo_file():
+    return os.path.join(STATE, 'redo_of.tsv')
+
+
+def note_redos():
+    """今の task の redo_of を控える。報告の骨組みは redo_of を書かず、席が次の task へ移ると分からなくなる。"""
+    have = read(redo_file()) or ''
+    known = set(have.split('\n'))
+    new = []
+    for n in range(1, 8):
+        t = task_of('ashigaru%d' % n)
+        if t and ID.match(t['task_id']) and ID.match(t['redo_of']):
+            line = 'ashigaru%d\t%s\t%s' % (n, t['task_id'], t['redo_of'])
+            if line not in known:
+                new.append(line)
+    if new:
+        os.makedirs(STATE, exist_ok=True)
+        with open(redo_file(), 'a', encoding='utf-8') as f:
+            f.write(''.join(x + '\n' for x in new))
+
+
+def older(task_ids):
+    """末の数だけが大きい後の物が在る task_id。数の無い物は 1 と読む (541e < 541e2 < 541e3)。"""
+    same = {}
+    for tid in task_ids:
+        m = re.fullmatch(r'(.*[A-Za-z])([0-9]*)', tid)
+        if m:
+            same.setdefault(m.group(1), {})[tid] = int(m.group(2) or 1)
+    return {tid for group in same.values() for tid, n in group.items() if n < max(group.values())}
+
+
+def redone(seat, num, done):
+    """後の task が在るので外す task_id: 後の task の redo_of に挙がった物と、末の数が小さい前の物。
+    後の task が、今の task か報告に在る物だけ。"""
+    t = task_of(seat)
+    here = set(done) | ({t['task_id']} if t else set())
+    out = {old for tid, (_, old) in done.items() if old and old != tid}
+    if t and t['redo_of'] != t['task_id']:
+        out.add(t['redo_of'])
+    for line in (read(redo_file()) or '').split('\n'):
+        cols = line.split('\t')
+        if len(cols) == 3 and cols[0] == seat and cols[1] in here and cols[1] != cols[2]:
+            out.add(cols[2])
+    mine = {t['task_id']} if t and cmd_num(t['parent_cmd']) == num else set()
+    return (out | older(set(done) | mine)) - {''}
+
+
+def busy(seat, num):
+    t = task_of(seat)
+    return bool(t) and t['status'] in ACTIVE and cmd_num(t['parent_cmd']) == num
+
+
+def waiting_qc(seat, num, judged):
+    """その席のその cmd に、まだ点検が通っていない task。無ければ ''。"""
+    best, gone = judged
+    done = reports(seat, num)
+    t = task_of(seat)
+    mine = t['task_id'] if t and cmd_num(t['parent_cmd']) == num else ''
+    skip = gone | redone(seat, num, done)
+    if mine and t['qc'] == 'none':
+        skip.add(mine)
+    for tid in sorted(set(done) | ({mine} if mine else set())):
+        if tid not in skip and best.get((seat, tid)) != 'pass':
+            return tid
+    return ''
+
+
+def checking(num, judged):
+    """軍師が点検の途中かも知れぬ: この cmd の、判じの無い報告が 24 時間の内に書かれている。"""
+    limit = time.time() - IDLE_HOURS * 3600
+    best, gone = judged
+    for n in range(1, 8):
+        seat = 'ashigaru%d' % n
+        done = reports(seat, num)
+        skip = gone | redone(seat, num, done)
+        for tid, (at, _) in done.items():
+            if at > limit and tid not in skip and (seat, tid) not in best:
+                return '%s %s' % (seat, tid)
+    return ''
+
+
+def places(seat, num):
+    name = re.compile(r'cmd%s_%s(_[A-Za-z0-9._-]+)?\Z' % (num, seat))
+    try:
+        entries = sorted(os.listdir(WORK))
+    except FileNotFoundError:
+        return []
+    return [n for n in entries
+            if name.match(n) and os.path.isdir(os.path.join(WORK, n)) and not os.path.islink(os.path.join(WORK, n))]
+
+
+def dashboard(text):
+    """印の間の行を書き直す。text が空なら印ごと消す。"""
+    path = os.path.join(ROOT, 'dashboard.md')
+    body = read(path)
+    if body is None or (not text and '<!-- TASK_GC_STATUS_START -->' not in body):
+        return
+    body = re.sub(r'\n?<!-- TASK_GC_STATUS_START -->\n.*?<!-- TASK_GC_STATUS_END -->\n', '', body, flags=re.S)
+    block = '\n<!-- TASK_GC_STATUS_START -->\n> 🚨 %s\n<!-- TASK_GC_STATUS_END -->\n' % text if text else ''
+    m = re.search(r'^最終更新.*\n', body, re.M)
+    body = body[:m.end()] + block + body[m.end():] if m else body + block
+    tmp = path + '.task_gc'
+    with open(tmp, 'w', encoding='utf-8') as f:
+        f.write(body)
+    os.replace(tmp, path)
+
+
+def failed(what):
+    RUN['failed'] += 1
+    log('失敗: ' + what)
+    dashboard('task_gc 失敗(%s)。記録: logs/task_gc/' % what)
+
+
+def kind_of(rel, reason):
+    if reason.startswith('git の clone でない') or 'worktree に登録' in reason:
+        return 'worktree'
+    if 'clone' in reason or 'git の' in reason and '写し' in reason:
+        return 'clone'
+    parts = rel.split('/')
+    if 'tmp' in parts[1:]:
+        return 'tmp'
+    if parts[-1] in ('node_modules', 'vendor', '.venv', 'venv', 'gocache', '.next', 'mod'):
+        return 'parts'
+    return 'other'
+
+
+def ledger(args):
+    script = os.path.join(ROOT, 'scripts/kept_copies.py')
+    r = subprocess.run([sys.executable, '-I', script] + args, cwd=ROOT, capture_output=True, text=True, timeout=30)
+    if r.returncode != 0 and args[0] == 'add':
+        failed('残した物を台帳に書けない: %s' % args[2])
+
+
+def clean(seat, num, name, task_id, mode):
+    """置き場 1 つを work_gc.sh に渡し、tsv から台帳を直す。False = 他の走りが動いていて見られなかった。"""
+    cmd = ['bash', os.path.join(ROOT, 'scripts/work_gc.sh')] + (['--apply'] if mode == 'on' else []) + ['--place', name]
+    limit = int(os.environ.get('TASK_GC_TIMEOUT') or 900)
+    try:
+        r = subprocess.run(cmd, cwd=ROOT, env=dict(os.environ, WORK_GC_ROOT=ROOT), capture_output=True, text=True,
+                           timeout=limit, errors='replace')
+    except subprocess.TimeoutExpired:
+        failed('%s: %d 秒で打ち切り' % (name, limit))
+        return True
+    if r.returncode == 3:
+        log('他の work_gc が動いているので見送る: %s' % name)
+        return False
+    m = re.search(r'^tsv: (.*)$', r.stdout, re.M)
+    tsv = read(m.group(1)) if m else None
+    log('%s %s rc=%d tsv=%s' % (mode, name, r.returncode, m.group(1) if m else '-'))
+    RUN['cleaned'] += 1
+    if r.returncode != 0 or tsv is None:
+        failed('%s: work_gc の終了 %d' % (name, r.returncode))
+    if tsv is None or mode != 'on':
+        return True
+    base = os.path.realpath(WORK) + '/'
+    for line in tsv.split('\n'):
+        cols = line.split('\t')
+        if len(cols) != 4 or not cols[0].startswith(base):
+            continue
+        rel, action, reason = cols[0][len(base):], cols[2], cols[3]
+        if action == '消した':
+            ledger(['drop', '--path', rel])
+        elif action == '残した(内)':
+            ledger(['add', '--path', rel, '--seat', seat, '--cmd', 'cmd_' + num, '--task', task_id or '-',
+                    '--kind', kind_of(rel, reason), '--reason', reason])
+    return True
+
+
+def on_pass(seat, num, tid, judged, mode):
+    """PASS の報告 1 本の分 (足軽の置き場だけ)。False = 見られなかった置き場が在る (次の tick でもう 1 度)。"""
+    if busy(seat, num):
+        log('席の task が動いているので触れない: %s cmd_%s' % (seat, num))
+        return True
+    why = waiting_qc(seat, num, judged)
+    if why:
+        log('点検が通っていない物が在るので触れない: %s cmd_%s (%s)' % (seat, num, why))
+        return True
+    ok = True
+    for name in places(seat, num):
+        ok = clean(seat, num, name, tid, mode) and ok
+    return ok
+
+
+def tick(mode):
+    mark = os.path.join(STATE, 'seen')
+    try:
+        seen = float(read(mark) or '')
+    except ValueError:
+        seen = time.time() - FIRST_HOURS * 3600
+    new = [r for r in gunshi_reports() if r[0] > seen]
+    if not new:
+        return
+    judged = verdicts()
+    done, held, latest = set(), None, seen
+    for at, path, text in new:
+        latest = at
+        num = cmd_num(field(text, 'parent_cmd'))
+        if not num or field(text, 'qa_decision').lower() != 'pass':
+            continue
+        for seat in ids(field(text, 'ashigaru_worker_id')):
+            for tid in ids(field(text, 'ashigaru_task_id')):
+                if not re.fullmatch(SEAT, seat) or seat == 'gunshi' or judged[0].get((seat, tid)) != 'pass':
+                    continue
+                if (seat, num) in done:
+                    continue
+                done.add((seat, num))
+                if not on_pass(seat, num, tid, judged, mode) and held is None:
+                    held = at - 0.001
+    os.makedirs(STATE, exist_ok=True)
+    with open(mark, 'w', encoding='utf-8') as f:
+        f.write('%r\n' % (latest if held is None else max(seen, held)))
+
+
+def ask_waiting(seat, num):
+    try:
+        judged = verdicts()
+        why = checking(num, judged) if seat == 'gunshi' else waiting_qc(seat, num, judged)
+    except Exception as e:  # 読めぬ時は 1 (点検の待ちが無い) を返さぬ
+        print('task_gc: %s: %s' % (type(e).__name__, str(e)[:200]), file=sys.stderr)
+        return 3
+    if why:
+        print(why)
+        return 0
+    return 1
+
+
+def main(argv):
+    if argv[:1] == ['waiting'] and len(argv) == 3 and re.fullmatch(SEAT, argv[1]) and re.fullmatch(r'[0-9]+', argv[2]):
+        return ask_waiting(argv[1], argv[2])
+    if argv != ['tick']:
+        print('usage: task_gc.py tick | task_gc.py waiting <seat> <cmd number>', file=sys.stderr)
+        return 2
+    mode = flag()
+    if mode == 'off':
+        return 0
+    try:
+        os.makedirs(STATE, exist_ok=True)
+        with open(os.path.join(STATE, '.lock'), 'a') as lock:
+            try:   # 走りを重ねぬ。前の走りが在れば譲る
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return 0
+            if mode == 'on' and not os.path.isfile(os.path.join(ROOT, 'scripts/kept_copies.py')):
+                failed('残した物の台帳の道具 scripts/kept_copies.py が無いので消さない')
+                return 0
+            note_redos()
+            tick(mode)
+            if not RUN['failed'] and RUN['cleaned']:
+                dashboard('')
+    except Exception as e:  # 呼び元 (schedule-daily) を止めない
+        failed('%s: %s' % (type(e).__name__, str(e)[:200]))
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main(sys.argv[1:]))

@@ -18,6 +18,27 @@
 #                (done.sh cmd は配下の task の終わりを見ぬ。閉じが早ければ動く足軽の tmp/ を消しうるゆえ)。
 #                閉じる cmd の task が動いたままで残した時は、その旨を tsv に記す(閉じが早かったと気づけるように)。
 #                固めず(WORK_GC_ARCHIVE_DIR は見ぬ)・作業木の外の古い session も記さぬ。他の走りが動いていれば最大 120 秒待つ。
+#     --place 名   作業 1 件ごとの片づけの口 (cmd_541)。的は .work 直下の 1 つの dir (名は cmd<番号>_<席>[_…]・席は
+#                ashigaru1〜7 か gunshi)。いつ呼んでよいか (点検待ちか) は呼び元の scripts/task_gc.py が記録から決める。
+#                この口の中でも、次は何も消さぬ: _keep・進行中の task の本文に名が出る・置き場自身が git の写し・
+#                中を指す process が在る (/proc が読めぬ時も)。消すのは tmp/ と「的の中で消す物」だけで、置き場の直下の
+#                file と置き場の dir 自身は残す。worktree を含む置き場は、worktree を含まぬ tmp/ だけ消す。
+#                借り手の走査は長いゆえ、消す直前に席の task・process・見始めた後の変わり(.git の中も)をもう 1 度見て、
+#                1 つでも当たればその置き場は何も消さぬ。
+#                日数の待ちは無い。固めず、作業木の外の古い session も記さぬ。他の走りが動いていれば最大 60 秒待つ。
+#     --daily    陣が動いている間に走らせる日の片づけ (cmd_541)。24 時間の見は置き場ごとでなく、消す物 1 つずつ
+#                (tmp/ の直下の 1 つ・写し 1 つ・部品の dir 1 つ) の単位。長く開く cmd の置き場は毎日どこかが変わるゆえ。
+#                見は借り手の確かめより前と、消す直前の 2 度。直前の見で 1 つでも新しければ、その置き場は何も消さぬ。
+#                名が cmd<番号> で始まる置き場は日数も閉じたかも問わず、tmp/ の直下の物と「的の中で消す物」のうち、
+#                中の mtime と ctime がどちらも 24 時間より前の物を消す (名が他の置き場は今の日数の決まりに、この見を足す)。
+#                次の置き場は丸ごと残す: _keep・進行中の task の本文に名が出る・名の席 (cmd<番号>_<席>) がその番号の task で
+#                動いている (席の名が無い置き場は、どの席でもその番号の task が動いていれば)・中を指す process が在る
+#                (/proc が読めぬ時も)・閉じておらぬ cmd の置き場で点検待ちを確かめられぬ (scripts/task_gc.py が無い・
+#                読めぬ)。
+#                閉じておらぬ cmd の置き場で、その席 (席の名が無ければ全ての席と軍師) に点検の通っていない物が在る時は、
+#                24 時間の代わりに 72 時間の見にする (72 時間変わらぬ物は点検を問わず消す)。
+#                task・process・点検は消す直前に読み直す。
+#                固めぬ (WORK_GC_ARCHIVE_DIR は見ぬ)。--cmd・--place とは併せられぬ。
 #
 # 閉じた cmd の置き場: .work 直下の dir で名が cmd<番号> で始まり、その番号の cmd が閉じた物。閉じた = queue/archive/cmds/
 #   cmd_<番号>.yaml にその id が在り、台帳(queue/shogun_to_karo.yaml)に無い。番号が読めぬ・どちらかの file が無い・読めぬ時は
@@ -96,6 +117,7 @@
 #   WORK_GC_SESSIONS_DIR  古い session を記録する置き場 (既定=/tmp/claude-<uid>)。試験で本物を読まぬための口。
 #   WORK_GC_SESSION_DAYS  古い session とみなす日数 (既定 3)。
 #   WORK_GC_ARCHIVE_DIR   在れば、残った dir をここへ固める (既定=無し)。残す写しを含む dir と、--days より新しい dir は固めず置く。
+#   WORK_GC_NOW           --daily の 24 時間の見の「今」(秒・試験用。ctime は作り置けぬゆえ)。
 #   WORK_GC_SCAN_TIMEOUT  借り手の走査の打ち切り秒 (既定 600・--cmd の口は 150)。
 #
 # 終了コード: 0=成功・1=失敗(消せぬ・固めが通らぬ・root の外・worktree 一覧が取れぬ等)・2=使い方の誤り・3=別の走りが動いている
@@ -113,9 +135,16 @@ APPLY=0
 DAYS=7
 DAYS_GIVEN=0
 CMD_NUM=""
+PLACE=""
+PLACE_MODE=0
+DAILY=0
+QUIET_MIN=1440   # --daily: この分の内に変わった物は残す (消す物 1 つずつ)
+PLACE_QUIET=$QUIET_MIN
+QC_WHY=""
+QC_QUIET_MIN=4320   # --daily: 点検が通っていない物の在る置き場は、この分の内に変わった物を残す
 NAMED_DIRS=(node_modules vendor .venv venv gocache .next)
 
-die_usage() { echo "work_gc.sh: $*" >&2; echo "Usage: work_gc.sh [--apply] [--days N] | work_gc.sh [--apply] --cmd <番号>" >&2; exit 2; }
+die_usage() { echo "work_gc.sh: $*" >&2; echo "Usage: work_gc.sh [--apply] [--days N] | work_gc.sh [--apply] --cmd <番号> | work_gc.sh [--apply] --place <名>" >&2; exit 2; }
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -124,6 +153,8 @@ while [ $# -gt 0 ]; do
     --days=*) DAYS="${1#--days=}"; DAYS_GIVEN=1 ;;
     --cmd) shift; [ $# -gt 0 ] || die_usage "--cmd needs a number"; CMD_NUM="$1" ;;
     --cmd=*) CMD_NUM="${1#--cmd=}" ;;
+    --daily) DAILY=1 ;;
+    --place) shift; [ $# -gt 0 ] || die_usage "--place needs a name"; PLACE="$1"; PLACE_MODE=1 ;;
     -h|--help) sed -n '2,/^set -uo pipefail$/{/^set /!p}' "${BASH_SOURCE[0]}"; exit 0 ;;
     *) die_usage "unknown argument: $1" ;;
   esac
@@ -140,8 +171,19 @@ if [ -n "$CMD_NUM" ]; then
   ARCHIVE_DIR=""
   DAYS=0
 fi
+if [ "$PLACE_MODE" -eq 1 ]; then
+  [[ "$PLACE" =~ ^cmd[0-9]+_(ashigaru[1-7]|gunshi)(_[A-Za-z0-9._-]+)?$ ]] || die_usage "--place must be cmd<N>_<seat>[_...]: $PLACE"
+  [ "$CMD_MODE" -eq 0 ] && [ "$DAYS_GIVEN" -eq 0 ] || die_usage "do not combine --place with --cmd or --days"
+  ARCHIVE_DIR=""
+  DAYS=0
+fi
+if [ "$DAILY" -eq 1 ]; then
+  [ "$CMD_MODE" -eq 0 ] && [ "$PLACE_MODE" -eq 0 ] || die_usage "do not combine --daily with --cmd or --place"
+  ARCHIVE_DIR=""
+fi
 MIN=$((DAYS * 1440))
-if [ "$CMD_MODE" -eq 1 ]; then SCAN_TIMEOUT="${WORK_GC_SCAN_TIMEOUT:-150}"; else SCAN_TIMEOUT="${WORK_GC_SCAN_TIMEOUT:-600}"; fi
+if [ "$PLACE_MODE" -eq 1 ]; then SCAN_TIMEOUT="${WORK_GC_SCAN_TIMEOUT:-600}"
+elif [ "$CMD_MODE" -eq 1 ]; then SCAN_TIMEOUT="${WORK_GC_SCAN_TIMEOUT:-150}"; else SCAN_TIMEOUT="${WORK_GC_SCAN_TIMEOUT:-600}"; fi
 [[ "$SCAN_TIMEOUT" =~ ^[0-9]+$ ]] || die_usage "WORK_GC_SCAN_TIMEOUT must be a non-negative integer"
 SESSION_MIN=$((SESSION_DAYS * 1440))
 MODE=dry-run
@@ -205,19 +247,24 @@ trap 'exit 130' INT
 # ── 準備 ────────────────────────────────────────────────────────────────────
 mkdir -p "$LOG_DIR" || { echo "work_gc.sh: cannot create $LOG_DIR" >&2; exit 1; }
 exec 9>"$LOG_DIR/.lock"
-if [ "$CMD_MODE" -eq 1 ]; then
+if [ "$PLACE_MODE" -eq 1 ]; then
+  flock -w 60 9 || { echo "work_gc.sh: another run is still in progress after 60 s" >&2; FINISHED=1; exit 3; }
+elif [ "$CMD_MODE" -eq 1 ]; then
   flock -w 120 9 || { echo "work_gc.sh: another run is still in progress after 120 s" >&2; FINISHED=1; exit 3; }
 else
   flock -n 9 || { echo "work_gc.sh: another run is in progress" >&2; FINISHED=1; exit 3; }
 fi
+START_AT=$(date +%s.%N)   # --place: 見始めた刻。これより後に変わった物が在れば、判じが古いゆえ消さぬ
 
 TSV="$LOG_DIR/$(date +%Y%m%d_%H%M%S).tsv"
 [ -e "$TSV" ] && TSV="$LOG_DIR/$(date +%Y%m%d_%H%M%S)_$$.tsv"
 DETAIL="${TSV%.tsv}.err.log"
 if [ "$CMD_MODE" -eq 1 ]; then
   printf '# work_gc mode=%s root=%s cmd=%s started=%s\n' "$MODE" "$ROOT" "$CMD_NUM" "$(date '+%Y-%m-%dT%H:%M:%S%z')" >"$TSV"
+elif [ "$PLACE_MODE" -eq 1 ]; then
+  printf '# work_gc mode=%s root=%s place=%s started=%s\n' "$MODE" "$ROOT" "$PLACE" "$(date '+%Y-%m-%dT%H:%M:%S%z')" >"$TSV"
 else
-  printf '# work_gc mode=%s root=%s days=%s started=%s\n' "$MODE" "$ROOT" "$DAYS" "$(date '+%Y-%m-%dT%H:%M:%S%z')" >"$TSV"
+  printf '# work_gc mode=%s root=%s days=%s%s started=%s\n' "$MODE" "$ROOT" "$DAYS" "$([ "$DAILY" -eq 1 ] && printf ' daily')" "$(date '+%Y-%m-%dT%H:%M:%S%z')" >"$TSV"
 fi
 printf '路\t大きさ(byte)\tした事\t理由\n' >>"$TSV"
 echo "tsv: $TSV"
@@ -245,6 +292,7 @@ real_free() { # path → bytes
 # -type d は symlink に当たらず、find は 1 段目の symlink も辿らぬ。
 record_old_sessions() {
   [ "$CMD_MODE" -eq 1 ] && return 0   # cmd を閉じる時の口は作業木の外を見ぬ
+  [ "$PLACE_MODE" -eq 1 ] && return 0
   [ -d "$SESSIONS_DIR" ] || return 0
   local s newest sz nd t
   while IFS= read -r -d '' s; do
@@ -284,8 +332,6 @@ if [ -n "$ARCHIVE_DIR" ]; then
 fi
 ARCHIVE_BAD="${ARCHIVE_BAD:-0}"
 
-START_AT=$(date +%s.%N)   # 見始めた刻。これより後に変わった物が在れば、判じが古いゆえ消さぬ
-
 # git worktree の路(本陣と登録簿の各 repo)。取れぬ repo が在れば --apply は何も消さぬ。
 WT_PATHS=()
 WT_OK=1
@@ -314,21 +360,25 @@ if [ "$WT_OK" -eq 0 ]; then
   fail "git worktree list が取れぬ repo が在る。worktree を守れぬゆえ --apply は何も消さぬ"
 fi
 
-# 進行中の task の本文(assigned / in_progress)
+# 進行中の task の本文(assigned / in_progress)。--daily と --place は消す直前にもう 1 度読む
 read_active_tasks() {
   local tf st pc
   ACTIVE_TXT=""
   CLOSING_ACTIVE_TXT=""   # ACTIVE_TXT のうち、閉じる cmd 自身(parent_cmd が cmd_<N>)の task の本文(残した理由を分けて記すため)
+  ACTIVE_NUMS=" "         # 動いている task の parent_cmd の番号 (前後に空白)
+  ACTIVE_SEATS=" "        # 動いている席と番号の組 (" 席:番号 ")
   shopt -s nullglob
   for tf in "$ROOT"/queue/tasks/*.yaml; do
     st=$(sed -n 's/^[[:space:]]*status:[[:space:]]*"\{0,1\}\([A-Za-z_]*\).*/\1/p' "$tf" | head -n 1)
     case "$st" in
       assigned|in_progress)
         ACTIVE_TXT+=$'\n'"$(cat -- "$tf")"
-        if [ "$CMD_MODE" -eq 1 ]; then
-          pc=$(sed -n 's/^[[:space:]]*parent_cmd:[[:space:]]*"\{0,1\}\([A-Za-z0-9_]*\).*/\1/p' "$tf" | head -n 1)
-          [ "$pc" = "cmd_$CMD_NUM" ] && CLOSING_ACTIVE_TXT+=$'\n'"$(cat -- "$tf")"
+        pc=$(sed -n 's/^[[:space:]]*parent_cmd:[[:space:]]*"\{0,1\}\([A-Za-z0-9_]*\).*/\1/p' "$tf" | head -n 1)
+        if [[ "$pc" =~ ^cmd_([0-9]+)$ ]]; then
+          ACTIVE_NUMS+="${BASH_REMATCH[1]} "
+          st="${tf##*/}"; ACTIVE_SEATS+="${st%.yaml}:${BASH_REMATCH[1]} "
         fi
+        if [ "$CMD_MODE" -eq 1 ] && [ "$pc" = "cmd_$CMD_NUM" ]; then CLOSING_ACTIVE_TXT+=$'\n'"$(cat -- "$tf")"; fi
         ;;
     esac
   done
@@ -872,6 +922,22 @@ archive_dir() { # D → 0 / 1(固めが通らず元を残す)
 }
 
 # cmd を閉じる時: dir D の tmp/ を消す候補に足す(丸ごと消す)。tmp が symlink か、worktree を含む時は足さず残す。
+# tmp/ の候補を直下の 1 つずつに分ける。tmp 自身が写しの時は分けぬ (分けると写しの守りが外れる)。symlink は残す
+split_tmp_candidate() { # D
+  local t="$1/tmp" i child
+  local -a pp=() pw=()
+  for i in "${!CAND_PATHS[@]}"; do
+    if [ "${CAND_PATHS[$i]}" != "$t" ] || [ -e "$t/.git" ] || [ -L "$t/.git" ] || is_bare_copy "$t"; then
+      pp+=("${CAND_PATHS[$i]}"); pw+=("${CAND_WHY[$i]}"); continue
+    fi
+    while IFS= read -r -d '' child; do
+      if [ -L "$child" ]; then KEPT_NOTES+=("$child"$'\t'"tmp の直下の symlink (辿らず残す)"); continue; fi
+      pp+=("$child"); pw+=("${CAND_WHY[$i]}")
+    done < <(find "$t" -mindepth 1 -maxdepth 1 -print0 2>/dev/null | sort -z)
+  done
+  CAND_PATHS=("${pp[@]+"${pp[@]}"}"); CAND_WHY=("${pw[@]+"${pw[@]}"}")
+}
+
 add_tmp_candidate() { # D
   local t="$1/tmp"
   [ -e "$t" ] || [ -L "$t" ] || return 0
@@ -882,8 +948,31 @@ add_tmp_candidate() { # D
   elif contains_worktree "$t"; then
     KEPT_NOTES+=("$t"$'\t'"tmp の中に git worktree に登録された路が在るゆえ残す")
   else
-    CAND_PATHS+=("$t"); CAND_WHY+=("使い捨ての tmp/(cmd を閉じる時に消す)")
+    CAND_PATHS+=("$t")
+    if [ "$DAILY" -eq 1 ]; then CAND_WHY+=("使い捨ての tmp/ の中の物(24 時間変わらぬ)")
+    elif [ "$PLACE_MODE" -eq 1 ]; then CAND_WHY+=("使い捨ての tmp/(作業 1 件ごとの片づけ)")
+    else CAND_WHY+=("使い捨ての tmp/(cmd を閉じる時に消す)"); fi
   fi
+}
+
+# --daily の 1 度目の 24 時間の見。借り手の確かめ(protect_candidates)より前に呼ぶ。
+# 後に回すと、消し先から外れる新しい写しが「消える借り手」に数えられ、残す写しの貸し手だけが消える。
+daily_drop_young() {
+  local i p c why="24 時間の内に変わった物(日の片づけは残す)" note=""
+  if [ "$PLACE_QUIET" -gt "$QUIET_MIN" ]; then
+    why="$QC_WHY ゆえ 72 時間の内に変わった物は残す"
+    note="($QC_WHY が 72 時間変わらぬ)"
+  fi
+  local -a qp=() qw=()
+  for i in "${!CAND_PATHS[@]}"; do
+    p="${CAND_PATHS[$i]}"
+    if ! young_item "$p"; then qp+=("$p"); qw+=("${CAND_WHY[$i]}$note"); continue; fi
+    for c in "${COPIES[@]+"${COPIES[@]}"}"; do
+      [ "$c" = "$p" ] && [ -z "${KEEP_COPY[$c]+set}" ] && KEEP_COPY["$c"]="$why"
+    done
+    [ -n "${KEEP_COPY[$p]+set}" ] || KEPT_NOTES+=("$p"$'\t'"$why")   # 写しは KEEP_COPY の側が記す
+  done
+  CAND_PATHS=("${qp[@]+"${qp[@]}"}"); CAND_WHY=("${qw[@]+"${qw[@]}"}")
 }
 
 # 0=見始めた後に変わった (か読めぬ)。.git の中も見る: 借り手の走査は長く、その間の commit や編集は判じに映らぬ。
@@ -914,13 +1003,53 @@ process_target() { # D [tmp_only] [closed] [fresh]  (D=.work 直下の dir の�
     add_tmp_candidate "$d"
     COPIES=(); KEEP_COPY=(); COPY_SCAN_OK=1
     [ "${#CAND_PATHS[@]}" -gt 0 ] && judge_copies "$d/tmp"
+    if [ "$DAILY" -eq 1 ]; then
+      split_tmp_candidate "$d"
+      daily_quiet_min "$d" || return 0
+      daily_drop_young
+    fi
     protect_candidates
   else
     total=$(size_of "$d")
     collect_candidates "$d"
     [ "$closed" -eq 1 ] && add_tmp_candidate "$d"
+    if [ "$DAILY" -eq 1 ]; then
+      split_tmp_candidate "$d"
+      daily_quiet_min "$d" || return 0
+      daily_drop_young
+    fi
     protect_candidates
     dedupe_candidates
+    if [ "$PLACE_MODE" -eq 1 ]; then   # 置き場の dir 自身は、直下の証拠が在るゆえ的にせぬ
+      local -a pp=() pw=()
+      for i in "${!CAND_PATHS[@]}"; do
+        [ "${CAND_PATHS[$i]}" = "$d" ] && continue
+        pp+=("${CAND_PATHS[$i]}"); pw+=("${CAND_WHY[$i]}")
+      done
+      CAND_PATHS=("${pp[@]+"${pp[@]}"}"); CAND_WHY=("${pw[@]+"${pw[@]}"}")
+    fi
+  fi
+
+  # --daily: 走りは長い。消す直前に、task と process をもう 1 度見る
+  if [ "$DAILY" -eq 1 ] && [ "${#CAND_PATHS[@]}" -gt 0 ]; then
+    local still
+    if ! still=$(place_keep_reason "$d" "${d##*/}"); then
+      rec "$d" "$(size_of "$d")" 残した "$still"
+      return 0
+    fi
+    daily_quiet_min "$d" || return 0
+    for i in "${!CAND_PATHS[@]}"; do
+      if young_item "${CAND_PATHS[$i]}"; then
+        rec "$d" "$(size_of "$d")" 残した "$((PLACE_QUIET / 60)) 時間の見の後に変わった物が在る(借りの判じが古いゆえ今回はこの置き場の何も消さぬ): ${CAND_PATHS[$i]#"$d"/}"
+        return 0
+      fi
+    done
+  fi
+
+  # --place: 借り手の走査は長い。消す直前に、席の task と process をもう 1 度見る
+  if [ "$PLACE_MODE" -eq 1 ] && [ "${#CAND_PATHS[@]}" -gt 0 ]; then
+    local moved
+    if ! moved=$(place_keep_reason "$d" "${d##*/}"); then rec "$d" "$(size_of "$d")" 残した "$moved"; return 0; fi
   fi
 
   # 借り手の走査は長い。消す直前に、見始めた後の変わりを見る (どの走りでも。1 つでも在れば置き場ごと残す)
@@ -982,7 +1111,7 @@ process_target() { # D [tmp_only] [closed] [fresh]  (D=.work 直下の dir の�
 
   # 残った物(dir の残り)
   remain=$((total - del_sum)); [ "$remain" -lt 0 ] && remain=0
-  if [ "$APPLY" -eq 1 ] && [ -d "$d" ] && [ -z "$(find "$d" -mindepth 1 -print -quit 2>/dev/null)" ] && [ "${#CAND_PATHS[@]}" -gt 0 ]; then
+  if [ "$APPLY" -eq 1 ] && [ "$PLACE_MODE" -eq 0 ] && [ -d "$d" ] && [ -z "$(find "$d" -mindepth 1 -print -quit 2>/dev/null)" ] && [ "${#CAND_PATHS[@]}" -gt 0 ]; then
     # 消した結果、空になった dir を片づける
     if safe_delete "$d"; then rec "$d" 0 消した "中の物を消した結果、空になった dir"; return 0; fi
     clean "$d"; echo "work_gc.sh: 空になった dir を消せなかった(残す): $CLEANED$DETAIL_NOTE" >&2
@@ -1010,6 +1139,10 @@ process_target() { # D [tmp_only] [closed] [fresh]  (D=.work 直下の dir の�
   else
     if [ "$ARCHIVE_BAD" -eq 1 ]; then
       rec "$d" "$remain" 残した "WORK_GC_ARCHIVE_DIR が使えぬゆえ固めず"
+    elif [ "$DAILY" -eq 1 ]; then
+      rec "$d" "$remain" 残した "日の片づけ: 24 時間変わらぬ tmp/ の中と作り直せる物だけ消した。残りは置く"
+    elif [ "$PLACE_MODE" -eq 1 ]; then
+      rec "$d" "$remain" 残した "作業 1 件ごとの片づけ: tmp/ と作り直せる物だけ消した。残りは証拠として残す"
     elif [ "$CMD_MODE" -eq 1 ]; then
       rec "$d" "$remain" 残した "cmd を閉じる時の片づけ: tmp/ と作り直せる物だけ消した。残りは証拠として残す"
     elif [ "$closed" -eq 1 ]; then
@@ -1080,6 +1213,10 @@ sweep_local_scan() { # D (= .work/local-scan の解いた路)
     if kept_meanwhile "$r"; then
       rec "$r" "$(size_of "$r")" 残した "$REASON"; continue
     fi
+    if [ "$DAILY" -eq 1 ]; then
+      local why_used
+      if ! why_used=$(process_keep_reason "$r" "local-scan/$name"); then rec "$r" "$(size_of "$r")" 残した "$why_used"; continue; fi
+    fi
     if moved_since_start "$r"; then
       rec "$r" "$(size_of "$r")" 残した "見ている間に変わったか読めぬ"; continue
     fi
@@ -1146,6 +1283,169 @@ sweep_cmd_dirs() {
     process_target "$d" 0 1
   done < <(find "$WORK" -mindepth 1 -maxdepth 1 -name "cmd${CMD_NUM}*" -print0 2>/dev/null | sort -z)
 }
+# ── 作業 1 件ごとの片づけ (--place): 置き場 1 つだけを見る ───────────────
+# 置き場の中 (自身を含む) を指す process の番号を 1 つ出す。0=在る 1=無い 2=確かめられぬ。
+# 見るのは cwd・root・exe・開いた file と、引数の中の .work/<名>。自分と親の引数は見ぬ (呼びの字に名が出るため)。
+# environ は読まぬ (秘密の値が在るため)。他の利用者の process は読めぬゆえ見ぬ。
+PROC_USER_PY='
+import os, re, sys
+place, name = sys.argv[1], sys.argv[2]
+word = re.compile(r"(^|[/=:])\.work/" + re.escape(name) + r"(/|$)")
+def inside(p):
+    return p == place or p.startswith(place + "/")
+mine, pid = set(), os.getpid()
+while pid > 1 and pid not in mine:
+    mine.add(pid)
+    with open("/proc/%d/stat" % pid, "rb") as f:
+        pid = int(f.read().rsplit(b")", 1)[1].split()[1])
+for n in os.listdir("/proc"):
+    if not n.isdigit():
+        continue
+    base = "/proc/" + n
+    links = [base + "/cwd", base + "/root", base + "/exe"]
+    try:
+        links += [base + "/fd/" + x for x in os.listdir(base + "/fd")]
+    except OSError:
+        pass
+    for link in links:
+        try:
+            if inside(os.readlink(link)):
+                print(n); sys.exit(0)
+        except OSError:
+            pass
+    if int(n) in mine:
+        continue
+    try:
+        with open(base + "/cmdline", "rb") as f:
+            args = f.read().split(b"\0")
+    except OSError:
+        continue
+    if any(word.search(a.decode("utf-8", "replace")) or inside(a.decode("utf-8", "replace")) for a in args):
+        print(n); sys.exit(0)
+sys.exit(1)
+'
+
+# 0=この物の中が PLACE_QUIET 分 (既定 24 時間) の内に変わった(か確かめられぬ)。mtime は展げた部品で古いままゆえ ctime も見る。.git の中は見ぬ
+young_item() { # 路
+  local now="${WORK_GC_NOW:-}" ref found rc
+  [[ "$now" =~ ^[0-9]+$ ]] || now=$(date +%s)
+  ref=$((now - PLACE_QUIET * 60))
+  found=$(find "$1" -name .git -prune -o \( -newermt "@$ref" -o -newerct "@$ref" \) -print -quit 2>/dev/null); rc=$?
+  [ -n "$found" ] || [ "$rc" -ne 0 ]
+}
+
+# 日の走りの cmd<番号> の置き場。日数も閉じたかも問わず、物 1 つずつを 24 時間の見に掛ける
+daily_cmd_place() { # 解いた路 名
+  if [ -e "$1/_keep" ]; then rec "$1" "$(size_of "$1")" 残した "_keep の印が在る"; return 0; fi
+  if contains_worktree "$1"; then
+    process_target "$1" 1 1
+    rec "$1" - 残した "git worktree に登録された路を含む(tmp/ の外は触れず・大きさは量らぬ)"
+    return 0
+  fi
+  process_target "$1" 0 1
+}
+
+# 0=使っている process が無い。1=在るか確かめられぬ (訳を標準出力へ)
+process_keep_reason() { # 解いた路 .work からの相対の名
+  local pid rc
+  pid=$(python3 -I -c "$PROC_USER_PY" "$1" "$2" 2>/dev/null); rc=$?
+  case "$rc" in
+    1) return 0 ;;
+    0) echo "開いている process が中を指す(pid $pid)" ;;
+    *) echo "開いている process を確かめられぬ(残す)" ;;
+  esac
+  return 1
+}
+
+# 点検待ちの見分け(cmd_541・541g2 の F1)。判じは scripts/task_gc.py が持つ(ここには書かない)。呼び口:
+#   task_gc.py waiting <席> <cmd の番号>  終了 0=点検の通っていない物が在る・1=無い・2=使い方の誤り・3=読めない
+# 消してよいのは終了 1 で何も出さぬ時だけ(壊れた script も python は終了 1 で終わるが、誤りの字を出す)
+# 0=点検待ちの物が無い。1=確かめられぬ (残す)。2=在る。1 と 2 は訳を標準出力へ。閉じた cmd に点検待ちは無い (閉じる時の片づけも問わぬ)
+qc_keep_reason() { # 置き場の名
+  local num seats seat why rc found="" tool="$ROOT/scripts/task_gc.py"
+  if [[ "$1" =~ ^cmd([0-9]+)_(ashigaru[0-9]+|gunshi)(_|$) ]]; then
+    num="${BASH_REMATCH[1]}"; seats="${BASH_REMATCH[2]}"
+  elif [[ "$1" =~ ^cmd([0-9]+)([^0-9]|$) ]]; then   # 席の名が無い置き場は、全ての席と軍師を問う
+    num="${BASH_REMATCH[1]}"; seats="ashigaru1 ashigaru2 ashigaru3 ashigaru4 ashigaru5 ashigaru6 ashigaru7 gunshi"
+  else
+    return 0
+  fi
+  cmd_closed "$num" && return 0
+  if [ ! -f "$tool" ]; then echo "点検待ちを見分ける道具(scripts/task_gc.py)が無いゆえ残す"; return 1; fi
+  for seat in $seats; do
+    why=$(TASK_GC_ROOT="$ROOT" PYTHONDONTWRITEBYTECODE=1 timeout 60 python3 -I -B "$tool" waiting "$seat" "$num" 2>&1); rc=$?
+    if [ "$rc" -eq 1 ] && [ -z "$why" ]; then continue; fi
+    if [ "$rc" -eq 0 ] && [ -n "$why" ]; then clean "$why"; found="${found:-点検が通っていない物が在る($seat $CLEANED)}"; continue; fi
+    echo "点検待ちを確かめられぬ(残す・$seat)"
+    return 1
+  done
+  [ -z "$found" ] && return 0
+  echo "$found"
+  return 2
+}
+
+# --daily: この置き場で「変わっていない」と見る分を PLACE_QUIET に置く。1=点検待ちを確かめられぬ (残した と記す)
+daily_quiet_min() { # 解いた路
+  local rc
+  PLACE_QUIET="$QUIET_MIN"; QC_WHY=""
+  [ "${#CAND_PATHS[@]}" -gt 0 ] || return 0
+  # 使用中の置き場は点検を問わぬ (消す直前の見直しが、使用中の訳を記して丸ごと残す)
+  place_keep_reason "$1" "${1##*/}" >/dev/null || return 0
+  QC_WHY=$(qc_keep_reason "${1##*/}"); rc=$?
+  case "$rc" in
+    0) return 0 ;;
+    2) PLACE_QUIET="$QC_QUIET_MIN"; return 0 ;;
+  esac
+  rec "$1" "$(size_of "$1")" 残した "$QC_WHY"
+  return 1
+}
+
+# 消す直前の見直し (--daily と --place)。0=消してよい。1=残す (訳を標準出力へ)
+# task の読みは subshell の中だけで、走りの頭の読みは替えぬ (走りの間に終わった task の置き場が消せる側へ回らぬように)
+place_keep_reason() ( # 解いた路 名
+  read_active_tasks
+  if [ -n "$ACTIVE_TXT" ] && grep -qF -- "$2" <<<"$ACTIVE_TXT"; then
+    echo "進行中(assigned / in_progress)の task の本文に名が出る"; return 1
+  fi
+  if [[ "$2" =~ ^cmd([0-9]+)_(ashigaru[0-9]+|gunshi)(_|$) ]]; then
+    if [[ "$ACTIVE_SEATS" == *" ${BASH_REMATCH[2]}:${BASH_REMATCH[1]} "* ]]; then
+      echo "置き場の席がこの cmd の task で動いている(本文に名が無くても残す)"; return 1
+    fi
+  elif [[ "$2" =~ ^cmd([0-9]+)([^0-9]|$) ]] && [[ "$ACTIVE_NUMS" == *" ${BASH_REMATCH[1]} "* ]]; then
+    echo "同じ cmd の task が動いている(席の名が無い置き場ゆえ残す)"; return 1
+  fi
+  process_keep_reason "$1" "$2"
+)
+
+sweep_place() {
+  local d="$WORK_REAL/$PLACE" p
+  if [ -L "$WORK/$PLACE" ]; then rec "$d" 0 残した "symlink(辿らず消さず)"; return 0; fi
+  [ -d "$d" ] || return 0
+  if [ -e "$d/_keep" ]; then rec "$d" "$(size_of "$d")" 残した "_keep の印が在る"; return 0; fi
+  if [ -n "$ACTIVE_TXT" ] && grep -qF -- "$PLACE" <<<"$ACTIVE_TXT"; then
+    rec "$d" "$(size_of "$d")" 残した "進行中(assigned / in_progress)の task の本文に名が出る"
+    return 0
+  fi
+  if [ -e "$d/.git" ] || [ -L "$d/.git" ] || is_bare_copy "$d"; then
+    rec "$d" "$(size_of "$d")" "残した(内)" "置き場自身が git の写し(直下の file が証拠ゆえ丸ごと残す)"
+    return 0
+  fi
+  local why_used
+  if ! why_used=$(process_keep_reason "$d" "$PLACE"); then rec "$d" "$(size_of "$d")" "残した(内)" "$why_used"; return 0; fi
+  if contains_worktree "$d"; then
+    for p in "${WT_PATHS[@]+"${WT_PATHS[@]}"}"; do
+      [[ "$p" == "$d"/* ]] && rec "$p" - "残した(内)" "git worktree に登録された路(外さぬ)"
+    done
+    process_target "$d" 1 1
+    return 0
+  fi
+  process_target "$d" 0 1
+}
+if [ "$PLACE_MODE" -eq 1 ]; then
+  sweep_place
+  [ "$FAIL" -ne 0 ] && exit 1
+  exit 0
+fi
 if [ "$CMD_MODE" -eq 1 ]; then
   sweep_cmd_dirs
   [ "$FAIL" -ne 0 ] && exit 1
@@ -1176,6 +1476,11 @@ while IFS= read -r -d '' entry; do
   # local-scan は dir ごと消さず・固めず、その下の run.* を 1 つずつ判じる
   if [ "$name" = "$LOCAL_SCAN_NAME" ]; then
     sweep_local_scan "$d"
+    continue
+  fi
+
+  if [ "$DAILY" -eq 1 ] && [[ "$name" =~ ^cmd[0-9]+([^0-9]|$) ]]; then
+    daily_cmd_place "$d" "$name"
     continue
   fi
 

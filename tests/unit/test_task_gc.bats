@@ -1,0 +1,841 @@
+#!/usr/bin/env bats
+# cmd_541: per-task cleanup (schedule-daily -> task_gc.py tick -> work_gc.sh --place).
+# Everything runs in a fake root under BATS_TEST_TMPDIR. Nothing here calls rm; BATS removes BATS_TEST_TMPDIR itself.
+# The two cmd numbers C1/C2 are made up and differ for every run (95/96 + the pid of this bats run), so two runs at the
+# same time do not take each other for a user of their places, and no real directory can be confused with the fixtures.
+
+# The process check matches .work/<place name> in the arguments of any process, and every test here uses the same names,
+# so a git or find of one test would look like a user of the place of another: run the tests of this file one by one.
+setup_file() { export BATS_NO_PARALLELIZE_WITHIN_FILE=true; }
+
+setup() {
+  C1="95$BATS_ROOT_PID" C2="96$BATS_ROOT_PID"
+  REPO="$(cd "$BATS_TEST_DIRNAME/../.." && pwd)"
+  R="$BATS_TEST_TMPDIR/root"
+  export TASK_GC_ROOT="$R" WORK_GC_ROOT="$R" WORK_GC_SESSIONS_DIR="$BATS_TEST_TMPDIR/sessions"
+  export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.invalid GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.invalid
+  export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+  mkdir -p "$R/scripts" "$R/config" "$R/queue/tasks" "$R/queue/reports" "$R/.work"
+  cp "$REPO/scripts/work_gc.sh" "$REPO/scripts/task_gc.py" "$R/scripts/"
+  # fake ledger tool: records its arguments (the real one is made elsewhere)
+  cat >"$R/scripts/kept_copies.py" <<'EOF'
+import sys
+with open('ledger.log', 'a') as f:
+    f.write(' '.join(sys.argv[1:]) + '\n')
+EOF
+  flag on
+  W="$R/.work/cmd${C1}_ashigaru6"
+  G="$R/.work/cmd${C1}_gunshi"
+  fill_place "$W"
+  fill_place "$G"
+}
+
+teardown() { chmod -R u+w "$BATS_TEST_TMPDIR" 2>/dev/null || true; }
+
+flag() { printf 'features:\n  task_gc: %s\n' "$1" >"$R/config/settings.yaml"; }
+
+fill_place() {
+  mkdir -p "$1/tmp/x" "$1/node_modules/a"
+  echo scratch >"$1/tmp/x/f"
+  echo dep >"$1/node_modules/a/i.js"
+  echo proof >"$1/result.txt"
+}
+
+task() { # agent task_id cmd status [qc]
+  { printf 'task:\n  task_id: %s\n  parent_cmd: %s\n  status: %s\n' "$2" "$3" "$4"
+    [ -z "${5:-}" ] || printf '  qc: %s\n' "$5"
+    printf '  description: |\n    work\n    qc: none\n'; } >"$R/queue/tasks/$1.yaml"
+}
+
+qc_report() { # qc_task_id worker worker_task_id decision
+  printf 'worker_id: gunshi\ntask_id: %s\nparent_cmd: cmd_'"${C1}"'\nresult:\n  ashigaru_task_id: %s\n  ashigaru_worker_id: %s\n  qa_decision: %s\n' \
+    "$1" "$3" "$2" "$4" >"$R/queue/reports/gunshi_report_$1.yaml"
+}
+
+make_clone() { # path : a clean clone whose origin is outside .work
+  local o="$BATS_TEST_TMPDIR/origin_${1##*/}.git" s="$BATS_TEST_TMPDIR/seed_${1##*/}"
+  git init -q -b main "$s"
+  echo a >"$s/a.txt"
+  git -C "$s" add a.txt
+  git -C "$s" commit -q -m init
+  git clone -q --bare "$s" "$o"
+  git clone -q "$o" "$1"
+}
+
+gc() { python3 -I "$R/scripts/task_gc.py" "$@"; }
+
+report() { # seat task_id cmd [redo_of]
+  { printf 'worker_id: %s\ntask_id: %s\nparent_cmd: %s\nstatus: done\n' "$1" "$2" "$3"
+    [ -z "${4:-}" ] || printf 'redo_of: %s\n' "$4"; } >"$R/queue/reports/$1_report_$2.yaml"
+}
+
+# the worker reported, the checker answered without a task of its own, then the periodic look
+pass_qc() { # [decision]
+  task ashigaru6 sub_a cmd_${C1} done
+  report ashigaru6 sub_a cmd_${C1}
+  qc_report qc_a ashigaru6 sub_a "${1:-pass}"
+  run gc tick
+  [ "$status" -eq 0 ]
+}
+
+old() { find "$@" -exec touch -h -d '2 days ago' {} +; }
+# the daily look is work_gc.sh --daily. A change time cannot be set on a fixture: it is told that two days have passed.
+daily() { WORK_GC_NOW=$(($(date +%s) + 172800)) bash "$R/scripts/work_gc.sh" --apply --daily; }
+fresh() { find "$@" -exec touch -h -d '+47 hours' {} +; }
+# runs a line while the borrower scan walks (the scan is the only caller of "timeout" with info/alternates)
+scan_hook() {
+  mkdir -p "$BATS_TEST_TMPDIR/bin"
+  printf '#!/bin/bash\ncase "$*" in *info/alternates*) %s ;; esac\nexec %s "$@"\n' "$1" "$(command -v timeout)" \
+    >"$BATS_TEST_TMPDIR/bin/timeout"
+  chmod +x "$BATS_TEST_TMPDIR/bin/timeout"
+}
+gone() { [ ! -e "$1/tmp/x" ] && [ ! -e "$1/node_modules" ]; }
+intact() { [ -f "$1/tmp/x/f" ] && [ -f "$1/node_modules/a/i.js" ] && [ -f "$1/result.txt" ]; }
+board() { printf '# board\n最終更新: x\n\nbody\n' >"$R/dashboard.md"; }
+marks() { grep -c 'task_gc 失敗' "$R/dashboard.md" || true; }
+
+@test "flag off: nothing is read or removed" {
+  flag off
+  pass_qc
+  intact "$W"
+  [ ! -e "$R/logs" ]
+}
+
+@test "flag missing means off" {
+  printf 'features:\n  other: on\n' >"$R/config/settings.yaml"
+  pass_qc
+  intact "$W"
+}
+
+@test "flag dry-run: listed but not removed, ledger untouched" {
+  flag dry-run
+  pass_qc
+  intact "$W"
+  grep -q '消す予定' "$R"/logs/work_gc/*.tsv
+  [ ! -e "$R/ledger.log" ]
+}
+
+@test "S4: flag on without scripts/kept_copies.py removes nothing and says so" {
+  board
+  mv "$R/scripts/kept_copies.py" "$R/kept.off"
+  pass_qc
+  intact "$W"
+  [ "$(marks)" -eq 1 ]
+  [ ! -e "$R/logs/task_gc/seen" ]
+  mv "$R/kept.off" "$R/scripts/kept_copies.py"
+  gc tick
+  gone "$W"
+  [ "$(marks)" -eq 0 ]
+}
+
+@test "no review report: tick removes nothing, fresh things also stay in the daily look" {
+  task ashigaru6 sub_a cmd_${C1} done
+  report ashigaru6 sub_a cmd_${C1}
+  gc tick
+  bash "$R/scripts/work_gc.sh" --apply --daily
+  intact "$W"
+  intact "$G"
+}
+
+@test "G2 PASS given without a gunshi task: the worker's rebuildable things go, evidence stays" {
+  make_clone "$W/clone"
+  pass_qc pass
+  gone "$W"
+  [ ! -e "$W/clone" ]
+  [ -f "$W/result.txt" ]
+  grep -qx 'drop --path cmd'"${C1}"'_ashigaru6/tmp' "$R/ledger.log"
+}
+
+@test "done.sh is not a trigger any more" {
+  cp "$REPO/scripts/done.sh" "$R/scripts/"
+  task ashigaru6 sub_a cmd_${C1} assigned none
+  run env DONE_ROOT="$R" bash "$R/scripts/done.sh" task ashigaru6 sub_a
+  [ "$status" -eq 0 ]
+  intact "$W"
+  [ ! -e "$R/logs/task_gc" ]
+}
+
+@test "FAIL keeps both places" {
+  pass_qc fail
+  intact "$W"
+  intact "$G"
+}
+
+@test "a newer FAIL report for the same task beats an older PASS" {
+  qc_report qc_old ashigaru6 sub_a pass
+  touch -d '2 hours ago' "$R/queue/reports/gunshi_report_qc_old.yaml"
+  pass_qc fail
+  intact "$W"
+  intact "$G"
+}
+
+@test "T4: the ten minute look never touches the checker's place, busy or not" {
+  pass_qc
+  gone "$W"
+  intact "$G"
+  task gunshi qc_b cmd_${C1} done
+  touch "$R/queue/reports/gunshi_report_qc_a.yaml"
+  gc tick
+  intact "$G"
+}
+
+@test "G1 PASS of a later task while an earlier one of the same cmd still waits: stays" {
+  report ashigaru6 sub_a cmd_${C1}
+  report ashigaru6 sub_b cmd_${C1}
+  task ashigaru6 sub_b cmd_${C1} done
+  qc_report qc_b ashigaru6 sub_b pass
+  gc tick
+  intact "$W"
+}
+
+@test "G1b an earlier task FAILED, a later one passes, worker already on another cmd: stays" {
+  report ashigaru6 sub_a cmd_${C1}
+  report ashigaru6 sub_b cmd_${C1}
+  qc_report qc_a ashigaru6 sub_a fail
+  qc_report qc_b ashigaru6 sub_b pass
+  task ashigaru6 sub_z cmd_${C2} in_progress
+  gc tick
+  intact "$W"
+}
+
+@test "an unsuffixed <seat>_report.yaml counts too" {
+  printf 'worker_id: ashigaru6\ntask_id: sub_0\nparent_cmd: cmd_'"${C1}"'\n' >"$R/queue/reports/ashigaru6_report.yaml"
+  pass_qc
+  intact "$W"
+}
+
+@test "redo_of in the later report takes the old FAIL out" {
+  report ashigaru6 sub_a cmd_${C1}
+  report ashigaru6 sub_r cmd_${C1} sub_a
+  qc_report qc_a ashigaru6 sub_a fail
+  qc_report qc_r ashigaru6 sub_r pass
+  task ashigaru6 sub_z cmd_${C2} in_progress
+  gc tick
+  gone "$W"
+}
+
+@test "redo_of of the task file is remembered after the seat moved on" {
+  report ashigaru6 sub_a cmd_${C1}
+  qc_report qc_a ashigaru6 sub_a fail
+  printf 'task:\n  task_id: sub_r\n  parent_cmd: cmd_'"${C1}"'\n  redo_of: sub_a\n  status: assigned\n' >"$R/queue/tasks/ashigaru6.yaml"
+  gc tick
+  intact "$W"
+  report ashigaru6 sub_r cmd_${C1}
+  task ashigaru6 sub_z cmd_${C2} in_progress
+  qc_report qc_r ashigaru6 sub_r pass
+  gc tick
+  gone "$W"
+}
+
+@test "a redo_of of a task that never reported and is not current takes nothing out" {
+  report ashigaru6 sub_a cmd_${C1}
+  report ashigaru6 sub_b cmd_${C1}
+  qc_report qc_a ashigaru6 sub_a fail
+  mkdir -p "$R/logs/task_gc"
+  printf 'ashigaru6\tsub_x\tsub_a\n' >"$R/logs/task_gc/redo_of.tsv"
+  qc_report qc_b ashigaru6 sub_b pass
+  gc tick
+  intact "$W"
+}
+
+@test "supersedes of a review report takes a task out (inline and block list)" {
+  report ashigaru6 sub_m cmd_${C1}
+  report ashigaru6 sub_n cmd_${C1}
+  report ashigaru6 sub_a cmd_${C1}
+  task ashigaru6 sub_z cmd_${C2} in_progress
+  qc_report qc_a ashigaru6 sub_a pass
+  printf '  supersedes: [sub_m]\n' >>"$R/queue/reports/gunshi_report_qc_a.yaml"
+  gc tick
+  intact "$W"    # sub_n still waits
+  printf '  supersedes:\n    - sub_m\n    - sub_n\n' >"$R/queue/reports/gunshi_report_qc_s.yaml"
+  touch "$R/queue/reports/gunshi_report_qc_a.yaml"
+  gc tick
+  gone "$W"
+}
+
+@test "one review report for two tasks passes both" {
+  report ashigaru6 sub_a cmd_${C1}
+  report ashigaru6 sub_a2 cmd_${C1}
+  task ashigaru6 sub_a2 cmd_${C1} done
+  qc_report qc_two ashigaru6 'sub_a, sub_a2' pass
+  gc tick
+  gone "$W"
+}
+
+@test "qc: none of the current task does not block the PASS of an earlier one" {
+  report ashigaru6 sub_a cmd_${C1}
+  report ashigaru6 sub_n cmd_${C1}
+  task ashigaru6 sub_n cmd_${C1} done none
+  qc_report qc_a ashigaru6 sub_a pass
+  gc tick
+  gone "$W"
+}
+
+@test "a qc line inside the description does not count as qc: none" {
+  report ashigaru6 sub_a cmd_${C1}
+  report ashigaru6 sub_b cmd_${C1}
+  task ashigaru6 sub_a cmd_${C1} done
+  qc_report qc_b ashigaru6 sub_b pass
+  gc tick
+  intact "$W"
+}
+
+@test "the checker waits while a fresh report of that cmd has no answer" {
+  report ashigaru2 sub_q cmd_${C1}
+  run gc waiting gunshi ${C1}
+  [ "$status" -eq 0 ]
+  [ "$output" = 'ashigaru2 sub_q' ]
+  old "$R/queue/reports/ashigaru2_report_sub_q.yaml"
+  run gc waiting gunshi ${C1}
+  [ "$status" -eq 1 ]
+}
+
+@test "tick reads only reports newer than its last look, the first one looks back a day" {
+  report ashigaru6 sub_a cmd_${C1}
+  qc_report qc_a ashigaru6 sub_a pass
+  old "$R/queue/reports/gunshi_report_qc_a.yaml"
+  task ashigaru6 sub_a cmd_${C1} done
+  gc tick
+  intact "$W"
+  touch "$R/queue/reports/gunshi_report_qc_a.yaml"
+  gc tick
+  gone "$W"
+  fill_place "$W"
+  gc tick
+  intact "$W"
+}
+
+@test "tick: while another work_gc runs (exit 3) the report is kept for the next tick" {
+  mv "$R/scripts/work_gc.sh" "$R/work_gc.real"
+  printf 'exit 3\n' >"$R/scripts/work_gc.sh"
+  board
+  pass_qc
+  intact "$W"
+  [ "$(marks)" -eq 0 ]
+  mv "$R/work_gc.real" "$R/scripts/work_gc.sh"
+  gc tick
+  gone "$W"
+}
+
+@test "daily: while another work_gc runs (exit 3) there is no stamp, and the next call sweeps" {
+  cp "$REPO/scripts/work_gc_boot.sh" "$R/scripts/"
+  printf 'features:\n  work_gc: on\n  work_gc_daily: on\n' >"$R/config/settings.yaml"
+  mv "$R/scripts/work_gc.sh" "$R/scripts/work_gc.real.sh"
+  cat >"$R/scripts/work_gc.sh" <<'EOF'
+d="$(dirname "$0")"
+if [ ! -e "$d/busy.once" ]; then : >"$d/busy.once"; exit 3; fi
+exec bash "$d/work_gc.real.sh" "$@"
+EOF
+  export WORK_GC_STAMP="$BATS_TEST_TMPDIR/stamp" WORK_GC_TODAY=2026-03-01 WORK_GC_NOW=$(($(date +%s) + 172800))
+  bash "$R/scripts/work_gc_boot.sh" --daily
+  intact "$W"
+  [ ! -e "$WORK_GC_STAMP" ]
+  bash "$R/scripts/work_gc_boot.sh" --daily
+  gone "$W"
+  [ -e "$WORK_GC_STAMP" ]
+}
+
+@test "tick gives way while another run of the script holds its lock" {
+  mkdir -p "$R/logs/task_gc"
+  ( exec 7>>"$R/logs/task_gc/.lock"; flock 7; : >"$R/locked"; exec timeout 4 sleep 4 ) >/dev/null 2>&1 3>&- &
+  for _ in $(seq 1 60); do [ -e "$R/locked" ] && break; sleep 0.05; done
+  pass_qc
+  intact "$W"
+  wait
+  gc tick
+  gone "$W"
+}
+
+@test "other seats, other cmds and places without a seat name are not touched" {
+  fill_place "$R/.work/cmd${C1}_ashigaru5"
+  fill_place "$R/.work/cmd${C2}_ashigaru6"
+  fill_place "$R/.work/cmd${C1}0_ashigaru6"
+  fill_place "$R/.work/cmd${C1}_tools"
+  pass_qc
+  intact "$R/.work/cmd${C1}_ashigaru5"
+  intact "$R/.work/cmd${C2}_ashigaru6"
+  intact "$R/.work/cmd${C1}0_ashigaru6"
+  intact "$R/.work/cmd${C1}_tools"
+  gone "$W"
+}
+
+@test "unsaved, unpushed, stashed and gitlink copies stay and are written to the ledger" {
+  make_clone "$W/dirty";    echo b >"$W/dirty/new.txt"
+  make_clone "$W/tmp/unpushed"; git -C "$W/tmp/unpushed" commit -q --allow-empty -m local
+  make_clone "$W/stashed";  echo c >>"$W/stashed/a.txt"; git -C "$W/stashed" stash -q
+  make_clone "$W/linked"
+  git -C "$W/linked" update-index --add --cacheinfo "160000,$(git -C "$W/linked" rev-parse HEAD),sub"
+  git -C "$W/linked" commit -q -m link
+  git -C "$W/linked" push -q origin main
+  mkdir -p "$W/linked/sub"; echo work >"$W/linked/sub/unsaved"
+  pass_qc
+  [ -f "$W/dirty/new.txt" ]
+  [ -d "$W/tmp/unpushed/.git" ]
+  [ -d "$W/stashed/.git" ]
+  [ -f "$W/linked/sub/unsaved" ]
+  [ ! -e "$W/tmp/x" ]
+  grep -q '^add --path cmd'"${C1}"'_ashigaru6/dirty --seat ashigaru6 --cmd cmd_'"${C1}"' --task sub_a --kind clone --reason ' "$R/ledger.log"
+  grep -q '^add --path cmd'"${C1}"'_ashigaru6/tmp/unpushed ' "$R/ledger.log"
+  grep -q '^add --path cmd'"${C1}"'_ashigaru6/stashed ' "$R/ledger.log"
+  grep -q '^add --path cmd'"${C1}"'_ashigaru6/linked ' "$R/ledger.log"
+}
+
+@test "a process working inside the place keeps the whole place" {
+  fill_place "$W"_b
+  ( cd "$W/tmp" && exec timeout 4 sleep 4 ) >/dev/null 2>&1 3>&- &
+  sleep 0.5
+  pass_qc
+  wait    # the next test must not see this process
+  intact "$W"
+  gone "$W"_b
+  grep -q '^add --path cmd'"${C1}"'_ashigaru6 .*--reason 開いている process' "$R/ledger.log"
+}
+
+@test "a process holding a file of the place open keeps it" {
+  ( exec 7<"$W/result.txt"; exec timeout 4 sleep 4 ) >/dev/null 2>&1 3>&- &
+  sleep 0.5
+  pass_qc
+  wait
+  intact "$W"
+  grep -q '^add --path cmd'"${C1}"'_ashigaru6 .*--reason 開いている process' "$R/ledger.log"
+}
+
+@test "a process given a relative path of the place keeps it" {
+  # its own place name: the argument is matched by name, so under -j it must not look like the other tests' places
+  rel="$R/.work/cmd${C1}_ashigaru6_rel"
+  fill_place "$rel"
+  ( cd "$R" && exec timeout 4 bash -c 'sleep 4; :' x .work/cmd${C1}_ashigaru6_rel/run.py ) >/dev/null 2>&1 3>&- &
+  sleep 0.5
+  pass_qc
+  wait
+  intact "$rel"
+  gone "$W"
+  grep -q '^add --path cmd'"${C1}"'_ashigaru6_rel .*--reason 開いている process' "$R/ledger.log"
+}
+
+@test "an active task of another seat naming the place keeps it" {
+  printf 'task:\n  task_id: other\n  parent_cmd: cmd_'"${C2}"'\n  status: in_progress\n  description: |\n    read .work/cmd'"${C1}"'_ashigaru6/tmp\n' \
+    >"$R/queue/tasks/ashigaru2.yaml"
+  fill_place "$W"_b
+  pass_qc
+  intact "$W"
+  gone "$W"_b
+}
+
+@test "the seat's next task in the same cmd is running: keep (even without naming the place)" {
+  qc_report qc_a ashigaru6 sub_a pass
+  task ashigaru6 sub_b cmd_${C1} assigned
+  gc tick
+  intact "$W"
+}
+
+@test "the seat's next task in the same cmd is done but not checked: keep" {
+  qc_report qc_a ashigaru6 sub_a pass
+  task ashigaru6 sub_b cmd_${C1} done
+  gc tick
+  intact "$W"
+}
+
+@test "daily: the checker's place stays while the checker works on that cmd (even without naming it)" {
+  old "$G"
+  task gunshi qc_b cmd_${C1} in_progress
+  run daily
+  [ "$status" -eq 0 ]
+  intact "$G"
+  task gunshi qc_b cmd_${C1} done
+  daily
+  gone "$G"
+}
+
+@test "T2: only tick and waiting are taken: there is no daily look here and no range can be given" {
+  old "$W"
+  run gc daily
+  [ "$status" -eq 2 ]
+  run gc task ashigaru6 sub_a
+  [ "$status" -eq 2 ]
+  run gc clean cmd${C1}_ashigaru6
+  [ "$status" -eq 2 ]
+  run gc tick cmd${C1}_ashigaru6
+  [ "$status" -eq 2 ]
+  intact "$W"
+}
+
+@test "_keep and a place that is itself a clone are left whole" {
+  touch "$W/_keep"
+  make_clone "$R/.work/cmd${C1}_ashigaru6_c"
+  mkdir -p "$R/.work/cmd${C1}_ashigaru6_c/tmp"; echo s >"$R/.work/cmd${C1}_ashigaru6_c/tmp/s"
+  pass_qc
+  intact "$W"
+  [ -f "$R/.work/cmd${C1}_ashigaru6_c/tmp/s" ]
+  [ -f "$R/.work/cmd${C1}_ashigaru6_c/a.txt" ]
+}
+
+@test "a registered worktree stays, only tmp goes" {
+  git init -q -b main "$R"
+  git -C "$R" commit -q --allow-empty -m init
+  git -C "$R" worktree add -q "$W/wt" -b side
+  pass_qc
+  [ -e "$W/wt/.git" ]
+  [ ! -e "$W/tmp" ]
+  [ -f "$W/node_modules/a/i.js" ]    # a place holding a worktree loses its tmp/ only
+  grep -q '^add --path cmd'"${C1}"'_ashigaru6/wt .*--kind worktree ' "$R/ledger.log"
+}
+
+@test "the place directory itself and a db file at its root are never removed" {
+  rm_free="$R/.work/cmd${C1}_ashigaru6_db"
+  mkdir -p "$rm_free"; echo d >"$rm_free/vulnerability.db"
+  only_tmp="$R/.work/cmd${C1}_ashigaru6_t"
+  mkdir -p "$only_tmp/tmp"; echo s >"$only_tmp/tmp/s"
+  pass_qc
+  [ -f "$rm_free/vulnerability.db" ]
+  [ ! -e "$only_tmp/tmp" ]
+  [ -d "$only_tmp" ]
+}
+
+@test "work_gc --place takes only one seat place name, and --idle is gone" {
+  for bad in cmd${C1}_tools cmd${C1} ../cmd${C1}_ashigaru6 cmd${C1}_ashigaru6/tmp cmd${C1}_ashigaru8 ""; do
+    run bash "$R/scripts/work_gc.sh" --apply --place "$bad"
+    [ "$status" -eq 2 ]
+  done
+  run bash "$R/scripts/work_gc.sh" --apply --place cmd${C1}_ashigaru6 --cmd ${C1}
+  [ "$status" -eq 2 ]
+  run bash "$R/scripts/work_gc.sh" --apply --place cmd${C1}_ashigaru6 --idle 5
+  [ "$status" -eq 2 ]
+  intact "$W"
+}
+
+@test "daily: places idle for a day are swept, busy ones are not" {
+  old "$W"
+  fresh "$G"
+  fill_place "$R/.work/cmd${C2}_ashigaru2"
+  old "$R/.work/cmd${C2}_ashigaru2"
+  task ashigaru2 s cmd_${C2} in_progress
+  run daily
+  [ "$status" -eq 0 ]
+  gone "$W"
+  intact "$G"
+  intact "$R/.work/cmd${C2}_ashigaru2"
+}
+
+@test "G3 long-open cmd: old leftovers beside one fresh file are taken by daily" {
+  task ashigaru6 sub_z cmd_${C2} in_progress
+  find "$W" -exec touch -h -d '10 days ago' {} +
+  echo fresh >"$W/today.txt"
+  fresh "$W/today.txt"
+  daily
+  gone "$W"
+  [ -f "$W/today.txt" ]
+}
+
+@test "daily decides item by item: tmp children, copies and parts dirs" {
+  mkdir -p "$W/tmp/new" "$W/vendor/b"; echo n >"$W/tmp/new/f"; echo v >"$W/vendor/b/v"
+  echo loose >"$W/tmp/loose"
+  make_clone "$W/oldclone"
+  make_clone "$W/newclone"
+  old "$W"
+  echo n2 >"$W/tmp/new/g"
+  echo v2 >"$W/vendor/b/w"
+  fresh "$W/tmp/new/g" "$W/vendor/b/w" "$W/newclone/a.txt"
+  daily
+  [ ! -e "$W/tmp/x" ]
+  [ ! -e "$W/tmp/loose" ]
+  [ ! -e "$W/node_modules" ]
+  [ ! -e "$W/oldclone" ]
+  [ -f "$W/tmp/new/f" ]
+  [ -f "$W/vendor/b/v" ]
+  [ -d "$W/newclone/.git" ]
+}
+
+@test "daily: a dir made today with old files inside stays" {
+  old "$W"
+  mkdir "$W/tmp/x/just_made"
+  fresh "$W/tmp/x/just_made"
+  daily
+  [ -f "$W/tmp/x/f" ]
+  [ ! -e "$W/node_modules" ]
+}
+
+@test "daily: an old clone inside a fresh tmp child goes on its own" {
+  make_clone "$W/tmp/x/repo"
+  old "$W"
+  echo n >"$W/tmp/x/new"
+  fresh "$W/tmp/x/new"
+  daily
+  [ ! -e "$W/tmp/x/repo" ]
+  [ -f "$W/tmp/x/f" ]
+  [ -f "$W/tmp/x/new" ]
+}
+
+@test "daily: tmp that is itself a changed copy is not split apart" {
+  make_clone "$W/clone"
+  mv "$W/tmp" "$W/tmp_old"
+  mv "$W/clone" "$W/tmp"
+  mkdir "$W/tmp/sub"; echo unsaved >"$W/tmp/sub/work"
+  old "$W"
+  daily
+  [ -f "$W/tmp/sub/work" ]
+  [ -d "$W/tmp/.git" ]
+}
+
+# A lends to B (git clone --shared); both are clean and have an outside origin
+lend() { # dir suffix
+  mkdir -p "$1"
+  make_clone "$1/A_$2"
+  git clone -q --shared "$1/A_$2" "$1/B_$2"
+  git -C "$1/B_$2" remote set-url origin "$BATS_TEST_TMPDIR/origin_A_$2.git"
+}
+
+@test "E1: a fresh borrower keeps the old copy it borrows from, under tmp/ and in another dir" {
+  lend "$W/tmp" t
+  lend "$W/work" w
+  old "$W"
+  fresh "$W/tmp/B_t/a.txt" "$W/work/B_w/a.txt"
+  daily
+  [ -d "$W/tmp/A_t/.git" ]
+  [ -d "$W/work/A_w/.git" ]
+  git -C "$W/tmp/B_t" log -1 --oneline
+  git -C "$W/work/B_w" log -1 --oneline
+  [ ! -e "$W/node_modules" ]    # the rest of the place is still cleaned
+}
+
+@test "E1: an old borrower and an old lender both go" {
+  lend "$W/tmp" t
+  lend "$W/work" w
+  old "$W"
+  daily
+  [ ! -e "$W/tmp/A_t" ]
+  [ ! -e "$W/tmp/B_t" ]
+  [ ! -e "$W/work/A_w" ]
+  [ ! -e "$W/work/B_w" ]
+}
+
+@test "E1: a change made after the age check, during the borrower scan, removes nothing in that place" {
+  lend "$W/work" w
+  old "$W"
+  mkdir "$BATS_TEST_TMPDIR/bin"
+  cat >"$BATS_TEST_TMPDIR/bin/timeout" <<EOF
+#!/bin/sh
+case "\$*" in *info/alternates*) touch -d '+47 hours' "$W/work/B_w/a.txt" ;; esac
+exec $(command -v timeout) "\$@"
+EOF
+  chmod +x "$BATS_TEST_TMPDIR/bin/timeout"
+  PATH="$BATS_TEST_TMPDIR/bin:$PATH" daily
+  [ -d "$W/work/A_w/.git" ]
+  [ -d "$W/work/B_w/.git" ]
+  [ -f "$W/node_modules/a/i.js" ]
+  [ -f "$W/tmp/x/f" ]
+  grep -q '見の後に変わった物' "$R"/logs/work_gc/*.tsv
+}
+
+@test "waiting: the question another sweep asks, read only and whatever the flag says" {
+  flag off
+  report ashigaru6 sub_a cmd_${C1}
+  run gc waiting ashigaru6 ${C1}
+  [ "$status" -eq 0 ]
+  [ "$output" = sub_a ]
+  run gc waiting gunshi ${C1}
+  [ "$status" -eq 0 ]
+  qc_report qc_a ashigaru6 sub_a pass
+  run gc waiting ashigaru6 ${C1}
+  [ "$status" -eq 1 ]
+  run gc waiting gunshi ${C1}
+  [ "$status" -eq 1 ]
+  run gc waiting ashigaru6 cmd_${C1}
+  [ "$status" -eq 2 ]
+  mkdir "$R/queue/tasks/ashigaru3.yaml"
+  run gc waiting ashigaru3 ${C1}
+  [ "$status" -eq 3 ]
+  intact "$W"
+  [ ! -e "$R/logs" ]
+}
+
+@test "daily: a symlink directly under tmp is left, and it is not a failure" {
+  board
+  ln -s "$W/result.txt" "$W/tmp/link"
+  old "$W"
+  daily
+  [ -L "$W/tmp/link" ]
+  [ -f "$W/result.txt" ]
+  [ ! -e "$W/tmp/x" ]
+  [ "$(marks)" -eq 0 ]
+}
+
+@test "S3: a failing sweep leaves one line, the next run that passes takes it away" {
+  board
+  mv "$R/scripts/work_gc.sh" "$R/work_gc.real"
+  printf 'exit 1\n' >"$R/scripts/work_gc.sh"
+  pass_qc
+  [ "$(marks)" -eq 1 ]
+  intact "$W"
+  gc tick            # nothing new was looked at: the line stays
+  [ "$(marks)" -eq 1 ]
+  mv "$R/work_gc.real" "$R/scripts/work_gc.sh"
+  touch "$R/queue/reports/gunshi_report_qc_a.yaml"
+  gc tick
+  gone "$W"
+  [ "$(marks)" -eq 0 ]
+  grep -qx body "$R/dashboard.md"
+}
+
+# ── T1: the scan for borrowers is long; the place is looked at again right before the removal ──
+@test "T1: the next task of the seat starts during the scan and edits the clean clone: unsaved work stays" {
+  make_clone "$W/repo"
+  scan_hook "echo unsaved >>'$W/repo/a.txt'; sed -i 's/status: done/status: in_progress/' '$R/queue/tasks/ashigaru6.yaml'"
+  PATH="$BATS_TEST_TMPDIR/bin:$PATH" pass_qc
+  grep -q unsaved "$W/repo/a.txt"
+}
+
+@test "T1: only a file changes during the scan: nothing of the place goes" {
+  make_clone "$W/repo"
+  scan_hook "echo new >'$W/tmp/new_work'"
+  PATH="$BATS_TEST_TMPDIR/bin:$PATH" pass_qc
+  [ -f "$W/tmp/new_work" ]
+  [ -f "$W/node_modules/a/i.js" ]
+  grep -q '見ている間に変わった' "$R"/logs/work_gc/*.tsv
+}
+
+@test "T1: only the next task starts during the scan (nothing written yet): stays" {
+  make_clone "$W/repo"
+  scan_hook "sed -i 's/status: done/status: in_progress/' '$R/queue/tasks/ashigaru6.yaml'"
+  PATH="$BATS_TEST_TMPDIR/bin:$PATH" pass_qc
+  intact "$W"
+  [ -d "$W/repo/.git" ]
+}
+
+@test "T1: a commit made during the scan changes only .git: the clone stays" {
+  make_clone "$W/repo"
+  scan_hook "git -C '$W/repo' commit -q --allow-empty -m local"
+  PATH="$BATS_TEST_TMPDIR/bin:$PATH" pass_qc
+  [ -d "$W/repo/.git" ]
+}
+
+# ── T3a: how the ids of a review report are read ──
+@test "T3a: ids joined by a middle dot and followed by notes in brackets are read" {
+  report ashigaru6 sub_m cmd_${C1}
+  report ashigaru6 sub_n cmd_${C1}
+  task ashigaru6 sub_z cmd_${C2} in_progress
+  qc_report qc_two ashigaru6 'sub_m(直し)・sub_n（2 度目）' pass
+  gc tick
+  gone "$W"
+}
+
+@test "T3a: a name inside brackets gets no verdict" {
+  report ashigaru6 sub_m cmd_${C1}
+  report ashigaru6 sub_n cmd_${C1}
+  task ashigaru6 sub_z cmd_${C2} in_progress
+  qc_report qc_two ashigaru6 'sub_n ( 次は sub_m ) （ sub_m は後 ）' pass
+  gc tick
+  intact "$W"
+}
+
+# ── T3b: a later task with a larger number at the end of the same name ──
+@test "T3b: a later passed number takes the earlier ones out" {
+  report ashigaru6 sub_a cmd_${C1}
+  report ashigaru6 sub_a2 cmd_${C1}
+  report ashigaru6 sub_a3 cmd_${C1}
+  qc_report qc_a ashigaru6 sub_a fail
+  qc_report qc_a3 ashigaru6 sub_a3 pass
+  task ashigaru6 sub_z cmd_${C2} in_progress
+  gc tick
+  gone "$W"
+}
+
+@test "T3b: the later number that is not passed holds the place itself" {
+  report ashigaru6 sub_a cmd_${C1}
+  report ashigaru6 sub_a2 cmd_${C1}
+  qc_report qc_a ashigaru6 sub_a pass
+  task ashigaru6 sub_z cmd_${C2} in_progress
+  gc tick
+  intact "$W"
+}
+
+@test "T3b: the current task of another cmd takes nothing out, names ending in a cmd number are not a row" {
+  report ashigaru6 sub_a cmd_${C1}
+  report ashigaru6 sub_540 cmd_${C1}
+  report ashigaru6 sub_541 cmd_${C1}
+  task ashigaru6 sub_a2 cmd_${C2} done
+  qc_report qc_b ashigaru6 sub_541 pass
+  gc tick
+  intact "$W"
+  run gc waiting ashigaru6 ${C1}
+  [ "$status" -eq 0 ]
+  [ "$output" = sub_540 ]
+  qc_report qc_c ashigaru6 sub_540 pass
+  run gc waiting ashigaru6 ${C1}
+  [ "$output" = sub_a ]
+}
+
+# --- between two removals, and hardlinked twins: --daily and --place (cmd_541) ------------------
+
+# two clean clones of one place
+two_clones() {
+  make_clone "$W/a_repo"
+  make_clone "$W/b_repo"
+}
+# while one of the two clones is being removed, a commit lands in the other one
+rm_hook() {
+  mkdir -p "$BATS_TEST_TMPDIR/bin"
+  cat >"$BATS_TEST_TMPDIR/bin/rm" <<EOF
+#!/bin/bash
+other=
+case "\$*" in *a_repo*) other=b_repo ;; *b_repo*) other=a_repo ;; esac
+if [ -n "\$other" ] && [ ! -e "$BATS_TEST_TMPDIR/other" ]; then
+  echo "\$other" >"$BATS_TEST_TMPDIR/other"
+  git -C "$W/\$other" commit -q --allow-empty -m local
+fi
+exec $(command -v rm) "\$@"
+EOF
+  chmod +x "$BATS_TEST_TMPDIR/bin/rm"
+}
+# two clones that share their object files with each other and with nobody else (link count 2)
+twins() {
+  local o="$BATS_TEST_TMPDIR/twin.git" s="$BATS_TEST_TMPDIR/twin_seed"
+  git init -q -b main "$s"
+  echo a >"$s/a.txt"
+  git -C "$s" add a.txt
+  git -C "$s" commit -q -m init
+  git clone -q --bare "$s" "$o"
+  git clone -q --no-hardlinks "$o" "$W/a_repo"
+  git clone -q "$W/a_repo" "$W/b_repo"
+  git -C "$W/b_repo" remote set-url origin "$o"
+  [ -n "$(find "$W/b_repo/.git/objects" -type f -links 2 -print -quit)" ]
+}
+place_gc() { bash "$R/scripts/work_gc.sh" --apply --place "cmd${C1}_ashigaru6"; }
+
+kept_the_other() {
+  local other
+  other=$(cat "$BATS_TEST_TMPDIR/other")
+  [ "$(git -C "$W/$other" log -1 --format=%s)" = local ]
+}
+
+@test "M1 --daily: a commit made while another copy of the place is being removed stays" {
+  two_clones
+  rm_hook
+  PATH="$BATS_TEST_TMPDIR/bin:$PATH" run daily
+  [ "$status" -eq 0 ]
+  kept_the_other
+}
+
+@test "M1 --place: a commit made while another copy of the place is being removed stays" {
+  two_clones
+  rm_hook
+  PATH="$BATS_TEST_TMPDIR/bin:$PATH" run place_gc
+  [ "$status" -eq 0 ]
+  kept_the_other
+}
+
+@test "M2 --daily: twins that only share objects with each other both go" {
+  twins
+  run daily
+  [ "$status" -eq 0 ]
+  [ ! -e "$W/a_repo" ]
+  [ ! -e "$W/b_repo" ]
+}
+
+@test "M2 --place: twins that only share objects with each other both go" {
+  twins
+  run place_gc
+  [ "$status" -eq 0 ]
+  [ ! -e "$W/a_repo" ]
+  [ ! -e "$W/b_repo" ]
+}

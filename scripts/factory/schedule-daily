@@ -46,6 +46,17 @@
 #                            scripts/total_cap.py). Called as "check" on EVERY tick (one system call, no walk); it has
 #                            its own flag (features.total_cap), tells the coordinator and the owner only when a line is
 #                            crossed, and writes one line an hour to logs/total_cap/hourly.tsv.
+#   SCHEDULE_DAILY_TASK_GC   python script that sweeps the places left behind by finished tasks (cmd_541; default
+#                            scripts/task_gc.py). Started in the background as "tick" every 10 minutes; it has its own
+#                            flag (features.task_gc). The once-a-day look is SCHEDULE_DAILY_WORK_GC below, not this
+#                            script. Stamp: task_gc_tick_at in the state directory.
+#   SCHEDULE_DAILY_WORK_GC   script of the daily look through .work (cmd_541; default scripts/work_gc_boot.sh). Called
+#                            as "--daily" after SCHEDULE_DAILY_TIME, in the background so that the reader never waits
+#                            for it. It has its own flags (features.work_gc + features.work_gc_daily to remove,
+#                            features.kept_copies to list; none on = it only writes the stamp). The script writes the
+#                            stamp work_gc_daily_date itself when it is done; while another run holds its lock no stamp
+#                            is written and a later tick calls it again. Days missed while nothing ran are made up by
+#                            one run on the first tick.
 #   SCHEDULE_DAILY_VOLUME_ALERT  command that puts the measurement volumes the products could not remove on the
 #                            dashboard (cmd_485; default scripts/volume_sweep_alert.sh). Called once a day, like
 #                            worktree-gc; it has its own flag (features.volume_sweep_alert, off = it exits 0 at
@@ -59,6 +70,12 @@
 #                            scripts/factory/test-duty-watch). Called once a day, after SCHEDULE_DAILY_TIME, on the first
 #                            tick; it has its own flag (features.test_duty_watch, off = it exits 0 at once). Its failure is
 #                            only logged (the script itself tells the owner). Stamp: test_duty_date in the state directory.
+#   SCHEDULE_DAILY_STORAGE_NOTICE  command that tells what piles up on this machine (disk images, free space, leftover
+#                            work files; default scripts/storage_notice.sh, called as `<command> daily`). It only
+#                            tells, it removes nothing. Called once a day, after SCHEDULE_DAILY_TIME, on the first
+#                            tick, in the background: measuring may take many minutes and must not stop the
+#                            heartbeat of this loop. It has its own flag (features.storage_notice, off = it exits 0
+#                            at once), its own lock and its own time limit. Stamp: storage_notice_date.
 #   SCHEDULE_DAILY_DARK_WATCH  command that does the daily look at the automatic merges of a product (default
 #                            scripts/factory/dark-sample). Called after the reader of that product, so once a day after
 #                            the product's own scheduled run, and only when features.dark_watch of the settings is on
@@ -115,11 +132,16 @@ GUARD_WAIT="${SCHEDULE_DAILY_GUARD_WAIT_SEC:-120}"
 WTGC="${SCHEDULE_DAILY_WORKTREE_GC:-$ROOT/scripts/factory/worktree-gc}"
 WTGC_TIMEOUT="${SCHEDULE_DAILY_WORKTREE_GC_TIMEOUT:-600}"
 TCAP="${SCHEDULE_DAILY_TOTAL_CAP:-$ROOT/scripts/total_cap.py}"
+TASKGC="${SCHEDULE_DAILY_TASK_GC:-$ROOT/scripts/task_gc.py}"
+TASKGC_TIMEOUT=3600
+TASKGC_EVERY=600
+WGC="${SCHEDULE_DAILY_WORK_GC:-$ROOT/scripts/work_gc_boot.sh}"
 VOLALERT="${SCHEDULE_DAILY_VOLUME_ALERT:-$ROOT/scripts/volume_sweep_alert.sh}"
 IMGW="${SCHEDULE_DAILY_IMAGE_WATCH:-$ROOT/scripts/factory/image-watch}"
 IMGW_TIMEOUT="${SCHEDULE_DAILY_IMAGE_WATCH_TIMEOUT:-300}"
 TDUTY="${SCHEDULE_DAILY_TEST_DUTY:-$ROOT/scripts/factory/test-duty-watch}"
 TDUTY_TIMEOUT="${SCHEDULE_DAILY_TEST_DUTY_TIMEOUT:-300}"
+STORN="${SCHEDULE_DAILY_STORAGE_NOTICE:-$ROOT/scripts/storage_notice.sh}"
 DARKW="${SCHEDULE_DAILY_DARK_WATCH:-$ROOT/scripts/factory/dark-sample}"
 ADVW="${SCHEDULE_DAILY_ADVISORY_WATCH:-$ROOT/scripts/factory/advisory-watch}"
 SETTINGS="${SCHEDULE_DAILY_SETTINGS:-$ROOT/config/settings.yaml}"
@@ -401,6 +423,38 @@ total_cap_tick() {
     return 0
 }
 
+# cmd_541: places left behind by finished tasks. "tick" every 10 minutes reads the review reports written since its
+# last look. It runs in the background, so that neither the reader nor the heartbeat of this loop waits for it; the
+# script holds its own lock. It has its own flag (features.task_gc: off = exits 0 at once) and writes its own log and
+# dashboard line.
+task_gc_start() { # tick
+    setsid timeout "$TASKGC_TIMEOUT" python3 -I "$TASKGC" "$1" < /dev/null >> "$LOG" 2>&1 3>&- 8>&- 9>&- &
+}
+
+task_gc_tick() {
+    local today="$1" hm="$2" now last
+    [ -f "$TASKGC" ] || return 0
+    now=$(( $(date -d "$today 00:00" +%s) + (10#$hm / 100) * 3600 + (10#$hm % 100) * 60 ))
+    last="$(cat "$STATE/task_gc_tick_at" 2>/dev/null || echo 0)"
+    [[ "$last" =~ ^[0-9]+$ ]] || last=0
+    [ $((now - last)) -ge "$TASKGC_EVERY" ] || [ "$now" -lt "$last" ] || return 0
+    printf '%s\n' "$now" > "$STATE/task_gc_tick_at"
+    task_gc_start tick
+    return 0
+}
+
+# cmd_541: the look through the whole of .work, once a day also when the camp is not started again. Started in the
+# background: it can take minutes and neither the reader nor the heartbeat of this loop may wait for it.
+work_gc_daily() {
+    local today="$1" hm="$2"
+    [ "$hm" -ge "$TARGET" ] || return 0
+    [ "$(cat "$STATE/work_gc_daily_date" 2>/dev/null || true)" = "$today" ] && return 0
+    [ -f "$WGC" ] || return 0
+    WORK_GC_STAMP="$STATE/work_gc_daily_date" WORK_GC_TODAY="$today" \
+        setsid bash "$WGC" --daily < /dev/null >> "$LOG" 2>&1 3>&- 8>&- 9>&- &
+    return 0
+}
+
 # cmd_485: the volumes of measurements that are still there go on the dashboard. Once a day, like the pick-up above.
 # The script has its own flag (off = exits 0 at once) and reads only a table file. A failure is logged only.
 volume_alert_daily() {
@@ -443,6 +497,19 @@ test_duty_daily() {
     return 0
 }
 
+# What piles up on this machine. Once a day, like the ones above, but not waited for: the measuring can be long.
+# Neither lock (8 = run, 9 = daemon) is handed on to it.
+storage_notice_daily() {
+    local today="$1" hm="$2"
+    [ "$hm" -ge "$TARGET" ] || return 0
+    [ "$(cat "$STATE/storage_notice_date" 2>/dev/null || true)" = "$today" ] && return 0
+    [ -x "$STORN" ] || return 0
+    printf '%s\n' "$today" > "$STATE/storage_notice_date"
+    "$STORN" daily 3>&- 8>&- 9>&- < /dev/null >> "$LOG" 2>&1 &
+    log "storage-notice started"
+    return 0
+}
+
 tick() {
     local today hm line pid at lines=()
     today="$(now_date)"
@@ -450,10 +517,13 @@ tick() {
     check_guard "$today" "$hm"
     total_cap_tick
     worktree_gc_daily "$today" "$hm"
+    task_gc_tick "$today" "$hm"
+    work_gc_daily "$today" "$hm"
     volume_alert_daily "$today" "$hm"
     image_watch_daily "$today" "$hm"
     test_duty_daily "$today" "$hm"
     usage_daily "$today" "$hm"
+    storage_notice_daily "$today" "$hm"
     mapfile -t lines < <(product_lines)
     for line in "${lines[@]}"; do
         pid="${line%% *}"; at="${line#* }"
@@ -534,6 +604,6 @@ case "${1:---loop}" in
             sleep "$INTERVAL"
         done
         ;;
-    -h|--help) sed -n '2,103p' "${BASH_SOURCE[0]}" ;;
+    -h|--help) sed -n '2,120p' "${BASH_SOURCE[0]}" ;;
     *) echo "usage: schedule-daily [--loop|--tick|--force|--status|--stop|--resume]" >&2; exit 2 ;;
 esac

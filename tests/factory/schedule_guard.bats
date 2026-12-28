@@ -41,6 +41,10 @@ setup() {
     export SCHEDULE_DAILY_GUARD_WAIT_SEC=0
     # cmd_481: the loops of these tests never call the real worktree-gc (it would read the real settings and GitHub)
     export SCHEDULE_DAILY_WORKTREE_GC="$BASE/no-such-worktree-gc"
+    # cmd_541: nor may the loop under test start the real cleanups of .work
+    export SCHEDULE_DAILY_TASK_GC="$BASE/no-such-task-gc"
+    export SCHEDULE_DAILY_WORK_GC="$BASE/no-such-work-gc"
+    export SCHEDULE_DAILY_STORAGE_NOTICE="$BASE/no-such-storage-notice"
     # cmd_485: nor the real volume alert (it would read the real settings and dashboard)
     export SCHEDULE_DAILY_VOLUME_ALERT="$BASE/no-such-volume-alert"
     export SCHEDULE_DAILY_IMAGE_WATCH="$BASE/no-such-image-watch"
@@ -276,10 +280,13 @@ end_loop() {
     healthy_loop 2026-12-06
     SCHEDULE_DAILY_NOW="2026-12-07 10:00" "$GUARD" --loop &
     G1=$!
-    sleep 2.5
+    # wait for the first cycle instead of a fixed time: under load the loop may not have started yet
+    for _ in $(seq 300); do [ "$(notices)" != "0" ] && break; sleep 0.1; done
     SCHEDULE_DAILY_NOW="2026-12-07 10:00" run timeout 5 "$GUARD" --loop
     [ "$status" -eq 0 ]
     [ "$(notices)" = "1" ]                    # the loop found today's lack and told it once
+    # each cycle writes the heartbeat as "date +%s > file": the file is empty while date starts, longer under load
+    for _ in $(seq 300); do [ -s "$SCHEDULE_DAILY_STATE/guard_heartbeat" ] && break; sleep 0.1; done
     [ -s "$SCHEDULE_DAILY_STATE/guard_heartbeat" ]
     [ "$(cat "$SCHEDULE_DAILY_STATE/guard.pid")" = "$G1" ]
     "$GUARD" --stop >/dev/null
