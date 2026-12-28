@@ -494,7 +494,8 @@ evidence:
 - 仮想ディスクの縮めと D の控え(cmd_541・殿の決め 2026-12-27・D002 の例外・守りを緩める向き): 管理者の権で動く縮めの script(`scripts/windows/compact-wsl.ps1`)は、`D:\WslCompactBackup` の直下の、この道具が付ける名の形に合う控えの file だけを消してよい。消してよいのは次の 2 つだけ: (a) 古い控え= 起こして確かめが通った時だけ、ディスクごとに新しい 1 つを残して消す。(b) 途中で切れた控え= 次の走りの始めに消す。D ドライブの下は作業場所の外を消さない決まりの、この置き場だけの例外でもある。陣の見張りと起こし直しの script(`scripts/wsl_state.sh`・`scripts/wsl_resume.sh`)は、`C:\WSL` の `wsl-state.txt`・`resume.txt`・`compact.FAILED` の 3 つの file へ書いてよい。陣の席が手で D や C の物を消す・書く事は今までどおり禁。ほかの D002 と WSL2 の守りは変わらぬ。正典は `instructions/common/forbidden_actions.md` の「D002 の例外」の 3 つ目の項。殿に許された 10 項は紙 `queue/reports/cmd541_compact_ask.md` の 2 節。旗 `features.wsl_state_write` を off にすると見張りは止まる。なお、管理者の権の縮めの script と手伝いは Windows の側の自分の記録(`C:\WSL` の `compact.log`・`compact.FAILED`・`idle.txt` と、`C:\Program Files\WslCompact` の下の file)を書き消しするが、これは殿が登録する Windows の側の仕組みの動きで、陣の席への許しではない
 - 総量の上限と片づけの旗(cmd_541・殿の決め 2026-12-28・factory281): 総量の上限(中の使用 80GB で知らせ・110GB で足軽と軍師の新しい写しを止める)を最優先とし、2026-12-28 の内に on にする。何も消さないので片づけの直しを待たないが、点検と observe は省かない。旗 `work_gc` と `work_gc_daily` は、穴を塞いで軍師の PASS が出次第 on にする
   - 1 日で 10GB 以上増えた日は、cmd と置き場ごとに報告する。on にした後の数日の実の記録で増え続けない事を示してから cmd_541 を閉じる
-  - 記した時の状態(2026-12-28): `work_gc` は片づけの直しの点検と push の後に on・総量の上限は作業中・`work_gc_daily` は点検中
+  - 総量の上限は 2026-12-28 10:15 に on。100MB 未満の小さな写しは通し、repo まるごとの写しは大きさに依らず止める。それまでのつなぎに、中の使用を 1 時間ごとに記録して 80GB で知らせる見張りを置き、on と同時に止めた
+  - 旗 `work_gc` は 2026-12-28 08:47 に on。`work_gc_daily` は直しが main に入った後に on にする
 
 ## GitHub権限とルールセット
 
