@@ -248,30 +248,30 @@ big() {
 @test "five numbers: the size first asked for and the size expected after" {
   big 1000000 0:640:full       # 80 GB used, 64 GB of it contents
   run_state
-  # 64 x 1.25 = 80. After: (64 + 4 GB of tables of 256 GB) x 1.45 = 98.6 GB
-  [ "$(line)" = "85899345920 100000 100000 80 105870943846" ]
+  # 64 x 1.25 = 80. After: (64 + 4 GB of tables of 256 GB) x 1.10 = 74.8 GB
+  [ "$(line)" = "85899345920 100000 100000 80 80315888435" ]
   [ "$(line | wc -c)" -le 65 ]
   WSL_STATE_NOW=100060 run_state
-  [ "$(line)" = "85899345920 100000 100060 80 105870943846" ]
+  [ "$(line)" = "85899345920 100000 100060 80 80315888435" ]
 }
 @test "the size expected after comes from the contents, not from where the used blocks are now" {
   big 1000000 0:1280:half      # 80 GB used, spread over 160 GB of slots. Contents 64 GB
   run_state
-  [ "$(line)" = "171798691840 100000 100000 80 105870943846" ]
+  [ "$(line)" = "171798691840 100000 100000 80 80315888435" ]
   big 1000000 0:640:full 4096:160:full   # 100 GB used in two places. Contents 84 GB
   run_state
-  # 84 x 1.25 = 105. (84 + 4) x 1.45 = 127.6 GB
-  [ "$(line)" = "107374182400 100000 100000 105 137009456742" ]
+  # 84 x 1.25 = 105. (84 + 4) x 1.10 = 96.8 GB
+  [ "$(line)" = "107374182400 100000 100000 105 103938208563" ]
 }
 @test "the inodes in use set the lower end of the size first asked for" {
   big 6000000 0:640:full       # 6000000 x 1.2 / 65536 = 109.9, so 110 and not 80
   run_state
-  [ "$(line)" = "85899345920 100000 100000 110 105870943846" ]
+  [ "$(line)" = "85899345920 100000 100000 110 80315888435" ]
 }
 @test "200 GB is still asked for, more is not: three numbers then" {
   big 1000000 0:1408:full      # contents 160 GB, x 1.25 = 200
   run_state
-  [ "$(line)" = "188978561024 100000 100000 200 255335805747" ]
+  [ "$(line)" = "188978561024 100000 100000 200 193703025050" ]
   big 1000000 0:1409:full
   run_state
   [ "$(line)" = "189112778752 100000 100000" ]

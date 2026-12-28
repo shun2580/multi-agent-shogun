@@ -191,7 +191,9 @@ judge_ubuntu() {
   [ -n "$INNER" ] || INFO+=("Ubuntu の中の使用(C:\\WSL\\wsl-state.txt)は$INNER_WHY")
   if [ -n "$EST" ] && [ -n "$size" ]; then
     gain=$(( size - EST ))
-    part+="・詰め直しの後の見込み $(gbs "$EST")・戻る見込み $(gb "$gain")GB"
+    part+="・詰め直しの後の見込み $(gbs "$EST")・戻る見込み "
+    # 0 以下 (小数 1 桁に丸めて見る) は、負の数を出さない
+    if over "$gain" 0; then part+="$(gb "$gain")GB"; else part+="ほぼ無し"; fi
   else
     part+="・詰め直しの見込みなし"
     [ -z "$INNER" ] || [ -n "$EST" ] || INFO+=("Ubuntu の詰め直しの見込みが出ていない")

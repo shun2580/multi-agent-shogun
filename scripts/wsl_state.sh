@@ -29,10 +29,11 @@ flag_on() {
 
 # The figures of the repack, in one place. GB is 1024 based.
 FIRST_RATIO=1.25     # size first asked for: contents x this. The tool refuses it if it is too small
-# AFTER_RATIO is the worst value of the trial runs (a run close to the real disk gave up to 1.26): high, so
-# that the fleet is not stopped for nothing, at the price of nights without a run. To be set from the first
-# real run (size after / U). Only this line changes; nothing has to be installed on Windows again.
-AFTER_RATIO=1.45     # size after the repack as a multiple of U below
+# AFTER_RATIO is set from the first real run (2026-12-29: the disk went from 131.0 to 52.5 GB; U was 52.0 GB
+# at the judgement just before the stop, so size after / U = 1.01), plus about a tenth to spare because that
+# is one measurement only (the trial runs gave up to 1.26). Only this line changes; nothing has to be
+# installed on Windows again.
+AFTER_RATIO=1.10     # size after the repack as a multiple of U below
 FIRST_MAX_GB=200     # above this there is not enough room to shrink safely: no estimate
 GROW_GB=256          # the virtual size after growing back
 INODE_BYTES=256      # one entry of the inode table

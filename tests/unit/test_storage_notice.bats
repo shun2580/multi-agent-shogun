@@ -145,6 +145,26 @@ mark() { # $1=file の刻 $2..=行
     lacks '手が要る'
 }
 
+@test "nothing to give back (zero or below) is told as almost none, never as a negative number" {
+    ubuntu 52.5
+    for after in 75.3 52.5 52.46; do      # -22.8・0・+0.04 (小数 1 桁で 0.0)
+        estimate 54.2 "$after"
+        boot
+        not_red
+        [[ "$output" == *"・戻る見込み ほぼ無し・"* ]] || { echo "after=$after: $output"; return 1; }
+        [[ "$output" != *"戻る見込み -"* ]] || { echo "after=$after: $output"; return 1; }
+    done
+    estimate 54.2 52.4
+    boot
+    [[ "$output" == *"・戻る見込み 0.1GB・"* ]]
+    estimate 54.2 75.3
+    docker_disk 31     # 知らせる事が 1 つ無いと、dashboard の塊は出ない
+    daily
+    [ "$status" -eq 0 ]
+    block | grep -q '詰め直しの後の見込み 75.3GB・戻る見込み ほぼ無し・'
+    grep -q '戻る見込み ほぼ無し' "$S/latest.txt"
+}
+
 @test "10GB to give back and 7 days without compaction: red; 9.9GB or 6 days: not red" {
     ubuntu 120; estimate 70 110
     compacted 2026-01-13 2026-01-19
