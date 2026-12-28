@@ -8,6 +8,10 @@
 # the marks the time-keeper leaves (SCHEDULE_DAILY_STATE) and sends ONE notice a day per kind of
 # problem. It sends nothing while all is well. No sudo; it runs as the user like schedule-daily.
 #
+# It also asks scripts/session_archive.py --check-stale on every check: the daily copy of the conversation records
+# (features.session_archive) has not succeeded for 26 hours. The script words and sends that notice itself (the karo
+# and the owner, once a day). Looked at here, not in schedule-daily, so that a dead time-keeper is noticed too.
+#
 # Usage: schedule-guard [--loop | --check | --at-start | --status | --start | --stop]
 #   --loop      (default) run forever: every SCHEDULE_GUARD_INTERVAL seconds do one --check.
 #               One loop at a time (flock on guard.lock; a second one exits 0 at once).
@@ -49,6 +53,8 @@
 #                             its first tick is the catch-up run (it makes today's mark when it ends); the camp
 #                             looks at departure before that has ended (default 1200)
 #   SCHEDULE_GUARD_FIRST_DELAY  the loop waits this long before its first check   (default 10)
+#   SCHEDULE_DAILY_SESSION_ARCHIVE  the archive script asked with --check-stale (default scripts/session_archive.py)
+#   SCHEDULE_DAILY_SETTINGS   settings file its flag is read from          (default <repo>/config/settings.yaml)
 #   SCHEDULE_GUARD_NTFY       command that sends one notice, text as $1      (default: bash scripts/ntfy.sh)
 #
 # State (SCHEDULE_DAILY_STATE): guard_sent (kinds already told, one 'DATE kind' line each),
@@ -68,6 +74,8 @@ CATCHUP_SEC="${SCHEDULE_GUARD_CATCHUP_SEC:-1200}"
 INTERVAL="${SCHEDULE_GUARD_INTERVAL:-300}"
 RETRY_MIN="${SCHEDULE_GUARD_RETRY_MIN:-30}"
 LOG="$STATE/schedule_guard.log"
+SARCH="${SCHEDULE_DAILY_SESSION_ARCHIVE:-$ROOT/scripts/session_archive.py}"
+SETTINGS="${SCHEDULE_DAILY_SETTINGS:-$ROOT/config/settings.yaml}"
 
 case "$TIME" in
     [0-2][0-9]:[0-5][0-9]) ;;
@@ -207,8 +215,23 @@ tell() {
     fi
 }
 
+# Has the daily copy of the conversation records stopped? Not asked while a just-started time-keeper is still on
+# its catch-up run (the camp was down: the copy of today runs on that first tick).
+session_archive_check() {
+    local started
+    [ -f "$SARCH" ] || return 0
+    if alive_pid loop.pid 'schedule-daily'; then
+        started="$(stat -c %Y "$STATE/loop.pid" 2>/dev/null || echo 0)"
+        [ $(( $(date +%s) - started )) -lt "$CATCHUP_SEC" ] && return 0
+    fi
+    SESSION_ARCHIVE_SETTINGS="$SETTINGS" timeout -k 30 150 python3 -I "$SARCH" --check-stale >> "$LOG" 2>&1 < /dev/null \
+        || log "session-archive stale check failed"
+    return 0
+}
+
 check() {
     local problems
+    session_archive_check
     problems="$(look)"
     if [ -z "$problems" ]; then
         rm -f -- "$STATE/ALERT"

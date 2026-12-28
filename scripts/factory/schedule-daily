@@ -64,6 +64,13 @@
 #                            dashboard (cmd_485; default scripts/volume_sweep_alert.sh). Called once a day, like
 #                            worktree-gc; it has its own flag (features.volume_sweep_alert, off = it exits 0 at
 #                            once). Its failure is only logged. Stamp: volume_alert_date in the state directory.
+#   SCHEDULE_DAILY_SESSION_ARCHIVE  script that copies the conversation records that are new or changed to the D drive
+#                            (default scripts/session_archive.py, run with python3 -I and --daily). Called once a day,
+#                            on the first tick at or after SCHEDULE_DAILY_TIME, behind the loop; it has its own flag
+#                            (features.session_archive, off = it exits 0 at once). The script itself tells the karo and
+#                            the owner of a failure; schedule-guard tells when no run has succeeded for 26 hours.
+#                            Time limit SCHEDULE_DAILY_SESSION_ARCHIVE_TIMEOUT (default 1800).
+#                            Stamp: session_archive_date in the state directory.
 #   SCHEDULE_DAILY_IMAGE_WATCH  command that looks for newer images than the ones the image-scan exceptions of the
 #                            products name, and for exceptions about to expire (cmd_490; default scripts/factory/image-watch). Called once a day, after
 #                            SCHEDULE_DAILY_TIME, on the first tick; it has its own flag (features.image_watch, off = it
@@ -142,6 +149,8 @@ WGC="${SCHEDULE_DAILY_WORK_GC:-$ROOT/scripts/work_gc_boot.sh}"
 USAGE_WAIT_MIN="${SCHEDULE_DAILY_USAGE_WAIT_MIN:-40}"
 [[ "$USAGE_WAIT_MIN" =~ ^[0-9]+$ ]] || USAGE_WAIT_MIN=40
 VOLALERT="${SCHEDULE_DAILY_VOLUME_ALERT:-$ROOT/scripts/volume_sweep_alert.sh}"
+SARCH="${SCHEDULE_DAILY_SESSION_ARCHIVE:-$ROOT/scripts/session_archive.py}"
+SARCH_TIMEOUT="${SCHEDULE_DAILY_SESSION_ARCHIVE_TIMEOUT:-1800}"
 IMGW="${SCHEDULE_DAILY_IMAGE_WATCH:-$ROOT/scripts/factory/image-watch}"
 IMGW_TIMEOUT="${SCHEDULE_DAILY_IMAGE_WATCH_TIMEOUT:-300}"
 TDUTY="${SCHEDULE_DAILY_TEST_DUTY:-$ROOT/scripts/factory/test-duty-watch}"
@@ -156,7 +165,7 @@ case "$TIME" in
     [0-2][0-9]:[0-5][0-9]) ;;
     *) echo "schedule-daily: SCHEDULE_DAILY_TIME must be HH:MM, got '$TIME'" >&2; exit 2 ;;
 esac
-case "$INTERVAL$RTIMEOUT$GUARD_WAIT$WTGC_TIMEOUT$IMGW_TIMEOUT$TDUTY_TIMEOUT" in
+case "$INTERVAL$RTIMEOUT$GUARD_WAIT$WTGC_TIMEOUT$IMGW_TIMEOUT$TDUTY_TIMEOUT$SARCH_TIMEOUT" in
     *[!0-9]*) echo "schedule-daily: interval, timeout and guard wait must be whole seconds" >&2; exit 2 ;;
 esac
 TARGET=$((10#${TIME%:*} * 100 + 10#${TIME#*:}))
@@ -474,6 +483,21 @@ volume_alert_daily() {
     return 0
 }
 
+# The conversation records that Claude Code removes after 30 days go to the D drive. Once a day, not waited for (the
+# first run of a day can read hundreds of MB, and the D drive can hang). The script has its own flag and its own lock.
+session_archive_daily() {
+    local today="$1" hm="$2"
+    [ "$hm" -ge "$TARGET" ] || return 0
+    [ "$(cat "$STATE/session_archive_date" 2>/dev/null || true)" = "$today" ] && return 0
+    [ -f "$SARCH" ] || return 0
+    printf '%s\n' "$today" > "$STATE/session_archive_date"
+    (
+        rc=0
+        SESSION_ARCHIVE_SETTINGS="$SETTINGS" timeout -k 30 "$SARCH_TIMEOUT" python3 -I "$SARCH" --daily >> "$LOG" 2>&1 || rc=$?
+        log "session-archive finished rc=$rc"
+    ) 3>&- 8>&- 9>&- < /dev/null &
+}
+
 # cmd_490: look for newer images than the ones the image-scan exceptions name. Same shape as worktree_gc_daily: once
 # a day, the script has its own flag, a failure is logged only and never stops the reader below.
 image_watch_daily() {
@@ -528,6 +552,7 @@ tick() {
     image_watch_daily "$today" "$hm"
     test_duty_daily "$today" "$hm"
     usage_daily "$today" "$hm"
+    session_archive_daily "$today" "$hm"
     storage_notice_daily "$today" "$hm"
     mapfile -t lines < <(product_lines)
     for line in "${lines[@]}"; do

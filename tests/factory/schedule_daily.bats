@@ -139,6 +139,8 @@ exit \$(cat "$BASE/duty_rc" 2>/dev/null || echo 0)
 EOF
     chmod +x "$BASE/tduty"
     export SCHEDULE_DAILY_TEST_DUTY="$BASE/tduty"
+    # the copy of the conversation records: the real one is never called
+    export SCHEDULE_DAILY_SESSION_ARCHIVE="$BASE/no-such-session-archive"
 }
 
 teardown() {
