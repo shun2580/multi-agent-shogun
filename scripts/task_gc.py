@@ -16,7 +16,10 @@
 日の片づけは work_gc.sh --daily の 1 つで、この script は持たない。
 席のその cmd の task が assigned / in_progress の間は触れない。
 足軽の置き場は、その席のその cmd の報告 (と今の task) に、軍師の一番新しい判じが pass でない物が 1 つでも在れば残す。
-外すのは、後の task の redo_of、軍師の報告の supersedes: [<task_id>]、今の task の qc: none の 3 つだけ。
+外すのは、後の task の redo_of、軍師の報告の supersedes: [<task_id>]、qc: none の task の 3 つだけ。
+qc: none は今の task の字で読み、席が次の task へ移った後の分は tick が控える (logs/task_gc/qc_none.tsv: 席・task_id・
+移った時の報告の刻)。控えは、判じが 1 つも無く、その後に報告が書き直されていない物だけに効く。同じ task_id が
+qc: none なしで配り直されれば捨てる。控える tick より先に次の task を配れば控えは残らない (置き場は残る側)。
 task_id の末の数は読まぬ (541r2 と 541r9 が別の仕事の事が在る)。redo_of も supersedes も書き忘れれば、前の物は残る側に倒れる。
 waiting の軍師の席は、その cmd の判じの無い報告が 24 時間の内に書かれていれば待ちと見る (軍師が点検の途中と見る)。
 
@@ -136,13 +139,13 @@ def verdicts():
     return best, gone
 
 
-def reports(seat, num):
-    """その席のその cmd の足軽の報告。{task_id: (刻, redo_of)}"""
+def reports(seat, num=None):
+    """その席のその cmd (num=None は全ての cmd) の足軽の報告。{task_id: (刻, redo_of)}"""
     out = {}
     base = os.path.join(ROOT, 'queue/reports', seat)
     for path in glob.glob(base + '_report.yaml') + glob.glob(base + '_report_*.yaml'):
         text = read(path)
-        if text is None or cmd_num(field(text, 'parent_cmd')) != num:
+        if text is None or (num is not None and cmd_num(field(text, 'parent_cmd')) != num):
             continue
         tid = field(text, 'task_id')
         if ID.match(tid):
@@ -187,6 +190,62 @@ def redone(seat, done):
     return out - {''}
 
 
+def qc_file():
+    return os.path.join(STATE, 'qc_none.tsv')
+
+
+def qc_notes():
+    """控え {(席, task_id): 報告の刻の字か '-' (まだ今の task)}。形の合わぬ行と、食い違う重なりは捨てる (残す側)。"""
+    out, bad = {}, set()
+    for line in (read(qc_file()) or '').split('\n'):
+        cols = line.split('\t')
+        if len(cols) != 3 or not (re.fullmatch(SEAT, cols[0]) and ID.match(cols[1])):
+            continue
+        key = (cols[0], cols[1])
+        if out.setdefault(key, cols[2]) != cols[2]:
+            bad.add(key)
+    return {k: v for k, v in out.items() if k not in bad}
+
+
+def note_qc_none():
+    """今の task の qc: none を控える。次の task を配ると読めなくなり、前の task が点検待ちに戻るため。
+    今の task でも報告でもなくなった行は落とすので、行は報告の数 + 席の数より増えない。"""
+    notes = qc_notes()
+    for n in range(1, 8):
+        seat = 'ashigaru%d' % n
+        t = task_of(seat)
+        cur = t['task_id'] if t else ''
+        past = [k for k in notes if k[0] == seat and k[1] != cur]
+        done = reports(seat) if past else {}
+        for key in past:
+            if key[1] not in done:
+                del notes[key]
+            elif notes[key] == '-':
+                notes[key] = repr(done[key[1]][0])
+            elif notes[key] != repr(done[key[1]][0]):   # 移った後に報告が書き直された
+                del notes[key]
+        if ID.match(cur):
+            if t['qc'] == 'none':
+                notes[(seat, cur)] = '-'
+            else:
+                notes.pop((seat, cur), None)
+    text = ''.join('%s\t%s\t%s\n' % (s, tid, v) for (s, tid), v in sorted(notes.items()))
+    if text != (read(qc_file()) or ''):
+        os.makedirs(STATE, exist_ok=True)
+        tmp = qc_file() + '.tmp'
+        with open(tmp, 'w', encoding='utf-8') as f:
+            f.write(text)
+        os.replace(tmp, qc_file())
+
+
+def qc_noted(seat, done):
+    """控えで外す task_id。今の task は控えでなく task の字で読む (呼び元)。"""
+    t = task_of(seat)
+    cur = t['task_id'] if t else ''
+    return {tid for (s, tid), v in qc_notes().items()
+            if s == seat and tid != cur and tid in done and v in ('-', repr(done[tid][0]))}
+
+
 def busy(seat, num):
     t = task_of(seat)
     return bool(t) and t['status'] in ACTIVE and cmd_num(t['parent_cmd']) == num
@@ -201,6 +260,7 @@ def waiting_qc(seat, num, judged):
     skip = gone | redone(seat, done)
     if mine and t['qc'] == 'none':
         skip.add(mine)
+    skip |= {tid for tid in qc_noted(seat, done) if (seat, tid) not in best}
     for tid in sorted(set(done) | ({mine} if mine else set())):
         if tid not in skip and best.get((seat, tid)) != 'pass':
             return tid
@@ -386,6 +446,7 @@ def main(argv):
                 failed('残した物の台帳の道具 scripts/kept_copies.py が無いので消さない')
                 return 0
             note_redos()
+            note_qc_none()
             tick(mode)
             if not RUN['failed'] and RUN['cleaned']:
                 dashboard('')

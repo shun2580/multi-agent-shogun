@@ -271,6 +271,130 @@ marks() { grep -c 'task_gc 失敗' "$R/dashboard.md" || true; }
   gone "$W"
 }
 
+# ── qc: none stays known after the seat moved on (cmd_541) ──
+
+notes() { cat "$R/logs/task_gc/qc_none.tsv" 2>/dev/null || true; }
+# sub_n is a qc: none task that reported; one tick while it is current, then the next task of the same cmd
+qc_none_then_moved() {
+  report ashigaru6 sub_n cmd_${C1}
+  task ashigaru6 sub_n cmd_${C1} done none
+  gc tick
+  task ashigaru6 sub_b cmd_${C1} done
+  report ashigaru6 sub_b cmd_${C1}
+}
+
+@test "qc: none is still known after the next task of the same cmd: the PASS of that one cleans" {
+  qc_none_then_moved
+  qc_report qc_b ashigaru6 sub_b pass
+  gc tick
+  gone "$W"
+  run gc waiting ashigaru6 ${C1}
+  [ "$status" -eq 1 ]
+}
+
+@test "qc: none: without a tick while it was current nothing is known and the place stays" {
+  report ashigaru6 sub_n cmd_${C1}
+  task ashigaru6 sub_n cmd_${C1} done none
+  task ashigaru6 sub_b cmd_${C1} done
+  report ashigaru6 sub_b cmd_${C1}
+  qc_report qc_b ashigaru6 sub_b pass
+  gc tick
+  intact "$W"
+}
+
+@test "qc: none: the same task id dispatched again without it keeps, while current and after" {
+  qc_none_then_moved
+  gc tick
+  task ashigaru6 sub_n cmd_${C1} done
+  qc_report qc_b ashigaru6 sub_b pass   # only sub_n can be waiting now
+  run gc waiting ashigaru6 ${C1}      # before any tick: the task file of today wins over the note
+  [ "$output" = sub_n ]
+  gc tick
+  [ -z "$(notes)" ]
+  task ashigaru6 sub_b cmd_${C1} done
+  gc tick
+  intact "$W"
+  run gc waiting ashigaru6 ${C1}
+  [ "$output" = sub_n ]
+}
+
+@test "qc: none: dispatched again and moved on between two ticks: the rewritten report keeps" {
+  qc_none_then_moved
+  gc tick                                              # the note takes the time of the report
+  old "$R/queue/reports/ashigaru6_report_sub_n.yaml"   # written again: another time than the noted one
+  qc_report qc_b ashigaru6 sub_b pass                  # only sub_n can be waiting now
+  run gc waiting ashigaru6 ${C1}
+  [ "$output" = sub_n ]
+  gc tick
+  [ -z "$(notes)" ]
+  gc tick
+  intact "$W"
+}
+
+@test "qc: none: a note does not outweigh a verdict" {
+  qc_none_then_moved
+  qc_report qc_n ashigaru6 sub_n fail
+  qc_report qc_b ashigaru6 sub_b pass
+  gc tick
+  intact "$W"
+}
+
+@test "qc: none: lines do not pile up, and go when the report is archived" {
+  local i
+  qc_none_then_moved
+  for i in 1 2 3; do gc tick; done
+  [ "$(notes | wc -l)" -eq 1 ]
+  mv "$R/queue/reports/ashigaru6_report_sub_n.yaml" "$BATS_TEST_TMPDIR/archived.yaml"   # what slim_yaml does at close
+  gc tick
+  [ -z "$(notes)" ]
+}
+
+@test "qc: none: a task that never reported leaves no line behind" {
+  task ashigaru6 sub_n cmd_${C1} done none
+  gc tick
+  [ "$(notes | wc -l)" -eq 1 ]
+  task ashigaru6 sub_b cmd_${C1} done
+  gc tick
+  [ -z "$(notes)" ]
+}
+
+@test "qc: none: a broken note file keeps, and is written clean again" {
+  qc_none_then_moved
+  gc tick
+  local good; good="$(notes)"
+  qc_report qc_b ashigaru6 sub_b pass   # only sub_n can be waiting now
+  run gc waiting ashigaru6 ${C1}
+  [ "$status" -eq 1 ]                   # the good note answers for sub_n
+  local bad
+  for bad in 'garbage' "${good%?????}" "${good%$'\t'*}" "$good"$'\n'"ashigaru6"$'\t'"sub_n"$'\t'"1.0"; do
+    printf '%s\n' "$bad" >"$R/logs/task_gc/qc_none.tsv"
+    run gc waiting ashigaru6 ${C1}
+    [ "$output" = sub_n ]
+  done
+  gc tick
+  intact "$W"
+  [ -z "$(notes)" ]
+}
+
+@test "qc: none: a note file that cannot be read or written removes nothing" {
+  report ashigaru6 sub_n cmd_${C1}
+  report ashigaru6 sub_b cmd_${C1}
+  task ashigaru6 sub_n cmd_${C1} done none
+  mkdir -p "$R/logs/task_gc/qc_none.tsv"
+  qc_report qc_b ashigaru6 sub_b pass
+  run gc tick
+  [ "$status" -eq 0 ]
+  intact "$W"
+}
+
+@test "qc: none: waiting writes no note" {
+  report ashigaru6 sub_n cmd_${C1}
+  task ashigaru6 sub_n cmd_${C1} done none
+  run gc waiting ashigaru6 ${C1}
+  [ "$status" -eq 1 ]
+  [ ! -e "$R/logs" ]
+}
+
 @test "a qc line inside the description does not count as qc: none" {
   report ashigaru6 sub_a cmd_${C1}
   report ashigaru6 sub_b cmd_${C1}
