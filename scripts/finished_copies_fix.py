@@ -5,10 +5,14 @@
 写しには何も書かない (index は一時の dir に置き、object は 1 つも書かない。同じ中身を書くと git が元の object の
 時刻を新しくして、写しが「一覧の後に変わった」と読まれる)。読み切れぬ時は Unreadable を投げ、呼び元は写しを残す。
 写しの中のどこかに別の .git か bare の repo が在れば、その中は移せないので、写しごと残す。
+ただし HEAD が記す部品 (submodule) の dir は、本陣の部品の dir への link か、中の file が全部 記された commit と同じ
+中身と権で余分が無い時に限り、写しの中の別の写しと数えない (消しても失う物が無い)。
 移さない物は黙って捨てず、路の名を一覧 (not_moved.txt) に書く。資格情報らしい名の file は開かず、patch にも
 一覧にも名を入れない (数だけ書く)。
 """
+import hashlib
 import os
+import re
 import stat
 import subprocess
 import tempfile
@@ -29,6 +33,20 @@ HAND_EXT = ('.patch', '.diff', '.sh', '.py')             # .git の中に在れ�
 DEP_DIRS = ('node_modules', 'vendor', '.venv', '__pycache__')   # 作り直せる依存の dir (中は数だけ書く)
 SECRET_NAMES = ('settings.yaml',)
 LIST_NAME = 'not_moved.txt'
+# 写し自身の .work の下で、本陣の試験が作る出力の dir (run.XXXXXX の下だけ)。追っていない file は路の名だけを一覧に書く。
+# 名を足すのは、その dir を作る試験の行を確かめた時だけ:
+#   _tests/setup_reviewer_test      tests/factory/setup_reviewer.bats の mktemp (d7aacbe の 33 行)
+#   _tests/setup_key_boundary_test  tests/factory/setup_key_boundary.bats の mktemp (d7aacbe の 25 行)
+#   setup_reviewer_test             同じ試験の前の版 (54f08c6 の 31 行)
+#   setup_key_boundary_test         同じ試験の前の版 (236862f の 23 行)
+#   preview_install_test            tests/factory/preview_install.bats (ddbd914 の 24 行)
+#   pr_size_test                    tests/factory/pr_size.bats (1ae7d72 の 22 行)
+#   cmd332a_issue_token             tests/factory/issue_token.bats (b0c177b の 24 行)
+#   cmd389_review_gh                tests/factory/review_gh.bats (1cd9607 の 27 行)
+#   cmd389s3_review_run             tests/factory/review_run.bats (710b54b の 22 行)
+TEST_RUN = re.compile(r'\.work/(?:_tests/(?:setup_reviewer_test|setup_key_boundary_test)'
+                      r'|setup_reviewer_test|setup_key_boundary_test|preview_install_test|pr_size_test'
+                      r'|cmd332a_issue_token|cmd389_review_gh|cmd389s3_review_run)/run\.[A-Za-z0-9]{6}/')
 
 
 class Unreadable(Exception):
@@ -45,8 +63,9 @@ def run(argv, env, data, cwd, ok=(0,)):
     return r.stdout
 
 
-def refuse_nested(path):
-    """写しの中のどこかに別の .git か bare の repo が在れば Unreadable (dir の名に依らず全部歩く)。"""
+def refuse_nested(path, parts=()):
+    """写しの中のどこかに別の .git か bare の repo が在れば Unreadable (dir の名に依らず全部歩く)。
+    parts = 中身を照らし終えた部品の dir の路 (写しの中の相対・Repo.safe_parts)。その中は数えない。"""
     def unreadable(_error):
         raise Unreadable('写しの中に読めぬ dir が在る')
 
@@ -58,6 +77,9 @@ def refuse_nested(path):
                 gdirs[:] = [d for d in gdirs if d != 'objects']
                 if any(n.endswith(HAND_EXT) for n in gfiles):
                     raise Unreadable('.git の中に手で置いた file が在る')
+            continue
+        if os.path.relpath(base, path) in parts:
+            dirs[:] = []
             continue
         bare = 'HEAD' in files and 'objects' in dirs and 'refs' in dirs
         if bare or '.git' in dirs or '.git' in files:
@@ -123,13 +145,112 @@ class Repo:
                 out[name] = b'# subproject %s %s -> %s\n' % (name, old, new)
         return out
 
-    def plain_dirs(self):
-        """部品 (submodule) の dir に中身が在れば、写しの中の別の写しと同じで見切れない。"""
+    def plain_dirs(self, parts=()):
+        """部品 (submodule) の路に、照らし終えた物 (parts) でない link・file・中身の在る dir が在れば見切れない。"""
         for line in self.git('ls-files', '-s', '-z').split(b'\0'):
             if line.startswith(b'160000 '):
-                path = os.path.join(os.fsencode(self.path), line.split(b'\t', 1)[1])
-                if os.path.isdir(path) and os.listdir(path):
+                name = line.split(b'\t', 1)[1]
+                path = os.path.join(os.fsencode(self.path), name)
+                if os.fsdecode(name) in parts or not os.path.lexists(path):
+                    continue
+                if os.path.islink(path) or not os.path.isdir(path) or os.listdir(path):
                     raise Unreadable('写しの中に別の写しが在る')
+
+    def gitlinks_of(self, *args, env=None):
+        """ls-tree -r / ls-files -s の行から {部品の路: sha}。"""
+        out = {}
+        for line in self.git(*args, env=env).split(b'\0'):
+            if line.startswith(b'160000 '):
+                meta, name = line.split(b'\t', 1)
+                cols = meta.split()
+                out[os.fsdecode(name)] = os.fsdecode(cols[2] if cols[1] == b'commit' else cols[1])
+        return out
+
+    def safe_parts(self, main_repos):
+        """HEAD が記す部品のうち、消しても何も失わない物の路の集まり。迷う形は入れない (入らぬ物は今までどおり残る)。"""
+        head = self.gitlinks_of('ls-tree', '-r', '-z', 'HEAD')
+        # 写し自身が部品の git の中身を持つ時は、そこだけの commit が消え得るので 1 つも通さない
+        if not head or os.path.lexists(os.path.join(self.gitdir, 'modules')):
+            return set()
+        staged, index = head, os.path.join(self.gitdir, 'index')
+        if os.path.isfile(index):                          # 写しの index には書かぬ
+            copy = os.path.join(self.tmp, 'index.parts')
+            with open(index, 'rb') as src, open(copy, 'wb') as dst:
+                dst.write(src.read())
+            staged = self.gitlinks_of('ls-files', '-s', '-z', env=dict(self.env, GIT_INDEX_FILE=copy))
+        return {name for name, sha in head.items()
+                if staged.get(name) == sha and self.same_part(name, sha, main_repos)}
+
+    def same_part(self, name, sha, main_repos):
+        """部品の dir が、本陣の部品の dir への link か、中が全部 sha の commit と同じ (余分が無い) か。"""
+        top = os.path.realpath(self.path)
+        path = os.path.join(top, name)
+        if os.path.realpath(os.path.dirname(path)) != os.path.dirname(path):
+            return False                                   # 途中の dir が link
+        if os.path.islink(path):
+            return any(os.path.realpath(path) == os.path.realpath(os.path.join(m, name)) and os.path.isdir(path)
+                       for m in main_repos)
+        if not os.path.isdir(path):
+            return False
+        env = {k: v for k, v in os.environ.items() if not k.startswith('GIT_')}
+        env['GIT_NO_REPLACE_OBJECTS'] = '1'
+        for main in main_repos:
+            modules = os.path.join(main, '.git', 'modules', name)
+            if not os.path.isdir(modules):
+                continue
+            try:
+                lines = run(['git', '--git-dir', modules, 'ls-tree', '-r', '-z', '--full-tree', sha + '^{commit}'],
+                            env, None, self.tmp).split(b'\0')
+            except Unreadable:
+                continue
+            want = {}
+            for line in lines:
+                if line:
+                    meta, rel = line.split(b'\t', 1)
+                    mode, _, blob = meta.split()
+                    want[rel] = (mode.decode(), blob.decode())
+            return self.all_in(path, want, os.path.realpath(modules))
+        return False
+
+    def all_in(self, path, want, modules):
+        """path の下の file と link が、全部 want の同じ路と同じ中身・権か。.git は 1 行の指し札で、指し先が
+        本陣のその部品か、写しの中で何も無い路の時だけ (指し先に中身が無いので、失う物が無い)。"""
+        top = os.path.realpath(self.path) + os.sep
+        def unreadable(_error):
+            raise Unreadable('写しの中に読めぬ dir が在る')
+
+        for base, dirs, files in os.walk(path, onerror=unreadable):
+            if '.git' in dirs:
+                return False
+            for n in files + [d for d in dirs if os.path.islink(os.path.join(base, d))]:
+                full = os.path.join(base, n)
+                st = os.lstat(full)
+                if n == '.git':
+                    if base != path or not stat.S_ISREG(st.st_mode) or st.st_size > 4096:
+                        return False
+                    with open(full, 'rb') as f:
+                        text = os.fsdecode(f.read())
+                    line = text[:-1] if text.endswith('\n') else text
+                    if not line.startswith('gitdir: ') or '\n' in line or '\r' in line:
+                        return False
+                    target = os.path.realpath(os.path.join(base, line[len('gitdir: '):]))
+                    if target != modules and (not target.startswith(top) or os.path.lexists(target)):
+                        return False
+                    continue
+                inner = os.path.relpath(full, path)
+                if self.secret(os.fsencode(n)) or any(self.cred.search(x) for x in inner.split(os.sep)):
+                    return False                           # 資格情報らしい名は開かぬので照らせない
+                if stat.S_ISLNK(st.st_mode):
+                    mode, body = '120000', os.readlink(os.fsencode(full))
+                elif stat.S_ISREG(st.st_mode):
+                    with open(full, 'rb') as f:
+                        mode, body = ('100755' if st.st_mode & 0o100 else '100644'), f.read()
+                else:
+                    return False
+                if want.get(os.fsencode(inner)) != (
+                        mode, hashlib.sha1(b'blob %d\0' % len(body) + body).hexdigest()):
+                    return False
+        return True
 
     def blob(self, sha):
         return self.git('cat-file', 'blob', os.fsdecode(sha))
@@ -237,6 +358,13 @@ class Repo:
             raise Unreadable('main に無い commit が多すぎる')
         return [(r[0], r[1] if len(r) > 1 else EMPTY_TREE) for r in rows]
 
+    def reaches(self, commit, main_shas):
+        """commit が本陣か製品の ref から届くか。"""
+        if not main_shas:
+            return False
+        data = ('%s\n%s' % (commit, ''.join('^%s\n' % sha for sha in main_shas))).encode()
+        return not self.git('rev-list', '--ignore-missing', '-n', '1', '--stdin', data=data).strip()
+
     def commit_patches(self, main_shas):
         """[(patch の名, 中身)] と commit の message の控え。
         先に枝の先と stash の先を丸ごとの差にし、そこに載らない中身を持つ途中の commit を 1 つずつ足す。"""
@@ -297,14 +425,18 @@ class Repo:
                     log += b'tag %s\n' % sha.encode() + self.git('cat-file', 'tag', sha)
         return head, out, log
 
-    def work_patch(self, head):
-        """未コミットの変更 (追跡の外の file を含む) の patch → (中身, 載せた名, 移さない file, 依存の dir ごとの数)。"""
+    def work_patch(self, head, parts=(), in_main=False):
+        """未コミットの変更 (追跡の外の file を含む) の patch
+        → (中身, 載せた名, 移さない file, 依存の dir ごとの数, 名だけ書く消えた file, 名だけ書く試験の出力)。"""
         self.git('read-tree', head)
         self.git('update-index', '-q', '--ignore-submodules', '--refresh', ok=(0, 1))
-        self.plain_dirs()
+        self.plain_dirs(parts)
         links = {line.split(b'\t', 1)[1] for line in self.git('ls-files', '-s', '-z').split(b'\0')
                  if line.startswith(b'160000 ')}
         changed = [n for n in self.names('ls-files', '-z', '-m', '-d') if n not in links]
+        # 消えただけの file の中身は HEAD に在る。HEAD が本陣か製品に在る時は、名だけを書いて patch と数に入れない
+        gone = set(self.names('ls-files', '-z', '-d')) - links if in_main else set()
+        changed = [n for n in changed if n not in gone]
         other = self.names('ls-files', '-z', '-o', '--exclude-standard')
         skipped, deps = [], {}
         for n in self.names('ls-files', '-z', '-o', '-i', '--exclude-standard'):
@@ -320,7 +452,11 @@ class Repo:
         if any(n.endswith(b'/') for n in other):
             raise Unreadable('写しの中に別の写しが在る')
         changed = sorted({n for n in changed if not self.hide(n)})
-        other = sorted({n for n in other if not self.hide(n)})
+        # 直しの案の形 (.patch・.diff) は、試験の dir の中でも今までどおり patch に移す
+        outputs = {n for n in other if TEST_RUN.match(os.fsdecode(n))
+                   and not n.lower().endswith((b'.patch', b'.diff')) and not self.hide(n)}
+        other = sorted({n for n in other if n not in outputs and not self.hide(n)})
+        gone = {n for n in gone if not self.hide(n)}
         if len(changed) + len(other) > FILES_MAX:
             raise Unreadable('未コミットの file が多すぎる (%d 本)' % (len(changed) + len(other)))
         total = 0
@@ -339,7 +475,7 @@ class Repo:
             body += self.git('diff', '--no-index', *DIFF, '--', '/dev/null', os.fsdecode(n), ok=(0, 1))
         if body:
             self.verify(body, changed + other, lambda n: self.entry(head, n), self.on_disk, '未コミット')
-        return body, set(changed + other), skipped, deps
+        return body, set(changed + other), skipped, deps, gone, outputs
 
     def index_patch(self, head, in_work):
         """index にだけ在る中身 (add した後で作業木を戻した・消した物) の patch。無ければ b''。"""
@@ -370,20 +506,22 @@ class Repo:
         self.verify(body, names, lambda n: self.entry(head, n), staged.get, 'index')
         return body
 
-    def not_moved(self, skipped, deps):
+    def not_moved(self, skipped, deps, gone=(), outputs=()):
         """移さない物の一覧の中身。無ければ b''。"""
         lines = []
-        for n in sorted(set(skipped)):
-            if any(self.cred.search(p) for p in os.fsdecode(n).split('/')):
-                self.hidden.add(n)
-            else:
-                lines.append(b'file\t' + n.replace(b'\n', b'?').replace(b'\t', b'?'))
+        for kind, names in ((b'file', skipped), (b'deleted', gone), (b'test-output', outputs)):
+            for n in sorted(set(names)):
+                if any(self.cred.search(p) for p in os.fsdecode(n).split('/')):
+                    self.hidden.add(n)
+                else:
+                    lines.append(kind + b'\t' + n.replace(b'\n', b'?').replace(b'\t', b'?'))
         lines += [b'dir\t%s/\t%d files' % (os.fsencode(k), v) for k, v in sorted(deps.items())]
         if self.hidden:
             lines.append(b'credential-like names\t%d files' % len(self.hidden))
         if not lines:
             return b''
-        head = '# 移さずに写しと一緒に消える物 (git に無視され、source の形でない file・依存の dir・資格情報らしい名は数だけ)\n'
+        head = ('# 移さずに写しと一緒に消える物 (file=git に無視され source の形でない物・deleted=作業の木で消えた file (中身は HEAD に在る)・'
+                'test-output=試験の出力・dir=依存の dir・資格情報らしい名は数だけ)\n')
         return head.encode() + b''.join(line + b'\n' for line in lines)
 
 
@@ -391,11 +529,15 @@ def local_fixes(path, main_repos, main_shas, cred, scratch):
     """[(名, 中身)]。名が .patch の物は直しの案、commits.txt は commit の message、not_moved.txt は移さない物の一覧。
     写しの中にだけ在る物が無ければ []。見切れぬ時は Unreadable。
     main_shas = 本陣と製品の repo の ref が指す sha (そこから届く commit は写しの外に在るので数えない)。"""
-    refuse_nested(path)
     with tempfile.TemporaryDirectory(dir=scratch) as tmp:
         repo = Repo(path, tmp, main_repos, cred)
+        try:
+            parts = repo.safe_parts(main_repos)
+        except Unreadable:
+            parts = set()                  # 照らせない時は 1 つも通さない (下の 2 つの見が今までどおり残す)
+        refuse_nested(path, parts)
         head, out, log = repo.commit_patches(main_shas)
-        body, in_work, skipped, deps = repo.work_patch(head)
+        body, in_work, skipped, deps, gone, outputs = repo.work_patch(head, parts, repo.reaches(head, main_shas))
         if body:
             out.append(('uncommitted_on_%s.patch' % head[:12], body))
         body = repo.index_patch(head, in_work)
@@ -405,7 +547,7 @@ def local_fixes(path, main_repos, main_shas, cred, scratch):
             out.append(('commits.txt', log))
         if sum(len(b) for _, b in out) > EXPORT_MAX:
             raise Unreadable('直しの案が大きい')
-        listed = repo.not_moved(skipped, deps)
+        listed = repo.not_moved(skipped, deps, gone, outputs)
         if listed:
             out.append((LIST_NAME, listed))
     return out

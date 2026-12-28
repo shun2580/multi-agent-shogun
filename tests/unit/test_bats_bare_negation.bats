@@ -9,8 +9,6 @@ ROOT="$(cd "$(dirname "$BATS_TEST_FILENAME")/../.." && pwd)"
 
 # Files another task is still rewriting. Take a name out as soon as its lines are fixed; add none.
 EXEMPT=(
-    tests/unit/test_work_gc_daily.bats
-    tests/unit/test_usage_daily.bats
 )
 
 # bare_negations <file> ... — "file:line: text" for each "!" line with no "||" (or with "|| true").

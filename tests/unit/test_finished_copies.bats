@@ -818,6 +818,298 @@ on_source() {
   [ "$(cat "$y/scripts/known.sh")" = 'echo 2' ]
 }
 
+# ── kept copies: parts, test output, removed files (subtask_541dx) ───────────
+# the source repository gets a submodule at tests/h (a plain file and an executable)
+part_root() {
+  local lib="$BATS_TEST_TMPDIR/lib"
+  git init -q -b main "$lib"
+  echo 'load me' >"$lib/load.bash"
+  mkdir "$lib/bin"; printf '#!/bin/sh\n' >"$lib/bin/run"; chmod +x "$lib/bin/run"
+  git -C "$lib" add load.bash bin/run
+  git -C "$lib" commit -q -m lib
+  git -C "$R" -c protocol.file.allow=always submodule add -q "$lib" tests/h
+  git -C "$R" commit -q -m part
+  git -C "$R" update-ref refs/remotes/origin/main HEAD
+}
+part_copy() { # name -> a clone with the whole content of the part in place
+  local d
+  d=$(clone_copy ashigaru1 "$1")
+  git -C "$R/tests/h" archive HEAD | tar -x -C "$d/tests/h"
+  printf '%s\n' "$d"
+}
+many() { # dir count
+  mkdir -p "$1"
+  local i
+  for ((i = 0; i < $2; i++)); do echo "$i" >"$1/f$i.sh"; done
+}
+list_of() { printf '%s\n' "$(fix_of "$1")/not_moved.txt"; }
+
+@test "parts: a part dir that loses nothing lets the copy go, and the source's part stays as it was" {
+  part_root
+  finished ashigaru1
+  whole=$(part_copy whole)
+  some=$(clone_copy ashigaru1 some); echo 'load me' >"$some/tests/h/load.bash"
+  ptr=$(part_copy ptr); printf 'gitdir: %s/.git/modules/tests/h\n' "$R" >"$ptr/tests/h/.git"
+  link=$(clone_copy ashigaru1 link); rmdir "$link/tests/h"; ln -s "$R/tests/h" "$link/tests/h"
+  old "$W/cmd${N}_ashigaru1"
+  before=$(cd "$R/tests/h" && find . -type f ! -name .git | sort | xargs sha256sum)
+  list_and_approve
+  run gc --apply
+  [ "$status" -eq 0 ]
+  for c in "$whole" "$some" "$ptr" "$link"; do [ ! -e "$c" ] || { echo "kept: $c"; false; }; done
+  [ "$(cd "$R/tests/h" && find . -type f ! -name .git | sort | xargs sha256sum)" = "$before" ]
+}
+
+@test "parts: one byte, the mode, an extra file, an ignored file or another kind of entry keeps the copy" {
+  part_root
+  finished ashigaru1
+  byte=$(part_copy byte); echo 'load mE' >"$byte/tests/h/load.bash"
+  mode=$(part_copy mode); chmod +x "$mode/tests/h/load.bash"
+  noexec=$(part_copy noexec); chmod -x "$noexec/tests/h/bin/run"
+  extra=$(part_copy extra); echo mine >"$extra/tests/h/mine.sh"
+  ign=$(part_copy ign); printf '*.log\n' >"$ign/.git/info/exclude"; echo n >"$ign/tests/h/bin/n.log"
+  cred=$(part_copy cred); echo dummy >"$cred/tests/h/token.txt"
+  repo=$(part_copy repo); git init -q "$repo/tests/h"
+  fifo=$(part_copy fifo); mkfifo "$fifo/tests/h/pipe"
+  old "$W/cmd${N}_ashigaru1"
+  list_and_approve
+  for c in byte mode noexec extra ign cred repo fifo; do
+    log_line "cmd${N}_ashigaru1/$c" | grep -q '直しの案を見切れない' || { echo "not kept: $c"; false; }
+  done
+  run gc --apply
+  for c in "$byte" "$mode" "$noexec" "$extra" "$ign" "$cred" "$repo" "$fifo"; do [ -d "$c" ] || { echo "gone: $c"; false; }; done
+}
+
+@test "parts: a link or a .git file that leads elsewhere, a moved pointer or an unknown commit keeps the copy" {
+  part_root
+  finished ashigaru1
+  cp -R "$R/tests/h" "$BATS_TEST_TMPDIR/same"
+  out=$(clone_copy ashigaru1 out); rmdir "$out/tests/h"; ln -s "$BATS_TEST_TMPDIR/lib" "$out/tests/h"
+  dangle=$(clone_copy ashigaru1 dangle); rmdir "$dangle/tests/h"; ln -s /nowhere "$dangle/tests/h"
+  plain=$(clone_copy ashigaru1 plain); rmdir "$plain/tests/h"; echo 'a note' >"$plain/tests/h"
+  elsewhere=$(part_copy elsewhere); printf 'gitdir: %s/.git\n' "$R" >"$elsewhere/tests/h/.git"
+  more=$(part_copy more); printf 'gitdir: %s/.git/modules/tests/h\nnote\n' "$R" >"$more/tests/h/.git"
+  up=$(part_copy up); mv "$up/tests" "$up/moved"; ln -s moved "$up/tests"
+  staged=$(part_copy staged); git -C "$staged" update-index --cacheinfo "160000,$MAIN,tests/h"
+  unknown=$(part_copy unknown)
+  git -C "$unknown" update-index --cacheinfo "160000,$MAIN,tests/h"; git -C "$unknown" commit -q -m pointer
+  old "$W/cmd${N}_ashigaru1"
+  list_and_approve
+  for c in out dangle plain elsewhere more up staged unknown; do
+    log_line "cmd${N}_ashigaru1/$c" | grep -q '直しの案を見切れない' || { echo "not kept: $c"; false; }
+  done
+  run gc --apply
+  for c in "$out" "$dangle" "$plain" "$elsewhere" "$more" "$up" "$staged" "$unknown"; do
+    [ -d "$c" ] || { echo "gone: $c"; false; }
+  done
+}
+
+@test "test output: files under the run dirs the tests make are listed by name, not moved and not counted" {
+  whitelist_root
+  finished ashigaru1
+  t=$(clone_copy ashigaru1 t)
+  many "$t/.work/setup_reviewer_test/run.AbC123" 505
+  many "$t/.work/_tests/setup_key_boundary_test/run.zz99ZZ" 2
+  many "$t/.work/cmd389s3_review_run/run.q1w2e3" 1
+  echo 'a proposal' >"$t/.work/setup_reviewer_test/note.sh"
+  old "$t"
+  report ashigaru1 subtask_ashigaru1 "notes: .work/cmd${N}_ashigaru1/t/.work/setup_reviewer_test/run.AbC123/f7.sh"
+  list_and_approve
+  run gc --apply
+  [ "$status" -eq 0 ]
+  [ ! -e "$t" ]
+  l=$(list_of t)
+  [ "$(grep -c $'^test-output\t' "$l")" -eq 508 ]
+  grep -q $'^test-output\t.work/_tests/setup_key_boundary_test/run.zz99ZZ/f1.sh$' "$l"
+  # what is not a run dir of a test goes into the patch as before; the named file is moved first
+  y=$(on_source "$(fix_of t)"/uncommitted_on_*.patch)
+  [ -f "$y/.work/setup_reviewer_test/note.sh" ]
+  [ ! -e "$y/.work/setup_reviewer_test/run.AbC123" ]
+  [ "$(cat "$W/cmd${N}_ashigaru1/_evidence/t/.work/setup_reviewer_test/run.AbC123/f7.sh")" = 7 ]
+}
+
+@test "test output: a name or a place that only looks alike is counted as before" {
+  whitelist_root
+  finished ashigaru1
+  a=$(clone_copy ashigaru1 a); many "$a/.work/setup_reviewer_test_mine/run.AbC123" 505
+  b=$(clone_copy ashigaru1 b); many "$b/.work/setup_reviewer_test/mine" 505
+  c=$(clone_copy ashigaru1 c); many "$c/sub/.work/setup_reviewer_test/run.AbC123" 505
+  d=$(clone_copy ashigaru1 d); many "$d/.work/_tests/pr_size_test/run.AbC123" 505
+  e=$(clone_copy ashigaru1 e); many "$e/.work/setup_reviewer_test/run.AbC1234" 505
+  old "$W/cmd${N}_ashigaru1"
+  list_and_approve
+  for x in a b c d e; do log_line "cmd${N}_ashigaru1/$x" | grep -q '未コミットの file が多すぎる' || { echo "not kept: $x"; false; }; done
+  run gc --apply
+  for x in "$a" "$b" "$c" "$d" "$e"; do [ -d "$x" ]; done
+}
+
+# 510 tracked files in the source repository
+wide_root() {
+  many "$R/wide" 510
+  echo dummy >"$R/wide/token.txt"
+  mkdir -p "$R/wide/config" "$R/wide/secrets"
+  echo dummy >"$R/wide/config/settings.yaml"
+  echo dummy >"$R/wide/secrets/a.sh"
+  git -C "$R" add -f wide
+  git -C "$R" commit -q -m wide
+  git -C "$R" update-ref refs/remotes/origin/main HEAD
+}
+
+@test "removed files: names go to the list and are not counted when HEAD is in the source repository" {
+  wide_root
+  finished ashigaru1
+  mkdir -p "$W/cmd${N}_ashigaru1"
+  git clone -q --no-checkout "$R" "$W/cmd${N}_ashigaru1/bare_tree"
+  e=$(clone_copy ashigaru1 few); mv "$e/wide/f1.sh" "$BATS_TEST_TMPDIR/f1.sh"; echo changed >"$e/wide/f2.sh"
+  old "$W/cmd${N}_ashigaru1"
+  list_and_approve
+  run gc --apply
+  [ "$status" -eq 0 ]
+  [ ! -e "$W/cmd${N}_ashigaru1/bare_tree" ]
+  [ ! -e "$e" ]
+  l=$(list_of bare_tree)
+  [ "$(grep -c $'^deleted\t' "$l")" -eq 510 ]
+  grep -q $'^credential-like names\t3 files$' "$l"
+  run grep -rE 'token|settings\.yaml|secrets/' "$(fix_of bare_tree)"
+  [ "$status" -ne 0 ]
+  [ -z "$(ls "$(fix_of bare_tree)" | grep patch)" ]
+  grep -q $'^deleted\twide/f1.sh$' "$(list_of few)"
+  grep -q changed "$(fix_of few)"/uncommitted_on_*.patch
+  ! grep -q 'wide/f1.sh' "$(fix_of few)"/uncommitted_on_*.patch || false
+}
+
+@test "removed files: with a HEAD the source repository does not hold they are counted and patched as before" {
+  wide_root
+  finished ashigaru1
+  m=$(clone_copy ashigaru1 many)
+  echo local >"$m/local.txt"; git -C "$m" add -f local.txt; git -C "$m" commit -q -m local
+  f=$(clone_copy ashigaru1 few)
+  echo local >"$f/local.txt"; git -C "$f" add -f local.txt; git -C "$f" commit -q -m local
+  mv "$f/wide/f1.sh" "$BATS_TEST_TMPDIR/f1.sh"
+  mv "$m/wide" "$BATS_TEST_TMPDIR/wide.moved"
+  old "$W/cmd${N}_ashigaru1"
+  list_and_approve
+  log_line "cmd${N}_ashigaru1/many" | grep -q '多すぎる'
+  run gc --apply
+  [ -d "$m" ]
+  [ ! -e "$f" ]
+  grep -q 'wide/f1.sh' "$(fix_of few)"/uncommitted_on_*.patch
+}
+
+@test "parts: a .git file deeper in the part keeps the copy" {
+  part_root
+  finished ashigaru1
+  deep=$(part_copy deep); printf 'gitdir: %s/.git/modules/tests/h\n' "$R" >"$deep/tests/h/bin/.git"
+  old "$W/cmd${N}_ashigaru1"
+  list_and_approve
+  log_line "cmd${N}_ashigaru1/deep" | grep -q '直しの案を見切れない'
+  run gc --apply
+  [ -d "$deep" ]
+}
+
+@test "parts: a name that looks like a credential is never opened, so a part that holds one keeps the copy" {
+  part_root
+  local lib="$BATS_TEST_TMPDIR/lib"
+  echo dummy >"$lib/token.txt"; git -C "$lib" add token.txt; git -C "$lib" commit -q -m name
+  git -C "$R/tests/h" -c protocol.file.allow=always pull -q origin main
+  git -C "$R" commit -q -am part2
+  git -C "$R" update-ref refs/remotes/origin/main HEAD
+  finished ashigaru1
+  whole=$(part_copy whole)
+  old "$W/cmd${N}_ashigaru1"
+  list_and_approve
+  log_line "cmd${N}_ashigaru1/whole" | grep -q '直しの案を見切れない'
+  run gc --apply
+  [ -d "$whole" ]
+}
+
+# asks the guard itself (end to end another check would also keep these copies)
+safe_parts_of() {
+  python3 -I -B -c 'import re, sys, tempfile
+sys.path.insert(0, sys.argv[1] + "/scripts")
+import finished_copies_fix as f
+with tempfile.TemporaryDirectory() as tmp:
+    print(sorted(f.Repo(sys.argv[2], tmp, [sys.argv[1]], re.compile("token|secret")).safe_parts([sys.argv[1]])))' "$R" "$1"
+}
+
+@test "parts: a part reached through a linked dir is never passed, inside or outside the copy" {
+  part_root
+  finished ashigaru1
+  whole=$(part_copy whole)
+  in_copy=$(part_copy in_copy); mv "$in_copy/tests" "$in_copy/moved"; ln -s moved "$in_copy/tests"
+  away=$(part_copy away); mv "$away/tests" "$BATS_TEST_TMPDIR/elsewhere"; ln -s "$BATS_TEST_TMPDIR/elsewhere" "$away/tests"
+  [ "$(safe_parts_of "$whole")" = "['tests/h']" ]
+  [ "$(safe_parts_of "$in_copy")" = "[]" ]
+  [ "$(safe_parts_of "$away")" = "[]" ]
+}
+
+@test "parts: a pointer into the copy where nothing is lets the copy go" {
+  part_root
+  finished ashigaru1
+  d=$(part_copy d); echo 'gitdir: ../../.git/modules/tests/h' >"$d/tests/h/.git"
+  old "$W/cmd${N}_ashigaru1"
+  list_and_approve
+  run gc --apply
+  [ "$status" -eq 0 ]
+  [ ! -e "$d" ]
+}
+
+@test "parts: a pointer keeps the copy when something is there, it leads out of the copy, or it has two lines" {
+  part_root
+  finished ashigaru1
+  there=$(part_copy there); echo 'gitdir: ../../note' >"$there/tests/h/.git"; echo 'a note' >"$there/note"
+  outside=$(part_copy outside); echo "gitdir: $BATS_TEST_TMPDIR/nothing" >"$outside/tests/h/.git"
+  two=$(part_copy two); printf 'gitdir: ../../none\nmore\n' >"$two/tests/h/.git"
+  via=$(part_copy via); ln -s "$BATS_TEST_TMPDIR" "$via/away"; echo 'gitdir: ../../away/nothing' >"$via/tests/h/.git"
+  old "$W/cmd${N}_ashigaru1"
+  list_and_approve
+  for c in there outside two via; do
+    log_line "cmd${N}_ashigaru1/$c" | grep -q '直しの案を見切れない' || { echo "not kept: $c"; false; }
+  done
+  run gc --apply
+  for c in "$there" "$outside" "$two" "$via"; do [ -d "$c" ] || { echo "gone: $c"; false; }; done
+}
+
+@test "parts: a copy that has git data of its own for parts is never passed" {
+  part_root
+  finished ashigaru1
+  own=$(part_copy own); mkdir -p "$own/.git/modules/tests/h"
+  old "$W/cmd${N}_ashigaru1"
+  list_and_approve
+  log_line "cmd${N}_ashigaru1/own" | grep -q '直しの案を見切れない'
+  run gc --apply
+  [ -d "$own" ]
+}
+
+@test "test output: .patch and .diff in a run dir are still moved; a credential-like name is only counted" {
+  finished ashigaru1
+  # one clone sees the files as untracked, the other as ignored
+  plain=$(clone_copy ashigaru1 plain)
+  whitelist_root
+  white=$(clone_copy ashigaru1 white)
+  for c in "$plain" "$white"; do
+    r="$c/.work/setup_reviewer_test/run.AbC123"
+    mkdir -p "$r"
+    printf -- '--- a\n+++ b\n' >"$r/better.patch"; printf -- '--- c\n+++ d\n' >"$r/other.diff"
+    echo dummy >"$r/token.txt"; echo dummy >"$r/settings.yaml"; echo out >"$r/out.sh"
+  done
+  old "$plain" "$white"
+  list_and_approve
+  run gc --apply
+  [ "$status" -eq 0 ]
+  for name in plain white; do
+    [ ! -e "$W/cmd${N}_ashigaru1/$name" ]
+    y=$(on_source "$(fix_of "$name")"/uncommitted_on_*.patch)
+    [ -f "$y/.work/setup_reviewer_test/run.AbC123/better.patch" ]
+    [ -f "$y/.work/setup_reviewer_test/run.AbC123/other.diff" ]
+    l=$(list_of "$name")
+    [ "$(grep -c $'^test-output\t' "$l")" -eq 1 ]
+    grep -q $'^credential-like names\t2 files$' "$l"
+    run grep -rE 'token|settings\.yaml' "$(fix_of "$name")"
+    [ "$status" -ne 0 ]
+  done
+}
+
 @test "none: content only a stash, an earlier commit or the reflog holds comes out too, with the messages" {
   finished ashigaru1
   local c="$W/cmd${N}_ashigaru1/tree"

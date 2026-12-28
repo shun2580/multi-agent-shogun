@@ -516,3 +516,109 @@ clone_linked() {
   [ -f "$W/cmd900_whole/tmp/deep/lib/work.txt" ]
   kept_for "$W/cmd900_whole/tmp" '印だけの dir に中身が在る'
 }
+
+# --- paths that go away while the borrower scan walks ---------------------------------
+
+# A fake find for the borrower scan only (the one call that names info/alternates): $1 runs with n = the number of the
+# pass. $real is the real find, $gone a path that is not there (a real "No such file or directory" from the real find).
+scan_find() {
+  mkdir -p "$BATS_TEST_TMPDIR/bin"
+  : >"$BATS_TEST_TMPDIR/passes"
+  cat >"$BATS_TEST_TMPDIR/bin/find" <<SHIM
+#!/bin/bash
+real='$(type -P find)' gone='$BATS_TEST_TMPDIR/gone' list='$BATS_TEST_TMPDIR/list'
+case "\$*" in *info/alternates*) echo x >>'$BATS_TEST_TMPDIR/passes'; n=\$(wc -l <'$BATS_TEST_TMPDIR/passes'); $1 ;; esac
+exec "\$real" "\$@"
+SHIM
+  chmod +x "$BATS_TEST_TMPDIR/bin/find"
+}
+passes() { [ "$(wc -l <"$BATS_TEST_TMPDIR/passes")" -eq "$1" ]; }
+sweep_scan() { PATH="$BATS_TEST_TMPDIR/bin:$PATH" sweep; }
+
+@test "k27) a path that goes away during the walk: the walk starts over and the rest is judged" {
+  clone "$T/clean"
+  scan_find '[ "$n" -ne 1 ] || exec "$real" "$gone" "$@"'
+  sweep_scan
+  [ "$status" -eq 0 ]
+  passes 2
+  [ ! -e "$T/clean" ]
+  no_failure
+}
+
+@test "k28) a listed copy that is gone before it is looked into: the walk starts over" {
+  clone "$T/clean"
+  clone "$W/cmd901_gunshi/moving"
+  scan_find "if [ \"\$n\" -eq 1 ]; then \"\$real\" \"\$@\" >\"\$list\"; rc=\$?; mv '$W/cmd901_gunshi/moving' '$BATS_TEST_TMPDIR/moved'; cat \"\$list\"; exit \$rc; fi"
+  sweep_scan
+  [ "$status" -eq 0 ]
+  passes 2
+  [ ! -e "$T/clean" ]
+}
+
+@test "k29a) a borrower renamed after it was listed still holds its lender" {
+  clone "$T/lender"
+  borrow "$T/lender" "$W/cmd901_gunshi/borrower"
+  scan_find "if [ \"\$n\" -eq 1 ]; then \"\$real\" \"\$@\" >\"\$list\"; rc=\$?; mv '$W/cmd901_gunshi/borrower' '$W/cmd901_gunshi/renamed'; cat \"\$list\"; exit \$rc; fi"
+  sweep_scan
+  [ "$status" -eq 0 ]
+  passes 2
+  [ -f "$T/lender/a.txt" ]
+  kept_for "$T/lender" "中身を借りている写しが残る($W/cmd901_gunshi/renamed)"
+}
+
+@test "k29b) a borrower renamed while the walk runs (find misses it and says so) still holds its lender" {
+  clone "$T/lender"
+  borrow "$T/lender" "$W/cmd901_gunshi/borrower"
+  local away="$BATS_TEST_TMPDIR/away"
+  scan_find "if [ \"\$n\" -eq 1 ]; then mv '$W/cmd901_gunshi/borrower' '$away'; \"\$real\" \"\$gone\" \"\$@\"; rc=\$?; mv '$away' '$W/cmd901_gunshi/renamed'; exit \$rc; fi"
+  sweep_scan
+  [ "$status" -eq 0 ]
+  passes 2
+  [ -f "$T/lender/a.txt" ]
+  kept_for "$T/lender" "中身を借りている写しが残る($W/cmd901_gunshi/renamed)"
+}
+
+@test "k30) paths that keep going away: after three walks every copy stays" {
+  clone "$T/clean"
+  echo scratch >"$T/scratch.txt"
+  scan_find 'exec "$real" "$gone" "$@"'
+  sweep_scan
+  [ "$status" -eq 0 ]
+  passes 3
+  [ -f "$T/clean/a.txt" ] && [ ! -e "$T/scratch.txt" ]
+  kept_for "$T/clean" '借り手を数え切れぬ(走査を 3 回しても、その間に無くなる路が在る: '
+  kept_for "$T/clean" "'$BATS_TEST_TMPDIR/gone'"
+}
+
+@test "k31a) a place that cannot be read beside a path that went away: no second walk, every copy stays" {
+  clone "$T/clean"
+  mkdir -p "$W/cmd901_gunshi/closed"; chmod 000 "$W/cmd901_gunshi/closed"
+  scan_find 'exec "$real" "$gone" "$@"'
+  sweep_scan
+  chmod 755 "$W/cmd901_gunshi/closed"
+  [ "$status" -eq 0 ]
+  passes 1
+  [ -f "$T/clean/a.txt" ]
+  kept_for "$T/clean" '借り手を数え切れぬ(読めぬ: '
+  kept_for "$T/clean" 'cmd901_gunshi/closed'
+}
+
+@test "k31b) a find that ends in another way than 1 is not walked again, whatever it says" {
+  clone "$T/clean"
+  scan_find '"$real" "$gone" "$@"; exit 137'
+  sweep_scan
+  [ "$status" -eq 0 ]
+  passes 1
+  [ -f "$T/clean/a.txt" ]
+  kept_for "$T/clean" '借り手を数え切れぬ(読めぬ: rc=137'
+}
+
+@test "k32) one time limit covers all the walks" {
+  clone "$T/clean"
+  scan_find 'sleep 2; exec "$real" "$gone" "$@"'
+  WORK_GC_SCAN_TIMEOUT=3 sweep_scan
+  [ "$status" -eq 0 ]
+  passes 2
+  [ -f "$T/clean/a.txt" ]
+  kept_for "$T/clean" '借り手を数え切れぬ(時間切れ 3 秒)'
+}

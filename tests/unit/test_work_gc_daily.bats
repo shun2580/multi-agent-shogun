@@ -66,7 +66,7 @@ tsv_line() { local t; t=$(sed -n 's/^tsv: //p' <<<"$output" | tail -n 1); grep -
   mkplace cmd${C901}_ashigaru1
   run gc --apply --daily
   [ "$status" -eq 0 ]
-  ! has_dep cmd${C901}_ashigaru1
+  ! has_dep cmd${C901}_ashigaru1 || false
   [ -f "$W/cmd${C901}_ashigaru1/result.txt" ]
   head -n 1 "$R"/logs/work_gc/*.tsv | grep -q 'days=7 daily'
 }
@@ -84,9 +84,9 @@ tsv_line() { local t; t=$(sed -n 's/^tsv: //p' <<<"$output" | tail -n 1); grep -
   has_dep cmd${C901}_ashigaru2
   has_dep cmd${C901}_ashigaru2_b
   has_dep cmd${C901}_tools
-  ! has_dep cmd${C901}_ashigaru1
-  ! has_dep cmd${C901}_gunshi_qc
-  ! has_dep cmd${C902}_ashigaru2
+  ! has_dep cmd${C901}_ashigaru1 || false
+  ! has_dep cmd${C901}_gunshi_qc || false
+  ! has_dep cmd${C902}_ashigaru2 || false
   tsv_line cmd${C901}_ashigaru2 | grep -q '席がこの cmd の task で動いている'
   tsv_line cmd${C901}_tools | grep -q '席の名が無い'
 }
@@ -107,7 +107,7 @@ tsv_line() { local t; t=$(sed -n 's/^tsv: //p' <<<"$output" | tail -n 1); grep -
   fresh "$W/cmd${C901}_ashigaru1/tmp/new/f" "$W/cmd${C901}_ashigaru1/vendor/b/v.php" "$W/cmd${C901}_ashigaru1/today.log"
   run gc --apply --daily
   [ "$status" -eq 0 ]
-  ! has_dep cmd${C901}_ashigaru1
+  ! has_dep cmd${C901}_ashigaru1 || false
   [ ! -e "$W/cmd${C901}_ashigaru1/tmp/x" ]
   [ -f "$W/cmd${C901}_ashigaru1/tmp/new/f" ]
   [ -f "$W/cmd${C901}_ashigaru1/vendor/b/v.php" ]
@@ -120,7 +120,7 @@ tsv_line() { local t; t=$(sed -n 's/^tsv: //p' <<<"$output" | tail -n 1); grep -
   mkplace cmd${C901}_ashigaru1 "now"
   mkplace other "now"
   run gc --apply --daily
-  ! has_dep cmd${C901}_ashigaru1
+  ! has_dep cmd${C901}_ashigaru1 || false
   has_dep other
 }
 
@@ -228,7 +228,7 @@ EOF
   flags on on off
   run boot
   [ "$status" -eq 0 ]
-  ! has_dep cmd${C901}_ashigaru1
+  ! has_dep cmd${C901}_ashigaru1 || false
   [ "$(cat "$STAMP")" = 2026-03-01 ]
 }
 
@@ -253,7 +253,7 @@ EOF
   find "$W/cmd${C901}_ashigaru1" -exec touch -d '40 days ago' {} +
   run boot
   [ "$status" -eq 0 ]
-  ! has_dep cmd${C901}_ashigaru1
+  ! has_dep cmd${C901}_ashigaru1 || false
   [ -f "$W/cmd${C901}_ashigaru1/clone/x" ]
   grep -q '^cmd'"${C901}"'_ashigaru1/clone' "$R/queue/kept_copies.tsv"
 }
@@ -273,7 +273,7 @@ EOF
     exec 5>&-
   done
   run boot
-  ! has_dep cmd${C901}_ashigaru1
+  ! has_dep cmd${C901}_ashigaru1 || false
   [ -f "$STAMP" ]
 }
 
@@ -426,7 +426,7 @@ verdict() { # seat task_id cmd pass|fail
   [ "$status" -eq 0 ]
   has_dep cmd${C901}_ashigaru1
   has_dep cmd${C901}_ashigaru2
-  ! has_dep cmd${C901}_ashigaru3
+  ! has_dep cmd${C901}_ashigaru3 || false
   tsv_line cmd${C901}_ashigaru1 | grep -q '点検が通っていない'
   tsv_line cmd${C901}_ashigaru1 | grep -q 'subtask_a'
 }
@@ -436,7 +436,7 @@ verdict() { # seat task_id cmd pass|fail
   report ashigaru1 subtask_a cmd_${C901}
   WORK_GC_NOW=$(($(date +%s) + 345600)) run gc --apply --daily
   [ "$status" -eq 0 ]
-  ! has_dep cmd${C901}_ashigaru1
+  ! has_dep cmd${C901}_ashigaru1 || false
   [ ! -e "$W/cmd${C901}_ashigaru1/tmp/x" ]
   [ -f "$W/cmd${C901}_ashigaru1/result.txt" ]
   tsv_line cmd${C901}_ashigaru1/node_modules | grep -q '72 時間変わらぬ'
@@ -473,7 +473,7 @@ verdict() { # seat task_id cmd pass|fail
   report ashigaru4 subtask_a cmd_${C901}
   run gc --apply --daily
   has_dep cmd${C901}_tools
-  ! has_dep cmd${C902}_tools
+  ! has_dep cmd${C902}_tools || false
 }
 
 @test "--daily keeps the gunshi place while a report of that cmd waits for its verdict" {
@@ -489,7 +489,7 @@ verdict() { # seat task_id cmd pass|fail
   close_cmd ${C900} '3 days ago'
   report ashigaru1 subtask_a cmd_${C900}
   run gc --apply --daily
-  ! has_dep cmd${C900}_ashigaru1
+  ! has_dep cmd${C900}_ashigaru1 || false
 }
 
 @test "--daily keeps the cmd places when the review check is not there or does not work" {
@@ -639,7 +639,7 @@ assigned_task() { printf 'task:\\n  task_id: subtask_y\\n  parent_cmd: cmd_%s\\n
   printf 'task:\n  task_id: subtask_y\n  parent_cmd: cmd_%s\n' "$C901" >"$R/queue/tasks/ashigaru2.yaml"
   run gc --apply --daily
   [ "$status" -eq 0 ]
-  ! has_dep cmd${C901}_ashigaru1
+  ! has_dep cmd${C901}_ashigaru1 || false
   has_dep cmd${C901}_ashigaru2
   has_dep cmd${C901}_notes
   has_dep local-scan/run.a
@@ -648,8 +648,8 @@ assigned_task() { printf 'task:\\n  task_id: subtask_y\\n  parent_cmd: cmd_%s\\n
   # the file is whole again: the same things go
   task ashigaru2 cmd_1 done
   run gc --apply --daily
-  ! has_dep cmd${C901}_ashigaru2
-  ! has_dep cmd${C901}_notes
+  ! has_dep cmd${C901}_ashigaru2 || false
+  ! has_dep cmd${C901}_notes || false
   [ ! -e "$W/local-scan/run.a" ]
 }
 
@@ -659,7 +659,7 @@ assigned_task() { printf 'task:\\n  task_id: subtask_y\\n  parent_cmd: cmd_%s\\n
   [ "$status" -eq 0 ]
   has_dep cmd${C901}_ashigaru1
   tsv_line cmd${C901}_ashigaru1 | grep -q '作り直せる物だけ消す予定'
-  ! tsv_line cmd${C901}_ashigaru1 | grep -q '作り直せる物だけ消した'
+  ! tsv_line cmd${C901}_ashigaru1 | grep -q '作り直せる物だけ消した' || false
 }
 
 # a find that fails for one kind of question only
@@ -788,7 +788,7 @@ boot_on() { WORK_GC_STAMP="$STAMP" WORK_GC_TODAY="$1" bash "$R/scripts/work_gc_b
   grep -q '^karo|日の片づけ: .*ashigaru3.*|work_gc_unreadable|bgjob$' "$BATS_TEST_TMPDIR/inbox.log"
 }
 
-@test "cmd_541: a task file that may not be opened keeps its seat and the places without an owner" {
+@test "cmd_541: while a task file cannot be opened, every place of an open cmd is kept, and it goes once the file is readable" {
   mkplace cmd${C901}_ashigaru1
   mkplace cmd${C901}_ashigaru2
   mkplace cmd${C901}_notes
@@ -797,11 +797,15 @@ boot_on() { WORK_GC_STAMP="$STAMP" WORK_GC_TODAY="$1" bash "$R/scripts/work_gc_b
   run gc --apply --daily
   chmod 644 "$R/queue/tasks/ashigaru2.yaml"
   [ "$status" -eq 0 ]
-  ! has_dep cmd${C901}_ashigaru1
+  has_dep cmd${C901}_ashigaru1
+  tsv_line cmd${C901}_ashigaru1 | grep -q '点検待ちを確かめられぬ'
   has_dep cmd${C901}_ashigaru2
   has_dep cmd${C901}_notes
   tsv_line cmd${C901}_ashigaru2 | grep -q 'task の file を読み切れぬ'
   grep -qP '^# unreadable_task\tashigaru2\tfile を読めない$' "$R"/logs/work_gc/*.tsv
+  run gc --apply --daily
+  [ "$status" -eq 0 ]
+  ! has_dep cmd${C901}_ashigaru1 || false
 }
 
 @test "cmd_541: a seat that could be read at the start is not told when its task file breaks during the run" {

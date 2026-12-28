@@ -214,7 +214,7 @@ mark() { echo "$R/logs/usage_daily/$1"; }
     [ "$status" -eq 0 ]
     [ "$(printf '%s\n' "$output" | wc -l)" -eq 15 ]
     printf '%s\n' "$output" | grep -qP '^2026-01-17\t117.00\t-\t\+2.00\t2\t\+1.00\t読めない\t読めない\t0.00$'
-    ! printf '%s\n' "$output" | grep -q '^2026-01-02'
+    ! printf '%s\n' "$output" | grep -q '^2026-01-02' || false
 }
 
 # schedule-daily calls it once a day, behind the loop

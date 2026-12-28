@@ -758,23 +758,64 @@ BORROW_TARGETS=()   # その行が指す objects の dir (解いた路)
 
 borrow_fail() { BORROW_OK=0; [ -n "$BORROW_WHY" ] || BORROW_WHY="$1"; }
 
+# 走査の間に路が無くなった回は、何も飛ばさずに走査を最初からやり直す(上限 2 回)。無くなった路は名を替えただけで、借り手は
+# 別の所に生きておるかもしれぬため。数え切れたと読むのは、無くなる路が 1 つも無かった回だけ。時間の上限は全部の回の通し。
+# 誤りの字はやり直すかどうかにしか使わぬ(読み違えても、借り手を数えたことにはならぬ)。
+BORROW_GONE=""      # この回の走査の間に無くなった路(最初の 1 つ)
+
+borrow_gone() { [ -n "$BORROW_GONE" ] || BORROW_GONE="$1"; }
+
 scan_borrowers() {
   [ "$BORROW_SCANNED" -eq 1 ] && return 0
   BORROW_SCANNED=1
-  local x f objs line err=""
+  local try left="$SCAN_TIMEOUT" end=$((SECONDS + 10#$SCAN_TIMEOUT))
+  for try in 1 2 3; do
+    # timeout の 0 は「上限なし」ゆえ、上限の在る走りでは残りを 0 にして渡さぬ
+    if [ "$try" -gt 1 ] && [ "$SCAN_TIMEOUT" -gt 0 ]; then
+      left=$((end - SECONDS))
+      [ "$left" -gt 0 ] || { borrow_fail "時間切れ ${SCAN_TIMEOUT} 秒"; return 0; }
+    fi
+    BORROW_FILES=(); BORROW_TARGETS=(); BORROW_GONE=""
+    borrow_pass "$left"
+    [ "$BORROW_OK" -eq 1 ] && [ -n "$BORROW_GONE" ] || return 0
+  done
+  borrow_fail "走査を 3 回しても、その間に無くなる路が在る: $BORROW_GONE"
+}
+
+borrow_pass() { # 打ち切りの秒
+  local x f objs line fd err=""
   while IFS= read -r -d '' x; do
     case "$x" in
       err=*) err="${x#err=}"; continue ;;
       rc=0) continue ;;
       rc=124) borrow_fail "時間切れ ${SCAN_TIMEOUT} 秒"; continue ;;
-      rc=*) borrow_fail "読めぬ: ${err#find: }"; continue ;;
-      */.git/objects) f="$x/info/alternates" ;;
-      *) f="$x" ;;
+      rc=1)
+        # 全部の行が「無い」の時だけやり直す。1 行でもほかの誤りが在れば、数え切れぬ
+        [ -n "$err" ] || borrow_fail "読めぬ: find が rc=1 で終わった"
+        while IFS= read -r line; do
+          case "$line" in
+            "") ;;
+            *": No such file or directory") borrow_gone "${line#find: }" ;;
+            *) borrow_fail "読めぬ: ${line#find: }" ;;
+          esac
+        done <<<"$err"
+        continue ;;
+      rc=*) borrow_fail "読めぬ: ${x} ${err#find: }"; continue ;;
+      */.git/objects)
+        [ -d "$x" ] || { borrow_gone "$x"; continue; }
+        f="$x/info/alternates"
+        [ -e "$f" ] || { [ -d "$x" ] || borrow_gone "$x"; continue; } ;;
+      *)
+        f="$x"
+        [ -e "$f" ] || { borrow_gone "$f"; continue; } ;;
     esac
-    [ -e "$f" ] || continue
     objs="${f%/info/alternates}"
-    if [ ! -r "$f" ]; then borrow_fail "読めぬ: $f"; continue; fi
-    while IFS= read -r line || [ -n "$line" ]; do
+    if [ ! -r "$f" ]; then
+      if [ -e "$f" ]; then borrow_fail "読めぬ: $f"; else borrow_gone "$f"; fi
+      continue
+    fi
+    { exec {fd}<"$f"; } 2>/dev/null || { if [ -e "$f" ]; then borrow_fail "読めぬ: $f"; else borrow_gone "$f"; fi; continue; }
+    while IFS= read -r line <&"$fd" || [ -n "$line" ]; do
       case "$line" in
         "" | \#*) continue ;;
         \"*) borrow_fail "読めぬ形の行: $f"; continue ;;
@@ -782,13 +823,14 @@ scan_borrowers() {
       [[ "$line" == /* ]] || line="$objs/$line"
       BORROW_FILES+=("$f")
       BORROW_TARGETS+=("$(realpath -m -- "$line")")
-    done <"$f"
-  # fd 3 = 見つけた路。find の誤りの字は別に受け、最初の 1 行だけを後に流す
+    done
+    exec {fd}<&-
+  # fd 3 = 見つけた路。find の誤りの字は別に受け、後に流す
   done < <({
-    e=$(LC_ALL=C timeout "$SCAN_TIMEOUT" find "$WORK_REAL" "${REPO_GITDIRS[@]+"${REPO_GITDIRS[@]}"}" \
+    e=$(LC_ALL=C timeout "$1" find "$WORK_REAL" "${REPO_GITDIRS[@]+"${REPO_GITDIRS[@]}"}" \
       \( -type d -path '*/.git/objects' -prune -print0 \) -o \
       \( -type f -path '*/objects/info/alternates' -print0 \) 2>&1 >&3); rc=$?
-    printf 'err=%s\0rc=%s\0' "${e%%$'\n'*}" "$rc"
+    printf 'err=%s\0rc=%s\0' "$e" "$rc"
   } 3>&1)
 }
 
