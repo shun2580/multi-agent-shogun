@@ -3,3 +3,4 @@
 # 欄は tab 区切りで 5 つ。# で始まる行と空の行は読まない。
 # 路(.work/ から)	決めた日(YYYY-MM-DD)	決めた者	訳	証拠の移し先(repo の root から。複数は , で並べる)
 # 効く行の条件と、効かない時の扱いは scripts/task_gc.py の頭の説明。
+.work/cmd541_ashigaru4/f9/tmp/r.piKO	2026-12-28	karo	縮めの試しの image。結果の数は results.json と紙に在り、log は f9/r_logs へ移した	.work/cmd541_ashigaru4/f9/results.json, .work/cmd541_ashigaru4/f9/results_s4.json, .work/cmd541_ashigaru4/f9/r_logs/fsck.log
