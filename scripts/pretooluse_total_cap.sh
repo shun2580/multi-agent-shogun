@@ -20,6 +20,9 @@ else
 fi
 [[ "$seat" == ashigaru* || "$seat" == gunshi ]] || exit 0
 
+# 判じの file が無ければ通す (python3 は無い file を開くと 2 で終わり、「止めろ」と読めてしまう)
+[[ -f "$SCRIPT_DIR/scripts/total_cap.py" ]] || exit 0
+
 TOTAL_CAP_SEAT="$seat" timeout 25 python3 -I "$SCRIPT_DIR/scripts/total_cap.py" hook <<<"$input"
 [[ $? -eq 2 ]] && exit 2
 exit 0

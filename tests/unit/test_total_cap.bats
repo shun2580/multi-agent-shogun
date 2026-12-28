@@ -341,3 +341,317 @@ at() { TOTAL_CAP_NOW="2026-12-28T$1" cap check; }
   denied 'bash -e scripts/factory/local-scan peak-sim'
   denied 'bash --norc scripts/factory/local-scan peak-sim'
 }
+
+# ── small copies pass: measured only above the stop line ─────────────────────
+# s = a source tree of the given size in MiB (sparse files: the size counts, no disk is used)
+mk() { mkdir -p "$R/$1"; truncate -s "${2}M" "$R/$1/f"; }
+try_() { run hook_in "$R" "$1"; }
+hook_in() { # cwd command
+  python3 -c 'import json,sys; print(json.dumps({"tool_name":"Bash","cwd":sys.argv[1],"tool_input":{"command":sys.argv[2]}}))' "$1" "$2" |
+    bash "$R/scripts/pretooluse_total_cap.sh"
+}
+ok_() { try_ "$1"; [ "$status" -eq 0 ] || { echo "not passed: $1 -> $status $output"; return 1; }; }
+no_() { try_ "$1"; [ "$status" -eq 2 ] || { echo "not denied: $1 -> $status $output"; return 1; }; }
+repo() { # dir : a repo with two small folders, one commit
+  git init -q "$R/$1"
+  mkdir -p "$R/$1/a" "$R/$1/b"
+  echo a >"$R/$1/a/f"; echo b >"$R/$1/b/g"
+  git -C "$R/$1" add -A
+  GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.invalid GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.invalid \
+    git -C "$R/$1" commit -q -m c
+}
+
+@test "small: cp and rsync of a small source pass and are logged; the boundary is 100 MiB" {
+  export TOTAL_CAP_USED_GB=120
+  mk s 1; mk under 99; mk exact 100; mk over 101
+  ok_ 'cp -r s d'
+  ok_ 'cp -a s/. d/'
+  ok_ 'cp -r -t d s'
+  ok_ 'rsync -a --exclude node_modules s/ d/'
+  ok_ 'cp -r under d'
+  no_ 'cp -r exact d'
+  no_ 'cp -r over d'
+  no_ 'rsync -a over/ d/'
+  grep -q 'SMALL seat=ashigaru3 cp -r used=120.0 size=99.0MB' "$R/logs/total_cap/total_cap.log"
+  grep -q 'DENY seat=ashigaru3 cp -r used=120.0 why=big' "$R/logs/total_cap/total_cap.log"
+}
+
+@test "small: all the copies of one call are added up" {
+  export TOTAL_CAP_USED_GB=120
+  mk s60 60; mk t30 30
+  ok_ 'cp -r s60 d'
+  ok_ 'cp -r s60 d && cp -r t30 e'
+  no_ 'cp -r s60 d && cp -r s60 e'
+  no_ 'cp -r s60 s60 d'
+  ok_ 'for x in s60 t30; do cp -r $x d; done'
+  no_ 'for i in 1 2; do cp -r s60 d$i; done'
+  no_ 'for x in s60 s60; do cp -r "$x/." d; done'
+  no_ 'for i in $(seq 1 3); do cp -r t30 d$i; done'
+  no_ 'while true; do cp -r t30 d; done'
+  no_ 'cp -r t30 d && git clone s60 e'
+}
+
+@test "small: a source named by the same call is read, anything else is not measured" {
+  export TOTAL_CAP_USED_GB=120
+  mk work/s 1
+  ok_ 'S=work/s; cp -r "$S" d'
+  ok_ 'cd work && cp -r s ../d'
+  ok_ 'cp -r work/{s,s} d'
+  no_ 'cp -r "$UNKNOWN/s" d'
+  no_ 'cp -r "$(pwd)/work/s" d'
+  no_ 'cp -r work/* d'
+  no_ 'cp -r nothing d'
+  no_ 'cd "$UNKNOWN" && cp -r work/s d'
+  no_ 'echo work/s | xargs -I{} cp -r {} d'
+  no_ 'echo d | xargs cp -r work/s'
+  no_ 'env -C work cp -r s d'
+  no_ 'cp -rL work/s d'
+  no_ 'rsync -aL work/s d'
+  no_ 'rsync -a host:/x d'
+  no_ 'rsync -a --files-from=list work d'
+  no_ 'cp -r work/s'
+  no_ 'bash -c '\''cp -r "$S" d'\'''
+}
+
+@test "small: /mnt and the secret places are not walked, and neither is a folder that holds one" {
+  export TOTAL_CAP_USED_GB=120
+  export HOME="$R/home"
+  mkdir -p "$HOME/.ssh" "$HOME/.config/x" "$HOME/plain" "$HOME/.claude"
+  echo k >"$HOME/.ssh/k"
+  ok_ 'cp -r ~/plain d'
+  no_ 'cp -r ~/.ssh d'
+  no_ 'cp -r ~/.config/x d'
+  no_ 'cp -r ~ d'
+  ln -s "$HOME/.ssh" "$R/link"
+  no_ 'cp -r link/ d'
+  no_ 'cp -r /mnt/c/nothing d'
+  grep -q 'why=closed' "$R/logs/total_cap/total_cap.log"
+}
+
+@test "small: a measurement that does not finish in time refuses" {
+  export TOTAL_CAP_USED_GB=120
+  mk s 1
+  ok_ 'cp -r s d'
+  export TOTAL_CAP_MEASURE_SEC=0
+  no_ 'cp -r s d'
+  grep -q 'why=timeout' "$R/logs/total_cap/total_cap.log"
+}
+
+@test "small: git archive of some paths passes, every form of the whole tree is refused" {
+  export TOTAL_CAP_USED_GB=120
+  repo g
+  ok_ 'git -C g archive HEAD a | tar -x -C d'
+  ok_ 'cd g && git archive --format=tar HEAD -- a 2>/dev/null'
+  ok_ 'cd g/a && git archive HEAD f'
+  no_ 'git -C g archive HEAD'
+  no_ 'git -C g archive HEAD .'
+  no_ 'git -C g archive HEAD a b'
+  no_ 'git -C g archive HEAD ":(exclude)a"'
+  no_ 'git -C g archive HEAD "*"'
+  no_ 'git -C g archive HEAD:a'
+  no_ 'git -C g archive "$REV" a'
+  no_ 'git -C g archive HEAD nothing'
+  no_ 'git -C g archive --remote=x HEAD a'
+  no_ 'git -C g archive --add-file=a/f HEAD a'
+  no_ 'git --git-dir=g/.git archive HEAD a'
+  grep -q 'why=whole' "$R/logs/total_cap/total_cap.log"
+}
+
+@test "small: a git archive or a clone in a loop is counted once for each turn" {
+  export TOTAL_CAP_USED_GB=120
+  repo g
+  truncate -s 60M "$R/g/a/mid"
+  git -C "$R/g" add -A
+  GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.invalid GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.invalid \
+    git -C "$R/g" commit -q -m mid
+  ok_ 'for k in x; do git -C g archive HEAD a | tar -x -C $k; done'
+  ok_ 'for k in x y; do git -C g archive HEAD b | tar -x -C $k; done'
+  no_ 'for k in x y; do git -C g archive HEAD a | tar -x -C $k; done'
+  no_ 'for k in $(cat list); do git -C g archive HEAD b | tar -x -C $k; done'
+  no_ 'git init -q g && for k in x y; do git clone -q g $k; done'
+  ok_ 'git init -q g && for k in x; do git clone -q g $k; done'
+}
+
+@test "small: git archive of a big folder is refused" {
+  export TOTAL_CAP_USED_GB=120
+  repo g
+  truncate -s 101M "$R/g/a/big"
+  git -C "$R/g" add -A
+  GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.invalid GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.invalid \
+    git -C "$R/g" commit -q -m big
+  no_ 'git -C g archive HEAD a'
+  ok_ 'git -C g archive HEAD b'
+}
+
+@test "small: a clone passes only for a repo the same call runs git init on, when it can be measured" {
+  export TOTAL_CAP_USED_GB=120
+  repo g; repo other
+  ok_ 'git init -q g && git clone -q g d'
+  no_ 'git clone -q g d'
+  no_ 'git init -q g && git clone -q other d'
+  no_ 'git init -q --bare new.git && git clone -q new.git d'
+  no_ 'git init -q g && git clone -q https://example.invalid/x d'
+  no_ 'git init -q g && git worktree add ../w'
+}
+
+@test "small: working copies stay refused however small they are" {
+  export TOTAL_CAP_USED_GB=120
+  repo g
+  no_ 'git clone g d'
+  no_ 'git -C g worktree add ../w'
+  no_ 'scripts/factory/local-scan g'
+  no_ 'bash scripts/factory/worktree.sh create p 1 x'
+  no_ 'gh repo clone o/r'
+}
+
+@test "small: observe records the small copy as such and the others as would-deny; nothing is measured below the line" {
+  mk s 1; mk over 101
+  export TOTAL_CAP_USED_GB=90
+  ok_ 'cp -r s d'
+  ! grep -q 'SMALL' "$R/logs/total_cap/total_cap.log"
+  flag observe
+  export TOTAL_CAP_USED_GB=120
+  ok_ 'cp -r s d'
+  ok_ 'cp -r over d'
+  grep -q 'SMALL seat=ashigaru3 cp -r' "$R/logs/total_cap/total_cap.log"
+  grep -q 'WOULD-DENY seat=ashigaru3 cp -r used=120.0 why=big' "$R/logs/total_cap/total_cap.log"
+  [ "$(grep -c 'WOULD-DENY' "$R/logs/total_cap/total_cap.log")" = 1 ]
+}
+
+@test "small: a word that the shell would widen is never measured by its letters" {
+  export TOTAL_CAP_USED_GB=120
+  mk 'x*' 1; mk xbig 101
+  ok_ "cp -r 'x*' d"
+  no_ 'cp -r x* d'
+  mk work/s 1
+  no_ 'cat list | xargs cp -r -t d work/s'
+  repo g
+  echo s >"$R/g/y*"; truncate -s 101M "$R/g/ybig"
+  git -C "$R/g" add -A
+  GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.invalid GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.invalid \
+    git -C "$R/g" commit -q -m y
+  no_ "git -C g archive HEAD 'y*'"
+}
+
+@test "small: the reason of a refused clone without git init is the whole copy" {
+  export TOTAL_CAP_USED_GB=120
+  no_ 'git clone "$SOMEWHERE" d'
+  grep -q 'git clone used=120.0 why=whole' "$R/logs/total_cap/total_cap.log"
+}
+
+@test "small: the time limit holds inside one walk and for a source that needs no walk" {
+  mk s 1
+  run python3 -B -c 'import sys, time; sys.path.insert(0, sys.argv[1]); import total_cap as c
+print(c.path_size(sys.argv[2], c.SMALL_BYTES, time.monotonic() - 1)[1])' "$R/scripts" "$R/s"
+  [ "$output" = timeout ]
+  export TOTAL_CAP_USED_GB=120 TOTAL_CAP_MEASURE_SEC=0
+  no_ 'cp -r s/f d'
+}
+
+@test "small: a copy of a whole repo by cp or rsync is refused however small" {
+  export TOTAL_CAP_USED_GB=120
+  repo g; mk plain 1
+  mkdir -p "$R/holder/inner"; git init -q "$R/holder/inner/r"
+  mkdir -p "$R/tree"; echo 'gitdir: /x' >"$R/tree/.git"
+  no_ 'cp -r g d'
+  no_ 'cp -a g/. d/'
+  no_ 'rsync -a --exclude .git g/ d/'
+  no_ 'cp -r g/.git d'
+  no_ 'cp -r holder d'
+  no_ 'cp -r tree d'
+  no_ 'cp -r plain g d'
+  ok_ 'cp -r g/a d'
+  ok_ 'cp -r plain d'
+  grep -q 'cp -r used=120.0 why=whole' "$R/logs/total_cap/total_cap.log"
+}
+
+@test "hook: without the judge file every call passes" {
+  export TOTAL_CAP_USED_GB=120
+  denied 'git clone a b'
+  mv "$R/scripts/total_cap.py" "$R/scripts/total_cap.py.gone"
+  passed 'git clone a b'
+  passed 'cp -r a b'
+}
+
+@test "owner: nothing is sent and the mark is kept while the used space cannot be read" {
+  export TOTAL_CAP_USED_GB=120
+  cap check
+  [ "$(told_lord)" = 1 ]
+  export TOTAL_CAP_USED_GB=x
+  run cap check
+  [ "$status" -eq 0 ]
+  [ "$(told_lord)" = 1 ]
+  export TOTAL_CAP_USED_GB=120
+  cap check
+  [ "$(told_lord)" = 1 ]
+}
+
+@test "record: reading the record, or copying it elsewhere, is not a write" {
+  export TOTAL_CAP_USED_GB=50
+  passed 'cat logs/total_cap/hourly.tsv'
+  passed 'cp logs/total_cap/total_cap.log /x/copy.log'
+  passed 'cp -t /x logs/total_cap/total_cap.log logs/total_cap/hourly.tsv'
+  passed 'mv a b; tail -3 logs/total_cap/total_cap.log'
+  passed $'grep x logs/total_cap/total_cap.log\ncp a b'
+  passed $'cp a b\ncat logs/total_cap/total_cap.log'
+  passed 'grep x logs/total_cap/total_cap.log >/x/out 2>&1'
+  passed 'cd logs/total_cap && tail -3 hourly.tsv 2>&1'
+  passed 'sort < logs/total_cap/hourly.tsv | tee /x/sorted'
+  passed 'echo "see > logs/total_cap/pass.ashigaru3"'
+}
+
+@test "record: every shape that writes into the record is refused, on any line" {
+  export TOTAL_CAP_USED_GB=50
+  denied $'ls\ncp /x logs/total_cap/pass.ashigaru3'
+  denied 'cp -t logs/total_cap /x/pass.ashigaru3'
+  denied 'cp --target-directory=logs/total_cap /x/pass.ashigaru3'
+  denied 'cp /x/pass.ashigaru3 logs/total_cap'
+  denied 'mv /x/p logs/total_cap/pass.ashigaru3'
+  denied 'ln -s /x/p logs/total_cap/pass.ashigaru3'
+  denied 'echo y | tee -a logs/total_cap/total_cap.log'
+  denied 'cd logs && echo x > total_cap/pass.ashigaru3'
+  denied 'cd logs/total_cap && echo x >pass.ashigaru3'
+  denied 'echo x >>"$SOMEWHERE/logs/total_cap/pass.ashigaru3"'
+  denied 'D=logs/total_cap; cp /x $D/pass.ashigaru3'
+  denied 'bash -c "echo x > logs/total_cap/pass.ashigaru3"'
+  denied 'echo x &>logs/total_cap/pass.ashigaru3'
+}
+
+@test "small: when measuring itself breaks, the copy is refused" {
+  export TOTAL_CAP_USED_GB=120
+  mk s 1
+  ok_ 'cp -r s d'
+  python3 -B -c 'import sys; p = sys.argv[1]; t = open(p, encoding="utf-8").read(); a = "def measure(copies):\n"
+assert t.count(a) == 1
+open(p, "w", encoding="utf-8").write(t.replace(a, a + "    raise RuntimeError(1)\n"))' "$R/scripts/total_cap.py"
+  no_ 'cp -r s d'
+  grep -q 'why=error RuntimeError' "$R/logs/total_cap/total_cap.log"
+}
+
+@test "small: only a submodule mark is measured by size; other .git marks stay whole" {
+  export TOTAL_CAP_USED_GB=120
+  local n
+  for n in bats-assert bats-support; do
+    mk "tests/test_helper/$n/load.bash" 1
+    echo "gitdir: ../../../.git/modules/tests/test_helper/$n" >"$R/tests/test_helper/$n/.git"
+  done
+  repo g
+  mk wt/f 1; echo 'gitdir: /x/.git/worktrees/wt' >"$R/wt/.git"
+  mk swt/f 1; echo 'gitdir: /x/.git/modules/m/worktrees/swt' >"$R/swt/.git"
+  mk odd/f 1; echo '/x/.git/modules/odd' >"$R/odd/.git"
+  mk ln/f 1; ln -s ../tests/test_helper/bats-assert/.git "$R/ln/.git"
+  mk locked/f 1; echo 'gitdir: ../.git/modules/locked' >"$R/locked/.git"; chmod 000 "$R/locked/.git"
+  mk big/f 101; echo 'gitdir: ../.git/modules/big' >"$R/big/.git"
+  ok_ 'cp -r tests/test_helper/bats-assert tests/test_helper/bats-support d'
+  ok_ 'cp -a tests/test_helper/bats-support/. d/'
+  ok_ 'cp -r tests d'
+  no_ 'cp -r wt d'
+  no_ 'cp -r swt d'
+  no_ 'cp -r odd d'
+  no_ 'cp -r ln d'
+  no_ 'cp -r locked d'
+  no_ 'cp -r g d'
+  no_ 'cp -r tests g d'
+  no_ 'cp -r big d'
+}
+
