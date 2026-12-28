@@ -57,6 +57,9 @@
 #                            stamp work_gc_daily_date itself when it is done; while another run holds its lock no stamp
 #                            is written and a later tick calls it again. Days missed while nothing ran are made up by
 #                            one run on the first tick.
+#   SCHEDULE_DAILY_USAGE_WAIT_MIN  minutes the usage record waits for today's daily look through .work before it is
+#                            taken anyway (cmd_541; default 40, more than the 30 minute limit of that look). No wait
+#                            when SCHEDULE_DAILY_WORK_GC does not exist.
 #   SCHEDULE_DAILY_VOLUME_ALERT  command that puts the measurement volumes the products could not remove on the
 #                            dashboard (cmd_485; default scripts/volume_sweep_alert.sh). Called once a day, like
 #                            worktree-gc; it has its own flag (features.volume_sweep_alert, off = it exits 0 at
@@ -136,6 +139,8 @@ TASKGC="${SCHEDULE_DAILY_TASK_GC:-$ROOT/scripts/task_gc.py}"
 TASKGC_TIMEOUT=3600
 TASKGC_EVERY=600
 WGC="${SCHEDULE_DAILY_WORK_GC:-$ROOT/scripts/work_gc_boot.sh}"
+USAGE_WAIT_MIN="${SCHEDULE_DAILY_USAGE_WAIT_MIN:-40}"
+[[ "$USAGE_WAIT_MIN" =~ ^[0-9]+$ ]] || USAGE_WAIT_MIN=40
 VOLALERT="${SCHEDULE_DAILY_VOLUME_ALERT:-$ROOT/scripts/volume_sweep_alert.sh}"
 IMGW="${SCHEDULE_DAILY_IMAGE_WATCH:-$ROOT/scripts/factory/image-watch}"
 IMGW_TIMEOUT="${SCHEDULE_DAILY_IMAGE_WATCH_TIMEOUT:-300}"
@@ -545,12 +550,29 @@ tick() {
 # minutes). The script has its own flag (features.usage_daily, off = exits 0 at once) and removes nothing. Only exit 0
 # stamps the day. Any other end (a failed send, a crash, WSL going down mid-walk) is tried again the same day, 60 minutes
 # apart and at most 3 times (usage_daily_try: day, count, minute). Exit 3 = another walk holds the lock: not counted.
+# The record waits for today's daily look through .work: taken while files are being removed, the difference to the day
+# before would be off. The look writes its stamp when it ends, also when it failed or when its flags are off. Without a
+# stamp (another run holds its lock, the run was cut off) the record is taken USAGE_WAIT_MIN minutes after the first
+# tick that waited (usage_daily_wait: day, minute). Status 0 = take it now.
+usage_may_start() { # today, minute of the day
+    local today="$1" now="$2" day="" since=""
+    [ -f "$WGC" ] || return 0
+    [ "$(cat "$STATE/work_gc_daily_date" 2>/dev/null || true)" = "$today" ] && return 0
+    read -r day since <<< "$(cat "$STATE/usage_daily_wait" 2>/dev/null || true)" || true
+    if [ "$day" != "$today" ] || ! [[ "$since" =~ ^[0-9]+$ ]] || [ "$now" -lt "$since" ]; then
+        printf '%s %s\n' "$today" "$now" > "$STATE/usage_daily_wait"
+        since="$now"
+    fi
+    [ $((now - since)) -ge "$USAGE_WAIT_MIN" ] || return 1
+    log "usage-daily: the daily look has no stamp after $USAGE_WAIT_MIN min, measuring anyway"
+}
 usage_daily() {
     local today="$1" hm="$2" tool="${SCHEDULE_DAILY_USAGE:-$ROOT/scripts/usage_daily.py}"
     [ "$hm" -ge "$TARGET" ] || return 0
     [ "$(cat "$STATE/usage_daily_date" 2>/dev/null || true)" = "$today" ] && return 0
     [ -f "$tool" ] || return 0
     local prev day="" n=0 at=0 now=$((hm / 100 * 60 + hm % 100))
+    usage_may_start "$today" "$now" || return 0
     prev="$(cat "$STATE/usage_daily_try" 2>/dev/null || true)"
     read -r day n at <<< "$prev" || true
     if [ "$day" = "$today" ]; then
@@ -604,6 +626,6 @@ case "${1:---loop}" in
             sleep "$INTERVAL"
         done
         ;;
-    -h|--help) sed -n '2,120p' "${BASH_SOURCE[0]}" ;;
+    -h|--help) sed -n '2,123p' "${BASH_SOURCE[0]}" ;;
     *) echo "usage: schedule-daily [--loop|--tick|--force|--status|--stop|--resume]" >&2; exit 2 ;;
 esac

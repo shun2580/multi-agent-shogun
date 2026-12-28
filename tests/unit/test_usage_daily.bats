@@ -221,6 +221,10 @@ sd() {
         SCHEDULE_DAILY_DARK_WATCH=/bin/true SCHEDULE_DAILY_ADVISORY_WATCH=/bin/true \
         SHOGUN_FACTORY_REGISTRY="$BATS_TEST_TMPDIR/s/projects.yaml" SHOGUN_SCHEDULE_WATCH_PUBLIC_LIST="$BATS_TEST_TMPDIR/s/public.yaml" \
         SCHEDULE_DAILY_USAGE="$BATS_TEST_TMPDIR/s/tool.py" SCHEDULE_DAILY_NOW="$1" \
+        SCHEDULE_DAILY_TOTAL_CAP="$BATS_TEST_TMPDIR/s/none" SCHEDULE_DAILY_TASK_GC="$BATS_TEST_TMPDIR/s/none" \
+        SCHEDULE_DAILY_STORAGE_NOTICE="$BATS_TEST_TMPDIR/s/none" \
+        SCHEDULE_DAILY_WORK_GC="${SD_WORK_GC:-$BATS_TEST_TMPDIR/s/none}" WORK_GC_ROOT="$BATS_TEST_TMPDIR/s" \
+        WORK_GC_SCRIPT="$BATS_TEST_TMPDIR/s/gc.sh" \
         bash "$REPO/scripts/factory/schedule-daily" --tick
 }
 fake_tool() { # exit code
@@ -291,4 +295,74 @@ runs() { wc -l <"$BATS_TEST_TMPDIR/s/runs" | tr -d ' '; }
     sd "2026-01-01 07:31"
     settle 2
     [ "$(runs)" = "2" ]
+}
+
+# cmd_541: the record waits for today's daily look through .work, but never for long
+no_run_yet() { sleep 0.3; [ ! -e "$BATS_TEST_TMPDIR/s/runs" ]; [ ! -e "$BATS_TEST_TMPDIR/state/usage_daily_try" ]; }
+silent_look() { # a daily look that never writes its stamp
+    mkdir -p "$BATS_TEST_TMPDIR/s"; printf 'exit 0\n' >"$BATS_TEST_TMPDIR/s/look.sh"; export SD_WORK_GC="$BATS_TEST_TMPDIR/s/look.sh"
+}
+stamped() { for _ in $(seq 1 100); do [ "$(cat "$BATS_TEST_TMPDIR/state/work_gc_daily_date" 2>/dev/null)" = "$1" ] && return 0; sleep 0.05; done; return 1; }
+
+@test "schedule-daily: the record is not taken while today's daily look has no stamp, and starts once it has" {
+    fake_tool 0
+    silent_look
+    sd "2026-01-01 07:30"
+    sd "2026-01-01 07:45"
+    no_run_yet
+    printf '2026-01-01\n' >"$BATS_TEST_TMPDIR/state/work_gc_daily_date"
+    sd "2026-01-01 07:46"
+    settle 1
+    [ "$(runs)" = "1" ]
+}
+
+@test "schedule-daily: without a stamp the record is taken 40 minutes after the first tick that waited" {
+    fake_tool 0
+    silent_look
+    sd "2026-01-01 07:30"
+    sd "2026-01-01 08:09"
+    no_run_yet
+    sd "2026-01-01 08:10"
+    settle 1
+    [ "$(runs)" = "1" ]
+    grep -q 'no stamp after 40 min' "$BATS_TEST_TMPDIR/state/schedule_daily.log"
+}
+
+@test "schedule-daily: yesterday's stamp and yesterday's wait do not count" {
+    fake_tool 0
+    silent_look
+    mkdir -p "$BATS_TEST_TMPDIR/state"
+    printf '2025-12-31\n' >"$BATS_TEST_TMPDIR/state/work_gc_daily_date"
+    printf '2025-12-31 100\n' >"$BATS_TEST_TMPDIR/state/usage_daily_wait"
+    sd "2026-01-01 07:30"
+    no_run_yet
+    [ "$(cat "$BATS_TEST_TMPDIR/state/usage_daily_wait")" = "2026-01-01 450" ]
+}
+
+# the real wrapper of the daily look, on a root under the test dir
+@test "schedule-daily: with the daily look switched off the record is taken on the next tick" {
+    fake_tool 0
+    export SD_WORK_GC="$REPO/scripts/work_gc_boot.sh"
+    sd "2026-01-01 07:30"
+    stamped 2026-01-01
+    sd "2026-01-01 07:31"
+    settle 1
+    [ "$(runs)" = "1" ]
+}
+
+@test "schedule-daily: a daily look that fails does not hold the record back, and the record comes after it" {
+    fake_tool 0
+    export SD_WORK_GC="$REPO/scripts/work_gc_boot.sh"
+    mkdir -p "$BATS_TEST_TMPDIR/s/config"
+    printf 'features:\n  work_gc: on\n  work_gc_daily: on\n' >"$BATS_TEST_TMPDIR/s/config/settings.yaml"
+    printf 'sleep 2\necho end >>"%s"\nexit 1\n' "$BATS_TEST_TMPDIR/s/look.log" >"$BATS_TEST_TMPDIR/s/gc.sh"
+    sd "2026-01-01 07:30"
+    sd "2026-01-01 07:31"
+    no_run_yet
+    [ ! -e "$BATS_TEST_TMPDIR/s/look.log" ]
+    stamped 2026-01-01
+    [ -e "$BATS_TEST_TMPDIR/s/look.log" ]
+    sd "2026-01-01 07:32"
+    settle 1
+    [ "$(runs)" = "1" ]
 }
