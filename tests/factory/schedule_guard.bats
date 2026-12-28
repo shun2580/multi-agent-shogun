@@ -402,7 +402,7 @@ registry_of() {
 
 @test "products: when each product's mark is today the guard is silent" {
     registry_of peak:13:30 plain:-
-    healthy_loop 2026-12-06
+    healthy_loop 2026-12-07      # the loop on the same day as the tick below: an older day would write its mark back
     SCHEDULE_DAILY_NOW="2026-12-07 13:30" "$DAILY" --tick
     SCHEDULE_DAILY_NOW="2026-12-07 15:30" "$GUARD" --check
     [ "$(notices)" = "0" ]
