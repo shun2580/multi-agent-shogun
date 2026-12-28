@@ -37,13 +37,11 @@ day_list() { # date [folder] [blind]
     printf '# tmp_clean の一覧 date=%s at=x mode=observe blind=%s\n' "$1" "${3:-no}" > "$d/list_$1.tsv"
 }
 
-# three days passed by the gunshi: without this "on" removes nothing
+# one list passed by the gunshi: without this "on" removes nothing
 open_gate() { # [folder]
-    local d="${1:-$BASE/logs}" day
-    for day in 2000-01-01 2000-01-02 2000-01-03; do
-        day_list "$day" "$d"
-        mark "$d/list_$day.tsv" pass gunshi "" "$day"
-    done
+    local d="${1:-$BASE/logs}"
+    day_list 2000-01-01 "$d"
+    mark "$d/list_2000-01-01.tsv" pass gunshi "" 2000-01-01
 }
 
 close_gate() { mv "$BASE/repo/queue/reports" "$BASE/marks.off"; }
@@ -442,7 +440,7 @@ sys.exit(t.main([]))'
     [ "$status" -eq 0 ]
     [ -d "$BASE/realroot/go-build1" ]
     [[ "$output" == *"mode=on eligible=0 "* ]]
-    [[ "$output" == *"合格の記し 3/3 日分"* ]]
+    [[ "$output" == *"合格の記し 1/1 回分"* ]]
     [ -f "$BASE/repo/logs/tmp_clean/last.tsv" ]
     [ ! -e "$BASE/logs/last.tsv" ]
 }
@@ -505,63 +503,66 @@ sys.exit(t.main([]))'
     tool
     [ "$status" -eq 0 ]
     all_there
-    [[ "$output" == *"mode=on eligible=4 "*"removed=0 "*"一覧だけ(合格の記し 0/3 日分)"* ]]
+    [[ "$output" == *"mode=on eligible=4 "*"removed=0 "*"一覧だけ(合格の記し 0/1 回分)"* ]]
     [ "$(grep -c $'\t消してよい\t-\t' "$BASE/logs/list_$(today).tsv")" -eq 4 ]
     [ "$(grep -c '消す予定' "$BASE/logs/last.tsv")" -eq 4 ]
 }
 
-@test "two days are not enough, and two marks of one day are one day" {
-    close_gate; leftovers
-    day_list 2000-01-01; day_list 2000-01-02
+@test "one list passed by the gunshi is enough" {
+    close_gate; leftovers; day_list 2000-01-01
     mark "$BASE/logs/list_2000-01-01.tsv"
-    mark "$BASE/logs/list_2000-01-02.tsv"
-    mark "$BASE/logs/list_2000-01-02.tsv" pass gunshi "" again
     tool
-    all_there
-    [[ "$output" == *"合格の記し 2/3 日分"* ]]
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"mode=on eligible=4 "*"removed=4 "*"合格の記し 1/1 回分"* ]]
+    [ ! -e "$R/bats-run-abc123" ]
 }
 
-# two good days and a third one that is spoilt: nothing may be removed
-third_day_does_not_count() {
+# the only mark is spoilt: nothing may be removed
+the_only_mark_does_not_count() {
     tool
     [ "$status" -eq 0 ]
     all_there
-    [[ "$output" == *"removed=0 "*"合格の記し 2/3 日分"* ]]
+    [[ "$output" == *"removed=0 "*"合格の記し 0/1 回分"* ]]
 }
 
-two_good_days() {
+one_spoilt_list() { # [blind]
     close_gate; leftovers
-    day_list 2000-01-01; day_list 2000-01-02
-    mark "$BASE/logs/list_2000-01-01.tsv"; mark "$BASE/logs/list_2000-01-02.tsv"
+    day_list 2000-01-01 "$BASE/logs" "${1:-no}"
 }
 
 @test "a mark that is not from the gunshi does not count" {
-    two_good_days; day_list 2000-01-03
-    mark "$BASE/logs/list_2000-01-03.tsv" pass karo
-    third_day_does_not_count
+    one_spoilt_list
+    mark "$BASE/logs/list_2000-01-01.tsv" pass karo
+    the_only_mark_does_not_count
 }
 
 @test "a list changed after its mark does not count" {
-    two_good_days; day_list 2000-01-03
-    mark "$BASE/logs/list_2000-01-03.tsv"
-    echo more >> "$BASE/logs/list_2000-01-03.tsv"
-    third_day_does_not_count
+    one_spoilt_list
+    mark "$BASE/logs/list_2000-01-01.tsv"
+    echo more >> "$BASE/logs/list_2000-01-01.tsv"
+    the_only_mark_does_not_count
+}
+
+@test "a mark whose sha256 does not match its list does not count" {
+    one_spoilt_list
+    mark "$BASE/logs/list_2000-01-01.tsv" pass gunshi "$(printf '0%.0s' {1..64})"
+    the_only_mark_does_not_count
 }
 
 @test "a list that could not be judged does not count" {
-    two_good_days; day_list 2000-01-03 "$BASE/logs" yes
-    mark "$BASE/logs/list_2000-01-03.tsv"
-    third_day_does_not_count
+    one_spoilt_list yes
+    mark "$BASE/logs/list_2000-01-01.tsv"
+    the_only_mark_does_not_count
 }
 
 @test "a list outside the log folder, a missing list and a file of another name do not count" {
-    two_good_days
+    close_gate; leftovers
     day_list 2000-01-03 "$BASE/outside"
     mark "$BASE/outside/list_2000-01-03.tsv" pass gunshi "" outside
     mark "$BASE/logs/list_2000-01-04.tsv" pass gunshi 0 missing
     printf '# blind=no\n' > "$BASE/logs/other.tsv"
     mark "$BASE/logs/other.tsv" pass gunshi "" other
-    third_day_does_not_count
+    the_only_mark_does_not_count
 }
 
 @test "one mark of the gunshi that is not a pass stops all removing" {
@@ -584,18 +585,15 @@ two_good_days() {
     [[ "$output" == *"記しが読めない"* ]]
 }
 
-@test "three days of lists, each passed by the gunshi, then on removes" {
+@test "the first list the gunshi passed opens the gate: observe writes it, then on removes" {
     close_gate; leftovers
     base=$TMP_CLEAN_NOW
     flag observe
-    for i in 0 1 2; do
-        export TMP_CLEAN_NOW=$(( base + i * 86400 ))
-        tool --daily
-        [ "$status" -eq 0 ]
-        mark "$BASE/logs/list_$(today).tsv"
-    done
+    tool --daily
+    [ "$status" -eq 0 ]
+    mark "$BASE/logs/list_$(today).tsv"
     all_there
-    export TMP_CLEAN_NOW=$(( base + 3 * 86400 ))
+    export TMP_CLEAN_NOW=$(( base + 86400 ))
     flag on; tool --daily
     [[ "$output" == *"mode=on eligible=4 "*"removed=4 "* ]]
     [ "$(grep -c $'\t消してよい\t消した\t' "$BASE/logs/list_$(today).tsv")" -eq 4 ]

@@ -8,9 +8,10 @@ Usage: tmp_clean.py [--observe | --daily]
   scripts/factory/schedule-daily, once a day: the same run, plus one line in runs.tsv.
 
 /tmp is outside the project, so removing there is an exception to D002. The lord allowed it (2026-12-28)
-for the four names of RULES only, older than DAYS days and in use by nobody, after the gunshi has read
-the lists of PASS_DAYS days. So the flag alone removes nothing: the gate needs the gunshi's pass marks for
-day lists of PASS_DAYS different days, and no mark of the gunshi that is not a pass.
+for the four names of RULES only, older than DAYS days and in use by nobody, after the gunshi has passed
+PASS_DAYS day list (one list: the lord's change of 2026-12-28, factory287; DAYS, the age of an entry, is
+another number and did not change). So the flag alone removes nothing: the gate needs the gunshi's pass mark
+for PASS_DAYS day list, and no mark of the gunshi that is not a pass.
   mark = queue/reports/tmp_clean_pass_<any>.yaml
       list: logs/tmp_clean/list_<YYYY-MM-DD>.tsv
       sha256: <sha256 of that list file>
@@ -75,7 +76,7 @@ WHAT = {
     "node-cache": "node-compile-cache(Node が作り直す cache)",
     "bun-lib": ".<16桁>-<8桁>.so(Bun の道具が起動で書き出す部品)",
 }
-PASS_DAYS = 3           # days of lists the gunshi must have passed before anything is removed
+PASS_DAYS = 1           # day lists the gunshi must have passed before anything is removed
 KEEP_LISTS = 3          # day lists that are kept (besides the ones a mark names)
 MARKS = os.path.join("queue", "reports", "tmp_clean_pass*.yaml")
 LIST_NAME = re.compile(r"list_([0-9]{4}-[0-9]{2}-[0-9]{2})\.tsv\Z")
@@ -455,7 +456,7 @@ def run(repo, root, seams, seam, mode, log_dir):
         blind, held, mounts = "%s: %s" % (type(e).__name__, e), (set(), []), []
 
     days, blocked, named = read_marks(repo, log_dir)
-    gate = "合格の記し %d/%d 日分" % (min(len(days), PASS_DAYS), PASS_DAYS)
+    gate = "合格の記し %d/%d 回分" % (min(len(days), PASS_DAYS), PASS_DAYS)
     if blocked:
         gate += "・" + blocked
     removing = mode == "on" and not blocked and len(days) >= PASS_DAYS
