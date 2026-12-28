@@ -315,7 +315,17 @@ mark() { # $1=file の刻 $2..=行
     red
     [[ "$output" == *"compact.FAILED"* ]]
     daily
-    block | grep -q '手が要る: .*compact.FAILED'
+    block | grep -qF '手が要る: 仮想ディスクの詰め直しが失敗した印が在る(C:\WSL\compact.FAILED)'
+}
+
+@test "boot, red: who to tell is said once, at the end of the line, and only there" {
+    : > "$W/WSL/compact.FAILED"
+    cfree 149.9
+    boot
+    [[ "$output" == *'C: の空きが 149.9GB(知らせの線 150GB より下)(この行を将軍に伝えてください)'$'\033[0m' ]]
+    [ "$(grep -o 'この行を将軍に伝えてください' <<< "$output" | wc -l)" -eq 1 ]
+    daily
+    lacks 'この行を将軍に伝えてください'
 }
 
 @test "the Windows side cannot be read: it says so, without red and without silence" {
@@ -329,7 +339,7 @@ mark() { # $1=file の刻 $2..=行
     not_red
     daily
     block | grep -q '^> - C: の空きは読めない$'
-    block | grep -q '縮めが失敗した印の有無も分からない'
+    block | grep -q '詰め直しが失敗した印の有無も分からない'
     block | grep -q '^> - Ubuntu の仮想ディスクの大きさは読めない$'
 }
 
@@ -347,7 +357,7 @@ mark() { # $1=file の刻 $2..=行
     daily
     [ "$(notices)" -eq 1 ]
     [ "$(sed -n 1p "$T/notices")" = "済んだこと: C: の空きが 149.9GB まで減ったのを見つけました(知らせの線は 150GB)。" ]
-    grep -q '^頼むこと: ' "$T/notices"
+    [ "$(sed -n 2p "$T/notices")" = '頼むこと: 将軍に「C の空きを見て」と伝えてください。' ]
     grep -q '^急ぎ: .*あと約 5 日分です。$' "$T/notices"
 }
 
@@ -657,7 +667,7 @@ three_lines() {
     winlog "$(result '2026-01-20 04:12:09' fail grow)"
     compact; compact
     [ "$(notices)" -eq 1 ]
-    last_notice | grep -q '訳: 広げ戻しに失敗した'
+    last_notice | grep -q '訳: 元の大きさに戻すのに失敗した'
     at 2026-01-21
     winlog "$(result '2026-01-21 04:12:09' fail new-word)"
     compact
@@ -736,18 +746,19 @@ three_lines() {
     winlog "$(result '2026-01-20 04:00:00' fail grow)"
     boot
     red
-    [[ "$output" == *"中の / が 199GB しかない(広げ戻しが済んでいない・空き 12.5GB)"* ]]
+    [[ "$output" == *"Ubuntu の中の大きさが 199GB しかない(元の大きさに戻っていない・空き 12.5GB)"* ]]
     daily; daily
-    grep -c '中の / が 199GB のまま' "$T/notices" | grep -qx 1
+    grep -c '済んだこと: Ubuntu の中の大きさが 199GB のままで、元の大きさに戻っていないのを見つけました(' "$T/notices" | grep -qx 1
     at 2026-01-21; daily
-    grep -c '中の / が 199GB のまま' "$T/notices" | grep -qx 2
-    grep -q '空き 12.5GB・訳: 広げ戻しに失敗した' "$T/notices"
+    grep -c '済んだこと: Ubuntu の中の大きさが 199GB のままで、元の大きさに戻っていないのを見つけました(' "$T/notices" | grep -qx 2
+    grep -q '空き 12.5GB・訳: 元の大きさに戻すのに失敗した' "$T/notices"
+    grep -qFx '頼むこと: 将軍に「Ubuntu の大きさを見て」と伝えてください。' "$T/notices"
     export STORAGE_NOTICE_ROOT_GB=200
     : > "$T/notices"
     at 2026-01-22; daily
     boot
     not_red
-    lacks_in '広げ戻しが済んでいない' "$T/notices"
+    lacks_in '元の大きさに戻っていない' "$T/notices"
 }
 
 @test "given up growing back: the failure is told the first night only, the small / every day" {
@@ -758,17 +769,24 @@ three_lines() {
         compact; daily
     done
     grep -c '詰め直しの失敗を見つけました' "$T/notices" | grep -qx 1
-    grep -c '中の / が 88GB のまま' "$T/notices" | grep -qx 3
+    grep -qF '詰め直しの失敗を見つけました(訳: 元の大きさに戻す失敗が続き、自分では打たなくなった)' "$T/notices"
+    grep -c 'Ubuntu の中の大きさが 88GB のまま' "$T/notices" | grep -qx 3
     # 通った回の後にまた諦めたら、新しい事
     at 2026-01-23; winlog "$(result '2026-01-23 04:00:00' ok done)"; compact
     at 2026-01-24; winlog "$(result '2026-01-24 04:00:00' fail grow-stopped)"; compact
     grep -c '詰め直しの失敗を見つけました' "$T/notices" | grep -qx 2
 }
 
+@test "reason=shrink-check: told in the words of the repack" {
+    winlog "$(result '2026-01-20 04:00:00' fail shrink-check)"
+    compact
+    last_notice | grep -qF '詰め直しの失敗を見つけました(訳: 詰め直しの前の検査で止まった)'
+}
+
 @test "reason=shrink: the stage is told only as far as the stage fields say" {
     local d=20 fields want
-    for fields in 'stage1=- stage2=-|縮めの途中で失敗した' 'stage1=105 stage2=93|広げ戻しの途中で失敗した' \
-                  'stage1=80 stage2=-|縮めか広げ戻しの途中で失敗した' '|縮めか広げ戻しの途中で失敗した'; do
+    for fields in 'stage1=- stage2=-|詰め直しの、小さくする途中で失敗した' 'stage1=105 stage2=93|詰め直しの、元の大きさに戻す途中で失敗した' \
+                  'stage1=80 stage2=-|詰め直しの途中で失敗した' '|詰め直しの途中で失敗した'; do
         want="${fields#*|}"; fields="${fields%|*}"
         at 2026-01-$d
         mkdir -p "$S"; : > "$S/compact_failed.sent"   # 同じ訳は続けて送らないので、1 件ごとに控えを空にする
@@ -827,7 +845,7 @@ three_lines() {
     mkdir -p "$W/WSL/shrinktest"; : > "$W/WSL/shrinktest/ext4.vhdx"
     at 2026-01-21; winlog "$(result '2026-01-21 04:00:00' fail selftest)"; compact
     three_lines
-    last_notice | grep -qF '1 行(C:\WSL\lord_sheet.md の「試しが不合格と出た時」の行)を打っていただきます。今は打たなくてよいです。'
+    last_notice | grep -qF '打っていただく行があります(C:\WSL\lord_sheet.md の「試しが不合格と出た時」)。今は打たなくてよいです。'
     # 控えから戻す確かめの写しだけが残った形も、残り
     mv "$W/WSL/shrinktest/ext4.vhdx" "$W/WSL/shrinktest/ext4.vhdx.before"
     : > "$S/compact_failed.sent"

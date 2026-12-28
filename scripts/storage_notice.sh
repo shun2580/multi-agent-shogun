@@ -266,9 +266,9 @@ collect_disks() {
   elif [ -d "$WIN" ]; then C_FREE="$(df_field "$WIN" 4)"; fi
   num "$C_FREE" || C_FREE=""
   if [ -d "$WIN/WSL" ] && [ -r "$WIN/WSL" ]; then
-    [ -e "$WIN/WSL/compact.FAILED" ] && HANDS+=("仮想ディスクの縮めが失敗した印が在る(C:\\WSL\\compact.FAILED)")
+    [ -e "$WIN/WSL/compact.FAILED" ] && HANDS+=("仮想ディスクの詰め直しが失敗した印が在る(C:\\WSL\\compact.FAILED)")
   else
-    INFO+=("C:\\WSL が読めない(縮めが失敗した印の有無も分からない)")
+    INFO+=("C:\\WSL が読めない(詰め直しが失敗した印の有無も分からない)")
   fi
   lu="$(last_compact wsl)"; ld="$(last_compact docker)"
   LAST_UBUNTU="$lu"
@@ -277,7 +277,7 @@ collect_disks() {
   judge_docker "$d" "$ld" "$sd"
   read_root
   if [ -n "$ROOT_GB" ] && [ "$ROOT_GB" -lt "$ROOT_LOW_GB" ]; then
-    HANDS+=("中の / が ${ROOT_GB}GB しかない(広げ戻しが済んでいない・空き $(gbs "$ROOT_FREE"))")
+    HANDS+=("Ubuntu の中の大きさが ${ROOT_GB}GB しかない(元の大きさに戻っていない・空き $(gbs "$ROOT_FREE"))")
   fi
   SUMMARY+=" / C: の空き $(gbs "$C_FREE")"
   if [ -z "$C_FREE" ]; then
@@ -441,10 +441,10 @@ reason_text() {
     no-target) printf '詰め直しの目安が出せず詰め直していない' ;;
     disk-busy) printf 'ディスクが時間内に空かず、途中でやめた' ;;
     backup) printf '控えに失敗した' ;;
-    shrink) printf '縮めか広げ戻しの途中で失敗した' ;;
-    shrink-check) printf '縮めの前の検査で止まった' ;;
-    grow) printf '広げ戻しに失敗した' ;;
-    grow-stopped) printf '広げ戻しの失敗が続き、自分では打たなくなった' ;;
+    shrink) printf '詰め直しの途中で失敗した' ;;
+    shrink-check) printf '詰め直しの前の検査で止まった' ;;
+    grow) printf '元の大きさに戻すのに失敗した' ;;
+    grow-stopped) printf '元の大きさに戻す失敗が続き、自分では打たなくなった' ;;
     compact) printf '最後の詰めに失敗した' ;;
     check) printf '起こした後の確かめに落ちた' ;;
     error) printf '本体の失敗' ;;
@@ -456,8 +456,8 @@ line_reason() {
   local r
   r="$(result_field "$1" reason)"
   case "$r:$(result_field "$1" stage1):$(result_field "$1" stage2)" in
-    shrink:-:*) printf '縮めの途中で失敗した' ;;
-    shrink:[0-9]*:[0-9]*) printf '広げ戻しの途中で失敗した' ;;
+    shrink:-:*) printf '詰め直しの、小さくする途中で失敗した' ;;
+    shrink:[0-9]*:[0-9]*) printf '詰め直しの、元の大きさに戻す途中で失敗した' ;;
     *) reason_text "$r" ;;
   esac
 }
@@ -503,7 +503,7 @@ compact_notices() {
     # 通らなかった試しの残りは道具が消さない。次に試す前の 1 行を先に知らせる
     local ask=""
     if [ "$linekey" = fail:selftest:left ]; then
-      ask="試しの残りが在るので、陣が直した後、もう 1 度試す前に 1 行(C:\\WSL\\lord_sheet.md の「試しが不合格と出た時」の行)を打っていただきます。今は打たなくてよいです。"
+      ask="試しの残りが在るので、陣が直した後、もう 1 度試す前に打っていただく行があります(C:\\WSL\\lord_sheet.md の「試しが不合格と出た時」)。今は打たなくてよいです。"
     fi
     text="$(printf '済んだこと: 仮想ディスクの詰め直しの失敗を見つけました(訳: %s)。\n頼むこと: 将軍に「詰め直しの失敗を見て」と伝えてください。%s\n急ぎ: 今日のうちに見てください。' "$why" "$ask")"
     # 同じ日の書き足し (起こしの失敗の後に本体が 1 行足す等) は、同じ 1 件として送らない
@@ -554,7 +554,7 @@ if [ "$mode" = boot ]; then
   if [ "${#HANDS[@]}" -gt 0 ]; then
     joined="${HANDS[0]}"
     for h in "${HANDS[@]:1}"; do joined+=" / $h"; done
-    printf '\033[1;31m⚠ 手が要る: %s\033[0m\n' "$joined"
+    printf '\033[1;31m⚠ 手が要る: %s(この行を将軍に伝えてください)\033[0m\n' "$joined"
   fi
   exit 0
 fi
@@ -630,7 +630,7 @@ notice_line ntfy_repack_stuck.date "$stuck" "$text"
 if [ -n "$ROOT_GB" ]; then
   if [ "$ROOT_GB" -lt "$ROOT_LOW_GB" ]; then
     if [ "$(cat "$STATE/ntfy_root_low.date" 2>/dev/null)" != "$TODAY" ]; then
-      text="$(printf '済んだこと: 中の / が %sGB のままで、広げ戻しが済んでいないのを見つけました(空き %s・訳: %s)。\n頼むこと: 将軍に「広げ戻しを見て」と伝えてください。\n急ぎ: あります。空きが無くなると陣が止まります。' \
+      text="$(printf '済んだこと: Ubuntu の中の大きさが %sGB のままで、元の大きさに戻っていないのを見つけました(空き %s・訳: %s)。\n頼むこと: 将軍に「Ubuntu の大きさを見て」と伝えてください。\n急ぎ: あります。空きが無くなると陣が止まります。' \
         "$ROOT_GB" "$(gbs "$ROOT_FREE")" "$(last_reason 記録が無い)")"
       if send_ntfy "$text"; then printf '%s\n' "$TODAY" > "$STATE/ntfy_root_low.date"
       else log "notice could not be sent (root low)"; fi
@@ -645,7 +645,7 @@ if [ -n "$C_FREE" ]; then
   c_low=0
   if [ "$C_FREE" -lt $(( C_LINE_GB * 1073741824 )) ]; then
     c_low=1
-    text="$(printf '済んだこと: C: の空きが %sGB まで減ったのを見つけました(知らせの線は %sGB)。\n頼むこと: 仮想ディスクの縮めか、C: の要らない物の片づけをお願いします。\n急ぎ: 忙しかった週の増え方(1 日 %sGB)なら、あと約 %s 日分です。' \
+    text="$(printf '済んだこと: C: の空きが %sGB まで減ったのを見つけました(知らせの線は %sGB)。\n頼むこと: 将軍に「C の空きを見て」と伝えてください。\n急ぎ: 忙しかった週の増え方(1 日 %sGB)なら、あと約 %s 日分です。' \
       "$(gb "$C_FREE")" "$C_LINE_GB" "$GB_PER_DAY" "$(awk -v f="$(gb "$C_FREE")" -v p="$GB_PER_DAY" 'BEGIN { printf "%d", f / p }')")"
   fi
 fi
