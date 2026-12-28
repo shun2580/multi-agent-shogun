@@ -697,7 +697,7 @@ git diff --exit-code instructions/generated/
 
 > **本陣（multi-agent-shogun）の main への push は陣が行う**（殿の決め 2026-12-03・守りを
 > 緩める変更）。家老が cmd を閉じる時、軍師の QC が全て PASS の後に
-> `bash scripts/self_push.sh --cmd=<id> --purpose="<日本語の目的 1 行>" [--lord-decision="<殿の決め>"]`
+> `bash scripts/self_push.sh --cmd=<id> --purpose="<日本語の目的 1 行>" [--lord-decision="<殿の決め>"] --expect-tip=<照らした tip の sha>`
 > を呼ぶ（GitHub App の身元・fast-forward のみ・push ごとに ntfy の 1 通を殿へ: 反映した cmd と
 > 目的・守りの file に当たる時の ⚠ と殿の決め・GitHub の比べの頁の URL）。
 > 手順は `docs/factory/self-push.md`。
@@ -706,7 +706,10 @@ git diff --exit-code instructions/generated/
 > 登録簿（`config/projects.yaml`）で `factory: true` の repo。押してよいのは案Q の形だけ:
 > worktree の ctr の枝を、登録簿の HTTPS へ、App の身元で（1 回の呼びに
 > `git [-C <worktree>] push [-u] origin ctr-<N>-<名>` の 1 文）。押すのは家老が配る足軽。
-> `.github/workflows/` を変える枝は App に Workflows の権限が無いゆえ、今後も殿の push。
+> `.github/workflows/` を変える枝は、発行の script の `workflows` の頼みが据わって
+> `setup-key-boundary.sh --check` が PASS の後は同じ案Q の形で押してよい。据わる前は押さぬ。
+> 拒まれたら別の道で押さず上げる。この枝の PR は code owner の承認までマージできぬ
+> （殿の決め 2026-12-07 factory89 ①）。
 >
 > **それ以外は変わらない。** 他の repo の push・公開と、force・main への push（上の本陣の形を
 > 除く）は、殿が手元の端末で殿の鍵（パスフレーズ付き）で行う。
@@ -763,6 +766,8 @@ queue/reports/ashigaru{YOUR_NUMBER}_report.yaml  ← Write only this
 > CLAUDE.md の D001・D002・D004 ほかの禁止はそのまま有効で、本節はそれを緩めない。止まったら同じ形を繰り返さず、書き方を直して別の呼びで続けよ。
 > 例の出典は会話の記録(`~/.claude/projects/` の下の、この repo の会話の記録(jsonl)の頭 8 字と、呼び・結果の行)。
 
+**足軽は別**: 足軽の席では rm を打たぬ(守り `scripts/pretooluse_ashigaru_rm_guard.sh`。消したい物は名を報告に書く)。
+
 1. **rm の目標は相対路か、同じ呼びの頭で代入した固定の路を `"$W"` で。変数+glob は `"${L:?}"/*.log` の形。**
    - 止まった形: `rm -f $L/*.log`(引用符なしの変数+glob。足軽2・11:02・`8c99e2ad` 呼び 262)。literal の絶対路 `rm -rf /home/…` は deny が即拒む(足軽5・00:58・`e9da7e68` 呼び 395)。
    - 通った形: `W=.work/subtask_314_T4b2/mut && rm -rf -- "$W"`(同じ呼びの頭で相対路を代入・`05c7eb95` 呼び 328)。`"${L:?}"/*.log` の形は **実例なし(検査の案)**。検査の字が示した直し方で、実機で通した記録は無い。
@@ -781,6 +786,41 @@ queue/reports/ashigaru{YOUR_NUMBER}_report.yaml  ← Write only this
 6. **生死の確かめは `ps -p PID`。**
    - 止まった形: `while kill -0 90309 2>/dev/null; do sleep 10; done`(`Bash(kill *)` の deny・足軽2・01:20・`b18228a2` 呼び 71。どの規則かは字の上の推定)。
    - 通った形: **実例なし(検査の案)**。`kill` の字を含まぬので deny に合わぬはずだが、実機では試していない。D006 の禁止(kill 本体)は動かさない。
+
+### rm の番兵(cmd_446)
+
+作業木の外への再帰の rm は、PreToolUse の番兵(`scripts/pretooluse_rm_guard.sh`・旗 `features.rm_guard_mode`=off|observe|enforce)が止める。2026-12-14 から enforce(作業木の外への再帰の rm を拒む)である。旗を observe に戻した間は拒まず `logs/rm_guard.log` に WOULD-DENY を記すだけになる。番兵は事故止めで境界ではない(script の中の rm・`find -delete` 等は見えぬ)。禁(D001・D002・D004)は変わらぬ。一時の物は作業木の中の `.work/` の下へ置け。
+harness の scratchpad など作業木の外の一時の置き場は、片付けに rm -r を打たぬ(番兵が拒む)。一時の物は初めから作業木の中の `.work/` の下へ置け。
+
+### D002 の例外(殿の決め 2026-12-18・worktree の外しだけ)
+
+> 陣が git worktree を外してよいのは、(i) `~/worktrees` の下にあり、(ii) 製品の clone の `git worktree list` に登録され、(iii) `scripts/factory/worktree.sh remove` を通す、の 3 つを全て満たす時だけ。`rm -rf` と `git worktree remove --force` は使わぬ。例外はこの 3 つの条件の内だけで、他の D002 の禁は変わらぬ。
+
+### D002 の例外(殿の決め 2026-12-27・今回の片づけ cmd_540 の間だけ・本陣の `.work` の中の worktree の外し)
+
+> 今回の片づけ(cmd_540)の間だけ、陣は本陣の `.work` の中の git worktree を外してよい。条件は次の全部: (i) 一覧 `queue/reports/cmd540_worktree_list.tsv` に路の名が在る、(ii) 未コミットの変更が無い、(iii) HEAD のコミットが branch か tag から届く、(iv) git に無視された証拠らしい file が無い、(v) `git worktree remove` を `--force` なしで使う。git が断った物と、条件が 1 つでも外れる物は、残して名を挙げる。`rm -rf` では外さぬ。片づけが終わったら、この項に「閉じた」の行を足す。その行が在れば、この例外は効かぬ。ほかの D002 の禁は変わらぬ。
+
+閉じた(2026-12-28): cmd_540 の片づけは 2026-12-27 に全部済み、軍師の後の点検も PASS(`queue/reports/gunshi_report_qc_540ar_after.yaml`)。この項の例外はもう効かぬ。上の字は記録として残す。
+
+### D002 の例外(殿の決め 2026-12-27・仮想ディスクの縮めと D の控え cmd_541)
+
+> 管理者の権で動く縮めの script(`scripts/windows/compact-wsl.ps1`)は、`D:\WslCompactBackup` の直下の、この道具が付ける名の形に合う控えの file だけを消してよい。消してよいのは次の 2 つだけ: (a) 古い控え= 起こして確かめが通った時だけ、ディスクごとに新しい 1 つを残して消す。(b) 途中で切れた控え= 次の走りの始めに消す。D ドライブの下は作業場所の外を消さない決まりの、この置き場だけの例外でもある。陣の見張りと起こし直しの script(`scripts/wsl_state.sh`・`scripts/wsl_resume.sh`)は、`C:\WSL` の `wsl-state.txt`・`resume.txt`・`compact.FAILED` の 3 つの file へ書いてよい。陣の席が手で D や C の物を消す・書く事は今までどおり禁。ほかの D002 と WSL2 の守りは変わらぬ。
+
+### D002 の例外(殿の決め 2026-12-28・終わった作業の写し・/tmp の残り・会話の記録の D への写し cmd_541)
+
+> 許すのは次の 3 つだけで、ここに書いた範囲に限る。消すのは道具だけで、席が手で打つ消しは今までどおり禁。
+>
+> (a) 終わった作業の写し: 対象は本陣の `.work` の中の git の写し。未 commit の変更・未 push・stash・remote なしを、残す理由にしない(在っても消してよい)。消す条件は次の全部: (い) その作業が終わり、点検に合格している (ろ) 完成品が main に入っているか、不採用と記録されている (は) 24 時間変わっておらず、使っているプロセスも、中身を借りている写しも無い。(ろ) は写しごとでなく作業ごとに判じる。閉じた cmd は、main に入れる前の完成品が残っていないと確かめたら、その写しをまとめて対象にする。cmd が開いていても、終わった task の分は消す。行き先(main・不採用)を記録か main の中身で確かめられない写しは残す。今後は作業を終える時に、成果の行き先(main・不採用・これから入れる)を必ず記録する。残す物: 作業中の写し / main に入れる前の完成品 / 残す印の在る物 / 作り直せない Docker イメージの唯一の元になる物。報告書が証拠として指す file は、別に移してから写しを消す。資格情報らしい名の file は、中を読まず、移さず、写しごと消してよい。判じられない写しは残し、数・容量・訳を報告する。最初の 3 回は、軍師が一覧を読んで合格にしてから消す。その後も、1 回の量がふだんより大きく増えたら、消さずに止めて知らせる。前の決まり「未 commit・未 push の写しは残す」は、この範囲に限り上書きする。
+>
+> (a の足し・殿の決め 2026-12-28・factory284・守りを緩める向き) 調べや点検だけに使った写し: 作業が終わって点検に合格していれば、「main に入ったか不採用」の条件((a) の (ろ))なしで消してよい。点検の担当(軍師)の写しは、点検した相手の作業が終わり、判定の報告が出ていれば対象にする。写しの中にだけ在る直しの案は、消す前に patch か報告に移す。報告書が証拠として指す file の扱い・24 時間の待ち・使用中の確認・最初の 3 回の確認は、(a) のまま。調べや点検だけに使ったと記録で確かめられない写しは残す。今後は作業を終える時に、成果の行き先を「成果なし(調べ・点検だけ)」とも記録できるようにする。
+>
+> (b) `/tmp` の残り: `/tmp` の直下の `bats-run-*`・`go-build*`・`node-compile-cache`・`.<16桁>-<8桁>.so` の 4 つの名(紙 `queue/reports/cmd541_tmp_clean.md` の「消す」)で、3 日より古く、使っていない物だけ。消すのは道具だけ。3 日分の一覧を軍師が読み、消してはいけない物が無ければ、伺いなしで on にしてよい。在れば止めて殿に伺う。
+>
+> (c) 会話の記録の D への毎日の写し: 道具 `session_archive.py` が `D:\archive\claude-projects` の下へ書く事だけ。D ドライブの作業場所の外に触れない決まりの、この置き場への書きだけの例外でもある。元の記録は上書きしない・消さない。D の物は消さない。
+>
+> 変わらないもの: `rm -rf` の広い禁・`git worktree remove --force` の禁・ほかの D002 と WSL2 の守り。登録の在る worktree を git が断ったら、残して数と訳を報告し、要るなら殿に伺う。今夜(2026-12-28 の夜)の紙(`queue/reports/cmd541_tonight.md`)と `scripts/windows` の 2 本は替えない(殿の決め factory281 の 6)。
+
+Docker の消し(殿の決め 2026-12-28・factory283・cmd_541)は道具だけ・名指しだけで、`docs/factory-design.md` の「作業で作ったコンテナ・volume・イメージと build cache の片づけ」の項の範囲だけ。`docker system prune`・`docker volume prune`・`docker image prune -a` は使わない(build cache だけは、7 日使っていない物と 5GB を超えた分という条件を付けた `builder prune` を使ってよい)。
 
 # Codex CLI Tools
 
