@@ -1082,12 +1082,14 @@ daily_drop_young() {
 # 状態の刻 (ctime) は dir と link 1 本の file だけ見る: 写し同士は .git/objects を hardlink で分け合い、
 # この道具が片方を消すと、残る側の file の ctime が動くため (残りが 1 本になる時も在るゆえ .git/objects の file は見ぬ。
 # object が増えれば dir の刻が動く)
+# 同じ理由で、.git/objects の中の link が 2 本以上の file は、更新の刻も状態の刻も見ぬ: 本陣で commit などをすると git が
+# 共有の pack の更新の刻を新しくし、何も変えていない写しが毎日「変わった」と読まれる。link が 1 本の file と dir は見る
 # 更新の刻が今より先の file は、更新の刻では変わったと読まぬ (2033 年の file がいつまでも残る)。状態の刻が見始めより後なら
 # 変わったと読み、これには link の数と objects の外しを掛けぬ (迷えば残す側)。状態の刻も今より先ならこの式で残る
 moved_expr() { # 変わりの見の find の式を EXPR に入れる。[今の刻 (--finished の 24 時間の見が渡す)]
   local now
   now="${1:-$(date +%s.%N)}"
-  EXPR=( \( \( -newermt "@$START_AT" ! -newermt "@$now" \) -o \( -newermt "@$now" -newerct "@$START_AT" \) -o \( \( -type d -o \( -links 1 ! -path '*/.git/objects/*' \) \) -newerct "@$START_AT" \) \) )
+  EXPR=( ! \( -type f -links +1 -path '*/.git/objects/*' \) \( \( -newermt "@$START_AT" ! -newermt "@$now" \) -o \( -newermt "@$now" -newerct "@$START_AT" \) -o \( \( -type d -o \( -links 1 ! -path '*/.git/objects/*' \) \) -newerct "@$START_AT" \) \) )
 }
 moved_since_start() { # 路 [今の刻]
   local hit rc

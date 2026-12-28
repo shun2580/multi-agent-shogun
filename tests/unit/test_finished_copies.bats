@@ -222,6 +222,19 @@ sleep_until_next_second() { local s; s=$(date +%s); while [ "$(date +%s)" = "$s"
   has "cmd${N}_ashigaru2/tree"
 }
 
+@test "the 24 hours do not count the time of a pack shared by hardlink" {
+  finished ashigaru1
+  local c="$W/cmd${N}_ashigaru1/tree" o
+  o=$(find "$c/.git/objects" -type f -print -quit)
+  ln "$o" "$BATS_TEST_TMPDIR/shared_object"
+  list_and_approve
+  touch -d '+47 hours' "$BATS_TEST_TMPDIR/shared_object"
+  run gc --apply
+  [ "$status" -eq 0 ]
+  ! has "cmd${N}_ashigaru1/tree" || false
+  log_line "cmd${N}_ashigaru1/tree" | grep -q '消した'
+}
+
 @test "a copy a process stands in stays" {
   finished ashigaru1
   list_and_approve

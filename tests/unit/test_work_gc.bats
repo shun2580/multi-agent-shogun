@@ -1440,6 +1440,95 @@ overwrite_keeping_mtime() {
   kept_changed
 }
 
+# --- 本陣と共有する pack の刻 (cmd_541) --------------------------------------
+# 外に残る repo と objects を hardlink で分け合う clone。中の pack と loose object は link が 2 本
+shared_clone() { # $1=.work の中の路
+  SHARED="$BATS_TEST_TMPDIR/shared"
+  mkclone shared_seed
+  git -C "$W/shared_seed" gc -q
+  echo loose | git -C "$W/shared_seed" hash-object -w --stdin >/dev/null
+  mv "$W/shared_seed" "$SHARED"
+  mkdir -p "$W/${1%/*}"
+  git clone -q "$SHARED" "$W/$1"
+  git -C "$W/$1" remote set-url origin https://github.com/x/y.git
+  PACK=$(find "$W/$1/.git/objects/pack" -name '*.pack' -print -quit)
+  [ -n "$PACK" ] && [ "$(stat -c %h "$PACK")" -ge 2 ]
+}
+gone_unchanged() { [ ! -e "$W/$1" ] && ! kept_changed; }
+
+@test "30a) --cmd: 走査の間に共有の pack の更新の刻だけが新しくなった写しは消える" {
+  shared_clone cmd5_ashigaru1/repo; mkclosed 5
+  scan_hook "find '$SHARED/.git/objects' -type f -exec touch {} +"
+  PATH="$BATS_TEST_TMPDIR/bin:$PATH" run bash "$GC" --apply --cmd 5
+  [ "$status" -eq 0 ]
+  gone_unchanged cmd5_ashigaru1/repo
+}
+
+@test "30b) --apply: 共有の pack の更新の刻だけが今より先でも、写しは消える" {
+  shared_clone old1/repo; age "$W/old1" '30 days ago'
+  scan_hook "find '$SHARED/.git/objects' -type f -exec touch -d '+1 hour' {} +"
+  PATH="$BATS_TEST_TMPDIR/bin:$PATH" run bash "$GC" --apply
+  [ "$status" -eq 0 ]
+  gone_unchanged old1/repo
+}
+
+@test "30c) --cmd: 走査の間に loose object が足された写しは残る" {
+  shared_clone cmd5_ashigaru1/repo; mkclosed 5
+  scan_hook "echo late | git -C '$W/cmd5_ashigaru1/repo' hash-object -w --stdin >/dev/null"
+  PATH="$BATS_TEST_TMPDIR/bin:$PATH" run bash "$GC" --apply --cmd 5
+  [ -d "$W/cmd5_ashigaru1/repo/.git" ]
+  kept_changed
+}
+
+@test "30d) --cmd: 走査の間に hardlink で pack の dir へ足された file が在れば残る (dir の刻で見る)" {
+  shared_clone cmd5_ashigaru1/repo; mkclosed 5
+  echo x >"$BATS_TEST_TMPDIR/outer_pack"
+  touch -d '10 days ago' "$BATS_TEST_TMPDIR/outer_pack"
+  scan_hook "ln '$BATS_TEST_TMPDIR/outer_pack' '$W/cmd5_ashigaru1/repo/.git/objects/pack/added.keep'"
+  PATH="$BATS_TEST_TMPDIR/bin:$PATH" run bash "$GC" --apply --cmd 5
+  [ -f "$W/cmd5_ashigaru1/repo/.git/objects/pack/added.keep" ]
+  kept_changed
+}
+
+@test "30e) --cmd: 走査の間に ref だけが動いた写しは残る" {
+  shared_clone cmd5_ashigaru1/repo; mkclosed 5
+  scan_hook "git -C '$W/cmd5_ashigaru1/repo' update-ref refs/heads/moved HEAD"
+  PATH="$BATS_TEST_TMPDIR/bin:$PATH" run bash "$GC" --apply --cmd 5
+  git -C "$W/cmd5_ashigaru1/repo" rev-parse -q --verify refs/heads/moved
+  kept_changed
+}
+
+@test "30f) --cmd: 走査の間に作業木の file が変わった写しは、共有の pack が在っても残る" {
+  shared_clone cmd5_ashigaru1/repo; mkclosed 5
+  scan_hook "echo unsaved >>'$W/cmd5_ashigaru1/repo/a.txt'"
+  PATH="$BATS_TEST_TMPDIR/bin:$PATH" run bash "$GC" --apply --cmd 5
+  grep -qx unsaved "$W/cmd5_ashigaru1/repo/a.txt"
+  kept_changed
+}
+
+@test "30g) --cmd: .git/objects の中でも link が 1 本の file の更新の刻が動いたら残る" {
+  shared_clone cmd5_ashigaru1/repo; mkclosed 5
+  local own="$W/cmd5_ashigaru1/repo/.git/objects/info/own"
+  echo v1 >"$own"
+  [ "$(stat -c %h "$own")" -eq 1 ]
+  scan_hook "touch '$own'"
+  PATH="$BATS_TEST_TMPDIR/bin:$PATH" run bash "$GC" --apply --cmd 5
+  [ -f "$own" ]
+  kept_changed
+}
+
+@test "30h) --cmd: .git の外の objects という名の dir の、link が 2 本の file を書き換えた写しは残る" {
+  mkdir -p "$W/cmd5_ashigaru1/tmp/objects"
+  echo old >"$W/cmd5_ashigaru1/tmp/objects/result.txt"
+  ln "$W/cmd5_ashigaru1/tmp/objects/result.txt" "$BATS_TEST_TMPDIR/other_link"
+  mkclone cmd5_ashigaru1/repo
+  mkclosed 5
+  scan_hook "echo unsaved >>'$W/cmd5_ashigaru1/tmp/objects/result.txt'"
+  PATH="$BATS_TEST_TMPDIR/bin:$PATH" run bash "$GC" --apply --cmd 5
+  grep -qx unsaved "$W/cmd5_ashigaru1/tmp/objects/result.txt"
+  kept_changed
+}
+
 kept_mark() { grep -q '_keep の印が在る' "$(latest_tsv)"; }
 kept_task() { grep -q '進行中(assigned / in_progress)の task の本文に名が出る' "$(latest_tsv)"; }
 # 走査の間に assigned の task を置く: $1=本文に挙げる置き場の名
