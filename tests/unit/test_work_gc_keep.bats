@@ -615,10 +615,17 @@ sweep_scan() { PATH="$BATS_TEST_TMPDIR/bin:$PATH" sweep; }
 
 @test "k32) one time limit covers all the walks" {
   clone "$T/clean"
-  scan_find 'sleep 2; exec "$real" "$gone" "$@"'
-  WORK_GC_SCAN_TIMEOUT=3 sweep_scan
+  # the first walk takes 2 seconds and comes back with a path gone; the second never ends by itself.
+  # The limit leaves a busy machine room in the first walk, and the seconds each walk is given are written down
+  scan_find '[ "$n" -ne 1 ] || { sleep 2; exec "$real" "$gone" "$@"; }; exec sleep 60'
+  printf '#!/bin/bash\ncase "$*" in *info/alternates*) echo "$1" >>"%s" ;; esac\nexec "%s" "$@"\n' \
+    "$BATS_TEST_TMPDIR/limits" "$(type -P timeout)" >"$BATS_TEST_TMPDIR/bin/timeout"
+  chmod +x "$BATS_TEST_TMPDIR/bin/timeout"
+  WORK_GC_SCAN_TIMEOUT=10 sweep_scan
   [ "$status" -eq 0 ]
   passes 2
   [ -f "$T/clean/a.txt" ]
-  kept_for "$T/clean" '借り手を数え切れぬ(時間切れ 3 秒)'
+  kept_for "$T/clean" '借り手を数え切れぬ(時間切れ 10 秒)'
+  [ "$(sed -n 1p "$BATS_TEST_TMPDIR/limits")" -eq 10 ]
+  [ "$(sed -n 2p "$BATS_TEST_TMPDIR/limits")" -le 8 ]
 }

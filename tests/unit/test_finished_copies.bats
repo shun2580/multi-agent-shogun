@@ -235,12 +235,21 @@ sleep_until_next_second() { local s; s=$(date +%s); while [ "$(date +%s)" = "$s"
   log_line "cmd${N}_ashigaru1/tree" | grep -q '消した'
 }
 
+# a process that holds something of a place until let_go. It has no fixed life time that a busy machine could outrun
+# (it gives up by itself after 5 minutes), and the test goes on only once it is in place.
+holding() { # what the process does before it says it is there
+  ( eval "$1" && : >"$BATS_TEST_TMPDIR/held" && for _ in $(seq 1 3000); do [ ! -e "$BATS_TEST_TMPDIR/release" ] && [ -d "$BATS_TEST_TMPDIR" ] || break; sleep 0.1; done ) >/dev/null 2>&1 3>&- &
+  for _ in $(seq 1 600); do [ -e "$BATS_TEST_TMPDIR/held" ] && return 0; sleep 0.1; done
+  return 1
+}
+let_go() { : >"$BATS_TEST_TMPDIR/release"; wait; }
+
 @test "a copy a process stands in stays" {
   finished ashigaru1
   list_and_approve
-  (cd "$W/cmd${N}_ashigaru1/tree" && exec sleep 30) 3>&- &
-  sleep 0.5
+  holding 'cd "$W/cmd${N}_ashigaru1/tree"'
   run gc --apply
+  let_go
   has "cmd${N}_ashigaru1/tree"
   log_line "cmd${N}_ashigaru1/tree" | grep -q '使っている process'
 }

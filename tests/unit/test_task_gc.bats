@@ -509,22 +509,29 @@ EOF
   grep -q '^add --path cmd'"${C1}"'_ashigaru6/linked ' "$R/ledger.log"
 }
 
+# a process that holds something of a place until let_go. It has no fixed life time that a busy machine could outrun
+# (it gives up by itself after 5 minutes), and the test goes on only once it is in place.
+holding() { # what the process does before it says it is there
+  ( eval "$1" && : >"$BATS_TEST_TMPDIR/held" && for _ in $(seq 1 3000); do [ ! -e "$BATS_TEST_TMPDIR/release" ] && [ -d "$BATS_TEST_TMPDIR" ] || break; sleep 0.1; done ) >/dev/null 2>&1 3>&- &
+  for _ in $(seq 1 600); do [ -e "$BATS_TEST_TMPDIR/held" ] && return 0; sleep 0.1; done
+  return 1
+}
+let_go() { : >"$BATS_TEST_TMPDIR/release"; wait; }
+
 @test "a process working inside the place keeps the whole place" {
   fill_place "$W"_b
-  ( cd "$W/tmp" && exec timeout 4 sleep 4 ) >/dev/null 2>&1 3>&- &
-  sleep 0.5
+  holding 'cd "$W/tmp"'
   pass_qc
-  wait    # the next test must not see this process
+  let_go    # the next test must not see this process
   intact "$W"
   gone "$W"_b
   grep -q '^add --path cmd'"${C1}"'_ashigaru6 .*--reason 開いている process' "$R/ledger.log"
 }
 
 @test "a process holding a file of the place open keeps it" {
-  ( exec 7<"$W/result.txt"; exec timeout 4 sleep 4 ) >/dev/null 2>&1 3>&- &
-  sleep 0.5
+  holding 'exec 7<"$W/result.txt"'
   pass_qc
-  wait
+  let_go
   intact "$W"
   grep -q '^add --path cmd'"${C1}"'_ashigaru6 .*--reason 開いている process' "$R/ledger.log"
 }
@@ -533,10 +540,13 @@ EOF
   # its own place name: the argument is matched by name, so under -j it must not look like the other tests' places
   rel="$R/.work/cmd${C1}_ashigaru6_rel"
   fill_place "$rel"
-  ( cd "$R" && exec timeout 4 bash -c 'sleep 4; :' x .work/cmd${C1}_ashigaru6_rel/run.py ) >/dev/null 2>&1 3>&- &
-  sleep 0.5
+  # the process stands in the root, not in the place: only the argument ($0 of its shell) names the place
+  ( cd "$R" && exec bash -c ': >"$1"; for _ in $(seq 1 3000); do [ -e "$2" ] && break; sleep 0.1; done' \
+    .work/cmd${C1}_ashigaru6_rel/run.py "$BATS_TEST_TMPDIR/held" "$BATS_TEST_TMPDIR/release" ) >/dev/null 2>&1 3>&- &
+  for _ in $(seq 1 600); do [ -e "$BATS_TEST_TMPDIR/held" ] && break; sleep 0.1; done
+  [ -e "$BATS_TEST_TMPDIR/held" ]
   pass_qc
-  wait
+  let_go
   intact "$rel"
   gone "$W"
   grep -q '^add --path cmd'"${C1}"'_ashigaru6_rel .*--reason 開いている process' "$R/ledger.log"

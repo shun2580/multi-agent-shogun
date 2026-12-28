@@ -144,22 +144,29 @@ tsv_line() { local t; t=$(sed -n 's/^tsv: //p' <<<"$output" | tail -n 1); grep -
   [ -d "$W/cmd${C901}_ashigaru1/wt" ]
 }
 
+# a process that holds something of a place until let_go. It has no fixed life time that a busy machine could outrun
+# (it gives up by itself after 5 minutes), and the test goes on only once it is in place.
+holding() { # what the process does before it says it is there
+  ( eval "$1" && : >"$BATS_TEST_TMPDIR/held" && for _ in $(seq 1 3000); do [ ! -e "$BATS_TEST_TMPDIR/release" ] && [ -d "$BATS_TEST_TMPDIR" ] || break; sleep 0.1; done ) >/dev/null 2>&1 3>&- &
+  for _ in $(seq 1 600); do [ -e "$BATS_TEST_TMPDIR/held" ] && return 0; sleep 0.1; done
+  return 1
+}
+let_go() { : >"$BATS_TEST_TMPDIR/release"; wait; }
+
 @test "--daily keeps a place that is the working directory of a process" {
   mkplace cmd${C901}_ashigaru1
-  ( cd "$W/cmd${C901}_ashigaru1/tmp" && exec sleep 6 ) 3>&- &
-  sleep 0.3
+  holding 'cd "$W/cmd${C901}_ashigaru1/tmp"'
   run gc --apply --daily
-  wait
+  let_go
   has_dep cmd${C901}_ashigaru1
   tsv_line cmd${C901}_ashigaru1 | grep -q 'process'
 }
 
 @test "--daily keeps a place with a file held open by a process" {
   mkplace cmd${C901}_ashigaru1
-  sleep 6 3>&- 5<"$W/cmd${C901}_ashigaru1/result.txt" &
-  sleep 0.3
+  holding 'exec 5<"$W/cmd${C901}_ashigaru1/result.txt"'
   run gc --apply --daily
-  wait
+  let_go
   has_dep cmd${C901}_ashigaru1
 }
 
@@ -185,10 +192,9 @@ EOF
 @test "--daily: an old local-scan run that a process is using stays" {
   mkplace local-scan/run.aaa$BATS_ROOT_PID
   mkplace local-scan/run.bbb$BATS_ROOT_PID
-  ( cd "$W/local-scan/run.aaa$BATS_ROOT_PID" && exec sleep 6 ) 3>&- &
-  sleep 0.3
+  holding 'cd "$W/local-scan/run.aaa$BATS_ROOT_PID"'
   run gc --apply --daily
-  wait
+  let_go
   [ -d "$W/local-scan/run.aaa$BATS_ROOT_PID" ]
   [ ! -e "$W/local-scan/run.bbb$BATS_ROOT_PID" ]
 }
