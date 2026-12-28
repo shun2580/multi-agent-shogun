@@ -543,3 +543,58 @@ ago() { echo "@$(( $(date +%s) - $1 ))"; }
     grep -q 'is alive but has not ticked for 288' "$BASE/notices"
     wait "$STANDIN" 2>/dev/null || true
 }
+
+# cmd_541: the heartbeats are written aside and renamed, and an empty one is not an arithmetic error
+@test "cmd_541: an empty heartbeat is told like a missing one, without a shell error" {
+    standin_loop 5
+    touch -d "$(ago 4000)" "$SCHEDULE_DAILY_STATE/loop.pid"
+    : > "$SCHEDULE_DAILY_STATE/heartbeat"
+    echo 2026-12-07 > "$SCHEDULE_DAILY_STATE/last_run_date"
+    SCHEDULE_DAILY_NOW="2026-12-07 08:05" run "$GUARD" --check
+    [[ "$output" != *"syntax error"* ]]
+    [ "$(notices)" = "1" ]
+    grep -q 'has not ticked for an unknown time' "$BASE/notices"
+    wait "$STANDIN" 2>/dev/null || true
+}
+
+@test "cmd_541: a heartbeat that is empty only for a moment is read again" {
+    standin_loop 5
+    touch -d "$(ago 4000)" "$SCHEDULE_DAILY_STATE/loop.pid"
+    : > "$SCHEDULE_DAILY_STATE/heartbeat"
+    echo 2026-12-07 > "$SCHEDULE_DAILY_STATE/last_run_date"
+    ( sleep 0.4; date +%s > "$SCHEDULE_DAILY_STATE/heartbeat" ) &
+    SCHEDULE_DAILY_NOW="2026-12-07 08:05" "$GUARD" --check
+    [ "$(notices)" = "0" ]
+    wait "$STANDIN" 2>/dev/null || true
+}
+
+# every "date" that writes a heartbeat after the first one takes 4 seconds
+slow_heartbeat_date() {
+    mkdir -p "$BASE/slowbin"
+    printf '#!/usr/bin/env bash\ncase "$(readlink /proc/$$/fd/1)" in */%s|*/%s.tmp) if [ -e "%s/first" ]; then : >"%s/slowed"; sleep 4; else : >"%s/first"; fi ;; esac\nexec %s "$@"\n' \
+        "$1" "$1" "$BASE" "$BASE" "$BASE" "$(command -v date)" >"$BASE/slowbin/date"
+    chmod +x "$BASE/slowbin/date"
+}
+# $1 = the heartbeat file: while the slow write is going on, the old value is still readable
+full_during_the_write() {
+    for _ in $(seq 100); do [ -e "$BASE/slowed" ] && break; sleep 0.1; done
+    [ -e "$BASE/slowed" ]
+    [ -s "$1" ]
+}
+
+@test "cmd_541: the guard's heartbeat is never seen empty while it is written" {
+    slow_heartbeat_date guard_heartbeat
+    PATH="$BASE/slowbin:$PATH" SCHEDULE_DAILY_NOW="2026-12-07 08:00" "$GUARD" --loop &
+    G1=$!
+    full_during_the_write "$SCHEDULE_DAILY_STATE/guard_heartbeat"
+    "$GUARD" --stop >/dev/null
+    wait "$G1"
+}
+
+@test "cmd_541: the time-keeper's heartbeat is never seen empty while it is written" {
+    slow_heartbeat_date heartbeat
+    PATH="$BASE/slowbin:$PATH" SCHEDULE_DAILY_NOW="2026-12-07 08:00" "$DAILY" --loop &
+    LOOP_PID=$!
+    full_during_the_write "$SCHEDULE_DAILY_STATE/heartbeat"
+    end_loop
+}

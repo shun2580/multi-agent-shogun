@@ -548,3 +548,14 @@ verdict() { # seat task_id cmd pass|fail
   [ "$(git -C "$W/cmd${C901}_ashigaru1/tmp/A" log -1 --format=%s)" = local ]
   tsv_line cmd${C901}_ashigaru1 | grep -q '見ている間に変わったか読めぬ'
 }
+
+# --- a file dated in the future -----------------------------------------------------------------
+
+@test "--daily: a file dated 2033 goes once nothing has touched it for a day, and stays before that" {
+  mkplace cmd${C901}_ashigaru1
+  touch -d '2033-05-18 12:00' "$W/cmd${C901}_ashigaru1/tmp/x/f"
+  WORK_GC_NOW=$(date +%s) run gc --apply --daily
+  [ -f "$W/cmd${C901}_ashigaru1/tmp/x/f" ]
+  WORK_GC_NOW=$(($(date +%s) + 172800)) run gc --apply --daily
+  [ ! -e "$W/cmd${C901}_ashigaru1/tmp/x" ]
+}

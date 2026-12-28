@@ -142,7 +142,13 @@ look() {
         if [ $(( $(date +%s) - started )) -lt "$CATCHUP_SEC" ]; then catching_up=1; fi
         age=""
         hb=""
-        if [ -f "$STATE/heartbeat" ]; then hb="$(cat "$STATE/heartbeat" 2>/dev/null || echo 0)"; age=$(( $(date +%s) - hb )); fi
+        if [ -f "$STATE/heartbeat" ]; then
+            # empty or not a number (a time-keeper that still writes in place, caught in the middle): read once more;
+            # still so, it is told like a missing one instead of breaking the arithmetic below
+            hb="$(cat "$STATE/heartbeat" 2>/dev/null || true)"
+            case "$hb" in ''|*[!0-9]*) sleep 1; hb="$(cat "$STATE/heartbeat" 2>/dev/null || true)" ;; esac
+            case "$hb" in ''|*[!0-9]*) hb="" ;; *) age=$(( $(date +%s) - hb )) ;; esac
+        fi
         # cmd_449 (B2): a heartbeat older than loop.pid is the previous run's: this loop has not made a cycle
         # yet (the loop writes the heartbeat first now, so this only holds for a loop of the older version).
         if [ -n "$hb" ] && [ "$hb" -lt "$started" ]; then
@@ -271,7 +277,8 @@ case "${1:---loop}" in
                 rm -f -- "$STATE/guard.pid"
                 exit 0
             fi
-            date +%s > "$STATE/guard_heartbeat"
+            # written aside and renamed: a reader never sees an empty file
+            date +%s > "$STATE/guard_heartbeat.tmp" && mv -f -- "$STATE/guard_heartbeat.tmp" "$STATE/guard_heartbeat"
             check 9>&-
             sleep "$INTERVAL"
         done

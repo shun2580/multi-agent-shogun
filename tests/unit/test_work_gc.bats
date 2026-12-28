@@ -374,7 +374,8 @@ SH
   ! grep -q "^du .*$W/young1" "$calls"
   ! grep -q "^du .*$W/young_empty" "$calls"
   [ "$(grep -c "^find $W/young1 " "$calls")" -eq 1 ]
-  grep -q "^find $W/young1 -mindepth 1 -name .git -prune -o -type f -mmin -[0-9]* -print -quit$" "$calls"
+  # cmd_541: 今より先の更新の刻は状態の刻で見る式 (呼びは 1 回のまま)
+  grep -q "^find $W/young1 -mindepth 1 -name .git -prune -o -type f ( ( ! -newermt @[0-9]* -mmin -[0-9]* ) -o ( -newermt @[0-9]* -cmin -[0-9]* ) ) -print -quit$" "$calls"
   grep -q "^$W/young1"$'\t'"-"$'\t'"残した"$'\t' "$tsv"
   grep -q "^$W/young_empty"$'\t'"-"$'\t'"残した"$'\t' "$tsv"
   [ -f "$W/young1/node_modules/x.js" ]
@@ -1522,4 +1523,109 @@ task_hook() {
   sleep 1
   run bash "$GC" --apply
   [ ! -e "$W/old_b/node_modules" ]
+}
+
+# --- 先の日付の file (cmd_541): 更新の刻が今より先の物は、状態の刻で見る ---------------
+
+# 閉じた cmd の置き場に、写し 1 つ(借り手の走査を起こす)と、先の日付の file 1 つ。
+# file は置き場の外にも link を 1 本持つ(dir や link 1 本の file の見には掛からぬ形)
+mkfuture() {
+  P="$W/cmd5_ashigaru1"
+  mkdir -p "$P/tmp/x"
+  mkclone cmd5_ashigaru1/repo
+  echo f >"$P/tmp/x/future"
+  ln "$P/tmp/x/future" "$BATS_TEST_TMPDIR/outer_link"
+  touch -d '2033-05-18 12:00' "$P/tmp/x/future"
+}
+gc_cmd5() { PATH="$BATS_TEST_TMPDIR/bin:$PATH" run bash "$GC" --apply --cmd 5; }
+
+@test "24a) --cmd: 先の日付のまま変わらぬ file は消える" {
+  mkfuture; mkclosed 5
+  gc_cmd5
+  [ "$status" -eq 0 ]
+  [ ! -e "$P/tmp/x/future" ]
+  [ ! -e "$P/repo" ]
+}
+
+@test "24b) --cmd: 走査の間に書き換えた先の日付の file は残る" {
+  mkfuture; mkclosed 5
+  scan_hook "echo more >>'$P/tmp/x/future'"
+  gc_cmd5
+  grep -qx more "$P/tmp/x/future"
+  [ -d "$P/repo" ]
+  kept_changed
+}
+
+@test "24c) --cmd: 走査の間に先の日付へ付け直した file は残る" {
+  mkfuture; mkclosed 5
+  scan_hook "touch -d '2033-06-01 12:00' '$P/tmp/x/future'"
+  gc_cmd5
+  [ -f "$P/tmp/x/future" ]
+  kept_changed
+}
+
+@test "24d) --cmd: 走査の間に名を替えて入れた先の日付の file は残る" {
+  mkfuture
+  echo in >"$BATS_TEST_TMPDIR/incoming"; touch -d '2033-05-18 12:00' "$BATS_TEST_TMPDIR/incoming"
+  mkclosed 5
+  scan_hook "mv '$BATS_TEST_TMPDIR/incoming' '$P/tmp/x/incoming'"
+  gc_cmd5
+  [ -f "$P/tmp/x/incoming" ]
+  kept_changed
+}
+
+@test "24e) --cmd: 走査の間に権だけ替えた先の日付の file は残る" {
+  mkfuture; mkclosed 5
+  scan_hook "chmod 600 '$P/tmp/x/future'"
+  gc_cmd5
+  [ -f "$P/tmp/x/future" ]
+  kept_changed
+}
+
+@test "24f) --cmd: objects の中の先の日付の file も、状態の刻が後なら残る" {
+  mkfuture
+  local obj
+  obj=$(find "$P/repo/.git/objects" -type f -print -quit)
+  touch -d '2033-05-18 12:00' "$obj"
+  mkclosed 5
+  scan_hook "chmod 600 '$obj'"
+  gc_cmd5
+  [ -f "$obj" ]
+  kept_changed
+}
+
+@test "24g) --cmd: 閉じた後に変わった先の日付の file が在れば、この口では消さぬ" {
+  mkfuture; mkclosed 5
+  sed -i "s/completed_at: .*/completed_at: '$(date -d '1 hour ago' +%Y-%m-%dT%H:%M:%S%:z)'/" "$R/queue/archive/cmds/cmd_5.yaml"
+  # 置き場の外に先に作った file を持たぬよう、先の日付の file だけが閉じた後の物になる形
+  find "$P" -type f ! -name future -exec touch -h -d '2 hours ago' {} +
+  gc_cmd5
+  [ -f "$P/tmp/x/future" ]
+  grep -q '閉じた後に中が変わった' "$(latest_tsv)"
+}
+
+@test "24h) --apply の日数の見: 先の日付のまま変わらぬ file は置き場を残さぬ" {
+  mkold old1
+  touch -d '2033-05-18 12:00' "$W/old1/node_modules/pkg/index.js"
+  run bash "$GC" --apply --days 0
+  [ "$status" -eq 0 ]
+  [ ! -e "$W/old1/node_modules" ]
+  [ -f "$W/old1/evidence.txt" ]
+}
+
+@test "24i) --apply の日数の見: 先の日付でも、状態の刻が新しければ残る" {
+  mkold old1
+  touch -d '2033-05-18 12:00' "$W/old1/node_modules/pkg/index.js"
+  run bash "$GC" --apply
+  [ -e "$W/old1/node_modules/pkg/index.js" ]
+  grep -q '新しい(中の更新' "$(latest_tsv)"
+}
+
+@test "24j) local-scan の古い run: 先の日付のまま変わらぬ file は run を残さぬ" {
+  mkdir -p "$W/local-scan/run.a"
+  echo f >"$W/local-scan/run.a/future"
+  touch -d '2033-05-18 12:00' "$W/local-scan/run.a/future"
+  run bash "$GC" --apply --days 0
+  [ "$status" -eq 0 ]
+  [ ! -e "$W/local-scan/run.a" ]
 }

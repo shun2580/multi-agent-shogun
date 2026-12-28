@@ -421,14 +421,14 @@ ran() { cat "$BASE/runs" 2>/dev/null | tr '\n' ';'; }
 
 # ---- cmd_449 (B2, B3): the time-keeper's start ----
 
-@test "cmd_449 B2: the loop writes its heartbeat BEFORE loop.pid (a FIFO in the heartbeat's place holds the loop back)" {
+@test "cmd_449 B2: the loop writes its heartbeat BEFORE loop.pid (a FIFO where the heartbeat is written holds the loop back)" {
     mkdir -p "$SCHEDULE_DAILY_STATE"
-    mkfifo "$SCHEDULE_DAILY_STATE/heartbeat"
+    mkfifo "$SCHEDULE_DAILY_STATE/heartbeat.tmp"          # cmd_541: written there, then renamed
     SCHEDULE_DAILY_NOW="2026-12-07 08:00" "$TOOL" --loop &
     LOOP1=$!
     sleep 1
     [ ! -e "$SCHEDULE_DAILY_STATE/loop.pid" ]            # still blocked on the heartbeat: loop.pid is not written yet
-    timeout 5 cat "$SCHEDULE_DAILY_STATE/heartbeat" > /dev/null
+    timeout 5 cat "$SCHEDULE_DAILY_STATE/heartbeat.tmp" > /dev/null
     sleep 1
     [ "$(cat "$SCHEDULE_DAILY_STATE/loop.pid")" = "$LOOP1" ]
     "$TOOL" --stop

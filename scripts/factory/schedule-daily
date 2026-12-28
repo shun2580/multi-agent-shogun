@@ -594,12 +594,12 @@ case "${1:---loop}" in
         # cmd_449 (B2): the heartbeat is written BEFORE loop.pid. The guard reads a heartbeat older than
         # loop.pid as "this loop has not made a cycle yet"; written the other way round, a look between the
         # two writes found the previous run's heartbeat (always old) beside a live pid and told "hung".
-        date +%s > "$STATE/heartbeat"
+        date +%s > "$STATE/heartbeat.tmp" && mv -f -- "$STATE/heartbeat.tmp" "$STATE/heartbeat"
         printf '%s\n' "$$" > "$STATE/loop.pid"
         log "loop started pid=$$ default_time=$TIME interval=${INTERVAL}s"
         while true; do
             if [ "$(cat "$STATE/stop" 2>/dev/null || true)" = "stop" ]; then log "stop file seen; loop ends"; exit 0; fi
-            date +%s > "$STATE/heartbeat"
+            date +%s > "$STATE/heartbeat.tmp" && mv -f -- "$STATE/heartbeat.tmp" "$STATE/heartbeat"
             tick
             sleep "$INTERVAL"
         done

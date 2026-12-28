@@ -254,7 +254,7 @@ elif [ "$CMD_MODE" -eq 1 ]; then
 else
   flock -n 9 || { echo "work_gc.sh: another run is in progress" >&2; FINISHED=1; exit 3; }
 fi
-START_AT=$(date +%s.%N)   # --place: 見始めた刻。これより後に変わった物が在れば、判じが古いゆえ消さぬ
+START_AT=$(date +%s.%N)   # 見始めた刻。これより後に変わった物が在れば、判じが古いゆえ消さぬ
 
 TSV="$LOG_DIR/$(date +%Y%m%d_%H%M%S).tsv"
 [ -e "$TSV" ] && TSV="$LOG_DIR/$(date +%Y%m%d_%H%M%S)_$$.tsv"
@@ -420,7 +420,8 @@ unchanged_since_close() { # dir 番号
   fi
   if [ -z "$at" ]; then CHANGED_WHY="閉じた刻(archive の completed_at)が無いか読めぬ"; return 1; fi
   if [ "$at" -gt $(($(date +%s) + CLOSE_MARGIN)) ]; then CHANGED_WHY="閉じた刻(archive の completed_at)が先の刻"; return 1; fi
-  newer=$(find "$1" -mindepth 1 -name .git -prune -o ! -type d -newermt "@$((at + CLOSE_MARGIN))" -print -quit 2>/dev/null); rc=$?
+  local now; now=$(date +%s)   # 今より先の更新の刻は数えず、状態の刻で見る
+  newer=$(find "$1" -mindepth 1 -name .git -prune -o ! -type d \( \( ! -newermt "@$now" -newermt "@$((at + CLOSE_MARGIN))" \) -o \( -newermt "@$now" -newerct "@$((at + CLOSE_MARGIN))" \) \) -print -quit 2>/dev/null); rc=$?
   if [ -n "$newer" ]; then CHANGED_WHY="閉じた後に中が変わった(completed_at より新しい file: $newer)"; return 1; fi
   if [ "$rc" -ne 0 ]; then CHANGED_WHY="閉じた後の変化を確かめられぬ($(unreadable_why "$1"))"; return 1; fi
   return 0
@@ -979,9 +980,12 @@ daily_drop_young() {
 # 状態の刻 (ctime) は dir と link 1 本の file だけ見る: 写し同士は .git/objects を hardlink で分け合い、
 # この道具が片方を消すと、残る側の file の ctime が動くため (残りが 1 本になる時も在るゆえ .git/objects の file は見ぬ。
 # object が増えれば dir の刻が動く)
+# 更新の刻が今より先の file は、更新の刻では変わったと読まぬ (2033 年の file がいつまでも残る)。状態の刻が見始めより後なら
+# 変わったと読み、これには link の数と objects の外しを掛けぬ (迷えば残す側)。状態の刻も今より先ならこの式で残る
 moved_since_start() { # 路
-  local hit rc
-  hit=$(find "$1" \( -newermt "@$START_AT" -o \( \( -type d -o \( -links 1 ! -path '*/.git/objects/*' \) \) -newerct "@$START_AT" \) \) -print -quit 2>/dev/null); rc=$?
+  local hit rc now
+  now=$(date +%s.%N)
+  hit=$(find "$1" \( \( -newermt "@$START_AT" ! -newermt "@$now" \) -o \( -newermt "@$now" -newerct "@$START_AT" \) -o \( \( -type d -o \( -links 1 ! -path '*/.git/objects/*' \) \) -newerct "@$START_AT" \) \) -print -quit 2>/dev/null); rc=$?
   [ -n "$hit" ] || [ "$rc" -ne 0 ]
 }
 
@@ -1160,12 +1164,20 @@ process_target() { # D [tmp_only] [closed] [fresh]  (D=.work 直下の dir の�
 LOCAL_SCAN_NAME="local-scan"
 
 # dir の古さ: 0=新しい(中の更新が DAYS 日以内) 1=古い 2=走査できぬ
+# 「中が $MIN 分の内に変わった」の式を RECENT に入れる。今より先の更新の刻は数えず、状態の刻で見る。
+# 残す側へ倒す時: 状態の刻も今より先 (時計が戻った。-cmin は先の刻を新しいと読む)・読めぬ (find の失敗は呼び元が残す)
+recent_expr() {
+  local now; now=$(date +%s)
+  RECENT=( \( \( ! -newermt "@$now" -mmin "-$MIN" \) -o \( -newermt "@$now" -cmin "-$MIN" \) \) )
+}
+
 tree_is_young() { # D
   local d="$1" young frc
-  young=$(find "$d" -mindepth 1 -name .git -prune -o -type f -mmin "-$MIN" -print -quit 2>/dev/null); frc=$?
+  recent_expr
+  young=$(find "$d" -mindepth 1 -name .git -prune -o -type f "${RECENT[@]}" -print -quit 2>/dev/null); frc=$?
   if [ -z "$young" ] && [ "$frc" -ne 0 ]; then return 2; fi
   if [ -z "$young" ]; then
-    if [ -z "$(find "$d" -mindepth 1 -name .git -prune -o -type f -print -quit 2>/dev/null)" ] && [ -n "$(find "$d" -maxdepth 0 -mmin "-$MIN" -print -quit 2>/dev/null)" ]; then
+    if [ -z "$(find "$d" -mindepth 1 -name .git -prune -o -type f -print -quit 2>/dev/null)" ] && [ -n "$(find "$d" -maxdepth 0 "${RECENT[@]}" -print -quit 2>/dev/null)" ]; then
       return 0
     fi
     return 1
@@ -1330,7 +1342,8 @@ young_item() { # 路
   local now="${WORK_GC_NOW:-}" ref found rc
   [[ "$now" =~ ^[0-9]+$ ]] || now=$(date +%s)
   ref=$((now - PLACE_QUIET * 60))
-  found=$(find "$1" -name .git -prune -o \( -newermt "@$ref" -o -newerct "@$ref" \) -print -quit 2>/dev/null); rc=$?
+  # 今より先の更新の刻は数えず、状態の刻で見る (状態の刻も今より先なら -newerct が新しいと読む)
+  found=$(find "$1" -name .git -prune -o \( \( -newermt "@$ref" ! -newermt "@$now" \) -o -newerct "@$ref" \) -print -quit 2>/dev/null); rc=$?
   [ -n "$found" ] || [ "$rc" -ne 0 ]
 }
 
@@ -1502,13 +1515,14 @@ while IFS= read -r -d '' entry; do
     if [ -n "$ARCHIVE_DIR" ] && { tree_is_young "$d"; [ $? -ne 1 ]; }; then fresh=1; fi
   else
     # 新しいか(中の file の更新が N 日以内)。.git の中は見ぬ(clone の pack は本陣と hardlink で共有され、git の操作で刻が変わる)
-    young=$(find "$d" -mindepth 1 -name .git -prune -o -type f -mmin "-$MIN" -print -quit 2>/dev/null); frc=$?
+    recent_expr
+    young=$(find "$d" -mindepth 1 -name .git -prune -o -type f "${RECENT[@]}" -print -quit 2>/dev/null); frc=$?
     if [ -z "$young" ] && [ "$frc" -ne 0 ]; then
       rec "$d" "$(size_of "$d")" 残した "走査できず(読めぬ所が在り、新しい file が無いと言い切れぬ・$(unreadable_why "$d"))"
       continue
     fi
     if [ -z "$young" ]; then
-      if [ -z "$(find "$d" -mindepth 1 -name .git -prune -o -type f -print -quit 2>/dev/null)" ] && [ -n "$(find "$d" -maxdepth 0 -mmin "-$MIN" -print -quit 2>/dev/null)" ]; then
+      if [ -z "$(find "$d" -mindepth 1 -name .git -prune -o -type f -print -quit 2>/dev/null)" ] && [ -n "$(find "$d" -maxdepth 0 "${RECENT[@]}" -print -quit 2>/dev/null)" ]; then
         young="dir"
       fi
     fi
