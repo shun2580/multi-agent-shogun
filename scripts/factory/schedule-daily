@@ -440,6 +440,7 @@ tick() {
     volume_alert_daily "$today" "$hm"
     image_watch_daily "$today" "$hm"
     test_duty_daily "$today" "$hm"
+    usage_daily "$today" "$hm"
     mapfile -t lines < <(product_lines)
     for line in "${lines[@]}"; do
         pid="${line%% *}"; at="${line#* }"
@@ -455,6 +456,23 @@ tick() {
         fi
         run_reader "$pid" "$at"
     done
+}
+
+# cmd_541: one usage record a day, and a paper when the disk grew by 10GB or more. Runs behind the loop (a walk takes
+# minutes). The script has its own flag (features.usage_daily, off = exits 0 at once) and removes nothing. Exit 3 =
+# another walk holds the lock: the stamp is cleared and a later tick tries again.
+usage_daily() {
+    local today="$1" hm="$2" tool="${SCHEDULE_DAILY_USAGE:-$ROOT/scripts/usage_daily.py}"
+    [ "$hm" -ge "$TARGET" ] || return 0
+    [ "$(cat "$STATE/usage_daily_date" 2>/dev/null || true)" = "$today" ] && return 0
+    [ -f "$tool" ] || return 0
+    printf '%s\n' "$today" > "$STATE/usage_daily_date"
+    (
+        rc=0
+        timeout -k 30 3600 nice -n 19 ionice -c 3 python3 -I "$tool" --settings "$SETTINGS" >> "$LOG" 2>&1 || rc=$?
+        [ "$rc" -ne 3 ] || : > "$STATE/usage_daily_date"
+        log "usage-daily finished rc=$rc"
+    ) 3>&- 8>&- 9>&- < /dev/null &
 }
 
 case "${1:---loop}" in

@@ -1,0 +1,209 @@
+#!/usr/bin/env bats
+# cmd_541: one usage record a day and a paper when the disk grew (scripts/usage_daily.py).
+# Everything runs in a made-up disk under BATS_TEST_TMPDIR; df is given by USAGE_DAILY_DF_USED. Nothing here calls rm.
+
+GB=1073741824
+
+setup() {
+    REPO="$(cd "$BATS_TEST_DIRNAME/../.." && pwd)"
+    TOP="$BATS_TEST_TMPDIR/disk"
+    HOMEDIR="$TOP/home/u"
+    R="$HOMEDIR/projects/fleet"
+    mkdir -p "$R/scripts" "$R/config" "$R/.work/cmd901_ashigaru1" "$R/.work/karo" "$HOMEDIR/.cache/go" "$HOMEDIR/.ssh" "$HOMEDIR/.config"
+    cp "$REPO/scripts/usage_daily.py" "$R/scripts/"
+    printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$1|$2|$3|$4" >> "%s/inbox.log"\nexit $(cat "%s/inbox_rc" 2>/dev/null || echo 0)\n' "$R" "$R" >"$R/scripts/inbox_write.sh"
+    printf 'features:\n  usage_daily: on\n' >"$R/config/settings.yaml"
+    head -c 100000 /dev/zero >"$R/.work/cmd901_ashigaru1/a"
+    export USAGE_DAILY_DF_USED=$((100 * GB))
+}
+
+gc() { python3 -I "$R/scripts/usage_daily.py" --root "$R" --home "$HOMEDIR" --top "$TOP" --vhdx "$TOP/none.vhdx" "$@"; }
+day() { # date used_bytes
+    USAGE_DAILY_DF_USED="$2" gc --today "$1"
+}
+tsv() { echo "$R/logs/usage_daily/$1.tsv"; }
+paper() { echo "$R/queue/reports/usage_growth_$1.md"; }
+bytes() { awk -F'\t' -v p="$2" '$1 == p { print $2 }' "$(tsv "$1")"; }
+
+@test "flag: off, missing or unknown measures nothing; --force measures" {
+    for v in off observe ''; do
+        printf 'features:\n  usage_daily: %s\n' "$v" >"$R/config/settings.yaml"
+        run gc --today 2026-01-01
+        [ "$status" -eq 0 ]
+        [ ! -e "$R/logs" ]
+    done
+    printf 'other:\n  usage_daily: on\n' >"$R/config/settings.yaml"
+    gc --today 2026-01-01
+    [ ! -e "$R/logs" ]
+    gc --today 2026-01-01 --force
+    [ -f "$(tsv 2026-01-01)" ]
+}
+
+@test "record: places carry cmd and seat, the end mark is there, a second run keeps the first" {
+    day 2026-01-01 $((100 * GB))
+    grep -qx '# complete=yes' "$(tsv 2026-01-01)"
+    grep -qx "# used_bytes=$((100 * GB))" "$(tsv 2026-01-01)"
+    awk -F'\t' '$1 == ".work/cmd901_ashigaru1" && $3 == "cmd_901" && $4 == "ashigaru1" { f = 1 } END { exit !f }' "$(tsv 2026-01-01)"
+    day 2026-01-01 $((200 * GB))
+    grep -qx "# used_bytes=$((100 * GB))" "$(tsv 2026-01-01)"
+}
+
+@test "secret places and credential-like files are not counted" {
+    head -c 200000 /dev/zero >"$HOMEDIR/.ssh/blob"
+    head -c 200000 /dev/zero >"$HOMEDIR/.config/blob"
+    head -c 200000 /dev/zero >"$R/.work/karo/secrets.env"
+    day 2026-01-01 $((100 * GB))
+    ! grep -qE '\.ssh|\.config' "$(tsv 2026-01-01)" || false
+    [ "$(bytes 2026-01-01 .work/karo)" -lt 100000 ]
+}
+
+@test "hardlink: one inode is counted once, for the place walked first" {
+    mkdir -p "$R/.git" "$R/.work/cmd902_gunshi"
+    head -c 1000000 /dev/zero >"$R/.git/pack"
+    ln "$R/.git/pack" "$R/.work/cmd902_gunshi/pack"
+    day 2026-01-01 $((100 * GB))
+    [ "$(bytes 2026-01-01 '本陣(.work の外)')" -ge 1000000 ]
+    [ "$(bytes 2026-01-01 .work/cmd902_gunshi)" -lt 100000 ]
+}
+
+@test "first record: no paper and no inbox" {
+    day 2026-01-01 $((500 * GB))
+    [ ! -e "$R/queue/reports" ]
+    [ ! -e "$R/inbox.log" ]
+}
+
+@test "growth 9.9GB: record only" {
+    day 2026-01-01 $((100 * GB))
+    day 2026-01-02 $((100 * GB + GB * 99 / 10))
+    [ -f "$(tsv 2026-01-02)" ]
+    [ ! -e "$(paper 2026-01-02)" ]
+    [ ! -e "$R/inbox.log" ]
+}
+
+@test "growth 10.0GB: paper and one message to the coordinator, the grown place first" {
+    day 2026-01-01 $((100 * GB))
+    mkdir -p "$R/.work/cmd902_ashigaru2"
+    head -c 20000000 /dev/zero >"$R/.work/cmd902_ashigaru2/big"
+    head -c 500000 /dev/zero >"$HOMEDIR/.cache/go/x"
+    day 2026-01-02 $((110 * GB))
+    grep -q '間の合計 \*\*+10.00 GB\*\*・1 日あたり +10.00 GB' "$(paper 2026-01-02)"
+    grep -q '^| 1 | `.work/cmd902_ashigaru2` | cmd_902 | ashigaru2 |' "$(paper 2026-01-02)"
+    grep -q '^| 2 | `~/.cache/go` | - | - |' "$(paper 2026-01-02)"
+    grep -q '^| cmd_902 | +0.02 |' "$(paper 2026-01-02)"
+    [ "$(wc -l <"$R/inbox.log")" -eq 1 ]
+    grep -q '^karo|.*usage_growth_2026-01-02.md|info|usage_daily$' "$R/inbox.log"
+    day 2026-01-02 $((150 * GB))
+    [ "$(wc -l <"$R/inbox.log")" -eq 1 ]
+}
+
+@test "only the top 10 places are listed" {
+    day 2026-01-01 $((100 * GB))
+    for i in 01 02 03 04 05 06 07 08 09 10 11 12; do
+        mkdir -p "$R/.work/cmd9${i}_ashigaru1_x"
+        head -c 50000 /dev/zero >"$R/.work/cmd9${i}_ashigaru1_x/f"
+    done
+    day 2026-01-02 $((120 * GB))
+    [ "$(grep -cE '^\| [0-9]+ \| `' "$(paper 2026-01-02)")" -eq 10 ]
+}
+
+@test "days missing: compared with the nearest earlier record, days, total and per day are written" {
+    day 2026-01-01 $((10 * GB))
+    day 2026-01-03 $((100 * GB))
+    day 2026-01-07 $((112 * GB))
+    grep -q '2026-01-03.*2026-01-07.*\*\*4 日分\*\*' "$(paper 2026-01-07)"
+    grep -q '間の合計 \*\*+12.00 GB\*\*・1 日あたり +3.00 GB' "$(paper 2026-01-07)"
+    grep -q '間の 3 日は記録がありません' "$(paper 2026-01-07)"
+}
+
+@test "a place that is gone and a renamed place" {
+    mkdir -p "$R/.work/cmd903_gunshi"
+    head -c 300000 /dev/zero >"$R/.work/cmd903_gunshi/f"
+    day 2026-01-01 $((100 * GB))
+    mv "$R/.work/cmd903_gunshi" "$R/.work/cmd904_gunshi"
+    day 2026-01-02 $((110 * GB))
+    grep -q '^| `.work/cmd903_gunshi` |' "$(paper 2026-01-02)"
+    grep -q '`.work/cmd904_gunshi` .*無し(新しい名)' "$(paper 2026-01-02)"
+}
+
+@test "a half-written record is not used" {
+    day 2026-01-01 $((100 * GB))
+    printf '# date=2026-01-02\n# used_bytes=1\n# vhdx_bytes=-\nplace\tbytes\tcmd\tseat\n' >"$(tsv 2026-01-02)"
+    day 2026-01-03 $((105 * GB))
+    [ ! -e "$(paper 2026-01-03)" ]
+    day 2026-01-02 $((101 * GB))
+    grep -qx '# complete=yes' "$(tsv 2026-01-02)"
+}
+
+@test "lock held: exit 3, nothing written; the next run measures" {
+    mkdir -p "$R/.work"
+    ( exec 7>>"$R/.work/cmd540_walk.lock"; flock 7; : >"$R/locked"; exec sleep 3 ) >/dev/null 2>&1 3>&- &
+    for _ in $(seq 1 60); do [ -e "$R/locked" ] && break; sleep 0.05; done
+    run gc --today 2026-01-01
+    [ "$status" -eq 3 ]
+    [ ! -e "$(tsv 2026-01-01)" ]
+    wait
+    gc --today 2026-01-01
+    [ -f "$(tsv 2026-01-01)" ]
+}
+
+@test "the message cannot be sent: exit 1, paper and record stay" {
+    day 2026-01-01 $((100 * GB))
+    echo 1 >"$R/inbox_rc"
+    run day 2026-01-02 $((111 * GB))
+    [ "$status" -eq 1 ]
+    [ -f "$(paper 2026-01-02)" ]
+    [ -f "$(tsv 2026-01-02)" ]
+}
+
+@test "table: at most 14 days with the difference and the days between" {
+    for d in 01 02 03 04 05 06 07 08 09 10 11 12 13 14 15 17; do
+        day "2026-01-$d" $(( (100 + 10#$d) * GB ))
+    done
+    run gc --table
+    [ "$status" -eq 0 ]
+    [ "$(printf '%s\n' "$output" | wc -l)" -eq 15 ]
+    printf '%s\n' "$output" | grep -qP '^2026-01-17\t117.00\t-\t\+2.00\t2\t\+1.00$'
+    ! printf '%s\n' "$output" | grep -q '^2026-01-02'
+}
+
+# schedule-daily calls it once a day, behind the loop
+sd() {
+    local st="$BATS_TEST_TMPDIR/state"
+    mkdir -p "$BATS_TEST_TMPDIR/s"
+    printf 'features:\n' >"$BATS_TEST_TMPDIR/s/settings.yaml"
+    printf 'repos: []\n' >"$BATS_TEST_TMPDIR/s/public.yaml"
+    env SCHEDULE_DAILY_STATE="$st" SCHEDULE_DAILY_SETTINGS="$BATS_TEST_TMPDIR/s/settings.yaml" \
+        SCHEDULE_DAILY_READER=/bin/true SCHEDULE_DAILY_NTFY=/bin/true SCHEDULE_DAILY_WORKTREE_GC=/bin/true \
+        SCHEDULE_DAILY_VOLUME_ALERT=/bin/true SCHEDULE_DAILY_IMAGE_WATCH=/bin/true SCHEDULE_DAILY_TEST_DUTY=/bin/true \
+        SCHEDULE_DAILY_DARK_WATCH=/bin/true SCHEDULE_DAILY_ADVISORY_WATCH=/bin/true \
+        SHOGUN_FACTORY_REGISTRY="$BATS_TEST_TMPDIR/s/projects.yaml" SHOGUN_SCHEDULE_WATCH_PUBLIC_LIST="$BATS_TEST_TMPDIR/s/public.yaml" \
+        SCHEDULE_DAILY_USAGE="$BATS_TEST_TMPDIR/s/tool.py" SCHEDULE_DAILY_NOW="$1" \
+        bash "$REPO/scripts/factory/schedule-daily" --tick
+}
+fake_tool() { # exit code
+    mkdir -p "$BATS_TEST_TMPDIR/s"
+    printf 'import sys\nopen("%s", "a").write(" ".join(sys.argv[1:]) + "\\n")\nsys.exit(%d)\n' "$BATS_TEST_TMPDIR/s/runs" "$1" >"$BATS_TEST_TMPDIR/s/tool.py"
+}
+settle() { for _ in $(seq 1 100); do grep -q 'usage-daily finished' "$BATS_TEST_TMPDIR/state/schedule_daily.log" 2>/dev/null && [ "$(grep -c 'usage-daily finished' "$BATS_TEST_TMPDIR/state/schedule_daily.log")" -ge "$1" ] && return 0; sleep 0.05; done; return 1; }
+runs() { wc -l <"$BATS_TEST_TMPDIR/s/runs" | tr -d ' '; }
+
+@test "schedule-daily: not before the time, once a day, with the settings file" {
+    fake_tool 0
+    sd "2026-01-01 07:00"
+    [ ! -e "$BATS_TEST_TMPDIR/s/runs" ]
+    sd "2026-01-01 07:30"
+    settle 1
+    sd "2026-01-01 07:31"
+    sleep 0.3
+    [ "$(runs)" = "1" ]
+    grep -qx -- "--settings $BATS_TEST_TMPDIR/s/settings.yaml" "$BATS_TEST_TMPDIR/s/runs"
+}
+
+@test "schedule-daily: a busy lock (exit 3) is tried again on a later tick" {
+    fake_tool 3
+    sd "2026-01-01 07:30"
+    settle 1
+    sd "2026-01-01 07:31"
+    settle 2
+    [ "$(runs)" = "2" ]
+}
