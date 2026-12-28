@@ -705,3 +705,32 @@ open(p, "w", encoding="utf-8").write(t.replace(a, a + "    raise RuntimeError(1)
   passed $'echo \'>(bash)\'; cat <<\'E\' >f\ngit clone a b\nE'
   passed $'cat <<\'E\' >f\ngit clone a b\nE\necho x > >(bash)'
 }
+
+@test "heredoc: a body that a shell or source takes through <( ) is read, one that goes into plain text is not" {
+  export TOTAL_CAP_USED_GB=120
+  denied $'bash <(cat <<\'E\'\ngit clone a b\nE\n)'
+  denied $'source <(cat <<\'E\'\ngit clone a b\nE\n)'
+  denied $'env sh -x <(cat <<\'E\'\ngit clone a b\nE\n) arg'
+  denied $'command . <(cat <<\'E\'\ngit clone a b\nE\n)'
+  denied $'< <(cat <<\'E\'\ngit clone a b\nE\n) bash'
+  denied $'bash <(x=1; cat <(cat <<\'E\'\ngit clone a b\nE\n))'
+  denied $'git clone a b; bash <(cat <<\'E\'\ncat <<X\nE\n)'
+  passed $'bash <(cat <<\'E\'\ncat <<X\nE\n)'
+  passed $'diff <(cat <<\'E\'\ngit clone a b\nE\n) f'
+  passed $'cat <(cat <<\'E\'\ngit clone a b\nE\n); bash y'
+}
+
+@test "heredoc: a body that reaches a shell through \$( ) or stdin is read, one passed as data is not" {
+  export TOTAL_CAP_USED_GB=120
+  denied $'bash -c "$(cat <<\'E\'\ngit clone a b\nE\n)"'
+  denied $'eval "$(cat <<\'E\'\ngit clone a b\nE\n)"'
+  denied $'timeout 5 bash -c -- "$(cat <<\'E\'\ngit clone a b\nE\n)" x'
+  denied $'command source -- /dev/fd/0 <<\'E\'\ngit clone a b\nE'
+  # the reading of a sourced stdin is one more reading: what was found before is still found
+  denied $'. /dev/stdin <<E\necho \'$(git clone a b)\'\nE'
+  denied $'git clone a b; . /dev/stdin <<\'E\'\ncat <<X\nE'
+  passed $'git commit -m "$(cat <<\'E\'\ngit clone a b\nE\n)"'
+  passed $'bash s.sh -c "$(cat <<\'E\'\ngit clone a b\nE\n)"'
+  passed $'source f.sh <<\'E\'\ngit clone a b\nE'
+  passed $'. f.sh /dev/stdin <<\'E\'\ngit clone a b\nE'
+}

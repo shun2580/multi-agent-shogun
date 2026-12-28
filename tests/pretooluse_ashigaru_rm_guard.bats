@@ -356,3 +356,30 @@ CMD
     assert_allowed $'cat <<\'E\' > >(tee log)\nrm x\nE'
     assert_allowed $'echo ">(bash)"; cat <<\'E\' >f\nrm x\nE'
 }
+
+@test "heredoc: a body that a shell or source takes through <( ) is denied, plain text through <( ) passes" {
+    assert_denied $'bash <(cat <<\'E\'\nrm x\nE\n)'
+    assert_denied $'source <(cat <<\'E\'\nrm x\nE\n)'
+    assert_denied $'. <(cat <<\'E\'\nrm x\nE\n)'
+    assert_denied $'bash < <(cat <<\'E\'\nrm x\nE\n)'
+    assert_denied $'bash <(echo "$(cat <<\'E\'\nrm x\nE\n)")'
+    assert_denied $'cat <<\'E\' | source <(cat <<\'F\'\ntrue\nF\n) | bash\nrm x\nE'
+    assert_denied $'rm x; bash <(cat <<\'E\'\ncat <<X\nE\n)'
+    assert_allowed $'diff <(cat <<\'E\'\nrm x\nE\n) <(bash y)'
+    assert_allowed $'find . -newer <(cat <<\'E\'\nrm x\nE\n)'
+    assert_allowed $'while read x; do echo "$x"; done < <(cat <<\'E\'\nrm x\nE\n)'
+}
+
+@test "heredoc: a body that reaches a shell through \$( ) or stdin is denied, one passed as data passes" {
+    assert_denied $'bash -c "$(cat <<\'E\'\nrm x\nE\n)"'
+    assert_denied $'eval "$(cat <<\'E\'\nrm x\nE\n)"'
+    assert_denied $'env bash -eo pipefail -c "$(cat <<\'E\'\nrm x\nE\n)"'
+    assert_denied $'sh -lc "`cat <<\'E\'\nrm x\nE\n`"'
+    assert_denied $'source /dev/stdin <<\'E\'\nrm x\nE'
+    assert_denied $'cat <<\'E\' | . /proc/self/fd/0\nrm x\nE'
+    assert_allowed $'git commit -m "$(cat <<\'E\'\nrm x\nE\n)"'
+    assert_allowed $'bash scripts/inbox_write.sh karo "$(cat <<\'E\'\nrm x\nE\n)" t ashigaru1'
+    assert_allowed $'bash -c \'echo "$1"\' _ "$(cat <<\'E\'\nrm x\nE\n)"'
+    assert_allowed $'source .venv/bin/activate && cat <<\'E\' >f\nrm x\nE'
+    assert_allowed $'. ./lib.sh\ncat <<\'E\' >f\nrm x\nE'
+}

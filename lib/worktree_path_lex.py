@@ -38,6 +38,12 @@ BLOCK_WORDS = {"{", "}", "do", "done", "then", "else", "elif", "fi", "if", "whil
 MAX_DEPTH = 8
 # the only readers a heredoc may have when a closed ( ) group on its line is looked past: they never run their input
 PLAIN_READERS = {"cat", "tee"}
+# commands that run the file they are given without being a shell by name
+SOURCERS = {"source", "."}
+# the names a command can give its own stdin as a file
+STDIN_PATHS = {"/dev/stdin", "/dev/fd/0", "/proc/self/fd/0"}
+# a text that cannot be lexed: stands for "there is something here that was not read"
+UNREADABLE = "'"
 
 
 # ---------------------------------------------------------------- lexer
@@ -178,6 +184,84 @@ def procsub_runs_shell(text, depth=0):
     return False
 
 
+def after_prefix(words):
+    """The words from the command name on: assignments, keywords, builtin and command in front are dropped."""
+    for k, w in enumerate(words):
+        if not (is_assign(w) or lit_text(w) in KEYWORDS or lit_text(w) in ("builtin", "command")):
+            return words[k:]
+    return []
+
+
+def sources_stdin(words):
+    """True when a command is source or . of its own stdin."""
+    rest = after_prefix(words)
+    if not rest or lit_text(rest[0]) not in SOURCERS:
+        return False
+    args = rest[1:]
+    if args and lit_text(args[0]) == "--":
+        args = args[1:]
+    return bool(args) and lit_text(args[0]) in STDIN_PATHS
+
+
+def code_words(words):
+    """The words of a command that are run as shell text: the arguments of eval, the string after -c of a shell.
+    Other arguments, such as those of a script or of git commit, are data and are not here."""
+    rest = after_prefix(words)
+    if rest and lit_text(rest[0]) == "eval":
+        return rest[1:]
+    for i, w in enumerate(words):
+        t = lit_text(w)
+        if t is None or os.path.basename(t) not in SHELLS:
+            continue
+        k = i + 1
+        dash_c = False
+        while k < len(words):
+            a = lit_text(words[k])
+            if a == "--":
+                k += 1
+                break
+            if a is None or len(a) < 2 or a[0] not in "-+":
+                break
+            if not a.startswith("--"):
+                dash_c = dash_c or (a[0] == "-" and "c" in a)
+                k += 2 if a[-1] in "oO" else 1
+            else:
+                k += 2 if a in ("--rcfile", "--init-file") else 1
+        if dash_c and k < len(words):
+            return [words[k]]
+    return []
+
+
+def runs_its_input(words):
+    """True when a command may run what it is handed as a file or on stdin: a shell or eval among its words, or
+    source / . as its name."""
+    rest = after_prefix(words)
+    return runs_shell(words) or bool(rest) and lit_text(rest[0]) in SOURCERS
+
+
+def heredoc_bodies(text, depth=0):
+    """Every heredoc body written inside the text of a substitution, also inside a $( ), <( ) or >( ) there. What cannot be read, or is
+    nested deeper than MAX_DEPTH, comes back as UNREADABLE."""
+    if depth > MAX_DEPTH:
+        return [UNREADABLE]
+    bodies = []
+    try:
+        items = lex(text, redirects=True, bodies=bodies)
+    except Unparsable:
+        return [UNREADABLE]
+    for it in items:
+        if it[0] == "cmd":
+            words = it[1]
+        elif it[0] == "redir":
+            words = [it[2]]
+        else:
+            continue
+        for w in words:
+            for t in sub_texts(w):
+                bodies += heredoc_bodies(t, depth + 1)
+    return bodies
+
+
 def heredoc_readers(items, start, owner, closed_groups=False):
     """The commands a heredoc can reach: items[owner], the one it is written on, and the ones a | leads to from there.
     items[start:] is the line that opens it. None when this cannot be told (a group or a block on the line, exec, a |
@@ -216,7 +300,7 @@ def heredoc_readers(items, start, owner, closed_groups=False):
             return None
         readers.append(words)
         k += 1
-        while k < len(items) and items[k][0] == "redir":
+        while k < len(items) and items[k][0] in ("redir", "nested"):
             k += 1
         if k >= len(items) or items[k] != ("op", "|"):
             if grouped and any(x not in (("op", ";"), ("op", "\n")) for x in items[k:]):
@@ -226,7 +310,7 @@ def heredoc_readers(items, start, owner, closed_groups=False):
     return None
 
 
-def lex(s, redirects=False, heredoc_owner_only=False, heredoc_closed_groups=False):
+def lex(s, redirects=False, heredoc_owner_only=False, heredoc_closed_groups=False, bodies=None):
     """Return items: ('cmd', [word...]) | ('op', str) | ('nested', str). A word is a list of pieces:
     ('lit', text, quoted) | ('var', name, quoted) | ('sub', text) | ('unk',).
     redirects=True (the outside-write guard) also returns ('redir', op, word) right after the command it belongs to
@@ -236,7 +320,10 @@ def lex(s, redirects=False, heredoc_owner_only=False, heredoc_closed_groups=Fals
     opens it is a shell or eval. heredoc_owner_only=True (the ashigaru rm guard) asks only the command that reads the
     heredoc and the ones it is piped into, and falls back to the default when heredoc_readers() cannot tell them or the
     line writes into a >(...). A shell inside a >(...) of the line makes the body shell text in every form: that is
-    ('nested', body, 'procsub'), added after whatever the body gave already.
+    ('nested', body, 'procsub'), added after whatever the body gave already. The same item follows a command that runs
+    its input (runs_its_input) for every heredoc body inside a <( ) of that command, and for every heredoc body inside a
+    substitution of a word it runs as shell text (code_words). It also follows a body whose reader sources its stdin.
+    bodies, when given, collects every heredoc body of s (heredoc_bodies).
     heredoc_closed_groups=True (the total cap only) is handed to heredoc_readers as closed_groups."""
     items = []
     words = []
@@ -247,6 +334,7 @@ def lex(s, redirects=False, heredoc_owner_only=False, heredoc_closed_groups=Fals
     pending = []
     line_start = 0
     line_procs = []  # the texts of the >( ) of the line
+    cmd_feeds = []  # the texts of the <( ) of the command being read
     i = 0
     n = len(s)
 
@@ -291,12 +379,17 @@ def lex(s, redirects=False, heredoc_owner_only=False, heredoc_closed_groups=Fals
     def end_cmd():
         nonlocal words
         flush_word()
+        feeds = list(cmd_feeds) if cmd_feeds and runs_its_input(words) else []
+        feeds += [t for w in code_words(words) for t in sub_texts(w) if t not in feeds]
         if words:
             items.append(("cmd", words))
         words = []
         if redirs:
             items.extend(redirs)
             redirs.clear()
+        for t in feeds:
+            items.extend(("nested", body, "procsub") for body in heredoc_bodies(t))
+        cmd_feeds.clear()
 
     while i < n:
         c = s[i]
@@ -394,6 +487,8 @@ def lex(s, redirects=False, heredoc_owner_only=False, heredoc_closed_groups=Fals
                         break
                     body_lines.append(line)
                 body = "\n".join(body_lines)
+                if bodies is not None:
+                    bodies.append(body)
                 readers = None
                 if heredoc_owner_only and not line_procs:
                     readers = heredoc_readers(items, lcs, owner, heredoc_closed_groups)
@@ -405,7 +500,7 @@ def lex(s, redirects=False, heredoc_owner_only=False, heredoc_closed_groups=Fals
                     if not quoted:
                         for sub in find_subs(body):
                             items.append(("nested", sub))
-                    if any(procsub_runs_shell(t) for t in line_procs):
+                    if any(procsub_runs_shell(t) for t in line_procs) or any(sources_stdin(w) for w in readers):
                         items.append(("nested", body, "procsub"))  # one more reading: see analyze()
             pending = []
             line_start = len(items)
@@ -461,8 +556,7 @@ def lex(s, redirects=False, heredoc_owner_only=False, heredoc_closed_groups=Fals
                 flush_word()
             if i + 1 < n and s[i + 1] == "(":
                 j = match_close(s, i + 1, "(", ")")
-                if c == ">":
-                    line_procs.append(s[i + 2:j])
+                (line_procs if c == ">" else cmd_feeds).append(s[i + 2:j])
                 addpiece(("sub", s[i + 2:j]), False)
                 i = j + 1
                 continue

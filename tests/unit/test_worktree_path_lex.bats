@@ -251,3 +251,39 @@ for t, kw in ((s, {"heredoc_closed_groups": True}), (s[:-5], {})):
     [ "${lines[6]}" = "['rm']" ]
     [ "${lines[7]}" = "unparsable" ]
 }
+
+@test "lex: a heredoc body inside a <( ) is shell text only for a command that runs its input" {
+    py 'h = " <(cat <<E\nrm a\nE\n)"
+for c in ("bash", "source", ".", "time . ", "X=1 builtin source", "diff", "find .", "echo source"):
+    print(sum(i[0] == "nested" for i in L.lex(c + h)), end="")
+print()
+print(L.heredoc_bodies("cat <<E\nx\nE\ny \"$(cat <<F\nz\nF\n)\""))
+print(L.heredoc_bodies("cat \""), L.heredoc_bodies("x", L.MAX_DEPTH + 1))'
+    [ "$status" -eq 0 ]
+    [ "${lines[0]}" = "11111000" ]
+    [ "${lines[1]}" = "['x', 'z']" ]
+    [ "${lines[2]}" = "[\"'\"] [\"'\"]" ]
+}
+
+@test "lex: only the arguments of eval and the -c string of a shell are words run as shell text" {
+    py 'for c in ("eval a b", "if ! eval a", "X=1 builtin eval a", "bash -c a b", "env sh -lc a", "bash -eo pipefail -c a",
+          "bash --rcfile f -c -e -- a", "bash s -c a", "bash -e s", "bash --norc s", "git commit -m a", "echo eval a"):
+    words = L.lex(c)[0][1]
+    print([L.lit_text(w) for w in L.code_words(words)])
+for c in ("source /dev/stdin", ". -- /dev/fd/0 x", "command . /proc/self/fd/0", "source f /dev/stdin", "source", "cat /dev/stdin"):
+    print(int(L.sources_stdin(L.lex(c)[0][1])), end="")'
+    [ "$status" -eq 0 ]
+    [ "${lines[0]}" = "['a', 'b']" ]
+    [ "${lines[1]}" = "['a']" ]
+    [ "${lines[2]}" = "['a']" ]
+    [ "${lines[3]}" = "['a']" ]
+    [ "${lines[4]}" = "['a']" ]
+    [ "${lines[5]}" = "['a']" ]
+    [ "${lines[6]}" = "['a']" ]
+    [ "${lines[7]}" = "[]" ]
+    [ "${lines[8]}" = "[]" ]
+    [ "${lines[9]}" = "[]" ]
+    [ "${lines[10]}" = "[]" ]
+    [ "${lines[11]}" = "[]" ]
+    [ "${lines[12]}" = "111000" ]
+}
