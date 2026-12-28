@@ -29,6 +29,8 @@
 #     schedule-guard が殿へ知らせる。
 #     旗 features.outcome_gate も on なら、その前に outcomes.py settle(commit が origin/main に届いた pending の行を
 #     main にする)を打ち、数を logs/work_gc/settle.log に足す。
+#   - features.log_pack が on: 走りの終わりに scripts/log_pack.py が 7 日より古い logs/work_gc/・logs/finished_copies/ の tsv を
+#     固める(上限 120 秒。失敗しても日の走りは止めず、警告の 1 行を出す)。--cmd の道では打たぬ。
 #   - どの旗も on でなければ何もせぬ。
 #   - nice -n 19・ionice -c3・打ち切り WORK_GC_TIMEOUT 秒(既定 1800。写しの借り手の走査だけで 600 秒まで)。重ねぬ錠は logs/work_gc/.daily.lock と
 #     .archive.lock(古い dir を固める走り)。どちらかが握られているか work_gc が別の走り(終了 3)なら、今日の印を
@@ -93,7 +95,9 @@ flag=$(feature work_gc)
 DAILY_APPLY=0
 DAILY_LIST=0
 DAILY_FINISHED=""
+DAILY_PACK=0
 if [ "$DAILY" -eq 1 ]; then
+  [ "$(feature log_pack)" = "on" ] && DAILY_PACK=1
   [ "$flag" = "on" ] && [ "$(feature work_gc_daily)" = "on" ] && DAILY_APPLY=1
   [ "$(feature kept_copies)" = "on" ] && DAILY_LIST=1
   case "$(feature finished_copies)" in on) DAILY_FINISHED=on ;; list) DAILY_FINISHED=list ;; esac
@@ -217,7 +221,7 @@ tell_karo() {
 }
 
 if [ "$DAILY" -eq 1 ]; then
-  if [ "$DAILY_APPLY" -eq 0 ] && [ "$DAILY_LIST" -eq 0 ] && [ -z "$DAILY_FINISHED" ]; then daily_stamp; exit 0; fi
+  if [ "$DAILY_APPLY" -eq 0 ] && [ "$DAILY_LIST" -eq 0 ] && [ -z "$DAILY_FINISHED" ] && [ "$DAILY_PACK" -eq 0 ]; then daily_stamp; exit 0; fi
   mkdir -p "$ROOT/logs/work_gc" || exit 0
   exec 7>"$ROOT/logs/work_gc/.daily.lock"
   flock -n 7 || exit 0
@@ -249,8 +253,17 @@ if [ "$DAILY" -eq 1 ]; then
     return 0
   }
 
+  # 7 日より古い片づけの記録を固める。失敗しても日の走りは止めない
+  log_pack_run() {
+    [ "$DAILY_PACK" -eq 1 ] || return 0
+    LOG_PACK_ROOT="$ROOT" timeout -k 10 120 nice -n 19 "${io[@]+"${io[@]}"}" python3 -I -B "$SCRIPT_DIR/log_pack.py" 7>&- 8>&- ||
+      echo "work_gc(日): 古い記録を固める段に失敗(logs/work_gc/log_pack.log)" >&2
+    return 0
+  }
+
   if [ "$DAILY_APPLY" -eq 0 ] && [ "$DAILY_LIST" -eq 0 ]; then
     finished_run
+    log_pack_run
     daily_stamp
     exit 0
   fi
@@ -280,6 +293,7 @@ if [ "$DAILY" -eq 1 ]; then
     fi
     KEPT_COPIES_ROOT="$ROOT" timeout 120 nice -n 19 python3 -I "$KEPT" notify 7>&- 8>&- || echo "work_gc(日): 置き去りの知らせに失敗" >&2
   fi
+  log_pack_run
   exit 0
 fi
 

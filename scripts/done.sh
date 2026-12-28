@@ -403,7 +403,6 @@ copy_notice() {
   return 0
 }
 
-# 上の注意。引数 $1=task_id $2=task YAML $3=席。何があっても 0 で返る。
 # 閉じた作業の置き場で、tmp/・git の写し(使い回しの木 tree/ を含む)・_evidence の外に大きい物が残っていれば 1 行で注意する
 # (cmd_541)。数えるのは task の timestamp より後に書かれた(置かれた)file の量。timestamp が読めぬ時は今の量。
 # 閉じは止めない・家老へ便りは出さない・何も消さない。数えは 5 秒で打ち切り、切れたら何も出さない。
@@ -461,6 +460,7 @@ place_notice() {
   return 0
 }
 
+# 上の注意。引数 $1=task_id $2=task YAML $3=席。何があっても 0 で返る。
 outcome_note() {
   local tid="$1" file="$2" seat="$3" settings="$DONE_ROOT/config/settings.yaml" ledger="$DONE_ROOT/queue/outcomes.tsv" flag="" cmd=""
   [[ -f "$settings" ]] || return 0
