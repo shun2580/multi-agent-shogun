@@ -763,6 +763,9 @@ told_n() { wc -l <"$TOLD"; }
 @test "41) closes made while another run holds the lock wait for it and are both swept" {
   detached
   export WORK_GC_TIMEOUT=10
+  # a short wait for the lock, well past the sleep below: if the detached run ever kept the lock's fd, it would
+  # wait for itself, and bats could not end for the default hour
+  export WORK_GC_LOCK_WAIT=60
   mkplace cmd900_ashigaru1
   mkplace cmd901_ashigaru1
   mkdir -p "$R/logs/work_gc"

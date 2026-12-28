@@ -723,6 +723,20 @@ EOF
     assert_nothing_sent
 }
 
+@test "the guard list of this repository marks the tools that take work places away" {
+    cp "$PROJECT_ROOT/config/self_push_guards.tsv" "$BASE/config/self_push_guards.tsv"
+    git -C "$BASE" commit -q -m "chore: take the list of the repository" -- config/self_push_guards.tsv
+    local tools=(scripts/work_gc_boot.sh scripts/finished_copies_nohead.py scripts/finished_copies_bare.py) p
+    commit_files "feat: touch the tools" "${tools[@]}"
+    self_push --dry-run
+    echo "$output"
+    [ "$status" -eq 0 ]
+    for p in "${tools[@]}"; do
+        [[ "$output" == *"guard hit: $p -> "* ]] || { echo "not guarded: $p"; return 1; }
+    done
+    assert_nothing_sent
+}
+
 # the refusal for a script or list that is not that of the commit; $1 = the paths named
 assert_differs_refusal() {
     local why="not the same in the working tree as in the commit to push (local main): $1"

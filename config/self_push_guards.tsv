@@ -83,3 +83,6 @@ config/released_refs.tsv	片づけで名指しの守りを外す路の一覧
 scripts/finished_copies.py	終わった作業の写しを消す道具
 scripts/finished_copies_fix.py	写しの記録を直す道具
 scripts/work_gc.sh	.work の片づけの道具
+scripts/work_gc_boot.sh	.work の片づけを呼ぶ道具
+scripts/finished_copies_nohead.py	HEAD の無い写しを判じる道具
+scripts/finished_copies_bare.py	試験の bare の写しを判じる道具
