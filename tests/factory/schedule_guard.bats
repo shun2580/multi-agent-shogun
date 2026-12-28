@@ -32,6 +32,9 @@ setup() {
     # the public road of schedule-watch (--times lists its repositories when the real flag is on): an empty list
     printf 'repos: []\n' > "$BASE/public_watch.yaml"
     export SHOGUN_SCHEDULE_WATCH_PUBLIC_LIST="$BASE/public_watch.yaml"
+    # the list of the products comes from the real schedule-watch --times over the fake registry above: named here,
+    # because a run whose state lives elsewhere calls no tool of the repo by itself (see "real()")
+    export SCHEDULE_DAILY_TIMES="$REPO/scripts/factory/schedule-watch"
     export SCHEDULE_GUARD_WAIT_SEC=0
     export SCHEDULE_GUARD_FIRST_DELAY=0
     export SCHEDULE_GUARD_INTERVAL=1
@@ -55,6 +58,8 @@ setup() {
     export SCHEDULE_DAILY_TMP_CLEAN="$BASE/no-such-tmp-clean"
     # the copy of the conversation records: the real one is never called
     export SCHEDULE_DAILY_SESSION_ARCHIVE="$BASE/no-such-session-archive"
+    # nor the watcher of the cleanup jobs (it has its own tests)
+    export SCHEDULE_DAILY_JOB_WATCH="$BASE/no-such-job-watch"
     # the used space of the disk: the real one is never called (with its flag on it would message the real inbox)
     export SCHEDULE_DAILY_TOTAL_CAP="$BASE/no-such-total-cap"
 
@@ -604,4 +609,50 @@ full_during_the_write() {
     LOOP_PID=$!
     full_during_the_write "$SCHEDULE_DAILY_STATE/heartbeat"
     end_loop
+}
+
+# ---- cmd_541: a run whose state lives elsewhere calls no real tool -----------------------------
+# A camp of its own with a mark in place of every real tool. The list of the tools is read from the script itself
+# (every $(real <path>) in it), so a tool added later is covered without touching these tests.
+camp_of() { # the script under test, its name
+    CAMP="$BASE/camp"; MARKS="$BASE/marks"; : > "$MARKS"
+    mkdir -p "$CAMP/scripts/factory" "$CAMP/config" "$CAMP/logs/schedule_daily" "$BASE/elsewhere"
+    cp "$1" "$CAMP/scripts/factory/$2"
+    printf 'features:\n  dark_watch: on\n  docker_gc: list\n' > "$CAMP/config/settings.yaml"
+    TOOLS="$(grep -v '^[[:space:]]*#' "$1" | grep -o '\$(real scripts/[A-Za-z0-9_./-]*)' | sed 's/^\$(real //; s/)$//' | sort -u)"
+    [ -n "$TOOLS" ]
+    local tool
+    for tool in $TOOLS; do
+        mkdir -p "$CAMP/${tool%/*}"
+        case "$tool" in
+            *.py) printf '#!/usr/bin/env python3\nimport sys\nopen("%s", "a").write("%s\\n")\nsys.exit(%s)\n' \
+                      "$MARKS" "$tool" "$([ "$tool" = scripts/job_watch.py ] && echo 1 || echo 0)" > "$CAMP/$tool" ;;
+            *) printf '#!/usr/bin/env bash\necho "%s" >> "%s"\n[ "${1:-}" != "--times" ] || echo "p1 07:00"\n' \
+                   "$tool" "$MARKS" > "$CAMP/$tool" ;;
+        esac
+        chmod +x "$CAMP/$tool"
+    done
+    # a guard pid with nothing behind it: the daily loop then sends a notice
+    echo 999999999 > "$BASE/elsewhere/guard.pid"
+    echo 999999999 > "$CAMP/logs/schedule_daily/guard.pid"
+}
+# none of the variables of the camp or of these tests: env -i
+bare() { env -i PATH="$PATH" HOME="$BASE" SCHEDULE_DAILY_NOW="2026-12-07 12:00" SCHEDULE_DAILY_USAGE_WAIT_MIN=0 "$@"; }
+not_called() { local tool; for tool in $TOOLS; do grep -qxF "$tool" "$MARKS" || echo "$tool"; done; }
+
+@test "a state elsewhere and no tool named: the guard calls no real tool of the repo" {
+    camp_of "$GUARD" schedule-guard
+    bare SCHEDULE_DAILY_STATE="$BASE/elsewhere" bash "$CAMP/scripts/factory/schedule-guard" --check
+    [ "$(cat "$MARKS")" = "" ]
+}
+
+@test "the real camp (no state named): the guard still calls every real tool" {
+    camp_of "$GUARD" schedule-guard
+    bare bash "$CAMP/scripts/factory/schedule-guard" --check
+    [ "$(not_called)" = "" ]
+}
+
+@test "every tool of the guard is reached through real()" {
+    run bash -c "grep -v '^[[:space:]]*#' '$GUARD' | grep -v 'scripts/factory/schedule-guard\" --loop' | grep -nE '[$][{]?ROOT[}]?\"?/scripts|&& (bash|python3( -I)?) scripts/'"
+    [ "$status" -eq 1 ] || { echo "$output"; return 1; }
 }

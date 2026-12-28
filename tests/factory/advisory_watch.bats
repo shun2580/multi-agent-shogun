@@ -116,6 +116,7 @@ show() { printf 'case: %s\nstatus: %s\noutput: %s\ninbox: %s\n' "${1:-}" "$statu
     morning() {
         SCHEDULE_DAILY_NOW="2026-12-07 07:30" SCHEDULE_DAILY_STATE="$ROOT/state" SCHEDULE_DAILY_READER="$ROOT/fake/reader" \
             SCHEDULE_DAILY_TIMES="$ROOT/fake/reader" SCHEDULE_DAILY_NTFY="$ROOT/fake/ntfy" \
+            SCHEDULE_DAILY_ADVISORY_WATCH="$ROOT/scripts/factory/advisory-watch" \
             "$ROOT/scripts/factory/schedule-daily" --force
     }
     audit "text = 'the audit broke'"

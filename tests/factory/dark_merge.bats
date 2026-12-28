@@ -2365,6 +2365,7 @@ daily() {
     printf 'features:\n  dark_watch: on\n' > "$ROOT/config/settings.yaml"
     SCHEDULE_DAILY_NOW="$1 07:30" SCHEDULE_DAILY_STATE="$ROOT/state" SCHEDULE_DAILY_READER="$ROOT/fake/reader" \
         SCHEDULE_DAILY_TIMES="$ROOT/fake/reader" SCHEDULE_DAILY_NTFY="$ROOT/fake/ntfy" \
+        SCHEDULE_DAILY_DARK_WATCH="$ROOT/scripts/factory/dark-sample" \
         "$ROOT/scripts/factory/schedule-daily" --tick
 }
 

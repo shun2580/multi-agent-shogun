@@ -12,6 +12,12 @@
 # (features.session_archive) has not succeeded for 26 hours. The script words and sends that notice itself (the karo
 # and the owner, once a day). Looked at here, not in schedule-daily, so that a dead time-keeper is noticed too.
 #
+# It also runs scripts/job_watch.py --tick on every check (cmd_541, features.job_watch): the cleanup jobs of
+# config/cleanup_jobs.yaml that are past their switch-on date, did not run or failed. The script counts the time the
+# camp is up, looks once a day and words its own notices. Called here and not from schedule-daily, so that the jobs the
+# time-keeper runs are watched from outside it; a dead guard is told by schedule-daily as before. When the watcher
+# itself fails, the guard tells the karo and the owner once a day.
+#
 # Usage: schedule-guard [--loop | --check | --at-start | --status | --start | --stop]
 #   --loop      (default) run forever: every SCHEDULE_GUARD_INTERVAL seconds do one --check.
 #               One loop at a time (flock on guard.lock; a second one exits 0 at once).
@@ -55,6 +61,9 @@
 #   SCHEDULE_GUARD_FIRST_DELAY  the loop waits this long before its first check   (default 10)
 #   SCHEDULE_DAILY_SESSION_ARCHIVE  the archive script asked with --check-stale (default scripts/session_archive.py)
 #   SCHEDULE_DAILY_SETTINGS   settings file its flag is read from          (default <repo>/config/settings.yaml)
+#   (with SCHEDULE_DAILY_STATE elsewhere, a tool that is not named here is not called: see real())
+#   SCHEDULE_DAILY_JOB_WATCH  the watcher of the cleanup jobs                (default scripts/job_watch.py)
+#   SCHEDULE_GUARD_KARO       command that writes one message to the karo, text as $1 (default: inbox_write.sh)
 #   SCHEDULE_GUARD_NTFY       command that sends one notice, text as $1      (default: bash scripts/ntfy.sh)
 #
 # State (SCHEDULE_DAILY_STATE): guard_sent (kinds already told, one 'DATE kind' line each),
@@ -66,15 +75,23 @@ set -u
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 TIME="${SCHEDULE_DAILY_TIME:-07:30}"
 TZ_NAME="${SCHEDULE_DAILY_TZ:-Asia/Tokyo}"
-TIMES_CMD="${SCHEDULE_DAILY_TIMES:-$ROOT/scripts/factory/schedule-watch}"
-STATE="${SCHEDULE_DAILY_STATE:-$ROOT/logs/schedule_daily}"
+# The real tools of this repo are the default only in the real camp, where the state is at its own place (nobody
+# in production names SCHEDULE_DAILY_STATE: lib/watcher_lifecycle.sh starts the loops with no variables). A run
+# whose state lives elsewhere is a test: there a tool that was not named is not called at all, so a tool added
+# later cannot reach the real .work, Docker, inbox or phone from a test that has no line for it.
+# Every real tool of schedule-guard goes through real(); tests/factory/schedule_guard.bats checks it.
+REAL_STATE="$ROOT/logs/schedule_daily"
+STATE="${SCHEDULE_DAILY_STATE:-$REAL_STATE}"
+real() { [ "$STATE" != "$REAL_STATE" ] || printf '%s\n' "$ROOT/$1"; }
+TIMES_CMD="${SCHEDULE_DAILY_TIMES:-$(real scripts/factory/schedule-watch)}"
 GRACE_MIN="${SCHEDULE_GUARD_GRACE_MIN:-120}"
 HUNG_SEC="${SCHEDULE_GUARD_HUNG_SEC:-1200}"
 CATCHUP_SEC="${SCHEDULE_GUARD_CATCHUP_SEC:-1200}"
 INTERVAL="${SCHEDULE_GUARD_INTERVAL:-300}"
 RETRY_MIN="${SCHEDULE_GUARD_RETRY_MIN:-30}"
 LOG="$STATE/schedule_guard.log"
-SARCH="${SCHEDULE_DAILY_SESSION_ARCHIVE:-$ROOT/scripts/session_archive.py}"
+SARCH="${SCHEDULE_DAILY_SESSION_ARCHIVE:-$(real scripts/session_archive.py)}"
+JWATCH="${SCHEDULE_DAILY_JOB_WATCH:-$(real scripts/job_watch.py)}"
 SETTINGS="${SCHEDULE_DAILY_SETTINGS:-$ROOT/config/settings.yaml}"
 
 case "$TIME" in
@@ -106,7 +123,10 @@ notify() {
         # shellcheck disable=SC2086
         $SCHEDULE_GUARD_NTFY "$1" >/dev/null 2>&1
     else
-        (cd "$ROOT" && bash scripts/ntfy.sh "$1") >/dev/null 2>&1
+        local tool
+        tool="$(real scripts/ntfy.sh)"
+        [ -n "$tool" ] || return 1   # not the real camp and no command named: nothing is sent
+        (cd "$ROOT" && bash "$tool" "$1") >/dev/null 2>&1
     fi
 }
 
@@ -229,8 +249,41 @@ session_archive_check() {
     return 0
 }
 
+# The watcher of the cleanup jobs. Its own failure must not be silent: one message a day to the karo and the owner.
+job_watch_check() {
+    local today
+    [ -f "$JWATCH" ] || return 0
+    JOB_WATCH_SETTINGS="$SETTINGS" JOB_WATCH_SCHEDULE_STATE="$STATE" \
+        timeout -k 30 200 python3 -I "$JWATCH" --tick >> "$LOG" 2>&1 < /dev/null 9>&- && return 0
+    log "job-watch failed"
+    today="$(now_date)"
+    [ "$(cat "$STATE/job_watch_broken" 2>/dev/null || true)" = "$today" ] && return 0
+    # stamped apart: while the owner cannot be reached, the karo still gets one message a day, not one a check
+    if [ "$(cat "$STATE/job_watch_broken_karo" 2>/dev/null || true)" != "$today" ] \
+        && tell_karo "片づけの見張り(scripts/job_watch.py)が失敗しています。失敗と走り忘れが知らされません。logs/schedule_daily/schedule_guard.log を見てください。"; then
+        printf '%s\n' "$today" > "$STATE/job_watch_broken_karo"
+    fi
+    if notify "片づけの仕組みの見張りが動かず、失敗や走り忘れを知らせられない状態です。陣が直します。お願いすることはありません。"; then
+        printf '%s\n' "$today" > "$STATE/job_watch_broken"
+    fi
+    return 0
+}
+
+tell_karo() {
+    if [ -n "${SCHEDULE_GUARD_KARO:-}" ]; then
+        # shellcheck disable=SC2086
+        $SCHEDULE_GUARD_KARO "$1" >/dev/null 2>&1
+    else
+        local tool
+        tool="$(real scripts/inbox_write.sh)"
+        [ -n "$tool" ] || return 1
+        bash "$tool" karo "$1" warning job_watch >/dev/null 2>&1
+    fi
+}
+
 check() {
     local problems
+    job_watch_check
     session_archive_check
     problems="$(look)"
     if [ -z "$problems" ]; then
@@ -306,6 +359,6 @@ case "${1:---loop}" in
             sleep "$INTERVAL"
         done
         ;;
-    -h|--help) sed -n '2,54p' "${BASH_SOURCE[0]}" ;;
+    -h|--help) sed -n '2,63p' "${BASH_SOURCE[0]}" ;;
     *) echo "usage: schedule-guard [--loop|--check|--at-start|--status|--start|--stop]" >&2; exit 2 ;;
 esac

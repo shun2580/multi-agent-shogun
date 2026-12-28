@@ -112,6 +112,7 @@
 !config/secrets.env.sample
 !config/opencode-tui.json
 !config/opencode-permissions.yaml
+!config/cleanup_jobs.yaml
 !config/settings.yaml.example
 !config/model_autoupdate.yaml
 !config/self_push_guards.tsv
@@ -279,6 +280,7 @@ scripts/seo_qc.sh
 !docs/factory/schedule-daily.md
 !scripts/volume_sweep_alert.sh
 !scripts/session_archive.py
+!scripts/job_watch.py
 !scripts/usage_daily.py
 !tests/unit/test_usage_daily.bats
 !tests/factory/review_gh_fake_api.py

@@ -574,7 +574,7 @@ EOF
     mkdir -p "$sd/scripts/factory" "$sd/config"
     cp "$REPO/scripts/factory/schedule-daily" "$sd/scripts/factory/"
     export SCHEDULE_DAILY_STATE="$BATS_TEST_TMPDIR/sd" SCHEDULE_DAILY_DOCKER_GC="$BIN/dgc" \
-        SCHEDULE_DAILY_TIMES=/bin/false SCHEDULE_DAILY_NTFY="$BIN/ntfy"
+        SCHEDULE_DAILY_TIMES=/bin/false SCHEDULE_DAILY_NTFY="$BIN/ntfy" DOCKER_GC_LOG_DIR="$sd/logs/docker_gc"
     printf 'features:\n  docker_gc: off   # off\n' > "$sd/config/settings.yaml"
     SCHEDULE_DAILY_NOW="2026-01-01 08:00" bash "$sd/scripts/factory/schedule-daily" --tick
     [ ! -e "$sd/logs/docker_gc" ]

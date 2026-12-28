@@ -599,6 +599,8 @@ def main(argv):
             note_redos()
             note_qc_none()
             tick(mode)
+            with open(os.path.join(STATE, 'last_run'), 'w', encoding='utf-8') as f:   # 走り終えた印 (job_watch が読む)
+                f.write('%d\n' % time.time())
             if RUN['passed']:
                 docker_gc()
             if not RUN['failed'] and RUN['cleaned']:

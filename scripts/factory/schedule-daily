@@ -33,7 +33,9 @@
 #   SCHEDULE_DAILY_READER    command that reads the runs                (default scripts/factory/schedule-watch)
 #   SCHEDULE_DAILY_TIMES     command that prints "<id> <HH:MM or ->" per product when called with --times
 #                            (default scripts/factory/schedule-watch; the registry is SHOGUN_FACTORY_REGISTRY)
-#   SCHEDULE_DAILY_STATE     state directory (untracked)                (default <repo>/logs/schedule_daily)
+#   SCHEDULE_DAILY_STATE     state directory (untracked)                (default <repo>/logs/schedule_daily).
+#                            When it names another place, no tool of this repo is called unless it is named
+#                            below (tests): see real().
 #   SCHEDULE_DAILY_INTERVAL  seconds between ticks of the loop          (default 60)
 #   SCHEDULE_DAILY_TIMEOUT   seconds the reader may run                 (default 300)
 #   SCHEDULE_DAILY_NTFY      command that sends one notice, text as $1  (default: bash scripts/ntfy.sh)
@@ -145,33 +147,40 @@ set -u
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 TIME="${SCHEDULE_DAILY_TIME:-07:30}"
 TZ_NAME="${SCHEDULE_DAILY_TZ:-Asia/Tokyo}"
-READER="${SCHEDULE_DAILY_READER:-$ROOT/scripts/factory/schedule-watch}"
-TIMES_CMD="${SCHEDULE_DAILY_TIMES:-$ROOT/scripts/factory/schedule-watch}"
-STATE="${SCHEDULE_DAILY_STATE:-$ROOT/logs/schedule_daily}"
+# The real tools of this repo are the default only in the real camp, where the state is at its own place (nobody
+# in production names SCHEDULE_DAILY_STATE: lib/watcher_lifecycle.sh starts the loops with no variables). A run
+# whose state lives elsewhere is a test: there a tool that was not named is not called at all, so a tool added
+# later cannot reach the real .work, Docker, inbox or phone from a test that has no line for it.
+# Every real tool of schedule-daily goes through real(); tests/factory/schedule_daily.bats checks it.
+REAL_STATE="$ROOT/logs/schedule_daily"
+STATE="${SCHEDULE_DAILY_STATE:-$REAL_STATE}"
+real() { [ "$STATE" != "$REAL_STATE" ] || printf '%s\n' "$ROOT/$1"; }
+READER="${SCHEDULE_DAILY_READER:-$(real scripts/factory/schedule-watch)}"
+TIMES_CMD="${SCHEDULE_DAILY_TIMES:-$(real scripts/factory/schedule-watch)}"
 INTERVAL="${SCHEDULE_DAILY_INTERVAL:-60}"
 RTIMEOUT="${SCHEDULE_DAILY_TIMEOUT:-300}"
 GUARD_WAIT="${SCHEDULE_DAILY_GUARD_WAIT_SEC:-120}"
-WTGC="${SCHEDULE_DAILY_WORKTREE_GC:-$ROOT/scripts/factory/worktree-gc}"
+WTGC="${SCHEDULE_DAILY_WORKTREE_GC:-$(real scripts/factory/worktree-gc)}"
 WTGC_TIMEOUT="${SCHEDULE_DAILY_WORKTREE_GC_TIMEOUT:-600}"
-TCAP="${SCHEDULE_DAILY_TOTAL_CAP:-$ROOT/scripts/total_cap.py}"
-TASKGC="${SCHEDULE_DAILY_TASK_GC:-$ROOT/scripts/task_gc.py}"
+TCAP="${SCHEDULE_DAILY_TOTAL_CAP:-$(real scripts/total_cap.py)}"
+TASKGC="${SCHEDULE_DAILY_TASK_GC:-$(real scripts/task_gc.py)}"
 TASKGC_TIMEOUT=3600
 TASKGC_EVERY=600
-WGC="${SCHEDULE_DAILY_WORK_GC:-$ROOT/scripts/work_gc_boot.sh}"
+WGC="${SCHEDULE_DAILY_WORK_GC:-$(real scripts/work_gc_boot.sh)}"
 USAGE_WAIT_MIN="${SCHEDULE_DAILY_USAGE_WAIT_MIN:-40}"
 [[ "$USAGE_WAIT_MIN" =~ ^[0-9]+$ ]] || USAGE_WAIT_MIN=40
-VOLALERT="${SCHEDULE_DAILY_VOLUME_ALERT:-$ROOT/scripts/volume_sweep_alert.sh}"
-DGC="${SCHEDULE_DAILY_DOCKER_GC:-$ROOT/scripts/docker_gc.py}"
-SARCH="${SCHEDULE_DAILY_SESSION_ARCHIVE:-$ROOT/scripts/session_archive.py}"
+VOLALERT="${SCHEDULE_DAILY_VOLUME_ALERT:-$(real scripts/volume_sweep_alert.sh)}"
+DGC="${SCHEDULE_DAILY_DOCKER_GC:-$(real scripts/docker_gc.py)}"
+SARCH="${SCHEDULE_DAILY_SESSION_ARCHIVE:-$(real scripts/session_archive.py)}"
 SARCH_TIMEOUT="${SCHEDULE_DAILY_SESSION_ARCHIVE_TIMEOUT:-1800}"
-IMGW="${SCHEDULE_DAILY_IMAGE_WATCH:-$ROOT/scripts/factory/image-watch}"
+IMGW="${SCHEDULE_DAILY_IMAGE_WATCH:-$(real scripts/factory/image-watch)}"
 IMGW_TIMEOUT="${SCHEDULE_DAILY_IMAGE_WATCH_TIMEOUT:-300}"
-TDUTY="${SCHEDULE_DAILY_TEST_DUTY:-$ROOT/scripts/factory/test-duty-watch}"
+TDUTY="${SCHEDULE_DAILY_TEST_DUTY:-$(real scripts/factory/test-duty-watch)}"
 TDUTY_TIMEOUT="${SCHEDULE_DAILY_TEST_DUTY_TIMEOUT:-300}"
-STORN="${SCHEDULE_DAILY_STORAGE_NOTICE:-$ROOT/scripts/storage_notice.sh}"
-TMPCLEAN="${SCHEDULE_DAILY_TMP_CLEAN:-$ROOT/scripts/tmp_clean.py}"
-DARKW="${SCHEDULE_DAILY_DARK_WATCH:-$ROOT/scripts/factory/dark-sample}"
-ADVW="${SCHEDULE_DAILY_ADVISORY_WATCH:-$ROOT/scripts/factory/advisory-watch}"
+STORN="${SCHEDULE_DAILY_STORAGE_NOTICE:-$(real scripts/storage_notice.sh)}"
+TMPCLEAN="${SCHEDULE_DAILY_TMP_CLEAN:-$(real scripts/tmp_clean.py)}"
+DARKW="${SCHEDULE_DAILY_DARK_WATCH:-$(real scripts/factory/dark-sample)}"
+ADVW="${SCHEDULE_DAILY_ADVISORY_WATCH:-$(real scripts/factory/advisory-watch)}"
 SETTINGS="${SCHEDULE_DAILY_SETTINGS:-$ROOT/config/settings.yaml}"
 LOG="$STATE/schedule_daily.log"
 
@@ -205,7 +214,10 @@ notify() {
         # shellcheck disable=SC2086
         $SCHEDULE_DAILY_NTFY "$1" >/dev/null 2>&1
     else
-        (cd "$ROOT" && bash scripts/ntfy.sh "$1") >/dev/null 2>&1
+        local tool
+        tool="$(real scripts/ntfy.sh)"
+        [ -n "$tool" ] || return 1   # not the real camp and no command named: nothing is sent
+        (cd "$ROOT" && bash "$tool" "$1") >/dev/null 2>&1
     fi
 }
 
@@ -508,7 +520,8 @@ docker_gc_daily() {
     if [ ! -x "$DGC" ]; then
         # The script is there but cannot be started: leave one line in its record instead of skipping without a trace.
         docker_gc_on || return 0
-        dir="${DOCKER_GC_LOG_DIR:-$ROOT/logs/docker_gc}"
+        dir="${DOCKER_GC_LOG_DIR:-$(real logs/docker_gc)}"
+        [ -n "$dir" ] || return 0
         mkdir -p "$dir" || return 0
         printf '%s\tng\tother\t実行の権が無い(%s)\n' "$(TZ="$TZ_NAME" date +%Y-%m-%dT%H:%M:%S)" "${DGC##*/}" >> "$dir/runs.tsv" || return 0
         printf '%s\n' "$today" > "$STATE/docker_gc_date"
@@ -658,7 +671,7 @@ usage_may_start() { # today, minute of the day
     log "usage-daily: the daily look has no stamp after $USAGE_WAIT_MIN min, measuring anyway"
 }
 usage_daily() {
-    local today="$1" hm="$2" tool="${SCHEDULE_DAILY_USAGE:-$ROOT/scripts/usage_daily.py}"
+    local today="$1" hm="$2" tool="${SCHEDULE_DAILY_USAGE:-$(real scripts/usage_daily.py)}"
     [ "$hm" -ge "$TARGET" ] || return 0
     [ "$(cat "$STATE/usage_daily_date" 2>/dev/null || true)" = "$today" ] && return 0
     [ -f "$tool" ] || return 0
@@ -717,6 +730,6 @@ case "${1:---loop}" in
             sleep "$INTERVAL"
         done
         ;;
-    -h|--help) sed -n '2,128p' "${BASH_SOURCE[0]}" ;;
+    -h|--help) sed -n '2,130p' "${BASH_SOURCE[0]}" ;;
     *) echo "usage: schedule-daily [--loop|--tick|--force|--status|--stop|--resume]" >&2; exit 2 ;;
 esac

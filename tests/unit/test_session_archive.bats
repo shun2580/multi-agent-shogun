@@ -340,7 +340,7 @@ waited() { local i; for i in $(seq 50); do [ -s "$1" ] && return 0; sleep 0.1; d
         SCHEDULE_DAILY_IMAGE_WATCH=/nonexistent SCHEDULE_DAILY_TEST_DUTY=/nonexistent \
         SCHEDULE_DAILY_TOTAL_CAP=/nonexistent SCHEDULE_DAILY_TASK_GC=/nonexistent SCHEDULE_DAILY_WORK_GC=/nonexistent \
         SCHEDULE_DAILY_STORAGE_NOTICE=/nonexistent SCHEDULE_DAILY_USAGE=/nonexistent \
-        SCHEDULE_DAILY_TMP_CLEAN=/nonexistent \
+        SCHEDULE_DAILY_TMP_CLEAN=/nonexistent SCHEDULE_DAILY_DOCKER_GC=/nonexistent \
         SCHEDULE_DAILY_DARK_WATCH=/nonexistent SCHEDULE_DAILY_ADVISORY_WATCH=/nonexistent \
         SCHEDULE_DAILY_SETTINGS="$T/root/config/settings.yaml"
     SCHEDULE_DAILY_NOW="2026-01-01 07:00" bash "$REPO/scripts/factory/schedule-daily" --tick
@@ -356,6 +356,8 @@ waited() { local i; for i in $(seq 50); do [ -s "$1" ] && return 0; sleep 0.1; d
     fake_tool
     export SCHEDULE_DAILY_STATE="$T/sd" SCHEDULE_DAILY_SESSION_ARCHIVE="$T/sa" SCHEDULE_DAILY_TIMES=/bin/false \
         SCHEDULE_GUARD_NTFY=/bin/true SCHEDULE_DAILY_SETTINGS="$T/root/config/settings.yaml"
+    # 片づけの見張りは本物を呼ばない
+    export SCHEDULE_DAILY_JOB_WATCH="$T/no-such-job-watch"
     mkdir -p "$T/sd"
     # 常駐が死んでいる時: 聞く
     bash "$REPO/scripts/factory/schedule-guard" --check

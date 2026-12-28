@@ -1,0 +1,199 @@
+# 片づけの仕組みの台帳(cmd_541・殿の決め factory282 の ■4・■5)。読むのは scripts/job_watch.py(features.job_watch)。
+# 値は足軽の案で、決めるのは家老(「家老が入れる」の印の欄)。日と担当の元は queue/reports/cmd541_on_dates.md(2026-12-28)。
+#
+# 欄:
+#   name          台帳の中の名(重ねない)         title        殿への知らせに出る平易な名
+#   flag          features の旗の名。null = 旗の無い仕組み
+#   on_date       この日を過ぎて flag が want(既定 [on])でなければ知らせる。null = 日を決めていない
+#   list_date     この日を過ぎて flag が list_want(既定 [list, observe, dry-run, on])でなければ知らせる
+#   owner         担当(知らせの宛てではない。台帳の上の記し)
+#   runs_in       走っていると数える旗の値(既定 [on])
+#   every_hours   走る間隔。null = 決まった間隔が無い(失敗だけを見る)
+#   grace_hours   猶予(走る間隔に足す。陣が動いていた時間で数える。既定 2)
+#   runner        schedule-daily = 常駐が止まっている間は「走っていない」を出さない(常駐の停止は schedule-guard が知らせる)
+#   told_by_itself  true = 失敗と走っていない事を自分で知らせる仕組み(二度知らせない。日過ぎだけを見る)
+#   delay_reason  日を過ぎる時の訳(家老が書くと、日過ぎの知らせに付く)
+#   evidence      成功の証し。kind=log(path と pattern。名前つきの組 time は必ず・rc は在れば 0 が成功。skip_rc・
+#                 fail_pattern・blocked_pattern(見送り。走った回に数え、失敗に数えない)も書ける)/ runs(1 file が 1 回。select は 1 行目・time・ok)/
+#                 mtime(一番新しい file の刻)/ stamp(中身が epoch 秒)。fail_lines は日の log の失敗の行
+jobs:
+  - name: work_gc
+    title: 作業の置き場の片づけ(陣の起こし直しと cmd を閉じる時)
+    flag: work_gc
+    on_date: 2026-12-28          # 家老が入れる
+    owner: 家老                  # 家老が入れる
+    every_hours: null            # 決まった間隔が無い
+    evidence:
+      kind: runs
+      path: logs/work_gc/*.tsv
+      select: 'mode=apply root=\S+ (days=\d+|cmd=\d+) started='
+      time: 'started=(?P<time>\S+)'
+      ok: '^# end .*exit=0 fail=0'
+
+  - name: work_gc_daily
+    title: 作業の置き場の毎日の片づけ
+    flag: work_gc_daily
+    on_date: 2026-12-28          # 家老が入れる
+    owner: 家老                  # 家老が入れる
+    every_hours: 24              # 家老が入れる
+    grace_hours: 2               # 家老が入れる
+    runner: schedule-daily
+    evidence:
+      kind: runs
+      path: logs/work_gc/*.tsv
+      select: 'mode=apply root=\S+ days=\d+ daily started='
+      time: 'started=(?P<time>\S+)'
+      ok: '^# end .*exit=0 fail=0'
+
+  - name: task_gc
+    title: 作業 1 件ごとの片づけ
+    flag: task_gc
+    list_date: null
+    on_date: 2026-12-30          # 家老が入れる(表は 12-29・遅くとも 12-30)
+    owner: 家老・軍師            # 家老が入れる
+    runs_in: [dry-run, on]
+    every_hours: 2               # 家老が入れる(10 分ごとに呼ばれる)
+    grace_hours: 1               # 家老が入れる
+    runner: schedule-daily
+    evidence:
+      kind: stamp
+      path: logs/task_gc/last_run   # 走り終えるたびに書く(seen は新しい点検の報告が在る時だけ)
+      fail_lines:
+        glob: logs/task_gc/*.log
+        pattern: '^(?P<clock>\d\d:\d\d:\d\d) 失敗: '
+
+  - name: finished_copies
+    title: 終わった作業の写しの片づけ
+    flag: finished_copies        # 旗の名は main に入る時に確かめる(家老が入れる)
+    list_date: 2026-12-28        # 家老が入れる
+    on_date: 2026-12-31          # 家老が入れる
+    owner: 足軽6・足軽3・軍師    # 家老が入れる
+    runs_in: [list, on]          # 下書き(541bd)の旗は off|list|on
+    every_hours: 24              # 家老が入れる
+    told_by_itself: true         # 下書き(541bd)は、失敗と 26 時間の止まりを自分で知らせる。main の字で確かめる
+    evidence:                    # 下書きの字。main に入る時に確かめる(家老が入れる)
+      kind: stamp
+      path: logs/finished_copies/last_ok
+
+  - name: tmp_clean
+    title: 一時の置き場(/tmp)の片づけ
+    flag: tmp_clean              # 値は off|observe|on
+    list_date: 2026-12-29        # 家老が入れる
+    on_date: 2027-01-01          # 家老が入れる
+    owner: 541bi の足軽・軍師    # 家老が入れる
+    runs_in: [observe, on]
+    every_hours: 24              # 家老が入れる
+    evidence:                    # tmp_clean.py --daily が 1 日 1 行(刻・ok か ng・訳の符号・字)。読めずに何も判じられない走りは ng
+      kind: log
+      path: logs/tmp_clean/runs.tsv
+      pattern: "^(?P<time>[^\\t]+)\\tok\\t"
+      fail_pattern: "^(?P<time>[^\\t]+)\\tng\\t"
+
+  - name: docker_gc
+    title: Docker の片づけ
+    flag: docker_gc              # 値は off|list|on
+    list_date: 2026-12-30        # 家老が入れる
+    on_date: null                # 消しは軍師が一覧を合格にした回から(日は未定)
+    owner: 541bn の足軽・軍師    # 家老が入れる
+    runs_in: [list, on]
+    every_hours: 24              # 家老が入れる
+    # 「3 日続けてできない」は数えない(容量の知らせ storage_notice だけが知らせる。2026-12-28 家老の決め)
+    evidence:                    # 記録の形は 541bn・541bo の決め(刻・ok か ng・訳の符号・字。日の拾いの走りが 1 行)
+      kind: log
+      path: logs/docker_gc/runs.tsv
+      pattern: "^(?P<time>[^\\t]+)\\tok\\t"
+      blocked_pattern: "^(?P<time>[^\\t]+)\\tng\\trunning\\t"   # 動くコンテナが在って見送った
+      fail_pattern: "^(?P<time>[^\\t]+)\\tng\\t"
+
+  # Docker と Go の部品の量は usage_daily の記録に足し、30GB と 5GB の線は storage_notice が知らせる(541bo の形)。行は分けない
+
+  - name: session_archive
+    title: 会話の記録を D ドライブへ写す
+    flag: session_archive
+    on_date: 2026-12-28          # 家老が入れる
+    owner: 家老                  # 家老が入れる
+    told_by_itself: true         # session_archive.py と schedule-guard(--check-stale・26 時間)が知らせる
+    evidence:
+      kind: stamp
+      path: logs/session_archive/last_ok
+
+  - name: usage_daily
+    title: 使った容量の毎日の記録
+    flag: usage_daily
+    on_date: 2026-12-28          # 家老が入れる
+    owner: 家老                  # 家老が入れる
+    every_hours: 24              # 家老が入れる
+    grace_hours: 3               # 家老が入れる(置き場の片づけを待って測る)
+    runner: schedule-daily
+    evidence:
+      kind: log
+      path: logs/schedule_daily/schedule_daily.log
+      pattern: '^(?P<time>\S+) \[schedule-daily\] usage-daily finished rc=(?P<rc>\d+)$'
+      skip_rc: [3]
+
+  - name: total_cap
+    title: 総量の上限の見張り
+    flag: total_cap
+    on_date: 2026-12-28          # 家老が入れる
+    owner: 家老                  # 家老が入れる
+    every_hours: 1               # 家老が入れる(毎分呼ばれる)
+    grace_hours: 1
+    runner: schedule-daily
+    evidence:
+      kind: mtime
+      path: logs/total_cap/state
+
+  - name: kept_copies
+    title: 残した写しの期限の知らせ
+    flag: kept_copies
+    on_date: 2026-12-31          # 家老が入れる
+    owner: 家老                  # 家老が入れる
+    every_hours: 24              # 家老が入れる
+    runner: schedule-daily
+    evidence:
+      kind: mtime
+      path: logs/kept_copies/expired.txt
+
+  - name: storage_notice
+    title: 仮想ディスクと C ドライブの空きの知らせ
+    flag: storage_notice
+    on_date: 2026-12-30          # 家老が入れる
+    owner: 541bo の足軽・家老    # 家老が入れる
+    every_hours: 24              # 家老が入れる
+    runner: schedule-daily
+    evidence:
+      kind: log
+      path: logs/storage_notice/daily.log
+      pattern: '^(?P<time>\S+) \[storage-notice\] done'
+      fail_pattern: '^(?P<time>\S+) \[storage-notice\] (notice could not be sent|dashboard)'
+
+  - name: wsl_compact
+    title: 仮想ディスクの縮め
+    flag: null                   # 旗は無い(Windows の側で動く)
+    on_date: 2026-12-28          # 家老が入れる
+    owner: 家老                  # 家老が入れる
+    every_hours: null            # 家老が入れる(何日ごとに縮めるかが決まれば、間隔を入れる)
+    evidence:
+      kind: log
+      path: /mnt/c/WSL/compact.log
+      pattern: '^(?P<time>\d{4}-\d\d-\d\d \d\d:\d\d:\d\d) (compact (wsl|docker):|skip: under limit)'
+      fail_pattern: '^(?P<time>\d{4}-\d\d-\d\d \d\d:\d\d:\d\d) FAIL:'
+
+  - name: idle_seats_notify
+    title: 足軽の手空きの知らせ
+    flag: idle_seats_notify      # 値は off|observe|on
+    on_date: 2026-12-30          # 家老が入れる
+    owner: 家老                  # 家老が入れる
+    told_by_itself: true         # 日過ぎだけを見る(2026-12-28 家老の決め)
+
+  - name: image_watch
+    title: 製品のイメージの新しい版の知らせ
+    flag: image_watch
+    on_date: 2026-12-29          # 家老が入れる
+    owner: 家老                  # 家老が入れる
+    every_hours: 24              # 家老が入れる
+    runner: schedule-daily
+    evidence:
+      kind: log
+      path: logs/schedule_daily/schedule_daily.log
+      pattern: '^(?P<time>\S+) \[schedule-daily\] image-watch finished rc=(?P<rc>\d+)$'
