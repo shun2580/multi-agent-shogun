@@ -81,3 +81,5 @@ instructions/common/forbidden_actions.md	全員が守る禁止の規則
 config/released_refs.tsv	片づけで名指しの守りを外す路の一覧
 # the one tool that may remove a copy with git worktree remove --force
 scripts/finished_copies.py	終わった作業の写しを消す道具
+scripts/finished_copies_fix.py	写しの記録を直す道具
+scripts/work_gc.sh	.work の片づけの道具

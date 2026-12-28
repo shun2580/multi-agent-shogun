@@ -12,7 +12,8 @@ setup() {
   REPO="$(cd "$BATS_TEST_DIRNAME/../.." && pwd)"
   export DONE_ROOT="$BATS_TEST_TMPDIR/root"
   export WORK_GC_SESSIONS_DIR="$BATS_TEST_TMPDIR/sessions"
-  unset WORK_GC_ROOT WORK_GC_ARCHIVE_DIR WORK_GC_SCRIPT WORK_GC_TIMEOUT
+  unset WORK_GC_ROOT WORK_GC_ARCHIVE_DIR WORK_GC_SCRIPT WORK_GC_TIMEOUT WORK_GC_LOCK_WAIT WORK_GC_CLOSE_BG WORK_GC_SEND
+  export WORK_GC_CLOSE_WAIT=1   # the other tests look at the sweep itself; the detached run is tests 36-
   export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
   export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.invalid GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.invalid
   R="$DONE_ROOT"
@@ -649,4 +650,215 @@ full_sweep() { run env WORK_GC_ROOT="$R" bash "$R/scripts/work_gc.sh" --apply "$
   [ "$status" -eq 0 ]
   untouched cmd900_ashigaru1
   grep -q "閉じた後の変化を確かめられぬ(読めぬ: .*cmd900_ashigaru1/shut" "$(latest_tsv)"
+}
+
+# --- 36-: the sweep of a close runs detached ----------------------------------
+
+# Turns the detached run on, with a teller for karo. Every detached run is waited for in the test that starts it.
+detached() {
+  unset WORK_GC_CLOSE_WAIT
+  export TOLD="$BATS_TEST_TMPDIR/told" MARK="$BATS_TEST_TMPDIR/mark"
+  : >"$TOLD"
+  printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$1" >>"$TOLD"\n' >"$BATS_TEST_TMPDIR/tell.sh"
+  chmod +x "$BATS_TEST_TMPDIR/tell.sh"
+  export WORK_GC_SEND="$BATS_TEST_TMPDIR/tell.sh"
+  LOG900="$R/logs/work_gc/close_cmd900.log"
+}
+# a stand-in for work_gc.sh: notes its niceness, session and fds, waits for $GATE when set, ends with STUB_RC
+stub_gc() {
+  cat >"$BATS_TEST_TMPDIR/stub.sh" <<'EOF'
+nice >"$MARK.nice"
+ps -o args= -p $PPID >"$MARK.args"   # the timeout that runs this stub
+ps -o sid= -p $$ | tr -d ' ' >"$MARK.sid"
+[ -e /proc/$$/fd/3 ] && : >"$MARK.fd3"
+echo "tsv: $MARK.tsv"
+if [ -n "${STUB_CUT:-}" ]; then
+  printf '# order\tcmd900_a\tcmd900_b\n' >"$MARK.tsv"
+  echo cmd900_a >"$WORK_GC_ROOT/logs/work_gc/inflight.cmd"
+fi
+: >"$MARK.started"
+for _ in $(seq 300); do [ -z "${GATE:-}" ] || [ -e "$GATE" ] && break; sleep 0.1; done
+: >"$MARK"
+exit "${STUB_RC:-0}"
+EOF
+  export WORK_GC_SCRIPT="$BATS_TEST_TMPDIR/stub.sh"
+}
+wait_for() { local _; for _ in $(seq 300); do "$@" && return 0; sleep 0.1; done; return 1; }
+log_has() { grep -qF -- "$1" "$LOG900" 2>/dev/null; }
+marked() { grep -q '^> 🚨 work_gc 失敗(cmd900 を閉じる時): ' "$R/dashboard.md"; }
+told_n() { wc -l <"$TOLD"; }
+
+@test "36) done.sh cmd comes back before the sweep ends; the sweep is niced, in its own session, and holds no fd of the caller" {
+  detached; stub_gc
+  export GATE="$BATS_TEST_TMPDIR/gate"
+  close_cmd cmd_900
+  [ "$status" -eq 0 ]
+  [ ! -e "$MARK" ]
+  [[ "$output" == *"cmd900 の片づけを裏で走らせた。記録: $LOG900"* ]]
+  wait_for test -e "$MARK.started"
+  [ "$(cat "$MARK.nice")" = 19 ]
+  [[ "$(cat "$MARK.args")" == *"timeout -k 30 1800 "* ]]
+  [ "$(cat "$MARK.sid")" != "$(ps -o sid= -p $$ | tr -d ' ')" ]
+  [ ! -e "$MARK.fd3" ]
+  : >"$GATE"
+  wait_for log_has 'cmd900 の片づけを終えた'
+  [ "$(told_n)" -eq 0 ]
+  ! marked || false
+}
+
+@test "37) a detached sweep really sweeps, and success only leaves a log" {
+  detached
+  mkplace cmd900_ashigaru1
+  close_cmd cmd_900
+  [ "$status" -eq 0 ]
+  wait_for log_has 'cmd900 の片づけを終えた'
+  swept cmd900_ashigaru1
+  [ "$(told_n)" -eq 0 ]
+  ! grep -q 'work_gc' "$R/dashboard.md" || false
+}
+
+@test "38) a detached sweep that fails: the close still ends 0, the mark and one message; a good retry of the same cmd takes the mark away" {
+  detached; stub_gc
+  export STUB_RC=1
+  close_cmd cmd_900
+  [ "$status" -eq 0 ]
+  wait_for log_has '【警告】work_gc 失敗(cmd900'
+  wait_for marked
+  [ "$(told_n)" -eq 1 ]
+  grep -qF 'cmd900・exit 1' "$TOLD"
+  grep -qF 'bash scripts/work_gc_boot.sh --cmd 900' "$TOLD"
+  # a good run of another cmd leaves the mark
+  STUB_RC=0 run env WORK_GC_ROOT="$R" bash "$R/scripts/work_gc_boot.sh" --cmd 901
+  [ "$status" -eq 0 ]
+  marked
+  # nor does cmd90, whose number is a head of 900
+  STUB_RC=0 run env WORK_GC_ROOT="$R" bash "$R/scripts/work_gc_boot.sh" --cmd 90
+  marked
+  STUB_RC=0 run env WORK_GC_ROOT="$R" bash "$R/scripts/work_gc_boot.sh" --cmd 900
+  [ "$status" -eq 0 ]
+  ! marked || false
+}
+
+@test "39) a detached sweep cut off by the time limit: the mark and one message" {
+  detached; stub_gc
+  export GATE="$BATS_TEST_TMPDIR/never" WORK_GC_TIMEOUT=2
+  close_cmd cmd_900
+  [ "$status" -eq 0 ]
+  wait_for marked
+  wait_for log_has '【警告】work_gc 失敗(cmd900'
+  [ "$(told_n)" -eq 1 ]
+  grep -qF 'exit 124' "$TOLD"
+}
+
+@test "40) a cut in the middle of the places sends the unfinished message only, not a second one" {
+  detached; stub_gc
+  export GATE="$BATS_TEST_TMPDIR/never" WORK_GC_TIMEOUT=2 STUB_CUT=1
+  close_cmd cmd_900
+  [ "$status" -eq 0 ]
+  wait_for log_has '【警告】work_gc 失敗(cmd900'
+  [ "$(told_n)" -eq 1 ]
+  grep -qF '残りは日の片づけが拾う' "$TOLD"
+}
+
+@test "41) closes made while another run holds the lock wait for it and are both swept" {
+  detached
+  export WORK_GC_TIMEOUT=10
+  mkplace cmd900_ashigaru1
+  mkplace cmd901_ashigaru1
+  mkdir -p "$R/logs/work_gc"
+  exec 5>>"$R/logs/work_gc/.lock"
+  flock -n 5
+  close_cmd cmd_900
+  [ "$status" -eq 0 ]
+  close_cmd cmd_901
+  [ "$status" -eq 0 ]
+  # held past the time limit: the wait for the lock is not counted in it
+  sleep 12
+  untouched cmd900_ashigaru1
+  untouched cmd901_ashigaru1
+  exec 5>&-
+  wait_for log_has 'cmd900 の片づけを終えた'
+  wait_for grep -qF 'cmd901 の片づけを終えた' "$R/logs/work_gc/close_cmd901.log"
+  swept cmd900_ashigaru1
+  swept cmd901_ashigaru1
+  [ "$(told_n)" -eq 0 ]
+}
+
+@test "42) a lock that is never given up ends as a failure with a message, and nothing is removed" {
+  detached
+  export WORK_GC_LOCK_WAIT=1
+  mkplace cmd900_ashigaru1
+  mkdir -p "$R/logs/work_gc"
+  exec 5>>"$R/logs/work_gc/.lock"
+  flock -n 5
+  # work_gc.sh waits 120 s of its own for the lock: the time limit ends that here
+  export WORK_GC_TIMEOUT=3
+  close_cmd cmd_900
+  [ "$status" -eq 0 ]
+  wait_for marked
+  wait_for log_has '【警告】work_gc 失敗(cmd900'
+  exec 5>&-
+  untouched cmd900_ashigaru1
+  [ "$(told_n)" -eq 1 ]
+}
+
+@test "43) a run that finds the lock taken again (exit 3) goes back to waiting" {
+  detached
+  export N="$BATS_TEST_TMPDIR/n"
+  printf 'echo x >>"$N"; [ "$(wc -l <"$N")" -ge 2 ] && exit 0; exit 3\n' >"$BATS_TEST_TMPDIR/busy.sh"
+  export WORK_GC_SCRIPT="$BATS_TEST_TMPDIR/busy.sh"
+  close_cmd cmd_900
+  wait_for log_has 'cmd900 の片づけを終えた'
+  [ "$(wc -l <"$N")" -eq 2 ]
+  [ "$(told_n)" -eq 0 ]
+  ! marked || false
+}
+
+@test "44) the daily look waits for a detached close before the finished copies, so the overlap is no failure" {
+  detached
+  printf 'features:\n  work_gc: on\n  finished_copies: list\n' >"$R/config/settings.yaml"
+  printf 'exec 9>>"$WORK_GC_ROOT/logs/work_gc/.lock"\nflock -n 9 || exit 3\n: >"$MARK"\n' >"$BATS_TEST_TMPDIR/locker.sh"
+  mkdir -p "$R/logs/work_gc"
+  ( exec 5>>"$R/logs/work_gc/.lock"; flock 5; : >"$MARK.held"; sleep 2 ) 3>&- &
+  wait_for test -e "$MARK.held"
+  WORK_GC_ROOT="$R" WORK_GC_SCRIPT="$BATS_TEST_TMPDIR/locker.sh" run bash "$R/scripts/work_gc_boot.sh" --daily
+  wait
+  [ "$status" -eq 0 ]
+  [ -e "$MARK" ]
+  ! grep -q 'work_gc 失敗' "$R/dashboard.md" || false
+}
+
+@test "45) what a cut close left behind is taken by the daily look a day later" {
+  mkclosed 900
+  mkplace cmd900_ashigaru1
+  run env WORK_GC_ROOT="$R" WORK_GC_NOW="$(($(date +%s) + 90000))" bash "$R/scripts/work_gc.sh" --apply --daily
+  [ "$status" -eq 0 ]
+  [ ! -e "$W/cmd900_ashigaru1/tmp/sub" ]
+  [ ! -e "$W/cmd900_ashigaru1/node_modules" ]
+  [ -f "$W/cmd900_ashigaru1/evidence.txt" ]
+}
+
+@test "46) with the flag off a close starts nothing" {
+  detached
+  printf 'features:\n  work_gc: off\n' >"$R/config/settings.yaml"
+  close_cmd cmd_900
+  [ "$status" -eq 0 ]
+  [[ "$output" != *"裏で走らせた"* ]]
+  [ ! -e "$R/logs/work_gc" ]
+}
+
+@test "47) a single file taken away: its size is its blocks, and 0 when it is hardlinked from outside" {
+  mkclosed 900
+  mkdir -p "$W/cmd900_ashigaru1/tmp"
+  head -c 100000 /dev/zero >"$W/cmd900_ashigaru1/tmp/own.bin"
+  head -c 100000 /dev/zero >"$R/shared.bin"
+  ln "$R/shared.bin" "$W/cmd900_ashigaru1/tmp/shared.bin"
+  local want; want=$(($(stat -c %b "$W/cmd900_ashigaru1/tmp/own.bin") * 512))
+  [ "$want" -gt 0 ]
+  run env WORK_GC_ROOT="$R" WORK_GC_NOW="$(($(date +%s) + 90000))" bash "$R/scripts/work_gc.sh" --apply --daily
+  [ "$status" -eq 0 ]
+  [ -f "$R/shared.bin" ]
+  local tsv; tsv="$(latest_tsv)"
+  [ "$(awk -F'\t' -v p="$W/cmd900_ashigaru1/tmp/own.bin" '$1 == p && $3 == "消した" { print $2 }' "$tsv")" = "$want" ]
+  [ "$(awk -F'\t' -v p="$W/cmd900_ashigaru1/tmp/shared.bin" '$1 == p && $3 == "消した" { print $2 }' "$tsv")" = 0 ]
 }

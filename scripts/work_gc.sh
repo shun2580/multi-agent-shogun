@@ -302,7 +302,12 @@ size_of() { # path → bytes (読めねば 0)
 # link の数が「この中で見つかった数」以下の物(=全ての link が消す物の中に在る物)だけ数える。外にも link が在れば空かぬ。
 # dir の link の数は子の dir の数ゆえ見ず、dir の塊はいつも数える (残した行の du と揃える)。
 real_free() { # path → bytes
-  local s
+  local s n
+  if [ -f "$1" ] && [ ! -L "$1" ]; then   # file 1 つは stat 1 度で同じ答 (外にも link が在れば空かぬ)
+    read -r n s < <(stat -c '%h %b' -- "$1" 2>/dev/null)
+    if [[ "$n" == 1 && "$s" =~ ^[0-9]+$ ]]; then printf '%s' $((s * 512)); else printf 0; fi
+    return 0
+  fi
   s=$(find "$1" -printf '%y %D:%i %n %b\n' 2>/dev/null | awk '{ c[$2]++; n[$2] = ($1 == "d" ? 1 : $3); b[$2] = $4 } END { t = 0; for (k in c) if (c[k] >= n[k]) t += b[k]; printf "%.0f\n", t * 512 }')
   [[ "$s" =~ ^[0-9]+$ ]] || s=0
   printf '%s' "$s"
@@ -564,7 +569,8 @@ safe_delete() {
     *) return 1 ;;
   esac
   # ── ここまでが関門。書きの許しを付けるのも消すのも、この下でだけ ──
-  errs=$({ unlock_gomod_stores "$real"; rm -rf -- "${real:?}"; } 2>&1); rc=$?
+  # 置き場は dir ゆえ、file を消す時は探さぬ
+  errs=$({ [ ! -d "$real" ] || unlock_gomod_stores "$real"; rm -rf -- "${real:?}"; } 2>&1); rc=$?
   if [ "$rc" -ne 0 ] || [ -e "$real" ]; then
     printf '== %s (rm exit=%s)\n%s\n' "$real" "$rc" "$errs" >>"$DETAIL"
     DETAIL_NOTE="(細かい出力: $DETAIL)"
@@ -1132,7 +1138,7 @@ daily_drop_young() {
 # 変わったと読み、これには link の数と objects の外しを掛けぬ (迷えば残す側)。状態の刻も今より先ならこの式で残る
 moved_expr() { # 変わりの見の find の式を EXPR に入れる。[今の刻 (--finished の 24 時間の見が渡す)]
   local now
-  now="${1:-$(date +%s.%N)}"
+  now="${1:-${EPOCHREALTIME/,/.}}"   # date を起こさぬ (消し先 1 つごとに呼ぶ)
   EXPR=( ! \( -type f -links +1 -path '*/.git/objects/*' \) \( \( -newermt "@$START_AT" ! -newermt "@$now" \) -o \( -newermt "@$now" -newerct "@$START_AT" \) -o \( \( -type d -o \( -links 1 ! -path '*/.git/objects/*' \) \) -newerct "@$START_AT" \) \) )
 }
 moved_since_start() { # 路 [今の刻]
