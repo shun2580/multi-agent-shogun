@@ -715,6 +715,8 @@ harness の scratchpad など作業木の外の一時の置き場は、片付け
 ### D002 の例外(殿の決め 2026-12-27・仮想ディスクの縮めと D の控え cmd_541)
 
 > 管理者の権で動く縮めの script(`scripts/windows/compact-wsl.ps1`)は、`D:\WslCompactBackup` の直下の、この道具が付ける名の形に合う控えの file だけを消してよい。消してよいのは次の 2 つだけ: (a) 古い控え= 起こして確かめが通った時だけ、ディスクごとに新しい 1 つを残して消す。(b) 途中で切れた控え= 次の走りの始めに消す。D ドライブの下は作業場所の外を消さない決まりの、この置き場だけの例外でもある。陣の見張りと起こし直しの script(`scripts/wsl_state.sh`・`scripts/wsl_resume.sh`)は、`C:\WSL` の `wsl-state.txt`・`resume.txt`・`compact.FAILED` の 3 つの file へ書いてよい。陣の席が手で D や C の物を消す・書く事は今までどおり禁。ほかの D002 と WSL2 の守りは変わらぬ。
+>
+> 足し(殿の決め 2026-12-28・factory286・守りを緩める向き): 詰め直し(仮想ディスクを小さくして戻す)を、直前の D の控えの照合が通った後に自動で行ってよい(夜中に陣と PC が使われていない時だけ)。足すのはこの許しだけで、C や D の置き場と消してよい file は上のまま。`sudo`・`mkfs`・`mount`・WSL を止める呼びを陣の席が打つ禁は変わらぬ。
 
 ### D002 の例外(殿の決め 2026-12-28・終わった作業の写し・/tmp の残り・会話の記録の D への写し cmd_541)
 
@@ -728,9 +730,13 @@ harness の scratchpad など作業木の外の一時の置き場は、片付け
 >
 > (c) 会話の記録の D への毎日の写し: 道具 `session_archive.py` が `D:\archive\claude-projects` の下へ書く事だけ。D ドライブの作業場所の外に触れない決まりの、この置き場への書きだけの例外でもある。元の記録は上書きしない・消さない。D の物は消さない。
 >
-> 変わらないもの: `rm -rf` の広い禁・`git worktree remove --force` の禁・ほかの D002 と WSL2 の守り。登録の在る worktree を git が断ったら、残して数と訳を報告し、要るなら殿に伺う。今夜(2026-12-28 の夜)の紙(`queue/reports/cmd541_tonight.md`)と `scripts/windows` の 2 本は替えない(殿の決め factory281 の 6)。
+> 変わらないもの: `rm -rf` の広い禁・`git worktree remove --force` の禁・ほかの D002 と WSL2 の守り。登録の在る worktree を git が断ったら、残して数と訳を報告し、要るなら殿に伺う。今夜(2026-12-28 の夜)の紙(`queue/reports/cmd541_tonight.md`)と `scripts/windows` の 2 本は替えない(殿の決め factory281 の 6)。この縛りは 2026-12-28 の factory286 で解かれた(今夜の紙の固まりは打たない)。
 
 Docker の消し(殿の決め 2026-12-28・factory283・cmd_541)は道具だけ・名指しだけで、`docs/factory-design.md` の「作業で作ったコンテナ・volume・イメージと build cache の片づけ」の項の範囲だけ。`docker system prune`・`docker volume prune`・`docker image prune -a` は使わない(build cache だけは、7 日使っていない物と 5GB を超えた分という条件を付けた `builder prune` を使ってよい)。
+
+### D002 の例外(殿の決め 2026-12-28・factory285・今日の増えのうち tmp の外の約 1.2GB を 1 度だけ cmd_541)
+
+> 今日(2026-12-28)の作業で増えた物のうち、一時置き場(tmp)の外に在って、どの道具も消さない約 1.2GB(紙 `queue/reports/cmd541_growth_20261228.md` の 2 節の 1.23GB)を、1 度だけ片づけてよい。対象は本陣の `.work` の中だけ。消してよいのは、本陣の git と同じ中身だと照合できた物と、試験の出力だけ。担当の作業が終わり、軍師が一覧を合格にしてから消す。消すのは道具だけで、席が手で打つ消しは今までどおり禁。照合できない物(試験の出力と確かめられない物を含む)と、報告書が証拠として指す物は残し、名と量を報告する。`rm -rf` の広い禁と使用中の確認、ほかの D002 と WSL2 の守りは変わらぬ。1 度きりで、片づけが終わったら、この項に「閉じた」の行を足す。その行が在れば、この例外は効かぬ。
 
 # Antigravity CLI Tools
 
