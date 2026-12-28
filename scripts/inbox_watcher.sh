@@ -291,6 +291,17 @@ WK_KEYS_TYPED=0     # 1 = the latest send_cli_command typed the command text int
 SEND_BUSY_SKIPPED=0 # 1 = the latest send_cli_command returned 0 but sent nothing because the agent is busy
 HELD_RESENDING=0    # 1 = a pending command is being resent (its failure is reported once, by _held_send)
 
+# Flag features.held_clear_drop: off | on (default off; a missing key and unknown values are off).
+# on: a pending /clear is dropped, not sent, once the seat has provably started the task it came with
+# (see _held_clear_obsolete). The mark comes from scripts/pretooluse_clear_idle.sh.
+_held_drop_mode() {
+    if grep -qE '^[[:space:]]+held_clear_drop:[[:space:]]+on([[:space:]]|$)' "${SCRIPT_DIR}/config/settings.yaml" 2>/dev/null; then
+        echo on
+    else
+        echo off
+    fi
+}
+
 # ─── Key gate config (cmd_231 工程B / 殿命 S-19 追補 00:20) ───
 # 見張り役がキー(起こしの文字・Enter・Escape・C-u・/clear・起動の口上 ほか全て)を送ってよいのは、
 # 送る直前に画面(pane の capture)を見て『待機中のプロンプト』と言い切れるときのみ(wk_screen_class)。
@@ -793,7 +804,9 @@ get_unread_info() {
         fi
         trap release_inbox_lock EXIT
         INBOX_PATH="$INBOX" HELD_DIR="$BUSYGUARD_STATE_DIR" HELD_AGENT="${AGENT_ID:-}" HELD_NOW="$(_now_epoch)" \
+            HELD_DROP="$(_held_drop_mode)" \
             "$SCRIPT_DIR/.venv/bin/python3" - << 'PY'
+import datetime
 import json
 import os
 import re
@@ -823,6 +836,28 @@ def hold(kind, command):
     os.replace(tmp, path)
 
 
+def note_clear_task(message):
+    # features.held_clear_drop: which task the newest clear_command hands over, and since when. Without
+    # this file the pending /clear is always sent, so every failure here is left as "no file".
+    path = os.path.join(held_dir, f"{agent}.clear_task")
+    try:
+        if os.path.exists(path):
+            os.unlink(path)
+        if os.environ.get("HELD_DROP") != "on":
+            return
+        task_id = str(message.get("task_id") or "").strip()
+        # armed = when the request was sent: the seat can see the new task before this watcher reads it
+        now = int(os.environ.get("HELD_NOW", "0"))
+        try:
+            now = min(now, int(datetime.datetime.fromisoformat(str(message.get("timestamp"))).timestamp()))
+        except ValueError:
+            pass
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(f"task_id={task_id}\narmed={now}\n")
+    except (OSError, ValueError) as e:
+        print(f"[HELD-STATE-FAIL] agent={agent} could not note the task of the pending /clear: {e}", file=sys.stderr)
+
+
 try:
     with open(inbox, "r", encoding="utf-8") as f:
         data = yaml.safe_load(f) or {}
@@ -838,6 +873,7 @@ try:
         for m in specials:
             if m.get("type") == "clear_command":
                 hold("clear", "/clear")
+                note_clear_task(m)
             elif m.get("type") == "model_switch":
                 text = (m.get("content", "") or "").replace("\t", " ").replace("\n", " ").strip()
                 if re.match(r"/model\s+\S", text):
@@ -4910,9 +4946,53 @@ _held_may_retry() {
     [ -z "$WK_PROMPT_TEXT" ] || { [ -n "$WK_PROMPT_RAW" ] && wk_prompt_is_dim_placeholder "$WK_PROMPT_RAW"; }
 }
 
+# _held_clear_obsolete — 0 = the pending /clear would only wipe the work it was meant to prepare (the task id
+# is left in HELD_OBSOLETE_TASK). All of these have to hold; anything missing or unreadable means 1 (send it):
+#   - the newest clear_command named a task, and the task file still holds that task, assigned or in progress
+#   - the task is not a redo (redo_of): there the point of /clear is to drop the old memory
+#   - the seat first touched that task file no earlier than 60s before the request was sent (dispatch writes
+#     the task, then the message; a task the seat knew longer than that = a reset of a running seat)
+#   - the seat made 5 or more tool calls after that (a glance at the file is not a start)
+HELD_OBSOLETE_TASK=""
+_held_clear_obsolete() {
+    HELD_OBSOLETE_TASK=""
+    [ "$(_held_drop_mode)" = "on" ] || return 1
+    local base="${BUSYGUARD_STATE_DIR}/${AGENT_ID}" found
+    [ -f "${base}.clear_task" ] && [ -f "${base}.task_seen" ] || return 1
+    found=$("$SCRIPT_DIR/.venv/bin/python3" - "${base}.clear_task" "${base}.task_seen" \
+        "${SCRIPT_DIR}/queue/tasks/${AGENT_ID}.yaml" 2>/dev/null <<'PY'
+import sys
+import yaml
+
+
+def marks(path):
+    with open(path, encoding="utf-8") as f:
+        return dict(line.rstrip("\n").split("=", 1) for line in f if "=" in line)
+
+
+want, seen = marks(sys.argv[1]), marks(sys.argv[2])
+with open(sys.argv[3], encoding="utf-8") as f:
+    task = yaml.safe_load(f)["task"]
+task_id = want["task_id"]
+armed = int(want["armed"])
+if (task_id
+        and str(task.get("task_id") or "").strip() == task_id
+        and str(task.get("status") or "").strip() in ("assigned", "in_progress")
+        and not task.get("redo_of")
+        and seen["task_id"] == task_id
+        and int(seen["first"]) >= armed - 60
+        and int(seen["calls"]) >= 5):
+    print(task_id)
+PY
+    ) || return 1
+    [ -n "$found" ] || return 1
+    HELD_OBSOLETE_TASK=$found
+    return 0
+}
+
 # _held_send <kind> <fresh|held> [command] — try to send a pending command.
 #   fresh = the request was read in this cycle / held = left over from an earlier cycle
-#   0 = sent (pending state removed) / 1 = still pending
+#   0 = sent (pending state removed) / 1 = still pending / 2 = dropped unsent (features.held_clear_drop)
 _held_send() {
     local kind="$1" origin="$2" now held rc=0 prev_context_sent="${NEW_CONTEXT_SENT:-0}"
     now=$(_now_epoch)
@@ -4928,6 +5008,13 @@ _held_send() {
         echo "[$(date)] [${kind^^}-RENOTIFY-WINDOW] agent=$AGENT_ID — new request on a pending record; notice window restarted" >&2
     fi
     held=$((now - HP_SINCE))
+
+    if [ "$origin" = "held" ] && [ "$kind" = "clear" ] && _held_clear_obsolete; then
+        echo "[$(date)] [CLEAR-DROP] agent=$AGENT_ID held=${held}s task=$HELD_OBSOLETE_TASK — the seat has started this task; the pending ${HP_CMD} is dropped, not sent" >&2
+        _held_done "$kind"
+        NEW_CONTEXT_SENT=1   # and the same batch asks for no context reset either
+        return 2
+    fi
 
     if [ "$origin" = "fresh" ]; then
         # Busy guard: /clear during active work destroys in-progress context.

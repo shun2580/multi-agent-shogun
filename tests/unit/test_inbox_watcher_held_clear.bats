@@ -487,3 +487,263 @@ startup_enter_withheld() {  # <settings text> — types the startup text, then t
     [ "$(grep -c -x 'Enter' "$KEYS" || true)" -eq 0 ]
     [ "$(notices)" -eq 0 ]
 }
+
+# ─── features.held_clear_drop: a pending /clear is dropped once the seat has started its task ───
+drop_on()  { printf 'features:\n  held_clear_drop: on  # test\n' > "$ROOT/config/settings.yaml"; }
+# put_clear <task_id or empty> [sent at, seconds after T0] — one unread clear_command, as scripts/dispatch.sh sends it
+put_clear() {
+    printf 'messages:\n- id: c%s\n  from: karo\n  type: clear_command\n  content: go\n  read: false\n  task_id: %s\n  timestamp: "%s"\n' \
+        "${1:-none}" "${1:-null}" "$(date -d "@$((T0 + ${2:-0}))" +%Y-%m-%dT%H:%M:%S)" > "$ROOT/queue/inbox/ashigaru9.yaml"
+}
+# seen <task_id> <first, seconds after T0> <tool calls after that>
+seen() { mkdir -p "$ROOT/state"; printf 'task_id=%s\nfirst=%s\ncalls=%s\n' "$1" "$((T0 + $2))" "$3" > "$ROOT/state/ashigaru9.task_seen"; }
+# held_at_0 [task_id] — the command arrives while the seat is working, then the screen turns idle
+held_at_0() {
+    put_clear "${1-t1}"
+    screen_working
+    cycle 0
+    pending clear
+    screen_idle
+}
+assert_sent() {
+    [[ "$output" != *"[CLEAR-DROP]"* ]]
+    [[ "$output" == *"[CLEAR-RESEND]"* ]]
+    [ "$(sent /clear)" -eq 1 ]
+}
+
+@test "T-HCD-01: the seat saw the new task and kept working: the pending /clear is dropped with one log line" {
+    drop_on
+    held_at_0
+    seen t1 2 5
+    cycle 90
+    [ "$status" -eq 0 ]
+    [ "$(grep -c 'CLEAR-DROP\] agent=ashigaru9 held=90s task=t1' <<< "$output")" -eq 1 ]
+    [ "$(sent /clear)" -eq 0 ]
+    ! pending clear || false
+    cycle 120
+    [ "$(sent /clear)" -eq 0 ]
+    ! grep -q 'auto-recovery' "$ROOT/queue/inbox/ashigaru9.yaml" || false
+}
+
+@test "T-HCD-02: dropped even while the seat is working, so no overdue notice follows" {
+    drop_on
+    held_at_0
+    seen t1 2 5
+    screen_working
+    cycle 90
+    [[ "$output" == *"[CLEAR-DROP]"* ]]
+    ! pending clear || false
+    cycle 5000
+    [ "$(notices)" -eq 0 ]
+}
+
+@test "T-HCD-03: an unread task_assigned in the dropping cycle does not bring a context reset instead" {
+    drop_on
+    held_at_0
+    seen t1 2 5
+    printf -- '- id: a1\n  from: karo\n  type: task_assigned\n  content: go\n  read: false\n  timestamp: "2026-01-01T00:00:00"\n' >> "$ROOT/queue/inbox/ashigaru9.yaml"
+    # the same watcher goes on to its next cycle, where the unread task is still there
+    run_watcher 90 'process_unread timeout; INBOX_WATCHER_TEST_NOW=$((INBOX_WATCHER_TEST_NOW + 30)); process_unread timeout'
+    [[ "$output" == *"[CLEAR-DROP]"* ]]
+    [ "$(sent /clear)" -eq 0 ]
+}
+
+@test "T-HCD-04: the seat has not started the task (no mark): sent" {
+    drop_on
+    held_at_0
+    cycle 90
+    assert_sent
+}
+
+@test "T-HCD-05: a glance (fewer than 5 tool calls after it) is not a start: sent" {
+    drop_on
+    held_at_0
+    seen t1 2 4
+    cycle 90
+    assert_sent
+}
+
+@test "T-HCD-06: a task the seat knew more than 60s before the request (a reset of a running seat): sent" {
+    drop_on
+    held_at_0
+    seen t1 -61 5
+    cycle 90
+    assert_sent
+}
+
+@test "T-HCD-17: the seat saw the task just before the message was written, or before the watcher read it: dropped" {
+    drop_on
+    held_at_0
+    seen t1 -60 5
+    cycle 90
+    [[ "$output" == *"[CLEAR-DROP]"* ]]
+    put_clear t1 100
+    screen_working
+    cycle 400
+    screen_idle
+    seen t1 101 5
+    cycle 490
+    [[ "$output" == *"[CLEAR-DROP]"* ]]
+    [ "$(sent /clear)" -eq 0 ]
+}
+
+@test "T-HCD-07: a redo task is always sent" {
+    drop_on
+    printf 'task:\n  task_id: t1\n  redo_of: t0\n  status: assigned\n' > "$ROOT/queue/tasks/ashigaru9.yaml"
+    held_at_0
+    seen t1 2 5
+    cycle 90
+    assert_sent
+}
+
+@test "T-HCD-08: a clear_command that names no task is sent" {
+    drop_on
+    held_at_0 ""
+    seen t1 2 5
+    cycle 90
+    assert_sent
+}
+
+@test "T-HCD-09: the task file holds another task, or a cancelled one: sent" {
+    drop_on
+    held_at_0
+    seen t1 2 5
+    printf 'task:\n  task_id: t2\n  status: assigned\n' > "$ROOT/queue/tasks/ashigaru9.yaml"
+    cycle 90
+    assert_sent
+    : > "$KEYS"
+    printf 'task:\n  task_id: t1\n  status: cancelled\n' > "$ROOT/queue/tasks/ashigaru9.yaml"
+    held_at_0
+    seen t1 2 5
+    cycle 90
+    assert_sent
+}
+
+@test "T-HCD-10: unreadable marks or task file: sent" {
+    drop_on
+    held_at_0
+    printf 'task_id=t1\nfirst=abc\ncalls=\n' > "$ROOT/state/ashigaru9.task_seen"
+    cycle 90
+    assert_sent
+    : > "$KEYS"
+    held_at_0
+    seen t1 2 5
+    printf 'task: [\n' > "$ROOT/queue/tasks/ashigaru9.yaml"
+    cycle 90
+    assert_sent
+}
+
+@test "T-HCD-11: a newer clear_command replaces the note: the marks of the older task do not drop it" {
+    drop_on
+    held_at_0
+    seen t1 2 5
+    put_clear t2
+    printf 'task:\n  task_id: t2\n  status: assigned\n' > "$ROOT/queue/tasks/ashigaru9.yaml"
+    screen_working
+    cycle 30
+    screen_idle
+    cycle 90
+    assert_sent
+}
+
+@test "T-HCD-12: a pending model switch is left alone" {
+    drop_on
+    put_inbox model_switch "/model sonnet"
+    screen_working
+    cycle 0
+    pending model
+    printf 'task_id=t1\narmed=%s\n' "$T0" > "$ROOT/state/ashigaru9.clear_task"  # left by an earlier clear_command
+    seen t1 2 5
+    screen_idle
+    cycle 90
+    [[ "$output" != *"[CLEAR-DROP]"* ]]
+    [[ "$output" == *"[MODEL-RESEND]"* ]]
+}
+
+@test "T-HCD-13: flag off or missing: sent as before, and no note is written" {
+    held_at_0
+    [ ! -e "$ROOT/state/ashigaru9.clear_task" ]
+    seen t1 2 5
+    cycle 90
+    assert_sent
+    : > "$KEYS"
+    printf 'features:\n  held_clear_drop: off\n' > "$ROOT/config/settings.yaml"
+    held_at_0
+    [ ! -e "$ROOT/state/ashigaru9.clear_task" ]
+    cycle 90
+    assert_sent
+}
+
+hook_setup() {
+    mkdir -p "$ROOT/bin" "$ROOT/state"
+    printf '#!/usr/bin/env bash\necho ashigaru9\n' > "$ROOT/bin/tmux"
+    printf '#!/usr/bin/env bash\nexit 0\n' > "$ROOT/bin/inotifywait"
+    chmod +x "$ROOT/bin/tmux" "$ROOT/bin/inotifywait"
+    cp "$PROJECT_ROOT/scripts/pretooluse_clear_idle.sh" "$ROOT/scripts/"
+}
+# tool_hook <tool name> <path or command> — the real PreToolUse hook with the input Claude Code gives it
+tool_hook() {
+    local key=file_path
+    [ "$1" = "Bash" ] && key=command
+    printf '{"hook_event_name":"PreToolUse","tool_name":"%s","tool_input":{"%s":"%s"}}' "$1" "$key" "$2" \
+        | PATH="$ROOT/bin:$PATH" TMUX_PANE=%9 IDLE_FLAG_DIR="$ROOT/flags" BUSYGUARD_STATE_DIR="$ROOT/state" \
+          bash "$ROOT/scripts/pretooluse_clear_idle.sh"
+}
+mark() { grep -qx "$1" "$ROOT/state/ashigaru9.task_seen"; }
+
+@test "T-HCD-14: the real hook and the watcher together: the task is read in the running turn, work goes on, dropped" {
+    drop_on
+    hook_setup
+    local now=$(($(date +%s) - T0)) i
+    put_clear t1 $((now - 10))
+    screen_working
+    cycle $((now - 10))
+    pending clear
+    tool_hook Bash "cd $ROOT; cat queue/tasks/ashigaru9.yaml"
+    for i in 1 2 3 4; do tool_hook Bash "ls"; done
+    screen_idle
+    mark 'calls=4'
+    tool_hook Edit "$ROOT/notes.md"
+    mark 'calls=5'
+    cycle $((now + 2))
+    [[ "$output" == *"[CLEAR-DROP] agent=ashigaru9"* ]]
+    [ "$(sent /clear)" -eq 0 ]
+}
+
+@test "T-HCD-15: only a Read or shell command naming the own task file starts the note; first is kept, calls stop at 5" {
+    drop_on
+    hook_setup
+    tool_hook Edit "$ROOT/queue/tasks/ashigaru9.yaml"
+    tool_hook Read "$ROOT/queue/tasks/ashigaru8.yaml"
+    tool_hook Read "$ROOT/copy/queue/tasks/ashigaru9.yaml"
+    tool_hook Bash "cat .work/x/queue/tasks/ashigaru9.yaml"
+    tool_hook Bash "cat queue/tasks/ashigaru90.yaml queue/tasks/ashigaru9.md"
+    [ ! -e "$ROOT/state/ashigaru9.task_seen" ] || { cat "$ROOT/state/ashigaru9.task_seen"; false; }
+    local form
+    for form in 'queue/tasks/ashigaru9.yaml' "sed -n 1,9p $ROOT/queue/tasks/ashigaru9.yaml" 'date\ncat queue/tasks/ashigaru9.yaml' \
+        "python3 -c \\\"open('queue/tasks/ashigaru9.yaml')\\\""; do
+        : > "$ROOT/state/ashigaru9.task_seen"
+        tool_hook Bash "$form"
+        mark 'task_id=t1' || { echo "no note for: $form"; false; }
+    done
+    tool_hook Read "$ROOT/queue/tasks/ashigaru9.yaml"
+    mark 'calls=1'
+    sed -i 's/^first=.*/first=123/' "$ROOT/state/ashigaru9.task_seen"
+    local i
+    for i in 1 2 3 4 5 6; do tool_hook Grep "x"; done
+    mark 'first=123'
+    mark 'calls=5'
+    printf 'task:\n  task_id: t2\n  status: assigned\n' > "$ROOT/queue/tasks/ashigaru9.yaml"
+    tool_hook Bash "cat queue/tasks/ashigaru9.yaml"
+    mark 'task_id=t2'
+    mark 'calls=0'
+    ! mark 'first=123' || false
+}
+
+@test "T-HCD-16: flag off: the hook writes nothing, and the tool call is never stopped" {
+    hook_setup
+    run tool_hook Read "$ROOT/queue/tasks/ashigaru9.yaml"
+    [ "$status" -eq 0 ]
+    [ -z "$output" ]
+    [ -z "$(ls -A "$ROOT/state")" ]
+}
