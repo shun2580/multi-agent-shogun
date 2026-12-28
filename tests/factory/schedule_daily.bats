@@ -80,6 +80,16 @@ exit \$(cat "$BASE/alert_rc" 2>/dev/null || echo 0)
 EOF
     chmod +x "$BASE/volalert"
     export SCHEDULE_DAILY_VOLUME_ALERT="$BASE/volalert"
+    # fake /tmp clean-up (cmd_541): the real one is never called (it would read the real settings and the real /tmp)
+    cat > "$BASE/tmpclean" <<EOF
+import sys
+open("$BASE/cleanruns", "a").write(" ".join(["clean"] + sys.argv[1:]) + "\\n")
+try:
+    sys.exit(int(open("$BASE/clean_rc").read()))
+except FileNotFoundError:
+    pass
+EOF
+    export SCHEDULE_DAILY_TMP_CLEAN="$BASE/tmpclean"
     # the daily look through .work (cmd_541): a fake, so that a test never starts the real one
     export SCHEDULE_DAILY_WORK_GC="$BASE/wgc"
     # the Docker clean-up: the real one is never called (it would read the real settings and Docker)
@@ -1062,4 +1072,23 @@ wait_storn() {
     [ "$status" -eq 0 ]
     wait_storn 1
     [ "$(cat "$BASE/stornruns")" = "storn daily" ]
+}
+
+@test "the clean-up of /tmp runs once a day with --daily, after the time, and its failure does not stop the reader" {
+    SCHEDULE_DAILY_NOW="2026-12-07 07:29" "$TOOL" --tick
+    [ ! -e "$BASE/cleanruns" ]
+    echo 1 > "$BASE/clean_rc"
+    SCHEDULE_DAILY_NOW="2026-12-07 07:30" "$TOOL" --tick
+    SCHEDULE_DAILY_NOW="2026-12-07 09:00" "$TOOL" --tick
+    [ "$(cat "$BASE/cleanruns")" = "clean --daily" ]
+    grep -q 'tmp-clean finished rc=1' "$SCHEDULE_DAILY_STATE/schedule_daily.log"
+    [ "$(runs)" = "1" ]
+    SCHEDULE_DAILY_NOW="2026-12-08 07:30" "$TOOL" --tick
+    [ "$(wc -l < "$BASE/cleanruns")" -eq 2 ]
+}
+
+@test "without the clean-up script the day is not stamped" {
+    export SCHEDULE_DAILY_TMP_CLEAN="$BASE/none"
+    SCHEDULE_DAILY_NOW="2026-12-07 07:30" "$TOOL" --tick
+    [ ! -e "$SCHEDULE_DAILY_STATE/tmp_clean_date" ]
 }

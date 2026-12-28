@@ -52,6 +52,7 @@ setup() {
     export SCHEDULE_DAILY_IMAGE_WATCH="$BASE/no-such-image-watch"
     # nor the real test-duty watch (it would read the real settings and GitHub)
     export SCHEDULE_DAILY_TEST_DUTY="$BASE/no-such-test-duty-watch"
+    export SCHEDULE_DAILY_TMP_CLEAN="$BASE/no-such-tmp-clean"
     # the copy of the conversation records: the real one is never called
     export SCHEDULE_DAILY_SESSION_ARCHIVE="$BASE/no-such-session-archive"
     # the used space of the disk: the real one is never called (with its flag on it would message the real inbox)

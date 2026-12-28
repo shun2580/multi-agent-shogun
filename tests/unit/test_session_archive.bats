@@ -340,6 +340,7 @@ waited() { local i; for i in $(seq 50); do [ -s "$1" ] && return 0; sleep 0.1; d
         SCHEDULE_DAILY_IMAGE_WATCH=/nonexistent SCHEDULE_DAILY_TEST_DUTY=/nonexistent \
         SCHEDULE_DAILY_TOTAL_CAP=/nonexistent SCHEDULE_DAILY_TASK_GC=/nonexistent SCHEDULE_DAILY_WORK_GC=/nonexistent \
         SCHEDULE_DAILY_STORAGE_NOTICE=/nonexistent SCHEDULE_DAILY_USAGE=/nonexistent \
+        SCHEDULE_DAILY_TMP_CLEAN=/nonexistent \
         SCHEDULE_DAILY_DARK_WATCH=/nonexistent SCHEDULE_DAILY_ADVISORY_WATCH=/nonexistent \
         SCHEDULE_DAILY_SETTINGS="$T/root/config/settings.yaml"
     SCHEDULE_DAILY_NOW="2026-01-01 07:00" bash "$REPO/scripts/factory/schedule-daily" --tick

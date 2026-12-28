@@ -93,6 +93,11 @@
 #                            tick, in the background: measuring may take many minutes and must not stop the
 #                            heartbeat of this loop. It has its own flag (features.storage_notice, off = it exits 0
 #                            at once), its own lock and its own time limit. Stamp: storage_notice_date.
+#   SCHEDULE_DAILY_TMP_CLEAN  script that looks at the leftovers of tests and builds directly under /tmp (cmd_541;
+#                            default scripts/tmp_clean.py, run with python3 -I and --daily). Called once a day, after
+#                            SCHEDULE_DAILY_TIME, on the first tick; it has its own flag (features.tmp_clean
+#                            off|observe|on, off = it exits 0 at once), its own lock and time limit, and writes one
+#                            line a day to logs/tmp_clean/runs.tsv. Its failure is only logged. Stamp: tmp_clean_date.
 #   SCHEDULE_DAILY_DARK_WATCH  command that does the daily look at the automatic merges of a product (default
 #                            scripts/factory/dark-sample). Called after the reader of that product, so once a day after
 #                            the product's own scheduled run, and only when features.dark_watch of the settings is on
@@ -164,6 +169,7 @@ IMGW_TIMEOUT="${SCHEDULE_DAILY_IMAGE_WATCH_TIMEOUT:-300}"
 TDUTY="${SCHEDULE_DAILY_TEST_DUTY:-$ROOT/scripts/factory/test-duty-watch}"
 TDUTY_TIMEOUT="${SCHEDULE_DAILY_TEST_DUTY_TIMEOUT:-300}"
 STORN="${SCHEDULE_DAILY_STORAGE_NOTICE:-$ROOT/scripts/storage_notice.sh}"
+TMPCLEAN="${SCHEDULE_DAILY_TMP_CLEAN:-$ROOT/scripts/tmp_clean.py}"
 DARKW="${SCHEDULE_DAILY_DARK_WATCH:-$ROOT/scripts/factory/dark-sample}"
 ADVW="${SCHEDULE_DAILY_ADVISORY_WATCH:-$ROOT/scripts/factory/advisory-watch}"
 SETTINGS="${SCHEDULE_DAILY_SETTINGS:-$ROOT/config/settings.yaml}"
@@ -583,6 +589,20 @@ storage_notice_daily() {
     return 0
 }
 
+# cmd_541: the leftovers of tests and builds under /tmp. Same shape as image_watch_daily: once a day, the script has
+# its own flag, a failure is logged only and never stops the reader below. It writes its own run line.
+tmp_clean_daily() {
+    local today="$1" hm="$2" rc
+    [ "$hm" -ge "$TARGET" ] || return 0
+    [ "$(cat "$STATE/tmp_clean_date" 2>/dev/null || true)" = "$today" ] && return 0
+    [ -f "$TMPCLEAN" ] || return 0
+    printf '%s\n' "$today" > "$STATE/tmp_clean_date"
+    timeout -k 30 600 python3 -I "$TMPCLEAN" --daily 3>&- 8>&- 9>&- < /dev/null >> "$LOG" 2>&1
+    rc=$?
+    log "tmp-clean finished rc=$rc"
+    return 0
+}
+
 tick() {
     local today hm line pid at lines=()
     today="$(now_date)"
@@ -599,6 +619,7 @@ tick() {
     usage_daily "$today" "$hm"
     session_archive_daily "$today" "$hm"
     storage_notice_daily "$today" "$hm"
+    tmp_clean_daily "$today" "$hm"
     mapfile -t lines < <(product_lines)
     for line in "${lines[@]}"; do
         pid="${line%% *}"; at="${line#* }"
@@ -696,6 +717,6 @@ case "${1:---loop}" in
             sleep "$INTERVAL"
         done
         ;;
-    -h|--help) sed -n '2,123p' "${BASH_SOURCE[0]}" ;;
+    -h|--help) sed -n '2,128p' "${BASH_SOURCE[0]}" ;;
     *) echo "usage: schedule-daily [--loop|--tick|--force|--status|--stop|--resume]" >&2; exit 2 ;;
 esac
