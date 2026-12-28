@@ -45,7 +45,9 @@
 #                判じを通った写しに、次を見て残す: _keep・進行中の task・置き場の席が動いている・中を指す process・
 #                外の worktree に中身を貸している・中に登録の worktree が在る・24 時間の内 (か合格の一覧の後) に変わった
 #                (.git の中も見る)・中身を借りている写しが残る。消す直前にも見直す。
-#                登録の在る worktree は git worktree remove (--force なし) だけで外し、git が断れば残す。
+#                登録の在る worktree は git worktree remove で外し、git が断れば残す。変更か追っていない file が
+#                在って断られた時だけ、finished_copies.py force-remove が書き出して照らした後に外す
+#                (殿の決め factory288 の 3。このscriptは強制の外しを打たない)。
 #                --apply でも、旗 features.finished_copies が on で、判じが消してよいと返す時だけ消す。
 #
 # 閉じた cmd の置き場: .work 直下の dir で名が cmd<番号> で始まり、その番号の cmd が閉じた物。閉じた = queue/archive/cmds/
@@ -1887,8 +1889,18 @@ fin_delete() { # 写しの路。0=消した 1=残した (記録は中で書く) 
   if [ -n "$REASON" ]; then rec "$d" "${FIN_SIZE[$d]}" "残した(内)" "$REASON"; return 1; fi
   sz="${FIN_SIZE[$d]}"
   if [ "${FIN_KIND[$d]}" = worktree ]; then
-    if err=$(GIT_OPTIONAL_LOCKS=0 git -C "${FIN_REPO[$d]}" -c core.hooksPath=/dev/null -c core.fsmonitor=false worktree remove -- "$d" 2>&1) && [ ! -e "$d" ]; then
+    if err=$(LC_ALL=C GIT_OPTIONAL_LOCKS=0 git -C "${FIN_REPO[$d]}" -c core.hooksPath=/dev/null -c core.fsmonitor=false worktree remove -- "$d" 2>&1) && [ ! -e "$d" ]; then
       rec "$d" "$sz" 消した "終わった作業の worktree (git worktree remove)"; return 0
+    fi
+    # 断った訳が「変更か追っていない file」の時だけ、移して照らす道へ (lock・部品・壊れは残す)
+    if [ -d "$d" ] && [[ "$err" == *"contains modified or untracked files"* ]]; then
+      local said
+      said=$(fin_py force-remove --plan "$FIN_PLAN" --rel "${d#"$WORK_REAL"/}" --closed "$FIN_CLOSED") || said=$'fail\t道具が止まった'
+      case "$said" in
+        ok$'\t'*) rec "$d" "$sz" 消した "照らしの後に git の強制の外し (force)・書き出し ${said#*$'\t'}"; return 0 ;;
+        keep$'\t'*) err="照らしが通らぬ: ${said#*$'\t'}" ;;
+        *) rec "$d" "$sz" 失敗 "${said#*$'\t'}"; fail "強制の外しが失敗: $d"; return 1 ;;
+      esac
     fi
     rec "$d" "$sz" "残した(内)" "git が worktree の外しを断った: ${err%%$'\n'*}"; return 1
   fi
@@ -1908,6 +1920,7 @@ sweep_finished() {
   [ -f "$FIN_TOOL" ] || { fail "scripts/finished_copies.py が無い (何も消さぬ)"; return 0; }
   mkdir -p "$ROOT/logs/finished_copies" || { fail "logs/finished_copies を作れぬ"; return 0; }
   plan="$ROOT/logs/finished_copies/.plan.$$"
+  FIN_PLAN="$plan"
   while IFS= read -r -d '' name; do
     name="${name##*/}"
     [[ "$name" =~ ^cmd([0-9]+) ]] || continue
@@ -1926,6 +1939,7 @@ sweep_finished() {
   [ "$APPLY" -eq 1 ] && [ "$WT_OK" -eq 1 ] && args+=(--apply)
   # 別の台帳を読ませるのは見るだけの走りだけ (消す走りは queue/outcomes.tsv)
   [ "$APPLY" -eq 0 ] && [ -n "${FINISHED_COPIES_LEDGER:-}" ] && args+=(--ledger "$FINISHED_COPIES_LEDGER")
+  FIN_CLOSED="$closed"
   if ! mode=$(fin_py "${args[@]}"); then fail "finished_copies の判じが失敗 (何も消さぬ)"; return 0; fi
   if [ "$mode" != apply ]; then APPLY=0; MODE=dry-run; fi
 

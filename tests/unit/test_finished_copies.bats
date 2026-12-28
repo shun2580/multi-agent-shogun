@@ -329,7 +329,7 @@ sleep_until_next_second() { local s; s=$(date +%s); while [ "$(date +%s)" = "$s"
   ! has "cmd${N}_ashigaru1/tree" || false
 }
 
-@test "a registered worktree is removed only by git worktree remove without force" {
+@test "a registered worktree goes by git worktree remove; one with changes only after they are moved" {
   finished ashigaru1 t1
   git -C "$R" worktree add -q --detach "$W/cmd${N}_ashigaru1/clean"
   git -C "$R" worktree add -q --detach "$W/cmd${N}_ashigaru1/dirty"
@@ -339,8 +339,11 @@ sleep_until_next_second() { local s; s=$(date +%s); while [ "$(date +%s)" = "$s"
   run gc --apply
   [ "$status" -eq 0 ]
   [ ! -e "$W/cmd${N}_ashigaru1/clean" ]
-  [ -f "$W/cmd${N}_ashigaru1/dirty/untracked" ]
-  log_line "cmd${N}_ashigaru1/dirty" | grep -q 'git が worktree の外しを断った'
+  [ ! -e "$W/cmd${N}_ashigaru1/dirty" ]
+  log_line "cmd${N}_ashigaru1/dirty" | grep -q 'git の強制の外し (force)'
+  log_line "cmd${N}_ashigaru1/dirty" | grep -q '変更を移してから外す'
+  log_line "cmd${N}_ashigaru1/clean" | grep -vq '(force)'
+  grep -q '^+x$' "$(fix_of dirty)"/uncommitted_on_*.patch
 }
 
 @test "from the fourth run no approval is needed, unless one run is far larger than usual" {
@@ -1574,4 +1577,157 @@ print(m.named_since(0, 'dark', got), m.named_since(0, 'cmd1', got), m.named_sinc
 PY
   [ "$status" -eq 0 ]
   [ "$output" = 'True False False' ]
+}
+
+# ── a registered worktree with changes: moved, compared, then removed with git's force ──
+wt_root() { # the source repository gets files of several kinds; then a finished task of the seat
+  mkdir -p "$R/src"
+  echo one >"$R/src/mod.txt"; echo gone >"$R/src/gone.txt"; echo 'echo s' >"$R/src/run.sh"; echo staged >"$R/src/idx.txt"
+  printf '\000\001' >"$R/src/blob.bin"; ln -s mod.txt "$R/src/link"; echo dummy >"$R/src/token.txt"
+  printf '*.log\n' >"$R/.gitignore"
+  git -C "$R" add src .gitignore
+  git -C "$R" commit -q -m src
+  git -C "$R" update-ref refs/remotes/origin/main HEAD
+  finished ashigaru1
+}
+wt() { # name -> the path of a new detached worktree of the source repository in the seat's place
+  local d="$W/cmd${N}_ashigaru1/$1"
+  git -C "$R" worktree add -q --detach "$d"
+  printf '%s\n' "$d"
+}
+apply_run() {
+  old "$W/cmd${N}_ashigaru1" "$R/.git/worktrees"
+  list_and_approve
+  run gc --apply
+  [ "$status" -eq 0 ]
+}
+listed_in_git() { git -C "$R" worktree list --porcelain | grep -qx "worktree $(realpath -m "$1")"; }
+
+@test "forced: changes of every kind are moved and can be put back, then only that worktree goes" {
+  wt_root
+  w=$(wt all)
+  git -C "$R" worktree add -q --detach "$BATS_TEST_TMPDIR/other"
+  echo 'echo only' >"$w/src/only.sh"; git -C "$w" add src/only.sh; git -C "$w" commit -q -m only
+  git -C "$w" checkout -q --detach HEAD~1
+  echo two >"$w/src/mod.txt"
+  mv "$w/src/gone.txt" "$BATS_TEST_TMPDIR/gone.away"
+  chmod +x "$w/src/run.sh"
+  printf '\002\003' >"$w/src/blob.bin"
+  ln -sfn run.sh "$w/src/link"
+  echo new >"$w/src/new.txt"; printf '\000\377' >"$w/src/new.bin"; ln -s new.txt "$w/src/newlink"
+  echo v2 >"$w/src/idx.txt"; git -C "$w" add src/idx.txt; echo staged >"$w/src/idx.txt"
+  echo noise >"$w/noise.log"
+  apply_run
+  [ ! -e "$w" ]
+  if listed_in_git "$w"; then false; fi
+  listed_in_git "$BATS_TEST_TMPDIR/other"
+  log_line "cmd${N}_ashigaru1/all" | grep -q '消した'
+  log_line "cmd${N}_ashigaru1/all" | grep -q 'git の強制の外し (force)・書き出し .work/'
+  y=$(on_source "$(fix_of all)"/uncommitted_on_*.patch)
+  [ "$(cat "$y/src/mod.txt")" = two ]
+  [ -x "$y/src/run.sh" ]
+  [ "$(od -An -tx1 "$y/src/blob.bin" | tr -d ' \n')" = 0203 ]
+  [ "$(readlink "$y/src/link")" = run.sh ]
+  [ "$(cat "$y/src/new.txt")" = new ]
+  [ "$(od -An -tx1 "$y/src/new.bin" | tr -d ' \n')" = 00ff ]
+  [ "$(readlink "$y/src/newlink")" = new.txt ]
+  grep -q $'^deleted\tsrc/gone.txt$' "$(list_of all)"
+  grep -q '^+v2$' "$(fix_of all)"/index_on_*.patch
+  grep -q '^+echo only$' "$(fix_of all)"/commit_*.patch
+}
+
+@test "forced: what cannot be moved or compared keeps the worktree" {
+  wt_root
+  cred=$(wt cred); echo changed >"$cred/src/token.txt"
+  newcred=$(wt newcred); echo dummy >"$newcred/src/secrets.txt"
+  hid=$(wt hid); echo x >"$hid/untracked"; echo two >"$hid/src/mod.txt"; git -C "$hid" update-index --assume-unchanged src/mod.txt
+  mid=$(wt mid); echo x >"$mid/untracked"; git -C "$mid" rev-parse HEAD >"$(git -C "$mid" rev-parse --git-dir)/MERGE_HEAD"
+  lock=$(wt lock); echo x >"$lock/untracked"; git -C "$R" worktree lock "$lock"
+  noread=$(wt noread); echo x >"$noread/untracked"; chmod 000 "$noread/untracked"
+  ref=$(wt ref); echo x >"$ref/untracked"; git -C "$ref" update-ref refs/worktree/mine HEAD
+  out=$(wt out); mkdir -p "$out/.work/setup_reviewer_test/run.AbC123"; echo o >"$out/.work/setup_reviewer_test/run.AbC123/o.txt"
+  rmc=$(wt rmc); git -C "$rmc" rm -q --cached src/mod.txt
+  apply_run
+  for c in cred newcred hid mid lock noread ref out rmc; do
+    [ -d "$W/cmd${N}_ashigaru1/$c" ] || { echo "gone: $c"; false; }
+    listed_in_git "$W/cmd${N}_ashigaru1/$c"
+  done
+  log_line "cmd${N}_ashigaru1/cred" | grep -q '資格情報らしい名の file に変更が在る'
+  log_line "cmd${N}_ashigaru1/newcred" | grep -q '資格情報らしい名の file に変更が在る'
+  log_line "cmd${N}_ashigaru1/hid" | grep -q '変更を見ない印'
+  log_line "cmd${N}_ashigaru1/mid" | grep -q 'などの途中'
+  log_line "cmd${N}_ashigaru1/lock" | grep -q 'lock の付いた worktree'
+  log_line "cmd${N}_ashigaru1/noread" | grep -q '直しの案を見切れない'
+  log_line "cmd${N}_ashigaru1/ref" | grep -q 'この worktree だけの ref'
+  log_line "cmd${N}_ashigaru1/out" | grep -q '合わぬ file が 1 本'
+  log_line "cmd${N}_ashigaru1/rmc" | grep -q 'index にだけ在る中身が書き出しに無い'
+}
+
+# adds to the fake root's copy of the tool: something happens to the copy while the forced path looks at it
+while_forcing() { # python statements, run after each comparison of the force-remove verb
+  python3 - "$R/scripts/finished_copies.py" "$1" <<'PY'
+import sys
+p, body = sys.argv[1], sys.argv[2]
+hook = '''
+_compare = unrestored
+def unrestored(path, mains, patches):
+    why = _compare(path, mains, patches)
+    if sys.argv[1] == 'force-remove':
+        %s
+    return why
+''' % body
+s = open(p).read()
+mark = "\nif __name__ == '__main__':"
+assert s.count(mark) == 1
+open(p, 'w').write(s.replace(mark, hook + mark))
+PY
+}
+
+@test "forced: a change in the copy while it is compared keeps it" {
+  wt_root
+  w=$(wt late); echo two >"$w/src/mod.txt"; echo n >"$w/noise.log"
+  while_forcing "open(os.path.join(path, 'noise.log'), 'a').write('late')"
+  apply_run
+  [ -d "$w" ] && listed_in_git "$w"
+  [ "$(cat "$w/src/mod.txt")" = two ]
+  log_line "cmd${N}_ashigaru1/late" | grep -q '照らしの間に写しが変わった'
+}
+
+@test "forced: a part with its whole content goes with the changes; a linked part keeps the worktree" {
+  part_root
+  finished ashigaru1
+  full=$(wt full); git -C "$R/tests/h" archive HEAD | tar -x -C "$full/tests/h"; echo x >"$full/untracked"
+  link=$(wt link); rmdir "$link/tests/h"; ln -s "$R/tests/h" "$link/tests/h"; echo x >"$link/untracked"
+  apply_run
+  [ ! -e "$full" ]
+  [ -d "$link" ] && [ -L "$link/tests/h" ]
+  log_line "cmd${N}_ashigaru1/link" | grep -q 'git が worktree の外しを断る形: 中身の在る部品'
+}
+
+@test "forced: the verb refuses without the list of a removing run, and force is written in one place" {
+  wt_root
+  w=$(wt d); echo two >"$w/src/mod.txt"
+  old "$W/cmd${N}_ashigaru1" "$R/.git/worktrees"
+  run gc
+  [ "$status" -eq 0 ]
+  # a real list of a looking run, and the same list saying apply but lying outside the log dir
+  plan="$R/logs/finished_copies/.plan.test"
+  # asked to remove, but with no approval the list stays a looking one; the names it saw are written beside it
+  python3 "$R/scripts/finished_copies.py" plan --out "$plan" --apply
+  grep -q '^# mode=list' "$plan"
+  grep -q "^ok.cmd${N}_ashigaru1/d.worktree" "$plan"
+  outside="$BATS_TEST_TMPDIR/plan"
+  sed 's/^# mode=list/# mode=apply/' "$plan" >"$outside"
+  cp "$plan.refs" "$outside.refs"
+  cp "$plan.named" "$outside.named"
+  for p in "$plan" "$outside"; do
+    run python3 "$R/scripts/finished_copies.py" force-remove --plan "$p" --rel "cmd${N}_ashigaru1/d"
+    [ "$status" -eq 0 ]
+    [[ "$output" == keep$'\t'* ]]
+    [ -d "$w" ]
+  done
+  run grep -h -- '--force' "$REPO/scripts/finished_copies.py" "$REPO/scripts/finished_copies_fix.py" \
+    "$REPO/scripts/work_gc.sh" "$REPO/scripts/work_gc_boot.sh"
+  [ "$(wc -l <<<"$output")" -eq 1 ]
+  [[ "$output" == *"'worktree', 'remove', '--force'"* ]]
 }

@@ -551,3 +551,162 @@ def local_fixes(path, main_repos, main_shas, cred, scratch):
         if listed:
             out.append((LIST_NAME, listed))
     return out
+
+
+# ── 変更が在る worktree の外しの前の照らし ──────────────────────────────────
+MIDWAY = ('MERGE_HEAD', 'CHERRY_PICK_HEAD', 'REVERT_HEAD', 'BISECT_LOG', 'rebase-merge', 'rebase-apply', 'sequencer')
+
+
+def worktree_refusal(path):
+    """git worktree remove が、変更の有無の他の訳で断る形か → (訳か '', 変更か追っていない file が在るか)。
+    git の強制の外しは部品の見も飛ばすので、同じ形を先にここで見る。写しには何も書かない。"""
+    env = {k: v for k, v in os.environ.items() if not k.startswith('GIT_')}
+    env['GIT_OPTIONAL_LOCKS'] = '0'
+
+    def git(*args, at=path):
+        return run(['git', '-C', at, '-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false'] + list(args),
+                   env, None, at)
+
+    try:
+        gitdir = os.fsdecode(git('rev-parse', '--absolute-git-dir').rstrip(b'\n'))
+        if os.path.lexists(os.path.join(gitdir, 'locked')):
+            return 'lock の付いた worktree', False
+        if os.path.lexists(os.path.join(gitdir, 'modules')):
+            return '部品の git の dir が在る', False
+        for line in git('ls-files', '-s', '-z').split(b'\0'):
+            if not line.startswith(b'160000 '):
+                continue
+            part = os.path.join(path, os.fsdecode(line.split(b'\t', 1)[1]))
+            dot = os.path.join(part, '.git')
+            if os.path.isfile(dot):
+                with open(dot, encoding='utf-8', errors='surrogateescape') as f:
+                    dot = os.path.join(part, f.read().split('\n')[0].partition('gitdir: ')[2])
+            if os.path.isdir(dot):
+                return '中身の在る部品が在る', False
+        return '', bool(git('status', '--porcelain', '--untracked-files=normal', '--ignore-submodules=none'))
+    except (Unreadable, OSError):
+        return 'git status が失敗するか読めぬ', False
+
+
+def entry_on_disk(root, name):
+    """root の下の name → (mode, sha256 か link の先)。無ければ None。途中の link の先は見ない (git と同じ)。"""
+    cur = root
+    pieces = name.split(b'/')
+    for piece in pieces[:-1]:
+        cur = os.path.join(cur, piece)
+        if os.path.islink(cur) or not os.path.isdir(cur):
+            return None
+    full = os.path.join(cur, pieces[-1])
+    try:
+        st = os.lstat(full)
+    except FileNotFoundError:
+        return None
+    if stat.S_ISLNK(st.st_mode):
+        return '120000', os.readlink(full)
+    if not stat.S_ISREG(st.st_mode):
+        return 'other', b''
+    digest = hashlib.sha256()
+    with open(full, 'rb') as f:
+        for block in iter(lambda: f.read(1 << 20), b''):
+            digest.update(block)
+    return ('100755' if st.st_mode & 0o100 else '100644'), digest.digest()
+
+
+def same_as_before(path, main_repos, cred, patches, scratch):
+    """git の強制の外しの前の照らし。HEAD を一時の dir に出し、書き出した物 (patches = [(名, 中身)]) を当てて、
+    git が守る物 (追っている file と、無視されない追っていない file) が名・中身の sha256・権・link の先まで、
+    写しの作業の木と同じかを見る。同じなら ''、1 つでも違うか照らせぬ時は訳。写しには何も書かない。
+    資格情報らしい名の file は開かぬので、変わりが在れば照らせぬ (残す)。
+    git に無視される file は強制でない外しでも消えるので、扱いは今までどおり (移す物と一覧)。"""
+    with tempfile.TemporaryDirectory(dir=scratch) as tmp:
+        repo = Repo(path, tmp, main_repos, cred)
+        if not repo.linked:
+            return 'worktree でない'
+        if any(os.path.lexists(os.path.join(repo.gitdir, n)) for n in MIDWAY):
+            return 'merge・rebase・bisect などの途中'
+        if repo.git('for-each-ref', 'refs/worktree', 'refs/bisect', 'refs/rewritten'):
+            return 'この worktree だけの ref が在る'
+        index = os.path.join(tmp, 'index.real')            # 写しの index には書かぬ
+        with open(os.path.join(repo.gitdir, 'index'), 'rb') as src, open(index, 'wb') as dst:
+            dst.write(src.read())
+        real = dict(repo.env, GIT_INDEX_FILE=index)
+        if repo.git('ls-files', '-u', '-z', env=real):
+            return '衝突の途中'
+        if any(x[:1] == b'S' or x[:1].islower() for x in repo.git('ls-files', '-v', '-z', env=real).split(b'\0') if x):
+            return '変更を見ない印 (assume-unchanged・skip-worktree) の付いた file が在る'
+
+        def zlist(*args, env=real):
+            return [x for x in repo.git(*args, env=env).split(b'\0') if x]
+
+        def secret(name):
+            return repo.secret(name) or any(cred.search(p) for p in os.fsdecode(name).split('/'))
+
+        head = repo.git('rev-parse', '--verify', '-q', 'HEAD^{commit}').decode().strip()
+        headed = dict(repo.env, GIT_INDEX_FILE=os.path.join(tmp, 'index.head'))
+        repo.git('read-tree', head, env=headed)
+        restored = os.path.join(tmp, 'restored')
+        os.makedirs(restored)
+        repo.git('checkout-index', '-a', '-f', '--prefix=' + restored + '/', env=headed)
+        plain = {k: v for k, v in os.environ.items() if not k.startswith('GIT_')}
+        plain['GIT_CEILING_DIRECTORIES'] = tmp              # repo の中でない所として当てる
+        for name, body in patches:
+            if name.startswith('uncommitted_on_'):
+                run(['git', '-c', 'core.autocrlf=false', 'apply', '--binary', '--whitespace=nowarn', '-'],
+                    plain, body, restored)
+        for name, body in patches:
+            if name == LIST_NAME:
+                for line in body.split(b'\n'):
+                    kind, _, gone = line.partition(b'\t')
+                    if kind != b'deleted':
+                        continue
+                    dest = os.path.join(os.fsencode(restored), gone)
+                    if entry_on_disk(os.fsencode(restored), gone) is None:
+                        return '消した file の名の一覧が HEAD と合わぬ'
+                    os.unlink(dest)                        # 一時の dir の中の書き出し直し
+
+        links = {x.split(b'\t', 1)[1] for x in zlist('ls-files', '-s', '-z') + zlist('ls-tree', '-r', '-z', head)
+                 if x.startswith(b'160000 ')}
+        names = set(zlist('ls-files', '-z')) | set(zlist('ls-tree', '-r', '-z', '--name-only', head)) \
+            | set(zlist('ls-files', '-z', '-o', '--exclude-standard'))
+        top = os.fsencode(restored)
+        for base, dirs, files in os.walk(top):
+            for n in files + [d for d in dirs if os.path.islink(os.path.join(base, d))]:
+                names.add(os.path.relpath(os.path.join(base, n), top))
+        names = {n for n in names if not any(n == p or n.startswith(p + b'/') for p in links)}
+        status = {x[3:] for x in zlist('status', '--porcelain', '-z', '--untracked-files=all', '--no-renames',
+                                       '--ignore-submodules=all')}
+        differ = 0
+        for name in names:
+            if secret(name):
+                if name in status:
+                    return '資格情報らしい名の file に変更が在る (開かぬので照らせぬ)'
+                continue
+            now = entry_on_disk(os.fsencode(path), name)
+            if now != entry_on_disk(top, name) or (now and now[0] == 'other'):
+                differ += 1
+        if differ:
+            return '書き出した物を当てても合わぬ file が %d 本' % differ
+
+        staged = repo.raw('diff', '--cached', '--raw', '--no-renames', '--abbrev=40', '-z', head, env=real)
+        if staged:
+            again = dict(repo.env, GIT_INDEX_FILE=os.path.join(tmp, 'index.again'))
+            repo.git('read-tree', head, env=again)
+            for name, body in patches:
+                if name.startswith('index_on_'):
+                    repo.git('apply', '--cached', '--binary', '--whitespace=nowarn', '-', env=again, data=body)
+            got = {}
+            for x in zlist('ls-files', '-s', '-z', env=again):
+                meta, name = x.split(b'\t', 1)
+                got[name] = tuple(meta.split()[:2])
+            for _, mode, _, sha, _, name in staged:
+                if secret(name):
+                    return '資格情報らしい名の file に変更が在る (開かぬので照らせぬ)'
+                want = None if mode == b'000000' else (mode, sha)
+                if got.get(name) == want:
+                    continue
+                now = repo.on_disk(name)                    # 作業の木と同じ中身なら、作業の木の patch に載る
+                if (want is None and now is None) or (want and now and want == (
+                        now[0].encode(), hashlib.sha1(b'blob %d\0' % len(now[1]) + now[1]).hexdigest().encode())):
+                    continue
+                return 'index にだけ在る中身が書き出しに無い'
+    return ''

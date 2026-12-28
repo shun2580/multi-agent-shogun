@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
 """finished_copies.py — 終わった作業の git の写しの片づけの、記録の側の判じ (cmd_541・殿の足し 11)。
 
-走りの入口は scripts/work_gc.sh --finished [--apply]。このscriptは写しを消さない。
+走りの入口は scripts/work_gc.sh --finished [--apply]。このscriptが自分で消すのは、下の force-remove の 1 つだけ。
   work_gc.sh が呼ぶ口:
     plan    --out <file> --closed "<閉じた cmd の番号>" [--apply]   .work の写しを全部拾い、記録で判じる
     recheck --plan <file> --place <置き場> --closed "…"             消す直前に判じ直し、証拠を _evidence/ へ写す
     finish  --plan <file> --tsv <work_gc の tsv>                    記録・合計・知らせ
+    force-remove --plan <file> --rel <写し> --closed "…"           変更が在って git が外しを断った worktree を、
+            書き出して照らした後に限り git の強制の外しで外す (殿の決め factory288 の 3。強制を打つのはここだけ)
   人が打つ口:  lists  (合格の記しを待っている一覧を出す)
   知らせの口:  failed (work_gc_boot.sh が、走りの失敗の時に呼ぶ。家老へ 1 通と、殿へ ntfy は 1 日 1 度)
                stale  (schedule-guard が呼ぶ。旗が list か on で、日の走りが 26 時間走り終えていなければ殿へ 1 日 1 度)
@@ -595,6 +597,7 @@ def move_evidence(rel, files, patches=()):
         if sha_of(dest) != want:
             raise OSError('写した証拠の sha256 が合わない')
         index.append('%s\t%s\n' % (want, os.path.relpath(dest, dest_root)))
+    written = []
     for name, body in patches:
         where = os.path.join(dest_root, 'fix', os.path.relpath(os.path.join(WORK, rel), root).replace('/', '__'))
         os.makedirs(where, exist_ok=True)
@@ -609,11 +612,13 @@ def move_evidence(rel, files, patches=()):
         os.replace(dest + '.part', dest)
         if sha_of(dest) != want:
             raise OSError('書いた patch の sha256 が合わない')
+        written.append((name, dest))
         index.append('%s\t%s\n' % (want, os.path.relpath(dest, dest_root)))
     if index:
         os.makedirs(dest_root, exist_ok=True)
         with open(os.path.join(dest_root, 'index.tsv'), 'a', encoding='utf-8') as f:
             f.write(''.join(index))
+    return written
 
 
 # ── 門 ───────────────────────────────────────────────────────────────────────
@@ -688,6 +693,14 @@ def main_heads():
     return repos, sorted(set(shas))
 
 
+def unrestored(path, mains, patches):
+    """書き出した物が、写しの作業の木に戻らぬ訳 (戻るなら '')。"""
+    try:
+        return fix.same_as_before(path, mains[0], CRED, patches, LOGDIR)
+    except (fix.Unreadable, OSError) as e:
+        return '照らしが終わらぬ (%s)' % type(e).__name__
+
+
 def judge_copy(records, path, rel, kind, keep, refs, mains, deadline=None):
     """写し 1 つの判じ → (dict, 移す証拠の file の列, patch の列)。plan と消す直前の recheck が同じ物を通る。"""
     got = records.judge(rel)
@@ -712,12 +725,23 @@ def judge_copy(records, path, rel, kind, keep, refs, mains, deadline=None):
         return dict(got, ok=False, reason='判じられない: 直しの案を見切れない: %s' % e), [], []
     except OSError as e:
         return dict(got, ok=False, reason='判じられない: 直しの案を見切れない: %s' % type(e).__name__), [], []
+    forced = False
+    if kind == 'worktree':
+        refusal, forced = fix.worktree_refusal(path)
+        if refusal:
+            return dict(got, ok=False, reason='git が worktree の外しを断る形: %s' % refusal), [], []
+        if forced:
+            why = unrestored(path, mains, patches)
+            if why:
+                return dict(got, ok=False, reason='git が worktree の外しを断る: 変更を移して照らせぬ: %s' % why), [], []
     diffs = [b for n, b in patches if n.endswith('.patch')]
     moved = ['直しの案の patch %d 件 %d KB' % (len(diffs), sum(len(b) for b in diffs) // 1024 + 1)] if diffs else []
     if any(n == fix.LIST_NAME for n, _ in patches):
         moved.append('移さない物の一覧 1 枚')
     if moved:
         got = dict(got, reason='%s。%s を _evidence/ へ移してから消す' % (got['reason'], 'と'.join(moved)))
+    if forced:
+        got = dict(got, reason='%s。変更を移してから外す' % got['reason'])
     return got, files, patches
 
 
@@ -879,6 +903,82 @@ def recheck(o):
     return 0
 
 
+def snapshot(path):
+    """写しとその git の dir の全部の形と刻 (中身は開かぬ)。前後で 1 つでも違えば、間に何かが変わった。"""
+    with open(os.path.join(path, '.git'), encoding='utf-8', errors='surrogateescape') as f:
+        gitdir = os.path.join(path, f.read().split('\n')[0].partition('gitdir: ')[2])
+
+    def unreadable(error):
+        raise error
+
+    out = []
+    for top in (path, os.path.normpath(gitdir)):
+        for base, dirs, files in os.walk(top, onerror=unreadable):
+            for p in [base] + [os.path.join(base, n) for n in files + [d for d in dirs
+                                                                      if os.path.islink(os.path.join(base, d))]]:
+                st = os.lstat(p)
+                out.append((p, st.st_mode, st.st_size, st.st_mtime_ns, st.st_ctime_ns, st.st_ino))
+    return sorted(out)
+
+
+def force_remove(o):
+    """変更が在って git が外しを断った worktree 1 つを、書き出して照らした後に限り外す。
+    git の強制の外しを打つのは、この関数の 1 か所だけ (殿の決め 2026-12-28・factory288 の 3)。
+    出すのは 1 行: ok<TAB>書き出しの路 | keep<TAB>訳 | fail<TAB>訳。"""
+    def say(verdict, text):
+        print('%s\t%s' % (verdict, clean_text(text)))
+        return 0
+
+    head, rows = read_plan(o.plan)
+    removing = head.get('mode') == 'apply' and flag() == 'on' and keep_list() is not None
+    if not removing or os.path.dirname(os.path.realpath(o.plan)) != os.path.realpath(LOGDIR):
+        return say('keep', '消す走りの一覧でない')
+    row = next((r for r in rows if r['rel'] == o.rel and r['verdict'] == 'ok' and r['kind'] == 'worktree'), None)
+    if row is None:
+        return say('keep', '一覧の消す予定の worktree に無い')
+    path = os.path.join(os.path.realpath(WORK), o.rel)
+    before = registered_worktrees()
+    if os.path.realpath(path) != path or not under(path, os.path.realpath(WORK)) or before.get(path) != row['repo']:
+        return say('keep', '.work の下の、登録の在る worktree の路でない')
+    place = o.rel.split('/')[0]
+    if named_since(float(head.get('listed_at') or 0), place, read_named(o.plan + '.named')):
+        return say('keep', '一覧の後に書かれた記録が置き場を名指す')
+    try:
+        first = snapshot(path)
+        records = Records(o.closed, o.ledger)
+        found = read_refs(o.plan + '.refs')
+        mains = main_heads()
+        got, files, patches = judge_copy(records, os.path.join(WORK, o.rel), o.rel, 'worktree', keep_list(),
+                                         lambda: found, mains)
+        if not got['ok']:
+            return say('keep', got['reason'])
+        written = move_evidence(o.rel, files, patches)
+        stored = []
+        for name, dest in written:
+            with open(dest, 'rb') as f:
+                stored.append((name, f.read()))
+        if stored != list(patches):
+            return say('keep', '移した先の中身が書き出しと違う')
+        why = unrestored(path, mains, stored)              # 移した先の中身で照らし直す
+        if why:
+            return say('keep', '変更を移して照らせぬ: %s' % why)
+        if snapshot(path) != first:
+            return say('keep', '照らしの間に写しが変わった')
+    except OSError as e:
+        return say('keep', '照らしか移しが通らぬ (%s)' % type(e).__name__)
+    env = {k: v for k, v in os.environ.items() if not k.startswith('GIT_')}
+    argv = ['git', '-C', row['repo'], '-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false',
+            'worktree', 'remove', '--force', '--', path]
+    r = subprocess.run(argv, env=env, capture_output=True, text=True, errors='replace', timeout=600)
+    after = registered_worktrees()
+    if r.returncode != 0:
+        return say('keep', 'git が強制の外しを断った: %s' % (r.stderr.strip().split('\n')[0]))
+    if os.path.lexists(path) or path in after or set(before) - {path} - set(after):
+        return say('fail', '外した後の形がおかしい (dir か登録が残るか、ほかの worktree の登録が消えた)')
+    where = os.path.relpath(os.path.dirname(written[0][1]), ROOT) if written else '(書き出す物なし)'
+    return say('ok', where)
+
+
 def send(text):
     cmd = os.environ.get('FINISHED_COPIES_SEND')
     argv = shlex.split(cmd) + [text] if cmd else [
@@ -955,7 +1055,8 @@ def finish(o):
             action, reason = did.get(rel, ('残した', '見直しの記録が無い'))
             action = action.replace('残した(内)', '残した')
             if action in ('消す予定', '消した'):
-                reason = r['reason']          # なぜ消してよいか (点検する人が 1 件ずつ読む)
+                # なぜ消してよいか (点検する人が 1 件ずつ読む)。強制で外した物は、その記しも同じ行に残す
+                reason = r['reason'] + ('。' + reason if '(force)' in reason else '')
         if action == '消した':
             gone.append(size)
         elif action == '消す予定':
@@ -1039,6 +1140,11 @@ def main(argv):
     f = sub.add_parser('finish')
     f.add_argument('--plan', required=True)
     f.add_argument('--tsv', required=True)
+    g = sub.add_parser('force-remove')
+    g.add_argument('--plan', required=True)
+    g.add_argument('--rel', required=True)
+    g.add_argument('--closed', default='')
+    g.add_argument('--ledger')
     sub.add_parser('lists')
     sub.add_parser('stale')
     x = sub.add_parser('failed')
@@ -1049,7 +1155,7 @@ def main(argv):
         print(flag())
         return 0
     return {'plan': plan, 'recheck': recheck, 'finish': finish, 'lists': lists, 'stale': stale,
-            'failed': failed_verb}[o.verb](o)
+            'failed': failed_verb, 'force-remove': force_remove}[o.verb](o)
 
 
 if __name__ == '__main__':
