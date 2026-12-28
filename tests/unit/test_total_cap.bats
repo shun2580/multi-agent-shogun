@@ -684,3 +684,24 @@ open(p, "w", encoding="utf-8").write(t.replace(a, a + "    raise RuntimeError(1)
   denied $'bash a.sh; (true; cat <<\'E\'\ngit clone a b\nE\n)'
   denied $'(true\n); (bash a.sh; cat <<\'E\'\ngit clone a b\nE\n)'
 }
+
+@test "heredoc: a body that goes into a shell inside >( ) is read, one that goes into plain text is not" {
+  export TOTAL_CAP_USED_GB=120
+  denied $'cat <<\'E\' > >(bash)\ngit clone a b\nE'
+  denied $'cat <<\'E\' | tee >(sh) >f\ngit clone a b\nE'
+  denied $'tee >(env bash) <<\'E\'\ngit clone a b\nE'
+  denied $'cat <<\'E\' > >(tee log | bash)\ngit clone a b\nE'
+  denied $'cat <<\'E\' > >(tee >(bash))\ngit clone a b\nE'
+  denied $'cat <<\'E\' &> >(x=$(bash); echo "$x")\ngit clone a b\nE'
+  denied $'cat <<\'E\' > >(cat > >(bash))\ngit clone a b\nE'
+  # a body that cannot be read takes nothing away, and $( ) of an unquoted body is found wherever it stands
+  denied $'git clone a b; cat <<\'E\' > >(bash)\ndon\'t\nE'
+  denied $'cat <<\'E\' > >(bash)\ndon\'t\nE\ngit clone a b'
+  denied $'cat <<E > >(bash)\necho \'$(git clone a b)\'\nE'
+  passed $'cat <<\'E\' > >(bash)\ndon\'t\nE'
+  passed $'cat <<\'E\' > >(tee log)\ngit clone a b\nE'
+  passed $'echo x > >(bash)\ncat <<\'E\' >f\ngit clone a b\nE'
+  passed $'cat <<\'E\' > >(grep \'run bash\' >f)\ngit clone a b\nE'
+  passed $'echo \'>(bash)\'; cat <<\'E\' >f\ngit clone a b\nE'
+  passed $'cat <<\'E\' >f\ngit clone a b\nE\necho x > >(bash)'
+}

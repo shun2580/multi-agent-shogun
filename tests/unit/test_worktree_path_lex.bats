@@ -226,3 +226,28 @@ for kw in ({}, {"heredoc_closed_groups": True}):
     [ "${lines[0]}" = "True" ]
     [ "${lines[1]}" = "False" ]
 }
+
+@test "lex: a shell inside a >( ) of the heredoc line makes the body shell text in every form, <( ) does not" {
+    py 'for s in ("cat <<E > >(bash)\nrm a\nE\n", "cat <<E > >(tee f)\nrm a\nE\n", "cat <<E | diff - <(bash x)\nrm a\nE\n"):
+    print([[i[0] for i in L.lex(s, **kw)].count("nested") for kw in ({}, {"heredoc_owner_only": True})])
+print(L.procsub_runs_shell("a $(b >(c " * 9 + ")" * 18))
+print(L.procsub_runs_shell("cat <<X"))
+s = "cat <<E > >(bash)\necho \"\nE\nrm a\n"
+rm = lambda w, st, op, d: ["rm"] if L.lit_text(w[0]) == "rm" else []
+print(L.analyze(s, L.State("/w"), rm))
+for t, kw in ((s, {"heredoc_closed_groups": True}), (s[:-5], {})):
+    try:
+        print(L.analyze(t, L.State("/w"), rm, **kw))
+    except L.Unparsable:
+        print("unparsable")'
+    [ "$status" -eq 0 ]
+    [ "${lines[0]}" = "[1, 1]" ]
+    [ "${lines[1]}" = "[0, 0]" ]
+    [ "${lines[2]}" = "[0, 0]" ]
+    [ "${lines[3]}" = "True" ]
+    [ "${lines[4]}" = "True" ]
+    # an unreadable body keeps the reasons of the rest; with none it raises, except for the total cap
+    [ "${lines[5]}" = "['rm']" ]
+    [ "${lines[6]}" = "['rm']" ]
+    [ "${lines[7]}" = "unparsable" ]
+}

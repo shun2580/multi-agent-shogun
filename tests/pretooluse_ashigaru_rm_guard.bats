@@ -346,3 +346,13 @@ CMD
     export ASHIGARU_RM_GUARD_PYTHON=/nonexistent/python3 ASHIGARU_RM_GUARD_AGENT_ID=karo
     assert_allowed 'rm x'
 }
+
+@test "heredoc: a body that goes into a shell inside >( ) is denied, plain text into >( ) passes" {
+    assert_denied $'cat <<\'E\' > >(bash)\nrm x\nE'
+    assert_denied $'cat <<\'E\' | tee >(sh) >f\nrm x\nE'
+    assert_denied $'cat <<\'E\' > >(tee >(bash))\nrm x\nE'
+    assert_denied $'cat <<\'E\' > >(bash)\nrm x\necho "\nE'
+    assert_denied $'rm x; cat <<\'E\' > >(bash)\necho "\nE'
+    assert_allowed $'cat <<\'E\' > >(tee log)\nrm x\nE'
+    assert_allowed $'echo ">(bash)"; cat <<\'E\' >f\nrm x\nE'
+}
