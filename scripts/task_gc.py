@@ -444,11 +444,144 @@ def ask_waiting(seat, num):
     return 1
 
 
+# 深い tmp/ を片づける前に work_gc.sh が問う: 記録が名指していて .work の中に今在る物
+RECORDS = ('queue/reports/**/*', 'queue/archive/**/*', 'queue/inbox/*.yaml', 'queue/tasks/*.yaml', 'queue/karo_state.yaml',
+           'queue/shogun_to_karo.yaml', 'queue/lord_reports.yaml', 'dashboard.md', 'mandate/**/*.md', 'docs/**/*.md')
+PLACE_HEAD = re.compile(r'cmd[0-9]+[A-Za-z0-9_.-]*/')
+# {a,b} で名を並べた名指し。CH は路の字・GROUP は閉じた波括弧。閉じぬ { も末に拾う (開けぬと分かるように)
+CH = r'[^\s"\'`()\[\]{}<>|,;、。（）「」『』【】・=]'
+GROUP = r'\{[^{}\n"\'`]*\}'
+# 字の拾いはどれも「切れ目の無い一続き」を取って / の有無で選ぶ (途中に / を置く式は、長い一続きで秒数が二乗になる)
+TOKEN = re.compile(CH + '+')
+BRACED = re.compile(r'(?:%s|%s|\{)+' % (CH, GROUP))   # 切れ目の無い一続き (戻り読みの無い形にする)
+
+
+def braces(word):
+    """波括弧を開いた路の列。開けぬ形は None。"""
+    out = [word]
+    while any('{' in w for w in out):
+        w = next(w for w in out if '{' in w)
+        m = re.search(r'\{([^{}]*)\}', w)
+        if not m:
+            return None
+        nums = re.fullmatch(r'([0-9]+)\.\.([0-9]+)', m.group(1))
+        if nums:
+            alts = [str(n).zfill(len(nums.group(1))) for n in range(int(nums.group(1)), min(int(nums.group(2)), 10 ** 4) + 1)]
+        else:
+            alts = [a.strip() for a in re.split(r'[,・、]', m.group(1))]
+        if len(alts) < 2 or any(re.search(r'\s', a) for a in alts) or len(out) + len(alts) > 10000:
+            return None
+        out.remove(w)
+        out += [w[:m.start()] + a + w[m.end():] for a in alts]
+    return out
+
+
+def glued(word):
+    """字そのものと、その中の半角の字だけの路(前や後ろに日本語がくっつく形を拾う)。"""
+    return {word, *(run for run in re.findall(r'[\x21-\x7e]+', word) if '/' in run)}
+
+
+def rels_of(part, base):
+    """記録の路 1 つが指し得る .work からの路の全部。"""
+    # .work/ が 2 度出る路(写しの中の .work)も在るゆえ、出る所ごとに切った形と、切らぬ形を全部試す
+    rels = [part[m.end():] for m in re.finditer(r'(?=\.work/)\.work/', part)]
+    if PLACE_HEAD.match(part):
+        rels.append(part)
+    if base and part and not part.startswith(('/', '~')) and '://' not in part:
+        rels.append(base + '/' + part)
+    for rel in rels:
+        rel = os.path.normpath(rel) if rel else '.'
+        if rel != '.' and not rel.startswith(('..', '/')) and len(rel) <= 1000:
+            yield rel
+
+
+def inside(rel):
+    """dir の中を全部残す時に名指す物。深い tmp の片づけが消すのは tmp の直下の物ゆえ、dir の下の tmp の直下を並べる。"""
+    top = os.path.join(WORK, rel)
+    if os.path.islink(top) or not os.path.isdir(top):
+        return {rel} if os.path.lexists(top) else set()
+    out = {rel}
+    if 'tmp' in rel.split('/'):
+        return out | {rel + '/' + n for n in os.listdir(top)}
+
+    def fail(e):
+        raise e   # 読めぬ所は、呼び元が深い tmp を全部残す
+
+    for d, dirs, files in os.walk(top, onerror=fail):
+        here = os.path.relpath(d, WORK)
+        if os.path.basename(d) == 'tmp':
+            out.update(here + '/' + n for n in dirs + files)
+            dirs[:] = []
+        else:
+            dirs[:] = [n for n in dirs if n not in ('.git', 'node_modules', 'vendor', '.venv') and here.count('/') < 4]
+    return out
+
+
+def named():
+    """記録が名指す物の .work からの路。読めぬ記録が在れば例外 (呼び元は深い tmp を残す)。"""
+    out, seen = set(), set()
+    places = os.listdir(WORK) if os.path.isdir(WORK) else []
+    for pat in RECORDS:
+        for path in glob.glob(os.path.join(glob.escape(ROOT), pat), recursive=True):
+            if not path.endswith(('.yaml', '.yml', '.md', '.txt', '.tsv', '.json', '.log', '.diff', '.patch',
+                                  '.py', '.sh', '.out')) or os.path.isdir(path):
+                continue
+            with open(path, encoding='utf-8', errors='replace') as f:
+                text = f.read()
+            who = re.match(r'(%s)_report' % SEAT, os.path.basename(path))   # 相対の路は、書いた席の置き場から読む
+            if os.path.dirname(path) == os.path.join(ROOT, 'queue/tasks'):
+                who = re.match(r'(%s)\.yaml\Z' % SEAT, os.path.basename(path))
+            cmd = re.search(r'^(?:  )?parent_cmd:[ \t]*["\']?cmd_([0-9]+)', text, re.M)
+            base = 'cmd%s_%s' % (cmd.group(1), who.group(1)) if who and cmd else ''
+            words = {word for word in TOKEN.findall(text) if '/' in word}
+            for word in set(BRACED.findall(text)) if '{' in text else ():
+                if '{' not in word or '/' not in word:
+                    continue
+                opened = braces(word)
+                if opened is not None:
+                    words.update(opened)
+                    continue
+                cut = word[:word.index('{')]   # 開けぬ時は、切れた所の dir の中を全部残す (.work 自身は除く)
+                if '/' in cut:
+                    for part in glued(cut[:cut.rindex('/') + 1]):
+                        for rel in rels_of(part, base):
+                            out.update(inside(rel))
+            for tok in words:
+                if (base, tok) in seen:
+                    continue
+                seen.add((base, tok))
+                for part in glued(tok):
+                    part = re.sub(r'(:[0-9]+([-:,][0-9]+)*)?[.:]*$', '', part)   # 行番号と文の終わり
+                    # 写しの名から書いた路 (<写し>/.work/…) は、どの置き場の写しか書き手からは決まらぬゆえ全部の置き場で探す
+                    if '/.work/' in part and not part.startswith(('/', '~', '.')) and '://' not in part and '..' not in part:
+                        out.update(os.path.normpath(n + '/' + part) for n in places
+                                   if os.path.lexists(os.path.join(WORK, n, part)))
+                    for rel in rels_of(part, base):
+                        if '*' in rel or '?' in rel:
+                            full = os.path.join(glob.escape(WORK), rel)   # 数で切らぬ (切ると残りが消す側になる)
+                            out.update(os.path.relpath(p, WORK) for p in glob.glob(full, include_hidden=True))
+                        elif os.path.lexists(os.path.join(WORK, rel)):
+                            out.add(rel)
+    return out
+
+
+def refs():
+    try:
+        found = named()
+    except Exception as e:  # 読めぬ時は 0 を返さぬ (名指しが無いと読ませぬ)
+        print('task_gc: %s: %s' % (type(e).__name__, str(e)[:200]), file=sys.stderr)
+        return 3
+    sys.stdout.buffer.write(b''.join(b'ref:' + os.fsencode(r) + b'\0' for r in sorted(found)))
+    return 0
+
+
 def main(argv):
     if argv[:1] == ['waiting'] and len(argv) == 3 and re.fullmatch(SEAT, argv[1]) and re.fullmatch(r'[0-9]+', argv[2]):
         return ask_waiting(argv[1], argv[2])
+    if argv == ['refs']:
+        return refs()
     if argv != ['tick']:
-        print('usage: task_gc.py tick | task_gc.py waiting <seat> <cmd number>', file=sys.stderr)
+        print('usage: task_gc.py tick | task_gc.py waiting <seat> <cmd number> | task_gc.py refs', file=sys.stderr)
         return 2
     mode = flag()
     if mode == 'off':

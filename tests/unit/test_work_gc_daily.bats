@@ -979,3 +979,246 @@ slow_find() { # a find that waits when it is asked about this place
   [ "$(told)" -eq 1 ]
   grep -qF '残りは日の片づけが拾う' "$TOLD"
 }
+
+# ── cmd_541: tmp/ deeper in a place (<place>/<name>/tmp) ──
+
+deep_place() { # place: tmp dirs at depth 2, 3, 4 and 5, and files that are not in a tmp
+  local p="$W/$1" d
+  for d in f9/tmp bm/x/tmp a/b/c/tmp a/b/c/e/tmp; do mkdir -p "$p/$d/sub"; echo junk >"$p/$d/sub/f"; done
+  echo note >"$p/f9/note.txt"
+  echo proof >"$p/result.txt"
+  find "$p" -exec touch -d '10 days ago' {} +
+}
+deep_report() { # seat cmd-number line...
+  local seat="$1" num="$2"
+  shift 2
+  { printf 'worker_id: %s\nparent_cmd: cmd_%s\nstatus: done\nresult:\n  notes: |\n' "$seat" "$num"; printf '    %s\n' "$@"; } >"$R/queue/reports/${seat}_report_x.yaml"
+}
+
+@test "cmd_541: what is in a tmp deeper in a place goes like the tmp at its top, down to four levels" {
+  local p="$W/cmd${C901}_ashigaru1"
+  deep_place cmd${C901}_ashigaru1
+  run gc --apply --daily
+  [ "$status" -eq 0 ]
+  [ ! -e "$p/f9/tmp/sub" ]
+  [ ! -e "$p/bm/x/tmp/sub" ]
+  [ ! -e "$p/a/b/c/tmp/sub" ]
+  [ -f "$p/a/b/c/e/tmp/sub/f" ]
+  [ -d "$p/f9/tmp" ]
+  [ -f "$p/f9/note.txt" ]
+  [ -f "$p/result.txt" ]
+}
+
+@test "cmd_541: a young thing and a _keep mark keep what is in a deeper tmp" {
+  local p="$W/cmd${C901}_ashigaru1"
+  deep_place cmd${C901}_ashigaru1
+  mkdir -p "$p/f9/tmp/new" "$p/f9/tmp/held"
+  : >"$p/f9/tmp/held/_keep"
+  find "$p/f9/tmp/held" -exec touch -d '10 days ago' {} +
+  fresh "$p/f9/tmp/new"
+  : >"$p/bm/x/_keep"
+  run gc --apply --daily
+  [ "$status" -eq 0 ]
+  [ ! -e "$p/f9/tmp/sub" ]
+  [ -d "$p/f9/tmp/new" ]
+  [ -d "$p/f9/tmp/held" ]
+  [ -f "$p/bm/x/tmp/sub/f" ]
+}
+
+@test "cmd_541: a symlink named tmp is not followed, and a tmp inside a copy or a part is not looked at" {
+  local p="$W/cmd${C901}_ashigaru1"
+  mkdir -p "$p/f9" "$p/repo/tmp" "$p/_evidence/f9/tmp" "$BATS_TEST_TMPDIR/outside"
+  echo moved >"$p/_evidence/f9/tmp/log.txt"
+  echo out >"$BATS_TEST_TMPDIR/outside/f"
+  ln -s "$BATS_TEST_TMPDIR/outside" "$p/f9/tmp"
+  git init -q "$p/repo"
+  echo mine >"$p/repo/tmp/f"
+  echo proof >"$p/result.txt"
+  find "$p" -exec touch -h -d '10 days ago' {} +
+  run gc --apply --daily
+  [ "$status" -eq 0 ]
+  [ -f "$BATS_TEST_TMPDIR/outside/f" ]
+  [ -L "$p/f9/tmp" ]
+  [ -f "$p/repo/tmp/f" ]
+  [ -z "$(rows_of 'repo/tmp/f')" ]
+  [ -f "$p/_evidence/f9/tmp/log.txt" ]
+}
+
+@test "cmd_541: what a report names in a deeper tmp stays, and the rest beside it goes" {
+  local p="$W/cmd${C901}_ashigaru1" d
+  for d in ev rel junk; do mkdir -p "$p/f9/tmp/$d"; echo x >"$p/f9/tmp/$d/log.txt"; done
+  echo x >"$p/f9/tmp/other"
+  echo x >"$W/cmd${C901}_ashigaru1/result.txt"
+  find "$p" -exec touch -d '10 days ago' {} +
+  deep_report ashigaru1 "$C901" "証拠= .work/cmd${C901}_ashigaru1/f9/tmp/ev/log.txt:12 を見よ" "f9/tmp/rel/log.txt。" "残した= .work/cmd${C901}_ashigaru1/f9/tmp"
+  find "$R/queue/reports" -exec touch -d '10 days ago' {} +
+  run gc --apply --daily
+  [ "$status" -eq 0 ]
+  [ -f "$p/f9/tmp/ev/log.txt" ]
+  [ -f "$p/f9/tmp/rel/log.txt" ]
+  [ ! -e "$p/f9/tmp/junk" ]
+  [ ! -e "$p/f9/tmp/other" ]
+  [ -n "$(rows_of '報告が名指す物が中に在る')" ]
+}
+
+@test "cmd_541: when the reports cannot be read, nothing in a deeper tmp goes" {
+  local p="$W/cmd${C901}_ashigaru1"
+  deep_place cmd${C901}_ashigaru1
+  mkdir -p "$p/tmp"
+  echo junk >"$p/tmp/f"
+  find "$p" -exec touch -d '10 days ago' {} +
+  printf 'parent_cmd: cmd_1\n' >"$R/queue/reports/ashigaru1_report_x.yaml"
+  chmod 000 "$R/queue/reports/ashigaru1_report_x.yaml"
+  run gc --apply --daily
+  chmod 644 "$R/queue/reports/ashigaru1_report_x.yaml"
+  [ "$status" -eq 0 ]
+  [ -f "$p/f9/tmp/sub/f" ]
+  [ -f "$p/a/b/c/tmp/sub/f" ]
+  [ ! -e "$p/tmp/f" ]
+}
+
+@test "cmd_541: closing a cmd and finishing a task also clean a deeper tmp" {
+  local p="$W/cmd${C901}_ashigaru1" q="$W/cmd${C901}_ashigaru2"
+  deep_place cmd${C901}_ashigaru1
+  deep_place cmd${C901}_ashigaru2
+  run gc --apply --place cmd${C901}_ashigaru1
+  [ "$status" -eq 0 ]
+  [ ! -e "$p/f9/tmp/sub" ]
+  [ -f "$q/f9/tmp/sub/f" ]
+  close_cmd ${C901} '1 hour ago'
+  run gc --apply --cmd "${C901}"
+  [ "$status" -eq 0 ]
+  [ ! -e "$q/f9/tmp/sub" ]
+  [ -f "$q/result.txt" ]
+}
+
+@test "cmd_541: a thing that two rules both name is listed once" {
+  local p="$W/cmd${C901}_ashigaru1"
+  mkdir -p "$p/tmp/node_modules/a" "$p/tmp/y"
+  echo dep >"$p/tmp/node_modules/a/i.js"
+  echo two >"$p/tmp/y/f"
+  echo proof >"$p/result.txt"
+  find "$p" -exec touch -d '10 days ago' {} +
+  run gc --daily
+  [ "$status" -eq 0 ]
+  [ "$(rows_of $'/tmp/node_modules\t' | wc -l)" -eq 1 ]
+  [ "$(rows_of $'\t消す予定\t' | wc -l)" -eq 2 ]
+}
+
+# $1 = the dirs of f9/tmp to make; every one holds old files and nothing marks them
+named_place() { # place dir...
+  local p="$W/$1" d
+  shift
+  for d in "$@"; do mkdir -p "$p/f9/tmp/$d/.work"; echo x >"$p/f9/tmp/$d/log.txt"; echo x >"$p/f9/tmp/$d/.work/res.txt"; done
+  echo proof >"$p/result.txt"
+  find "$p" -exec touch -d '10 days ago' {} +
+}
+
+@test "cmd_541: a named path that has .work/ twice keeps what it names" {
+  local place="cmd${C901}_ashigaru1"
+  local p="$W/$place"
+  named_place "$place" full rel junk
+  deep_report ashigaru1 "$C901" "証拠= .work/$place/f9/tmp/full/.work/res.txt" "f9/tmp/rel/.work/res.txt も見よ"
+  # written by another seat, from the name of the copy: every place that has such a path keeps it
+  named_place "cmd${C901}_ashigaru2" wt
+  mkdir -p "$W/cmd${C901}_ashigaru2/wt/tmp/.work"
+  echo x >"$W/cmd${C901}_ashigaru2/wt/tmp/.work/res.txt"
+  find "$W/cmd${C901}_ashigaru2" -exec touch -d '10 days ago' {} +
+  printf 'parent_cmd: cmd_1\nnotes: 控えは wt/tmp/.work/res.txt\n' >"$R/queue/reports/gunshi_report_y.yaml"
+  run gc --apply --daily
+  [ "$status" -eq 0 ]
+  [ -f "$p/f9/tmp/full/.work/res.txt" ]
+  [ -f "$p/f9/tmp/rel/.work/res.txt" ]
+  [ -f "$W/cmd${C901}_ashigaru2/wt/tmp/.work/res.txt" ]
+  [ ! -e "$p/f9/tmp/junk" ]
+}
+
+@test "cmd_541: what the dashboard archive, mandate, docs, karo state, inbox and tasks name stays" {
+  local place="cmd${C901}_ashigaru1"
+  local p="$W/$place" d f
+  local -a dirs=(dash mandate docs karo inbox task sub diff)
+  local -a files=(queue/archive/dashboard_2026-01-01.md mandate/notes.md docs/factory/notes.md queue/karo_state.yaml
+    queue/inbox/karo.yaml queue/tasks/gunshi.yaml queue/reports/cmd900_logs/list.txt queue/reports/gunshi_fix.diff)
+  named_place "$place" "${dirs[@]}" junk
+  for d in "${!dirs[@]}"; do
+    f="$R/${files[$d]}"
+    mkdir -p "${f%/*}"
+    printf 'status: done\nnote: ".work/%s/f9/tmp/%s/log.txt"\n' "$place" "${dirs[$d]}" >"$f"
+  done
+  run gc --apply --daily
+  [ "$status" -eq 0 ]
+  for d in "${dirs[@]}"; do [ -f "$p/f9/tmp/$d/log.txt" ] || { echo "gone: $d"; return 1; }; done
+  [ ! -e "$p/f9/tmp/junk" ]
+}
+
+@test "cmd_541: names that have Japanese after them, or start at cmd<N> without .work/, keep what they name" {
+  local place="cmd${C901}_ashigaru1"
+  local p="$W/$place"
+  named_place "$place" tail head junk
+  deep_report gunshi 1 "控えは.work/$place/f9/tmp/tail/log.txtを見よ" "$place/f9/tmp/head/log.txt"
+  run gc --apply --daily
+  [ "$status" -eq 0 ]
+  [ -f "$p/f9/tmp/tail/log.txt" ]
+  [ -f "$p/f9/tmp/head/log.txt" ]
+  [ ! -e "$p/f9/tmp/junk" ]
+}
+
+@test "cmd_541: a star keeps everything it matches, however many, and hidden files too" {
+  local place="cmd${C901}_ashigaru1"
+  local p="$W/$place" i
+  named_place "$place" junk
+  mkdir -p "$p/f9/tmp/many"
+  for i in $(seq 1001 1620); do : >"$p/f9/tmp/st$i"; done
+  : >"$p/f9/tmp/.st-hidden"
+  find "$p" -exec touch -d '10 days ago' {} +
+  deep_report ashigaru1 "$C901" "控え= .work/$place/f9/tmp/st* と .work/$place/f9/tmp/*-hidden の全部"
+  run gc --apply --daily
+  [ "$status" -eq 0 ]
+  [ "$(find "$p/f9/tmp" -mindepth 1 -maxdepth 1 -name 'st*' | wc -l)" -eq 620 ]
+  [ -f "$p/f9/tmp/.st-hidden" ]
+  [ ! -e "$p/f9/tmp/junk" ]
+}
+
+@test "cmd_541: names listed in braces are each kept, in full and relative paths" {
+  local place="cmd${C901}_ashigaru1"
+  local p="$W/$place" d
+  named_place "$place" b c r1 r2 n1 n2 junk
+  deep_report ashigaru1 "$C901" "控え= .work/$place/f9/tmp/{b,c}/log.txt" "f9/tmp/{r1・r2}/log.txt も" \
+    ".work/$place/f9/tmp/n{1..2}/log.txt"
+  run gc --apply --daily
+  [ "$status" -eq 0 ]
+  for d in b c r1 r2 n1 n2; do [ -f "$p/f9/tmp/$d/log.txt" ] || { echo "gone: $d"; return 1; }; done
+  [ ! -e "$p/f9/tmp/junk" ]
+}
+
+@test "cmd_541: braces that cannot be opened keep everything under the dir where the name is cut" {
+  local place="cmd${C901}_ashigaru1"
+  local p="$W/$place" q="$W/cmd${C901}_ashigaru2" r="$W/cmd${C901}_ashigaru3"
+  named_place "$place" x y
+  named_place "cmd${C901}_ashigaru2" x y
+  named_place "cmd${C901}_ashigaru3" x y
+  # (1) a list that is not closed, cut inside a tmp  (2) words in the braces, cut above the tmp  (3) cut at .work itself
+  deep_report gunshi 1 "控え= .work/$place/f9/tmp/{x," "と .work/cmd${C901}_ashigaru2/f9/{大きい 2 つ}/log.txt" \
+    'shell の字 ".work/${name}" は置き場を指さない'
+  run gc --apply --daily
+  [ "$status" -eq 0 ]
+  [ -f "$p/f9/tmp/x/log.txt" ]
+  [ -f "$p/f9/tmp/y/log.txt" ]
+  [ -f "$q/f9/tmp/x/log.txt" ]
+  [ -f "$q/f9/tmp/y/log.txt" ]
+  [ ! -e "$r/f9/tmp/x" ]
+}
+
+@test "cmd_541: a very long run of text in a report does not stall the reading of names" {
+  local place="cmd${C901}_ashigaru1"
+  local p="$W/$place" blob
+  named_place "$place" kept junk
+  blob=$(head -c 120000 /dev/zero | tr '\0' a)
+  deep_report ashigaru1 "$C901" "$blob" "$blob{x" "控え= .work/$place/f9/tmp/kept/log.txt"
+  TASK_GC_ROOT="$R" run timeout 20 python3 -I -B "$R/scripts/task_gc.py" refs
+  [ "$status" -eq 0 ]
+  run gc --apply --daily
+  [ "$status" -eq 0 ]
+  [ -f "$p/f9/tmp/kept/log.txt" ]
+  [ ! -e "$p/f9/tmp/junk" ]
+}

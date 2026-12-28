@@ -1154,7 +1154,7 @@ process_target() { # D [tmp_only] [closed] [fresh]  (D=.work 直下の dir の�
   else
     total=$(size_of "$d")
     collect_candidates "$d"
-    [ "$closed" -eq 1 ] && add_tmp_candidate "$d"
+    if [ "$closed" -eq 1 ]; then add_tmp_candidate "$d"; add_deep_tmp_candidates "$d"; fi
     if [ "$DAILY" -eq 1 ]; then
       split_tmp_candidate "$d"
       daily_quiet_min "$d" || return 0
@@ -1532,6 +1532,59 @@ young_set() { # 路… → YOUNG[路] (young_item が 0 の物)
   young_expr
   batch_find young_item "${#EXPR[@]}" "${EXPR[@]}" "$@"
   for k in "${!BATCH_HIT[@]}"; do YOUNG["$k"]=1; done
+}
+
+# ── 置き場の下の深い tmp/ (直下の tmp/ は add_tmp_candidate が見る) ─────────────────
+# 席は <置き場>/<任の名>/tmp の形でも使う。名が tmp の dir を置き場から DEEP_TMP_DEPTH 段まで見る。symlink は辿らず、git の
+# 写しと部品の dir と移した証拠 (_evidence) の中には入らぬ。消し先に足すのは tmp の直下の物(tmp の dir 自身は残す)で、守りは直下の tmp/ と同じ
+# 所(24 時間・process・task の名・_keep・借り手・worktree・消す直前の見直し)を通る。その上、記録(報告ほか)が名指す物が
+# 中に在る直下の物は残す
+DEEP_TMP_DEPTH=4
+REFS_STATE=""          # 空 = まだ読まぬ / ok / bad
+declare -A REF_HOLDS   # .work からの路: 記録が名指す物と、その祖先の dir
+load_refs() {
+  [ -z "$REFS_STATE" ] || return 0
+  local x rc=1
+  REF_HOLDS=()
+  while IFS= read -r -d '' x; do
+    case "$x" in
+      rc=*) rc="${x#rc=}" ;;
+      ref:?*)
+        x="${x#ref:}"; REF_HOLDS["$x"]=1
+        while [[ "$x" == */* ]]; do
+          x="${x%/*}"
+          [ -n "$x" ] && [ -z "${REF_HOLDS[$x]+set}" ] || break
+          REF_HOLDS["$x"]=1
+        done ;;
+    esac
+  done < <(TASK_GC_ROOT="$ROOT" PYTHONDONTWRITEBYTECODE=1 timeout 120 python3 -I -B "$ROOT/scripts/task_gc.py" refs 2>/dev/null; printf 'rc=%s\0' "$?")
+  REFS_STATE=ok
+  [ "$rc" = 0 ] || REFS_STATE=bad
+}
+add_deep_tmp_candidates() { # D
+  local d="$1" t child a why
+  if [ -e "$d/.git" ] || [ -L "$d/.git" ] || is_bare_copy "$d"; then return 0; fi
+  if [ "$DAILY" -eq 1 ]; then why="深い tmp/ の中の物(24 時間変わらぬ)"
+  elif [ "$PLACE_MODE" -eq 1 ]; then why="深い tmp/ の中の物(作業 1 件ごとの片づけ)"
+  else why="深い tmp/ の中の物(cmd を閉じる時に消す)"; fi
+  while IFS= read -r -d '' t; do
+    [ "$t" = "$d/tmp" ] && continue
+    if [ -e "$t/.git" ] || [ -L "$t/.git" ] || is_bare_copy "$t"; then continue; fi   # tmp 自身が写し
+    in_clone_top "$d" "$t" >/dev/null && continue
+    in_bare_copy "$d" "$t" && continue
+    if contains_worktree "$t"; then KEPT_NOTES+=("$t"$'\t'"tmp の中に git worktree に登録された路が在るゆえ残す"); continue; fi
+    a="$t"
+    while [ "$a" != "$d" ] && [ ! -e "$a/_keep" ]; do a="${a%/*}"; done
+    if [ "$a" != "$d" ]; then KEPT_NOTES+=("$t"$'\t'"_keep の印が在る"); continue; fi
+    load_refs
+    if [ "$REFS_STATE" != ok ]; then KEPT_NOTES+=("$t"$'\t'"報告が名指す物を確かめられぬゆえ深い tmp は残す"); continue; fi
+    while IFS= read -r -d '' child; do
+      if [ -L "$child" ]; then KEPT_NOTES+=("$child"$'\t'"tmp の直下の symlink (辿らず残す)")
+      elif [ -e "$child/_keep" ]; then KEPT_NOTES+=("$child"$'\t'"_keep の印が在る")
+      elif [ -n "${REF_HOLDS[${child#"$WORK_REAL"/}]+set}" ]; then KEPT_NOTES+=("$child"$'\t'"報告が名指す物が中に在るゆえ残す")
+      else CAND_PATHS+=("$child"); CAND_WHY+=("$why"); fi
+    done < <(find "$t" -mindepth 1 -maxdepth 1 -print0 2>/dev/null | sort -z)
+  done < <(find "$d" -mindepth 1 -maxdepth "$DEEP_TMP_DEPTH" \( -name .git -o -name node_modules -o -name vendor -o -name .venv -o -name venv -o -name gocache -o -name .next -o -name _evidence \) -prune -o -type d -name tmp -prune -print0 2>/dev/null | sort -z)
 }
 
 # 日の走りの cmd<番号> の置き場。日数も閉じたかも問わず、物 1 つずつを 24 時間の見に掛ける
