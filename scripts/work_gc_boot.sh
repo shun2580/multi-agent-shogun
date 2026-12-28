@@ -131,15 +131,42 @@ tell_unreadable() {
   text=$(awk -F'\t' '$1 == "# unreadable_task" { printf "%s%s(queue/tasks/%s.yaml・%s)", sep, $2, $2, $3; sep = "、" }' "$tsv" | LC_ALL=C tr -d "'\"\\\\\`")
   [ -n "$text" ] || return 0
   text="日の片づけ: task の file を読み切れない席が在る: ${text}。直すまで、その席の置き場と持ち主の分からない置き場は片づかない。"
+  tell_karo "$text" work_gc_unreadable "読み切れぬ席"
+}
+
+# 走りが途中で切れた時 (inflight の file に置き場の名が残る)。済んだ数・切れた置き場・手つかずの物を tsv に足し、家老へ 1 通。
+# $1=走りの種類 (apply|dry-run|cmd) $2=tsv $3=終了コード
+tell_unfinished() {
+  local key="$1" tsv="$2" rc="$3" at="" order left n done_n text
+  [ -f "$ROOT/logs/work_gc/inflight.$key" ] && { IFS= read -r at <"$ROOT/logs/work_gc/inflight.$key" || true; }
+  [ -n "$at" ] && [ -f "$tsv" ] || return 0
+  order=$(awk -F'\t' '$1 == "# order" { for (i = 2; i <= NF; i++) print $i; exit }' "$tsv")
+  [ -n "$order" ] || return 0   # この走りは巡りに入る前に終わった (前の走りの残り)
+  done_n=$(awk -v at="$at" '$0 == at { print NR - 1; exit }' <<<"$order")
+  [ -n "$done_n" ] || return 0
+  left=$(awk -v at="$at" 'f { print } $0 == at { f = 1 }' <<<"$order")
+  n=0; [ -z "$left" ] || n=$(wc -l <<<"$left")
+  { printf '# unfinished\t%s\t済み %s\n' "$at" "$done_n"; printf '# untouched\t%s\t%s\n' "$n" "$(tr '\n' ' ' <<<"$left")"; } >>"$tsv"
+  text="片づけが途中で切れた(${key}・exit ${rc}): 済み ${done_n} 件・切れた置き場 ${at}・手つかず ${n} 件"
+  [ "$n" -eq 0 ] || text="$text($(head -n 5 <<<"$left" | tr '\n' ' '))"
+  if [ "$key" = cmd ]; then text="$text。残りは日の片づけが拾う。記録: $tsv"
+  else text="$text。次の走りは手つかずの物から始め、切れた置き場は最後に回す。記録: $tsv"
+  fi
+  tell_karo "$(LC_ALL=C tr -d "'\"\\\\\`" <<<"$text")" work_gc_unfinished "途中で切れた走り"
+}
+
+# 家老へ 1 通。同じ中身は 1 日 1 度。送れなかった時は記さず、次の走りでまた送る。$1=文 $2=type $3=失敗の時に出す名
+tell_karo() {
+  local text="$1" type="$2" what="$3" key told today
   told="$ROOT/logs/work_gc/unreadable_told"
   today="${WORK_GC_TODAY:-$(date +%F)}"
-  key="$today $(printf '%s' "$text" | sha256sum | cut -d' ' -f1)"
+  key="$today $(printf '%s' "$text" | sed 's/記録: .*//' | sha256sum | cut -d' ' -f1)"
   grep -qxF -- "$key" "$told" 2>/dev/null && return 0
   if [ -n "${WORK_GC_SEND:-}" ]; then
-    timeout 60 "$WORK_GC_SEND" "$text" 7>&- 8>&- || { echo "work_gc(日): 読み切れぬ席の知らせに失敗" >&2; return 0; }
+    timeout 60 "$WORK_GC_SEND" "$text" 7>&- 8>&- || { echo "work_gc: ${what}の知らせに失敗" >&2; return 0; }
   else
-    timeout 60 bash "$ROOT/scripts/inbox_write.sh" karo "$text" work_gc_unreadable bgjob >/dev/null 7>&- 8>&- \
-      || { echo "work_gc(日): 読み切れぬ席の知らせに失敗" >&2; return 0; }
+    timeout 60 bash "$ROOT/scripts/inbox_write.sh" karo "$text" "$type" bgjob >/dev/null 7>&- 8>&- \
+      || { echo "work_gc: ${what}の知らせに失敗" >&2; return 0; }
   fi
   # 今日の分だけを残す
   { grep -- "^$today " "$told" 2>/dev/null; printf '%s\n' "$key"; } >"$told.tmp" && mv -f -- "$told.tmp" "$told"
@@ -169,6 +196,10 @@ if [ "$DAILY" -eq 1 ]; then
     dashboard_mark "work_gc 失敗(日の片づけ・exit $rc): ${tsv:-(tsv の路は不明)}"
   fi
   [ -n "$tsv" ] && tell_unreadable "$tsv"
+  if [ "$rc" -ne 0 ]; then
+    key=dry-run; [ "$DAILY_APPLY" -eq 1 ] && key=apply
+    tell_unfinished "$key" "$tsv" "$rc"
+  fi
   if [ "$DAILY_LIST" -eq 1 ] && [ -f "$KEPT" ]; then
     # 一覧の元は今の走りの tsv。途中で切れた走りの tsv でも、載っている行は使える
     if [ -n "$tsv" ]; then
@@ -195,6 +226,10 @@ if [ "$rc" -eq 0 ]; then
 fi
 
 tsv=$(printf '%s\n' "$out" | sed -n 's/^tsv: //p' | tail -n 1)
+if [ -n "$tsv" ]; then
+  mkdir -p "$ROOT/logs/work_gc"
+  if [ -n "$CMD_NUM" ]; then tell_unfinished cmd "$tsv" "$rc"; else tell_unfinished apply "$tsv" "$rc"; fi
+fi
 [ -n "$tsv" ] || tsv="(tsv の路は不明・exit $rc)"
 if [ -n "$CMD_NUM" ]; then
   printf '\033[1;31m【警告】work_gc 失敗(cmd%s を閉じる時): %s (exit %s)。cmd は閉じた。tsv を読め。\033[0m\n' "$CMD_NUM" "$tsv" "$rc" >&2

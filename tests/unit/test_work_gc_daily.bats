@@ -803,3 +803,179 @@ boot_on() { WORK_GC_STAMP="$STAMP" WORK_GC_TODAY="$1" bash "$R/scripts/work_gc_b
   tsv_line cmd${C901}_ashigaru2 | grep -q 'task の file を読み切れぬ'
   grep -qP '^# unreadable_task\tashigaru2\tfile を読めない$' "$R"/logs/work_gc/*.tsv
 }
+
+@test "cmd_541: a seat that could be read at the start is not told when its task file breaks during the run" {
+  teller
+  task ashigaru3 cmd_1 done
+  mkplace cmd${C901}_ashigaru1
+  printf 'task:\n  task_id: subtask_y\n' >"$BATS_TEST_TMPDIR/broken.yaml"
+  at_first_removal "cp '$BATS_TEST_TMPDIR/broken.yaml' '$R/queue/tasks/ashigaru3.yaml'" cmd${C901}_ashigaru1
+  PATH="$BATS_TEST_TMPDIR/bin:$PATH" run boot_on 2026-03-01
+  [ "$status" -eq 0 ]
+  [ -e "$BATS_TEST_TMPDIR/hit.cmd${C901}_ashigaru1" ]
+  [ "$(told)" -eq 0 ]
+}
+
+# ── speed: the same judgement, without one find or one full pass for every thing ──
+
+# n files of one block each in tmp/ of a place, 10 days old
+many_files() { # place count
+  mkdir -p "$W/$1/tmp"
+  (cd "$W/$1/tmp" && for ((i = 0; i < $2; i++)); do printf 'x' >"f$((10000 + i))"; done)
+  echo proof >"$W/$1/result.txt"
+  find "$W/$1" -exec touch -d '10 days ago' {} +
+}
+rows_of() { local t; t=$(sed -n 's/^tsv: //p' <<<"$output" | tail -n 1); grep -v '^#' "$t" | grep -- "$1" || true; }
+count_finds() { # a find that counts its calls
+  mkdir -p "$BATS_TEST_TMPDIR/bin"
+  printf '#!/usr/bin/env bash\necho . >>"%s"\nexec %s "$@"\n' "$BATS_TEST_TMPDIR/finds" "$(command -v find)" >"$BATS_TEST_TMPDIR/bin/find"
+  chmod +x "$BATS_TEST_TMPDIR/bin/find"
+}
+
+@test "cmd_541: a look at thousands of things does not start a find for each of them" {
+  many_files cmd${C901}_ashigaru1 3000
+  count_finds
+  PATH="$BATS_TEST_TMPDIR/bin:$PATH" run timeout 120 bash "$R/scripts/work_gc.sh" --daily
+  [ "$status" -eq 0 ]
+  [ "$(rows_of $'\t消す予定\t' | wc -l)" -eq 3000 ]
+  [ "$(wc -l <"$BATS_TEST_TMPDIR/finds")" -lt 100 ]
+}
+
+@test "cmd_541: a young thing late in a long list is still seen, and only it keeps the place" {
+  many_files cmd${C901}_ashigaru1 700
+  fresh "$W/cmd${C901}_ashigaru1/tmp/f10650"
+  run gc --daily
+  [ "$status" -eq 0 ]
+  [ "$(rows_of $'\t消す予定\t' | wc -l)" -eq 699 ]
+  [ -z "$(rows_of $'f10650\t[0-9]*\t消す予定\t')" ]
+}
+
+@test "cmd_541: a thing that cannot be read through is kept, and the others of the same list still go" {
+  many_files cmd${C901}_ashigaru1 3
+  mkdir -p "$W/cmd${C901}_ashigaru1/tmp/locked/in"
+  find "$W/cmd${C901}_ashigaru1" -exec touch -d '10 days ago' {} +
+  chmod 000 "$W/cmd${C901}_ashigaru1/tmp/locked/in"
+  run gc --daily
+  chmod 755 "$W/cmd${C901}_ashigaru1/tmp/locked/in"
+  [ "$status" -eq 0 ]
+  [ "$(rows_of $'\t消す予定\t' | wc -l)" -eq 3 ]
+  [ -z "$(rows_of $'tmp/locked\t[0-9]*\t消す予定\t')" ]
+}
+
+@test "cmd_541: sizes of a look: a hard link pair inside one thing counts once, across two things not at all" {
+  local t="$W/cmd${C901}_ashigaru1/tmp"
+  mkdir -p "$t/a" "$t/b" "$t/c d"
+  echo proof >"$W/cmd${C901}_ashigaru1/result.txt"
+  head -c 8192 /dev/zero >"$t/a/one"
+  ln "$t/a/one" "$t/a/two"
+  head -c 16384 /dev/zero >"$t/b/shared"
+  ln "$t/b/shared" "$t/c d/shared"
+  find "$W/cmd${C901}_ashigaru1" -exec touch -d '10 days ago' {} +
+  local da db
+  da=$(($(stat -c %b "$t/a") * 512 + 8192))
+  db=$(($(stat -c %b "$t/b") * 512))
+  run gc --daily
+  [ "$status" -eq 0 ]
+  [ "$(rows_of $'/tmp/a\t' | cut -f2)" -eq "$da" ]
+  [ "$(rows_of $'/tmp/b\t' | cut -f2)" -eq "$db" ]
+  [ "$(rows_of $'/tmp/c d\t' | cut -f2)" -eq "$db" ]
+}
+
+@test "cmd_541: a copy that is kept stays whole while everything beside it at every depth is removed, each path once" {
+  local p="$W/cmd${C901}_ashigaru1"
+  mkdir -p "$p/tmp/a/b/c"
+  git init -q "$p/tmp/a/b/c/repo"
+  git -C "$p/tmp/a/b/c/repo" commit -q --allow-empty -m one
+  echo one >"$p/tmp/a/x"
+  echo two >"$p/tmp/a/b/y"
+  echo three >"$p/tmp/a/b/c/z"
+  echo proof >"$p/result.txt"
+  find "$p" -exec touch -d '10 days ago' {} +
+  run gc --apply --daily
+  [ "$status" -eq 0 ]
+  [ -d "$p/tmp/a/b/c/repo/.git" ]
+  [ ! -e "$p/tmp/a/x" ]
+  [ ! -e "$p/tmp/a/b/y" ]
+  [ ! -e "$p/tmp/a/b/c/z" ]
+  [ "$(rows_of $'\t消した\t' | wc -l)" -eq 3 ]
+}
+
+@test "cmd_541: a list whose find fails is looked at one by one, so what cannot be read is not called old" {
+  eval "$(sed -n '/^young_expr()/,/^}/p;/^young_item()/,/^}/p;/^young_set()/,/^}/p;/^batch_find()/,/^}/p' "$R/scripts/work_gc.sh")"
+  set -o pipefail
+  declare -A YOUNG BATCH_HIT
+  BATCH_SIZE=500 PLACE_QUIET=1440
+  local d="$BATS_TEST_TMPDIR/b"
+  mkdir -p "$d/old" "$d/locked/in"
+  find "$d" -exec touch -d '10 days ago' {} +
+  chmod 000 "$d/locked/in"
+  young_set "$d/old" "$d/locked"
+  chmod 755 "$d/locked/in"
+  [ "${!YOUNG[*]}" = "$d/locked" ]
+}
+
+@test "cmd_541: a thing inside another thing of the list is listed once, with the outer one" {
+  local p="$W/cmd${C901}_ashigaru1"
+  mkdir -p "$p/tmp/x/node_modules/a" "$p/tmp/y"
+  echo dep >"$p/tmp/x/node_modules/a/i.js"
+  echo two >"$p/tmp/y/f"
+  echo proof >"$p/result.txt"
+  find "$p" -exec touch -d '10 days ago' {} +
+  run gc --daily
+  [ "$status" -eq 0 ]
+  [ "$(rows_of $'\t消す予定\t' | wc -l)" -eq 2 ]
+  [ -z "$(rows_of 'node_modules')" ]
+}
+
+# ── a run that is cut off: what is left is written down, told, and looked at first next time ──
+
+gone() { ! has_dep "$1"; }
+slow_find() { # a find that waits when it is asked about this place
+  mkdir -p "$BATS_TEST_TMPDIR/bin"
+  printf '#!/usr/bin/env bash\ncase "$*" in *%s*) sleep 60 ;; esac\nexec %s "$@"\n' "$W/$1" "$(command -v find)" >"$BATS_TEST_TMPDIR/bin/find"
+  chmod +x "$BATS_TEST_TMPDIR/bin/find"
+}
+
+@test "cmd_541: a run cut off by the time limit records what is untouched, tells karo once, and the next starts there" {
+  teller
+  mkplace cmd${C901}_ashigaru1
+  mkplace cmd${C901}_ashigaru2
+  mkplace cmd${C901}_ashigaru3
+  slow_find cmd${C901}_ashigaru2
+  PATH="$BATS_TEST_TMPDIR/bin:$PATH" WORK_GC_TIMEOUT=15 run boot_on 2026-03-01
+  [ "$status" -eq 0 ]
+  gone cmd${C901}_ashigaru1
+  has_dep cmd${C901}_ashigaru3
+  [ "$(cat "$R/logs/work_gc/inflight.apply")" = "cmd${C901}_ashigaru2" ]
+  grep -qP "^# unfinished\tcmd${C901}_ashigaru2\t済み 1\$" "$R"/logs/work_gc/*.tsv
+  grep -qP "^# untouched\t1\tcmd${C901}_ashigaru3 \$" "$R"/logs/work_gc/*.tsv
+  [ "$(told)" -eq 1 ]
+  grep -qF "切れた置き場 cmd${C901}_ashigaru2・手つかず 1 件(cmd${C901}_ashigaru3 )" "$TOLD"
+  # the place that is slow every time no longer keeps the ones after it from being looked at
+  sleep 1   # the name of a record is the time to the second
+  PATH="$BATS_TEST_TMPDIR/bin:$PATH" WORK_GC_TIMEOUT=15 run boot_on 2026-03-02
+  [ "$status" -eq 0 ]
+  gone cmd${C901}_ashigaru3
+  has_dep cmd${C901}_ashigaru2
+  # a run with enough time does the last one and forgets the cut
+  run boot_on 2026-03-03
+  [ "$status" -eq 0 ]
+  gone cmd${C901}_ashigaru2
+  [ ! -s "$R/logs/work_gc/inflight.apply" ]
+}
+
+@test "cmd_541: a cmd close cut off by the time limit records what is untouched and tells karo who picks it up" {
+  teller
+  close_cmd ${C901} '1 hour ago'
+  mkplace cmd${C901}_ashigaru1
+  mkplace cmd${C901}_ashigaru2
+  mkplace cmd${C901}_ashigaru3
+  slow_find cmd${C901}_ashigaru2
+  PATH="$BATS_TEST_TMPDIR/bin:$PATH" WORK_GC_TIMEOUT=15 run bash "$R/scripts/work_gc_boot.sh" --cmd "${C901}"
+  [ "$status" -eq 0 ]
+  gone cmd${C901}_ashigaru1
+  has_dep cmd${C901}_ashigaru3
+  grep -qP "^# untouched\t1\tcmd${C901}_ashigaru3 \$" "$R"/logs/work_gc/*.tsv
+  [ "$(told)" -eq 1 ]
+  grep -qF '残りは日の片づけが拾う' "$TOLD"
+}

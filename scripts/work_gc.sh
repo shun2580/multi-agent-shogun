@@ -364,7 +364,8 @@ fi
 
 # 進行中の task の本文(assigned / in_progress)。--daily と --place は消す直前にもう 1 度読む
 read_active_tasks() {
-  local tf st pc body seat why
+  local tf st pc body seat why line
+  local re_st='^[[:space:]]*status:[[:space:]]*"?([A-Za-z_]*)' re_pc='^[[:space:]]*parent_cmd:[[:space:]]*"?([A-Za-z0-9_]*)'
   ACTIVE_TXT=""
   CLOSING_ACTIVE_TXT=""   # ACTIVE_TXT のうち、閉じる cmd 自身(parent_cmd が cmd_<N>)の task の本文(残した理由を分けて記すため)
   ACTIVE_NUMS=" "         # 動いている task の parent_cmd の番号 (前後に空白)
@@ -375,12 +376,14 @@ read_active_tasks() {
   shopt -s nullglob
   for tf in "$ROOT"/queue/tasks/*.yaml; do
     seat="${tf##*/}"; seat="${seat%.yaml}"
-    if ! body=$(cat -- "$tf" 2>/dev/null); then UNKNOWN_SEATS+="$seat "; UNKNOWN_NOTES+=("$seat"$'\t'"file を読めない"); continue; fi
-    st=$(sed -n 's/^[[:space:]]*status:[[:space:]]*"\{0,1\}\([A-Za-z_]*\).*/\1/p' <<<"$body" | head -n 1)
+    if [ -d "$tf" ] || ! { body=$(<"$tf"); } 2>/dev/null; then UNKNOWN_SEATS+="$seat "; UNKNOWN_NOTES+=("$seat"$'\t'"file を読めない"); continue; fi
+    st=""
+    while IFS= read -r line; do [[ "$line" =~ $re_st ]] && { st="${BASH_REMATCH[1]}"; break; }; done <<<"$body"
     case "$st" in
       assigned|in_progress)
         ACTIVE_TXT+=$'\n'"$body"
-        pc=$(sed -n 's/^[[:space:]]*parent_cmd:[[:space:]]*"\{0,1\}\([A-Za-z0-9_]*\).*/\1/p' <<<"$body" | head -n 1)
+        pc=""
+        while IFS= read -r line; do [[ "$line" =~ $re_pc ]] && { pc="${BASH_REMATCH[1]}"; break; }; done <<<"$body"
         if [[ "$pc" =~ ^cmd_([0-9]+)$ ]]; then
           ACTIVE_NUMS+="${BASH_REMATCH[1]} "
           ACTIVE_SEATS+="$seat:${BASH_REMATCH[1]} "
@@ -772,9 +775,30 @@ holds_keeper() { # dir: 中(自身は除く)に残す写しが在るか
   return 1
 }
 
-in_candidates() { # 路: 消し先のどれかの中か
-  local x
-  for x in "${CAND_PATHS[@]+"${CAND_PATHS[@]}"}"; do under "$1" "$x" && return 0; done
+# HOLDS[dir]=1 は「中(自身は除く)に残す写しが在る」(holds_keeper と同じ答)。KEEP_COPY が決まった後に 1 度だけ作る。
+declare -A HOLDS
+set_holds() {
+  local k a
+  HOLDS=()
+  for k in "${!KEEP_COPY[@]}"; do
+    a="$k"
+    while [[ "$a" == */* ]]; do
+      a="${a%/*}"
+      [ -n "$a" ] && [ -z "${HOLDS[$a]+set}" ] || break
+      HOLDS["$a"]=1
+    done
+  done
+}
+
+# CAND_SET は消し先の引き表。keep_lenders の頭で作る (その中では CAND_PATHS は変わらぬ)
+declare -A CAND_SET
+in_candidates() { # 路: 消し先のどれかの中か(自身を含む)
+  local a="$1"
+  while [ -n "$a" ]; do
+    [ -n "${CAND_SET[$a]+set}" ] && return 0
+    [[ "$a" == */* ]] || break
+    a="${a%/*}"
+  done
   return 1
 }
 
@@ -788,7 +812,9 @@ survives() { # 借り手の路: この走りの消し先を消した後も残る
 
 keep_lenders() { # CAND_PATHS と COPIES を見て、借り手が残る写しを KEEP_COPY に足す
   local c i borrower lender changed=1 any=0
-  for c in "${COPIES[@]+"${COPIES[@]}"}"; do in_candidates "$c" && any=1; done
+  CAND_SET=()
+  for c in "${CAND_PATHS[@]+"${CAND_PATHS[@]}"}"; do CAND_SET["$c"]=1; done
+  for c in "${COPIES[@]+"${COPIES[@]}"}"; do in_candidates "$c" && { any=1; break; }; done
   [ "$any" -eq 1 ] || return 0
   scan_borrowers
   if [ "$BORROW_OK" -ne 1 ]; then
@@ -819,7 +845,7 @@ OUT_WHY=()
 protect() { # 路 訳
   local x="$1" why="$2" child
   [ -n "${KEEP_COPY[$x]+set}" ] && return 0   # 残す写しそのもの(訳は別に記す)
-  if ! holds_keeper "$x"; then
+  if [ -z "${HOLDS[$x]+set}" ]; then
     if [ "$COPY_SCAN_OK" -ne 1 ] && ! find "$x" -name .git -prune -o -false >/dev/null 2>&1; then
       KEPT_NOTES+=("$x"$'\t'"読めぬ所が在り、中に残す写しが無いと言い切れぬ(残す・$(unreadable_why "$x"))")
       return 0
@@ -845,6 +871,7 @@ protect() { # 路 訳
 protect_candidates() {
   local i k
   keep_lenders
+  set_holds
   for k in "${!KEEP_COPY[@]}"; do KEPT_NOTES+=("$k"$'\t'"${KEEP_COPY[$k]}"); done
   OUT_PATHS=(); OUT_WHY=()
   for i in "${!CAND_PATHS[@]}"; do protect "${CAND_PATHS[$i]}" "${CAND_WHY[$i]}"; done
@@ -936,16 +963,21 @@ collect_candidates() { # D
 # 候補から、他の候補の中に入る物を除く(広い物を残す)
 dedupe_candidates() {
   local -a np=() nw=()
-  local i j keep
+  local -A first=()   # 路 → その路が初めて出た添字 (同じ路が 2 度出た時は添字の小さい方だけ残す)
+  local i p a keep
   for i in "${!CAND_PATHS[@]}"; do
-    keep=1
-    for j in "${!CAND_PATHS[@]}"; do
-      [ "$i" -eq "$j" ] && continue
-      if [[ "${CAND_PATHS[$i]}" == "${CAND_PATHS[$j]}"/* ]]; then keep=0; break; fi
-      # 同じ路が 2 度出た時は添字の小さい方だけ残す
-      if [ "${CAND_PATHS[$i]}" = "${CAND_PATHS[$j]}" ] && [ "$j" -lt "$i" ]; then keep=0; break; fi
+    p="${CAND_PATHS[$i]}"
+    [ -n "${first[$p]+set}" ] || first["$p"]="$i"
+  done
+  for i in "${!CAND_PATHS[@]}"; do
+    p="${CAND_PATHS[$i]}"; keep=1; a="$p"
+    [ "${first[$p]}" = "$i" ] || keep=0
+    while [ "$keep" -eq 1 ] && [[ "$a" == */* ]]; do
+      a="${a%/*}"
+      [ -n "$a" ] || break
+      [ -z "${first[$a]+set}" ] || keep=0
     done
-    [ "$keep" -eq 1 ] && { np+=("${CAND_PATHS[$i]}"); nw+=("${CAND_WHY[$i]}"); }
+    [ "$keep" -eq 1 ] && { np+=("$p"); nw+=("${CAND_WHY[$i]}"); }
   done
   CAND_PATHS=("${np[@]+"${np[@]}"}")
   CAND_WHY=("${nw[@]+"${nw[@]}"}")
@@ -1011,12 +1043,13 @@ daily_drop_young() {
     note="($QC_WHY が 72 時間変わらぬ)"
   fi
   local -a qp=() qw=()
+  local -A copyset=()
+  for c in "${COPIES[@]+"${COPIES[@]}"}"; do copyset["$c"]=1; done
+  young_set "${CAND_PATHS[@]+"${CAND_PATHS[@]}"}"
   for i in "${!CAND_PATHS[@]}"; do
     p="${CAND_PATHS[$i]}"
-    if ! young_item "$p"; then qp+=("$p"); qw+=("${CAND_WHY[$i]}$note"); continue; fi
-    for c in "${COPIES[@]+"${COPIES[@]}"}"; do
-      [ "$c" = "$p" ] && [ -z "${KEEP_COPY[$c]+set}" ] && KEEP_COPY["$c"]="$why"
-    done
+    if [ -z "${YOUNG[$p]+set}" ]; then qp+=("$p"); qw+=("${CAND_WHY[$i]}$note"); continue; fi
+    [ -n "${copyset[$p]+set}" ] && [ -z "${KEEP_COPY[$p]+set}" ] && KEEP_COPY["$p"]="$why"
     [ -n "${KEEP_COPY[$p]+set}" ] || KEPT_NOTES+=("$p"$'\t'"$why")   # 写しは KEEP_COPY の側が記す
   done
   CAND_PATHS=("${qp[@]+"${qp[@]}"}"); CAND_WHY=("${qw[@]+"${qw[@]}"}")
@@ -1028,11 +1061,65 @@ daily_drop_young() {
 # object が増えれば dir の刻が動く)
 # 更新の刻が今より先の file は、更新の刻では変わったと読まぬ (2033 年の file がいつまでも残る)。状態の刻が見始めより後なら
 # 変わったと読み、これには link の数と objects の外しを掛けぬ (迷えば残す側)。状態の刻も今より先ならこの式で残る
-moved_since_start() { # 路
-  local hit rc now
+moved_expr() { # 変わりの見の find の式を EXPR に入れる
+  local now
   now=$(date +%s.%N)
-  hit=$(find "$1" \( \( -newermt "@$START_AT" ! -newermt "@$now" \) -o \( -newermt "@$now" -newerct "@$START_AT" \) -o \( \( -type d -o \( -links 1 ! -path '*/.git/objects/*' \) \) -newerct "@$START_AT" \) \) -print -quit 2>/dev/null); rc=$?
+  EXPR=( \( \( -newermt "@$START_AT" ! -newermt "@$now" \) -o \( -newermt "@$now" -newerct "@$START_AT" \) -o \( \( -type d -o \( -links 1 ! -path '*/.git/objects/*' \) \) -newerct "@$START_AT" \) \) )
+}
+moved_since_start() { # 路
+  local hit rc
+  moved_expr
+  hit=$(find "$1" "${EXPR[@]}" -print -quit 2>/dev/null); rc=$?
   [ -n "$hit" ] || [ "$rc" -ne 0 ]
+}
+
+# 物の一覧をまとめて 1 度の find で見る (物ごとに find を起こさぬ)。式に当たった始点の路を BATCH_HIT に入れる。
+# find が失敗した束は、1 つずつの口($1)で見直す (どの物が読めぬかは 1 つずつでないと分からぬ)
+BATCH_SIZE=500
+declare -A BATCH_HIT
+batch_find() { # 1 つずつの口 式の前の字の数 式… 路…
+  local one="$1" n="$2" x rc
+  shift 2
+  local -a ex=("${@:1:n}") chunk=()
+  shift "$n"
+  BATCH_HIT=()
+  while [ $# -gt 0 ]; do
+    chunk=("${@:1:BATCH_SIZE}"); shift "${#chunk[@]}"
+    rc=1
+    while IFS= read -r -d '' x; do
+      case "$x" in
+        rc=*) rc="${x#rc=}" ;;
+        *) BATCH_HIT["$x"]=1 ;;
+      esac
+    done < <(find "${chunk[@]}" "${ex[@]}" -printf '%H\0' 2>/dev/null | LC_ALL=C sort -zu; printf 'rc=%s\0' "$?")
+    [ "$rc" = 0 ] && continue
+    for x in "${chunk[@]}"; do "$one" "$x" && BATCH_HIT["$x"]=1; done
+  done
+}
+declare -A MOVED
+moved_set() { # 路… → MOVED[路] (moved_since_start が 0 の物)
+  local k
+  MOVED=()
+  [ $# -gt 0 ] || return 0
+  moved_expr
+  batch_find moved_since_start "${#EXPR[@]}" "${EXPR[@]}" "$@"
+  for k in "${!BATCH_HIT[@]}"; do MOVED["$k"]=1; done
+}
+
+# 消す予定の大きさをまとめて測る (見るだけの走り。消す走りは消す直前に 1 つずつ測る)。数え方は real_free と同じ
+declare -A FREE
+free_set() { # 路… → FREE[路]
+  local x line
+  local -a chunk=()
+  FREE=()
+  for x in "$@"; do [[ "$x" != *$'\n'* ]] || return 0; done   # 改行の在る路は行で分けられぬ (1 つずつ測る)
+  while [ $# -gt 0 ]; do
+    chunk=("${@:1:BATCH_SIZE}"); shift "${#chunk[@]}"
+    for x in "${chunk[@]}"; do FREE["$x"]=0; done
+    while IFS= read -r line; do
+      FREE["${line#* }"]="${line%% *}"
+    done < <(find "${chunk[@]}" -printf '%y %D:%i %n %b %H\n' 2>/dev/null | awk '{ h = $0; sub(/^[^ ]+ [^ ]+ [^ ]+ [^ ]+ /, "", h); k = h SUBSEP $2; c[k]++; n[k] = ($1 == "d" ? 1 : $3); b[k] = $4; at[k] = h } END { for (k in c) if (c[k] >= n[k]) t[at[k]] += b[k]; for (h in t) printf "%.0f %s\n", t[h] * 512, h }')
+  done
 }
 
 # 0=走りの間に残す決まりが当たった (REASON に訳)。読みは走りの頭と同じ。task の読みは subshell で行い、頭の読みは替えぬ
@@ -1042,7 +1129,7 @@ kept_meanwhile() { # 置き場の dir
   if [ -e "$1/_keep" ]; then REASON="_keep の印が在る"; return 0; fi
   if why=$(
     read_active_tasks
-    if [ -n "$ACTIVE_TXT" ] && grep -qF -- "${1##*/}" <<<"$ACTIVE_TXT"; then
+    if [ -n "$ACTIVE_TXT" ] && [[ "$ACTIVE_TXT" == *"${1##*/}"* ]]; then
       echo "進行中(assigned / in_progress)の task の本文に名が出る"; exit 0
     fi
     task_holds "${1##*/}"
@@ -1093,8 +1180,9 @@ process_target() { # D [tmp_only] [closed] [fresh]  (D=.work 直下の dir の�
       return 0
     fi
     daily_quiet_min "$d" || return 0
+    young_set "${CAND_PATHS[@]}"
     for i in "${!CAND_PATHS[@]}"; do
-      if young_item "${CAND_PATHS[$i]}"; then
+      if [ -n "${YOUNG[${CAND_PATHS[$i]}]+set}" ]; then
         rec "$d" "$(size_of "$d")" 残した "$((PLACE_QUIET / 60)) 時間の見の後に変わった物が在る(借りの判じが古いゆえ今回はこの置き場の何も消さぬ): ${CAND_PATHS[$i]#"$d"/}"
         return 0
       fi
@@ -1108,17 +1196,20 @@ process_target() { # D [tmp_only] [closed] [fresh]  (D=.work 直下の dir の�
   fi
 
   # 借り手の走査は長い。消す直前に、見始めた後の変わりを見る (どの走りでも。1 つでも在れば置き場ごと残す)
+  moved_set "${CAND_PATHS[@]+"${CAND_PATHS[@]}"}"
   for p in "${CAND_PATHS[@]+"${CAND_PATHS[@]}"}"; do
-    if moved_since_start "$p"; then
+    if [ -n "${MOVED[$p]+set}" ]; then
       rec "$d" "$(size_of "$d")" 残した "見ている間に変わったか読めぬ (この置き場はこの回は何も消さぬ): ${p#"$d"/}"
       return 0
     fi
   done
 
   local whole=0
+  FREE=()
+  [ "$APPLY" -eq 1 ] || free_set "${CAND_PATHS[@]+"${CAND_PATHS[@]}"}"
   for i in "${!CAND_PATHS[@]}"; do
     p="${CAND_PATHS[$i]}"; why="${CAND_WHY[$i]}"
-    sz=$(real_free "$p")
+    if [ -n "${FREE[$p]+set}" ]; then sz="${FREE[$p]}"; else sz=$(real_free "$p"); fi
     [ "$p" = "$d" ] && whole=1
     if [ "$APPLY" -eq 1 ]; then
       if [ "$WT_OK" -eq 0 ]; then
@@ -1208,6 +1299,33 @@ process_target() { # D [tmp_only] [closed] [fresh]  (D=.work 直下の dir の�
     fi
   fi
 }
+
+# ── 途中で打ち切られた走りの続き ──────────────────────────────
+# 巡る順を tsv の「# order」の行に記し、今 見ている置き場の名を logs/work_gc/inflight.<走りの種類> に置く。巡り終えたら
+# 空にする。字が残っておれば前の走りはそこで切れた (TERM でも KILL でも残る)。次の走りはその次の置き場から巡り、切れた
+# 置き場は最後に回す (同じ所で毎回止まって後ろが片づかぬ形にせぬ)。知らせるのは work_gc_boot.sh。消す判じには使わぬ
+INFLIGHT=""
+ENTRIES=()
+plan_entries() { # 走りの種類 find の式…
+  local key="$1" prev="" i e names=""
+  shift
+  INFLIGHT="$LOG_DIR/inflight.$key"
+  ENTRIES=()
+  while IFS= read -r -d '' e; do ENTRIES+=("$e"); done < <(find "$WORK" -mindepth 1 -maxdepth 1 "$@" -print0 2>/dev/null | sort -z)
+  [ -f "$INFLIGHT" ] && { IFS= read -r prev <"$INFLIGHT" || true; }
+  if [ -n "$prev" ]; then
+    for i in "${!ENTRIES[@]}"; do
+      [ "${ENTRIES[$i]##*/}" = "$prev" ] || continue
+      ENTRIES=("${ENTRIES[@]:i+1}" "${ENTRIES[@]:0:i+1}")
+      clean "$prev"; printf '# resume\t前の走りが %s で切れた。その次から巡り、そこは最後に回す\n' "$CLEANED" >>"$TSV"
+      break
+    done
+  fi
+  for e in "${ENTRIES[@]+"${ENTRIES[@]}"}"; do clean "${e##*/}"; names+=$'\t'"$CLEANED"; done
+  printf '# order%s\n' "$names" >>"$TSV"
+}
+at_entry() { printf '%s\n' "$1" >"$INFLIGHT"; }
+entries_done() { [ -z "$INFLIGHT" ] || : >"$INFLIGHT"; }
 
 # ── local-scan の run.* (手元の検査の道具が走るたびに .work/local-scan の下へ溜める) ──────────
 # .work/local-scan 自身は消さず・固めず、その下の run.* を 1 つずつ古さで判じる。古い run.* は中身ごと消す
@@ -1306,7 +1424,9 @@ sweep_local_scan() { # D (= .work/local-scan の解いた路)
 CMD_NAME_RE="^cmd${CMD_NUM}([^0-9]|$)"
 sweep_cmd_dirs() {
   local entry name real d
-  while IFS= read -r -d '' entry; do
+  plan_entries cmd -name "cmd${CMD_NUM}*"
+  for entry in "${ENTRIES[@]+"${ENTRIES[@]}"}"; do
+    at_entry "${entry##*/}"
     name="${entry##*/}"
     [[ "$name" =~ $CMD_NAME_RE ]] || continue
     if [ -L "$entry" ]; then
@@ -1345,7 +1465,8 @@ sweep_cmd_dirs() {
       continue
     fi
     process_target "$d" 0 1
-  done < <(find "$WORK" -mindepth 1 -maxdepth 1 -name "cmd${CMD_NUM}*" -print0 2>/dev/null | sort -z)
+  done
+  entries_done
 }
 # ── 作業 1 件ごとの片づけ (--place): 置き場 1 つだけを見る ───────────────
 # 置き場の中 (自身を含む) を指す process の番号を 1 つ出す。0=在る 1=無い 2=確かめられぬ。
@@ -1390,13 +1511,27 @@ sys.exit(1)
 '
 
 # 0=この物の中が PLACE_QUIET 分 (既定 24 時間) の内に変わった(か確かめられぬ)。mtime は展げた部品で古いままゆえ ctime も見る。.git の中は見ぬ
-young_item() { # 路
-  local now="${WORK_GC_NOW:-}" ref found rc
+young_expr() { # 24 時間の見の find の式を EXPR に入れる (後ろに -print か -printf を置く)
+  local now="${WORK_GC_NOW:-}" ref
   [[ "$now" =~ ^[0-9]+$ ]] || now=$(date +%s)
   ref=$((now - PLACE_QUIET * 60))
   # 今より先の更新の刻は数えず、状態の刻で見る (状態の刻も今より先なら -newerct が新しいと読む)
-  found=$(find "$1" -name .git -prune -o \( \( -newermt "@$ref" ! -newermt "@$now" \) -o -newerct "@$ref" \) -print -quit 2>/dev/null); rc=$?
+  EXPR=( -name .git -prune -o \( \( -newermt "@$ref" ! -newermt "@$now" \) -o -newerct "@$ref" \) )
+}
+young_item() { # 路
+  local found rc
+  young_expr
+  found=$(find "$1" "${EXPR[@]}" -print -quit 2>/dev/null); rc=$?
   [ -n "$found" ] || [ "$rc" -ne 0 ]
+}
+declare -A YOUNG
+young_set() { # 路… → YOUNG[路] (young_item が 0 の物)
+  local k
+  YOUNG=()
+  [ $# -gt 0 ] || return 0
+  young_expr
+  batch_find young_item "${#EXPR[@]}" "${EXPR[@]}" "$@"
+  for k in "${!BATCH_HIT[@]}"; do YOUNG["$k"]=1; done
 }
 
 # 日の走りの cmd<番号> の置き場。日数も閉じたかも問わず、物 1 つずつを 24 時間の見に掛ける
@@ -1512,8 +1647,10 @@ if [ "$CMD_MODE" -eq 1 ]; then
 fi
 
 # ── 的を巡る ────────────────────────────────────────────────────────────────
-while IFS= read -r -d '' entry; do
+plan_entries "$MODE"
+for entry in "${ENTRIES[@]+"${ENTRIES[@]}"}"; do
   name="${entry##*/}"
+  at_entry "$name"
   if [ -L "$entry" ]; then
     real=$(realpath -- "$entry" 2>/dev/null || echo "")
     case "$real" in
@@ -1587,7 +1724,8 @@ while IFS= read -r -d '' entry; do
     continue
   fi
   process_target "$d" 0 "$closed" "$fresh"
-done < <(find "$WORK" -mindepth 1 -maxdepth 1 -print0 2>/dev/null | sort -z)
+done
+entries_done
 
 record_old_sessions
 
