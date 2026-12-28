@@ -73,6 +73,7 @@
 !lib/quote_masking.py
 !lib/worktree_path_lex.py
 !lib/login_check.sh
+!lib/night_stop.sh
 !lib/step_timing.sh
 
 # Multi-CLI: Codex auto-load file
@@ -205,6 +206,7 @@ scripts/seo_qc.sh
 !config/docker_gc.yaml.example
 !tests/unit/test_docker_gc.bats
 !tests/unit/test_night_quiet.bats
+!tests/unit/test_night_stop_watch.bats
 !scripts/kept_copies.py
 !scripts/finished_copies.py
 !scripts/finished_copies_bare.py
@@ -307,6 +309,7 @@ scripts/seo_qc.sh
 !scripts/log_pack.py
 !scripts/usage_daily.py
 !tests/unit/test_usage_daily.bats
+!tests/unit/test_night_stop.bats
 !tests/factory/review_gh_fake_api.py
 !scripts/factory/review-mcp
 !tests/factory/review_mcp.bats

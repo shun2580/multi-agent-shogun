@@ -16,6 +16,7 @@ NIGHT_QUIET_MIN_RECLAIM_GB=10
 NIGHT_QUIET_ROOT_MIN_GB=200
 NIGHT_QUIET_DOCKER_LIMIT_GB=30
 NIGHT_QUIET_STATE_MAX_SEC=600   # a state file older than this: the state writer is not running
+NIGHT_QUIET_IO_SEC=4            # longest wait for one read on the Windows side; below the 5s lock wait
 
 # night_quiet_flag <repo root> — on | off (no field, unreadable file, any other word: off)
 night_quiet_flag() {
@@ -48,10 +49,22 @@ night_quiet_in_window() {
     fi
 }
 
-_night_quiet_gb() { # <file> — whole GB of its size, or nothing
+# _night_quiet_io <command...> — its output; fails when there is none or it has not ended within NIGHT_QUIET_IO_SEC
+# (the Windows side hangs). exec: the child keeps no copy of the caller's pipes; read -t ends the wait even when
+# the stuck process cannot be killed, timeout clears it when it can. The lock (fd 9) is not handed on.
+_night_quiet_io() {
+    local out="" rc=0
+    IFS= read -r -d '' -t "$NIGHT_QUIET_IO_SEC" out \
+        < <(exec timeout -k 1 "$((NIGHT_QUIET_IO_SEC + 1))" "$@" < /dev/null 2>/dev/null 9>&-) || rc=$?
+    [ "$rc" -le 128 ] && [ -n "$out" ] || return 1
+    printf '%s' "$out"
+}
+
+# Sizes are compared in tenths of a GB, rounded as compact-wsl.ps1 does ([math]::Round(bytes / 1GB, 1)).
+_night_quiet_tenths() { # <file> — its size, or nothing
     local b
-    b=$(stat -c %s "$1" 2>/dev/null) || return 1
-    echo $((b / 1073741824))
+    b=$(_night_quiet_io stat -c %s -- "$1") || return 1
+    echo $(((b * 10 + 536870912) / 1073741824))
 }
 
 # night_quiet_run_possible <now epoch> — 1 only when it is certain that no night run can happen:
@@ -59,24 +72,35 @@ _night_quiet_gb() { # <file> — whole GB of its size, or nothing
 # (estimate under the line, / already grown back, Docker disk under its limit). Anything unclear: 0.
 night_quiet_run_possible() {
     local now="$1" state="${NIGHT_QUIET_STATE_FILE:-/mnt/c/WSL/wsl-state.txt}"
-    local used since at target after mtime size root docker
-    mtime=$(stat -c %Y "$state" 2>/dev/null) || return 1
+    local used since at target after mtime size root docker line
+    mtime=$(_night_quiet_io stat -c %Y -- "$state") || return 1
     [ "$((now - mtime))" -le "$NIGHT_QUIET_STATE_MAX_SEC" ] || return 1
     root="${NIGHT_QUIET_ROOT_GB:-$(df -B1 / 2>/dev/null | awk 'NR==2{print int($2/1073741824)}')}"
     if [[ "$root" =~ ^[0-9]+$ ]] && [ "$root" -lt "$NIGHT_QUIET_ROOT_MIN_GB" ]; then return 0; fi
-    docker=$(_night_quiet_gb "${NIGHT_QUIET_DOCKER_DISK:-/mnt/c/Users/user/AppData/Local/Docker/wsl/disk/docker_data.vhdx}") || docker=0
-    [ "$docker" -le "$NIGHT_QUIET_DOCKER_LIMIT_GB" ] || return 0
-    read -r used since at target after < "$state" || true
+    docker=$(_night_quiet_tenths "${NIGHT_QUIET_DOCKER_DISK:-/mnt/c/Users/user/AppData/Local/Docker/wsl/disk/docker_data.vhdx}") || docker=0
+    [ "$docker" -le "$((NIGHT_QUIET_DOCKER_LIMIT_GB * 10))" ] || return 0
+    line=$(_night_quiet_io head -n 1 -- "$state") || return 1
+    read -r used since at target after <<< "$line" || true
     # three fields: the run cannot estimate and stops nothing for the Ubuntu disk
     [[ "${after:-}" =~ ^[0-9]{1,15}$ ]] || return 1
-    size=$(stat -c %s "${NIGHT_QUIET_UBUNTU_DISK:-/mnt/c/WSL/Ubuntu/ext4.vhdx}" 2>/dev/null) || return 0
-    [ "$((size - after))" -ge "$((NIGHT_QUIET_MIN_RECLAIM_GB * 1073741824))" ]
+    size=$(_night_quiet_tenths "${NIGHT_QUIET_UBUNTU_DISK:-/mnt/c/WSL/Ubuntu/ext4.vhdx}") || return 0
+    # the tool rounds the size first, then the gain (size - estimate) again
+    [ "$(((size * 1073741824 - after * 10 + 536870912) / 1073741824))" -ge "$((NIGHT_QUIET_MIN_RECLAIM_GB * 10))" ]
+}
+
+# night_quiet_released <repo root> <now epoch> — 0 = tonight's repack run is over (lib/night_stop.sh wrote it down),
+# so there is nothing to be quiet for
+night_quiet_released() {
+    local day
+    day=$(date -d "@$2" +%F 2>/dev/null) || return 1
+    [ -e "${NS_DIR:-$1/logs/night_stop}/$day/released" ]
 }
 
 # night_quiet_active <repo root> <now epoch> — 0 = hold the prompt
 night_quiet_active() {
     [ "$(night_quiet_flag "$1")" = on ] || return 1
     night_quiet_in_window "$2" || return 1
+    ! night_quiet_released "$1" "$2" || return 1
     night_quiet_run_possible "$2"
 }
 

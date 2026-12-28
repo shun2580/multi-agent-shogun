@@ -2,6 +2,10 @@
 # inbox_write.sh — メールボックスへのメッセージ書き込み（排他ロック付き）
 # Usage: bash scripts/inbox_write.sh <target_agent> <content> <type> <from> [--cmd_id=X] [--task_id=Y] [--qc_result=pass|fail]
 # 終了の値: 0=送った・1=失敗・3=週の使用の門が止めた・4=未読が在るので報告を送っていない(features.report_unread_gate)
+# >>> night_stop
+# 5=夜の配り止めが止めた(cmd_541・features.night_stop が on の時だけ・家老から足軽か軍師への便り・2:00〜5:15)。便りは控えて
+# 解けた後に届ける(clear_command と model_switch は控えず断る)。急ぎは --urgent=<種類>:<訳>。lib が無い・壊れている時は送る
+# <<< night_stop
 # Example: bash scripts/inbox_write.sh karo "足軽5号、任務完了" report_received ashigaru5
 # Example (明示引数): bash scripts/inbox_write.sh karo "足軽5号、任務完了" report_received ashigaru5 --cmd_id=cmd_054 --task_id=subtask_054b2
 # Example (QC結果付き): bash scripts/inbox_write.sh karo "足軽5号QC完了" report_received gunshi --cmd_id=cmd_054 --task_id=subtask_054b2 --qc_result=pass
@@ -29,12 +33,14 @@ _ARG_CMD_ID=""
 _ARG_TASK_ID=""
 _ARG_REDO_OF=""
 _ARG_QC_RESULT=""
+_ARG_URGENT=""  # night_stop
 for arg in "$@"; do
     case "$arg" in
         --cmd_id=*) _ARG_CMD_ID="${arg#--cmd_id=}" ;;
         --task_id=*) _ARG_TASK_ID="${arg#--task_id=}" ;;
         --redo_of=*) _ARG_REDO_OF="${arg#--redo_of=}" ;;
         --qc_result=*) _ARG_QC_RESULT="${arg#--qc_result=}" ;;
+        --urgent=*) _ARG_URGENT="${arg#--urgent=}" ;;  # night_stop
     esac
 done
 
@@ -118,6 +124,25 @@ if [ "$FROM" = "$TARGET" ] && [ "$TYPE" != "clear_command" ]; then
     echo "[inbox_write] REJECTED: self-send detected (from=$FROM, target=$TARGET)" >&2
     exit 1
 fi
+
+# >>> night_stop
+# 夜の配り止め(cmd_541)。家老から足軽・軍師への便りだけ。別の shell で読むので、lib が無い・壊れていても送る(止めるのは 4 だけ)。
+if [ "$FROM" = "karo" ] && [[ "$TARGET" =~ ^(ashigaru[0-9]+|gunshi)$ ]]; then
+    _ns_rc=0
+    (
+        set +eu
+        . "$SCRIPT_DIR/lib/night_stop.sh" 2>/dev/null || exit 0
+        declare -F ns_msg_gate >/dev/null || exit 0
+        _ns_extra=()
+        for arg in "$@"; do
+            [[ "$arg" == --urgent=* ]] || _ns_extra+=("$arg")
+        done
+        ns_msg_gate "$SCRIPT_DIR" "${NS_NOW:-$(date +%s)}" "$TARGET" "$FROM" "$TYPE" "$CONTENT" "$_ARG_URGENT" \
+            ${_ns_extra[@]+"${_ns_extra[@]}"}
+    ) || _ns_rc=$?
+    [ "$_ns_rc" -ne 4 ] || exit 5
+fi
+# <<< night_stop
 
 # cmd_541: 足軽の報告は、自分の inbox に家老か軍師の未読が在る間は送らない(終了の値 4)。作業中に届いた足しを
 # 読まずに報告すると作り直しになる。旗 features.report_unread_gate (on の時だけ。欄が無い・空・未知の値は off)。

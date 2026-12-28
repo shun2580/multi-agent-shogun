@@ -646,7 +646,10 @@ enqueue_recovery_task_assigned() {
             exit 0
         fi
         trap release_inbox_lock EXIT
-        INBOX_PATH="$INBOX" AGENT_ID="$AGENT_ID" "$SCRIPT_DIR/.venv/bin/python3" - << 'PY'
+        # night stop on: a done seat has nothing to resume, and the message would wake it and break the quiet
+        local skip_done=0
+        if _ns_ready && [ "$(ns_mode "$SCRIPT_DIR")" = on ]; then skip_done=1; fi
+        SKIP_DONE="$skip_done" INBOX_PATH="$INBOX" AGENT_ID="$AGENT_ID" "$SCRIPT_DIR/.venv/bin/python3" - << 'PY'
 import datetime
 import os
 import uuid
@@ -687,7 +690,7 @@ try:
             if raw_status is None:
                 raw_status = task_data.get("status")
             task_status = str(raw_status or "").strip().strip("'\"")
-            if task_status in ("cancelled", "idle"):
+            if task_status in ("cancelled", "idle") or (task_status == "done" and os.environ.get("SKIP_DONE") == "1"):
                 print(f"SKIP_CANCELLED:{task_status}")
                 raise SystemExit(0)
         except SystemExit:
@@ -3182,6 +3185,17 @@ lord_reports_tick() {
     local now changed=0 i id n_new=0
     now=$(_now_epoch)
     _resume_probe "$now"   # cmd_449 直し1(A3)
+    # night stop: the owner is asleep and urgent things have the phone notices of their own
+    if _ns_held "$now"; then
+        BG_NS_HELD_LAST=$now
+        if [ "$BG_NS_HELD_LOGGED" != 1 ] && [ "${#LR_IDS[@]}" -gt 0 ]; then
+            BG_NS_HELD_LOGGED=1
+            echo "[$(date)] [NIGHT-STOP] lord_reports wake held unread=${#LR_IDS[@]}" >&2
+        fi
+        wake=false; notify=false
+    else
+        BG_NS_HELD_LOGGED=0
+    fi
     local -A present=()
     for id in "${LR_IDS[@]}"; do present[$id]=1; done
 
@@ -3219,9 +3233,12 @@ lord_reports_tick() {
     # 工程4: 将軍が待機中のまま、unread が notify_after_minutes 分以上 → 殿へ ntfy(1件に1通)
     if [ "$notify" = true ] && [ "${#LR_IDS[@]}" -gt 0 ]; then
         local -a aged=()
+        local since
         for ((i = 0; i < ${#LR_IDS[@]}; i++)); do
             id="${LR_IDS[i]}"
-            if [ -z "${BG_LR_NTFY[$id]:-}" ] && [ $((now - $(_resume_floor "${LR_EPOCHS[i]}"))) -ge $((mins * 60)) ]; then aged+=("$id"); fi
+            since=$(_resume_floor "${LR_EPOCHS[i]}")
+            if [ "$since" -lt "$BG_NS_HELD_LAST" ]; then since=$BG_NS_HELD_LAST; fi
+            if [ -z "${BG_LR_NTFY[$id]:-}" ] && [ $((now - since)) -ge $((mins * 60)) ]; then aged+=("$id"); fi
         done
         if [ "${#aged[@]}" -gt 0 ] \
            && { [ "${BG_LR_NTFY_ATTEMPT:-0}" -eq 0 ] || [ $((now - BG_LR_NTFY_ATTEMPT)) -ge "$BUSYGUARD_RETRY_SEC" ]; }; then
@@ -3697,7 +3714,8 @@ _nq_flush() {
     [ "$AGENT_ID" = "karo" ] && declare -F night_quiet_file >/dev/null || return 0
     f=$(night_quiet_file "$SCRIPT_DIR")
     [ -s "$f" ] || [ -s "$f.sending" ] || return 0
-    if [ "$(night_quiet_flag "$SCRIPT_DIR")" = on ] && night_quiet_in_window "$now"; then return 0; fi
+    if [ "$(night_quiet_flag "$SCRIPT_DIR")" = on ] && night_quiet_in_window "$now" \
+       && ! night_quiet_released "$SCRIPT_DIR" "$now"; then return 0; fi
     if [ "$BG_NQ_ATTEMPT" -gt 0 ] && [ "$((now - BG_NQ_ATTEMPT))" -lt "$BUSYGUARD_RETRY_SEC" ]; then return 0; fi
     BG_NQ_ATTEMPT=$now
     ( flock -w 5 9 || exit 1
@@ -3730,6 +3748,125 @@ _nq_flush() {
     fi
     if [ "$had_seats" -eq 1 ]; then BG_IS_SENT=$now; fi
     return 0
+}
+
+# ─── Night stop, the watcher's side (features.night_stop, lib/night_stop.sh) ───
+# The doors (dispatch.sh, inbox_write.sh) stop new work by themselves. The coordinator watcher does the rest: judges
+# tonight, keeps why the camp was not quiet, tells karo what was stopped, delivers the held messages and counts the
+# nights in the morning. With the flag off and no record on disk none of this does anything.
+if [ -f "${SCRIPT_DIR}/lib/night_stop.sh" ]; then
+    # shellcheck source=/dev/null
+    source "${SCRIPT_DIR}/lib/night_stop.sh"
+fi
+NS_REASON_EVERY_SEC=${NS_REASON_EVERY_SEC:-600}
+NS_NOTICE_CMD=cmd_541
+BG_NS_REASON_AT=0; BG_NS_ATTEMPT=0; BG_NS_HELD_LAST=0; BG_NS_HELD_LOGGED=0
+
+_ns_ready() { declare -F ns_hold_state >/dev/null; }
+# 0 = the flag is on and new work is stopped right now
+_ns_held() { _ns_ready && ns_active "$SCRIPT_DIR" "$1"; }
+
+# keep why the camp is not quiet (read only), every 10 minutes while the run may still start
+_ns_reason() {
+    local now="$1" hm why
+    [ "$((now - BG_NS_REASON_AT))" -ge "$NS_REASON_EVERY_SEC" ] || return 0
+    hm=$(_ns_date "$now" %H:%M) || return 0
+    [[ ! "$hm" < "$NS_REASON_FROM" && "$hm" < "$NS_REASON_TO" ]] || return 0
+    BG_NS_REASON_AT=$now
+    why=$(timeout 60 bash "${SCRIPT_DIR}/scripts/wsl_state.sh" --check 2>/dev/null) || return 0
+    ns_reason_add "$SCRIPT_DIR" "$now" "$why"
+}
+
+_ns_reason_words() { # <reason of wsl_state.sh> — the words for the owner
+    case "$1" in
+        "a person typed recently") echo "人が打っていた" ;;
+        "a pane wrote output recently") echo "画面に出力が続いた" ;;
+        "open task") echo "終わっていない作業が残った" ;;
+        "unread inbox") echo "未読の便りが残った" ;;
+        "cmd not yet taken") echo "手を付けていない指示が残った" ;;
+        "load is not low") echo "機械が忙しかった" ;;
+        "containers are running") echo "コンテナが動いていた" ;;
+        "docker does not answer") echo "Docker が応えなかった" ;;
+        "hold file") echo "止めの印の file が在った" ;;
+        *unreadable) echo "記録が読めなかった" ;;
+        *) echo "記録なし" ;;
+    esac
+}
+
+_ns_notice_text() { # <notquiet|norun> <n> <reason> — three lines, the format of the notices to the owner
+    local kind="$1" n="$2" free
+    free=$(df -B1 "${NS_C_DRIVE:-/mnt/c}" 2>/dev/null | awk 'NR==2 { printf "%d", $4 / 1073741824 }')
+    if [ "$kind" = notquiet ]; then
+        printf '仮想ディスクの詰め直しが、要る夜に %s 回続けて見送りになりました。夜中に陣が静かにならなかったためです(多かった訳: %s)。\n' \
+            "$n" "$(_ns_reason_words "$3")"
+    else
+        printf '詰め直しの道具が %s 晩走っていません。PC が寝ていたか、道具が止まっています。\n' "$n"
+    fi
+    printf 'お願いすることは今はありません。陣で訳を調べて直します。\n'
+    printf '急ぎではありません(C ドライブの空き %sGB)。\n' "${free:-不明}"
+}
+
+# what is over: one message to karo, then the held messages, then the morning count and its notice. A send that
+# fails stays on disk and is tried again.
+_ns_after() {
+    local now="$1" base="$2" told body kind n dd reason
+    # the claim prints a night only once: its words go straight to disk, and are sent from there
+    ns_release_claim "$SCRIPT_DIR" "$now" >> "$base/karo.pending" || true
+    told=$(ns_count "$SCRIPT_DIR" "$now")
+    [ -z "$told" ] || printf '%s\n' "$told" >> "$base/notice.pending"
+
+    if [ "$BG_NS_ATTEMPT" -eq 0 ] || [ "$((now - BG_NS_ATTEMPT))" -ge "$BUSYGUARD_RETRY_SEC" ]; then
+        BG_NS_ATTEMPT=0
+        if [ -s "$base/karo.pending" ]; then
+            body=$(tr -d '`\\"'"'" < "$base/karo.pending" | tr '\n' ' ')
+            if timeout 20 bash "${SCRIPT_DIR}/scripts/inbox_write.sh" karo "$body" info inbox_watcher \
+                --task_id=nightstop >/dev/null 2>&1; then
+                : > "$base/karo.pending"
+                echo "[$(date)] [NIGHT-STOP] released — karo told" >&2
+            else
+                BG_NS_ATTEMPT=$now
+                echo "[$(date)] [NIGHT-STOP] release-FAIL — inbox_write.sh failed; retry in ${BUSYGUARD_RETRY_SEC}s" >&2
+            fi
+        fi
+    fi
+
+    # held messages go to their own addressee, with their own type, once (the library keeps the marks)
+    ns_held_deliver "$SCRIPT_DIR" "$now" timeout 30 bash "${SCRIPT_DIR}/scripts/inbox_write.sh" >/dev/null 2>&1
+
+    [ "$BG_NS_ATTEMPT" -eq 0 ] || return 0
+    if [ -s "$base/notice.pending" ]; then
+        read -r kind n dd reason < "$base/notice.pending" || true
+        body=$(_ns_notice_text "$kind" "$n" "$reason")
+        if printf '%s\n' "$body" | timeout 20 bash "${SCRIPT_DIR}/scripts/lord_reports.sh" append \
+            "--cmd=$NS_NOTICE_CMD" --kind=result >/dev/null 2>&1; then
+            printf '%s\n' "$body" > "$base/notice.phone"
+            sed -i 1d "$base/notice.pending"
+            echo "[$(date)] [NIGHT-STOP] notice written kind=$kind n=$n night=$dd" >&2
+        else
+            BG_NS_ATTEMPT=$now
+            echo "[$(date)] [NIGHT-STOP] notice-FAIL — lord_reports.sh append failed; retry in ${BUSYGUARD_RETRY_SEC}s" >&2
+            return 0
+        fi
+    fi
+    if [ -s "$base/notice.phone" ]; then
+        if _bg_notify night_stop "$(cat "$base/notice.phone")"; then
+            : > "$base/notice.phone"
+        else
+            BG_NS_ATTEMPT=$now
+        fi
+    fi
+}
+
+_ns_tick() {
+    local now="$1" st base
+    [ "$AGENT_ID" = "karo" ] && _ns_ready || return 0
+    base=$(_ns_base "$SCRIPT_DIR")
+    if [ "$(ns_mode "$SCRIPT_DIR")" != off ]; then
+        st=$(ns_hold_state "$SCRIPT_DIR" "$now")   # judges tonight and writes down the release
+        if [ "$st" = stop ]; then _ns_reason "$now" || true; fi
+    fi
+    [ -d "$base" ] || return 0
+    _ns_after "$now" "$base"
 }
 
 _ai_log_state() {
@@ -4850,6 +4987,8 @@ busy_guard_tick() {
 
     # cmd_252: task を持ったまま待機が続く agent の2段の起こし(状態は同じ状態ファイルに同居)
     _st_tick "$cls" "$now" || true
+    # night stop: judge tonight, record, release (before the flush below, which reads the release)
+    _ns_tick "$now" || true
     # what was held at night goes out in one message before the prompts are judged again
     _nq_flush "$now" || true
     # cmd_255: 進行中の cmd があるのに全員が待機のまま続く陣全体の沈黙を、家老の見張り役だけが2段で起こす

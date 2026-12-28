@@ -496,3 +496,122 @@ nq() { # run one function of the lib with the test folder as the repo
     done
     [ -x "$SCRIPT_DIR/scripts/night_hold.sh" ]
 }
+
+# ── 守りを外すと赤になる足し (cmd_541) ──
+
+@test "T-NQ-17: night_hold.sh sends at once when the line cannot be appended (the folder can be made)" {
+    mkdir -p "$(held_file)"     # a folder sits where the file should be: the parent is made, the append fails
+    printf 'messages: []\n' > "$WORK/queue/inbox/karo.yaml"
+    run env NIGHT_HOLD_ROOT="$WORK" bash "$SCRIPT_DIR/scripts/night_hold.sh" "書けぬ時は送る"
+    [ "$status" -eq 0 ]
+    grep -q '書けぬ時は送る' "$WORK/queue/inbox/karo.yaml"
+}
+
+@test "T-NQ-18: only the coordinator watcher sends what was held" {
+    night_world
+    mkdir -p "$WORK/logs/night_quiet"
+    printf '%s\tletter\t片づけの便り\n' "$((BASE + 7200))" > "$(held_file)"
+    ai_run "18000 18060" ST_AGENT=ashigaru3 AI_CMDS=""
+    [ "$(summaries)" -eq 0 ]
+    [ "$(held_count)" -eq 1 ]
+    [ ! -e "$(held_file).sending" ]
+    ai_run "18000" AI_CMDS="" AI_KEEP=1
+    [ "$(summaries)" -eq 1 ]
+}
+
+@test "T-NQ-19: lines that could not be sent go out together with the lines written after them" {
+    night_world
+    mkdir -p "$WORK/logs/night_quiet"
+    printf '%s\tletter\t先の便り\n' "$((BASE + 7200))" > "$(held_file)"
+    mv "$WORK/scripts/inbox_write.sh" "$WORK/scripts/inbox_write.real"
+    printf '#!/usr/bin/env bash\nexit 1\n' > "$WORK/scripts/inbox_write.sh"
+    ai_run "18000" AI_CMDS=""
+    grep -q '先の便り' "$(held_file).sending"
+    cp "$WORK/scripts/inbox_write.real" "$WORK/scripts/inbox_write.sh"
+    printf '%s\tletter\t後の便り\n' "$((BASE + 7300))" > "$(held_file)"
+    ai_run "18600" AI_CMDS="" AI_KEEP=1
+    [ "$(summaries)" -eq 1 ]
+    grep -q '先の便り' "$WORK/queue/inbox/karo.yaml"
+    grep -q '後の便り' "$WORK/queue/inbox/karo.yaml"
+}
+
+@test "T-NQ-20: each of the four cleanup tools gets night_hold.sh under the name that tool reads" {
+    mkdir -p "$WORK/logs"
+    cp "$SCRIPT_DIR/scripts/night_hold.sh" "$WORK/scripts/"
+    printf '%s\n' '#!/usr/bin/env bash' \
+        'for v in WORK_GC_SEND DOCKER_GC_KARO FINISHED_COPIES_SEND KEPT_COPIES_SEND; do' \
+        '    printf "%s=%s\n" "$v" "${!v:-default}"' \
+        'done > "$(dirname "${BASH_SOURCE[0]}")/../seen"' > "$WORK/scripts/work_gc_boot.sh"
+    night_world
+    touch -d "@$((BASE + 7200))" "$WORK/wsl-state.txt"
+    run env -u WORK_GC_SEND -u DOCKER_GC_KARO -u FINISHED_COPIES_SEND -u KEPT_COPIES_SEND \
+        TZ=Asia/Tokyo WSL_CLEANUP_ROOT="$WORK" WSL_CLEANUP_NOW="$((BASE + 7200))" NIGHT_QUIET_ROOT_GB=1007 \
+        NIGHT_QUIET_STATE_FILE="$WORK/wsl-state.txt" NIGHT_QUIET_UBUNTU_DISK="$WORK/ext4.vhdx" \
+        NIGHT_QUIET_DOCKER_DISK="$WORK/docker.vhdx" bash "$SCRIPT_DIR/scripts/wsl_cleanup.sh"
+    cat "$WORK/seen"
+    local v
+    for v in WORK_GC_SEND DOCKER_GC_KARO FINISHED_COPIES_SEND KEPT_COPIES_SEND; do
+        grep -Fxq "$v=$WORK/scripts/night_hold.sh" "$WORK/seen"
+    done
+    # the tools read these names
+    grep -Fq '"$WORK_GC_SEND" "$text"' "$SCRIPT_DIR/scripts/work_gc_boot.sh"
+    grep -Fq 'os.environ.get("DOCKER_GC_KARO")' "$SCRIPT_DIR/scripts/docker_gc.py"
+    grep -Fq "os.environ.get('FINISHED_COPIES_SEND')" "$SCRIPT_DIR/scripts/finished_copies.py"
+    grep -Fq "os.environ.get('KEPT_COPIES_SEND')" "$SCRIPT_DIR/scripts/kept_copies.py"
+}
+
+@test "T-NQ-21: the idle-seats notice does not come right behind the message with what was held" {
+    night_world
+    set_flag idle_seats_notify on
+    local tasks="ashigaru1=done:a ashigaru2=done:b ashigaru3=done:c ashigaru4=done:d ashigaru5=done:e ashigaru6=done:f ashigaru7=done:g"
+    ai_run "$(steps 3600 60 9000)" AI_CMDS="$CMD_ACTIVE" AI_TASKS="$tasks" AI_SCHED="karo=0:0"
+    [ "$(grep -c idleseats "$(held_file)")" -eq 1 ]
+    ai_run "$(steps 18000 60 18600)" AI_CMDS="$CMD_ACTIVE" AI_TASKS="$tasks" AI_SCHED="karo=0:0" AI_KEEP=1
+    [ "$(summaries)" -eq 1 ]
+    [ "$(grep -c 'task_id: idleseats_' "$WORK/queue/inbox/karo.yaml" || true)" -eq 0 ]
+    # it is not switched off: after its repeat gap it comes again
+    ai_run "$(steps 18660 60 25200)" AI_CMDS="$CMD_ACTIVE" AI_TASKS="$tasks" AI_SCHED="karo=0:0" AI_KEEP=1
+    [ "$(grep -c 'task_id: idleseats_' "$WORK/queue/inbox/karo.yaml" || true)" -ge 1 ]
+}
+
+@test "T-NQ-22: the disks are compared in 0.1GB steps, rounded as the packing tool rounds them" {
+    size_100() { truncate -s "$(($2 * 1073741824 / 100))" "$1"; }    # <file> <hundredths of GB>
+    state_after() { printf '126004232192 0 1 74 %s\n' "$(($1 * 1073741824 / 100))" > "$WORK/wsl-state.txt"; }
+    # the Docker disk: 30.04 reads as 30.0 (not over the limit), 30.06 as 30.1 (over)
+    night_world 131 122
+    size_100 "$WORK/docker.vhdx" 3004
+    nq night_quiet_run_possible "$(date +%s)"; [ "$status" -eq 1 ]
+    size_100 "$WORK/docker.vhdx" 3006
+    nq night_quiet_run_possible "$(date +%s)"; [ "$status" -eq 0 ]
+    # the gain: 9.96 reads as 10.0, 9.94 as 9.9
+    night_world
+    state_after "$((13100 - 996))"
+    nq night_quiet_run_possible "$(date +%s)"; [ "$status" -eq 0 ]
+    state_after "$((13100 - 994))"
+    nq night_quiet_run_possible "$(date +%s)"; [ "$status" -eq 1 ]
+    # the size is rounded before the gain: 131.04 reads as 131.0, and 131.0 - 121.08 is 9.9
+    size_100 "$WORK/ext4.vhdx" 13104
+    state_after 12108
+    nq night_quiet_run_possible "$(date +%s)"; [ "$status" -eq 1 ]
+}
+
+@test "T-NQ-23: a Windows side that never answers is read as unreadable, within NIGHT_QUIET_IO_SEC" {
+    local t0 name hs="$BATS_TEST_TMPDIR/hang"
+    mkdir -p "$hs"
+    night_world 131 90
+    . "$SCRIPT_DIR/lib/night_quiet.sh"
+    # "<file whose stat hangs> <status of run_possible>": no state file = 1, no size of the Ubuntu disk = 0
+    for name in "wsl-state.txt 1" "ext4.vhdx 0"; do
+        rm -f -- "$hs/hung"
+        # a stub that ignores TERM, like a process stuck in a read
+        printf '#!/bin/sh\ncase "$*" in *%s) ;; *) exec %s "$@" ;; esac\nexec 3>&-\ntrap "" TERM\n: > "%s/hung"\nexec sleep 8\n' \
+            "${name% *}" "$(command -v stat)" "$hs" > "$hs/stat"
+        chmod +x "$hs/stat"
+        t0=$SECONDS
+        PATH="$hs:$PATH" nq night_quiet_run_possible "$(date +%s)"
+        echo "$name -> $status after $((SECONDS - t0))s"
+        [ "$status" -eq "${name#* }" ]
+        [ $((SECONDS - t0)) -le $((NIGHT_QUIET_IO_SEC + 2)) ]
+        [ -e "$hs/hung" ]
+    done
+}

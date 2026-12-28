@@ -20,6 +20,12 @@
 # - 週の使用量の関門(cmd_448): task YAML を書く前に scripts/usage_gate.sh check --kind=<task の bloom_level> を通す。
 #   止まれば task YAML も inbox も書かず、HOLD の1行を stderr へ出して exit 3(他の失敗は 1・2)。通れば書いた後に
 #   配った時の記録(record-open)を足す。旗 features.usage_gate が off(既定)の時は関門も記録も何もせず通す。
+# >>> night_stop
+# - 夜の配り止め(cmd_541・lib/night_stop.sh): 旗 features.night_stop が on の時だけ、夜の詰め直しの前の配りを止める。
+#   止めた時は task YAML も inbox も書かず exit 4。要る夜の 0:00〜2:00 は task の est_minutes(分)を読み、2:00 を
+#   超える物(欄が無ければ 1:00 から)を止める。2:00〜5:15 は全部止める。--urgent=<種類>:<訳> で通せる(inbox_write.sh へも
+#   渡す)。lib が無い・壊れている時は配る。刻は NS_NOW(epoch 秒)で差し替えられる(試験用)
+# <<< night_stop
 # - task.timestamp は常に date の実値で書く(cmd_331 件H)。無ければ task の末尾へ足し、手で入れた値(仮・先の刻を含む)は
 #   date の値で置き換えて stderr に旧値を1行知らせる(止めはせぬ)。task の他の行は不変。刻を手で打つ余地を無くすための措置
 # - 全ての task に効く決まり(instructions/common/task_common.txt)を task.common_rules として task の末に書き足す(cmd_541)。
@@ -64,6 +70,7 @@ ARG_CMD_ID=""
 ARG_TASK_ID=""
 MSG_TYPE="task_assigned"
 MESSAGE="$DEFAULT_MESSAGE"
+URGENT=""  # night_stop
 
 for arg in "$@"; do
     case "$arg" in
@@ -71,6 +78,7 @@ for arg in "$@"; do
         --task_id=*) ARG_TASK_ID="${arg#--task_id=}" ;;
         --type=*) MSG_TYPE="${arg#--type=}" ;;
         --message=*) MESSAGE="${arg#--message=}" ;;
+        --urgent=*) URGENT="${arg#--urgent=}" ;;  # night_stop
         -h|--help) usage; exit 0 ;;
         --*) usage; die "unknown option: $arg" ;;
         *)
@@ -145,6 +153,10 @@ print(str(tid).strip())
 print("" if pc is None else str(pc).strip())
 bl = task.get("bloom_level")
 print("" if bl is None else str(bl).strip())
+# >>> night_stop
+em = task.get("est_minutes")
+print("" if em is None else str(em).strip())
+# <<< night_stop
 PY
 )" || die "task YAML validation failed (see above); nothing written"
 
@@ -291,6 +303,18 @@ fi
 CMD_ID="${ARG_CMD_ID:-$YAML_PARENT_CMD}"
 TASK_ID="${ARG_TASK_ID:-$YAML_TASK_ID}"
 
+# >>> night_stop
+# 夜の配り止め(cmd_541)。何も書く前に判じる。別の shell で読むので、lib が無い・壊れていても配りは止まらぬ(止めるのは 4 だけ)。
+NS_RC=0
+(
+    set +u
+    . "$SCRIPT_DIR/lib/night_stop.sh" 2>/dev/null || exit 0
+    declare -F ns_gate >/dev/null || exit 0
+    ns_gate "$ROOT" "${NS_NOW:-$(date +%s)}" "$AGENT_ID" "$TASK_ID" "$(printf '%s\n' "$VALIDATE_OUT" | sed -n '4p')" "$URGENT"
+) || NS_RC=$?
+[ "$NS_RC" -ne 4 ] || exit 4
+# <<< night_stop
+
 # 週の使用量の関門(cmd_448)。task を書く前だけ(走りかけの task は止めぬ)。HOLD(終了 1)の時だけ止める。
 # 関門の他の終了値(引数の誤りなど)は警告に留めて通す。止めた時は task YAML も inbox も書かぬ。
 if [ -f "$USAGE_GATE" ]; then
@@ -315,6 +339,7 @@ mv -f "$TMP_FILE" "$TARGET" || die "failed to move task YAML into place: $TARGET
 NOTIFY_ARGS=()
 [ -n "$CMD_ID" ] && NOTIFY_ARGS+=("--cmd_id=$CMD_ID")
 [ -n "$TASK_ID" ] && NOTIFY_ARGS+=("--task_id=$TASK_ID")
+[ -n "$URGENT" ] && NOTIFY_ARGS+=("--urgent=$URGENT")  # night_stop
 
 if ! bash "$INBOX_WRITE" "$AGENT_ID" "$MESSAGE" "$MSG_TYPE" "$FROM" "${NOTIFY_ARGS[@]}"; then
     echo "[dispatch] WARNING: task YAMLは書込済みだが通知失敗: inbox_write.shを手動で再実行せよ" >&2

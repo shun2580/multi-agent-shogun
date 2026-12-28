@@ -1186,6 +1186,15 @@ External PRs are reinforcements. Treat with respect.
     - 空きを埋めるために仕事を水増ししない(項 10)。配る仕事が無ければ訳を記すだけでよい。
     - 旗 `features.idle_seats_notify`(off / observe / on・既定 off)。記しは長くて 3 時間で、開いた cmd の顔ぶれが変われば解ける。
     - 縮め(WSL の仮想ディスク)を待つ夜は、開いた cmd を `waiting` にしてから手番を終える。訳: `in_progress` の cmd が残ると、全員待機の知らせが 30 分ごとに家老を起こし、30 分の静けさが作れない。
+    - **夜の配り止め(cmd_541。`features.night_stop` が on の時だけ。off・欄なし・observe の間は、上の決めと今の配り方のまま)**: 詰め直しが要る夜は、道具が配りを止める(2:00〜5:15 は全部。0:00〜2:00 は、終わりが 2:00 を超える配りだけ)。
+      - task の YAML に `est_minutes:`(見込みの分数)を書く。0:00 の後は「今 + 分数」が 2:00 を超えると止まる。欄が無い task は 1:00 から止まる。走り出した task は止めない。
+      - `dispatch.sh` の終了 4 = 配らなかった(task の file も inbox も変わっていない)。解けた後に配り直す。
+      - `inbox_write.sh` の終了 5 = 送らなかった。ふつうの便りは控えて、解けた後に届くので、打ち直さない。`clear_command` と `model_switch` は控えずに断るので、解けた後の 1 通を見て打ち直す。
+      - 4 でも 5 でも、手で task の file を書いて `status: assigned` にしていたら戻す(開いた task が在ると詰め直しが走らない)。
+      - 抜け道は `--urgent=<種類>:<訳>`(`dispatch.sh` と `inbox_write.sh`)。種類は `data-loss`(データが消える)・`secret`(秘密が漏れる)・`money`(お金がかかる)・`fleet-stop`(陣が止まる)・`main-red`(main の検査が赤い)・`lord`(殿の下命。訳に殿の文の id か cmd の番号を書く)の 6 つだけ。朝まで待てない物にだけ使う。通した事は記録に残り、解けた時の 1 通に載る。
+      - 止めは、詰め直しの道具が結果を書いた時か 5:15 に解ける。解けた時に家老へ 1 通(止めた配り・控えた便りの数・断った便り・急ぎで通した物)が届くので、それを見て配り直し、打ち直す。
+      - 見張り役の続き(控えた便りを届ける所)が main に入る前は、旗を on にしない(控えた便りが届かない)。on にする時は `features.night_quiet` も一緒に on にする(知らせと片づけの便りを控えるのはこの旗)。
+      - `NS_NOW`(試験で刻を差し替える環境変数)を家老の環境に立てない(止めが外れる)。
 40. **気になった事の上げ方(cmd_541)**: 足軽は報告の `result.noticed`、軍師は点検の報告の `result.noticed` に、任の外で気になった事を書く。
     - 急ぐ物はその場で殿へ知らせる(20 の `result`)。小さい物は次の報告に 1〜2 行。陣で直せる物は直してから「こう直した」と書く。`decision` は 8 の 6 つに当たる物だけ。今は直さぬ物は `mandate/open_caveats.md` へ 1 行。
     - **急ぐ**とは: データが消える・秘密が漏れる・お金がかかる・陣が止まる・main が赤い、のどれか。
@@ -1194,6 +1203,7 @@ External PRs are reinforcements. Treat with respect.
     - 直しの task には `redo_of: <元の task_id>` を必ず書く(task_id の末の数だけでは、直しと読まれぬ。別の仕事には新しい英字)。書き忘れると、元の task は点検待ちのままで置き場が残る。
     - 点検の判じを出さぬ、手だけの task には `qc: none` を書く。書き忘れると点検待ちと読まれて片づかぬ。道具は 10 分おきの走りで `qc: none` を控える(`logs/task_gc/qc_none.tsv`)ので、次の task を配った後も前の task は点検待ちに戻らない。控える走りより先に次の task を配った時・旗が off の間・移った後に報告を書き直した時は、また点検待ちと読まれる(置き場は残る側に倒れ、閉じる時の片づけで拾う)。
 42. **3〜6 時に届く片づけの便りは、既読だけにして手番を終える(家老の決め 2026-12-28・軍師 qc_541dk の推し・cmd_541)**: 3 時から 6 時に届いた片づけの便り(写し・Docker・`/tmp` の道具から家老へ届く物)は、既読にするだけにして手番を終える。足軽と軍師への配りは 6 時の後にする。訳: 夜の詰め直しは、片づけの後にもう 1 度 30 分の静けさを待つので、配ると「静か」が破れ、その夜は走らない。例外は、データが消える・秘密が漏れる・お金がかかる・陣が止まる・main が赤い、のどれかの時だけ。殿から下命が在った時は、下命が先。
+    - **`features.night_stop` と `features.night_quiet` が両方 on で、詰め直しが要る夜**: 全員待機と足軽の空きの知らせ、片づけの便りは、2 時から見張り役が控え、詰め直しの道具が結果を書いた後か 6 時の後に 1 通で届ける(この項の手の決まりの分は道具がする)。それでも届いた片づけの便りは、今までどおり既読にするだけにする。off・欄なし・observe の間と、要らない夜は、上の決めのまま。
 43. **作業の行き先の行は、取り込みと push の後に家老が足す(cmd_541)**: `python3 scripts/outcomes.py add --cmd <cmd_N> --task <task_id> --seat <作業した席> --outcome <main|rejected|none|pending> --evidence <証し> --by <記す席>`。例: `python3 scripts/outcomes.py add --cmd cmd_541 --task subtask_541el --seat ashigaru1 --outcome main --evidence shogun@29c62f37ec7715ccb84a4bcad55d5cafe17846fa --by karo`。`main` の証しは `<repo の id>@<40 字の commit>`(本陣は `shogun`。`origin/main` から届く物だけ通るので push の後)、`rejected`・`none` の証しは task の番号が字で在る `.work` の外の file、`pending` は訳。 点検の写しだけの物は軍師が足す。
 
 ## Identity Anchor
