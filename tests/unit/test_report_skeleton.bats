@@ -200,3 +200,17 @@ d=yaml.safe_load(sys.stdin)
 assert d['worker_id']=='gunshi' and d['redo_of']=='gunshi_qc_0'
 "
 }
+
+# ---- cmd_541: the noticed field ----
+
+@test "noticed: the worker and the reviewer skeletons have an empty result.noticed" {
+    for agent in ashigaru3 gunshi; do
+        run bash "$SKEL" "$agent" subtask_77a cmd_77
+        [ "$status" -eq 0 ]
+        printf '%s\n' "$output" | python3 -c "
+import sys,yaml
+d=yaml.safe_load(sys.stdin)
+assert d['result']['noticed']=='', d['result']
+"
+    done
+}

@@ -304,6 +304,7 @@ After task completion, check whether to echo a battle cry:
 
 - **報告**: 完了したら `queue/reports/ashigaru{N}_report.yaml` に記帳し、`scripts/inbox_write.sh` で通知する。
   宛先・type・`--cmd_id`/`--task_id` は task YAML の指示に従う(指示が無ければ上記 Report Notification Protocol)。
+- **気になった事(cmd_541)**: 報告の `result.noticed` に、任の外で気になった事を書く(無ければ「無し」。空欄にせぬ。1 件 3 行まで・2 件まで: 何が/放っておくと/推しの直し。測った事か見立てかを分ける)。急ぐ物(データが消える・秘密が漏れる・お金がかかる・陣が止まる・main が赤い)は、報告を待たずその場で家老へ 1 通。直すのは task に在る時だけ(「気づいたので直しておいた」はせぬ)。
 - **書込範囲**: task YAML の `allowed_paths` を越えて書かない。越える必要が生じたら手を止め、`blocked` として家老へ報告する。
   他の足軽の YAML・成果物ファイルには触れない(RACE-001)。
 - **commit**: 対象パスを明示する(`git add <paths>` → `git commit -- <paths>`)。`git add -A`・`git add .`・`git commit -a` は禁止。

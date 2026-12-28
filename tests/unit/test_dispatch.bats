@@ -304,3 +304,136 @@ written_as_given() { # the file is the input except the stamped timestamp; one n
     [ "$(suffix_dispatch subtask_541r2)" -eq 2 ]
     [ "$(notes)" -eq 1 ]
 }
+
+# ---- cmd_541: the rules for every task are appended as task.common_rules ----
+
+give_rules() { # text of the rules file
+    mkdir -p "$TEST_ROOT/instructions/common"
+    printf '%s' "$1" > "$TEST_ROOT/instructions/common/task_common.txt"
+}
+RULES=$'- rule one: keep one copy\n- rule two: write noticed\n'
+task_with_tail() { # ends with a multi line block and has no timestamp
+    printf 'task:\n  task_id: s9\n  parent_cmd: cmd_9\n  status: assigned\n  qc: none\n  redo_of: s8\n  description: |\n    line 1\n\n    status: idle\n'
+}
+same_but_rules() { # input file, written file, expected rules
+    python3 - "$1" "$2" "$3" <<'PY'
+import sys
+import yaml
+before = yaml.safe_load(open(sys.argv[1], encoding="utf-8"))
+after = yaml.safe_load(open(sys.argv[2], encoding="utf-8"))
+rules = after["task"].pop("common_rules")
+assert rules == sys.argv[3], repr(rules)
+after["task"].pop("timestamp")
+before["task"].pop("timestamp", None)
+before["task"].pop("common_rules", None)
+assert after == before, (before, after)
+PY
+}
+
+@test "common rules: appended at the end of the task, everything else reads the same" {
+    give_rules "$RULES"
+    task_with_tail > "$BATS_TEST_TMPDIR/in.yaml"
+    bash "$DISPATCH" ashigaru1 < "$BATS_TEST_TMPDIR/in.yaml"
+    f="$TEST_ROOT/queue/tasks/ashigaru1.yaml"
+    same_but_rules "$BATS_TEST_TMPDIR/in.yaml" "$f" "$RULES"
+    [ "$(grep -c '^  common_rules: |$' "$f")" -eq 1 ]
+}
+
+@test "common rules: dispatching the written task again keeps one block" {
+    give_rules "$RULES"
+    task_with_tail > "$BATS_TEST_TMPDIR/in.yaml"
+    bash "$DISPATCH" ashigaru1 < "$BATS_TEST_TMPDIR/in.yaml"
+    cp "$TEST_ROOT/queue/tasks/ashigaru1.yaml" "$BATS_TEST_TMPDIR/again.yaml"
+    bash "$DISPATCH" ashigaru1 < "$BATS_TEST_TMPDIR/again.yaml"
+    f="$TEST_ROOT/queue/tasks/ashigaru1.yaml"
+    [ "$(grep -c 'common_rules:' "$f")" -eq 1 ]
+    [ "$(grep -c 'rule one' "$f")" -eq 1 ]
+    same_but_rules "$BATS_TEST_TMPDIR/in.yaml" "$f" "$RULES"
+}
+
+@test "common rules: a key written by hand is replaced by the text of the file" {
+    give_rules "$RULES"
+    printf 'task:\n  task_id: s10\n  common_rules:\n  - old hand text\n  status: assigned\n' | bash "$DISPATCH" ashigaru2
+    f="$TEST_ROOT/queue/tasks/ashigaru2.yaml"
+    [ "$(grep -c 'common_rules:' "$f")" -eq 1 ]
+    [ "$(grep -c 'old hand text' "$f")" -eq 0 ]
+    grep -qx '  status: assigned' "$f"
+    [ "$(grep -c 'rule two' "$f")" -eq 1 ]
+}
+
+@test "common rules: with a top level key after task, the block stays inside task" {
+    give_rules "$RULES"
+    printf 'task:\n  task_id: s11\n  status: assigned\nextra:\n  k: v\n' | bash "$DISPATCH" ashigaru3
+    python3 -c "
+import yaml,sys
+d=yaml.safe_load(open(sys.argv[1], encoding='utf-8'))
+assert 'common_rules' in d['task'], d
+assert d['extra']=={'k':'v'}, d
+" "$TEST_ROOT/queue/tasks/ashigaru3.yaml"
+}
+
+@test "common rules: without the file the task is still written and notified, with one warning" {
+    task_with_tail > "$BATS_TEST_TMPDIR/in.yaml"
+    run bash -c "bash '$DISPATCH' ashigaru4 < '$BATS_TEST_TMPDIR/in.yaml'"
+    [ "$status" -eq 0 ]
+    [ "$(printf '%s\n' "$output" | grep -c 'common rules not added')" -eq 1 ]
+    [ "$(grep -c 'common_rules' "$TEST_ROOT/queue/tasks/ashigaru4.yaml")" -eq 0 ]
+    [ "$(grep -c '^CALL$' "$CALL_LOG")" -eq 1 ]
+}
+
+@test "common rules: an empty file adds nothing and warns" {
+    give_rules $'\n'
+    run bash -c "printf 'task:\n  task_id: s12\n' | bash '$DISPATCH' ashigaru4"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"common rules not added"* ]]
+    [ "$(grep -c 'common_rules' "$TEST_ROOT/queue/tasks/ashigaru4.yaml")" -eq 0 ]
+}
+
+@test "common rules: the real file is at most 6 lines, names no work place, and reaches a task" {
+    real="$PROJECT_ROOT/instructions/common/task_common.txt"
+    [ -f "$real" ]
+    [ "$(wc -l < "$real")" -le 6 ]
+    [ "$(grep -cE 'cmd_?[0-9]+|\.work' "$real")" -eq 0 ]
+    mkdir -p "$TEST_ROOT/instructions/common"
+    cp "$real" "$TEST_ROOT/instructions/common/task_common.txt"
+    task_with_tail > "$BATS_TEST_TMPDIR/in.yaml"
+    bash "$DISPATCH" ashigaru5 < "$BATS_TEST_TMPDIR/in.yaml"
+    same_but_rules "$BATS_TEST_TMPDIR/in.yaml" "$TEST_ROOT/queue/tasks/ashigaru5.yaml" "$(cat "$real")"$'\n'
+}
+
+@test "common rules: done.sh closes a task that ends with the block, and the block is untouched" {
+    give_rules "$RULES"
+    task_with_tail | bash "$DISPATCH" ashigaru6
+    f="$TEST_ROOT/queue/tasks/ashigaru6.yaml"
+    cp "$f" "$BATS_TEST_TMPDIR/before.yaml"
+    DONE_ROOT="$TEST_ROOT" run bash "$PROJECT_ROOT/scripts/done.sh" task ashigaru6 s9
+    [ "$status" -eq 0 ]
+    python3 -c "
+import yaml,sys
+a=yaml.safe_load(open(sys.argv[1], encoding='utf-8'))['task']
+b=yaml.safe_load(open(sys.argv[2], encoding='utf-8'))['task']
+assert b['status']=='done', b['status']
+assert b['common_rules']==a['common_rules'] and b['description']==a['description']
+" "$BATS_TEST_TMPDIR/before.yaml" "$f"
+}
+
+@test "common rules: the line readers of the cleanup tools read the same values" {
+    give_rules "$(cat "$PROJECT_ROOT/instructions/common/task_common.txt")"
+    task_with_tail | bash "$DISPATCH" ashigaru7
+    f="$TEST_ROOT/queue/tasks/ashigaru7.yaml"
+    # work_gc.sh and work_archive.sh: the first status / parent_cmd line
+    [ "$(sed -n 's/^[[:space:]]*status:[[:space:]]*"\{0,1\}\([A-Za-z_]*\).*/\1/p' "$f" | head -n 1)" = assigned ]
+    [ "$(sed -n 's/^[[:space:]]*parent_cmd:[[:space:]]*"\{0,1\}\([A-Za-z0-9_]*\).*/\1/p' "$f" | head -n 1)" = cmd_9 ]
+    # task_gc.py field(): keys at indent 0 or 2
+    python3 - "$PROJECT_ROOT/scripts" "$TEST_ROOT" <<'PY'
+import os
+import sys
+os.environ["TASK_GC_ROOT"] = sys.argv[2]
+sys.path.insert(0, sys.argv[1])
+sys.dont_write_bytecode = True
+import task_gc
+got = task_gc.task_of("ashigaru7")
+want = {"task_id": "s9", "parent_cmd": "cmd_9", "status": "assigned", "qc": "none", "redo_of": "s8"}
+assert got == want, got
+PY
+}

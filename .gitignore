@@ -55,6 +55,7 @@
 !instructions/roles/*.md
 !instructions/common/
 !instructions/common/*.md
+!instructions/common/task_common.txt
 
 # Multi-CLI: Generated instruction files (built by build_instructions.sh)
 !instructions/generated/

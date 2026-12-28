@@ -138,6 +138,7 @@ status: done  # done | failed | blocked
 result:
   type: quality_check  # quality_check | strategy | analysis | design | evaluation | decomposition
   summary: ""
+  noticed: ""   # 任の外で気になった事。無ければ「無し」。1 件 3 行まで・2 件まで:何が/放っておくと/推しの直し(測った か 見立て)
 skill_candidate:
   found: false  # MANDATORY — true/false
 files_modified: []
@@ -156,6 +157,7 @@ result:
   summary: ""
   files_modified: []
   notes: ""
+  noticed: ""   # 任の外で気になった事。無ければ「無し」。1 件 3 行まで・2 件まで:何が/放っておくと/推しの直し(測った か 見立て)
 skill_candidate:
   found: false  # MANDATORY — true/false
 EOF

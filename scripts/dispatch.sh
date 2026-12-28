@@ -22,6 +22,9 @@
 #   配った時の記録(record-open)を足す。旗 features.usage_gate が off(既定)の時は関門も記録も何もせず通す。
 # - task.timestamp は常に date の実値で書く(cmd_331 件H)。無ければ task の末尾へ足し、手で入れた値(仮・先の刻を含む)は
 #   date の値で置き換えて stderr に旧値を1行知らせる(止めはせぬ)。task の他の行は不変。刻を手で打つ余地を無くすための措置
+# - 全ての task に効く決まり(instructions/common/task_common.txt)を task.common_rules として task の末に書き足す(cmd_541)。
+#   家老が同じ鍵を書いていれば道具の字で置き換える。file が読めぬ・空・書き足すと YAML の読みが変わる時は、
+#   警告を 1 行出して書き足さず配る(配りは止めぬ)
 #
 # テスト用の差し替え:
 #   DISPATCH_ROOT  リポジトリルート（既定=このスクリプトの1つ上）。queue/tasks はここ基準
@@ -201,6 +204,81 @@ case "$STAMP_NOTE" in
         ;;
     WARN:*) echo "[dispatch] $STAMP_NOTE" >&2 ;;
 esac
+
+# 全ての task に効く決まりを task の末に書き足す(cmd_541)。書き足した後の YAML を読み直し、common_rules の他が
+# 1 つも変わらぬ時だけ書く。どの失敗も配りは止めぬ。
+"$PYTHON" - "$TMP_FILE" "$ROOT/instructions/common/task_common.txt" <<'PY' \
+    || echo "[dispatch] WARN: common rules not added (unexpected error)" >&2
+import sys
+import yaml
+
+path, rules_path = sys.argv[1], sys.argv[2]
+
+
+def skip(why):
+    print("[dispatch] WARN: common rules not added (%s)" % why, file=sys.stderr)
+    sys.exit(0)
+
+
+try:
+    with open(rules_path, encoding="utf-8") as f:
+        rules = f.read().strip("\n")
+except (OSError, UnicodeError):
+    skip("cannot read %s" % rules_path)
+if not rules.strip():
+    skip("%s is empty" % rules_path)
+rules += "\n"
+
+with open(path, encoding="utf-8") as f:
+    text = f.read()
+if not text.endswith("\n"):
+    text += "\n"
+before = yaml.safe_load(text)
+task_key = task = None
+for k, v in yaml.compose(text).value:
+    if k.value == "task":
+        task_key, task = k, v
+if task is None or task.flow_style or not task.value:
+    skip("task is not a block mapping")
+lines = text.split("\n")[:-1]
+indent = task.value[0][0].start_mark.column
+
+
+def depth(line):
+    return len(line) - len(line.lstrip(" "))
+
+
+# an existing common_rules key is replaced by the text of the file
+for k, _ in task.value:
+    if k.value == "common_rules":
+        first = k.start_mark.line
+        last = first + 1
+        while last < len(lines) and (not lines[last].strip() or depth(lines[last]) > indent
+                                     or (depth(lines[last]) == indent and lines[last].lstrip().startswith("- "))):
+            last += 1
+        del lines[first:last]
+
+# the end of the task mapping: the next line shallower than its keys, or the end of the file
+pos = task_key.start_mark.line + 1
+while pos < len(lines) and (not lines[pos].strip() or lines[pos].lstrip().startswith("#") or depth(lines[pos]) >= indent):
+    pos += 1
+block = [" " * indent + "common_rules: |"]
+block += [" " * (indent + 2) + r if r else "" for r in rules.split("\n")[:-1]]
+lines[pos:pos] = block
+out = "\n".join(lines) + "\n"
+
+try:
+    after = yaml.safe_load(out)
+    added = after["task"].pop("common_rules")
+    before["task"].pop("common_rules", None)
+    same = added == rules and after == before
+except Exception:
+    same = False
+if not same:
+    skip("adding them would change how the task reads")
+with open(path, "w", encoding="utf-8") as f:
+    f.write(out)
+PY
 
 YAML_TASK_ID="$(printf '%s\n' "$VALIDATE_OUT" | sed -n '1p')"
 YAML_PARENT_CMD="$(printf '%s\n' "$VALIDATE_OUT" | sed -n '2p')"

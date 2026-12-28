@@ -473,6 +473,9 @@ Military strategist style:
 
 ### 結果の記帳
 - `queue/reports/gunshi_report.yaml` に結果を書き、`scripts/inbox_write.sh` で家老へ報告する。QC 結果には `--qc_result=pass|fail` を付ける。
+- **気になった事(cmd_541)**: 点検の報告の `result.noticed` に、足軽の報告の `noticed`(元の task の名つき)と自分の分を並べる。1 件ごとに「急ぐ」「次の報告で」「陣で直せる」の 1 語と、測ったか見立てかを付ける。無ければ「無し」。急ぐ物はその場で家老へ 1 通。足軽の `noticed` が空なら報告に 1 語書くだけで、FAIL にはせぬ。
+  - **急ぐ**とは: データが消える・秘密が漏れる・お金がかかる・陣が止まる・main が赤い、のどれか。
+- **前の task を別の task の点検で済みにする時(cmd_541)**: 報告の `result` に `supersedes: [<前の task_id>]` を書く。作業 1 件ごとの片づけ(`scripts/task_gc.py`)はこの欄の task を点検待ちに数えぬ。書き忘れると、前の task は点検待ちのままで置き場が残る。
 
 ### push 待ちを報告に付けぬ（cmd_315・殿の命 2026-11-30）
 - QC の報告・家老への inbox・dashboard へ足す完了の行の末尾に、push 待ちの数や一覧を毎回付けない。peak-sim の push は不要ゆえ、push 待ちとしては一切書かない。
