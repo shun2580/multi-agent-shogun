@@ -51,6 +51,18 @@ wait_for_log() {
     return 1
 }
 
+# The watcher starts watching its inbox only after its startup pass. A write made before
+# that is not seen until the 30 s timeout cycle, so wait for the watch itself.
+wait_for_inbox_watch() {
+    local inbox="$E2E_QUEUE/queue/inbox/$1.yaml" i
+    for ((i = 0; i < 100; i++)); do
+        pgrep -f "(inotifywait|fswatch) .*$inbox" >/dev/null && return 0
+        sleep 0.1
+    done
+    echo "TIMEOUT: nothing watches $inbox after 10s" >&2
+    return 1
+}
+
 # ═══ E2E-009-A: clear_command is deferred while busy ═══
 
 @test "E2E-009-A: clear_command is deferred when agent is busy (no /clear sent)" {
@@ -72,7 +84,8 @@ wait_for_log() {
             > "$log_file" 2>&1 &
         echo $!
     )
-    sleep 2
+    run wait_for_inbox_watch ashigaru1
+    assert_success
 
     bash "$E2E_QUEUE/scripts/inbox_write.sh" "ashigaru1" \
         "/clear" "clear_command" "karo"
@@ -118,7 +131,8 @@ wait_for_log() {
             > "$log_file" 2>&1 &
         echo $!
     )
-    sleep 2
+    run wait_for_inbox_watch ashigaru1
+    assert_success
 
     bash "$E2E_QUEUE/scripts/inbox_write.sh" "ashigaru1" \
         "/clear" "clear_command" "karo"
