@@ -31,9 +31,9 @@ EOF
     S="$R/logs/storage_notice"
     set_flag on
     at 2026-01-20
-    ubuntu 60
+    ubuntu 90
     docker_disk 14
-    inner 40
+    inner 70
     cfree 400
     compacted 2026-01-19 2026-01-19
 }
@@ -43,12 +43,18 @@ at() { export STORAGE_NOTICE_NOW="$1 ${2:-12:00:00}"; }
 bytes() { awk -v g="$1" 'BEGIN { printf "%.0f", g * 1073741824 }'; }
 ubuntu() { truncate -s "$(bytes "$1")" "$W/WSL/Ubuntu/ext4.vhdx"; }
 docker_disk() { truncate -s "$(bytes "$1")" "$W/Users/someone/AppData/Local/Docker/wsl/disk/docker_data.vhdx"; }
-inner() { export STORAGE_NOTICE_INNER_USED="$(bytes "$1")"; }
+# 見張り (wsl_state.sh) が書く wsl-state.txt の形。$2 は file の刻(古さは file の刻で見る)
+inner() { state_line "$(bytes "$1") 0 0" "${2:-}"; }
+state_line() {
+    printf '%s\n' "$1" > "$W/WSL/wsl-state.txt"
+    # touch に日付の字を渡すと UTC と読む版があるゆえ、秒で渡す
+    touch -d "@$(date -d "${2:-$STORAGE_NOTICE_NOW}" +%s)" "$W/WSL/wsl-state.txt"
+}
 cfree() { export STORAGE_NOTICE_C_FREE="$(bytes "$1")"; }
-# BOM と CRLF は Windows の記録の形
+# BOM と CRLF は Windows の記録の形。$3 $4 は縮めの前後の GB (Ubuntu・Docker)。既定は戻りが小さくない値
 compacted() {
-    printf '\xef\xbb\xbf%s 23:32:34 compact wsl: 207.4 GB -> 206.1 GB\r\n%s 23:33:31 compact docker: 34.5 GB -> 32.7 GB\r\n2026-01-20 01:55:46 skip: Ubuntu is running\r\n' \
-        "$1" "$2" > "$W/WSL/compact.log"
+    printf '\xef\xbb\xbf%s 23:32:34 compact wsl: %s\r\n%s 23:33:31 compact docker: %s\r\n2026-01-20 01:55:46 skip: Ubuntu is running\r\n' \
+        "$1" "${3:-251.9 GB -> 104.8 GB}" "$2" "${4:-33 GB -> 21.2 GB}" > "$W/WSL/compact.log"
 }
 boot() { run bash "$SCRIPT" boot; [ "$status" -eq 0 ]; }
 daily() { run bash "$SCRIPT" daily; }
@@ -96,12 +102,12 @@ snapshot() { (cd "$T" && find root/.work win -printf '%p %s\n' | sort); }
 }
 
 @test "daily: one block under the last-update line, the same after a second run, the rest of the board untouched" {
-    ubuntu 80
+    ubuntu 110
     daily
     [ "$status" -eq 0 ]
     [ "$(blocks)" -eq 1 ]
     [ "$(sed -n 3p "$B")" = '<!-- STORAGE_NOTICE_START -->' ]
-    block | grep -q '^> - Ubuntu の仮想ディスクが上限 70GB を超えている(80.0GB)$'
+    block | grep -q '^> - Ubuntu の仮想ディスクが上限 100GB を超えている(110.0GB)$'
     cp "$B" "$T/board.first"
     daily
     [ "$status" -eq 0 ]
@@ -117,7 +123,7 @@ snapshot() { (cd "$T" && find root/.work win -printf '%p %s\n' | sort); }
     [[ "$output" == *"Ubuntu の仮想ディスク 250.0GB"* ]]
     not_red
     daily
-    block | grep -q '^> - Ubuntu の仮想ディスクが上限 70GB を超えている(250.0GB)$'
+    block | grep -q '^> - Ubuntu の仮想ディスクが上限 100GB を超えている(250.0GB)$'
     block | grep -q '^> - Docker の仮想ディスクが上限 30GB を超えている(33.0GB)$'
     lacks '手が要る'
 }
@@ -128,7 +134,7 @@ snapshot() { (cd "$T" && find root/.work win -printf '%p %s\n' | sort); }
     at 2026-01-20 23:40:00
     boot
     red
-    [[ "$output" == *"手が要る: Ubuntu の仮想ディスクが上限 70GB を超えたまま、7 日縮んでいない(250.0GB)"* ]]
+    [[ "$output" == *"手が要る: Ubuntu の仮想ディスクが上限 100GB を超えたまま、7 日縮んでいない(250.0GB)"* ]]
 }
 
 @test "6 days without compaction: not red" {
@@ -140,12 +146,101 @@ snapshot() { (cd "$T" && find root/.work win -printf '%p %s\n' | sort); }
 }
 
 @test "over and stale, but the gap is small (compaction would give little back): not red" {
-    ubuntu 90; inner 65
+    ubuntu 110; inner 85
     compacted 2026-01-01 2026-01-19
     boot
     not_red
     daily
-    block | grep -q '上限 70GB を超えている'
+    block | grep -q '上限 100GB を超えている'
+}
+
+@test "the gap: 30GB is not red, 30.1GB is" {
+    ubuntu 120; inner 90
+    compacted 2026-01-01 2026-01-19
+    boot
+    not_red
+    ubuntu 120.1
+    boot
+    red
+}
+
+@test "today's real figures (110.1GB disk, 112.5GB of used slots), weeks without compaction: told, not red" {
+    ubuntu 110.1; inner 112.5
+    compacted 2026-01-01 2026-01-19
+    boot
+    not_red
+    [[ "$output" == *"中の使用(1MB の区切りで数えた) 112.5GB・差 -2.4GB"* ]]
+    daily
+    block | grep -q '^> - Ubuntu の仮想ディスクが上限 100GB を超えている(110.1GB)$'
+    lacks '手が要る'
+}
+
+@test "the used figure is missing, odd, too small or older than 3 days: told, never red" {
+    ubuntu 250
+    compacted 2026-01-01 2026-01-19
+    state_line "$(bytes 100) 0 0" "2026-01-17 12:00:01"   # 3 days less a second: still used
+    boot
+    red
+    state_line "$(bytes 100) 0 0" "2026-01-17 11:59:59"
+    boot
+    not_red
+    [[ "$output" == *"中の使用 3 日より古い"* ]]
+    daily
+    block | grep -q '^> - Ubuntu の中の使用(C:\\WSL\\wsl-state.txt)は3 日より古い$'
+    for line in '' 'abc 0 0' '100 0' "$(bytes 100)" '1000 0 0' "$(bytes 100) 0 0 9"; do
+        state_line "$line"
+        boot
+        not_red
+        [[ "$output" == *"中の使用 読めない"* ]]
+    done
+    mv "$W/WSL/wsl-state.txt" "$W/WSL/wsl-state.gone"
+    boot
+    not_red
+    [[ "$output" == *"中の使用 読めない"* ]]
+}
+
+@test "the last run gave back little: no red while the compaction tool stays away, red from 31 days" {
+    ubuntu 250; inner 100
+    compacted 2026-01-11 2026-01-19 "110 GB -> 100.1 GB"   # 8 full days, 9.9GB
+    boot
+    not_red
+    daily
+    block | grep -q '^> - Ubuntu は前の縮めの戻りが 9.9GB と小さく、縮めの側は間を空けている$'
+    compacted 2025-12-20 2026-01-19 "110 GB -> 100.1 GB"   # 30 full days
+    boot
+    not_red
+    compacted 2025-12-19 2026-01-19 "110 GB -> 100.1 GB"   # 31 full days
+    boot
+    red
+    compacted 2026-01-11 2026-01-19 "110.1 GB -> 100.1 GB"   # 10.0GB is not little
+    boot
+    red
+}
+
+@test "Docker after a small gain: no red until 91 days" {
+    docker_disk 40
+    compacted 2026-01-19 2025-10-21 "" "41 GB -> 40 GB"   # 90 full days
+    boot
+    not_red
+    compacted 2026-01-19 2025-10-20 "" "41 GB -> 40 GB"
+    boot
+    red
+}
+
+# 写しの値が縮めの script と食い違えば赤
+@test "the limits and waits are the same as in the compaction script" {
+    ps="$BATS_TEST_DIRNAME/../../scripts/windows/compact-wsl.ps1"
+    limit() { sed -n "s/.*Name = '$1';.*LimitGB = \([0-9][0-9]*\).*/\1/p" "$ps"; }
+    theirs() { sed -n "s/^\$$1 *= *\([0-9][0-9]*\).*/\1/p" "$ps"; }
+    ours() { sed -n "s/^$1=\([0-9][0-9]*\).*/\1/p" "$SCRIPT"; }
+    same() { [ -n "$1" ] && [ "$1" = "$2" ] || { echo "$3: notice=$1 compaction=$2"; return 1; }; }
+    same "$(ours LIMIT_UBUNTU_GB)" "$(limit wsl)" 'Ubuntu limit'
+    same "$(ours LIMIT_DOCKER_GB)" "$(limit docker)" 'Docker limit'
+    same "$(ours GAP_GB)" "$(theirs MinReclaimGB)" 'gap'
+    same "$(ours STATE_MAX_DAYS)" "$(theirs UsedMaxDays)" 'age of the used figure'
+    same "$(ours SMALL_GAIN_GB)" "$(theirs SmallGainGB)" 'small gain'
+    same "$(ours SMALL_STALE_DAYS_UBUNTU)" "$(( $(theirs SmallRetryDays) + 1 ))" 'wait after a small gain, Ubuntu'
+    same "$(ours SMALL_STALE_DAYS_DOCKER)" "$(( $(theirs SmallProbeDays) + 1 ))" 'wait after a small gain, Docker'
 }
 
 @test "Docker over the limit: not red at 8 days, not at 30 days, red from 31 days" {
@@ -179,12 +274,12 @@ snapshot() { (cd "$T" && find root/.work win -printf '%p %s\n' | sort); }
 }
 
 @test "the limit itself is not over; 0.1GB above it is" {
-    ubuntu 70; docker_disk 30
+    ubuntu 100; docker_disk 30
     daily
     lacks '超え'
-    ubuntu 70.1
+    ubuntu 100.1
     daily
-    block | grep -q 'Ubuntu の仮想ディスクが上限 70GB を超えている(70.1GB)'
+    block | grep -q 'Ubuntu の仮想ディスクが上限 100GB を超えている(100.1GB)'
 }
 
 @test "a log with no compaction line says so" {
@@ -219,9 +314,9 @@ snapshot() { (cd "$T" && find root/.work win -printf '%p %s\n' | sort); }
 }
 
 @test "the used size inside cannot be read: it says so" {
-    export STORAGE_NOTICE_INNER_USED=""
+    mv "$W/WSL/wsl-state.txt" "$W/WSL/wsl-state.gone"
     daily
-    block | grep -q '^> - Ubuntu の中の使用は読めない$'
+    block | grep -q '^> - Ubuntu の中の使用(C:\\WSL\\wsl-state.txt)は読めない$'
 }
 
 @test "C: below the line: red, and one notice in 3 plain lines" {
@@ -270,10 +365,10 @@ snapshot() { (cd "$T" && find root/.work win -printf '%p %s\n' | sort); }
 }
 
 @test "nothing left to tell: the block is taken off the board" {
-    ubuntu 80
+    ubuntu 110
     daily
     [ "$(blocks)" -eq 1 ]
-    ubuntu 60
+    ubuntu 90
     daily
     [ "$status" -eq 0 ]
     [ "$(blocks)" -eq 0 ]

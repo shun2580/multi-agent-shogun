@@ -8,20 +8,24 @@
 # 知らせる物 (.work の残り・.keep の古い控え・.trials は、残した写しの台帳 kept_copies.py が持つ。ここでは見ない):
 #       2 つの仮想ディスク(vhdx)の file の大きさ・最後に縮んだ日・C: の空き・中の使用との差。
 #       上限超え・長く縮んでいない・C: の空きが少ない・compact.FAILED が在る。読めない物は「読めない」と出す。
+#       中の使用は df の値でなく、縮めの script と同じ値 = C:\WSL\wsl-state.txt の 1 つ目の数
+#       (/ の 1MiB の区切りのうち 1 塊でも使っている物の合計。wsl_state.sh が書く)。
 # 赤い字(手が要る)は次の時だけ: compact.FAILED が在る / C: の空きが線より下 /
-#   上限超えのまま長く縮んでいない(Ubuntu は、中の使用との差が大きい時に限る。縮めても戻らぬ時は赤にしない)。
+#   上限超えのまま長く縮んでいない(Ubuntu は、中の使用との差が大きい時に限る。縮めても戻らぬ時と、
+#   中の使用が読めない・古い時は赤にせず知らせるだけ)。
 #   「長く」は Ubuntu が 7 日、Docker が 31 日。縮めの側は Docker だけの回が 30 日に 1 度ゆえ、その回を逃した次の日から。
+#   前の縮めの戻りが小さかったディスクは、縮めの側が間を空けるゆえ、Ubuntu は 31 日、Docker は 91 日。
 #
 # 旗: config/settings.yaml の features.storage_notice (off|on。欄が無い時も空も未知の値も off)。
 #   off なら何も読まず、何も書かず、何も出さずに exit 0。
-# Windows の側で読むのは、file の大きさ・compact.FAILED の有無・compact.log の末だけ。
-# 上限の 70GB・30GB と 30 日は Windows の縮めの script (compact-wsl.ps1) の値の写し。あちらを替えたらここも替える。
+# Windows の側で読むのは、file の大きさ・compact.FAILED の有無・compact.log の末・wsl-state.txt だけ。
+# 下の上限・差・日数は Windows の縮めの script (compact-wsl.ps1) の値の写し。あちらを替えたらここも替える
+# (食い違えば tests/unit/test_storage_notice.bats が赤になる)。
 # GB は 1024 が底。
 #
 # 環境変数(試験の差替口):
 #   STORAGE_NOTICE_ROOT        repo の root (既定=この script の repo)
 #   STORAGE_NOTICE_WIN         Windows の C: の根 (既定=/mnt/c)
-#   STORAGE_NOTICE_INNER_USED  中の使用の byte (既定=df / の Used)
 #   STORAGE_NOTICE_C_FREE      C: の空きの byte (既定=df の Available)
 #   STORAGE_NOTICE_NOW         今の刻 "YYYY-MM-DD HH:MM:SS"
 #   STORAGE_NOTICE_NTFY        知らせの command。文を $1 で受ける (既定=bash scripts/ntfy.sh)
@@ -36,11 +40,15 @@ WIN="${STORAGE_NOTICE_WIN:-/mnt/c}"
 STATE="$ROOT/logs/storage_notice"
 SETTINGS="$ROOT/config/settings.yaml"
 BOARD="$ROOT/dashboard.md"
-LIMIT_UBUNTU_GB=70     # 縮めの script の上限の写し
+LIMIT_UBUNTU_GB=100    # 縮めの script の上限 (LimitGB) の写し
 LIMIT_DOCKER_GB=30     # 同上
+STATE_MAX_DAYS=3       # これより古い wsl-state.txt は使わない (縮めの script の UsedMaxDays)
+SMALL_GAIN_GB=10       # 前の縮めの戻りがこれ未満なら「小さい」(同 SmallGainGB)
+SMALL_STALE_DAYS_UBUNTU=31  # 戻りが小さい後は 30 日 (同 SmallRetryDays) 待つ。それを逃した次の日
+SMALL_STALE_DAYS_DOCKER=91  # 同じく Docker は 90 日 (同 SmallProbeDays) 待つ。それを逃した次の日
 STALE_DAYS_UBUNTU=7    # 縮めのきっかけに週 1 度の回が在るゆえ、7 日縮まねば回を逃している
 STALE_DAYS_DOCKER=31   # Docker だけの回は 30 日に 1 度 (縮めの script の DockerEveryDays)。それを逃した次の日
-GAP_GB=30              # 縮めた直後でも file と中の使用は 9〜22GB 離れる。それより上なら戻る分が在る
+GAP_GB=30              # file と中の使用の差がこれより上なら戻る分が在る (縮めの script の MinReclaimGB)
 C_LINE_GB=150          # 一番忙しかった 5 日の増え(142.5GB)を丸ごと受けられる空き
 GB_PER_DAY=28.5        # 同じ 5 日の 1 日あたり
 EVERY_DAYS=7           # 続いている ntfy の間隔
@@ -90,14 +98,40 @@ docker_vhdx_size() {
 df_field() { timeout 10 df -B1 -P -- "$1" 2>/dev/null | awk -v c="$2" 'NR == 2 { print $c }'; }
 
 # $1=wsl|docker。記録の末に在る最後の "compact <$1>:" の行の刻。unreadable=読めぬ・none=行が無い
+compact_line() {
+  local log="$WIN/WSL/compact.log" tail_text
+  [ -f "$log" ] && [ -r "$log" ] || return 1
+  tail_text="$(timeout 10 tail -n 500 -- "$log" 2>/dev/null)" || return 1
+  printf '%s\n' "$tail_text" | tr -d '\r' | sed 's/^\xef\xbb\xbf//' \
+    | grep -E "^[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2} compact $1: " | tail -n 1
+  return 0
+}
 last_compact() {
-  local log="$WIN/WSL/compact.log" tail_text line
-  [ -f "$log" ] && [ -r "$log" ] || { printf 'unreadable'; return; }
-  tail_text="$(timeout 10 tail -n 500 -- "$log" 2>/dev/null)" || { printf 'unreadable'; return; }
-  line="$(printf '%s\n' "$tail_text" | tr -d '\r' | sed 's/^\xef\xbb\xbf//' \
-    | grep -E "^[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2} compact $1: " | tail -n 1)"
+  local line
+  line="$(compact_line "$1")" || { printf 'unreadable'; return; }
   [ -n "$line" ] || { printf 'none'; return; }
   date -d "${line:0:19}" +%s 2>/dev/null || printf 'unreadable'
+}
+# 前の縮めの戻り (GB) が小さい時だけ、その値を出す。行が無い・読めぬ・形が違う時は何も出さない
+small_gain() {
+  local line
+  line="$(compact_line "$1")" || return 0
+  [[ "$line" =~ :\ ([0-9]+(\.[0-9]+)?)\ GB\ -\>\ ([0-9]+(\.[0-9]+)?)\ GB ]] || return 0
+  awk -v a="${BASH_REMATCH[1]}" -v b="${BASH_REMATCH[3]}" -v m="$SMALL_GAIN_GB" \
+    'BEGIN { g = sprintf("%.1f", a - b) + 0; if (g < m) printf "%.1f", g }'
+}
+# 中の使用を INNER (byte) に入れる。使えぬ時は INNER を空にし、訳を INNER_WHY に入れる
+read_inner() {
+  local f="$WIN/WSL/wsl-state.txt" at text
+  INNER="" INNER_WHY="読めない"
+  [ -f "$f" ] && [ -r "$f" ] || return 0
+  at="$(timeout 10 stat -c %Y -- "$f" 2>/dev/null)" && num "$at" || return 0
+  if [ $(( NOW - at )) -gt $(( STATE_MAX_DAYS * 86400 )) ]; then INNER_WHY="${STATE_MAX_DAYS} 日より古い"; return 0; fi
+  text="$(timeout 10 head -c 65 -- "$f" 2>/dev/null)" || return 0
+  [[ "$text" =~ ^([0-9]{1,15})\ [0-9]{1,12}\ [0-9]{1,12}$'\r'?$ ]] || return 0
+  # 1GB に満たぬ数は、縮めの script も使わない
+  [ "${BASH_REMATCH[1]}" -ge 1073741824 ] || return 0
+  INNER="${BASH_REMATCH[1]}" INNER_WHY=""
 }
 compact_text() {
   case "$1" in
@@ -112,9 +146,11 @@ INFO=()    # 知らせるだけ
 SUMMARY=""
 C_FREE=""
 
-# $1=名 $2=file の byte(空=読めぬ) $3=上限 $4=最後の縮め $5=中の使用(空=測らない/読めぬ) $6=中の使用を測るか(1/0) $7=長いと言う日数
+# $1=名 $2=file の byte(空=読めぬ) $3=上限 $4=最後の縮め $5=中の使用(空=測らない/使えぬ) $6=中の使用を測るか(1/0)
+# $7=長いと言う日数 $8=前の戻りが小さい時はその GB (ほかは空) $9=その時の長いと言う日数
 judge_disk() {
-  local name="$1" size="$2" limit="$3" last="$4" inner="$5" measures="$6" stale_days="$7" days="" stale=0 gap="" part
+  local name="$1" size="$2" limit="$3" last="$4" inner="$5" measures="$6" stale_days="$7" small="$8" days="" stale=0 gap="" part
+  [ -z "$small" ] || stale_days="$9"
   part="$name の仮想ディスク $(gbs "$size")(上限 ${limit}GB"
   case "$last" in
     unreadable) INFO+=("$name の仮想ディスクを最後に縮めた日は読めない(C:\\WSL\\compact.log)") ;;
@@ -127,9 +163,9 @@ judge_disk() {
     gap=$(( size - inner ))
   fi
   if [ "$measures" = 1 ]; then
-    part+="・中の使用 $(gbs "$inner")"
+    if [ -n "$inner" ]; then part+="・中の使用(1MB の区切りで数えた) $(gbs "$inner")"; else part+="・中の使用 $INNER_WHY"; fi
     [ -n "$gap" ] && part+="・差 $(gb "$gap")GB"
-    [ -n "$inner" ] || INFO+=("$name の中の使用は読めない")
+    [ -n "$inner" ] || INFO+=("$name の中の使用(C:\\WSL\\wsl-state.txt)は$INNER_WHY")
   fi
   part+="・縮めた日 $(compact_text "$last"))"
   SUMMARY+="${SUMMARY:+ / }$part"
@@ -137,10 +173,11 @@ judge_disk() {
   local since="記録に縮めた行が無い"
   [ -n "$days" ] && since="${days} 日縮んでいない"
   if [ -n "$size" ] && over "$size" "$limit"; then
-    if [ "$stale" = 1 ] && { [ "$measures" != 1 ] || [ -z "$gap" ] || over "$gap" "$GAP_GB"; }; then
+    if [ "$stale" = 1 ] && { [ "$measures" != 1 ] || { [ -n "$gap" ] && over "$gap" "$GAP_GB"; }; }; then
       HANDS+=("$name の仮想ディスクが上限 ${limit}GB を超えたまま、$since($(gb "$size")GB)")
     else
       INFO+=("$name の仮想ディスクが上限 ${limit}GB を超えている($(gb "$size")GB)")
+      [ -z "$small" ] || INFO+=("$name は前の縮めの戻りが ${small}GB と小さく、縮めの側は間を空けている")
     fi
   elif [ "$stale" = 1 ]; then
     INFO+=("$name の仮想ディスクは $since")
@@ -148,10 +185,10 @@ judge_disk() {
 }
 
 collect_disks() {
-  local u d inner lu ld
+  local u d lu ld su sd
   u="$(file_size "$WIN/WSL/Ubuntu/ext4.vhdx")"
   d="$(docker_vhdx_size)"
-  inner="${STORAGE_NOTICE_INNER_USED-$(df_field / 3)}"; num "$inner" || inner=""
+  read_inner
   C_FREE=""
   if [ -n "${STORAGE_NOTICE_C_FREE+x}" ]; then C_FREE="$STORAGE_NOTICE_C_FREE"
   elif [ -d "$WIN" ]; then C_FREE="$(df_field "$WIN" 4)"; fi
@@ -162,8 +199,9 @@ collect_disks() {
     INFO+=("C:\\WSL が読めない(縮めが失敗した印の有無も分からない)")
   fi
   lu="$(last_compact wsl)"; ld="$(last_compact docker)"
-  judge_disk Ubuntu "$u" "$LIMIT_UBUNTU_GB" "$lu" "$inner" 1 "$STALE_DAYS_UBUNTU"
-  judge_disk Docker "$d" "$LIMIT_DOCKER_GB" "$ld" "" 0 "$STALE_DAYS_DOCKER"
+  su="$(small_gain wsl)"; sd="$(small_gain docker)"
+  judge_disk Ubuntu "$u" "$LIMIT_UBUNTU_GB" "$lu" "$INNER" 1 "$STALE_DAYS_UBUNTU" "$su" "$SMALL_STALE_DAYS_UBUNTU"
+  judge_disk Docker "$d" "$LIMIT_DOCKER_GB" "$ld" "" 0 "$STALE_DAYS_DOCKER" "$sd" "$SMALL_STALE_DAYS_DOCKER"
   SUMMARY+=" / C: の空き $(gbs "$C_FREE")"
   if [ -z "$C_FREE" ]; then
     INFO+=("C: の空きは読めない")
