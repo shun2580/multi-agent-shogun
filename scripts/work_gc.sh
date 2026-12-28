@@ -1921,7 +1921,8 @@ fin_delete() { # 写しの路。0=消した 1=残した (記録は中で書く) 
 
 sweep_finished() {
   local plan mode closed=" " name num rel d c verdict kind repo ref rest place rc
-  local -a args=() places=() later=()
+  local -a args=() places=() later=() look=()
+  [ "$APPLY" -eq 1 ] || look=(--look)   # --apply の無い走りは、家老・軍師へ便りを出さぬ
   local -A seen=()
   [ -f "$FIN_TOOL" ] || { fail "scripts/finished_copies.py が無い (何も消さぬ)"; return 0; }
   mkdir -p "$ROOT/logs/finished_copies" || { fail "logs/finished_copies を作れぬ"; return 0; }
@@ -2010,7 +2011,7 @@ sweep_finished() {
       rec "$d" "${FIN_SIZE[$d]}" "残した(内)" "借りている写し: 中身を借りている写しが残る"
     done
   fi
-  fin_py finish --plan "$plan" --tsv "$TSV" || fail "finished_copies の記録か片づけに失敗が在る"
+  fin_py finish --plan "$plan" --tsv "$TSV" "${look[@]+"${look[@]}"}" || fail "finished_copies の記録か片づけに失敗が在る"
 }
 if [ "$FIN_MODE" -eq 1 ]; then
   sweep_finished

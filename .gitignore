@@ -204,6 +204,7 @@ scripts/seo_qc.sh
 !tests/unit/test_docker_gc.bats
 !scripts/kept_copies.py
 !scripts/finished_copies.py
+!scripts/finished_copies_bare.py
 !scripts/finished_copies_fix.py
 !scripts/finished_copies_nohead.py
 !scripts/outcomes.py

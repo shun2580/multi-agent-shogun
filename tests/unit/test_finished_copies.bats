@@ -17,7 +17,7 @@ setup() {
   unset WORK_GC_ARCHIVE_DIR WORK_GC_SCRIPT WORK_GC_TIMEOUT WORK_GC_STAMP WORK_GC_TODAY FINISHED_COPIES_LEDGER FINISHED_COPIES_PLACES FINISHED_COPIES_BUDGET FINISHED_COPIES_KEEP
   unset FINISHED_COPIES_LINE_FLOOR
   mkdir -p "$R/scripts" "$R/config" "$R/queue/tasks" "$R/queue/reports" "$R/queue/archive/cmds" "$W" "$WORK_GC_SESSIONS_DIR"
-  for f in work_gc.sh work_gc_boot.sh finished_copies.py finished_copies_fix.py finished_copies_nohead.py outcomes.py task_gc.py done.sh; do cp "$REPO/scripts/$f" "$R/scripts/"; done
+  for f in work_gc.sh work_gc_boot.sh finished_copies.py finished_copies_bare.py finished_copies_fix.py finished_copies_nohead.py outcomes.py task_gc.py done.sh; do cp "$REPO/scripts/$f" "$R/scripts/"; done
   printf '最終更新: 2026-01-01\n\n本文\n' >"$R/dashboard.md"
   printf 'commands:\n- id: cmd_%s\n  status: in_progress\n' "$N" >"$R/queue/shogun_to_karo.yaml"
   printf '# none\n' >"$R/config/finished_copies_keep.tsv"
@@ -1988,4 +1988,314 @@ PY
   [ ! -e "$D" ]
   [ "$(cat "$(ev_of)/tree/vendor/p/fix.go")" = 'written by hand' ]
   grep -qP "^moved\t100644\t[0-9a-f]{40}\tvendor/p/fix.go$" "$(nh_list)"
+}
+
+# ── bare copies of the minimal form (finished_copies_bare.py) ──────────────────
+# a throwaway repo a test made: under tmp/, named _store.git or commits.git, test-form authors, little content
+mkbare() { # seat [copy path under the place] [author email] [content bytes] -> B, S (its source)
+  B="$W/cmd${N}_$1/${2:-tmp/x/_store.git}"
+  S="$BATS_TEST_TMPDIR/src.$RANDOM$RANDOM"
+  git init -q -b main "$S"
+  head -c "${4:-10}" /dev/zero >"$S/f"
+  git -C "$S" add f
+  GIT_AUTHOR_EMAIL="${3:-t@example.invalid}" GIT_COMMITTER_EMAIL="${3:-t@example.invalid}" git -C "$S" commit -q -m one
+  mkdir -p "${B%/*}"
+  git clone -q --bare --no-local "$S" "$B"
+}
+done_seat() { # seat
+  report "$1" "subtask_$1"
+  verdict "$1" "subtask_$1"
+  row "subtask_$1" "$1" none "queue/reports/$1_report_subtask_$1.yaml"
+}
+approve_form() { # list file, form words
+  approve "$1"
+  printf 'form: %s\n' "$2" >>"$(ls -t "$R"/queue/reports/finished_copies_pass_*.yaml | head -n 1)"
+}
+bpath() { printf 'cmd%s_%s/%s' "$N" "$1" "${2:-tmp/x/_store.git}"; }
+
+@test "bare: a test-made one goes only after an approval that says form: bare, later ones need none" {
+  three_runs_done
+  done_seat ashigaru1
+  mkbare ashigaru1
+  one=$B
+  git init -q --bare -b main "$W/$(bpath ashigaru1 tmp/y/commits.git)"
+  old "$W/cmd${N}_ashigaru1"
+  run gc --apply
+  [ "$status" -eq 0 ]
+  [ -d "$one" ]
+  grep -q 'bare の最小の形の写しを消す形が初めて。軍師の合格の記し (form: bare の行の在る物)' "$SENT"
+  log_line "$(bpath ashigaru1)" | grep -q 'bare の最小の形 (作者は全部試験の形・commit 1・中身 10 byte)'
+  log_line "$(bpath ashigaru1 tmp/y/commits.git)" | grep -q 'commit 0・中身 0 byte'
+  # a plain approval (the one for the copies without a HEAD) does not open it
+  approve "$(log_of)"
+  run gc --apply
+  [ -d "$one" ]
+  head -n 1 "$(log_of)" | grep -q 'mode=list'
+  [ ! -e "$R/logs/finished_copies/bare_passed" ]
+  approve_form "$(log_of)" bare
+  run gc --apply
+  [ "$status" -eq 0 ]
+  [ ! -e "$one" ]
+  [ ! -e "$W/$(bpath ashigaru1 tmp/y/commits.git)" ]
+  [ -f "$R/logs/finished_copies/bare_passed" ]
+  [ ! -e "$R/logs/finished_copies/nohead_passed" ]
+  done_seat ashigaru2
+  mkbare ashigaru2
+  old "$W/cmd${N}_ashigaru2"
+  run gc --apply
+  [ ! -e "$B" ]
+}
+
+both_first() { # -> B (bare of ashigaru1), D (copy without a HEAD of ashigaru2)
+  known_root
+  three_runs_done
+  done_seat ashigaru1
+  mkbare ashigaru1
+  headless ashigaru2
+  echo mine >"$D/only.txt"
+  old "$W/cmd${N}_ashigaru1" "$W/cmd${N}_ashigaru2"
+  run gc --apply
+  [ -d "$B" ] && [ -d "$D" ]
+  grep -q 'HEAD の無い写しを消す形が初めて.*bare の最小の形の写しを消す形が初めて' "$SENT"
+}
+
+@test "bare and no HEAD both new: a plain approval removes only the copy without a HEAD" {
+  both_first
+  approve "$(log_of)"
+  run gc --apply
+  [ "$status" -eq 0 ]
+  [ ! -e "$D" ]
+  [ -d "$B" ]
+  log_line "$(bpath ashigaru1)" | grep -q '合格の記しがこの形に効かぬ'
+  [ -f "$R/logs/finished_copies/nohead_passed" ] && [ ! -e "$R/logs/finished_copies/bare_passed" ]
+  run gc --apply
+  [ -d "$B" ]
+  approve_form "$(log_of)" bare
+  run gc --apply
+  [ ! -e "$B" ]
+}
+
+@test "bare and no HEAD both new: a form: bare approval removes only the bare one" {
+  both_first
+  approve_form "$(log_of)" bare
+  run gc --apply
+  [ "$status" -eq 0 ]
+  [ ! -e "$B" ]
+  [ -d "$D" ]
+  [ -f "$R/logs/finished_copies/bare_passed" ] && [ ! -e "$R/logs/finished_copies/nohead_passed" ]
+  run gc --apply
+  [ -d "$D" ]
+  approve "$(log_of)"
+  run gc --apply
+  [ ! -e "$D" ]
+}
+
+@test "bare and no HEAD both new: an approval that names both forms removes both" {
+  both_first
+  approve_form "$(log_of)" 'nohead bare'
+  run gc --apply
+  [ "$status" -eq 0 ]
+  [ ! -e "$B" ] && [ ! -e "$D" ]
+}
+
+kept_as() { # seat, copy path, words of the reason
+  log_line "$(bpath "$1" "$2")" | grep -q '残した' || { echo "removed: $2"; return 1; }
+  log_line "$(bpath "$1" "$2")" | grep -qF -- "$3" || { echo "$2: $(log_line "$(bpath "$1" "$2")")"; return 1; }
+}
+
+@test "bare: an author, committer or tagger that is not of the test form keeps it" {
+  done_seat ashigaru1
+  local n=0 m
+  for m in someone@corp.co.jp x@notexample.com x@example.comx x@contest x@test.dev; do
+    n=$((n + 1))
+    mkbare ashigaru1 "tmp/a$n/_store.git" "$m"
+  done
+  for m in x@a.test x@example x@host.invalid x@sub.example.org x@EXAMPLE.COM; do
+    n=$((n + 1))
+    mkbare ashigaru1 "tmp/a$n/_store.git" "$m"
+  done
+  mkbare ashigaru1 tmp/committer/_store.git
+  GIT_COMMITTER_EMAIL=someone@corp.co.jp git -C "$S" commit -q --allow-empty -m two
+  git clone -q --bare --no-local "$S" "$W/$(bpath ashigaru1 tmp/committer2/_store.git)"
+  mkbare ashigaru1 tmp/tagger/_store.git
+  GIT_COMMITTER_EMAIL=someone@corp.co.jp git -C "$S" tag -a -m t v1
+  git clone -q --bare --no-local "$S" "$W/$(bpath ashigaru1 tmp/tagger2/_store.git)"
+  mkbare ashigaru1 tmp/noline/_store.git
+  printf 'tree %s\nauthor t <t@example.invalid> 1 +0000\n\nx\n' "$(git -C "$B" rev-parse 'HEAD^{tree}')" |
+    git -C "$B" hash-object -t commit -w --literally --stdin >/dev/null
+  old "$W/cmd${N}_ashigaru1"
+  run gc
+  [ "$status" -eq 0 ]
+  for n in 1 2 3 4 5; do kept_as ashigaru1 "tmp/a$n/_store.git" '試験の形でない作者が在る'; done
+  for n in 6 7 8 9 10; do log_line "$(bpath ashigaru1 "tmp/a$n/_store.git")" | grep -q '消す予定'; done
+  kept_as ashigaru1 tmp/committer2/_store.git '試験の形でない作者が在る'
+  kept_as ashigaru1 tmp/tagger2/_store.git '試験の形でない作者が在る'
+  kept_as ashigaru1 tmp/noline/_store.git '作者の行が読めぬ'
+}
+
+@test "bare: big content with the author of run_box.sh stays, and so does a commit-less one that holds a blob" {
+  done_seat ashigaru1
+  grep -q 'email = run-box@example.invalid' "$REPO/scripts/run_box.sh"
+  mkbare ashigaru1 tmp/edge/_store.git run-box@example.invalid 65536
+  mkbare ashigaru1 tmp/big/_store.git run-box@example.invalid 65537
+  mkbare ashigaru1 tmp/sum/_store.git run-box@example.invalid 40000
+  head -c 40000 /dev/zero | tr '\0' a >"$S/g"
+  git -C "$S" add g
+  git -C "$S" commit -q -m two
+  git clone -q --bare --no-local "$S" "$W/$(bpath ashigaru1 tmp/sum2/_store.git)"
+  local b="$W/$(bpath ashigaru1 tmp/blob/_store.git)"
+  git init -q --bare -b main "$b"
+  echo held | git -C "$b" hash-object -w --stdin >/dev/null
+  old "$W/cmd${N}_ashigaru1"
+  run gc
+  [ "$status" -eq 0 ]
+  log_line "$(bpath ashigaru1 tmp/edge/_store.git)" | grep -q '消す予定'
+  kept_as ashigaru1 tmp/big/_store.git '中身が 64KB を超える'
+  kept_as ashigaru1 tmp/sum2/_store.git '中身が 64KB を超える'
+  kept_as ashigaru1 tmp/blob/_store.git 'commit が無いのに object が在る'
+}
+
+@test "bare: a stash, a hook, a worktree, borrowed objects, a link, a strange file or a broken object keeps it" {
+  done_seat ashigaru1
+  local n d
+  for n in stash deep packed hook info log worktree alt link odd inobj inpack broken lost; do mkbare ashigaru1 "tmp/$n/_store.git"; done
+  d="$W/cmd${N}_ashigaru1/tmp"
+  git -C "$d/stash/_store.git" update-ref refs/stash main
+  git -C "$d/deep/_store.git" update-ref refs/keep/a/stash/0 main
+  git -C "$d/packed/_store.git" update-ref refs/stash main
+  git -C "$d/packed/_store.git" pack-refs --all
+  mkdir -p "$d/hook/_store.git/hooks"; echo 'echo 1' >"$d/hook/_store.git/hooks/pre-receive"
+  echo x >"$d/info/_store.git/info/attributes"
+  mkdir -p "$d/log/_store.git/logs"; echo x >"$d/log/_store.git/logs/HEAD"
+  mkdir -p "$d/worktree/_store.git/worktrees/w"
+  printf '%s\n' "$S/.git/objects" >"$d/alt/_store.git/objects/info/alternates"
+  ln -s HEAD "$d/link/_store.git/description.link"
+  echo x >"$d/odd/_store.git/notes-by-hand"
+  echo x >"$d/inobj/_store.git/objects/notes.txt"
+  echo x >"$d/inpack/_store.git/objects/pack/notes.txt"
+  mkdir -p "$d/broken/_store.git/objects/ab"; echo junk >"$d/broken/_store.git/objects/ab/$(printf '%038d' 1)"
+  printf '%040d\n' 1 >"$d/lost/_store.git/refs/heads/gone"
+  old "$W/cmd${N}_ashigaru1"
+  run gc
+  [ "$status" -eq 0 ]
+  kept_as ashigaru1 tmp/stash/_store.git 'stash が在る'
+  kept_as ashigaru1 tmp/deep/_store.git 'stash が在る'
+  kept_as ashigaru1 tmp/packed/_store.git 'stash が在る'
+  kept_as ashigaru1 tmp/hook/_store.git '手で置いた hook が在る'
+  kept_as ashigaru1 tmp/info/_store.git 'info に見知らぬ物が在る'
+  kept_as ashigaru1 tmp/log/_store.git 'reflog が在る'
+  kept_as ashigaru1 tmp/worktree/_store.git 'worktree の親'
+  kept_as ashigaru1 tmp/alt/_store.git '中身をほかから借りている'
+  kept_as ashigaru1 tmp/link/_store.git '中に link が在る'
+  kept_as ashigaru1 tmp/odd/_store.git '見知らぬ物が在る (notes-by-hand)'
+  kept_as ashigaru1 tmp/inobj/_store.git 'objects に見知らぬ物が在る'
+  kept_as ashigaru1 tmp/inpack/_store.git 'objects に見知らぬ物が在る'
+  kept_as ashigaru1 tmp/broken/_store.git 'git が中を読めない写し (bare)'
+  kept_as ashigaru1 tmp/lost/_store.git 'git fsck が失敗'
+}
+
+@test "bare: another name, a place outside tmp/ and unfinished work keep it" {
+  done_seat ashigaru1
+  mkbare ashigaru1 tmp/x/main.git
+  mkbare ashigaru1 keep/_store.git
+  mkbare ashigaru1 _store.git
+  mkbare ashigaru3
+  old "$W/cmd${N}_ashigaru1" "$W/cmd${N}_ashigaru3"
+  run gc
+  [ "$status" -eq 0 ]
+  kept_as ashigaru1 tmp/x/main.git 'git が中を読めない写し (bare)'
+  kept_as ashigaru1 keep/_store.git 'git が中を読めない写し (bare)'
+  kept_as ashigaru1 _store.git 'git が中を読めない写し (bare)'
+  log_line "$(bpath ashigaru3)" | grep -q '残した'
+}
+
+@test "bare: a file a report points at is moved out before the bare goes" {
+  done_seat ashigaru1
+  mkbare ashigaru1
+  printf 'evidence: .work/%s/config\n' "$(bpath ashigaru1)" >>"$R/queue/reports/ashigaru1_report_subtask_ashigaru1.yaml"
+  want=$(sha256sum "$B/config" | cut -d' ' -f1)
+  old "$W/cmd${N}_ashigaru1"
+  list_and_approve
+  approve_form "$(log_of)" bare
+  run gc --apply
+  [ "$status" -eq 0 ]
+  [ ! -e "$B" ]
+  [ "$(sha256sum "$(ev_of)/tmp/x/_store.git/config" | cut -d' ' -f1)" = "$want" ]
+}
+
+@test "a run without --apply sends nothing to the elder or the reviewer, a removing run that stops still does" {
+  finished ashigaru1
+  run gc
+  [ "$status" -eq 0 ]
+  log_line "cmd${N}_ashigaru1/tree" | grep -q '消す予定'
+  [ ! -e "$SENT" ]
+  [ ! -e "$LORD" ]
+  run gc --apply
+  [ "$status" -eq 0 ]
+  grep -q '軍師の合格の記しが無い' "$SENT"
+  [ "$(wc -l <"$SENT")" -eq 1 ]
+}
+
+# one approved removing run: an ordinary bare beside them goes, the named ones stay for the reason given
+stays_beside_an_ordinary_one() { # words of the reason, copy path... (all of ashigaru1)
+  local why="$1" p o=tmp/ordinary/_store.git
+  shift
+  mkbare ashigaru1 "$o"
+  old "$W/cmd${N}_ashigaru1"
+  run gc
+  [ "$status" -eq 0 ]
+  log_line "$(bpath ashigaru1 "$o")" | grep -q '消す予定'
+  approve_form "$(log_of)" bare
+  run gc --apply
+  [ "$status" -eq 0 ]
+  [ ! -e "$W/$(bpath ashigaru1 "$o")" ]
+  for p in "$@"; do
+    [ -d "$W/$(bpath ashigaru1 "$p")" ]
+    kept_as ashigaru1 "$p" "$why"
+  done
+}
+
+@test "bare: a replace ref does not hide an author that is not of the test form" {
+  done_seat ashigaru1
+  mkbare ashigaru1 tmp/replaced/_store.git someone@corp.co.jp
+  local real fake
+  real=$(git -C "$B" rev-parse HEAD)
+  fake=$(git -C "$B" commit-tree "$(git -C "$B" rev-parse 'HEAD^{tree}')" -m fake)
+  git -C "$B" replace "$real" "$fake"
+  # read through the ref, the author looks like a test one
+  [ "$(git -C "$B" log -1 --format=%ae "$real")" = t@example.invalid ]
+  stays_beside_an_ordinary_one '試験の形でない作者が在る' tmp/replaced/_store.git
+}
+
+@test "bare: an address with a test domain but no name or no @ keeps it" {
+  done_seat ashigaru1
+  mkbare ashigaru1 tmp/noname/_store.git @example.invalid
+  [ "$(git -C "$B" log -1 --format=%ae)" = @example.invalid ]
+  mkbare ashigaru1 tmp/noat/_store.git someone.test
+  [ "$(git -C "$B" log -1 --format=%ae)" = someone.test ]
+  stays_beside_an_ordinary_one '試験の形でない作者が在る' tmp/noname/_store.git tmp/noat/_store.git
+}
+
+@test "bare: a stash below another ref name keeps it when it is only in packed-refs" {
+  done_seat ashigaru1
+  local n ref
+  for n in nested:refs/keep/a/stash deeper:refs/keep/a/b/stash/r; do
+    ref=${n#*:}
+    mkbare ashigaru1 "tmp/${n%%:*}/_store.git"
+    git -C "$B" update-ref "$ref" main
+    git -C "$B" pack-refs --all
+    [ -z "$(find "$B/refs" -name stash)" ]
+    grep -q " $ref\$" "$B/packed-refs"
+  done
+  stays_beside_an_ordinary_one 'stash が在る' tmp/nested/_store.git tmp/deeper/_store.git
+}
+
+@test "bare: a dir below hooks keeps it, empty or holding only a sample name" {
+  done_seat ashigaru1
+  mkbare ashigaru1 tmp/hooksub/_store.git
+  mkdir -p "$B/hooks/sub"
+  echo x >"$B/hooks/sub/a.sample"
+  mkbare ashigaru1 tmp/hookdir/_store.git
+  mkdir -p "$B/hooks/emptydir"
+  stays_beside_an_ordinary_one '手で置いた hook が在る' tmp/hooksub/_store.git tmp/hookdir/_store.git
 }

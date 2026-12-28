@@ -32,12 +32,17 @@
 (は) の 24 時間・使っている process・借りている写し・動いている task は work_gc.sh が見る。
   消す直前に、一覧の刻より後に書かれた記録が置き場を名指していれば、その置き場は次の回に回す。
 
+bare の写しは、finished_copies_bare.py の最小の形 (試験が作った使い捨て) だけが消せる側。書き出さずに消す。
+
 門: 初めの 3 回の消しは、軍師の合格の記しの在る一覧の行だけ。記し = queue/reports/finished_copies_pass_<任意>.yaml
       list: logs/finished_copies/<刻>.tsv
       sha256: <その一覧の file の sha256>
       qa_decision: pass
       checked_by: gunshi
     記し 1 つは 1 回だけ使う。4 回目からは、1 回の量が線を超えた時だけ記しが要る。
+  初めて通る形の行は、回と量に依らず記しが要る。形ごとの記しは別で、片方の記しではもう片方の行は消えない:
+    HEAD の無い写し = form: の行の無い記し。bare の最小の形 = 上の 4 行に「form: bare」を足した記し。
+    (form: nohead bare と両方を書いた記しは、両方に効く)
     線 = 「2 回目より後の消した量の、直近 7 回の中央の値の 3 倍」と 2 GB の大きい方 (初めの 1 回は数えない)。
 
 旗 config/settings.yaml の features.finished_copies = off | list | on (欄が無い・空・未知の値は off)。
@@ -70,6 +75,7 @@ ROOT = os.path.realpath(os.environ.get('FINISHED_COPIES_ROOT')
 os.environ['TASK_GC_ROOT'] = ROOT
 os.environ['OUTCOMES_ROOT'] = ROOT
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import finished_copies_bare as bare  # noqa: E402
 import finished_copies_fix as fix  # noqa: E402
 import finished_copies_nohead as nohead  # noqa: E402
 import outcomes  # noqa: E402
@@ -651,7 +657,7 @@ def read_list(path):
 
 
 def find_pass(used):
-    """使っていない合格の記しのいちばん新しい物 → (記しの sha, 一覧の刻, 路の集まり)。無ければ None。"""
+    """使っていない合格の記しのいちばん新しい物 → (記しの sha, 一覧の刻, 路の集まり, form の集まり)。無ければ None。"""
     paths = glob.glob(os.path.join(ROOT, 'queue/reports/finished_copies_pass*.yaml'))
     for path in sorted(paths, key=os.path.getmtime, reverse=True):
         text = task_gc.read(path) or ''
@@ -667,8 +673,25 @@ def find_pass(used):
             continue
         at, rels = read_list(lst)
         if at:
-            return mark, at, rels
+            return mark, at, rels, set(task_gc.field(text, 'form').replace(',', ' ').split())
     return None
+
+
+# 初めて通る形: (形の名, 消してよい行の訳の字, 1 度消した記しの file, 記しの form に効くか, 要る記しの字)
+NEW_FORMS = (
+    ('HEAD の無い写し', nohead.MARK, nohead.PASSED, lambda forms: not forms or 'nohead' in forms, 'form: の行の無い物'),
+    ('bare の最小の形の写し', bare.MARK, bare.PASSED, lambda forms: bare.FORM in forms, 'form: bare の行の在る物'),
+)
+
+
+def new_forms(rows):
+    """rows の内に在って、まだ 1 度も消した記しの無い形。"""
+    return [f for f in NEW_FORMS
+            if any(f[1] in r['reason'] for r in rows) and not os.path.isfile(os.path.join(LOGDIR, f[2]))]
+
+
+def wanted(forms):
+    return '・'.join('%sを消す形が初めて。軍師の合格の記し (%s) が要る' % (f[0], f[4]) for f in forms)
 
 
 # ── plan / recheck / finish ──────────────────────────────────────────────────
@@ -708,7 +731,8 @@ def judge_copy(records, path, rel, kind, keep, refs, mains, deadline=None):
     mapped = records.mapped(rel)[0] is not None
     why = mark_of(path, rel, kind, keep, mapped)
     headless = why == nohead.WHY and kind == 'clone'     # HEAD の無い写しは nohead が中身で判じる
-    if headless:
+    minimal = why == bare.WHY and kind == 'bare' and bare.candidate(rel)   # 試験が作った bare は bare が形で判じる
+    if headless or minimal:
         why = ''
     if not why and got['ok'] and got['cut']:
         names = [rel.split('/')[0], os.path.basename(path)]
@@ -729,8 +753,14 @@ def judge_copy(records, path, rel, kind, keep, refs, mains, deadline=None):
             files = sorted(set(files) | set(more))
             return dict(got, reason='%s。%s (commit も ref も無い)。本陣に無い file %d 本と一覧を _evidence/ へ移してから消す'
                         % (got['reason'], nohead.MARK, len(more))), files, patches
+        if minimal:
+            commits, blobs = bare.judge(path)
+            return dict(got, reason='%s。%s (作者は全部試験の形・commit %d・中身 %d byte)。書き出さずに消す'
+                        % (got['reason'], bare.MARK, commits, blobs)), files, []
         patches = fix.local_fixes(path, mains[0], mains[1], CRED, LOGDIR)
     except fix.Unreadable as e:
+        if minimal:
+            return dict(got, ok=False, reason='判じられない: %sでない: %s: %s' % (bare.MARK, e, bare.WHY.split(': ', 1)[1])), [], []
         if headless:
             return dict(got, ok=False, reason='判じられない: %s: %s: %s' % (nohead.MARK, e, nohead.WHY.split(': ', 1)[1])), [], []
         return dict(got, ok=False, reason='判じられない: 直しの案を見切れない: %s' % e), [], []
@@ -816,21 +846,29 @@ def plan(o):
             line = size_line(runs)
             first = len(runs) < GATE_RUNS
             # この形が初めて通る一覧は、回と量に依らず軍師の合格を通す
-            newform = (any(nohead.MARK in r['reason'] for r in ok_rows)
-                       and not os.path.isfile(os.path.join(LOGDIR, nohead.PASSED)))
-            if ok_rows and (first or newform or total > line):
+            fresh = new_forms(ok_rows)
+            if ok_rows and (first or fresh or total > line):
                 got = find_pass({r[1] for r in state_rows()})
                 if not got:
                     mode = 'list'
-                    why = ('軍師の合格の記しが無い (初めの %d 回・済 %d 回)' % (GATE_RUNS, len(runs)) if first else
-                           '%sを消す形が初めて。軍師の合格の記しが要る' % nohead.MARK if newform else
+                    why = (wanted(fresh) if fresh and not first else
+                           '軍師の合格の記しが無い (初めの %d 回・済 %d 回)%s'
+                           % (GATE_RUNS, len(runs), '。' + wanted(fresh) if fresh else '') if first else
                            '1 回の量が線を超えた (%.2f GB > %.2f GB)。軍師の合格の記しが要る' % (total / GIB, line / GIB))
                 else:
-                    mark, at, approved = got
-                    for r in ok_rows:
-                        if r['rel'] not in approved:
-                            r['verdict'], r['reason'] = 'keep', '合格の一覧に無い: 次の一覧で点検を受ける'
-                        r['ref'] = min(r['ref'], at)
+                    mark, at, approved, forms = got
+                    short = [f for f in fresh if not f[3](forms)]     # 記しの form が効かぬ初めての形
+                    held = {r['rel'] for r in ok_rows if any(f[1] in r['reason'] for f in short)}
+                    if held and not any(r['rel'] in approved and r['rel'] not in held for r in ok_rows):
+                        # 消す物が無い走りは記しを使わぬので、黙って止まらぬように一覧だけの走りにする
+                        mode, why, mark = 'list', wanted(short), '-'
+                    else:
+                        for r in ok_rows:
+                            if r['rel'] not in approved:
+                                r['verdict'], r['reason'] = 'keep', '合格の一覧に無い: 次の一覧で点検を受ける'
+                            elif r['rel'] in held:
+                                r['verdict'], r['reason'] = 'keep', '合格の記しがこの形に効かぬ: ' + r['reason']
+                            r['ref'] = min(r['ref'], at)
     vfs = os.statvfs(WORK)
     with open(o.out, 'w', encoding='utf-8', errors='surrogateescape') as f:
         f.write('# mode=%s\n# why=%s\n# pass=%s\n# listed_at=%.6f\n# df_used=%d\n# closed=%s\n# secs=%s\n' % (
@@ -1118,14 +1156,15 @@ def finish(o):
         with open(STATE, 'a', encoding='utf-8') as f:
             f.write('%s\t%s\t%d\t%d\n' % (stamp, head.get('pass', '-') if gone else '-', len(gone), freed(gone)))
         # この形の行は、記しが無い間は合格の一覧でしか消えない。初めの 1 回の記録を残す
-        passed = os.path.join(LOGDIR, nohead.PASSED)
-        if not os.path.isfile(passed) and any(row[6] == '消した' and nohead.MARK in row[7] for row in out_rows):
-            with open(passed, 'w', encoding='utf-8') as f:
-                f.write('%s\t%s\n' % (stamp, head.get('pass', '-')))
+        for _, word, name, _, _ in NEW_FORMS:
+            passed = os.path.join(LOGDIR, name)
+            if not os.path.isfile(passed) and any(row[6] == '消した' and word in row[7] for row in out_rows):
+                with open(passed, 'w', encoding='utf-8') as f:
+                    f.write('%s\t%s\n' % (stamp, head.get('pass', '-')))
     if not failed and os.environ.get('FINISHED_COPIES_DAILY') == '1':
         with open(os.path.join(LOGDIR, 'last_ok'), 'w', encoding='utf-8') as f:
             f.write('%d\n' % time.time())
-    if not failed and mode == 'list' and plan_del and flag() == 'on':
+    if not failed and mode == 'list' and plan_del and flag() == 'on' and not o.look:   # 見るだけの走りは知らせぬ
         send('終わった写しの片づけは一覧だけで止まった (%s)。消す予定 %d 個 %.2f GB。軍師に点検を頼め。一覧 %s sha256 %s'
              % (why, len(plan_del), freed(plan_del) / GIB, rel_log, sha_of(path)))
     for p in (o.plan, o.plan + '.sizes', o.plan + '.refs', o.plan + '.named'):
@@ -1160,6 +1199,7 @@ def main(argv):
     f = sub.add_parser('finish')
     f.add_argument('--plan', required=True)
     f.add_argument('--tsv', required=True)
+    f.add_argument('--look', action='store_true')
     g = sub.add_parser('force-remove')
     g.add_argument('--plan', required=True)
     g.add_argument('--rel', required=True)

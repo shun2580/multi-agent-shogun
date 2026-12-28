@@ -1,0 +1,150 @@
+"""finished_copies.py の部品: bare の写しの「最小の形」。試験が作った使い捨ての repo だけを、書き出さずに消してよいと判じる (cmd_541)。
+
+次の全部を満たす物だけ (1 つでも欠けるか読めなければ fix.Unreadable = 写しは残す):
+  作業の tmp/ の下・名が _store.git か commits.git・commit の author と committer (tag は tagger) が全部試験の形
+  (TLD が .invalid .test .example か、example.com .net .org)・blob の大きさの計が 64KB 以下・commit が 0 なら object も 0・
+  git が全部読める (object の一覧・commit と tag の読み・fsck)・
+  stash・手の hook・worktree の親・借り (alternates)・link・見知らぬ物が無い。
+作業の終わりと点検・行き先・24 時間・使用中・借りる写し・残す印は、呼び元と work_gc.sh が見る。写しには何も書かない。
+blob の中身はこの script は読まない (大きさは頭で分かる。fsck は中で読むが、何も受け取らない)。
+"""
+import os
+import re
+
+import finished_copies_fix as fix
+
+WHY = '判じられない: git が中を読めない写し (bare)'   # finished_copies.git_reads の訳
+MARK = 'bare の最小の形'                # 消してよい行の訳に入る。門はこの字で「初めての形」を見分ける
+PASSED = 'bare_passed'                  # logs の下。この形を軍師の合格の一覧で 1 度消した記し
+FORM = 'bare'                           # 合格の記しの form: の行に要る字
+NAMES = ('_store.git', 'commits.git')
+BLOB_MAX = 64 * 1024
+ENTRIES = {'HEAD', 'config', 'description', 'hooks', 'info', 'objects', 'refs', 'packed-refs', 'packed-refs.lock',
+           'shallow', 'logs', 'branches'}
+TEST_DOMAIN = re.compile(rb'(?:(?:^|\.)(?:invalid|test|example)|(?:^|\.)example\.(?:com|net|org))\Z')
+PERSON = re.compile(rb'(author|committer|tagger) [^<>\n]*<([^<>\n]*)> -?[0-9]+ [+-][0-9]{4}\Z')
+
+
+def candidate(rel):
+    """置き場の下の tmp/ の下に在り、名が当たるか。ここで外れる bare は今までどおり「git が中を読めない」で残る。"""
+    parts = rel.split('/')
+    return parts[-1] in NAMES and 'tmp' in parts[1:-1]
+
+
+def unreadable(_error):
+    raise fix.Unreadable('写しの中に読めぬ dir が在る')
+
+
+def check_layout(path):
+    """git が自分で作る形の物だけが在るか。stash の ref・hook・worktree・借り・link・手で置いた物が在れば残す。"""
+    for base, dirs, files in os.walk(path, onerror=unreadable):
+        rel = os.path.relpath(base, path)
+        parts = [] if rel == '.' else rel.split(os.sep)
+        if any(os.path.islink(os.path.join(base, n)) for n in dirs + files):
+            raise fix.Unreadable('中に link が在る')
+        if not parts:
+            if 'worktrees' in dirs + files:
+                raise fix.Unreadable('worktree の親')
+            odd = sorted(set(dirs + files) - ENTRIES)
+            if odd:
+                raise fix.Unreadable('見知らぬ物が在る (%s)' % odd[0])
+        elif parts[0] == 'hooks':
+            if dirs or any(not n.endswith('.sample') for n in files):
+                raise fix.Unreadable('手で置いた hook が在る')
+        elif parts[0] == 'info':
+            if dirs or set(files) - {'exclude', 'refs'}:
+                raise fix.Unreadable('info に見知らぬ物が在る')
+        elif parts[0] in ('logs', 'branches'):
+            if files:
+                raise fix.Unreadable('reflog が在る')
+        elif parts[0] == 'refs':
+            if 'stash' in parts + files:
+                raise fix.Unreadable('stash が在る')
+        elif parts[0] == 'objects':
+            check_objects_dir(parts[1:], dirs, files)
+    packed = os.path.join(path, 'packed-refs')
+    if os.path.lexists(packed):
+        with open(packed, 'rb') as f:
+            if re.search(rb'(?m)^[0-9a-f]+ refs/(?:[^\n]*/)?stash(?:/[^\n]*)?$', f.read()):
+                raise fix.Unreadable('stash が在る')
+
+
+def check_objects_dir(parts, dirs, files):
+    if not parts:
+        if files or any(not re.match(r'(?:[0-9a-f]{2}|pack|info)\Z', d) for d in dirs):
+            raise fix.Unreadable('objects に見知らぬ物が在る')
+        return
+    if dirs or len(parts) != 1:
+        raise fix.Unreadable('objects に見知らぬ物が在る')
+    if parts[0] == 'info':
+        if {'alternates', 'http-alternates'} & set(files):
+            raise fix.Unreadable('中身をほかから借りている')
+        shape = r'(?:packs|commit-graph)\Z'
+    elif parts[0] == 'pack':
+        shape = r'(?:pack-[0-9a-f]+\.(?:pack|idx|rev|bitmap|mtimes)|multi-pack-index)\Z'
+    else:
+        shape = r'(?:[0-9a-f]{38}|[0-9a-f]{62})\Z'
+    if any(not re.match(shape, n) for n in files):
+        raise fix.Unreadable('objects に見知らぬ物が在る')
+
+
+def check_people(body, count):
+    """cat-file --batch の出力の commit と tag の、書いた人の行が全部試験の形か。"""
+    at, seen = 0, 0
+    while at < len(body):
+        end = body.index(b'\n', at)
+        head = body[at:end].split()
+        if len(head) != 3 or head[1] not in (b'commit', b'tag'):
+            raise fix.Unreadable('commit か tag が読めぬ')
+        size = int(head[2])
+        obj = body[end + 1:end + 1 + size]
+        at, seen = end + size + 2, seen + 1
+        want = [b'author', b'committer'] if head[1] == b'commit' else [b'tagger']
+        got = []
+        for line in obj.split(b'\n\n', 1)[0].split(b'\n'):
+            if not line.startswith((b'author ', b'committer ', b'tagger ')):
+                continue
+            m = PERSON.match(line)
+            if not m:
+                raise fix.Unreadable('作者の行が読めぬ')
+            local, at_sign, domain = m.group(2).rpartition(b'@')
+            if not (local and at_sign and TEST_DOMAIN.search(domain.lower())):
+                raise fix.Unreadable('試験の形でない作者が在る')
+            got.append(m.group(1))
+        if got != want:
+            raise fix.Unreadable('作者の行が読めぬ')
+    if seen != count:
+        raise fix.Unreadable('commit か tag が読めぬ')
+
+
+def judge(path):
+    """(commit の数, blob の大きさの計)。最小の形でないか読めなければ fix.Unreadable。"""
+    try:
+        return _judge(path)
+    except (OSError, ValueError) as e:
+        raise fix.Unreadable('読めぬ (%s)' % type(e).__name__)
+
+
+def _judge(path):
+    check_layout(path)
+    env = {k: v for k, v in os.environ.items() if not k.startswith('GIT_')}
+    env.update(GIT_OPTIONAL_LOCKS='0', GIT_NO_REPLACE_OBJECTS='1', GIT_NO_LAZY_FETCH='1', GIT_DIR=path)
+
+    def git(args, data=None):
+        return fix.run(['git', '-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false'] + args, env, data, path)
+
+    out = git(['cat-file', '--batch-all-objects', '--batch-check=%(objecttype) %(objectname) %(objectsize)'])
+    rows = [line.split() for line in out.split(b'\n') if line]
+    if any(len(r) != 3 or r[0] not in (b'commit', b'tree', b'blob', b'tag') for r in rows):
+        raise fix.Unreadable('object の一覧が読めぬ')
+    blobs = sum(int(r[2]) for r in rows if r[0] == b'blob')
+    if blobs > BLOB_MAX:
+        raise fix.Unreadable('中身が 64KB を超える')
+    commits = sum(r[0] == b'commit' for r in rows)
+    if not commits and rows:
+        raise fix.Unreadable('commit が無いのに object が在る')
+    meta = [r[1] for r in rows if r[0] in (b'commit', b'tag')]
+    if meta:
+        check_people(git(['cat-file', '--batch'], b''.join(s + b'\n' for s in meta)), len(meta))
+    git(['fsck', '--full', '--no-dangling', '--no-progress'])      # ref の指す先と object の中身まで
+    return commits, blobs
