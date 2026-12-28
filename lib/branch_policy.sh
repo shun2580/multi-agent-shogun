@@ -118,8 +118,10 @@ branch_policy_notify() {
         return $?
     fi
 
-    if [[ -x "$BRANCH_POLICY_ROOT/scripts/ntfy.sh" ]]; then
-        bash "$BRANCH_POLICY_ROOT/scripts/ntfy.sh" "$message"
+    # ntfy.sh は実行の権を持たぬ(git は 100644)ゆえ -f で見て bash で呼ぶ。また、呼び手の
+    # 場所が本陣の外だと送らずに終わる(dry-run)ゆえ、本陣へ移ってから呼ぶ。
+    if [[ -f "$BRANCH_POLICY_ROOT/scripts/ntfy.sh" ]]; then
+        (cd "$BRANCH_POLICY_ROOT" && bash scripts/ntfy.sh "$message")
         return $?
     fi
 

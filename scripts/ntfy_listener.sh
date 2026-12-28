@@ -9,6 +9,9 @@
 # cmd_449: つなぎ直す時に since= を付け、落ちていた間・つなぎ直しの間の文を拾う。
 #          最後に ntfy_inbox へ書けた文の id を logs/ntfy_listener.last_id(追われぬ)に残す。
 #          id が無い・壊れておれば初回の形(since=12h。ntfy.sh の既定の預かり=12h の範囲内)。
+# cmd_541: つながったまま何も来なくなる相手に気づく上限を付ける。ntfy は既定で 45 秒ごとに
+#          keepalive を送る(docs.ntfy.sh の keepalive-interval)。3 回分より長く何も来なければ
+#          切ってつなぎ直す。切れた間の文は since= で取り直す。すぐ切れる事が続く時は間を空ける。
 # ═══════════════════════════════════════════════════════════════
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -17,6 +20,11 @@ LOCKFILE="${INBOX}.lock"
 CORRUPT_DIR="$SCRIPT_DIR/logs/ntfy_inbox_corrupt"
 LAST_ID_FILE="$SCRIPT_DIR/logs/ntfy_listener.last_id"
 FIRST_SINCE="12h"
+CONNECT_TIMEOUT=30      # つながるまでの上限(秒)
+STALL_SECONDS=150       # この秒の間 何も届かねば切る(keepalive 45 秒の 3 回分より長く)
+RETRY_MIN=5             # つなぎ直しの初めの間(秒)
+RETRY_MAX=60            # 短い切れが続く時の間の上限(秒)
+RETRY_STABLE=60         # これ以上つながっていた後の切れは、間を RETRY_MIN へ戻す
 
 # ntfy_auth.sh読み込み
 # shellcheck source=../lib/ntfy_auth.sh
@@ -177,6 +185,8 @@ PY
 
 echo "[$(date)] ntfy listener started — topic: <設定済み> (auth: $AUTH_LABEL)" >&2
 
+RETRY_WAIT="$RETRY_MIN"
+
 while true; do
     # cmd_449: つなぐたびに since を決める。id があれば since=<最後の id>、無ければ since=12h。
     LAST_ID="$(read_last_id)"
@@ -188,7 +198,10 @@ while true; do
         echo "[$(date)] subscribing (since: $FIRST_SINCE)" >&2
     fi
     # Stream new messages (long-lived connection, blocks until message arrives)
-    curl -s --no-buffer "${AUTH_ARGS[@]}" "https://ntfy.sh/$TOPIC/json?since=$SINCE" 2>/dev/null | while IFS= read -r line; do
+    # --speed-limit/--speed-time: STALL_SECONDS の間 1 byte/秒 を下回り続けたら curl が終わる。
+    CONNECTED_AT=$SECONDS
+    curl -s --no-buffer --connect-timeout "$CONNECT_TIMEOUT" --speed-limit 1 --speed-time "$STALL_SECONDS" \
+        "${AUTH_ARGS[@]}" "https://ntfy.sh/$TOPIC/json?since=$SINCE" 2>/dev/null | while IFS= read -r line; do
         # Skip keepalive pings and non-message events
         EVENT=$(echo "$line" | parse_json event)
         [ "$EVENT" != "message" ] && continue
@@ -232,7 +245,11 @@ while true; do
             ntfy_received ntfy_listener
     done
 
-    # Connection dropped — reconnect after brief pause
-    echo "[$(date)] Connection lost, reconnecting in 5s..." >&2
-    sleep 5
+    # Connection dropped or stalled — reconnect after a pause that grows while drops keep coming
+    if (( SECONDS - CONNECTED_AT >= RETRY_STABLE )); then
+        RETRY_WAIT="$RETRY_MIN"
+    fi
+    echo "[$(date)] Connection lost, reconnecting in ${RETRY_WAIT}s..." >&2
+    sleep "$RETRY_WAIT"
+    RETRY_WAIT=$(( RETRY_WAIT * 2 < RETRY_MAX ? RETRY_WAIT * 2 : RETRY_MAX ))
 done

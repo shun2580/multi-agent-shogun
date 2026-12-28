@@ -72,3 +72,21 @@ teardown() {
     [[ "$output" == *"secrets.env not found"* ]]
     [[ "$output" != *"test-topic-12345"* ]]
 }
+
+# cmd_541: ntfy.sh は実行の権が無くても呼び、本陣の外から呼んでも送る(受けが拾い返さぬ outbound の印つき)
+@test "branch_policy_notify sends through ntfy.sh without the execute bit, from outside the repo" {
+    local root="$TEST_TMPDIR/root"
+    mkdir -p "$root/lib" "$root/scripts" "$TEST_TMPDIR/bin" "$TEST_TMPDIR/elsewhere"
+    cp "$PROJECT_ROOT/lib/branch_policy.sh" "$PROJECT_ROOT/lib/ntfy_auth.sh" "$root/lib/"
+    cp "$PROJECT_ROOT/scripts/ntfy.sh" "$root/scripts/ntfy.sh"
+    chmod 644 "$root/scripts/ntfy.sh"
+    printf '#!/bin/sh\necho "$@" >> "%s/curl.args"\nprintf 200\n' "$TEST_TMPDIR" > "$TEST_TMPDIR/bin/curl"
+    chmod +x "$TEST_TMPDIR/bin/curl"
+
+    run env -u NTFY_DRY_RUN -u __PREFLIGHT_TESTING__ -u __INBOX_WATCHER_TESTING__ -u BRANCH_POLICY_DRY_RUN \
+        -C "$TEST_TMPDIR/elsewhere" PATH="$TEST_TMPDIR/bin:$PATH" \
+        bash -c 'source "$1/lib/branch_policy.sh"; branch_policy_notify "hello from policy"' _ "$root"
+    [ "$status" -eq 0 ]
+    grep -qF "Tags: outbound" "$TEST_TMPDIR/curl.args"
+    grep -qF "OK (HTTP 200) msg=hello from policy" "$root/logs/ntfy.log"
+}

@@ -178,3 +178,145 @@ write_message() {
     [ "$(grep -c 'since=oldID0000001' "$CURL_ARGS_LOG")" -eq "$(wc -l < "$CURL_ARGS_LOG")" ]
     grep -q "reconnecting" "$TEST_TMPDIR/listener_stderr.log"
 }
+
+# ── cmd_541: つながったまま何も来なくなる相手に気づく・つなぎ直しの間 ──
+#   T-STALL-001: 購読の curl に上限が付く(STALL は keepalive 45 秒の 3 回分より長い)
+#   T-STALL-002: 何も来なくなった相手は切ってつなぎ直す(本物の curl・手元の偽の server)
+#   T-STALL-003: keepalive が来続ける間は切らない
+#   T-STALL-004: 止まった後のつなぎ直しは最後の id から。落とさず・二重に受けない
+#   T-STALL-005: すぐ切れる事が続く時は間を倍にして上限で止め、長くつながった後は戻す
+
+# 偽の server(127.0.0.1)。mode= silent / keepalive / resume。秒の上限で自分で終わる。
+start_fake_ntfy() {
+    local mode="$1"
+    cat > "$TEST_TMPDIR/fake_ntfy.py" << 'PY'
+import json, socket, sys, threading, time
+port_file, req_log, mode = sys.argv[1:4]
+count = [0]
+
+def line(ev, mid, msg=""):
+    return (json.dumps({"id": mid, "time": 1, "event": ev, "message": msg, "tags": []}) + "\n").encode()
+
+def serve(conn):
+    req = conn.recv(4096).decode("latin-1").split("\r\n")[0]
+    count[0] += 1
+    n = count[0]
+    with open(req_log, "a") as f:
+        f.write(req + "\n")
+    try:
+        conn.sendall(b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n" + line("open", "openEvent001"))
+        if mode == "resume" and n == 1:
+            conn.sendall(line("message", "msgAAAA00001", "message A"))
+        if mode == "resume" and "since=msgAAAA00001" in req:
+            conn.sendall(line("message", "msgAAAA00001", "message A"))
+            conn.sendall(line("message", "msgBBBB00002", "message B"))
+            conn.sendall(line("message", "msgCCCC00003", "message C"))
+        while True:
+            if mode == "keepalive":
+                time.sleep(1)
+                conn.sendall(line("keepalive", "keepAlive001"))
+            elif not conn.recv(4096):
+                break
+    except OSError:
+        pass
+
+s = socket.socket()
+s.bind(("127.0.0.1", 0))
+s.listen(16)
+with open(port_file, "w") as f:
+    f.write(str(s.getsockname()[1]))
+while True:
+    c, _ = s.accept()
+    threading.Thread(target=serve, args=(c,), daemon=True).start()
+PY
+    : > "$TEST_TMPDIR/req.log"
+    timeout 25 "$PROJECT_ROOT/.venv/bin/python3" -I "$TEST_TMPDIR/fake_ntfy.py" \
+        "$TEST_TMPDIR/port" "$TEST_TMPDIR/req.log" "$mode" > /dev/null 2>&1 3>&- &
+    local n=0
+    while [ ! -s "$TEST_TMPDIR/port" ] && [ "$n" -lt 50 ]; do sleep 0.1; n=$((n + 1)); done
+    export FAKE_PORT="$(cat "$TEST_TMPDIR/port")"
+    # 本物の curl を使い、宛先だけ手元の偽の server へ替える。ほかの宛先は拒む。
+    export REAL_CURL="$(PATH="${PATH#"$MOCK_BIN":}" command -v curl)"
+    cat > "$MOCK_BIN/curl" << 'CURL_REWRITE'
+#!/bin/bash
+echo "$@" >> "$CURL_ARGS_LOG"
+args=(); ok=0
+for a in "$@"; do
+    case "$a" in
+        https://ntfy.sh/*) a="http://127.0.0.1:${FAKE_PORT:?}/${a#https://ntfy.sh/}"; ok=1 ;;
+    esac
+    args+=("$a")
+done
+[ "$ok" = 1 ] || exit 97
+exec "$REAL_CURL" --noproxy '*' "${args[@]}"
+CURL_REWRITE
+    chmod +x "$MOCK_BIN/curl"
+}
+
+# 試験の時だけ上限の秒を縮める
+shorten_listener() {
+    local name value
+    for name in "$@"; do
+        value="${name#*=}"; name="${name%%=*}"
+        grep -q "^${name}=" "$MOCK_PROJECT/ntfy_listener_test.sh" || return 1
+        sed -i "s|^${name}=.*|${name}=${value}|" "$MOCK_PROJECT/ntfy_listener_test.sh"
+    done
+}
+
+run_listener_for() {
+    timeout "$1" bash "$MOCK_PROJECT/ntfy_listener_test.sh" 2>"$TEST_TMPDIR/listener_stderr.log" 3>&- || true
+}
+
+@test "T-STALL-001: the subscription has a connect limit and a no-data limit longer than three keepalives" {
+    run_listener
+    first_curl_call | grep -qF -- "--connect-timeout 30"
+    first_curl_call | grep -qF -- "--speed-limit 1"
+    local stall
+    stall="$(first_curl_call | sed -n 's/.*--speed-time \([0-9]*\).*/\1/p')"
+    [ "$stall" -gt $((45 * 3)) ]
+}
+
+@test "T-STALL-002: a connection that goes silent is cut and reconnected" {
+    start_fake_ntfy silent
+    shorten_listener STALL_SECONDS=2 RETRY_MIN=1
+    run_listener_for 16
+    [ "$(grep -c 'GET ' "$TEST_TMPDIR/req.log")" -ge 2 ]
+    grep -q "reconnecting" "$TEST_TMPDIR/listener_stderr.log"
+}
+
+@test "T-STALL-003: a connection that keeps sending keepalives is not cut" {
+    start_fake_ntfy keepalive
+    shorten_listener STALL_SECONDS=3 RETRY_MIN=1
+    run_listener_for 14
+    [ "$(grep -c 'GET ' "$TEST_TMPDIR/req.log")" -eq 1 ]
+    [ "$(grep -c 'reconnecting' "$TEST_TMPDIR/listener_stderr.log" || true)" -eq 0 ]
+}
+
+@test "T-STALL-004: after a stall the reconnect resumes from the last id; nothing is lost or taken twice" {
+    start_fake_ntfy resume
+    shorten_listener STALL_SECONDS=2 RETRY_MIN=1
+    run_listener_for 18
+    grep -q 'since=msgAAAA00001' "$TEST_TMPDIR/req.log"
+    local m
+    for m in A B C; do
+        [ "$(grep -c "message: message $m" "$MOCK_PROJECT/queue/ntfy_inbox.yaml")" -eq 1 ]
+    done
+    [ "$(wc -l < "$INBOX_LOG")" -eq 3 ]
+    [ "$(cat "$LAST_ID_FILE")" = "msgCCCC00003" ]
+}
+
+@test "T-STALL-005: quick drops back off to a cap, and a long connection resets the wait" {
+    # 偽の curl: 4 回目の呼びだけ 3 秒つながり、ほかはすぐ終わる
+    cat > "$MOCK_BIN/curl" << 'CURL_DROP'
+#!/bin/bash
+echo "$@" >> "$CURL_ARGS_LOG"
+[ "$(wc -l < "$CURL_ARGS_LOG")" -eq 4 ] && sleep 3
+exit 7
+CURL_DROP
+    chmod +x "$MOCK_BIN/curl"
+    shorten_listener RETRY_MIN=1 RETRY_MAX=3 RETRY_STABLE=2
+    run_listener_for 12
+    local waits
+    waits="$(sed -n 's/.*reconnecting in \([0-9]*\)s.*/\1/p' "$TEST_TMPDIR/listener_stderr.log" | head -5 | tr '\n' ' ')"
+    [ "$waits" = "1 2 3 1 2 " ]
+}
