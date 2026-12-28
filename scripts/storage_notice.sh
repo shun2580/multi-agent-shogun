@@ -3,7 +3,13 @@
 #
 #   bash scripts/storage_notice.sh boot    陣立ての画面に 1〜3 行(量は測らない。控えの値と刻を読む)
 #   bash scripts/storage_notice.sh daily   日に 1 度(schedule-daily から)。量を測り、dashboard.md の塊を
-#                                          差し替え、C: の空きが線を割った時だけ ntfy を出す
+#                                          差し替え、下の 4 つの線を越えた時だけ ntfy を出す
+#
+# ntfy の線 (daily だけ。線の上のままなら 7 日ごと・戻れば印を消す。読めぬ時は送らず、印にも触れない):
+#   C: の空きが 150GB より下 / Docker の仮想ディスクが上限 (30GB) を超える /
+#   Docker の片づけが、記録の在る日で数えて 3 日続けてできない (logs/docker_gc/runs.tsv。列=刻・ok か ng・
+#   訳の符号 -|running|docker|repo|other・字。新しい行が 3 日より古ければ判じない) /
+#   Go の部品 2 か所が合わせて 5GB を超える (logs/usage_daily/ の 3 日以内の記録を読む。自動では消さない)。
 #
 # 知らせる物 (.work の残り・.keep の古い控え・.trials は、残した写しの台帳 kept_copies.py が持つ。ここでは見ない):
 #       2 つの仮想ディスク(vhdx)の file の大きさ・最後に縮んだ日・C: の空き・中の使用との差。
@@ -52,6 +58,9 @@ GAP_GB=30              # file と中の使用の差がこれより上なら戻�
 C_LINE_GB=150          # 一番忙しかった 5 日の増え(142.5GB)を丸ごと受けられる空き
 GB_PER_DAY=28.5        # 同じ 5 日の 1 日あたり
 EVERY_DAYS=7           # 続いている ntfy の間隔
+GO_LINE_GB=5           # Go の部品 (2 か所の合わせ) の伺う線
+GC_DAYS=3              # Docker の片づけがこの日数続けてできぬ時に知らせる
+RECORD_MAX_DAYS=3      # これより古い記録では判じない
 
 mode="${1:-}"
 case "$mode" in
@@ -145,6 +154,7 @@ HANDS=()   # 手が要る(赤い字)
 INFO=()    # 知らせるだけ
 SUMMARY=""
 C_FREE=""
+DOCKER_SIZE=""
 
 # $1=名 $2=file の byte(空=読めぬ) $3=上限 $4=最後の縮め $5=中の使用(空=測らない/使えぬ) $6=中の使用を測るか(1/0)
 # $7=長いと言う日数 $8=前の戻りが小さい時はその GB (ほかは空) $9=その時の長いと言う日数
@@ -188,6 +198,7 @@ collect_disks() {
   local u d lu ld su sd
   u="$(file_size "$WIN/WSL/Ubuntu/ext4.vhdx")"
   d="$(docker_vhdx_size)"
+  DOCKER_SIZE="$d"
   read_inner
   C_FREE=""
   if [ -n "${STORAGE_NOTICE_C_FREE+x}" ]; then C_FREE="$STORAGE_NOTICE_C_FREE"
@@ -219,6 +230,89 @@ week_passed() {
   [ $(( (NOW - t) / 86400 )) -ge "$EVERY_DAYS" ]
 }
 
+# ── (b) 使用の記録と片づけの記録(daily だけ。読むだけ) ─────────────────
+# $1=YYYY-MM-DD。今日から何日前か (読めぬ字は失敗)
+days_ago() {
+  local t
+  t="$(date -d "$1" +%s 2>/dev/null)" || return 1
+  printf '%s' $(( ($(date -d "$TODAY" +%s) - t) / 86400 ))
+}
+record_num() { sed -n "s/^# $1=\([0-9]\{1,15\}\)\$/\1/p" "$USAGE" 2>/dev/null | head -n 1; }
+
+# USAGE=書き終わりの印が在る一番新しい使用の記録 (RECORD_MAX_DAYS 日より古ければ空)
+# GO_TOTAL=Go の部品の byte (分からねば空)・DOCKER_INNER=Docker の中の使用の byte (分からねば空)
+collect_usage() {
+  local f d n w h k sum=0
+  USAGE="" GO_TOTAL="" GO_OVER="" DOCKER_INNER=""
+  [ -d "$ROOT/logs/usage_daily" ] || return 0
+  for f in "$ROOT"/logs/usage_daily/????-??-??.tsv; do
+    [ -f "$f" ] || continue
+    d="${f##*/}"
+    n="$(days_ago "${d%.tsv}")" || continue
+    [ "$n" -ge 0 ] && [ "$n" -le "$RECORD_MAX_DAYS" ] || continue
+    grep -qx '# complete=yes' "$f" 2>/dev/null || continue
+    USAGE="$f"
+  done
+  if [ -z "$USAGE" ]; then
+    INFO+=("Go の部品の量は読めない(${RECORD_MAX_DAYS} 日以内の使用の記録が無い)")
+    return 0
+  fi
+  w="$(record_num go_workspace_mod_bytes)"
+  h="$(record_num go_home_mod_bytes)"
+  if [ -n "$w" ] && [ -n "$h" ]; then
+    GO_TOTAL=$(( w + h ))
+    GO_OVER=0
+    if over "$GO_TOTAL" "$GO_LINE_GB"; then
+      GO_OVER=1
+      INFO+=("Go の部品が合わせて $(gb "$GO_TOTAL")GB(伺う線 ${GO_LINE_GB}GB。自動では消さない)")
+    fi
+  else
+    INFO+=("Go の部品の量は読めない(直近の使用の記録に無い)")
+  fi
+  for k in images containers volumes build_cache; do
+    n="$(record_num "docker_${k}_bytes")"
+    [ -n "$n" ] || return 0
+    sum=$(( sum + n ))
+  done
+  DOCKER_INNER="$sum"
+}
+
+# GC_OVER=1(続けてできない)・0(そうでない)・空(分からぬ)。GC_WHY=一番新しい訳の字
+collect_gc() {
+  local f="$ROOT/logs/docker_gc/runs.tsv" out bad days newest n
+  GC_OVER="" GC_WHY=""
+  [ -e "$f" ] || return 0
+  if ! { [ -f "$f" ] && [ -r "$f" ]; }; then INFO+=("Docker の片づけの記録が読めない"); return 0; fi
+  # 日ごとに 1 行 (日・ok か ng・訳)。その日に 1 つでも ok が在れば ok
+  out="$(awk -F'\t' -v today="$TODAY" '
+    NF == 0 { next }
+    $1 ~ /^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T/ && ($2 == "ok" || $2 == "ng") {
+      d = substr($1, 1, 10); if (d > today) next
+      seen[d] = 1; if ($2 == "ok") good[d] = 1; else why[d] = $3
+      next }
+    { bad++ }
+    END { for (d in seen) print d, (good[d] ? "ok" : "ng"), (good[d] ? "-" : why[d]); if (bad) print "bad", bad }
+  ' "$f" 2>/dev/null)" || { INFO+=("Docker の片づけの記録が読めない"); return 0; }
+  bad="$(printf '%s\n' "$out" | awk '$1 == "bad" { print $2 }')"
+  [ -z "$bad" ] || INFO+=("Docker の片づけの記録に読めない行が ${bad} 行")
+  days="$(printf '%s\n' "$out" | grep -E '^[0-9]{4}-' | LC_ALL=C sort | tail -n "$GC_DAYS")"
+  [ -n "$days" ] || return 0
+  newest="$(printf '%s\n' "$days" | tail -n 1)"
+  n="$(days_ago "${newest%% *}")" || return 0
+  # 古い記録では判じない (走っていない事は見張りの役)
+  [ "$n" -le "$RECORD_MAX_DAYS" ] || return 0
+  GC_OVER=0
+  [ "$(printf '%s\n' "$days" | awk '$2 == "ng"' | wc -l)" -ge "$GC_DAYS" ] || return 0
+  GC_OVER=1
+  case "${newest##* }" in
+    running) GC_WHY="動いているコンテナが在る" ;;
+    docker) GC_WHY="Docker が答えない" ;;
+    repo) GC_WHY="作業の記録が読めない" ;;
+    *) GC_WHY="片づけの記録に在る別の訳" ;;
+  esac
+  HANDS+=("Docker の片づけが ${GC_DAYS} 日続けてできていない(${GC_WHY})")
+}
+
 # ── boot ──────────────────────────────────────────────────────────────
 if [ "$mode" = boot ]; then
   collect_disks
@@ -238,6 +332,8 @@ exec 7>"$STATE/daily.lock"
 flock -n 7 || { log "already running; skipped"; exit 0; }
 
 collect_disks
+collect_usage
+collect_gc
 
 # 全部の一覧(毎回上書き)
 {
@@ -247,25 +343,72 @@ collect_disks
   for i in "${INFO[@]}"; do printf '%s\n' "$i"; done
 } > "$STATE/latest.txt.new" && mv -f -- "$STATE/latest.txt.new" "$STATE/latest.txt"
 
-# C: の空きの ntfy。線を割った時に 1 度。割ったままなら EVERY_DAYS 日ごと。戻れば印を消す
-if [ -n "$C_FREE" ]; then
-  if [ "$C_FREE" -lt $(( C_LINE_GB * 1073741824 )) ]; then
-    if [ ! -s "$STATE/ntfy_c_low.date" ] || week_passed "$STATE/ntfy_c_low.date"; then
-      text="$(printf '済んだこと: C: の空きが %sGB まで減ったのを見つけました(知らせの線は %sGB)。\n頼むこと: 仮想ディスクの縮めか、C: の要らない物の片づけをお願いします。\n急ぎ: 忙しかった週の増え方(1 日 %sGB)なら、あと約 %s 日分です。' \
-        "$(gb "$C_FREE")" "$C_LINE_GB" "$GB_PER_DAY" "$(awk -v f="$(gb "$C_FREE")" -v p="$GB_PER_DAY" 'BEGIN { printf "%d", f / p }')")"
-      if [ -n "${STORAGE_NOTICE_NTFY:-}" ]; then
-        # shellcheck disable=SC2086
-        $STORAGE_NOTICE_NTFY "$text" >/dev/null 2>&1 7>&-
-      else
-        (cd "$ROOT" && bash scripts/ntfy.sh "$text") >/dev/null 2>&1 7>&-
-      fi
-      sent=$?
-      if [ "$sent" = 0 ]; then printf '%s\n' "$TODAY" > "$STATE/ntfy_c_low.date"; else log "notice could not be sent rc=$sent"; fi
-    fi
+send_ntfy() {
+  if [ -n "${STORAGE_NOTICE_NTFY:-}" ]; then
+    # shellcheck disable=SC2086
+    $STORAGE_NOTICE_NTFY "$1" >/dev/null 2>&1 7>&-
   else
-    : > "$STATE/ntfy_c_low.date"
+    (cd "$ROOT" && bash scripts/ntfy.sh "$1") >/dev/null 2>&1 7>&-
+  fi
+}
+
+# $1=印の file $2=1 (線の上)・0 (戻った)・空 (分からぬ。印に触れない) $3=文 (3 行)
+# 線の上に出た時に 1 度。上のままなら EVERY_DAYS 日ごと。戻れば印を空にする。送れねば印を付けず、次の回に送る
+notice_line() {
+  local mark="$STATE/$1" sent
+  case "$2" in
+    1)
+      if [ ! -s "$mark" ] || week_passed "$mark"; then
+        send_ntfy "$3"
+        sent=$?
+        if [ "$sent" = 0 ]; then printf '%s\n' "$TODAY" > "$mark"; else log "notice could not be sent ($1) rc=$sent"; fi
+      fi ;;
+    0) : > "$mark" ;;
+  esac
+}
+
+c_low="" text=""
+if [ -n "$C_FREE" ]; then
+  c_low=0
+  if [ "$C_FREE" -lt $(( C_LINE_GB * 1073741824 )) ]; then
+    c_low=1
+    text="$(printf '済んだこと: C: の空きが %sGB まで減ったのを見つけました(知らせの線は %sGB)。\n頼むこと: 仮想ディスクの縮めか、C: の要らない物の片づけをお願いします。\n急ぎ: 忙しかった週の増え方(1 日 %sGB)なら、あと約 %s 日分です。' \
+      "$(gb "$C_FREE")" "$C_LINE_GB" "$GB_PER_DAY" "$(awk -v f="$(gb "$C_FREE")" -v p="$GB_PER_DAY" 'BEGIN { printf "%d", f / p }')")"
   fi
 fi
+notice_line ntfy_c_low.date "$c_low" "$text"
+
+docker_over="" text=""
+if [ -n "$DOCKER_SIZE" ]; then
+  docker_over=0
+  if over "$DOCKER_SIZE" "$LIMIT_DOCKER_GB"; then
+    docker_over=1
+    inside=""
+    [ -z "$DOCKER_INNER" ] || inside="。中の使用は $(gb "$DOCKER_INNER")GB"
+    text="$(printf '済んだこと: Docker の仮想ディスクが %sGB になったのを見つけました(知らせの線は %sGB%s)。\n頼むこと: いまはありません。線より上のままなら、%s 日後にまた知らせます。\n急ぎ: ありません。' \
+      "$(gb "$DOCKER_SIZE")" "$LIMIT_DOCKER_GB" "$inside" "$EVERY_DAYS")"
+  fi
+fi
+notice_line ntfy_docker_disk.date "$docker_over" "$text"
+
+text=""
+if [ "$GC_OVER" = 1 ]; then
+  case "$GC_WHY" in
+    動いているコンテナが在る) ask="使い終わったコンテナが動いていたら、Docker Desktop で止めてください。" ;;
+    Docker\ が答えない) ask="Docker Desktop が起きているかを見てください。" ;;
+    *) ask="いまはありません。詳しい訳は将軍に聞いてください。" ;;
+  esac
+  text="$(printf '済んだこと: Docker の片づけが %s 日続けてできていないのを見つけました(訳: %s)。\n頼むこと: %s\n急ぎ: ありません。できない間は Docker の物が溜まります。' \
+    "$GC_DAYS" "$GC_WHY" "$ask")"
+fi
+notice_line ntfy_docker_gc.date "$GC_OVER" "$text"
+
+text=""
+if [ "$GO_OVER" = 1 ]; then
+  text="$(printf '済んだこと: Go の部品が合わせて %sGB になったのを見つけました(伺う線は %sGB)。\n頼むこと: 消してよいかを将軍に返事してください。返事が無ければ消しません。消しても、ふつうは次に使う時に取り直せます。\n急ぎ: ありません。' \
+    "$(gb "$GO_TOTAL")" "$GO_LINE_GB")"
+fi
+notice_line ntfy_go_mod.date "$GO_OVER" "$text"
 
 # dashboard.md の塊の差し替え(足し続けない)。知らせる物が無ければ塊を消す
 block=""

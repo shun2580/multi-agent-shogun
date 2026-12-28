@@ -5,7 +5,9 @@
   usage_daily.py            旗 features.usage_daily が on で、今日の記録が無ければ測る
   usage_daily.py --force    旗を見ずに測る(手で元の値を取る時)
   usage_daily.py --table    近い 14 日分の使用と仮想ディスクの表を出す(測らない)
-記録は logs/usage_daily/<日>.tsv。前の記録から df の使用が 10GB(1GB=1024 の 3 乗)以上増えていたら
+記録は logs/usage_daily/<日>.tsv。頭の行には Docker の仮想ディスクの大きさ・中の使用(docker system df の
+4 つの字。10 進の単位を byte に直す)・Go の部品 2 か所の量も書く。読めない物は「読めない」と書き、0 にしない。
+知らせの線は scripts/storage_notice.sh がこの記録を読んで判じる。前の記録から df の使用が 10GB(1GB=1024 の 3 乗)以上増えていたら
 queue/reports/usage_growth_<日>.md を書き、家老の inbox へ 1 通。
 送る文は logs/usage_daily/<日>.unsent に置き、送れたら .sent に名を替える。.unsent が残っていれば次の走りで送る。
 .sent の在る日の紙は、測り直しても 2 度は送らない。
@@ -34,6 +36,13 @@ SECRET_FILES = ('.env', '.env.*', '*.env', '*.env.bak', 'secrets.env', '*.pem', 
                 '.npmrc', '.netrc', '.git-credentials', '.claude.json*', '.credentials.json', 'credentials',
                 'credentials.json', 'auth.json', 'oauth_creds.json')
 CMD_SEAT = re.compile(r'^cmd_?(\d+)(?:_(ashigaru[1-7]|gunshi|karo|shogun))?')
+UNKNOWN = '読めない'
+DOCKER_VHDX = '/mnt/c/Users/*/AppData/Local/Docker/wsl/disk/docker_data.vhdx'
+DOCKER_TYPES = {'Images': 'docker_images_bytes', 'Containers': 'docker_containers_bytes',
+                'Local Volumes': 'docker_volumes_bytes', 'Build Cache': 'docker_build_cache_bytes'}
+DOCKER_UNIT = {'B': 1, 'kB': 10 ** 3, 'MB': 10 ** 6, 'GB': 10 ** 9, 'TB': 10 ** 12}
+DOCKER_SIZE = re.compile(r'^([0-9]+(?:\.[0-9]+)?)(B|kB|MB|GB|TB)$')
+GO_PLACES = {'go_workspace_mod_bytes': 'go-workspace/pkg/mod', 'go_home_mod_bytes': 'go/pkg/mod'}
 
 
 def features_flag(settings, name):
@@ -92,8 +101,42 @@ class Places:
         return '/' + rest[0]
 
 
-def walk(root, home, top):
-    """置き場ごとの使っている bytes(block の分)。同じ inode は 1 度だけ。別の disk へは入らない。"""
+def docker_sizes():
+    """docker system df の字から 4 つの量(読むだけ)。答えない・形が違う物は「読めない」。"""
+    out = dict.fromkeys(DOCKER_TYPES.values(), UNKNOWN)
+    command = os.environ.get('USAGE_DAILY_DOCKER') or 'docker'  # 試験用
+    try:
+        r = subprocess.run([command, 'system', 'df', '--format', '{{.Type}}\t{{.Size}}'],
+                           capture_output=True, timeout=120)
+    except (OSError, subprocess.TimeoutExpired):
+        return out
+    if r.returncode != 0:
+        return out
+    for line in r.stdout.decode('utf-8', 'replace').splitlines():
+        name, _, size = line.partition('\t')
+        m = DOCKER_SIZE.match(size.strip())
+        if name in DOCKER_TYPES and m:
+            out[DOCKER_TYPES[name]] = int(round(float(m.group(1)) * DOCKER_UNIT[m.group(2)]))
+    return out
+
+
+def docker_vhdx_bytes():
+    found = []
+    for path in glob.glob(os.environ.get('USAGE_DAILY_DOCKER_VHDX') or DOCKER_VHDX):  # 試験用
+        try:
+            found.append(os.stat(path).st_size)
+        except OSError:
+            pass
+    return max(found) if found else UNKNOWN
+
+
+def walk(root, home, top, watch=None):
+    """置き場ごとの使っている bytes(block の分)。同じ inode は 1 度だけ。別の disk へは入らない。
+    watch={鍵: 路} の路の中の量も同じ歩きで数え、watch の値を bytes か「読めない」に替える。"""
+    watch = {} if watch is None else watch
+    targets = {key: os.path.realpath(path) for key, path in watch.items()}
+    inside = dict.fromkeys(targets, 0)
+    met, broken = set(), set()
     places = Places(root, home, top)
     sizes, seen, done = {}, set(), set()
     unreadable = 0
@@ -112,6 +155,10 @@ def walk(root, home, top):
             seen.add((st.st_dev, st.st_ino))
         key = places.name(path, is_dir)
         sizes[key] = sizes.get(key, 0) + st.st_blocks * 512
+        for name, target in targets.items():
+            if path == target or path.startswith(target + os.sep):
+                inside[name] += st.st_blocks * 512
+                met.add(name)
 
     for start, later in order:
         try:
@@ -132,6 +179,7 @@ def walk(root, home, top):
                 continue
             except OSError:
                 unreadable += 1
+                broken.update(n for n, t in targets.items() if current == t or current.startswith(t + os.sep))
                 continue
             for e in entries:
                 if e.path in done or e.path in skip or e.path in later:
@@ -147,6 +195,17 @@ def walk(root, home, top):
                 add(e.path, st)
                 if stat.S_ISDIR(st.st_mode):
                     stack.append(e.path)
+    for name, target in targets.items():
+        try:
+            os.lstat(target)
+        except FileNotFoundError:
+            watch[name] = 0  # 置き場が無いのは 0
+            continue
+        except OSError:
+            watch[name] = UNKNOWN
+            continue
+        # 在るのに歩きが届かなかった(別の disk・読めない親)物と、中に読めない dir が在る物は数えたと言わない
+        watch[name] = inside[name] if name in met and name not in broken else UNKNOWN
     return sizes, unreadable
 
 
@@ -214,8 +273,19 @@ def signed(n):
     return '-' if n is None else '%+.2f' % (n / GB)
 
 
+def cell(head, *keys):
+    """記録の頭の値の和を GB の字に。鍵の無い古い記録は -、1 つでも数でなければ 読めない。"""
+    if any(k not in head for k in keys):
+        return '-'
+    values = [head[k] for k in keys]
+    if not all(v.isdigit() for v in values):
+        return UNKNOWN
+    return gb(sum(int(v) for v in values))
+
+
 def table(state):
-    print('日\tdf の使用 GB\t仮想ディスク GB\t前の記録との差 GB\t何日分\t1 日あたり GB')
+    print('日\tdf の使用 GB\t仮想ディスク GB\t前の記録との差 GB\t何日分\t1 日あたり GB'
+          '\tDocker の仮想ディスク GB\tDocker の中の使用 GB\tGo の部品 GB')
     every = records(state)
     for i in range(max(0, len(every) - TABLE_DAYS), len(every)):
         head = every[i][0]
@@ -225,7 +295,8 @@ def table(state):
             tail = (signed(diff), str(days), signed(diff / days))
         else:
             tail = ('-', '-', '-')
-        print('\t'.join((str(head['date']), gb(head['used_bytes']), gb(head['vhdx_bytes'])) + tail))
+        extra = (cell(head, 'docker_vhdx_bytes'), cell(head, *DOCKER_TYPES.values()), cell(head, *GO_PLACES))
+        print('\t'.join((str(head['date']), gb(head['used_bytes']), gb(head['vhdx_bytes'])) + tail + extra))
 
 
 def paper(prev, now):
@@ -326,7 +397,9 @@ def main(argv):
         return rc
     used_before = used_bytes(top)
     started = datetime.datetime.now()
-    sizes, unreadable = walk(root, home, top)
+    docker = dict(docker_sizes(), docker_vhdx_bytes=docker_vhdx_bytes())
+    go = {key: os.path.join(home, rel) for key, rel in GO_PLACES.items()}
+    sizes, unreadable = walk(root, home, top, go)
     try:
         vhdx = os.stat(a.vhdx).st_size
     except OSError:
@@ -335,7 +408,8 @@ def main(argv):
     write_record(partial, [('date', today), ('time', started.strftime('%H:%M:%S')),
                            ('seconds', int((datetime.datetime.now() - started).total_seconds())),
                            ('used_bytes', used_before), ('used_bytes_after', used_bytes(top)), ('vhdx_bytes', vhdx),
-                           ('walked_bytes', sum(sizes.values())), ('unreadable_dirs', unreadable)], sizes)
+                           ('walked_bytes', sum(sizes.values())), ('unreadable_dirs', unreadable)]
+                 + sorted(docker.items()) + sorted(go.items()), sizes)
     now = read_record(partial)
     earlier = [r for r in records(state) if r[0]['date'] < today]
     if earlier and now[0]['used_bytes'] - earlier[-1][0]['used_bytes'] >= THRESHOLD:

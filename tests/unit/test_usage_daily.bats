@@ -15,7 +15,15 @@ setup() {
     printf 'features:\n  usage_daily: on\n' >"$R/config/settings.yaml"
     head -c 100000 /dev/zero >"$R/.work/cmd901_ashigaru1/a"
     export USAGE_DAILY_DF_USED=$((100 * GB))
+    # 本物の docker と本物の Docker の仮想ディスクは読まない。既定の偽物は答えない (docker.rc が無い)
+    D="$BATS_TEST_TMPDIR/docker"
+    mkdir -p "$D/win/someone"
+    printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$*" >> "%s/called"\ncat "%s/out" 2>/dev/null\nexit $(cat "%s/rc" 2>/dev/null || echo 1)\n' "$D" "$D" "$D" >"$D/docker"
+    chmod +x "$D/docker"
+    export USAGE_DAILY_DOCKER="$D/docker" USAGE_DAILY_DOCKER_VHDX="$D/win/*/docker_data.vhdx"
 }
+docker_says() { printf '%b' "$1" >"$D/out"; echo "${2:-0}" >"$D/rc"; }
+head_of() { sed -n "s/^# $2=//p" "$(tsv "$1")"; }
 
 gc() { python3 -I "$R/scripts/usage_daily.py" --root "$R" --home "$HOMEDIR" --top "$TOP" --vhdx "$TOP/none.vhdx" "$@"; }
 day() { # date used_bytes
@@ -205,7 +213,7 @@ mark() { echo "$R/logs/usage_daily/$1"; }
     run gc --table
     [ "$status" -eq 0 ]
     [ "$(printf '%s\n' "$output" | wc -l)" -eq 15 ]
-    printf '%s\n' "$output" | grep -qP '^2026-01-17\t117.00\t-\t\+2.00\t2\t\+1.00$'
+    printf '%s\n' "$output" | grep -qP '^2026-01-17\t117.00\t-\t\+2.00\t2\t\+1.00\t読めない\t読めない\t0.00$'
     ! printf '%s\n' "$output" | grep -q '^2026-01-02'
 }
 
@@ -366,4 +374,71 @@ stamped() { for _ in $(seq 1 100); do [ "$(cat "$BATS_TEST_TMPDIR/state/work_gc_
     sd "2026-01-01 07:32"
     settle 1
     [ "$(runs)" = "1" ]
+}
+
+@test "docker: the four figures of system df (decimal units), the virtual disk and both Go places" {
+    docker_says 'Images\t7.559GB\nContainers\t180.6MB\nLocal Volumes\t1.311kB\nBuild Cache\t0B\n'
+    truncate -s $((21 * GB)) "$D/win/someone/docker_data.vhdx"
+    mkdir -p "$HOMEDIR/go-workspace/pkg/mod/a" "$HOMEDIR/go/pkg/mod"
+    head -c 3000000 /dev/zero >"$HOMEDIR/go-workspace/pkg/mod/a/f"
+    head -c 1000000 /dev/zero >"$HOMEDIR/go/pkg/mod/f"
+    head -c 9000000 /dev/zero >"$HOMEDIR/go/other"
+    day 2026-01-01 $((100 * GB))
+    [ "$(head_of 2026-01-01 docker_images_bytes)" = 7559000000 ]
+    [ "$(head_of 2026-01-01 docker_containers_bytes)" = 180600000 ]
+    [ "$(head_of 2026-01-01 docker_volumes_bytes)" = 1311 ]
+    [ "$(head_of 2026-01-01 docker_build_cache_bytes)" = 0 ]
+    [ "$(head_of 2026-01-01 docker_vhdx_bytes)" = $((21 * GB)) ]
+    w="$(head_of 2026-01-01 go_workspace_mod_bytes)"
+    h="$(head_of 2026-01-01 go_home_mod_bytes)"
+    [ "$w" -ge 3000000 ] && [ "$w" -lt 3100000 ]
+    [ "$h" -ge 1000000 ] && [ "$h" -lt 1100000 ]
+    grep -qx 'system df --format {{.Type}}\\t{{.Size}}' "$D/called" || grep -q '^system df --format ' "$D/called"
+    [ "$(wc -l <"$D/called")" -eq 1 ]
+    run gc --table
+    printf '%s\n' "$output" | grep -qP '\t21.00\t7.21\t0.00$'
+}
+
+@test "docker does not answer or there is no disk: 読めない, never 0" {
+    day 2026-01-01 $((100 * GB))
+    for k in images containers volumes build_cache; do
+        [ "$(head_of 2026-01-01 docker_${k}_bytes)" = "読めない" ]
+    done
+    [ "$(head_of 2026-01-01 docker_vhdx_bytes)" = "読めない" ]
+    docker_says 'Images\t7GB\n' 1
+    day 2026-01-02 $((100 * GB))
+    [ "$(head_of 2026-01-02 docker_images_bytes)" = "読めない" ]
+    USAGE_DAILY_DOCKER="$D/none" day 2026-01-03 $((100 * GB))
+    [ "$(head_of 2026-01-03 docker_images_bytes)" = "読めない" ]
+    grep -qx '# complete=yes' "$(tsv 2026-01-03)"
+    run gc --table
+    printf '%s\n' "$output" | grep -qP '^2026-01-03\t.*\t読めない\t読めない\t0.00$'
+}
+
+@test "docker: a figure in an odd form is 読めない and so is the total" {
+    docker_says 'Images\t7GB\nContainers\tmany\nLocal Volumes\t1GB\n'
+    day 2026-01-01 $((100 * GB))
+    [ "$(head_of 2026-01-01 docker_images_bytes)" = 7000000000 ]
+    [ "$(head_of 2026-01-01 docker_containers_bytes)" = "読めない" ]
+    [ "$(head_of 2026-01-01 docker_build_cache_bytes)" = "読めない" ]
+    run gc --table
+    printf '%s\n' "$output" | grep -qP '\t読めない\t読めない\t0.00$'
+}
+
+@test "Go parts: no directory is 0, a directory that cannot be read inside is 読めない" {
+    mkdir -p "$HOMEDIR/go/pkg/mod/locked"
+    chmod 000 "$HOMEDIR/go/pkg/mod/locked"
+    day 2026-01-01 $((100 * GB))
+    chmod 755 "$HOMEDIR/go/pkg/mod/locked"
+    [ "$(head_of 2026-01-01 go_workspace_mod_bytes)" = 0 ]
+    [ "$(head_of 2026-01-01 go_home_mod_bytes)" = "読めない" ]
+    run gc --table
+    printf '%s\n' "$output" | grep -qP '\t読めない$'
+}
+
+@test "table: a record from before these figures shows -" {
+    day 2026-01-01 $((100 * GB))
+    grep -vE '^# (docker|go)_' "$(tsv 2026-01-01)" >"$R/old" && cp "$R/old" "$(tsv 2026-01-01)"
+    run gc --table
+    printf '%s\n' "$output" | grep -qP '^2026-01-01\t.*\t-\t-\t-$'
 }

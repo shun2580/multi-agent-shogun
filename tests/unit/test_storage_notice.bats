@@ -407,3 +407,147 @@ snapshot() { (cd "$T" && find root/.work win -printf '%p %s\n' | sort); }
     run bash "$SCRIPT" prune
     [ "$status" -eq 2 ]
 }
+
+# ── Docker の仮想ディスク・片づけ・Go の部品の線 ──────────────────────
+usage_rec() { # 日 go-workspace の GB  go の GB  [Docker の中の 1 つ分の GB]
+    mkdir -p "$R/logs/usage_daily"
+    {
+        printf '# date=%s\n' "$1"
+        printf '# go_workspace_mod_bytes=%s\n# go_home_mod_bytes=%s\n' "$(bytes "$2")" "$(bytes "$3")"
+        for k in images containers volumes build_cache; do printf '# docker_%s_bytes=%s\n' "$k" "$(bytes "${4:-1}")"; done
+        printf 'place\tbytes\tcmd\tseat\n# complete=yes\n'
+    } > "$R/logs/usage_daily/$1.tsv"
+}
+gc_line() { # 日 ok|ng 訳
+    mkdir -p "$R/logs/docker_gc"
+    printf '%sT07:40:00\t%s\t%s\ttext\n' "$1" "$2" "${3:--}" >> "$R/logs/docker_gc/runs.tsv"
+}
+last_notice() { awk '/^---$/ { last = cur; cur = ""; next } { cur = cur $0 "\n" } END { printf "%s", last }' "$T/notices"; }
+three_lines() {
+    [ "$(last_notice | wc -l)" -eq 3 ]
+    last_notice | sed -n 1p | grep -q '^済んだこと: '
+    last_notice | sed -n 2p | grep -q '^頼むこと: '
+    last_notice | sed -n 3p | grep -q '^急ぎ: '
+}
+
+@test "Docker disk: 30GB is quiet, 30.1GB is told once, again after 7 days, and at once after a recovery" {
+    docker_disk 30
+    daily
+    [ ! -e "$T/notices" ]
+    docker_disk 30.1; at 2026-01-21; daily
+    [ "$(notices)" -eq 1 ]
+    three_lines
+    last_notice | grep -q 'Docker の仮想ディスクが 30.1GB になった.*知らせの線は 30GB)'
+    at 2026-01-22; daily
+    at 2026-01-27; daily
+    [ "$(notices)" -eq 1 ]
+    at 2026-01-28; daily
+    [ "$(notices)" -eq 2 ]
+    docker_disk 21; at 2026-01-29; daily
+    docker_disk 31; at 2026-01-30; daily
+    [ "$(notices)" -eq 3 ]
+}
+
+@test "Docker disk: the figure inside comes from the usage record; an unreadable disk says nothing and keeps the mark" {
+    docker_disk 31
+    usage_rec 2026-01-20 0 0 3
+    daily
+    last_notice | grep -q '中の使用は 12.0GB'
+    mv "$W/Users/someone" "$W/Users.gone"
+    at 2026-01-21; daily
+    mv "$W/Users.gone" "$W/Users/someone"
+    at 2026-01-22; daily
+    [ "$(notices)" -eq 1 ]
+}
+
+@test "Docker cleanup: two days are quiet, three recorded days are told once with the reason, ok clears it" {
+    gc_line 2026-01-15 ng running
+    gc_line 2026-01-18 ng running
+    at 2026-01-18; daily
+    [ ! -e "$T/notices" ]
+    gc_line 2026-01-20 ng running
+    at 2026-01-20; daily
+    [ "$(notices)" -eq 1 ]
+    three_lines
+    last_notice | grep -q '3 日続けてできていない.*動いているコンテナが在る'
+    last_notice | grep -q '^頼むこと: .*Docker Desktop で止めてください'
+    block | grep -q '手が要る: Docker の片づけが 3 日続けてできていない'
+    gc_line 2026-01-21 ng running
+    at 2026-01-21; daily
+    [ "$(notices)" -eq 1 ]
+    gc_line 2026-01-22 ok
+    at 2026-01-22; daily
+    lacks '片づけが'
+    for d in 23 24 25; do gc_line 2026-01-$d ng docker; done
+    at 2026-01-25; daily
+    [ "$(notices)" -eq 2 ]
+    last_notice | grep -q '訳: Docker が答えない'
+}
+
+@test "Docker cleanup: a day with one ok run counts as done" {
+    gc_line 2026-01-18 ng running
+    gc_line 2026-01-19 ng running
+    gc_line 2026-01-19 ok
+    gc_line 2026-01-20 ng running
+    daily
+    [ ! -e "$T/notices" ]
+}
+
+@test "Docker cleanup: an old record is not judged, odd lines are told, no record is silent" {
+    daily
+    lacks '片づけ'
+    for d in 10 11 12; do gc_line 2026-01-$d ng running; done
+    daily
+    [ ! -e "$T/notices" ]
+    printf 'broken line\n' >> "$R/logs/docker_gc/runs.tsv"
+    daily
+    block | grep -q 'Docker の片づけの記録に読めない行が 1 行'
+    [ ! -e "$T/notices" ]
+}
+
+@test "Go parts: 5GB is quiet, above it the lord is asked once, then after 7 days" {
+    usage_rec 2026-01-20 3 2
+    daily
+    [ ! -e "$T/notices" ]
+    lacks 'Go の部品'
+    usage_rec 2026-01-21 3 2.2
+    at 2026-01-21; daily
+    [ "$(notices)" -eq 1 ]
+    three_lines
+    last_notice | grep -q '合わせて 5.2GB になった.*伺う線は 5GB'
+    last_notice | grep -q '返事が無ければ消しません'
+    block | grep -q 'Go の部品が合わせて 5.2GB'
+    usage_rec 2026-01-22 3 2.2
+    at 2026-01-22; daily
+    [ "$(notices)" -eq 1 ]
+    usage_rec 2026-01-28 3 2.2
+    at 2026-01-28; daily
+    [ "$(notices)" -eq 2 ]
+}
+
+@test "Go parts: an unreadable or old record says 読めない and asks nothing; a half-written one is not used" {
+    usage_rec 2026-01-20 3 3
+    sed -i 's/^# go_home_mod_bytes=.*/# go_home_mod_bytes=読めない/' "$R/logs/usage_daily/2026-01-20.tsv"
+    daily
+    block | grep -q 'Go の部品の量は読めない(直近の使用の記録に無い)'
+    [ ! -e "$T/notices" ]
+    at 2026-01-25; daily
+    block | grep -q 'Go の部品の量は読めない(3 日以内の使用の記録が無い)'
+    usage_rec 2026-01-25 9 9
+    sed -i '/^# complete=yes$/d' "$R/logs/usage_daily/2026-01-25.tsv"
+    daily
+    [ ! -e "$T/notices" ]
+}
+
+@test "the record usage_daily.py writes is the one this script reads" {
+    mkdir -p "$T/home/go/pkg/mod" "$T/d"
+    printf '#!/usr/bin/env bash\nprintf "Images\\t2GB\\nContainers\\t1GB\\nLocal Volumes\\t1GB\\nBuild Cache\\t0B\\n"\n' > "$T/d/docker"
+    chmod +x "$T/d/docker"
+    USAGE_DAILY_DOCKER="$T/d/docker" USAGE_DAILY_DOCKER_VHDX="$T/d/none" python3 -I "$BATS_TEST_DIRNAME/../../scripts/usage_daily.py" \
+        --root "$R" --home "$T/home" --top "$T/home" --vhdx "$T/none" --today 2026-01-20 --force
+    docker_disk 31
+    daily
+    [ "$(notices)" -eq 1 ]
+    last_notice | grep -q '中の使用は 3.7GB'
+    lacks 'Go の部品'
+}
