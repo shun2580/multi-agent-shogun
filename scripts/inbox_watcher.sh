@@ -448,6 +448,12 @@ release_inbox_lock() {
 # Tracks whether we've sent /new or /clear for the current task_assigned batch.
 # Resets to 0 when all messages are read (FIRST_UNREAD_SEEN → 0).
 NEW_CONTEXT_SENT=${NEW_CONTEXT_SENT:-0}
+# cmd_542: since when the context reset of a new task has been waiting for a busy seat (0 = not waiting). After
+# CTX_RESET_GIVE_UP_SEC it is given up: a seat busy that long has most likely taken up the new task already, and a
+# late /clear would wipe that work. The nudge still goes.
+CTX_BUSY_SINCE=0
+CTX_RESET_GIVE_UP_SEC=${BUSYGUARD_CTXRESET_GIVE_UP_SEC:-600}
+[[ "$CTX_RESET_GIVE_UP_SEC" =~ ^[1-9][0-9]*$ ]] || CTX_RESET_GIVE_UP_SEC=600
 # Tracks whether we sent a startup prompt (Codex) that includes full recovery.
 # When set, skip follow-up nudge for this cycle (agent already knows what to do).
 STARTUP_PROMPT_SENT=${STARTUP_PROMPT_SENT:-0}
@@ -2257,6 +2263,7 @@ send_context_reset() {
     # cmd_231 / 殿命S-19: 働き中と見える足軽には /clear・/new を送らぬ(観測不能もbusy側=従来の向き)。
     # 見送った場合は return 1 — 呼び出し側は NEW_CONTEXT_SENT を立てず、idleになってから送り直す。
     if agent_is_busy_for_clear; then
+        [ "${CTX_BUSY_SINCE:-0}" -gt 0 ] || CTX_BUSY_SINCE=$(_now_epoch)
         echo "[$(date)] [BUSY-GUARD] $AGENT_ID: context reset withheld (agent working or not observable)" >&2
         return 1
     fi
@@ -4412,32 +4419,32 @@ _bg_send_karo_unread() {
 # keeps running and /clear goes out at the first cycle the key gate reads idle: at a turn end with a background shell,
 # or when queued messages push the spinner above the lines the gate looks at. While one of these marks is there the
 # escalation /clear is not sent; the coordinator is told once per seat and task.
-#   screen : a live spinner line or the queued-messages hint anywhere on the screen. No time limit (a /clear typed
-#            now would only be queued behind the running turn).
+# A live spinner line or the queued-messages hint is not a mark here: agent_is_busy_for_clear() already reads them
+# as busy (lib/agent_status.sh, agent_status_live_screen).
 #   recent : the screen was judged working within the last RECENT seconds
-#   shell  : the screen reports a background shell or monitor still running
+#   shell  : the line of the finished turn, or the status bar, reports a background shell or monitor still running
+#            (read in the last lines of the screen only: the same words quoted in a message are no mark)
 #   files  : the seat wrote under .work/*_<seat>/ or its report within the last RECENT seconds
-# recent / shell / files stop holding once the unread age reaches MAX, so a stuck seat is still reset.
+# The marks stop holding once the unread age reaches MAX, so a stuck seat is still reset.
 BUSYGUARD_CLEAR_HOLD_RECENT_SEC=$(_bg_posint "${BUSYGUARD_CLEAR_HOLD_RECENT_SEC:-}" 600)
 BUSYGUARD_CLEAR_HOLD_MAX_SEC=$(_bg_posint "${BUSYGUARD_CLEAR_HOLD_MAX_SEC:-}" 3600)
 WK_LAST_WORKING_TS=0   # set by busy_guard_tick (this process only; a restarted watcher starts from 0)
 CH_MARK=""
-_CH_SPINNER_RE='^(·|✢|✳|✶|✻|✽|\*)[[:space:]].*(…|\.\.\.)[[:space:]]*\([0-9]+[hms]'   # alternation: works in any locale
-_CH_QUEUED_RE='^❯[[:space:]]+Press up to edit queued messages'
-_CH_SHELL_RE='[0-9]+ (shell|monitor)s? still running|bypass permissions on · [0-9]+ (shell|monitor)'
+_CH_SHELL_RE='^(·|✢|✳|✶|✻|✽|\*)[[:space:]].*[0-9]+ (shell|monitor)s? still running|bypass permissions on · [0-9]+ (shell|monitor)'
+_CH_SHELL_TAIL=8   # non-blank lines from the bottom: the turn line, the input box and the status bar
 
 # _ch_hold <unread age> <now> — 0=hold the /clear; CH_MARK names the mark
 _ch_hold() {
-    local age="$1" now="$2" cap="" d hit=""
+    local age="$1" now="$2" cap="" tail="" d hit=""
     local -a places=()
     CH_MARK=""
     cap=$(timeout 2 tmux capture-pane -t "$PANE_TARGET" -p 2>/dev/null | sed $'s/\xc2\xa0/ /g') || cap=""
-    if grep -qE -- "$_CH_SPINNER_RE|$_CH_QUEUED_RE" <<< "$cap"; then CH_MARK=screen; return 0; fi
     [ "$age" -lt "$BUSYGUARD_CLEAR_HOLD_MAX_SEC" ] || return 1
     if [ "${WK_LAST_WORKING_TS:-0}" -gt 0 ] && [ "$((now - WK_LAST_WORKING_TS))" -lt "$BUSYGUARD_CLEAR_HOLD_RECENT_SEC" ]; then
         CH_MARK=recent; return 0
     fi
-    if grep -qE -- "$_CH_SHELL_RE" <<< "$cap"; then CH_MARK=shell; return 0; fi
+    tail=$(grep -v '^[[:space:]]*$' <<< "$cap" | tail -n "$_CH_SHELL_TAIL") || tail=""
+    if grep -qE -- "$_CH_SHELL_RE" <<< "$tail"; then CH_MARK=shell; return 0; fi
     for d in "${SCRIPT_DIR}"/.work/*_"${AGENT_ID}" "${SCRIPT_DIR}"/queue/reports/"${AGENT_ID}"_report*; do
         if [ -e "$d" ]; then places+=("$d"); fi
     done
@@ -4450,12 +4457,24 @@ _ch_hold() {
     return 1
 }
 
-# _ch_notice <unread count> <unread age> — one message to karo per seat and task; a failed send is tried again
+# _ch_long_live <unread count> <now> — a turn can hang behind a ticking timer. No /clear or nudge helps there (both
+# only queue behind the turn), so after MAX seconds of a live screen with unread messages karo is told (ashigaru only).
+# Only where busy_guard_tick reads the screen as idle (spinner pushed far up): otherwise it already tells karo.
+_ch_long_live() {
+    local d
+    [[ "$AGENT_ID" == ashigaru* ]] && [ -n "${_AS_LIVE_KEY:-}" ] && [ "${BG_BUSY_SINCE:-0}" -eq 0 ] || return 0
+    d=$(($2 - _AS_LIVE_FIRST))
+    [ "$d" -ge "$BUSYGUARD_CLEAR_HOLD_MAX_SEC" ] || return 0
+    CH_MARK=screen
+    _ch_notice "$1" "$d" || true
+}
+
+# _ch_notice <unread count> <seconds> — one message to karo per seat and task; a failed send is tried again
 _ch_notice() {
     local unread="$1" age="$2" task f="${BUSYGUARD_STATE_DIR}/${AGENT_ID}.clear_hold"
     task=$(_bg_task_id)
     [ "$(head -n 1 "$f" 2>/dev/null)" != "$task" ] || return 0
-    if _bg_send_karo_unread "見張り役より: ${AGENT_ID} への段3の /clear を見送った(task=${task}、未読${unread}件が$((age / 60))分、働いている印=${CH_MARK})。合図だけは送る。席が固まっていると見えれば、画面を読んで(読むだけ)確かめ、clear_command を出せ。この task の知らせは1度だけ。"; then
+    if _bg_send_karo_unread "見張り役より: ${AGENT_ID} への段3の /clear を見送っている(task=${task}、未読${unread}件・$((age / 60))分・働いている印=${CH_MARK})。席が固まっていると見えれば、画面を読んで(読むだけ)確かめ、clear_command を出せ。この task の知らせは1度だけ。"; then
         mkdir -p -- "$BUSYGUARD_STATE_DIR" 2>/dev/null || true
         printf '%s\n' "$task" > "$f" 2>/dev/null || true
         echo "[$(date)] [CLEAR-HOLD] agent=$AGENT_ID task=$task — karo told" >&2
@@ -5246,6 +5265,9 @@ for s in data.get('specials', []):
     # status チェックを行い、cancelled/idle の場合はスキップする。
     # clear_sent（実際に送信）のみauto-recoveryを起動。busy時スキップは対象外。
     if [ "$clear_sent" -eq 1 ]; then
+        # cmd_542: the context is fresh now. Without this the recovery message below (task_assigned) asks for a
+        # second /clear in the next cycle, typed onto the turn that has just started.
+        NEW_CONTEXT_SENT=1
         # Wait for Karo to update task YAML status (cancellation race condition mitigation).
         # send_cli_command already slept 3s for /clear; add 5s more = ~8s total before check.
         sleep 5
@@ -5279,6 +5301,8 @@ for s in data.get('specials', []):
     local has_task_assigned
     has_task_assigned=$(echo "$info" | "$SCRIPT_DIR/.venv/bin/python3" -c "import sys,json; print(1 if json.load(sys.stdin).get('has_task_assigned') else 0)" 2>/dev/null)
 
+    [ "$has_task_assigned" = "1" ] || CTX_BUSY_SINCE=0
+
     if [ "$normal_count" -gt 0 ] 2>/dev/null; then
         local now
         now=$(_now_epoch)
@@ -5297,6 +5321,11 @@ for s in data.get('specials', []):
             busy_cli=$(get_effective_cli_type)
             # 段階の時計は働き中のあいだ止める(idleに戻った時点から数え直す)。
             FIRST_UNREAD_SEEN=$now
+            _ch_long_live "$normal_count" "$now"   # cmd_542
+            # cmd_542: a context reset is waiting from here on (see CTX_RESET_GIVE_UP_SEC)
+            if [ "$has_task_assigned" = "1" ] && [ "$NEW_CONTEXT_SENT" -eq 0 ] && [ "$CTX_BUSY_SINCE" -eq 0 ]; then
+                CTX_BUSY_SINCE=$now
+            fi
             if [[ "$busy_cli" == "claude" ]]; then
                 # Claude Code: Stop hook will catch unread messages when the agent's
                 # turn ends. No nudge needed at all — just log and skip completely.
@@ -5324,8 +5353,13 @@ for s in data.get('specials', []):
         #          (3) agent is shogun (human-controlled).
         if [ "$has_task_assigned" = "1" ] && [ "$NEW_CONTEXT_SENT" -eq 0 ] && [ "$clear_seen" -eq 0 ]; then
             # cmd_231: 働き中と見えるあいだは見送る(NEW_CONTEXT_SENT を立てず、idleになってから送る)
-            if send_context_reset; then
+            if [ "$CTX_BUSY_SINCE" -gt 0 ] && [ "$((now - CTX_BUSY_SINCE))" -ge "$CTX_RESET_GIVE_UP_SEC" ]; then
+                echo "[$(date)] [CTX-RESET-GIVEUP] agent=$AGENT_ID waited=$((now - CTX_BUSY_SINCE))s — the seat was busy too long; no context reset for this batch, nudge only" >&2
                 NEW_CONTEXT_SENT=1
+                CTX_BUSY_SINCE=0
+            elif send_context_reset; then
+                NEW_CONTEXT_SENT=1
+                CTX_BUSY_SINCE=0
                 LAST_ASSIGNMENT_TS=$(date +%s)
             fi
             # cmd_309 J-c: /clear を入力の行の残りゆえ見送った周期は、同じ周期に合図の口へ進まず戻る
@@ -5421,6 +5455,7 @@ for s in data.get('specials', []):
                     # 動かさず)次の周期で見直す。長く続けば busy_guard_tick が殿へ知らせる。
                     if agent_is_busy_for_clear; then
                         echo "[$(date)] [BUSY-GUARD] ESCALATION Phase 3 withheld for $AGENT_ID (${age}s): agent working — no /clear" >&2
+                        _ch_long_live "$normal_count" "$now"   # cmd_542
                         return 0
                     fi
                     # cmd_542: while a working mark is there, no /clear; the plain nudge still goes (key gate applies)
@@ -5437,7 +5472,7 @@ for s in data.get('specials', []):
                     if send_cli_command "/clear" && [ "$SEND_BUSY_SKIPPED" != "1" ]; then
                         LAST_CLEAR_TS=$now
                         FIRST_UNREAD_SEEN=0  # Reset — will re-detect on next cycle
-                        NEW_CONTEXT_SENT=0
+                        NEW_CONTEXT_SENT=1   # cmd_542: fresh context; the unread task must not ask for another /clear
                     fi
                 fi
             else

@@ -58,6 +58,37 @@ _agent_status_busy_scan_lines() {
         }'
 }
 
+# agent_status_live_screen <full_capture> (cmd_542)
+# 0 = the screen shows a running turn: a spinner line with its timer, or the hint of queued messages. Claude Code
+# keeps an empty input box (❯) on screen while it works, and both can sit anywhere above that box.
+# The very same lines seen for AGENT_STATUS_SPINNER_STALE_SEC (default 120) are a frozen screen, not a running
+# turn (a live timer changes): 1, so that a stuck seat is not read as busy for ever. The memory of the lines lives
+# in the calling shell; a one-shot caller sees them for the first time and gets 0.
+_AS_SPINNER_RE='^(·|✢|✳|✶|✻|✽|\*)[[:space:]].*(…|\.\.\.)[[:space:]]*\([0-9]+[hms]'   # alternation: works in any locale
+_AS_QUEUED_RE='^❯[[:space:]]+Press up to edit queued messages'
+_AS_LIVE_KEY=""
+_AS_LIVE_SINCE=0
+_AS_LIVE_FIRST=0   # since when the screen has been live without a break (a gap in the readings starts it again)
+_AS_LIVE_SEEN=0
+agent_status_live_screen() {
+    local cap="${1//$'\xc2\xa0'/ }" key now
+    key=$(grep -E -- "$_AS_SPINNER_RE|$_AS_QUEUED_RE" <<< "$cap") || key=""
+    if [ -z "$key" ]; then
+        _AS_LIVE_KEY=""
+        return 1
+    fi
+    if declare -F _now_epoch >/dev/null 2>&1; then now=$(_now_epoch); else now=$(date +%s); fi
+    if [ -z "$_AS_LIVE_KEY" ] || [ "$((now - _AS_LIVE_SEEN))" -ge "${AGENT_STATUS_SPINNER_STALE_SEC:-120}" ]; then
+        _AS_LIVE_FIRST=$now
+    fi
+    _AS_LIVE_SEEN=$now
+    if [ "$key" != "$_AS_LIVE_KEY" ]; then
+        _AS_LIVE_KEY=$key
+        _AS_LIVE_SINCE=$now
+    fi
+    [ "$((now - _AS_LIVE_SINCE))" -lt "${AGENT_STATUS_SPINNER_STALE_SEC:-120}" ]
+}
+
 # agent_is_busy_check <pane_target> [cli_type]
 # tmux paneの末尾5行からCLI固有のidle/busyパターンを検出する。
 # Returns: 0=busy, 1=idle, 2=pane不在
@@ -159,6 +190,12 @@ agent_is_busy_check() {
     # observation, not a failure, so idle remains correct here.
     if [[ -z "$pane_tail" ]]; then
         return 1
+    fi
+
+    # ── Live spinner / queued messages (Claude Code) — before the idle checks: the empty input box is on screen
+    #    during a turn too, so the bare prompt below says nothing while one of these is there ──
+    if [[ -z "$cli_type" || "$cli_type" == "claude" ]] && agent_status_live_screen "$full_capture"; then
+        return 0
     fi
 
     # ── Status bar check (last non-empty line = most reliable) ──

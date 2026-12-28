@@ -80,8 +80,7 @@ told() { grep -c 'from: inbox_watcher' "$W/queue/inbox/karo.yaml" || true; }
     run_watcher 'cycle 7200'
     [ "$status" -eq 0 ]
     ! cleared
-    [[ "$output" == *"[CLEAR-HOLD]"*"mark=screen"* ]]
-    [ "$(told)" -eq 1 ]
+    [ "$(told)" -eq 0 ]
 }
 
 @test "clear-hold: the half-width * spinner far above the input box holds /clear" {
@@ -89,13 +88,51 @@ told() { grep -c 'from: inbox_watcher' "$W/queue/inbox/karo.yaml" || true; }
     run_watcher 'cycle 7200'
     [ "$status" -eq 0 ]
     ! cleared
-    [[ "$output" == *"mark=screen"* ]]
 }
 
 @test "clear-hold: the queued-messages hint holds /clear" {
     printf 'x\n───────────────\n❯ Press up to edit queued messages\n───────────────\n' > "$W/screen"
-    run_watcher '_ch_hold 7200 $T0 && echo "HELD $CH_MARK"'
-    [[ "$output" == *"HELD screen"* ]]
+    run_watcher 'cycle 7200'
+    [ "$status" -eq 0 ]
+    ! cleared
+}
+
+@test "clear-hold: a turn live for an hour with unread messages is told to karo once" {
+    spin() { { printf '✻ Working… (%s · ↓ 1k tokens)\n' "$1"; printf 'queued %s\n' 1 2 3 4 5 6 7 8 9 10 11 12 13 14
+              printf '───────────────\n❯ \n───────────────\n'; } > "$W/screen.$2"; }
+    spin 1s a; spin 2s b
+    cp "$W/screen.a" "$W/screen"
+    run_watcher '
+        at() { export INBOX_WATCHER_TEST_NOW=$((T0 + $1)); }
+        i=0
+        while [ "$i" -le 3660 ]; do
+            at "$i"
+            if (( i / 60 % 2 )); then cp "$W/screen.b" "$W/screen"; else cp "$W/screen.a" "$W/screen"; fi
+            cycle 300
+            if [ "$i" -eq 3540 ]; then echo "before=$(grep -c "from: inbox_watcher" "$W/queue/inbox/karo.yaml" || true)"; fi
+            i=$((i + 60))
+        done'
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"before=0"* ]]
+    [ "$(told)" -eq 1 ]
+    ! cleared
+}
+
+@test "clear-hold: a long turn that busy_guard already sees gets no second message" {
+    spin() { printf '✻ Working… (%s · ↓ 1k tokens)\n───────────────\n❯ \n───────────────\n' "$1" > "$W/screen.$2"; }
+    spin 1s a; spin 2s b
+    cp "$W/screen.a" "$W/screen"
+    run_watcher '
+        i=0
+        while [ "$i" -le 3660 ]; do
+            export INBOX_WATCHER_TEST_NOW=$((T0 + i))
+            if (( i / 60 % 2 )); then cp "$W/screen.b" "$W/screen"; else cp "$W/screen.a" "$W/screen"; fi
+            cycle 300
+            i=$((i + 60))
+        done'
+    [ "$status" -eq 0 ]
+    [[ "$output" != *"[CLEAR-HOLD]"* ]]
+    ! cleared
 }
 
 @test "clear-hold: the line of a finished turn is no spinner" {
@@ -129,6 +166,38 @@ told() { grep -c 'from: inbox_watcher' "$W/queue/inbox/karo.yaml" || true; }
 
 @test "clear-hold: the shell count in the status bar holds /clear" {
     printf 'done.\n───────────────\n❯ \n───────────────\n  ⏵⏵ bypass permissions on · 1 shell · e\n' > "$W/screen"
+    run_watcher '_ch_hold 300 $T0 && echo "HELD $CH_MARK"'
+    [[ "$output" == *"HELD shell"* ]]
+}
+
+@test "clear-hold: a monitor still running holds /clear" {
+    screen_above '✻ Cogitated for 7m 41s · done 8:01 AM · 1 monitor still running'
+    run_watcher '_ch_hold 300 $T0 && echo "HELD $CH_MARK"'
+    [[ "$output" == *"HELD shell"* ]]
+}
+
+@test "clear-hold: the turn line with no-break spaces holds /clear" {
+    screen_above $'✻\xc2\xa0Cogitated for 7m 41s · done 8:01 AM · 1\xc2\xa0shell\xc2\xa0still running'
+    run_watcher '_ch_hold 300 $T0 && echo "HELD $CH_MARK"'
+    [[ "$output" == *"HELD shell"* ]]
+}
+
+@test "clear-hold: the shell words quoted in a message are no mark" {
+    screen_above '  ⎿  log: ✻ Cogitated for 1m · done 8:01 AM · 1 shell still running' 'done.'
+    run_watcher 'cycle 517'
+    [ "$status" -eq 0 ]
+    cleared
+}
+
+@test "clear-hold: a turn line that has scrolled far above the input box is no mark" {
+    screen_above '✻ Cogitated for 1m · done 8:01 AM · 1 shell still running' a b c d e f g h
+    run_watcher 'cycle 517'
+    [ "$status" -eq 0 ]
+    cleared
+}
+
+@test "clear-hold: the monitor count in the status bar holds /clear" {
+    printf 'done.\n───────────────\n❯ \n───────────────\n  ⏵⏵ bypass permissions on · 1 monitor · e\n' > "$W/screen"
     run_watcher '_ch_hold 300 $T0 && echo "HELD $CH_MARK"'
     [[ "$output" == *"HELD shell"* ]]
 }

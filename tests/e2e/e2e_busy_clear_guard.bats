@@ -26,8 +26,6 @@ setup_file() {
     # cmd_225: 使い捨てサーバでなければ、ペインを作る前に止まる (SKIP にしない)
     e2e_require_disposable || return 1
     setup_e2e_session 2
-    mkdir -p "$E2E_QUEUE/.venv/bin"
-    ln -sf "$(command -v python3)" "$E2E_QUEUE/.venv/bin/python3"
 }
 
 teardown_file() {
@@ -36,8 +34,6 @@ teardown_file() {
 
 setup() {
     reset_queues
-    mkdir -p "$E2E_QUEUE/.venv/bin"
-    ln -sf "$(command -v python3)" "$E2E_QUEUE/.venv/bin/python3"
     sleep 2
 }
 
