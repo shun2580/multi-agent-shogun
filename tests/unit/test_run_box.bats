@@ -36,7 +36,7 @@ box() { run timeout 60 bash "$TOOL" --mem 256 --size 64 "$@"; }
     box "$P" -- sh -c 'sleep "$1" >/dev/null 2>&1 & echo started' sh "$mark"
     [ "$status" -eq 0 ]
     sleep 1
-    ! ps -eo args= | grep -qx "sleep $mark"
+    ! ps -eo args= | grep -qx "sleep $mark" || false
 }
 
 @test "over the memory limit the box closes with 137 and says so" {
