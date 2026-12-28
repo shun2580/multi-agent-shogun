@@ -1189,3 +1189,97 @@ PY
   run gc
   log_line "cmd${N}_gunshi/c" | grep -q '消す予定'
 }
+
+# ── a name added after the list, not merely a record file written after it ──
+# the ledger names the place before the list is made; $1 runs between the list and the look before the removal
+named_then() {
+  finished ashigaru1
+  printf '  note: cmd%s_ashigaru1 の写しの話\n' "$N" >>"$R/queue/shogun_to_karo.yaml"
+  shim
+  list_and_approve
+  sleep_until_next_second
+  SHIM_BEFORE="$1" run gc --apply
+  [ "$status" -eq 0 ]
+}
+
+@test "later names: an unrelated line added to a ledger that already names the place does not hold the copy" {
+  named_then "echo '  other: no name here' >>'$R/queue/shogun_to_karo.yaml'"
+  ! has "cmd${N}_ashigaru1/tree" || false
+  [ -z "$(find "$R/logs/finished_copies" -name '.plan.*')" ]
+}
+
+@test "later names: the name taken out of the ledger does not hold the copy" {
+  named_then "sed -i '/note:/d' '$R/queue/shogun_to_karo.yaml'"
+  ! has "cmd${N}_ashigaru1/tree" || false
+}
+
+@test "later names: a line naming the place added to the ledger holds the copy" {
+  named_then "echo '  more: cmd${N}_ashigaru1' >>'$R/queue/shogun_to_karo.yaml'"
+  has "cmd${N}_ashigaru1/tree"
+}
+
+@test "later names: the same line written a second time holds the copy" {
+  named_then "grep 'note:' '$R/queue/shogun_to_karo.yaml' >'$BATS_TEST_TMPDIR/l' && cat '$BATS_TEST_TMPDIR/l' >>'$R/queue/shogun_to_karo.yaml'"
+  has "cmd${N}_ashigaru1/tree"
+}
+
+@test "later names: a new record naming the place holds the copy" {
+  named_then "echo 'see cmd${N}_ashigaru1' >'$R/queue/reports/new.md'"
+  has "cmd${N}_ashigaru1/tree"
+}
+
+@test "later names: the old name removed and written again on another line holds the copy" {
+  named_then "sed -i 's/^  note: .*/  moved: cmd${N}_ashigaru1/' '$R/queue/shogun_to_karo.yaml'"
+  has "cmd${N}_ashigaru1/tree"
+}
+
+@test "later names: a missing or broken record of the list's lines holds the copy" {
+  named_then "for f in '$R'/logs/finished_copies/.plan.*.named; do echo '{broken' >\"\$f\"; done"
+  has "cmd${N}_ashigaru1/tree"
+  SHIM_BEFORE="for f in '$R'/logs/finished_copies/.plan.*.named; do mv \"\$f\" \"\$f.away\"; done" run gc --apply
+  [ "$status" -eq 0 ]
+  has "cmd${N}_ashigaru1/tree"
+  run gc --apply
+  ! has "cmd${N}_ashigaru1/tree" || false
+}
+
+@test "later names: a line written while the list is being made, after its lines were noted, holds the copy" {
+  finished ashigaru1
+  list_and_approve
+  python3 -I - "$R/scripts/finished_copies.py" "$R" "$N" <<'PY'
+import sys
+p, r, n = sys.argv[1:]
+s = open(p, encoding='utf-8').read()
+old = "    found = references()\n    copies = " if "    found = references()\n    copies = " in s else "    found = references()\n"
+assert s.count(old) == 1
+late = "    open('%s/queue/reports/mid.md', 'a').write('see cmd%s_ashigaru1\\n') if o.apply else None\n" % (r, n)
+open(p, 'w', encoding='utf-8').write(s.replace(old, late + old))
+PY
+  run gc --apply
+  [ "$status" -eq 0 ]
+  has "cmd${N}_ashigaru1/tree"
+}
+
+@test "later names: a record written after the list that cannot be read holds the copy" {
+  named_then "echo x >'$R/queue/reports/locked.md' && chmod 000 '$R/queue/reports/locked.md'"
+  has "cmd${N}_ashigaru1/tree"
+}
+
+@test "later names: a place whose name has no cmd is not compared with the noted lines, any naming line holds it" {
+  mkdir -p "$R/queue/reports"
+  echo 'cmd1 の話で dark の置き場' >"$R/queue/reports/old.md"
+  run python3 -I -B - "$R" <<'PY'
+import importlib.util, os, sys
+r = sys.argv[1]
+sys.path.insert(0, r + '/scripts')
+spec = importlib.util.spec_from_file_location('fc', r + '/scripts/finished_copies.py')
+m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+m.ROOT = m.task_gc.ROOT = r
+note = r + '/note.json'
+m.write_named(note)
+got = m.read_named(note)
+print(m.named_since(0, 'dark', got), m.named_since(0, 'cmd1', got), m.named_since(0, 'nowhere', got))
+PY
+  [ "$status" -eq 0 ]
+  [ "$output" = 'True False False' ]
+}

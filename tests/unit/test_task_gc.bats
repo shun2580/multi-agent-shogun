@@ -1062,3 +1062,92 @@ passed() { run gc waiting "$1" ${C1}; [ "$status" -eq 1 ]; }
   waits ashigaru6 sub_m
 }
 sleep_tick() { touch -d '-5 seconds' "$R"/queue/reports/gunshi_report_*.yaml; }
+
+# ── the list of leftovers in a report does not name them as evidence ──
+left_setup() {
+  P="cmd${C1}_ashigaru6"
+  mkdir -p "$W/left" "$W/proof"
+  for n in a b c d e f; do echo x >"$W/left/$n"; done
+  echo x >"$W/proof/p"
+}
+lrefs() { gc refs 2>/dev/null | tr '\0' '\n' | grep -c "^ref:$P/left/" || true; }
+rep() { printf -- "$@" >"$R/queue/reports/${RF:-gunshi_report_left.yaml}"; }
+
+@test "leftovers: every shape of heading or field drops the paths listed under it" {
+  left_setup
+  rep 'result:\n  left_behind: |\n    .work/%s/left/a\n\n    .work/%s/left/b\n  noticed: x\n' "$P" "$P"
+  [ "$(lrefs)" -eq 0 ]
+  rep 'left_behind: ".work/%s/left/a"\n' "$P"
+  [ "$(lrefs)" -eq 0 ]
+  rep 'left_behind:\n- .work/%s/left/a\n- .work/%s/left/b\n' "$P" "$P"
+  [ "$(lrefs)" -eq 0 ]
+  rep '  notes: |\n    ■ 残した物(消していない): .work/%s/left/a\n      .work/%s/left/b\n' "$P" "$P"
+  [ "$(lrefs)" -eq 0 ]
+  rep ''                                   # the earlier .yaml must not keep naming them
+  RF=gunshi_report_left.md
+  rep '## 残した物\n\n- .work/%s/left/a\n- .work/%s/left/b\n' "$P" "$P"
+  [ "$(lrefs)" -eq 0 ]
+  rep '消せずに残した物: .work/%s/left/a\n- 残した物（rm は打たない（試し））= .work/%s/left/b\n' "$P" "$P"
+  [ "$(lrefs)" -eq 0 ]
+}
+
+@test "leftovers: what follows the list, and a mention in a sentence, still names" {
+  left_setup
+  rep 'result:\n  left_behind: |\n    .work/%s/left/a\n  notes: .work/%s/left/b\n' "$P" "$P"
+  [ "$(lrefs)" -eq 1 ]
+  rep '前の報告の残した物 .work/%s/left/a が結果\n残した物の数は .work/%s/left/b に在る\n' "$P" "$P"
+  [ "$(lrefs)" -eq 2 ]
+  rep ''                                   # the earlier .yaml must not keep naming them
+  RF=gunshi_report_left.md
+  rep '- 残した物: .work/%s/left/a\n- 出力: .work/%s/left/b\n' "$P" "$P"
+  [ "$(lrefs)" -eq 1 ]
+  rep '■ 残した物\n.work/%s/left/a\n' "$P"
+  [ "$(lrefs)" -eq 1 ]
+  rep '  ■ 残した物\n    .work/%s/left/a\n  ■ 出力\n    .work/%s/left/b\n' "$P" "$P"
+  [ "$(lrefs)" -eq 1 ]
+  rep 'notes: 前の版の残した物: .work/%s/left/a\n' "$P"
+  [ "$(lrefs)" -eq 1 ]
+}
+
+@test "leftovers: a list that speaks of proof is read whole, and the same path named elsewhere stays" {
+  left_setup
+  for word in 証拠 証し 証跡 根拠 正本 evidence 消すな 消さないで 消してはいけない; do
+    rep 'left_behind: |\n  .work/%s/left/a\n  .work/%s/left/b (%s)\n' "$P" "$P" "$word"
+    [ "$(lrefs)" -eq 2 ] || { echo "dropped with: $word"; return 1; }
+  done
+  rep 'left_behind: .work/%s/left/a\nnotes: 出力 .work/%s/left/a\n' "$P" "$P"
+  [ "$(lrefs)" -eq 1 ]
+}
+
+@test "leftovers: a line of the list that speaks of a patch still names" {
+  left_setup
+  for n in patch diff interdiff; do
+    rep 'left_behind: |\n  .work/%s/left/a\n  .work/%s/left/b と x.%s\n' "$P" "$P" "$n"
+    [ "$(lrefs)" -eq 1 ] || { echo "dropped with: $n"; return 1; }
+  done
+}
+
+@test "leftovers: only reports are read this way, a task or a message still names" {
+  left_setup
+  RF=../archive/reports/ashigaru6_report_old.yaml
+  mkdir -p "$R/queue/archive/reports" "$R/queue/inbox"
+  rep 'left_behind: .work/%s/left/a\n' "$P"
+  [ "$(lrefs)" -eq 0 ]
+  printf 'left_behind: .work/%s/left/b\n' "$P" >"$R/queue/inbox/karo.yaml"
+  [ "$(lrefs)" -eq 1 ]
+  printf '残した物: .work/%s/left/c\n' "$P" >"$R/dashboard.md"
+  [ "$(lrefs)" -eq 2 ]
+}
+
+@test "leftovers: the daily look takes what only the leftover list names" {
+  P="cmd${C1}_ashigaru6"
+  mkdir -p "$W/f9/tmp/gone" "$W/f9/tmp/kept"
+  echo x >"$W/f9/tmp/gone/f"
+  echo x >"$W/f9/tmp/kept/f"
+  printf 'left_behind: |\n  .work/%s/f9/tmp/gone\nnotes: .work/%s/f9/tmp/kept\n' "$P" "$P" >"$R/queue/reports/gunshi_report_left.yaml"
+  old "$R/.work"
+  run daily
+  [ "$status" -eq 0 ]
+  [ ! -e "$W/f9/tmp/gone" ]
+  [ -f "$W/f9/tmp/kept/f" ]
+}

@@ -51,6 +51,8 @@ import concurrent.futures
 import datetime
 import glob
 import hashlib
+import collections
+import json
 import os
 import re
 import shlex
@@ -455,17 +457,61 @@ def references():
     return {os.path.join(WORK, rel) for rel in task_gc.named()}
 
 
-def named_since(at, place):
-    """at より後に書かれた記録のどれかに、置き場の名が出るか (読めぬ時も真)。"""
+def record_paths():
     for pat in task_gc.RECORDS:
         for path in glob.glob(os.path.join(glob.escape(ROOT), pat), recursive=True):
-            try:
-                if os.path.isfile(path) and os.path.getmtime(path) >= at:
-                    with open(path, encoding='utf-8', errors='replace') as f:
-                        if place in f.read():
-                            return True
-            except OSError:
-                return True
+            yield path
+
+
+def naming_lines(path, word):
+    """path の行の内 word を含む物の {行の字の指紋: 数}。"""
+    with open(path, encoding='utf-8', errors='replace') as f:
+        text = f.read()
+    if word not in text:
+        return collections.Counter()
+    return collections.Counter(hashlib.sha1(line.encode('utf-8')).hexdigest()[:16]
+                               for line in text.split('\n') if word in line)
+
+
+def write_named(path):
+    """一覧を作る時の控え: 記録ごとの cmd を含む行 (名に cmd の在る置き場を言う行はこの内に在る)。名指しを拾う前に
+    取る (後で増えた行を見落とさぬ)。読めぬ記録は控えに載せぬ (後でその記録が名を言えば増えたと読む)。"""
+    files = {}
+    for record in record_paths():
+        try:
+            if os.path.isfile(record):
+                files[os.path.relpath(record, ROOT)] = naming_lines(record, 'cmd')
+        except OSError:
+            continue
+    with open(path, 'w', encoding='utf-8') as f:
+        json.dump({'files': files}, f)
+
+
+def read_named(path):
+    """write_named の控え。無い・壊れている時は None (呼び元は残す)。"""
+    try:
+        with open(path, encoding='utf-8') as f:
+            got = json.load(f)
+        if all(isinstance(v, dict) for v in got['files'].values()):
+            return got
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        pass
+    return None
+
+
+def named_since(at, place, before):
+    """at より後に書かれた記録で、置き場の名を言う行が控え before より増えたか。行が減っただけ・名と関わりの無い行が
+    足されただけなら偽。控えが無い・記録が読めぬ時は真。名に cmd の無い置き場は控えと比べられぬ (言う行が在れば真)。"""
+    if before is None:
+        return True
+    for path in record_paths():
+        try:
+            if os.path.isfile(path) and os.path.getmtime(path) >= at:
+                old = before['files'].get(os.path.relpath(path, ROOT), {}) if 'cmd' in place else {}
+                if any(n > old.get(line, 0) for line, n in naming_lines(path, place).items()):
+                    return True
+        except OSError:
+            return True
     return False
 
 
@@ -692,8 +738,10 @@ def plan(o):
     keep = keep_list(None if o.apply else os.environ.get('FINISHED_COPIES_KEEP'))
     worktrees = registered_worktrees()
     mains = main_heads()
-    found = references()
     copies = find_copies()
+    if o.apply:
+        write_named(o.out + '.named')
+    found = references()
     t = lap('拾う', t)
     rows, sizes = [], {}
     deadline = time.time() + PLAN_BUDGET
@@ -807,7 +855,7 @@ def recheck(o):
             return r, None
         return r, judge_copy(records, path, r['rel'], r['kind'], keep, lambda: found, mains)
 
-    if named_since(float(head.get('listed_at') or 0), o.place):
+    if named_since(float(head.get('listed_at') or 0), o.place, read_named(o.plan + '.named')):
         sys.stderr.write('%s: 一覧の後に書かれた記録が置き場を名指す (次の回で見る)\n' % o.place)
         return 0
 
@@ -959,7 +1007,7 @@ def finish(o):
     if not failed and mode == 'list' and plan_del and flag() == 'on':
         send('終わった写しの片づけは一覧だけで止まった (%s)。消す予定 %d 個 %.2f GB。軍師に点検を頼め。一覧 %s sha256 %s'
              % (why, len(plan_del), freed(plan_del) / GIB, rel_log, sha_of(path)))
-    for p in (o.plan, o.plan + '.sizes', o.plan + '.refs'):
+    for p in (o.plan, o.plan + '.sizes', o.plan + '.refs', o.plan + '.named'):
         try:
             os.unlink(p)
         except OSError:

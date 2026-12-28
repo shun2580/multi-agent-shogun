@@ -545,6 +545,46 @@ def inside(rel):
     return out
 
 
+# 報告の「残した物」の見出しか欄。行の頭に在り、後が : か = か行末の物だけ (文の途中の語は見出しと見ない)
+LEFT_LABEL = re.compile(r'[ \t]*(?:(?:[-*]|#{1,6}|[0-9]+[.)])[ \t]+|[■□◆▼●【][ \t]*)*'
+                        r'(?:(?:消せずに)?残した物|残っている物|left_behind|left_by)'
+                        r'(?:[ \t]*(?:\((?:[^()\n]|\([^()\n]*\))*\)|（(?:[^（）\n]|（[^（）\n]*）)*）))?'
+                        r'】?[ \t]*(?:[:=：＝]|$)')
+PROOF_WORD = re.compile(r'証拠|証し|証跡|根拠|正本|evidence|消すな|消さないで|消してはいけない')
+PATCH_WORD = re.compile(r'\.(?:patch|diff|interdiff)(?![A-Za-z0-9_])')   # 直しの案は並べに在っても名指し
+
+
+def drop_leftovers(text):
+    """報告の「残した物」の並べを落とした字。残した物を正直に書くほど片づかなくならぬように。
+    並べは、見出しの行と、それより深い字下げの続き (見出しが箇条でなければ同じ深さの「- 」も) と空の行。
+    その中に証拠らしい語が 1 つでも在る並べは落とさない (残る側)。差の元を言う行も残す。"""
+    lines, out, i = text.split('\n'), [], 0
+    while i < len(lines):
+        head = lines[i]
+        if not LEFT_LABEL.match(head):
+            out.append(head)
+            i += 1
+            continue
+        depth = len(head) - len(head.lstrip())
+        bullet = head.lstrip().startswith(('- ', '* '))
+        end = i + 1
+        while end < len(lines):
+            line = lines[end]
+            ind = len(line) - len(line.lstrip())
+            if line.strip() and not (ind > depth or (ind == depth and not bullet and line.lstrip().startswith('- '))):
+                break
+            end += 1
+        block = lines[i:end]
+        out += block if PROOF_WORD.search('\n'.join(block)) else [x for x in block if PATCH_WORD.search(x)]
+        i = end
+    return '\n'.join(out)
+
+
+def is_report(path):
+    rel = os.path.relpath(path, ROOT)
+    return rel.startswith('queue/reports/') or (rel.startswith('queue/archive/') and 'report' in os.path.basename(rel))
+
+
 def named():
     """記録が名指す物の .work からの路。読めぬ記録が在れば例外 (呼び元は深い tmp を残す)。"""
     out, seen = set(), set()
@@ -556,6 +596,8 @@ def named():
                 continue
             with open(path, encoding='utf-8', errors='replace') as f:
                 text = f.read()
+            if is_report(path):
+                text = drop_leftovers(text)
             who = re.match(r'(%s)_report' % SEAT, os.path.basename(path))   # 相対の路は、書いた席の置き場から読む
             if os.path.dirname(path) == os.path.join(ROOT, 'queue/tasks'):
                 who = re.match(r'(%s)\.yaml\Z' % SEAT, os.path.basename(path))
