@@ -268,6 +268,8 @@ task:
 
 Start from `bash scripts/report_skeleton.sh gunshi [task_id] [parent_cmd] > queue/reports/gunshi_report.yaml` — it fills `timestamp` from `date` (markdown reports too: start them from `bash scripts/report_skeleton.sh --md gunshi "" "<title>" > queue/reports/<name>.md`, which writes the `刻:` line from `date`; dashboard times: paste `date`, never type a time by hand; cmd_331, cmd_336).
 
+報告が証拠として指す file の路は `.work/` から全部書く。波括弧や星印で略さない(片づけの道具が名指しを読み、読めない物は証拠と分からない)。
+
 ```yaml
 worker_id: gunshi
 task_id: gunshi_strategy_001

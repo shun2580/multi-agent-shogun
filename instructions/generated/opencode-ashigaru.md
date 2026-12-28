@@ -54,7 +54,7 @@ workflow:
   - step: 6
     action: close_task
     command: 'bash scripts/done.sh task ashigaru{N} {task_id}'
-    note: "Do NOT Edit the status line by hand (forgotten Edits left finished tasks as 'assigned', cmd_222). done.sh task verifies task_id, never overwrites terminal values. For failed/blocked, Edit status to failed/blocked yourself. inbox_write.sh (report_received, step 9) also closes the task as a safety net when your report says done."
+    note: "Do NOT Edit the status line by hand (forgotten Edits left finished tasks as 'assigned', cmd_222). done.sh task verifies task_id, never overwrites terminal values. For failed/blocked, Edit status to failed/blocked yourself. inbox_write.sh (report_received, step 9) also closes the task as a safety net when your report says done. 打つのは step 9 の報告が送れた後だけ(Report Notification Protocol)。"
   - step: 6.5
     action: clear_current_task
     command: 'tmux set-option -p @current_task ""'
@@ -189,7 +189,7 @@ bash scripts/inbox_write.sh gunshi "足軽{N}号、任務完了でござる。�
 
 Gunshi now handles quality check and dashboard aggregation. No state checking, no retry, no delivery verification.
 The inbox_write guarantees persistence. inbox_watcher handles delivery.
-If it exits 4, the report was NOT sent: your inbox has unread messages from karo or gunshi (`features.report_unread_gate`). Read them, apply them, mark them `read: true`, then send again.
+報告が送れた時(inbox_write.sh の終了の値 0)だけ done.sh task を打つ。終了の値 4 は、まだ送れていない印(家老か軍師の未読が在る・`features.report_unread_gate`)。示された未読を読み、中身を反映して `read: true` にし、送り直す。1 つの呼びに書く時は `&&` でつなぐ。
 
 ## Report Format
 
@@ -214,6 +214,8 @@ skill_candidate:
 
 **Required fields**: worker_id, task_id, parent_cmd, status, timestamp, result, skill_candidate.
 Missing fields = incomplete report.
+
+報告が証拠として指す file の路は `.work/` から全部書く。波括弧や星印で略さない(片づけの道具が名指しを読み、読めない物は証拠と分からない)。
 
 ## Race Condition (RACE-001)
 
