@@ -4407,6 +4407,63 @@ _bg_send_karo_unread() {
     return "$rc"
 }
 
+# ─── Working marks that hold the escalation /clear (cmd_542) ───
+# agent_is_busy() reads a Claude screen with an empty input box as idle even while a turn runs, so the unread age
+# keeps running and /clear goes out at the first cycle the key gate reads idle: at a turn end with a background shell,
+# or when queued messages push the spinner above the lines the gate looks at. While one of these marks is there the
+# escalation /clear is not sent; the coordinator is told once per seat and task.
+#   screen : a live spinner line or the queued-messages hint anywhere on the screen. No time limit (a /clear typed
+#            now would only be queued behind the running turn).
+#   recent : the screen was judged working within the last RECENT seconds
+#   shell  : the screen reports a background shell or monitor still running
+#   files  : the seat wrote under .work/*_<seat>/ or its report within the last RECENT seconds
+# recent / shell / files stop holding once the unread age reaches MAX, so a stuck seat is still reset.
+BUSYGUARD_CLEAR_HOLD_RECENT_SEC=$(_bg_posint "${BUSYGUARD_CLEAR_HOLD_RECENT_SEC:-}" 600)
+BUSYGUARD_CLEAR_HOLD_MAX_SEC=$(_bg_posint "${BUSYGUARD_CLEAR_HOLD_MAX_SEC:-}" 3600)
+WK_LAST_WORKING_TS=0   # set by busy_guard_tick (this process only; a restarted watcher starts from 0)
+CH_MARK=""
+_CH_SPINNER_RE='^(·|✢|✳|✶|✻|✽|\*)[[:space:]].*(…|\.\.\.)[[:space:]]*\([0-9]+[hms]'   # alternation: works in any locale
+_CH_QUEUED_RE='^❯[[:space:]]+Press up to edit queued messages'
+_CH_SHELL_RE='[0-9]+ (shell|monitor)s? still running|bypass permissions on · [0-9]+ (shell|monitor)'
+
+# _ch_hold <unread age> <now> — 0=hold the /clear; CH_MARK names the mark
+_ch_hold() {
+    local age="$1" now="$2" cap="" d hit=""
+    local -a places=()
+    CH_MARK=""
+    cap=$(timeout 2 tmux capture-pane -t "$PANE_TARGET" -p 2>/dev/null | sed $'s/\xc2\xa0/ /g') || cap=""
+    if grep -qE -- "$_CH_SPINNER_RE|$_CH_QUEUED_RE" <<< "$cap"; then CH_MARK=screen; return 0; fi
+    [ "$age" -lt "$BUSYGUARD_CLEAR_HOLD_MAX_SEC" ] || return 1
+    if [ "${WK_LAST_WORKING_TS:-0}" -gt 0 ] && [ "$((now - WK_LAST_WORKING_TS))" -lt "$BUSYGUARD_CLEAR_HOLD_RECENT_SEC" ]; then
+        CH_MARK=recent; return 0
+    fi
+    if grep -qE -- "$_CH_SHELL_RE" <<< "$cap"; then CH_MARK=shell; return 0; fi
+    for d in "${SCRIPT_DIR}"/.work/*_"${AGENT_ID}" "${SCRIPT_DIR}"/queue/reports/"${AGENT_ID}"_report*; do
+        if [ -e "$d" ]; then places+=("$d"); fi
+    done
+    if [ "${#places[@]}" -gt 0 ]; then
+        # file times are wall-clock times, so the limit is counted from the real clock, not from <now>
+        hit=$(timeout 5 find "${places[@]}" -maxdepth 4 -type f \
+            -newermt "@$(($(date +%s) - BUSYGUARD_CLEAR_HOLD_RECENT_SEC))" -print -quit 2>/dev/null) || true
+        if [ -n "$hit" ]; then CH_MARK=files; return 0; fi
+    fi
+    return 1
+}
+
+# _ch_notice <unread count> <unread age> — one message to karo per seat and task; a failed send is tried again
+_ch_notice() {
+    local unread="$1" age="$2" task f="${BUSYGUARD_STATE_DIR}/${AGENT_ID}.clear_hold"
+    task=$(_bg_task_id)
+    [ "$(head -n 1 "$f" 2>/dev/null)" != "$task" ] || return 0
+    if _bg_send_karo_unread "見張り役より: ${AGENT_ID} への段3の /clear を見送った(task=${task}、未読${unread}件が$((age / 60))分、働いている印=${CH_MARK})。合図だけは送る。席が固まっていると見えれば、画面を読んで(読むだけ)確かめ、clear_command を出せ。この task の知らせは1度だけ。"; then
+        mkdir -p -- "$BUSYGUARD_STATE_DIR" 2>/dev/null || true
+        printf '%s\n' "$task" > "$f" 2>/dev/null || true
+        echo "[$(date)] [CLEAR-HOLD] agent=$AGENT_ID task=$task — karo told" >&2
+    else
+        echo "[$(date)] [CLEAR-HOLD] agent=$AGENT_ID task=$task — message to karo failed; tried again next cycle" >&2
+    fi
+}
+
 # _bg_lord_recent <いま> <他方の殿への⏳の最終送信時刻> — 0=他方が repeat_notify_minutes 以内に殿へ出している(cmd_268)。
 #   殿へ ⏳ を出す2経路(①未読が残る・②連続)は、同じ止まりで同時に満ちると2通届いた。先に出した方が持ち、
 #   もう一方は出さずに自分の『最終送信』を相手の時刻へ揃える(now にすると周期がずれて後の再通知が止まり続けるため)。
@@ -4618,6 +4675,7 @@ busy_guard_tick() {
     now=$(_now_epoch)
     _resume_probe "$now"   # cmd_449 直し1: 状態を保存する前に(前の process の last_seen を読むため)
     cls=$(wk_screen_class empty)
+    if [ "$cls" = "working" ]; then WK_LAST_WORKING_TS=$now; fi   # cmd_542: mark "recent"
 
     _bg_load
     # 観測が長く途切れていた(見張り役が止まっていた等)なら、古い連続は信用せず数え直す
@@ -5363,6 +5421,13 @@ for s in data.get('specials', []):
                     # 動かさず)次の周期で見直す。長く続けば busy_guard_tick が殿へ知らせる。
                     if agent_is_busy_for_clear; then
                         echo "[$(date)] [BUSY-GUARD] ESCALATION Phase 3 withheld for $AGENT_ID (${age}s): agent working — no /clear" >&2
+                        return 0
+                    fi
+                    # cmd_542: while a working mark is there, no /clear; the plain nudge still goes (key gate applies)
+                    if _ch_hold "$age" "$now"; then
+                        echo "[$(date)] [CLEAR-HOLD] ESCALATION Phase 3 withheld for $AGENT_ID (${age}s): mark=$CH_MARK — no /clear" >&2
+                        _ch_notice "$normal_count" "$age" || true
+                        send_wakeup "$normal_count"
                         return 0
                     fi
                     echo "[$(date)] ESCALATION Phase 3: Agent $AGENT_ID unresponsive for ${age}s. Sending /clear." >&2

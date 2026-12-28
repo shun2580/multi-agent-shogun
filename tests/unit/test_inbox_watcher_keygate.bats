@@ -450,6 +450,9 @@ class_of_file() {   # class_of_file <ansi ファイル> [empty|pending] — 属�
 write_matrix_driver() {
     cat > "$WORK/matrix.sh" <<'EOF'
 export ASW_PHASE=1     # 通常 nudge を flag で抑止する設定に依らず、送信口そのものを通す
+# cmd_542: this table compares the key gate of the old and the new watcher. The working marks that hold the phase 3
+# /clear (test_inbox_watcher_clear_hold.bats) are switched off here, so that phase3-clear still reaches the gate.
+_ch_hold() { return 1; }
 flagfile="$IDLE_FLAG_DIR/shogun_idle_ashigaru9"
 reset_state() {
     NEW_CONTEXT_SENT=0; STARTUP_PROMPT_SENT=0; LAST_CLEAR_TS=0; LAST_NUDGE_TS=0; LAST_NUDGE_COUNT=""

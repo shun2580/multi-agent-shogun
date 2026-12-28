@@ -130,6 +130,9 @@ set -euo pipefail
 sleep() { command sleep 0.1; }
 agent_is_busy_check() { return "$(cat "$WORK/verdict")"; }
 wk_screen_class() { case "$(cat "$WORK/verdict")" in 0) echo working ;; 1) echo idle ;; *) echo failed ;; esac; }
+# cmd_542: the screen is stubbed above, but the fake pane keeps its working spinner. The hold of the phase 3 /clear
+# (and its message to karo) has its own tests; here it is off so that only the unread notices are counted.
+_ch_hold() { return 1; }
 NEW_CONTEXT_SENT=1
 FIRST_UNREAD_SEEN=$BASE
 for off in ${UK_OFFSETS:-0}; do
