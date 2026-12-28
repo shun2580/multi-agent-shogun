@@ -1,18 +1,45 @@
 #!/usr/bin/env python3
-"""Claude の会話の記録を D へ保管する(増えた分を足すだけ)。
+"""Claude の会話の記録を D へ保管し(増えた分を足すだけ)、写し済みで古い元を消す。
 
-打ち方: session_archive.py --dry-run | --once | --daily | --check-stale
+打ち方: session_archive.py --dry-run | --once | --daily | --check-stale | --prune | --restore-check [相対路]
   --dry-run  件数と大きさだけを出す。何も書かない(旗に依らない)。
   --once     今すぐ 1 度写す(手で打つ。旗に依らない)。
   --daily    日に 1 度の呼び。旗 config/settings.yaml の features.session_archive が on の時だけ写す
-             (off・欄なし・知らない値は何も読まず書かずに exit 0)。25 日を過ぎて写せていない物が在れば知らせる。
+             (off・欄なし・知らない値は写さない)。25 日を過ぎて写せていない物が在れば知らせる。続けて
+             features.session_prune が dry-run か on なら古い元の片づけ(下の --prune)を呼ぶ(写しが失敗した回は呼ばない)。
+             2 つの旗がどちらも off なら何も読まず書かずに exit 0。
+  --prune    古い元の片づけだけ(旗 features.session_prune に従う。off・欄なし・知らない値は何も読まず exit 0)。
+  --restore-check [相対路]  D の写しから 1 件を .work/session_restore/ の新しい dir へ戻し、中身が合うかを見る
+             (相対路が無ければ、最後に消した物。消した物が無ければ D の一覧の 1 件)。元には触れない。
   --check-stale  別の見張り(schedule-guard)の呼び。旗が on で、最後の成功から 26 時間を超えていれば知らせる。
                  何も写さない。旗が off なら「on を見た刻」を消すだけ。
 
 相手: ~/.claude/projects の下の普通の file の全部(前の回から変わった物だけを写す)。memory の dir と symlink は相手から外す。
 書き足されている途中の file は、開いた時の大きさまでを 1 つの版として写す(先頭がそのままなら写せたと数え、
 次の回に増えた版をもう 1 度写す)。中ほどが書き換わった・縮んだ file は、その回は数えず次の回に写す。
-元の file は読むだけ。消す・動かす・書き換える手は持たない。
+写しの手(--once・--daily の写し)は、元の file を読むだけ。元を消す手は下の片づけの 1 か所(prune_one)だけで、
+元を動かす・書き換える手は持たない。D の物は消さない・片づけは D を読むだけ。
+
+古い元の片づけ(cmd_541・殿の決め 2026-12-28・D002 の例外。旗 features.session_prune = off | dry-run | on):
+  相手は会話の記録の .jsonl だけ(会話の dir の中のほかの file は残し、量を数えて出す)。memory の dir は
+  歩く所と消す所の 2 か所で外す。symlink・普通の file でない物・hardlink の在る物・置き場と別の disk は触らない。
+  消すのは、次の全部を満たす物だけ:
+    - 最後に変わって 14 日たった(更新の刻。消す直前にもう 1 度見る。未来の刻は残す)。同じ会話の dir の中の
+      どの file も 14 日たっている
+    - 使っている process が無い(open・cwd・命令の行の会話の id・~/.claude/sessions/<pid>.json)
+    - D の一覧に同じ路・大きさ・更新の刻が在り、D の固め物を読み直した中身の sha256、一覧の sha256、元の sha256 が同じ
+      (固め物の全体の sha256 も logs/session_prune/archives.tsv に控え、前と違えばその組では消さない)
+  初めて消す回は、消す前に道具が 1 件を D の写しから .work/session_restore/ へ実際に戻し、元と同じ事を見る
+  (合わなければ何も消さない)。
+  dry-run は一覧 logs/session_prune/list_<刻>.tsv と、その sha256 を出すだけ(消さない)。
+  on の門: 初めての消しと、1 回の量が線(これまでの回の中央の値の 3 倍と 2GiB の大きい方)を超える回は、
+  軍師の合格の記し queue/reports/session_prune_pass_*.yaml の名指す一覧の行だけを消す。記しが無ければ止めて知らせる。
+      list: logs/session_prune/list_<刻>.tsv
+      sha256: <その一覧の file の sha256>
+      qa_decision: pass
+      checked_by: gunshi
+  消した物は logs/session_prune/deleted.tsv(刻・路・大きさ・更新の刻・sha256・D の固め物と sha256)に、消す前に書く。
+  3 時から 6 時(手元の時刻)は何もしない。1 回の時間の上限(既定 600 秒)で切り、残りは次の回。
 
 保管の形(置き場 = /mnt/d/archive/claude-projects):
   sessions_<刻>[_NN].tar.zst      1 回分の固め物(元の大きさ 512MiB ごとに分ける)
@@ -41,6 +68,9 @@ D への書きと読みは 4MiB ずつ pwrite と fsync。ENOMEM・EINTR の時�
   SESSION_ARCHIVE_NTFY    殿への知らせの命令。本文が引数 1 つ(既定 bash scripts/ntfy.sh <本文>)
   SESSION_ARCHIVE_BATCH   1 組の元の大きさの上限(byte・既定 536870912)
   SESSION_ARCHIVE_TEST_FAULT  失敗の差し込み(本番では置かない)
+  SESSION_PRUNE_MAX_SEC   片づけの 1 回の時間の上限(秒・既定 600)
+  SESSION_PRUNE_LINE_FLOOR  線の下限の byte(既定 2GiB)
+  会話の登録(sessions)は、相手の根の隣の dir を読む(既定 ~/.claude/sessions の <数字>.json だけ)。
 """
 import errno
 import fcntl
@@ -50,9 +80,11 @@ import re
 import shutil
 import signal
 import stat
+import statistics
 import subprocess
 import sys
 import tarfile
+import tempfile
 import time
 from collections import namedtuple
 
@@ -67,12 +99,15 @@ RETRY_ERRNO = {errno.ENOMEM, errno.EINTR}
 FATAL_ERRNO = {errno.ENOMEM, errno.ENOSPC, errno.EMFILE, errno.ENFILE}
 WAIT_FIRST, WAIT_MAX, BLOCK_CAP_SEC = 0.5, 10.0, 300.0
 SKIP_DIRS = {"memory"}
+PRUNE_DAYS = 14                 # 最後に変わってからこの日数がたった元だけを消す(殿の決め 2026-12-28)
+QUIET_HOURS = (3, 4, 5)         # 夜の詰め直しの静けさ(3〜6 時)は何もしない
 MANIFEST_RE = re.compile(r"^(sessions_\d{8}_\d{6}(?:_\d+)?)\.manifest\.tsv$")
 SELF = os.path.realpath(__file__)
 ROOT = os.environ.get("SESSION_ARCHIVE_ROOT") or os.path.dirname(os.path.dirname(SELF))
 SRC = os.environ.get("SESSION_ARCHIVE_SRC") or os.path.expanduser("~/.claude/projects")
 DEST = os.environ.get("SESSION_ARCHIVE_DEST") or "/mnt/d/archive/claude-projects"
 STATE = os.path.join(ROOT, "logs", "session_archive")
+PSTATE = os.path.join(ROOT, "logs", "session_prune")
 
 FAULT = {"pwrite_enomem": 0, "fsync_enomem": 0, "pwrite_enospc": 0, "pread_enomem": 0, "die_after_blocks": 0,
          "corrupt": 0, "no_space": 0}
@@ -226,11 +261,12 @@ def read_blocks(path, bo):
         os.close(fd)
 
 
-def pipe_read(path):
+def pipe_read(path, tell_sha=False):
     parse_faults()
-    bo, rc = Backoff(), 0
+    bo, rc, h = Backoff(), 0, hashlib.sha256()
     try:
         for buf in read_blocks(path, bo):
+            h.update(buf)
             view = memoryview(buf)
             while view:
                 view = view[call_retry(bo, os.write, 1, view):]
@@ -238,6 +274,8 @@ def pipe_read(path):
         print("reader_exception_type=%s" % type(e).__name__, file=sys.stderr)
         rc = 1
     print("read_retries=%d" % bo.total, file=sys.stderr)
+    if tell_sha:
+        print("read_sha256=%s" % h.hexdigest(), file=sys.stderr)
     return rc
 
 
@@ -484,9 +522,12 @@ def write_archive(items, partial):
     return written, vanished, unread
 
 
-def read_back(partial):
-    """D から読んで開き、{名: (大きさ, sha256)} を返す。"""
-    rd = subprocess.Popen([sys.executable, "-I", SELF, "--pipe-read", partial], stdout=subprocess.PIPE)
+def read_back(partial, whole=None):
+    """D から読んで開き、{名: (大きさ, sha256)} を返す。whole(list)を渡すと固め物の全体の sha256 を足す。"""
+    cmd = [sys.executable, "-I", SELF, "--pipe-read", partial]
+    if whole is not None:
+        cmd.append("--sha")
+    rd = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE if whole is not None else None)
     zd = subprocess.Popen(["zstd", "-q", "-dc"], stdin=rd.stdout, stdout=subprocess.PIPE)
     rd.stdout.close()
     got, broken = {}, False
@@ -507,9 +548,16 @@ def read_back(partial):
         broken = True
     finally:
         zd.stdout.close()
-        rc_z, rc_r = zd.wait(), rd.wait()
+        rc_z = zd.wait()
+        err = rd.stderr.read() if whole is not None else b""
+        rc_r = rd.wait()
     if broken or rc_z != 0 or rc_r != 0:
         raise Failed("readback_failed")
+    if whole is not None:
+        m = re.search(rb"^read_sha256=([0-9a-f]{64})$", err, re.M)
+        if not m:
+            raise Failed("readback_failed")
+        whole.append(m.group(1).decode())
     return got
 
 
@@ -593,8 +641,10 @@ def to_lord(text):
 
 
 def tell(kind, key, karo_text, lord_text):
-    """同じ kind の同じ key は 1 度だけ。家老と殿を別々に記し、送れなかった方は次の回に送り直す。"""
+    """同じ kind の同じ key は 1 度だけ。家老と殿を別々に記し、送れなかった方は次の回に送り直す。None の宛ては送らない。"""
     for who, fn, text in (("karo", to_karo, karo_text), ("lord", to_lord, lord_text)):
+        if text is None:
+            continue
         name = "told_%s_%s" % (kind, who)
         told = load_state(name).split("\n")
         if key in told:
@@ -690,13 +740,13 @@ def check_stale():
 
 # ---- 本体 ---------------------------------------------------------------------
 
-def flag_on():
+def flag_value(name):
     path = os.environ.get("SESSION_ARCHIVE_SETTINGS") or os.path.join(ROOT, "config", "settings.yaml")
     try:
         with open(path, encoding="utf-8") as f:
             lines = f.read().splitlines()
     except (OSError, UnicodeDecodeError):
-        return False
+        return ""
     inside = False
     for line in lines:
         if re.match(r"^features:", line):
@@ -705,10 +755,19 @@ def flag_on():
         if inside and re.match(r"^[^\s#]", line):
             inside = False
         if inside:
-            m = re.match(r"^\s+session_archive:\s*(.*)$", line)
+            m = re.match(r"^\s+%s:\s*(.*)$" % re.escape(name), line)
             if m:
-                return re.sub(r"[\"'\s]", "", re.sub(r"\s*#.*$", "", m.group(1))) == "on"
-    return False
+                return re.sub(r"[\"'\s]", "", re.sub(r"\s*#.*$", "", m.group(1)))
+    return ""
+
+
+def flag_on():
+    return flag_value("session_archive") == "on"
+
+
+def prune_mode():
+    value = flag_value("session_prune")
+    return value if value in ("dry-run", "on") else "off"
 
 
 def size_line(label, items):
@@ -779,6 +838,635 @@ def archive():
         return 1, items, done, bad_files, bad_dirs
 
 
+# ---- 古い元の片づけ(features.session_prune) ------------------------------------
+
+class Cand:
+    """消すかを判じる .jsonl 1 つ。reason が空なら消す予定。"""
+
+    def __init__(self, item, conv):
+        self.item, self.conv, self.reason = item, conv, ""
+        self.sha, self.expected, self.rows, self.archive, self.whole = "", "", [], "", ""
+
+    def key(self):
+        return (self.item.rel, self.item.size, self.item.mtime_ns)
+
+
+def protected(rel):
+    """消す所の 2 つ目の守り: 路のどこかに memory の名が在る物は、相手に入っていても消さない。"""
+    return any(part.casefold() in SKIP_DIRS for part in rel.split("/"))
+
+
+def conversation(rel):
+    """同じ会話の物をまとめる鍵: (project, 会話の id)。<id>.jsonl と <id>/ の下は同じ会話。"""
+    parts = rel.split("/")
+    if len(parts) < 2:
+        return (rel,)
+    name = parts[1]
+    if len(parts) == 2 and name.endswith(".jsonl"):
+        name = name[:-len(".jsonl")]
+    return (parts[0], name)
+
+
+def age_reason(mtime_ns, now_ns):
+    if mtime_ns > now_ns:
+        return "future"
+    return "young" if now_ns - mtime_ns < PRUNE_DAYS * DAY_NS else ""
+
+
+def dest_rows():
+    """D の揃った組の一覧から {(路, 大きさ, 更新の刻): [(固め物の名, sha256), 新しい順]}。読むだけ。"""
+    bo, rows = Backoff(), {}
+    names = set(call_retry(bo, os.listdir, DEST))
+    for name in sorted(names, reverse=True):
+        m = MANIFEST_RE.match(name)
+        if not m or m.group(1) + ".tar.zst" not in names:
+            continue
+        data = b"".join(read_blocks(os.path.join(DEST, name), bo))
+        for line in data.split(b"\n"):
+            f = line.split(b"\t", 3)
+            if len(f) == 4 and re.fullmatch(rb"[0-9a-f]{64}", f[0]):
+                for key in parse_manifest(line):
+                    rows.setdefault(key, []).append((m.group(1) + ".tar.zst", f[0].decode("ascii")))
+    return rows
+
+
+# -- 使っている process --
+
+def process_holds(root):
+    """(置き場の下を開いている・居る路の集まり, 自分の持ち主の process の命令の行の字)。読み切れなければ Failed。"""
+    me, mine, prefix = os.getuid(), os.getpid(), root + "/"
+    paths, words = set(), []
+    for name in os.listdir("/proc"):
+        if not name.isdigit() or int(name) == mine:
+            continue
+        base = os.path.join("/proc", name)
+        for attempt in range(5):
+            try:
+                if os.stat(base).st_uid != me:
+                    break
+                targets = [os.readlink(os.path.join(base, "cwd"))]
+                for fd in os.listdir(os.path.join(base, "fd")):
+                    try:
+                        targets.append(os.readlink(os.path.join(base, "fd", fd)))
+                    except FileNotFoundError:
+                        pass    # 見ている間に閉じた
+                with open(os.path.join(base, "cmdline"), "rb") as f:
+                    words.append(f.read().decode("utf-8", "surrogateescape"))
+                paths.update(t for t in targets if t.startswith(prefix))
+                break
+            except OSError:
+                if gone(base):
+                    break
+                if attempt == 4:
+                    raise Failed("proc_unreadable")
+                time.sleep(0.2)
+    return paths, words
+
+
+def gone(base):
+    try:
+        with open(os.path.join(base, "stat"), encoding="utf-8", errors="replace") as f:
+            return f.read().rsplit(")", 1)[1].split()[0] in ("Z", "X")
+    except FileNotFoundError:
+        return True
+    except (OSError, IndexError):
+        return False
+
+
+def session_registry(root):
+    """生きている process の会話の登録(<相手の根の隣>/sessions/<pid>.json)の字。ほかの名の file は開かない。"""
+    top, texts = os.path.join(os.path.dirname(root), "sessions"), []
+    try:
+        names = os.listdir(top)
+    except FileNotFoundError:
+        return texts
+    except OSError:
+        raise Failed("sessions_unreadable")
+    for name in names:
+        m = re.fullmatch(r"(\d+)\.json", name)
+        if not m or not os.path.exists("/proc/" + m.group(1)):
+            continue
+        try:
+            with open(os.path.join(top, name), "rb") as f:
+                texts.append(f.read(1 << 20).decode("utf-8", "surrogateescape"))
+        except FileNotFoundError:
+            continue
+        except OSError:
+            raise Failed("sessions_unreadable")
+    return texts
+
+
+class Holds:
+    def __init__(self, root):
+        self.root, self.at = root, None
+
+    def in_use(self, conv, fresh=0):
+        """fresh 秒より古い調べは使わない。消す直前は 0(毎回調べ直す)。"""
+        if self.at is None or time.monotonic() - self.at >= fresh:
+            self.paths, self.words = process_holds(self.root)
+            self.registry = session_registry(self.root)
+            self.at = time.monotonic()
+        base = os.path.join(self.root, *conv)
+        if any(p == base or p == base + ".jsonl" or p.startswith((base + "/", base + ".jsonl (")) for p in self.paths):
+            return True
+        sid = conv[-1]
+        if any(sid in t for t in self.registry):
+            return True
+        # 短い名は別の命令の行にたまたま入るので、会話の id らしい長さの時だけ命令の行を見る
+        return len(sid) >= 16 and any(sid in w for w in self.words)
+
+
+# -- 消す直前の確かめ --
+
+def open_parent(rootfd, rel):
+    """相手の根から 1 段ずつ、symlink を辿らず、同じ disk の中だけを下る。返り = (親の fd, 名)。"""
+    parts = rel.split("/")
+    if not rel or rel.startswith("/") or any(p in ("", ".", "..") for p in parts):
+        raise OSError(errno.EINVAL, "bad path")
+    dev, fd = os.fstat(rootfd).st_dev, os.dup(rootfd)
+    try:
+        for part in parts[:-1]:
+            nxt = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+            os.close(fd)
+            fd = nxt
+            if os.fstat(fd).st_dev != dev:
+                raise OSError(errno.EXDEV, "other device")
+    except OSError:
+        os.close(fd)
+        raise
+    return fd, parts[-1]
+
+
+def still_same(st, item, dev, now_ns):
+    """今の stat が、判じた時の物のままで、今も消してよい形か。返り = 残す訳(良ければ "")。"""
+    if not stat.S_ISREG(st.st_mode):
+        return "not_regular"
+    if st.st_dev != dev:
+        return "other_device"
+    if st.st_nlink != 1:
+        return "hardlink"
+    if st.st_size != item.size or st.st_mtime_ns != item.mtime_ns:
+        return "changed"
+    return age_reason(st.st_mtime_ns, now_ns)
+
+
+def conversation_recent(root, conv, now_ns):
+    """消す直前にもう 1 度: 同じ会話のどれかの file が新しい(か未来の刻)か。読めなければ真。"""
+    if len(conv) < 2:
+        return False
+    base = os.path.join(root, *conv)
+
+    def broken(e):
+        if e.errno != errno.ENOENT:
+            raise e
+
+    try:
+        found = [base + ".jsonl"]
+        for top, _, files in os.walk(base, followlinks=False, onerror=broken):
+            found += [os.path.join(top, n) for n in files]
+        for path in found:
+            try:
+                st = os.lstat(path)
+            except FileNotFoundError:
+                continue
+            if stat.S_ISREG(st.st_mode) and age_reason(st.st_mtime_ns, now_ns):
+                return True
+    except OSError:
+        return True
+    return False
+
+
+def prune_one(rootfd, root, cand, holds, remove, record):
+    """消す直前の全部の確かめ。通れば、remove の時だけ記してから消す。返り = 残す訳(良ければ "")。"""
+    item, now_ns = cand.item, time.time_ns()
+    if protected(item.rel):
+        return "memory"
+    if not item.rel.endswith(".jsonl"):
+        return "not_jsonl"
+    try:
+        pfd, name = open_parent(rootfd, item.rel)
+    except OSError as e:
+        return "vanished" if e.errno == errno.ENOENT else "outside"
+    try:
+        dev = os.fstat(rootfd).st_dev
+        why = still_same(os.stat(name, dir_fd=pfd, follow_symlinks=False), item, dev, now_ns)
+        if why:
+            return why
+        fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=pfd)
+        h = hashlib.sha256()
+        with os.fdopen(fd, "rb") as f:
+            for chunk in iter(lambda: f.read(CHUNK), b""):
+                h.update(chunk)
+        cand.sha = h.hexdigest()
+        if cand.sha != cand.expected:
+            return "source_differs"
+        if conversation_recent(root, cand.conv, now_ns):
+            return "conversation_young"
+        if holds.in_use(cand.conv):
+            return "in_use"
+        # 読んでいる間と調べている間に変わっていないか、消す直前にもう 1 度
+        why = still_same(os.stat(name, dir_fd=pfd, follow_symlinks=False), item, dev, time.time_ns())
+        if why:
+            return why
+        if remove:
+            try:
+                record("remove", cand)     # 消す前に書く。書けなければ回の全部を失敗にし、消さない
+            except OSError:
+                raise Failed("record_failed")
+            try:
+                os.unlink(name, dir_fd=pfd)
+            except OSError:
+                record("failed", cand)
+                return "unlink_failed"
+        return ""
+    except FileNotFoundError:
+        return "vanished"
+    except OSError as e:
+        if not only_this_one(e):
+            raise
+        return "unreadable"
+    finally:
+        os.close(pfd)
+
+
+# -- 記録と門 --
+
+def append_line(name, fields):
+    data = ("\t".join(str(f) for f in fields) + "\n").encode("utf-8", "surrogateescape")
+    fd = os.open(os.path.join(PSTATE, name), os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+    try:
+        while data:
+            data = data[os.write(fd, data):]
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def state_lines(name):
+    try:
+        with open(os.path.join(PSTATE, name), "rb") as f:
+            data = f.read()
+    except FileNotFoundError:
+        return []
+    return [line.split("\t") for line in data.decode("utf-8", "surrogateescape").split("\n") if line]
+
+
+def record_deleted(status, cand):
+    append_line("deleted.tsv", (time.strftime("%Y-%m-%dT%H:%M:%S"), status, cand.item.rel, cand.item.size,
+                                cand.item.mtime_ns, cand.sha, cand.archive, cand.whole))
+
+
+def amount_line():
+    """1 回の量の線。runs.tsv の ふつうの回(normal)の直近 7 回の中央の値の 3 倍と、下限の大きい方。"""
+    floor = int(os.environ.get("SESSION_PRUNE_LINE_FLOOR") or 2 * GIB)
+    samples = [int(c[3]) for c in state_lines("runs.tsv") if len(c) == 4 and c[1] == "normal" and c[3].isdigit()][-7:]
+    return max(floor, 3 * int(statistics.median(samples))) if samples else floor
+
+
+def sha_of_file(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(CHUNK), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def yaml_field(text, key):
+    m = re.search(r"^%s:[ \t]*(.*?)[ \t]*(?:[ \t]#.*)?$" % key, text, re.M)
+    return m.group(1).strip("\"'") if m else ""
+
+
+def find_pass():
+    """使っていない合格の記しのいちばん新しい物 → (記しの sha256, {(路, 大きさ, 更新の刻): sha256})。無ければ None。"""
+    top = os.path.join(ROOT, "queue", "reports")
+    used = {c[0] for c in state_lines("used_pass.tsv")}
+    try:
+        names = [n for n in os.listdir(top) if n.startswith("session_prune_pass") and n.endswith(".yaml")]
+    except OSError:
+        return None
+    paths = [os.path.join(top, n) for n in names]
+    for path in sorted(paths, key=os.path.getmtime, reverse=True):
+        try:
+            with open(path, "rb") as f:
+                raw = f.read()
+            text = raw.decode("utf-8")
+            mark = hashlib.sha256(raw).hexdigest()
+            if mark in used or yaml_field(text, "qa_decision") != "pass" or yaml_field(text, "checked_by") != "gunshi":
+                continue
+            listed = os.path.realpath(os.path.join(ROOT, yaml_field(text, "list")))
+            if os.path.dirname(listed) != os.path.realpath(PSTATE) or sha_of_file(listed) != yaml_field(text, "sha256"):
+                continue
+            rows = {}
+            with open(listed, "rb") as f:
+                for line in f.read().decode("utf-8", "surrogateescape").split("\n"):
+                    c = line.split("\t")
+                    if len(c) == 8 and c[0] == "消す予定":
+                        rows[(c[2], int(c[3]), int(c[5]))] = c[6]
+        except (OSError, UnicodeError, ValueError):
+            continue
+        if rows:
+            return mark, rows
+    return None
+
+
+def write_list(cands, mode, hold):
+    """一覧を新しい名で書く。返り = (相対の路, sha256)。"""
+    base = "list_" + time.strftime("%Y%m%d_%H%M%S")
+    out = ["# session_prune mode=%s at=%s days=%d hold=%s" % (mode, stamp(), PRUNE_DAYS, hold or "no"),
+           "# 判じ\t訳\t路\t大きさ\t更新の刻\t更新の刻(ns)\tsha256\tD の固め物"]
+    for c in cands:
+        out.append("\t".join((
+            "残す" if c.reason else "消す予定",
+            c.reason or "D の写しと元が同じ・%d 日より古い" % PRUNE_DAYS,
+            c.item.rel.replace("\t", " ").replace("\n", " ").replace("\r", " "), str(c.item.size),
+            time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(c.item.mtime_ns // 10 ** 9)), str(c.item.mtime_ns),
+            c.sha or "-", c.archive or "-")))
+    data = ("\n".join(out) + "\n").encode("utf-8", "surrogateescape")
+    for n in range(1, 100):
+        name = "%s%s.tsv" % (base, "" if n == 1 else "_%d" % n)
+        try:
+            fd = os.open(os.path.join(PSTATE, name), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        except FileExistsError:
+            continue
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+        return os.path.join("logs", "session_prune", name), hashlib.sha256(data).hexdigest()
+    raise Failed("name_exists")
+
+
+def alert_prune_failed(reason):
+    tell("prune_failed", "%s %s" % (time.strftime("%Y-%m-%d"), reason),
+         "会話の記録の古い元の片づけに失敗しました(訳: %s・%s)。確かめられない物は消していません。" % (reason, stamp()),
+         "会話の記録の古い元の片づけに失敗しました。確かめられない物は消していません。陣が原因を調べます。")
+
+
+def alert_prune_damaged(count):
+    tell("prune_damaged", time.strftime("%Y-%m-%d"),
+         "会話の記録の片づけ: D の写しが読めないか元と違う物が %d 件あり、消さずに残しました(%s)。"
+         "logs/session_prune/ の一覧の訳(d_unreadable・d_differs・archive_changed)を見てください。" % (count, stamp()),
+         "会話の記録の D ドライブの写しの %d 件が、読めないか元と違います。元の記録は消さずに残しました。陣が原因を調べます。"
+         % count)
+
+
+def alert_prune_held(hold, files, size, listed, digest):
+    why = "初めての消し" if hold == "need_pass" else "1 回の量がいつもより多い"
+    tell("prune_held", "%s %s" % (time.strftime("%Y-%m-%d"), hold),
+         "会話の記録の片づけを止めました(訳: %s)。消す予定 %d 件・%.2fMB。一覧 %s(sha256 %s)を軍師に点検させ、"
+         "queue/reports/session_prune_pass_<名>.yaml を置くと次の回に消します。" % (why, files, size / 1024 ** 2,
+                                                                       listed, digest),
+         # 初めての止めは決めた手順なので家老だけ。量の異常は殿へも
+         None if hold == "need_pass" else
+         "会話の記録の古い元の片づけは、まだ何も消さずに止めています(訳: %s・%d 件・%.2fMB)。軍師が一覧を点検します。"
+         % (why, files, size / 1024 ** 2))
+
+
+# -- 本体 --
+
+def verify_archive(name, known):
+    """固め物を D から読み直す。返り = (残す訳, {名: (大きさ, sha256)}, 全体の sha256)。"""
+    whole = []
+    try:
+        got = read_back(os.path.join(DEST, name), whole)
+    except Failed as e:
+        if str(e) == "terminated":
+            raise
+        return "d_unreadable", {}, ""
+    except (OSError, TimeoutError):
+        return "d_unreadable", {}, ""
+    finally:
+        # 読み返しの途中の停止の合図は read_back の中で飲まれ得るので、ここで見直して打ち切る
+        if signal.getsignal(signal.SIGTERM) == signal.SIG_IGN:
+            raise Failed("terminated")
+    if known.get(name, whole[0]) != whole[0]:
+        return "archive_changed", {}, whole[0]
+    if name not in known:
+        known[name] = whole[0]
+        append_line("archives.tsv", (name, whole[0], os.path.getsize(os.path.join(DEST, name)), stamp()))
+    return "", got, whole[0]
+
+
+def prune(mode):
+    """返り = 終了コード。mode は dry-run か on。"""
+    t0 = time.monotonic()
+    if time.localtime().tm_hour in QUIET_HOURS:
+        print("prune result=skipped reason=quiet_hours at=%s" % stamp())
+        return 0
+    deadline = t0 + float(os.environ.get("SESSION_PRUNE_MAX_SEC") or 600)
+    try:
+        if not mount_ok() or not os.path.isdir(DEST):
+            raise Failed("dest_not_mounted")
+        os.makedirs(PSTATE, exist_ok=True)
+        root = os.path.realpath(SRC)
+        items, _, _ = scan()
+        rows = dest_rows()
+        holds = Holds(root)
+        now_ns = time.time_ns()
+
+        newest, other = {}, []
+        for it in items:
+            conv = conversation(it.rel)
+            # 未来の刻は、どの刻より新しいと数える
+            newest[conv] = max(newest.get(conv, 0), it.mtime_ns)
+            if not it.rel.endswith(".jsonl"):
+                other.append(it)
+        cands, young = [], 0
+        for it in items:
+            if not it.rel.endswith(".jsonl") or protected(it.rel):
+                continue
+            own = age_reason(it.mtime_ns, now_ns)
+            if own == "young":
+                young += 1
+                continue
+            c = Cand(it, conversation(it.rel))
+            c.rows = rows.get(c.key(), [])
+            if own:
+                c.reason = own
+            elif len(c.conv) > 1 and age_reason(newest[c.conv], now_ns):
+                c.reason = "conversation_young"
+            elif holds.in_use(c.conv, fresh=60):
+                c.reason = "in_use"
+            elif not c.rows:
+                c.reason = "not_in_d"
+            cands.append(c)
+
+        planned = [c for c in cands if not c.reason]
+        planned_bytes = sum(c.item.size for c in planned)
+        first = not os.path.exists(os.path.join(PSTATE, "first_done"))
+        hold = ""
+        if planned and first:
+            hold = "need_pass"
+        elif planned and planned_bytes > amount_line():
+            hold = "too_large"
+        passed = find_pass() if hold and mode == "on" else None
+        if passed and not any(c.key() in passed[1] for c in planned):
+            passed = None       # 今の予定に 1 行も当たらない古い記しは、無いのと同じ(止めて知らせる)
+        held = bool(hold) and mode == "on" and passed is None
+        if passed:
+            for c in planned:
+                if c.key() not in passed[1]:
+                    c.reason = "not_in_pass"
+
+        known = {c[0]: c[1] for c in state_lines("archives.tsv") if len(c) == 4}
+        remove = mode == "on" and not held
+        if remove and first:
+            # 許しの条件: 初めて消す前に、D の写しから 1 件を実際に戻し、元と中身が同じ事を確かめる
+            sample = next((c for c in planned if not c.reason), None)
+            if sample:
+                ok, said, out = restore_one(rows, sample.key(), None)
+                print("prune restore_check=%s source=%s restored_dir=%s" % ("ok" if ok else "failed",
+                                                                          said["source"], out))
+                if not ok or said["source"] != "same":
+                    raise Failed("restore_check_failed")
+        deleted, deleted_bytes, cut = 0, 0, False
+        rootfd = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            todo, level = [c for c in cands if not c.reason], 0
+            while todo:
+                groups, rest = {}, []
+                for c in todo:
+                    if level < len(c.rows):
+                        groups.setdefault(c.rows[level][0], []).append(c)
+                for name in sorted(groups, reverse=True):
+                    if time.monotonic() > deadline:
+                        cut = True
+                        for c in groups[name]:
+                            c.reason = "time_limit"
+                        continue
+                    why, got, whole = verify_archive(name, known)
+                    for c in groups[name]:
+                        digest = c.rows[level][1]
+                        bad = why or ("" if got.get(c.item.rel) == (c.item.size, digest) else "d_differs")
+                        if bad:
+                            c.reason = bad
+                            if level + 1 < len(c.rows):
+                                rest.append(c)     # 同じ版が別の組にも在れば、そちらで確かめる
+                            continue
+                        c.reason, c.archive, c.whole, c.expected = "", name, whole, digest
+                        if passed and passed[1][c.key()] != digest:
+                            c.reason = "not_in_pass"
+                        elif time.monotonic() > deadline:
+                            cut, c.reason = True, "time_limit"
+                        else:
+                            c.reason = prune_one(rootfd, root, c, holds, remove, record_deleted)
+                            if not c.reason and remove:
+                                deleted += 1
+                                deleted_bytes += c.item.size
+                todo, level = rest, level + 1
+        finally:
+            os.close(rootfd)
+            if remove and deleted:
+                append_line("runs.tsv", (stamp(), "passed" if passed else "normal", deleted, deleted_bytes))
+
+        # 初めの回と記しの回は、時間で切れずに 1 件でも消せた時に「済んだ」とする(切れた時は次の回も同じ記し)
+        if remove and deleted and not cut:
+            if passed:
+                append_line("used_pass.tsv", (passed[0], stamp()))
+            if first:
+                append_line("first_done", (stamp(), passed[0]))
+
+        damaged = sum(c.reason in ("d_unreadable", "d_differs", "archive_changed") for c in cands)
+        listed, digest = write_list(cands, mode, hold)
+        final = [c for c in cands if not c.reason]
+        kept = {}
+        for c in cands:
+            if c.reason:
+                kept[c.reason] = kept.get(c.reason, 0) + 1
+        old_other = [i for i in other if not age_reason(i.mtime_ns, now_ns)]
+        print("prune result=%s mode=%s at=%s planned_files=%d planned_bytes=%d deleted_files=%d deleted_bytes=%d "
+              "young_files=%d %s %s time_cut=%s elapsed_s=%.1f"
+              % ("held" if held else "ok", mode, stamp(), 0 if remove else len(final),
+                 0 if remove else sum(c.item.size for c in final), deleted, deleted_bytes, young,
+                 size_line("other", other), size_line("other_old", old_other),
+                 "yes" if cut else "no", time.monotonic() - t0))
+        print("prune hold=%s %s" % (hold or "no", " ".join("kept_%s=%d" % kv for kv in sorted(kept.items()))))
+        print("prune list=%s list_sha256=%s" % (listed, digest))
+        if damaged:
+            alert_prune_damaged(damaged)
+        if held:
+            alert_prune_held(hold, len(final), sum(c.item.size for c in final), listed, digest)
+        return 0
+    except Exception as e:      # 想定外の誤りも片づけの失敗として知らせる(写しの失敗の知らせにしない)
+        reason = str(e) if isinstance(e, Failed) else type(e).__name__
+        print("prune result=failed reason=%s at=%s" % (reason, stamp()))
+        alert_prune_failed(reason)
+        return 1
+
+
+# -- 戻して確かめる --
+
+def restore_one(rows, key, record):
+    """D の写しから 1 版を .work の下の新しい dir へ戻し、一覧・元・消した記録と照らす。元には触れない。
+    返り = (合ったか, {manifest・source・deleted_record の判じ}, 戻した dir)。"""
+    name, digest = rows[key][0]
+    parts = key[0].split("/")
+    if key[0].startswith("/") or any(p in ("", ".", "..") for p in parts):
+        raise Failed("bad_path")
+    top = os.path.join(ROOT, ".work", "session_restore")
+    os.makedirs(top, exist_ok=True)
+    out = tempfile.mkdtemp(prefix=time.strftime("%Y%m%d_%H%M%S_"), dir=top)
+    target = os.path.join(out, *parts)
+    os.makedirs(os.path.dirname(target), exist_ok=True)
+    rd = subprocess.Popen([sys.executable, "-I", SELF, "--pipe-read", os.path.join(DEST, name)],
+                          stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    zd = subprocess.Popen(["zstd", "-q", "-dc"], stdin=rd.stdout, stdout=subprocess.PIPE)
+    rd.stdout.close()
+    found = ""
+    try:
+        with tarfile.open(fileobj=zd.stdout, mode="r|") as tar:
+            for m in tar:
+                if m.name != key[0] or not m.isreg() or found:
+                    continue
+                f, h = tar.extractfile(m), hashlib.sha256()
+                with open(target, "xb") as w:
+                    for chunk in iter(lambda: f.read(CHUNK), b""):
+                        h.update(chunk)
+                        w.write(chunk)
+                os.utime(target, ns=(key[2], key[2]))
+                found = h.hexdigest()
+        while zd.stdout.read(CHUNK):
+            pass
+    except (tarfile.TarError, OSError):
+        found = ""
+    finally:
+        zd.stdout.close()
+        rc = (zd.wait(), rd.wait())
+    source = "absent"
+    try:
+        st = os.lstat(os.path.join(SRC, *parts))
+        if stat.S_ISREG(st.st_mode) and (st.st_size, st.st_mtime_ns) == (key[1], key[2]):
+            source = "same" if sha_of_file(os.path.join(SRC, *parts)) == found else "differs"
+        else:
+            source = "changed"
+    except FileNotFoundError:
+        pass
+    recorded = "none" if not record else ("same" if record[5] == found else "differs")
+    ok = rc == (0, 0) and bool(found) and found == digest and "differs" not in (source, recorded)
+    said = {"manifest": "same" if found == digest else "differs", "source": source, "deleted_record": recorded}
+    return ok, said, out
+
+
+def restore_check(rel):
+    """--restore-check。路が無ければ、最後に消した物(無ければ D の一覧の新しい組の 1 件)。"""
+    if not mount_ok() or not os.path.isdir(DEST):
+        print("restore result=failed reason=dest_not_mounted")
+        return 1
+    rows = dest_rows()
+    gone_rows = [c for c in state_lines("deleted.tsv") if len(c) == 8 and c[1] == "remove"]
+    if rel is None and gone_rows:
+        rel = gone_rows[-1][2]
+    record = next((c for c in reversed(gone_rows) if c[2] == rel), None)
+    keys = sorted((k for k in rows if rel is None or k[0] == rel), key=lambda k: (rows[k][0][0], k))
+    if record:
+        keys = [k for k in keys if (str(k[1]), str(k[2])) == (record[3], record[4])]
+    if not keys:
+        print("restore result=failed reason=not_in_d")
+        return 1
+    ok, said, out = restore_one(rows, keys[-1], record)
+    print("restore result=%s at=%s manifest=%s source=%s deleted_record=%s restored_dir=%s"
+          % ("ok" if ok else "failed", stamp(), said["manifest"], said["source"], said["deleted_record"], out))
+    return 0 if ok else 1
+
+
 def on_term(signum, frame):
     """時間切れ(timeout)や停止で切られた時も、失敗として知らせてから終わる。"""
     signal.signal(signal.SIGTERM, signal.SIG_IGN)
@@ -788,16 +1476,20 @@ def on_term(signum, frame):
 def main(argv):
     if argv[:1] == ["--pipe-write"] and len(argv) == 2:
         return pipe_write(argv[1])
-    if argv[:1] == ["--pipe-read"] and len(argv) == 2:
-        return pipe_read(argv[1])
+    if argv[:1] == ["--pipe-read"] and len(argv) in (2, 3):
+        return pipe_read(argv[1], argv[2:] == ["--sha"])
     if argv == ["--check-stale"]:
         os.umask(0o077)
         return check_stale()
-    if argv not in (["--dry-run"], ["--once"], ["--daily"]):
-        sys.stderr.write("Usage: session_archive.py --dry-run | --once | --daily | --check-stale\n")
+    restoring = argv[:1] == ["--restore-check"] and len(argv) <= 2
+    if argv not in (["--dry-run"], ["--once"], ["--daily"], ["--prune"]) and not restoring:
+        sys.stderr.write("Usage: session_archive.py --dry-run | --once | --daily | --check-stale | --prune |"
+                         " --restore-check [相対路]\n")
         return 2
     parse_faults()
-    if argv == ["--daily"] and not flag_on():
+    copying = argv == ["--once"] or (argv == ["--daily"] and flag_on())
+    mode = prune_mode() if argv in (["--daily"], ["--prune"]) else "off"
+    if argv in (["--daily"], ["--prune"]) and not copying and mode == "off":
         return 0
     os.umask(0o077)
     try:
@@ -816,14 +1508,22 @@ def main(argv):
             print("result=busy")
             return 3
         signal.signal(signal.SIGTERM, on_term)
-        rc, items, done, bad_files, bad_dirs = archive()
-        alert_old(items, done, time.time_ns())
-        alert_unreadable(bad_files, bad_dirs)
+        if restoring:
+            return restore_check(argv[1] if len(argv) == 2 else None)
+        rc = 0
+        if copying:
+            rc, items, done, bad_files, bad_dirs = archive()
+            alert_old(items, done, time.time_ns())
+            alert_unreadable(bad_files, bad_dirs)
+        if mode != "off" and rc == 0:
+            rc = prune(mode)
         return rc
     except Exception as e:  # 想定外の誤りも知らせる(traceback は file の名を含み得るので出さない)
         reason = str(e) if isinstance(e, Failed) else type(e).__name__
         print("result=failed reason=%s at=%s" % (reason, stamp()))
-        if argv != ["--dry-run"]:
+        if argv == ["--prune"]:
+            alert_prune_failed(reason)
+        elif argv != ["--dry-run"] and not restoring:
             alert_failure(reason)
         return 1
 

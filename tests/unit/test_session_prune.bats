@@ -1,0 +1,653 @@
+#!/usr/bin/env bats
+# scripts/session_archive.py の古い元の片づけ(--prune・--restore-check)の試験。作り物の置き場だけを使う
+# (本物の会話の記録と D には触れない)。一時の物は BATS_TEST_TMPDIR の中だけ。
+
+REPO="$(cd "$BATS_TEST_DIRNAME/../.." && pwd)"
+SCRIPT="${SESSION_ARCHIVE_UNDER_TEST:-$REPO/scripts/session_archive.py}"
+
+# 会話の id の形の名(命令の行の id の照らしは 16 字以上の名だけを見る)
+A=11111111-aaaa-4bbb-8ccc-000000000001
+B=22222222-aaaa-4bbb-8ccc-000000000002
+C=33333333-aaaa-4bbb-8ccc-000000000003
+
+setup() {
+    T="$BATS_TEST_TMPDIR"
+    export SESSION_ARCHIVE_ROOT="$T/root" SESSION_ARCHIVE_SRC="$T/src" SESSION_ARCHIVE_DEST="$T/dest" \
+        SESSION_ARCHIVE_NOTIFY="$T/notify" SESSION_ARCHIVE_NTFY="$T/ntfy"
+    unset SESSION_ARCHIVE_SETTINGS SESSION_ARCHIVE_MOUNT SESSION_ARCHIVE_BATCH SESSION_ARCHIVE_TEST_FAULT \
+        SESSION_PRUNE_MAX_SEC SESSION_PRUNE_LINE_FLOOR
+    at_hour 12
+    mkdir -p "$T/root/config" "$T/root/queue/reports" "$T/src/proj-a/memory" "$T/src/proj-b"
+    printf '#!/usr/bin/env bash\necho "$1" >> "%s/notices"\n' "$T" > "$T/notify"
+    printf '#!/usr/bin/env bash\necho "$1" >> "%s/lord"\n' "$T" > "$T/ntfy"
+    chmod +x "$T/notify" "$T/ntfy"
+    : > "$T/notices"
+    : > "$T/lord"
+    mk "proj-a/$A.jsonl" "old conversation a" 30
+    mk "proj-a/$A/subagents/agent-1.jsonl" "old subagent" 30
+    mk "proj-a/$A/tool-results/r.txt" "tool result" 30
+    mk "proj-b/$B.jsonl" "old conversation b" 20
+    mk "proj-b/$C.jsonl" "fresh conversation" 1
+    mk proj-a/memory/note.md "secret-memory" 60
+    mk proj-a/memory/trap.jsonl "memory jsonl" 60
+    flags on on
+}
+
+# 手元の時刻を <時> にする(3〜6 時は片づけが何もしないので、打つ刻に依らないようにする)
+at_hour() {
+    local off=$(($1 - 10#$(date -u +%H)))
+    export TZ="XXX$((-off))"
+}
+mk() { mkdir -p "$(dirname "$T/src/$1")"; printf '%s\n' "$2" > "$T/src/$1"; touch -d "$3 days ago" "$T/src/$1"; }
+flags() { printf 'features:\n  session_archive: %s\n  session_prune: %s\n' "$1" "$2" > "$T/root/config/settings.yaml"; }
+# 組の名は秒までなので、同じ試験の 2 度目からは 1 秒より長く空ける
+copy() { [ -z "${COPIED:-}" ] || sleep 1.1; COPIED=1; python3 "$SCRIPT" --once > /dev/null; }
+prune() { run python3 "$SCRIPT" --prune; }
+there() { [ -f "$T/src/$1" ]; }
+absent() { [ ! -e "$T/src/$1" ]; }
+all_there() {
+    there "proj-a/$A.jsonl" && there "proj-a/$A/subagents/agent-1.jsonl" && there "proj-b/$B.jsonl" &&
+        there "proj-b/$C.jsonl" && there proj-a/memory/trap.jsonl && there "proj-a/$A/tool-results/r.txt"
+}
+listfile() { echo "$T/root/$(sed -n 's/^prune list=\([^ ]*\) .*/\1/p' <<< "$output")"; }
+reason() { awk -F'\t' -v p="$1" '$3==p{print $2}' "$(listfile)"; }
+# 直前の一覧に軍師の合格の記しを置く
+pass() {
+    local l rel n="${1:-1}"
+    l="$(listfile)"
+    rel="${l#"$T/root/"}"
+    printf 'list: %s\nsha256: %s\nqa_decision: %s\nchecked_by: %s\n' "$rel" "$(sha256sum "$l" | cut -c1-64)" \
+        "${2:-pass}" "${3:-gunshi}" > "$T/root/queue/reports/session_prune_pass_$n.yaml"
+}
+# 一覧を出して合格の記しを置き、消す
+approve_and_prune() { prune; pass; sleep 1.1; prune; }
+# 初めの回は済んだ事にする(門のほかの守りの試験用)
+first_done() { mkdir -p "$T/root/logs/session_prune"; : > "$T/root/logs/session_prune/first_done"; }
+dsnap() { (cd "$T/dest" && find . -type f -print0 | sort -z | xargs -0 sha256sum); }
+archive_of_dest() { find "$T/dest" -name '*.tar.zst' | sort | head -1; }
+
+@test "旗: off・欄なし・知らない値は、何も読まず書かずに終わる(--prune と --daily)" {
+    copy
+    for v in off yes "" ; do
+        flags off "$v"
+        for door in --prune --daily; do
+            run python3 "$SCRIPT" "$door"
+            [ "$status" -eq 0 ]
+            [ -z "$output" ]
+        done
+    done
+    printf 'features:\n  session_archive: off\n' > "$T/root/config/settings.yaml"
+    prune
+    [ "$status" -eq 0 ]
+    [ -z "$output" ]
+    [ ! -e "$T/root/logs/session_prune" ]
+    all_there
+}
+
+@test "dry-run: 消さずに一覧(路・大きさ・刻・sha256・訳)と一覧の sha256 を出す。出力に名を出さない" {
+    copy
+    flags on dry-run
+    prune
+    [ "$status" -eq 0 ]
+    all_there
+    [[ "$output" == *"mode=dry-run"*"planned_files=3"*"deleted_files=0"*"young_files=1"* ]]
+    local l
+    l="$(listfile)"
+    [[ "$output" == *"list_sha256=$(sha256sum "$l" | cut -c1-64)"* ]]
+    [ "$(awk -F'\t' '$1=="消す予定"' "$l" | wc -l)" -eq 3 ]
+    [ "$(awk -F'\t' -v p="proj-b/$B.jsonl" '$3==p{print $7}' "$l")" = "$(sha256sum "$T/src/proj-b/$B.jsonl" | cut -c1-64)" ]
+    [ "$(stat -c %a "$l")" = 600 ]
+    ! grep -q -e 'proj-' -e "$A" <<< "$output"
+    [ ! -e "$T/root/logs/session_prune/deleted.tsv" ]
+}
+
+@test "初めての on: 記しが無ければ消さずに止めて知らせる。合格の記しで一覧の行だけを消し、記録を残す" {
+    copy
+    prune
+    [ "$status" -eq 0 ]
+    all_there
+    [[ "$output" == *"result=held"*"hold=need_pass"* ]]
+    [ "$(wc -l < "$T/notices")" -eq 1 ]
+    [ "$(wc -l < "$T/lord")" -eq 0 ]
+    pass
+    mk "proj-b/44444444-aaaa-4bbb-8ccc-000000000004.jsonl" "aged later" 40
+    copy
+    local sum
+    sum="$(sha256sum "$T/src/proj-b/$B.jsonl" | cut -c1-64)"
+    dsnap > "$T/dbefore"
+    sleep 1.1
+    prune
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"result=ok"*"deleted_files=3"* ]]
+    absent "proj-a/$A.jsonl"
+    absent "proj-a/$A/subagents/agent-1.jsonl"
+    absent "proj-b/$B.jsonl"
+    # 一覧の後に古くなった物は、この回は消さない
+    there "proj-b/44444444-aaaa-4bbb-8ccc-000000000004.jsonl"
+    there "proj-b/$C.jsonl"
+    there proj-a/memory/trap.jsonl
+    there proj-a/memory/note.md
+    there "proj-a/$A/tool-results/r.txt"
+    [[ "$output" == *"other_files=1 "* ]]
+    local d="$T/root/logs/session_prune/deleted.tsv"
+    [ "$(wc -l < "$d")" -eq 3 ]
+    [ "$(awk -F'\t' -v p="proj-b/$B.jsonl" '$3==p{print $2" "$6}' "$d")" = "remove $sum" ]
+    [ -f "$T/dest/$(awk -F'\t' 'NR==1{print $7}' "$d")" ]
+    [ "$(awk -F'\t' 'NR==1{print $8}' "$d")" = "$(sha256sum "$T/dest/$(awk -F'\t' 'NR==1{print $7}' "$d")" | cut -c1-64)" ]
+    dsnap > "$T/dafter"
+    cmp "$T/dbefore" "$T/dafter"
+    # 初めて消す前に、1 件を .work の下へ実際に戻して確かめた
+    [[ "$output" == *"restore_check=ok source=same"* ]]
+    [ "$(find "$T/root/.work/session_restore" -type f | wc -l)" -eq 1 ]
+    # 2 回目からは記しなしで消える
+    sleep 1.1
+    prune
+    [[ "$output" == *"deleted_files=1"* ]]
+}
+
+@test "合格でない記し・軍師でない記し・一覧が変わった記しでは消さない" {
+    copy
+    prune
+    local l
+    l="$(listfile)"
+    pass 1 fail
+    pass 2 pass karo
+    sleep 1.1
+    prune
+    [[ "$output" == *"result=held"* ]]
+    all_there
+    rm "$T/root/queue/reports/"*.yaml
+    sleep 1.1
+    prune
+    pass
+    echo "# changed" >> "$(listfile)"
+    sleep 1.1
+    prune
+    [[ "$output" == *"result=held"* ]]
+    all_there
+}
+
+@test "D の一覧に無い物・刻の違う物は消さない" {
+    copy
+    mk "proj-b/55555555-aaaa-4bbb-8ccc-000000000005.jsonl" "never archived" 40
+    touch -d "21 days ago" "$T/src/proj-b/$B.jsonl"
+    first_done
+    prune
+    [ "$status" -eq 0 ]
+    there "proj-b/55555555-aaaa-4bbb-8ccc-000000000005.jsonl"
+    there "proj-b/$B.jsonl"
+    [ "$(reason "proj-b/$B.jsonl")" = not_in_d ]
+    absent "proj-a/$A.jsonl"
+}
+
+@test "元の中身が D と違えば(大きさと刻が同じでも)消さない" {
+    copy
+    local f="$T/src/proj-b/$B.jsonl" ns
+    ns="$(stat -c %y "$f")"
+    printf 'old conversation B\n' > "$f"
+    touch -d "$ns" "$f"
+    first_done
+    prune
+    there "proj-b/$B.jsonl"
+    [ "$(reason "proj-b/$B.jsonl")" = source_differs ]
+    absent "proj-a/$A.jsonl"
+}
+
+@test "D の固め物が壊れた・読めない・一覧の sha256 と中身が違う時は消さずに知らせる" {
+    copy
+    first_done
+    local a m
+    a="$(archive_of_dest)"
+    m="${a%.tar.zst}.manifest.tsv"
+    cp "$a" "$T/keep.tar.zst"
+    cp "$m" "$T/keep.tsv"
+    printf 'broken' > "$a"
+    prune
+    [ "$status" -eq 0 ]
+    all_there
+    [ "$(reason "proj-b/$B.jsonl")" = d_unreadable ]
+    [ "$(wc -l < "$T/notices")" -eq 1 ]
+    cp "$T/keep.tar.zst" "$a"
+    sed -i "s/^[0-9a-f]\{64\}/$(printf '0%.0s' {1..64})/" "$m"
+    sleep 1.1
+    prune
+    all_there
+    [ "$(reason "proj-b/$B.jsonl")" = d_differs ]
+}
+
+@test "固め物の全体の sha256 が前の控えと違えば、その組では消さない" {
+    copy
+    first_done
+    flags on dry-run
+    prune
+    [ "$(wc -l < "$T/root/logs/session_prune/archives.tsv")" -eq 1 ]
+    local a
+    a="$(archive_of_dest)"
+    # 同じ中身を別の詰め方で固め直す(中身の照らしは合い、全体の sha256 だけが違う)
+    zstd -q -dc "$a" | zstd -q -19 -c > "$T/re.zst"
+    ! cmp -s "$T/re.zst" "$a"
+    cp "$T/re.zst" "$a"
+    flags on on
+    sleep 1.1
+    prune
+    all_there
+    [ "$(reason "proj-b/$B.jsonl")" = archive_changed ]
+}
+
+@test "D が繋がっていない・置き場が無い時は消さない" {
+    copy
+    first_done
+    export SESSION_ARCHIVE_MOUNT="$T/src"
+    prune
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"dest_not_mounted"* ]]
+    all_there
+    unset SESSION_ARCHIVE_MOUNT
+    export SESSION_ARCHIVE_DEST="$T/nowhere"
+    prune
+    [ "$status" -eq 1 ]
+    all_there
+}
+
+@test "14 日: 14 日たっていない物と未来の刻は残す。同じ会話のどれかが新しければ会話ごと残す" {
+    mk "proj-b/$B.jsonl" "thirteen days" 13
+    mk "proj-b/66666666-aaaa-4bbb-8ccc-000000000006.jsonl" "future" -3
+    mk "proj-a/$A/tool-results/r.txt" "new tool result" 2
+    copy
+    first_done
+    prune
+    all_there
+    there "proj-b/66666666-aaaa-4bbb-8ccc-000000000006.jsonl"
+    [ "$(reason "proj-a/$A.jsonl")" = conversation_young ]
+    [ "$(reason "proj-b/66666666-aaaa-4bbb-8ccc-000000000006.jsonl")" = future ]
+    [[ "$output" == *"young_files=2"* ]]
+}
+
+@test "開いている会話は消さない: open している process・命令の行の id・会話の登録" {
+    # process が持つ会話は、この試験だけの id にする(裏の process が次の試験まで残っても当たらないように)
+    local e=99999999-aaaa-4bbb-8ccc-000000000009 f=aaaaaaaa-aaaa-4bbb-8ccc-00000000000a
+    mk "proj-b/$e.jsonl" "held open" 40
+    mk "proj-b/$e/subagents/agent-2.jsonl" "held open sub" 40
+    mk "proj-b/$f.jsonl" "resumed" 40
+    copy
+    first_done
+    mkdir -p "$T/sessions"
+    sleep 8 9< "$T/src/proj-b/$e/subagents/agent-2.jsonl" 3>&- &
+    bash -c 'exec -a "claude-like --resume '"$f"'" sleep 8' 3>&- &
+    prune
+    [ "$status" -eq 0 ]
+    there "proj-b/$e.jsonl"
+    there "proj-b/$e/subagents/agent-2.jsonl"
+    there "proj-b/$f.jsonl"
+    [ "$(reason "proj-b/$e.jsonl")" = in_use ]
+    [ "$(reason "proj-b/$f.jsonl")" = in_use ]
+    absent "proj-b/$B.jsonl"
+    wait
+    sleep 1.1
+    prune
+    absent "proj-b/$e.jsonl"
+    absent "proj-b/$f.jsonl"
+    # 会話の登録: 生きている pid の <pid>.json に id が在れば残す。死んだ pid の物と .key は数えない
+    local d=77777777-aaaa-4bbb-8ccc-000000000007
+    mk "proj-b/$d.jsonl" "registered" 40
+    copy
+    printf '{"pid": %d, "sessionId": "%s"}\n' "$$" "$d" > "$T/sessions/$$.json"
+    sleep 1.1
+    prune
+    there "proj-b/$d.jsonl"
+    [ "$(reason "proj-b/$d.jsonl")" = in_use ]
+    mv "$T/sessions/$$.json" "$T/sessions/999999999.json"
+    printf '%s\n' "$d" > "$T/sessions/$$.abc.key"
+    sleep 1.1
+    prune
+    absent "proj-b/$d.jsonl"
+}
+
+@test "memory: 歩く所でも消す所でも外す(2 つを別々に見る)" {
+    run python3 - "$SCRIPT" "$T" <<'EOF'
+import importlib.util, os, sys
+spec = importlib.util.spec_from_file_location("sa", sys.argv[1]); sa = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(sa)
+assert not [i for i in sa.scan()[0] if "memory" in i.rel], "scan"
+assert sa.protected("p/memory/x.jsonl") and sa.protected("p/Memory/x.jsonl") and not sa.protected("p/s.jsonl")
+src = sys.argv[2] + "/src"
+st = os.lstat(src + "/proj-a/memory/trap.jsonl")
+c = sa.Cand(sa.Item("proj-a/memory/trap.jsonl", src + "/proj-a/memory/trap.jsonl", st.st_size, st.st_mtime_ns), ("proj-a", "memory"))
+c.expected = sa.sha_of_file(c.item.abs)
+fd = os.open(src, os.O_RDONLY)
+assert sa.prune_one(fd, src, c, sa.Holds(src), True, lambda *a: None) == "memory"
+assert os.path.exists(c.item.abs)
+print("ok")
+EOF
+    [ "$status" -eq 0 ]
+}
+
+@test "symlink・普通の file でない物・置き場の外へ解ける路・hardlink は触らない" {
+    mkdir -p "$T/outside/proj-x"
+    printf 'outside\n' > "$T/outside/proj-x/o.jsonl"
+    touch -d "40 days ago" "$T/outside/proj-x/o.jsonl"
+    ln -s "$T/outside/proj-x" "$T/src/proj-x"
+    ln -s "$T/outside/proj-x/o.jsonl" "$T/src/proj-b/link.jsonl"
+    mkfifo "$T/src/proj-b/pipe.jsonl"
+    ln "$T/src/proj-b/$B.jsonl" "$T/hard"
+    copy
+    first_done
+    prune
+    [ "$status" -eq 0 ]
+    [ -f "$T/outside/proj-x/o.jsonl" ]
+    [ -L "$T/src/proj-b/link.jsonl" ]
+    [ -p "$T/src/proj-b/pipe.jsonl" ]
+    there "proj-b/$B.jsonl"
+    [ "$(reason "proj-b/$B.jsonl")" = hardlink ]
+    absent "proj-a/$A.jsonl"
+}
+
+# <python の差し込み>: 判じ(scan)の後、消す直前に元を変える
+change_before_removal() {
+    copy
+    first_done
+    run python3 - "$SCRIPT" "$T" "$1" "proj-b/$B.jsonl" <<'EOF'
+import importlib.util, os, subprocess, sys
+spec = importlib.util.spec_from_file_location("sa", sys.argv[1]); sa = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(sa)
+T, how, rel = sys.argv[2], sys.argv[3], sys.argv[4]
+path = T + "/src/" + rel
+real = sa.verify_archive
+def later(name, known):
+    out = real(name, known)          # D の読み直しの間に元が変わる
+    if how == "touch":
+        os.utime(path)
+    elif how == "append":
+        st = os.stat(path)
+        with open(path, "a") as f:
+            f.write("more\n")
+        os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns))
+    elif how == "swap_dir":
+        os.rename(T + "/src/proj-b", T + "/moved-b")
+        os.symlink(T + "/moved-b", T + "/src/proj-b")
+    elif how == "sibling":
+        os.makedirs(path[:-len(".jsonl")])
+        open(path[:-len(".jsonl")] + "/new.txt", "w").close()
+    elif how == "open":
+        with open(path) as f:
+            subprocess.Popen(["sleep", "8"], stdin=f, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    return out
+sa.verify_archive = later
+sys.exit(sa.main(["--prune"]))
+EOF
+    [ "$status" -eq 0 ]
+}
+
+@test "消す直前に刻が新しくなった物は残す" {
+    change_before_removal touch
+    there "proj-b/$B.jsonl"
+    [ "$(reason "proj-b/$B.jsonl")" = changed ]
+    absent "proj-a/$A.jsonl"
+}
+
+@test "消す直前に書き足された物は(刻が同じでも)残す" {
+    change_before_removal append
+    there "proj-b/$B.jsonl"
+    [ "$(reason "proj-b/$B.jsonl")" = changed ]
+}
+
+@test "消す直前に親の dir が外への symlink に替わったら触らない" {
+    change_before_removal swap_dir
+    [ -f "$T/moved-b/$B.jsonl" ]
+    [ "$(reason "proj-b/$B.jsonl")" = outside ]
+}
+
+@test "消す直前に同じ会話に新しい file が出来たら残す" {
+    change_before_removal sibling
+    there "proj-b/$B.jsonl"
+    [ "$(reason "proj-b/$B.jsonl")" = conversation_young ]
+}
+
+@test "消す直前に開かれた会話は残す" {
+    change_before_removal open
+    there "proj-b/$B.jsonl"
+    [ "$(reason "proj-b/$B.jsonl")" = in_use ]
+    absent "proj-a/$A.jsonl"
+}
+
+@test "消す直前の確かめだけでも、若い刻・未来の刻・別の disk・.jsonl でない物は残す" {
+    mk "proj-b/bbbbbbbb-aaaa-4bbb-8ccc-00000000000b.jsonl" "future" -3
+    run python3 - "$SCRIPT" "$T" "proj-b/$C.jsonl" "proj-b/bbbbbbbb-aaaa-4bbb-8ccc-00000000000b.jsonl" \
+        "proj-a/$A/tool-results/r.txt" <<'EOF'
+import importlib.util, os, sys, time
+spec = importlib.util.spec_from_file_location("sa", sys.argv[1]); sa = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(sa)
+src = sys.argv[2] + "/src"
+fd = os.open(src, os.O_RDONLY)
+def one(rel):
+    st = os.lstat(src + "/" + rel)
+    c = sa.Cand(sa.Item(rel, src + "/" + rel, st.st_size, st.st_mtime_ns), sa.conversation(rel))
+    c.expected = sa.sha_of_file(c.item.abs)
+    why = sa.prune_one(fd, src, c, sa.Holds(src), True, lambda *a: None)
+    assert os.path.exists(c.item.abs), rel
+    return why, st, c.item
+assert one(sys.argv[3])[0] == "young"
+assert one(sys.argv[4])[0] == "future"
+why, st, item = one(sys.argv[5])
+assert why == "not_jsonl", why
+assert sa.still_same(st, item, st.st_dev + 1, time.time_ns()) == "other_device"
+print("ok")
+EOF
+    [ "$status" -eq 0 ]
+}
+
+@test "D の固め物の中身だけが違う(一覧と元は同じ)時は消さない" {
+    copy
+    first_done
+    local a
+    a="$(archive_of_dest)"
+    zstd -q -dc "$a" > "$T/in.tar"
+    python3 - "$T/in.tar" "$T/out.tar" "proj-b/$B.jsonl" <<'EOF'
+import io, sys, tarfile
+with tarfile.open(sys.argv[1]) as src, tarfile.open(sys.argv[2], "w", format=tarfile.PAX_FORMAT) as out:
+    for m in src:
+        data = src.extractfile(m).read()
+        if m.name == sys.argv[3]:
+            data = data.replace(b"b", b"B")
+        out.addfile(m, io.BytesIO(data))
+EOF
+    zstd -q -c "$T/out.tar" > "$a"
+    prune
+    there "proj-b/$B.jsonl"
+    [ "$(reason "proj-b/$B.jsonl")" = d_differs ]
+    absent "proj-a/$A.jsonl"
+}
+
+@test "今の予定に 1 行も当たらない古い記しは、止めて知らせる" {
+    copy
+    prune
+    pass
+    touch -d "25 days ago" "$T/src/proj-a/$A.jsonl" "$T/src/proj-a/$A/subagents/agent-1.jsonl" "$T/src/proj-b/$B.jsonl"
+    copy
+    prune
+    [[ "$output" == *"result=held"*"hold=need_pass"* ]]
+    all_there
+}
+
+@test "会話の登録か process が読み切れない時は、何も消さない" {
+    copy
+    first_done
+    mkdir -p "$T/sessions/$$.json"
+    prune
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"sessions_unreadable"* ]]
+    all_there
+    run python3 - "$SCRIPT" "$T" <<'EOF'
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("sa", sys.argv[1]); sa = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(sa)
+def denied(path, *a, **k):
+    raise PermissionError(13, "injected")
+sa.os.readlink = denied
+sa.time.sleep = lambda s: None
+try:
+    sa.process_holds(sys.argv[2] + "/src")
+except sa.Failed as e:
+    print(e)
+EOF
+    [ "$output" = proc_unreadable ]
+}
+
+@test "停止の合図: 読み返しの中で飲まれても打ち切り、何も消さずに知らせる" {
+    copy
+    first_done
+    run python3 - "$SCRIPT" <<'EOF'
+import importlib.util, signal, sys
+spec = importlib.util.spec_from_file_location("sa", sys.argv[1]); sa = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(sa)
+real = sa.read_back
+def swallowed(path, whole=None):
+    out = real(path, whole)
+    try:
+        signal.raise_signal(signal.SIGTERM)
+    except Exception:
+        pass                         # read_back の中の except と同じに飲む
+    return out
+sa.read_back = swallowed
+sys.exit(sa.main(["--prune"]))
+EOF
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"reason=terminated"* ]]
+    all_there
+    [ "$(wc -l < "$T/notices")" -eq 1 ]
+}
+
+@test "初めて消す前の戻しが合わなければ、何も消さない" {
+    copy
+    prune
+    pass
+    run python3 - "$SCRIPT" <<'EOF'
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("sa", sys.argv[1]); sa = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(sa)
+sa.restore_one = lambda rows, key, record: (False, {"manifest": "differs", "source": "differs"}, "x")
+sys.exit(sa.main(["--prune"]))
+EOF
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"reason=restore_check_failed"* ]]
+    all_there
+    [ ! -e "$T/root/logs/session_prune/first_done" ]
+}
+
+@test "記録を書けなければ消さない" {
+    copy
+    first_done
+    mkdir "$T/root/logs/session_prune/deleted.tsv"
+    prune
+    [ "$status" -eq 1 ]
+    all_there
+}
+
+@test "1 回の量が線を超える時は消さずに止めて知らせ、合格の記しで消す" {
+    copy
+    first_done
+    export SESSION_PRUNE_LINE_FLOOR=10
+    prune
+    [[ "$output" == *"result=held"*"hold=too_large"* ]]
+    all_there
+    [ "$(wc -l < "$T/notices")" -eq 1 ]
+    [ "$(wc -l < "$T/lord")" -eq 1 ]
+    pass
+    sleep 1.1
+    prune
+    [[ "$output" == *"result=ok"*"deleted_files=3"* ]]
+    [ "$(cut -f2 "$T/root/logs/session_prune/runs.tsv")" = passed ]
+    # 使った記しは 2 度使わない
+    mk "proj-b/$B.jsonl" "old conversation b" 20
+    copy
+    sleep 1.1
+    prune
+    there "proj-b/$B.jsonl"
+    [[ "$output" == *"result=held"* ]]
+}
+
+@test "線は、ふつうの回の中央の値の 3 倍と下限の大きい方" {
+    mkdir -p "$T/root/logs/session_prune"
+    printf 'x\tpassed\t1\t99999\nx\tnormal\t1\t100\nx\tnormal\t1\t200\nx\tnormal\t1\t900\n' \
+        > "$T/root/logs/session_prune/runs.tsv"
+    run env SESSION_PRUNE_LINE_FLOOR=10 python3 - "$SCRIPT" <<'EOF'
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("sa", sys.argv[1]); sa = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(sa)
+print(sa.amount_line())
+EOF
+    [ "$output" = 600 ]
+}
+
+@test "時間の上限で切った回は消さずに次の回へ回し、記しは使い切らない" {
+    copy
+    prune
+    pass
+    sleep 1.1
+    SESSION_PRUNE_MAX_SEC=-1 run python3 "$SCRIPT" --prune
+    [[ "$output" == *"time_cut=yes"*"kept_time_limit=3"* ]]
+    all_there
+    sleep 1.1
+    prune
+    [[ "$output" == *"deleted_files=3"* ]]
+}
+
+@test "3 時から 6 時は何もしない" {
+    copy
+    first_done
+    for h in 3 5; do
+        at_hour "$h"
+        prune
+        [ "$status" -eq 0 ]
+        [[ "$output" == *"reason=quiet_hours"* ]]
+        all_there
+    done
+    at_hour 6
+    prune
+    [[ "$output" == *"deleted_files=3"* ]]
+}
+
+@test "--daily: 写してから片づける。写しが失敗した回は片づけない" {
+    first_done
+    copy
+    export SESSION_ARCHIVE_TEST_FAULT="no_space=1"
+    mk "proj-b/$C.jsonl" "fresh conversation changed" 1
+    run python3 "$SCRIPT" --daily
+    [ "$status" -eq 1 ]
+    ! grep -q '^prune' <<< "$output"
+    all_there
+    unset SESSION_ARCHIVE_TEST_FAULT
+    mk "proj-b/88888888-aaaa-4bbb-8ccc-000000000008.jsonl" "old and not yet archived" 40
+    sleep 1.1
+    run python3 "$SCRIPT" --daily
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"result=ok"*"prune result=ok"*"deleted_files=4"* ]]
+}
+
+@test "戻して確かめる: 消した物を .work の下へ戻し、中身と刻が合う。元の置き場には書かない" {
+    copy
+    local sum ns
+    sum="$(sha256sum "$T/src/proj-b/$B.jsonl" | cut -c1-64)"
+    ns="$(stat -c %Y "$T/src/proj-b/$B.jsonl")"
+    approve_and_prune
+    absent "proj-b/$B.jsonl"
+    run python3 "$SCRIPT" --restore-check "proj-b/$B.jsonl"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"result=ok"*"manifest=same source=absent deleted_record=same"* ]]
+    local out="${output##*restored_dir=}"
+    [[ "$out" == "$T/root/.work/session_restore/"* ]]
+    [ "$(sha256sum "$out/proj-b/$B.jsonl" | cut -c1-64)" = "$sum" ]
+    [ "$(stat -c %Y "$out/proj-b/$B.jsonl")" = "$ns" ]
+    [ "$(find "$out" -type f | wc -l)" -eq 1 ]
+    absent "proj-b/$B.jsonl"
+    # 路を名指さなければ、最後に消した物
+    run python3 "$SCRIPT" --restore-check
+    [ "$status" -eq 0 ]
+    # 消した記録と違う中身なら失敗
+    sed -i "s/$sum/$(printf '0%.0s' {1..64})/" "$T/root/logs/session_prune/deleted.tsv"
+    run python3 "$SCRIPT" --restore-check "proj-b/$B.jsonl"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"deleted_record=differs"* ]]
+    run python3 "$SCRIPT" --restore-check "proj-b/none.jsonl"
+    [ "$status" -eq 1 ]
+}
