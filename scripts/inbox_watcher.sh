@@ -1557,6 +1557,16 @@ wk_input_box() {
     return 0
 }
 
+# _wk_cleanup_needless — 0 only when the idle cycle's clean-up C-u has nothing to clean: a Claude pane whose input box
+# is provably empty (a readable frame of one row, nothing folded above it, blank or a dim suggestion only). A C-u there
+# deletes nothing but makes the pane repaint, and a repaint every cycle keeps wsl_state.sh from ever seeing a quiet
+# pane (cmd_541). Text left in the box, an unreadable screen and other CLIs keep the key.
+_wk_cleanup_needless() {
+    [ "$(get_effective_cli_type)" = "claude" ] || return 1
+    wk_input_box >/dev/null
+    [ "$WK_BOX_CLASS" = "empty" ] && [ "$WK_BOX_ROWS" -eq 1 ] && [ "$WK_BOX_SCROLLED" -eq 0 ]
+}
+
 # ─── 状態(busy_guard の状態ファイルに同居・0 の鍵は書かぬ) ───
 #   dv_stuck   送りの止まりを記録した時刻(STALLED-TASK が時計を捨てぬ目印)
 #   dv_retry   この止まりで送り直しをした時刻(同じ止まりにつき 1 回。見張り役の再起動をまたいで重ねぬ)
@@ -5254,7 +5264,7 @@ print(c if c is not None else '')
             # Shogun: only clear input when pane is not active (Lord is away)
             if [ "$AGENT_ID" = "shogun" ] && pane_is_active; then
                 : # Lord may be typing — skip C-u
-            else
+            elif ! _wk_cleanup_needless; then
                 # cmd_231 工程B: 入力欄の打ち残し掃除の C-u も、待機中のプロンプトと言い切れるときだけ
                 wk_begin_seq "clear-input"
                 wk_send_soft C-u || true
@@ -5590,7 +5600,7 @@ for s in data.get('specials', []):
             # Shogun: only clear input when pane is not active (Lord is away)
             if [ "$AGENT_ID" = "shogun" ] && pane_is_active; then
                 : # Lord may be typing — skip C-u
-            else
+            elif ! _wk_cleanup_needless; then
                 wk_begin_seq "clear-input"
                 wk_send_soft C-u || true
             fi

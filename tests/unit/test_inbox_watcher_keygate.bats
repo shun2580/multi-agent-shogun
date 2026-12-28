@@ -553,7 +553,7 @@ IDLE_SCENES="idle fx_idle_placeholder fx_idle_suggestion_after_turn"
     grep -q "screen=confirm" "$f"
 }
 
-@test "T-KG-M3: 【直した後】新版 — 待機の画面(薄字の提案文つきの実画面の写しを含む)では従来どおり起こせる(退行なし): 全送信口が動き、Escape も届く" {
+@test "T-KG-M3: 【直した後】新版 — 待機の画面(薄字の提案文つきの実画面の写しを含む)では従来どおり起こせる(退行なし): 掃除の C-u のほかの全送信口が動き、Escape も届く" {
     local flag p scene
     for scene in $IDLE_SCENES; do
     for flag in present absent; do
@@ -564,6 +564,9 @@ IDLE_SCENES="idle fx_idle_placeholder fx_idle_suggestion_after_turn"
             echo "new / $scene / flag=$flag / $p: $n 回(Enter $(port_count "$f" "$p" enter))"
             # 通常の起こし(nudge)は、待機の目印が無い間は従来どおり『働き中』扱いで送らぬ(旧版も同じ。送らぬ側への据え置きで退行ではない)
             if [ "$p" = nudge ] && [ "$flag" = absent ]; then [ "$n" -eq 0 ]; continue; fi
+            # cmd_541: the clean-up C-u has nothing to clean in a provably empty box, so no key at all.
+            # Text left in the box still gets it (test_inbox_watcher_cleanup_key.bats).
+            if [ "$p" = clear-input ]; then [ "$n" -eq 0 ]; continue; fi
             [ "$n" -ge 1 ]
         done
         # 起こし(nudge)の中身: C-u → inbox1 → Enter
@@ -638,7 +641,7 @@ IDLE_SCENES="idle fx_idle_placeholder fx_idle_suggestion_after_turn"
     echo "(セルは『送信回数/うち Enter を含む回数』)"
 }
 
-@test "T-KG-M6: 待機の画面(薄字の提案文つきの実画面の写しを含む)では 旧版と 新版 の送信が同じ(退行なし) — 各送信口の送信回数と、偽ペインが受け取った入力列が一致" {
+@test "T-KG-M6: 待機の画面(薄字の提案文つきの実画面の写しを含む)では 旧版と 新版 の送信が、掃除の C-u のほかは同じ(退行なし) — 各送信口の送信回数と、偽ペインが受け取った入力列が一致" {
     local flag p scene
     for scene in $IDLE_SCENES; do
     for flag in present absent; do
@@ -646,6 +649,12 @@ IDLE_SCENES="idle fx_idle_placeholder fx_idle_suggestion_after_turn"
         [ -f "$fp" ] && [ -f "$fn" ]
         for p in $PORTS; do
             echo "$scene / flag=$flag / $p: old=$(port_count "$fp" "$p" total) new=$(port_count "$fn" "$p" total)"
+            # cmd_541: these two end with the idle clean-up of an empty box: the old watcher types one C-u there, the new one none
+            case "$p" in clear-input|model_switch)
+                [ "$(port_count "$fp" "$p" total)" -eq $(($(port_count "$fn" "$p" total) + 1)) ]
+                [ "$(port_count "$fp" "$p" enter)" = "$(port_count "$fn" "$p" enter)" ]
+                continue ;;
+            esac
             [ "$(port_count "$fp" "$p" total)" = "$(port_count "$fn" "$p" total)" ]
         done
         # 起動の口上の字だけは cmd_317 C1 で短くなった(T-KG-C1a〜c が見る)。口上の行を除いて入力列が同じ・口上の行数も同じ
