@@ -79,6 +79,7 @@ scripts/ntfy_listener.sh	スマホからの指示の受け口
 CLAUDE.md	全員が守る禁止の規則
 instructions/common/forbidden_actions.md	全員が守る禁止の規則
 config/released_refs.tsv	片づけで名指しの守りを外す路の一覧
+config/finished_copies_parts.tsv	部品の形の写しを外してよい路の一覧
 # the one tool that may remove a copy with git worktree remove --force
 scripts/finished_copies.py	終わった作業の写しを消す道具
 scripts/finished_copies_fix.py	写しの記録を直す道具
@@ -86,3 +87,4 @@ scripts/work_gc.sh	.work の片づけの道具
 scripts/work_gc_boot.sh	.work の片づけを呼ぶ道具
 scripts/finished_copies_nohead.py	HEAD の無い写しを判じる道具
 scripts/finished_copies_bare.py	試験の bare の写しを判じる道具
+scripts/session_archive.py	会話の記録の古い元を消す道具
