@@ -105,6 +105,7 @@ bash scripts/inbox_write.sh gunshi "足軽{N}号、任務完了でござる。�
 
 Gunshi now handles quality check and dashboard aggregation. No state checking, no retry, no delivery verification.
 The inbox_write guarantees persistence. inbox_watcher handles delivery.
+If it exits 4, the report was NOT sent: your inbox has unread messages from karo or gunshi (`features.report_unread_gate`). Read them, apply them, mark them `read: true`, then send again.
 
 ## Report Format
 

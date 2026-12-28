@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # inbox_write.sh — メールボックスへのメッセージ書き込み（排他ロック付き）
 # Usage: bash scripts/inbox_write.sh <target_agent> <content> <type> <from> [--cmd_id=X] [--task_id=Y] [--qc_result=pass|fail]
+# 終了の値: 0=送った・1=失敗・3=週の使用の門が止めた・4=未読が在るので報告を送っていない(features.report_unread_gate)
 # Example: bash scripts/inbox_write.sh karo "足軽5号、任務完了" report_received ashigaru5
 # Example (明示引数): bash scripts/inbox_write.sh karo "足軽5号、任務完了" report_received ashigaru5 --cmd_id=cmd_054 --task_id=subtask_054b2
 # Example (QC結果付き): bash scripts/inbox_write.sh karo "足軽5号QC完了" report_received gunshi --cmd_id=cmd_054 --task_id=subtask_054b2 --qc_result=pass
@@ -111,19 +112,92 @@ except Exception:
     esac
 fi
 
-# Python literals for embedding into the message object (null when empty,
-# matching log_timing_event.sh's none_if_empty() convention).
-_PY_CMD_ID="None"
-[ -n "$_TIMING_CMD_ID" ] && _PY_CMD_ID="'''$_TIMING_CMD_ID'''"
-_PY_TASK_ID="None"
-[ -n "$_TIMING_TASK_ID" ] && _PY_TASK_ID="'''$_TIMING_TASK_ID'''"
-
 # Self-send guard: reject messages where sender == target
 # Exception: clear_command type is allowed for self-send (karo self-/clear use case)
 if [ "$FROM" = "$TARGET" ] && [ "$TYPE" != "clear_command" ]; then
     echo "[inbox_write] REJECTED: self-send detected (from=$FROM, target=$TARGET)" >&2
     exit 1
 fi
+
+# cmd_541: 足軽の報告は、自分の inbox に家老か軍師の未読が在る間は送らない(終了の値 4)。作業中に届いた足しを
+# 読まずに報告すると作り直しになる。旗 features.report_unread_gate (on の時だけ。欄が無い・空・未知の値は off)。
+# 詰まらせない: 同じ文を同じ未読のままもう 1 度送れば通し、文の末に未読の数を付ける。inbox が読めない・記しが
+# 書けない・道具の誤りの時は通す。
+_report_gate() {
+    [ "$TYPE" = "report_received" ] || return 0
+    case "$FROM" in ashigaru[1-7]) ;; *) return 0 ;; esac
+    local flag n rc=0
+    flag=$(awk '
+        /^features:/ { f = 1; next }
+        f && /^[^[:space:]#]/ { f = 0 }
+        f && /^[[:space:]]+report_unread_gate:/ {
+            sub(/^[[:space:]]+report_unread_gate:[[:space:]]*/, "")
+            sub(/[[:space:]]*#.*$/, "")
+            gsub(/["\047[:space:]]/, "")
+            print
+            exit
+        }
+    ' "$SCRIPT_DIR/config/settings.yaml" 2>/dev/null) || return 0
+    [ "$flag" = "on" ] || return 0
+    # python の終了の値: 3=止める・5=2 度目ゆえ通す(stdout に未読の数)・ほか(誤りを含む)=通す
+    n=$(IW_OWN="$SCRIPT_DIR/queue/inbox/${FROM}.yaml" IW_STATE="$SCRIPT_DIR/logs/report_unread_gate/${FROM}" \
+        IW_TARGET="$TARGET" IW_CONTENT="$CONTENT" "$SCRIPT_DIR/.venv/bin/python3" - <<'PYEOF'
+import hashlib, os, sys, yaml
+
+own, state = os.environ['IW_OWN'], os.environ['IW_STATE']
+with open(own, encoding='utf-8') as f:
+    data = yaml.safe_load(f) or {}
+unread = [m for m in data.get('messages') or []
+          if not m.get('read', False) and m.get('from') in ('karo', 'gunshi')]
+if not unread:
+    sys.exit(0)
+ids = sorted(str(m.get('id')) for m in unread)
+
+
+def key(kind, *parts):
+    return kind + ' ' + hashlib.sha256('\0'.join(parts + tuple(ids)).encode('utf-8', 'surrogateescape')).hexdigest()
+
+
+# blocked は宛先ごと。forced は文と未読が同じなら宛先を問わない(軍師へ通した同じ文は家老へもそのまま通す)
+blocked = key('blocked', os.environ['IW_TARGET'], os.environ['IW_CONTENT'])
+forced = key('forced', os.environ['IW_CONTENT'])
+try:
+    with open(state, encoding='utf-8') as f:
+        seen = f.read().split('\n')
+except FileNotFoundError:
+    seen = []
+
+
+def note(line):
+    os.makedirs(os.path.dirname(state), exist_ok=True)
+    with open(state, 'w', encoding='utf-8') as f:
+        f.write('\n'.join([x for x in seen if x and x != line][-19:] + [line]) + '\n')
+
+
+if blocked in seen or forced in seen:
+    try:
+        note(forced)
+    except OSError:
+        pass
+    print(len(unread))
+    sys.exit(5)
+note(blocked)  # 書けなければ誤りで抜けて通る(記せないまま止めると、2 度目も止まる)
+print('[inbox_write] まだ送っていない: 自分の inbox(queue/inbox/%s.yaml)に家老か軍師からの未読が %d 件ある。'
+      % (os.path.basename(own)[:-len('.yaml')], len(unread)), file=sys.stderr)
+for m in unread:
+    head = (str(m.get('content') or '').strip().splitlines() or [''])[0]
+    print('  %s (%s): %s' % (m.get('id'), m.get('from'), head[:200]), file=sys.stderr)
+print('[inbox_write] 読んで既読にしてから、もう 1 度送る。', file=sys.stderr)
+sys.exit(3)
+PYEOF
+    ) || rc=$?
+    case "$rc" in
+        3) exit 4 ;;
+        5) CONTENT="${CONTENT}(未読 ${n} 件のまま)" ;;
+    esac
+    return 0
+}
+_report_gate
 
 # Weekly usage gate (cmd_448): only a cmd the shogun hands to the karo (target karo, type cmd_new, from shogun).
 # scripts/usage_gate.sh check holds (exit 1, one HOLD line on stderr) when this week's usage plus the estimate for a
@@ -210,12 +284,17 @@ max_attempts=3
 while [ $attempt -lt $max_attempts ]; do
     if _acquire_lock; then
         trap _release_lock EXIT
-        if "$SCRIPT_DIR/.venv/bin/python3" -c "
-import yaml, sys
+        # cmd_541: 文は python の字に埋めず環境で渡す(逆斜線で落ちる・\n が改行に化ける)
+        if IW_INBOX="$INBOX" IW_ID="$MSG_ID" IW_FROM="$FROM" IW_TIME="$TIMESTAMP" IW_TYPE="$TYPE" \
+            IW_CONTENT="$CONTENT" IW_CMD_ID="$_TIMING_CMD_ID" IW_TASK_ID="$_TIMING_TASK_ID" \
+            "$SCRIPT_DIR/.venv/bin/python3" - <<'PYEOF'
+import os, sys, yaml
 
+env = os.environ
 try:
+    inbox = env['IW_INBOX']
     # Load existing inbox
-    with open('$INBOX') as f:
+    with open(inbox) as f:
         data = yaml.safe_load(f)
 
     # Initialize if needed
@@ -226,14 +305,15 @@ try:
 
     # Add new message
     new_msg = {
-        'id': '$MSG_ID',
-        'from': '$FROM',
-        'timestamp': '$TIMESTAMP',
-        'type': '$TYPE',
-        'content': '''$CONTENT''',
+        'id': env['IW_ID'],
+        'from': env['IW_FROM'],
+        'timestamp': env['IW_TIME'],
+        'type': env['IW_TYPE'],
+        'content': env['IW_CONTENT'],
         'read': False,
-        'cmd_id': $_PY_CMD_ID,
-        'task_id': $_PY_TASK_ID
+        # null when empty, matching log_timing_event.sh's none_if_empty() convention
+        'cmd_id': env['IW_CMD_ID'] or None,
+        'task_id': env['IW_TASK_ID'] or None
     }
     data['messages'].append(new_msg)
 
@@ -246,12 +326,12 @@ try:
         data['messages'] = unread + read[-30:]
 
     # Atomic write: tmp file + rename (prevents partial reads)
-    import tempfile, os
-    tmp_fd, tmp_path = tempfile.mkstemp(dir=os.path.dirname('$INBOX'), suffix='.tmp')
+    import tempfile
+    tmp_fd, tmp_path = tempfile.mkstemp(dir=os.path.dirname(inbox), suffix='.tmp')
     try:
         with os.fdopen(tmp_fd, 'w') as f:
             yaml.dump(data, f, default_flow_style=False, allow_unicode=True, indent=2)
-        os.replace(tmp_path, '$INBOX')
+        os.replace(tmp_path, inbox)
     except:
         os.unlink(tmp_path)
         raise
@@ -259,7 +339,8 @@ try:
 except Exception as e:
     print(f'ERROR: {e}', file=sys.stderr)
     sys.exit(1)
-"; then
+PYEOF
+        then
             STATUS=0
         else
             STATUS=$?

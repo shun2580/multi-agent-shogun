@@ -464,3 +464,166 @@ PYFAIL
 
     [ ! -d "$TEST_INBOX_DIR/test_agent.yaml.lock.d" ]
 }
+
+# =============================================================================
+# T-015: 逆斜線と引用符は、書いた字のまま届く(前は落ちる・改行に化ける・python の字から抜ける)
+# =============================================================================
+
+last_content() {
+    "$VENV_PYTHON" -c 'import sys, yaml; sys.stdout.write(yaml.safe_load(open(sys.argv[1]))["messages"][-1]["content"])' "$TEST_INBOX_DIR/$1.yaml"
+}
+
+@test "T-015: backslashes are delivered as written" {
+    local c
+    for c in 'C:\Users\x' 'a \N b \x c \u d' 'keep \n and \t as two characters' 'ends with \'; do
+        run bash "$TEST_INBOX_WRITE" test_agent "$c" info other_sender
+        [ "$status" -eq 0 ]
+        [ "$(last_content test_agent)" = "$c" ]
+    done
+}
+
+@test "T-015b: triple quotes are text, never code" {
+    local c="''' + str(open('$TEST_TMPDIR/ran','w')) + '''"
+    run bash "$TEST_INBOX_WRITE" test_agent "$c" info other_sender --cmd_id="x'''y" --task_id='t\'
+    [ "$status" -eq 0 ]
+    [ ! -e "$TEST_TMPDIR/ran" ]
+    [ "$(last_content test_agent)" = "$c" ]
+    grep -qF "task_id: t\\" "$TEST_INBOX_DIR/test_agent.yaml"
+}
+
+# =============================================================================
+# T-016: 未読の足しを読まずに報告する形の止め(features.report_unread_gate)
+# =============================================================================
+
+gate_flag() {
+    mkdir -p "$TEST_TMPDIR/config"
+    printf 'features:\n  other: off\n  report_unread_gate: %s\n' "$1" > "$TEST_TMPDIR/config/settings.yaml"
+}
+# own_inbox <from>:<read>:<id> ...  足軽3 の inbox を作る
+own_inbox() {
+    local e from read id
+    {
+        echo "messages:"
+        for e in "$@"; do
+            IFS=: read -r from read id <<< "$e"
+            printf -- '- id: %s\n  from: %s\n  read: %s\n  type: info\n  content: "head of %s\\nsecond line of %s"\n' \
+                "$id" "$from" "$read" "$id" "$id"
+        done
+    } > "$TEST_INBOX_DIR/ashigaru3.yaml"
+}
+report() { run bash "$TEST_INBOX_WRITE" "$1" "${2:-done subtask_900a}" report_received ashigaru3; }
+sent() { [ -f "$TEST_INBOX_DIR/$1.yaml" ] && grep -c '^  id:\|^- ' "$TEST_INBOX_DIR/$1.yaml" || echo 0; }
+
+@test "T-016: flag off, missing or unknown: sends as before" {
+    own_inbox karo:false:m1
+    report gunshi; [ "$status" -eq 0 ]
+    for v in off '"off"' yes true observe ''; do
+        gate_flag "$v"
+        report gunshi; [ "$status" -eq 0 ]
+        [ "$(last_content gunshi)" = "done subtask_900a" ]
+    done
+    [ ! -e "$TEST_TMPDIR/logs/report_unread_gate" ]
+}
+
+@test "T-016b: unread from karo or gunshi: not sent, exit 4, ids and head lines shown" {
+    gate_flag on
+    own_inbox karo:false:m1 gunshi:false:m2 karo:true:m3
+    report gunshi
+    [ "$status" -eq 4 ]
+    [ "$(sent gunshi)" -eq 0 ]
+    [[ "$output" == *"未読が 2 件"* ]]
+    [[ "$output" == *"m1 (karo): head of m1"* ]]
+    [[ "$output" == *"m2 (gunshi): head of m2"* ]]
+    [[ "$output" != *"m3"* ]]
+    [[ "$output" != *"second line"* ]]
+    [[ "$output" == *"読んで既読にしてから、もう 1 度送る"* ]]
+}
+
+@test "T-016c: after they are marked read, the report goes through unmarked" {
+    gate_flag '"on"  # comment'
+    own_inbox karo:false:m1
+    report gunshi; [ "$status" -eq 4 ]
+    own_inbox karo:true:m1
+    report gunshi; [ "$status" -eq 0 ]
+    [ "$(last_content gunshi)" = "done subtask_900a" ]
+}
+
+@test "T-016d: the same report sent again with the same unread goes through, marked; to the second reader too" {
+    gate_flag on
+    own_inbox karo:false:m1 gunshi:false:m2
+    report gunshi; [ "$status" -eq 4 ]
+    report gunshi; [ "$status" -eq 0 ]
+    [ "$(last_content gunshi)" = "done subtask_900a(未読 2 件のまま)" ]
+    report karo; [ "$status" -eq 0 ]
+    [ "$(last_content karo)" = "done subtask_900a(未読 2 件のまま)" ]
+}
+
+@test "T-016e: two sends in a row are each stopped once, then each goes through" {
+    gate_flag on
+    own_inbox karo:false:m1
+    report gunshi; [ "$status" -eq 4 ]
+    report karo; [ "$status" -eq 4 ]
+    report gunshi; [ "$status" -eq 0 ]
+    report karo; [ "$status" -eq 0 ]
+}
+
+@test "T-016f: another text, or a new unread, is stopped again" {
+    gate_flag on
+    own_inbox karo:false:m1
+    report gunshi; [ "$status" -eq 4 ]
+    report gunshi "another text"; [ "$status" -eq 4 ]
+    own_inbox karo:false:m1 karo:false:m9
+    report gunshi; [ "$status" -eq 4 ]
+    [[ "$output" == *"m9 (karo)"* ]]
+}
+
+@test "T-016g: unread only from the watcher or others does not stop" {
+    gate_flag on
+    own_inbox inbox_watcher:false:w1 bgjob:false:b1 shogun:false:s1 karo:true:m1
+    report gunshi; [ "$status" -eq 0 ]
+    [ "$(last_content gunshi)" = "done subtask_900a" ]
+}
+
+@test "T-016h: only ashigaru report_received is gated" {
+    gate_flag on
+    own_inbox karo:false:m1
+    for f in gunshi karo inbox_watcher bgjob request-review; do
+        printf 'messages:\n- id: m1\n  from: karo\n  read: false\n  content: x\n' > "$TEST_INBOX_DIR/$f.yaml"
+        run bash "$TEST_INBOX_WRITE" test_agent "r" report_received "$f"
+        [ "$status" -eq 0 ]
+    done
+    run bash "$TEST_INBOX_WRITE" gunshi "q" info ashigaru3
+    [ "$status" -eq 0 ]
+}
+
+@test "T-016i: an inbox that cannot be read, no inbox, or a mark that cannot be written: sends" {
+    gate_flag on
+    report gunshi; [ "$status" -eq 0 ]
+    printf 'messages: [ {broken\n' > "$TEST_INBOX_DIR/ashigaru3.yaml"
+    report gunshi; [ "$status" -eq 0 ]
+    printf 'messages:\n- just a string\n' > "$TEST_INBOX_DIR/ashigaru3.yaml"
+    report gunshi; [ "$status" -eq 0 ]
+    own_inbox karo:false:m1
+    mkdir -p "$TEST_TMPDIR/logs"
+    : > "$TEST_TMPDIR/logs/report_unread_gate"
+    report gunshi; [ "$status" -eq 0 ]
+    [ "$(last_content gunshi)" = "done subtask_900a" ]
+    # the mark can be looked up but not written
+    mv "$TEST_TMPDIR/logs/report_unread_gate" "$TEST_TMPDIR/logs/was_a_file"
+    mkdir "$TEST_TMPDIR/logs/report_unread_gate"
+    chmod 500 "$TEST_TMPDIR/logs/report_unread_gate"
+    report gunshi "second"; chmod 700 "$TEST_TMPDIR/logs/report_unread_gate"
+    [ "$status" -eq 0 ]
+    [ "$(last_content gunshi)" = "second" ]
+}
+
+@test "T-016j: a stopped report does not close the task; a sent one does" {
+    gate_flag on
+    printf '#!/usr/bin/env bash\necho "$*" >> "%s/closed"\n' "$TEST_TMPDIR" > "$TEST_TMPDIR/scripts/done.sh"
+    own_inbox karo:false:m1
+    report gunshi; [ "$status" -eq 4 ]
+    [ ! -e "$TEST_TMPDIR/closed" ]
+    own_inbox karo:true:m1
+    report gunshi; [ "$status" -eq 0 ]
+    grep -q '^task ashigaru3 ' "$TEST_TMPDIR/closed"
+}
