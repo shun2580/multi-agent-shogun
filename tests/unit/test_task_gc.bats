@@ -728,11 +728,34 @@ EOF
   intact "$W"
 }
 
-# ── T3b: a later task with a larger number at the end of the same name ──
-@test "T3b: a later passed number takes the earlier ones out" {
+# ── T3b: the number at the end of a task id is not read; only redo_of and supersedes take an earlier task out ──
+@test "T3b: a later passed number alone takes nothing out" {
+  report ashigaru6 sub_r2 cmd_${C1}
+  report ashigaru6 sub_r9 cmd_${C1}
+  qc_report qc_2 ashigaru6 sub_r2 fail
+  qc_report qc_9 ashigaru6 sub_r9 pass
+  task ashigaru6 sub_z cmd_${C2} in_progress
+  gc tick
+  intact "$W"
+  run gc waiting ashigaru6 ${C1}
+  [ "$status" -eq 0 ]
+  [ "$output" = sub_r2 ]
+}
+
+@test "T3b: the current task with a later number but no redo_of takes nothing out" {
   report ashigaru6 sub_a cmd_${C1}
+  task ashigaru6 sub_a2 cmd_${C1} done
   report ashigaru6 sub_a2 cmd_${C1}
-  report ashigaru6 sub_a3 cmd_${C1}
+  qc_report qc_a2 ashigaru6 sub_a2 pass
+  run gc waiting ashigaru6 ${C1}
+  [ "$status" -eq 0 ]
+  [ "$output" = sub_a ]
+}
+
+@test "T3b: a redo_of chain takes every earlier one out" {
+  report ashigaru6 sub_a cmd_${C1}
+  report ashigaru6 sub_a2 cmd_${C1} sub_a
+  report ashigaru6 sub_a3 cmd_${C1} sub_a2
   qc_report qc_a ashigaru6 sub_a fail
   qc_report qc_a3 ashigaru6 sub_a3 pass
   task ashigaru6 sub_z cmd_${C2} in_progress
@@ -740,9 +763,9 @@ EOF
   gone "$W"
 }
 
-@test "T3b: the later number that is not passed holds the place itself" {
+@test "T3b: the later redo that is not passed holds the place itself" {
   report ashigaru6 sub_a cmd_${C1}
-  report ashigaru6 sub_a2 cmd_${C1}
+  report ashigaru6 sub_a2 cmd_${C1} sub_a
   qc_report qc_a ashigaru6 sub_a pass
   task ashigaru6 sub_z cmd_${C2} in_progress
   gc tick

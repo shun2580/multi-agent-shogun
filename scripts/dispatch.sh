@@ -13,6 +13,8 @@
 # - 順序は「task YAML書込 → inbox通知」固定（逆順だとwatcherが前タスクのYAMLを足軽に読ませる）
 # - 書込前に入力検証（空/YAML構文/トップレベルtask:マップ+task_id/--task_id一致）。違反は何も書かず exit 1
 # - 書込は同ディレクトリの一時ファイル→mv で原子的
+# - task_id が「英字+2 以上の数」で終わる(例 subtask_541r2)のに redo_of が無い時は、stderr へ注意を1行出す(cmd_541)。
+#   止めず・書き換えもしない。作業 1 件ごとの片づけは末の数を読まず、redo_of と軍師の supersedes だけで前の物を済みと見る
 # - inbox_write.sh が失敗したら exit 非0 + 「YAMLは書込済みだが通知失敗」をstderrに明示（サイレント片側成功を許さない）
 # - 送信元(from)は karo 固定。scripts/inbox_write.sh は無改変で呼ぶ
 # - 週の使用量の関門(cmd_448): task YAML を書く前に scripts/usage_gate.sh check --kind=<task の bloom_level> を通す。
@@ -112,6 +114,7 @@ fi
 
 # 検証: YAML構文 / トップレベル task: マップ / task_id。stdoutに task_id と parent_cmd を1行ずつ返す
 VALIDATE_OUT="$("$PYTHON" - "$TMP_FILE" <<'PY'
+import re
 import sys
 import yaml
 
@@ -130,6 +133,10 @@ tid = task.get("task_id")
 if tid is None or str(tid).strip() == "":
     print("task.task_id is missing", file=sys.stderr)
     sys.exit(4)
+suffix = re.search(r"[A-Za-z]([0-9]+)\Z", str(tid).strip())
+if suffix and int(suffix.group(1)) >= 2 and not str(task.get("redo_of") or "").strip():
+    print("[dispatch] NOTE: task_id '%s' has no redo_of; if it replaces an earlier task, add redo_of "
+          "(the cleanup does not read the trailing number)" % str(tid).strip(), file=sys.stderr)
 pc = task.get("parent_cmd")
 print(str(tid).strip())
 print("" if pc is None else str(pc).strip())

@@ -16,8 +16,8 @@
 日の片づけは work_gc.sh --daily の 1 つで、この script は持たない。
 席のその cmd の task が assigned / in_progress の間は触れない。
 足軽の置き場は、その席のその cmd の報告 (と今の task) に、軍師の一番新しい判じが pass でない物が 1 つでも在れば残す。
-外すのは、後の task の redo_of、軍師の報告の supersedes: [<task_id>]、今の task の qc: none、それに
-末の数だけが大きい後の task が在る前の物 (541e は 541e2 が在れば外す。541e2 が pass でなければ、そちらが残す側に働く)。
+外すのは、後の task の redo_of、軍師の報告の supersedes: [<task_id>]、今の task の qc: none の 3 つだけ。
+task_id の末の数は読まぬ (541r2 と 541r9 が別の仕事の事が在る)。redo_of も supersedes も書き忘れれば、前の物は残る側に倒れる。
 waiting の軍師の席は、その cmd の判じの無い報告が 24 時間の内に書かれていれば待ちと見る (軍師が点検の途中と見る)。
 
 旗 config/settings.yaml の features.task_gc = off | dry-run | on (欄が無い・空・未知の値は off)。
@@ -173,19 +173,8 @@ def note_redos():
             f.write(''.join(x + '\n' for x in new))
 
 
-def older(task_ids):
-    """末の数だけが大きい後の物が在る task_id。数の無い物は 1 と読む (541e < 541e2 < 541e3)。"""
-    same = {}
-    for tid in task_ids:
-        m = re.fullmatch(r'(.*[A-Za-z])([0-9]*)', tid)
-        if m:
-            same.setdefault(m.group(1), {})[tid] = int(m.group(2) or 1)
-    return {tid for group in same.values() for tid, n in group.items() if n < max(group.values())}
-
-
-def redone(seat, num, done):
-    """後の task が在るので外す task_id: 後の task の redo_of に挙がった物と、末の数が小さい前の物。
-    後の task が、今の task か報告に在る物だけ。"""
+def redone(seat, done):
+    """後の task の redo_of に挙がったので外す task_id。後の task が、今の task か報告に在る物だけ。"""
     t = task_of(seat)
     here = set(done) | ({t['task_id']} if t else set())
     out = {old for tid, (_, old) in done.items() if old and old != tid}
@@ -195,8 +184,7 @@ def redone(seat, num, done):
         cols = line.split('\t')
         if len(cols) == 3 and cols[0] == seat and cols[1] in here and cols[1] != cols[2]:
             out.add(cols[2])
-    mine = {t['task_id']} if t and cmd_num(t['parent_cmd']) == num else set()
-    return (out | older(set(done) | mine)) - {''}
+    return out - {''}
 
 
 def busy(seat, num):
@@ -210,7 +198,7 @@ def waiting_qc(seat, num, judged):
     done = reports(seat, num)
     t = task_of(seat)
     mine = t['task_id'] if t and cmd_num(t['parent_cmd']) == num else ''
-    skip = gone | redone(seat, num, done)
+    skip = gone | redone(seat, done)
     if mine and t['qc'] == 'none':
         skip.add(mine)
     for tid in sorted(set(done) | ({mine} if mine else set())):
@@ -226,7 +214,7 @@ def checking(num, judged):
     for n in range(1, 8):
         seat = 'ashigaru%d' % n
         done = reports(seat, num)
-        skip = gone | redone(seat, num, done)
+        skip = gone | redone(seat, done)
         for tid, (at, _) in done.items():
             if at > limit and tid not in skip and (seat, tid) not in best:
                 return '%s %s' % (seat, tid)

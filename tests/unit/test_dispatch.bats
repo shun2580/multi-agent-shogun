@@ -252,3 +252,55 @@ assert d['timestamp']
     [ "$status" -eq 1 ]
     [ ! -e "$TEST_ROOT/queue/tasks/ashigaru6.yaml" ]
 }
+
+# cmd_541: a note for a task id ending in "letter + 2 or more" without redo_of
+suffix_dispatch() { # task_id [extra task line]
+    { printf 'task:\n  task_id: %s\n  parent_cmd: cmd_999\n' "$1"
+      [ -z "${2:-}" ] || printf '  %s\n' "$2"
+      printf '  timestamp: "x"\n'; } >"$BATS_TEST_TMPDIR/in.yaml"
+    local rc=0
+    bash "$DISPATCH" ashigaru3 <"$BATS_TEST_TMPDIR/in.yaml" >"$BATS_TEST_TMPDIR/out" 2>"$BATS_TEST_TMPDIR/err" || rc=$?
+    echo "$rc"
+}
+notes() { grep -c 'has no redo_of' "$BATS_TEST_TMPDIR/err" || true; }
+written_as_given() { # the file is the input except the stamped timestamp; one notification
+    diff <(grep -v '^  timestamp:' "$BATS_TEST_TMPDIR/in.yaml") <(grep -v '^  timestamp:' "$TEST_ROOT/queue/tasks/ashigaru3.yaml")
+    [ "$(grep -c '^CALL$' "$CALL_LOG")" -eq 1 ]
+}
+
+@test "redo_of note: a trailing number of 2 or more without redo_of prints one line and changes nothing else" {
+    for id in subtask_541r2 subtask_097d2 subtask_541r10; do
+        : >"$CALL_LOG"
+        [ "$(suffix_dispatch "$id")" -eq 0 ]
+        [ "$(notes)" -eq 1 ]
+        grep -q "task_id '$id'" "$BATS_TEST_TMPDIR/err"
+        written_as_given
+    done
+}
+
+@test "redo_of note: an empty redo_of counts as none" {
+    [ "$(suffix_dispatch subtask_541r2 'redo_of:')" -eq 0 ]
+    [ "$(notes)" -eq 1 ]
+    written_as_given
+}
+
+@test "redo_of note: silent when redo_of is written" {
+    [ "$(suffix_dispatch subtask_541r2 'redo_of: subtask_541r')" -eq 0 ]
+    [ "$(notes)" -eq 0 ]
+    written_as_given
+}
+
+@test "redo_of note: silent for a trailing 1, no trailing number, or a number not after a letter" {
+    for id in subtask_541r1 subtask_541r subtask_999_A subtask_540 subtask_192_2; do
+        : >"$CALL_LOG"
+        [ "$(suffix_dispatch "$id")" -eq 0 ]
+        [ "$(notes)" -eq 0 ]
+        written_as_given
+    done
+}
+
+@test "redo_of note: the exit code of a failed notification stays 2" {
+    export STUB_FAIL=1
+    [ "$(suffix_dispatch subtask_541r2)" -eq 2 ]
+    [ "$(notes)" -eq 1 ]
+}
