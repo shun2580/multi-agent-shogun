@@ -317,7 +317,7 @@ teardown() {
     [[ "$output" == *"base_source=merge-base of HEAD and main"* ]]
     # the branch was asked about on GitHub (a read), and nothing was written
     grep -q 'api --method GET repos/o/demo/pulls?head=o:feature&state=open' "$FAKE_GH_LOG"
-    ! grep -q -e '--method POST' -e '--method PATCH' -e '--method PUT' -e '--method DELETE' "$FAKE_GH_LOG"
+    ! grep -q -e '--method POST' -e '--method PATCH' -e '--method PUT' -e '--method DELETE' "$FAKE_GH_LOG" || false
 }
 
 @test "base: a pull request of the branch gives its base.sha, kept as it is even when stale" {

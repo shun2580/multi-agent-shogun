@@ -305,7 +305,7 @@ teardown() {
     [ "$status" -eq 0 ]
     echo "$output" | grep -q "\[SKIP\] Agent is busy — /clear deferred"
     ! grep -q "send-keys.*/new" "$MOCK_LOG" || false
-    ! grep -q "send-keys.*/clear" "$MOCK_LOG"
+    ! grep -q "send-keys.*/clear" "$MOCK_LOG" || false
 }
 
 @test "T-TRI-014: send_cli_command /clear proceeds when agent is known idle" {
@@ -388,7 +388,7 @@ YAML
     [ "$status" -eq 0 ]
     echo "$output" | grep -q '"count": 1'
     echo "$output" | grep -q '"error": false'
-    ! echo "$output" | grep -q "\[ERROR\]"
+    ! echo "$output" | grep -q "\[ERROR\]" || false
 }
 
 @test "T-FASTINFO-NORMAL-002: get_unread_info on normal JSON — no warning, real count" {
@@ -408,7 +408,7 @@ YAML
     [ "$status" -eq 0 ]
     echo "$output" | grep -q '"count": 1'
     echo "$output" | grep -q '"error": false'
-    ! echo "$output" | grep -q "\[ERROR\]"
+    ! echo "$output" | grep -q "\[ERROR\]" || false
 }
 
 @test "T-FASTINFO-CORRUPT-001: get_unread_count_fast on corrupted YAML — warning fires, count is NOT 0" {
@@ -421,7 +421,7 @@ YAML
     echo "$output" | grep -qi "\[ERROR\].*unread_count_fast.*read/parse failed"
     echo "$output" | grep -q '"count": null'
     echo "$output" | grep -q '"error": true'
-    ! echo "$output" | grep -q '"count": 0'
+    ! echo "$output" | grep -q '"count": 0' || false
 }
 
 @test "T-FASTINFO-CORRUPT-002: get_unread_info on corrupted YAML — warning fires, count is NOT 0" {
@@ -434,7 +434,7 @@ YAML
     echo "$output" | grep -qi "\[ERROR\].*unread_info.*read/parse failed"
     echo "$output" | grep -q '"count": null'
     echo "$output" | grep -q '"error": true'
-    ! echo "$output" | grep -q '"count": 0'
+    ! echo "$output" | grep -q '"count": 0' || false
 }
 
 @test "T-FASTINFO-MISSING-001: get_unread_count_fast on missing inbox file — warning fires, count is NOT 0" {
@@ -447,7 +447,7 @@ YAML
     echo "$output" | grep -qi "\[ERROR\].*unread_count_fast.*read/parse failed"
     echo "$output" | grep -q '"count": null'
     echo "$output" | grep -q '"error": true'
-    ! echo "$output" | grep -q '"count": 0'
+    ! echo "$output" | grep -q '"count": 0' || false
 }
 
 @test "T-FASTINFO-MISSING-002: get_unread_info on missing inbox file — warning fires, count is NOT 0" {
@@ -460,7 +460,7 @@ YAML
     echo "$output" | grep -qi "\[ERROR\].*unread_info.*read/parse failed"
     echo "$output" | grep -q '"count": null'
     echo "$output" | grep -q '"error": true'
-    ! echo "$output" | grep -q '"count": 0'
+    ! echo "$output" | grep -q '"count": 0' || false
 }
 
 # ── process_unread() 呼び出し側: fail-loud シグナルを正しく扱うこと ──

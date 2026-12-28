@@ -615,7 +615,7 @@ two_good_days() {
     grep -q $'^bats-run-abc123\t[0-9.]* MiB\t消してよい\t-\tbats-run-\*.*3 日より古い(一番新しい変化 [0-9-]* [0-9:]*).*使っていない\t増えた$' "$f"
     grep -q $'^go-build9\t.*\t残す\t-\t3 日より新しい\t-$' "$f"
     grep -q $'^go.tar.gz\t50.5 MiB\t残す\t-\t一覧に無い名(消さない)\t-$' "$f"
-    ! grep -q $'^note\t' "$f"
+    ! grep -q $'^note\t' "$f" || false
     # the four removable lines come before the others
     [ "$(sed -n '/^名\t/,$p' "$f" | sed 1d | head -n 4 | grep -c $'\t消してよい\t')" -eq 4 ]
 }

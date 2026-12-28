@@ -1001,7 +1001,7 @@ PY
     SHOGUN_SCHEDULE_WATCH_NOW="2026-12-08T12:00:00Z" run "$TOOL"
     [ "$(lr_count)" -eq 0 ]
     grep -q "RED" "$FAKE_NTFY_LOG"
-    ! grep -q "【赤】" "$FAKE_NTFY_LOG"
+    ! grep -q "【赤】" "$FAKE_NTFY_LOG" || false
 }
 
 @test "ledger on, a red read late (the camp was stopped when it happened): the entry carries the RUN's time, not the reading time" {
@@ -1375,7 +1375,7 @@ for item in lines:
     for flag in ("-n", "-u", "-K", "-L", "--location"):
         assert flag not in args, (flag, args)
 PY
-    ! grep -q "ghs_SECRETTOKENVALUE" "$FAKE_CURL_LOG" "$(LOG)"
+    ! grep -q "ghs_SECRETTOKENVALUE" "$FAKE_CURL_LOG" "$(LOG)" || false
 }
 
 @test "public road, red: ONE ntfy with the repo, the conclusion and the run URL; exit 1; flag on for the ledger NOT set -> no ledger entry" {
@@ -1530,7 +1530,7 @@ SH
     [ "$(curl_count)" -eq 3 ]
     grep -q "demo" "$FAKE_GHF_LOG"
     [ "$(ghf_pubtool_calls)" -eq 0 ]
-    ! grep -q "demo-app" "$FAKE_CURL_LOG"
+    ! grep -q "demo-app" "$FAKE_CURL_LOG" || false
 }
 
 @test "public road, the factory product behaves as before with the flag on (a green stays silent, only the public one is red)" {
@@ -1541,7 +1541,7 @@ SH
     [ "$status" -eq 1 ]
     [ "$(ntfy_count)" -eq 1 ]
     grep -q "pubtool" "$FAKE_NTFY_LOG"
-    ! grep -q "demo" "$FAKE_NTFY_LOG"
+    ! grep -q "demo" "$FAKE_NTFY_LOG" || false
 }
 
 @test "public road, an id that is also a factory product is ignored (the product wins, nothing goes by curl for it)" {
@@ -1635,7 +1635,7 @@ YAML
     grep -q "no valid id" "$FAKE_NTFY_LOG"
     grep -q "pubtool green" "$(LOG)"
     [ "$(curl_count)" -eq 3 ]
-    ! grep -q "has%20space\|has space" "$FAKE_CURL_LOG"
+    ! grep -q "has%20space\|has space" "$FAKE_CURL_LOG" || false
 }
 
 @test "public road, --dry-run: prints, writes no state and no ledger entry, still reads (GET only)" {
@@ -1654,5 +1654,5 @@ YAML
     scenario pubtool red:failure
     run "$TOOL" --project pubtool
     ! grep -rq "ghs_SECRETTOKENVALUE\|SECRET_TOPIC_VALUE_xyz" "$BASE/root" "$FAKE_NTFY_LOG" "$FAKE_LR_BODIES" "$FAKE_CURL_LOG" || false
-    ! echo "$output" | grep -q "ghs_SECRETTOKENVALUE\|SECRET_TOPIC_VALUE_xyz"
+    ! echo "$output" | grep -q "ghs_SECRETTOKENVALUE\|SECRET_TOPIC_VALUE_xyz" || false
 }

@@ -77,7 +77,7 @@ mkclosed() {
   [ -f "$W/old2/db/6/vulnerability.db" ]
   tsv="$(latest_tsv)"
   grep -q '消す予定' "$tsv"
-  ! grep -q $'\t消した\t' "$tsv"
+  ! grep -q $'\t消した\t' "$tsv" || false
   grep -q '合計(消す)' "$tsv"
   grep -q '^# end mode=dry-run state=complete exit=0' "$tsv"
 }
@@ -271,10 +271,10 @@ SH
   tsv="$(latest_tsv)"
   grep -q "$S/-home-x-proj/old-sess"$'\t'"[0-9]*"$'\t'"消さず(作業木の外)" "$tsv"
   grep -q "$S/s/old-id"$'\t'"[0-9]*"$'\t'"消さず(作業木の外)" "$tsv"
-  ! grep -q 'new-sess' "$tsv"
+  ! grep -q 'new-sess' "$tsv" || false
   # 1 段目の dir そのもの(-home-x-proj と s)は記さぬ
-  ! grep -q "^$S/-home-x-proj"$'\t' "$tsv"
-  ! grep -q "^$S/s"$'\t' "$tsv"
+  ! grep -q "^$S/-home-x-proj"$'\t' "$tsv" || false
+  ! grep -q "^$S/s"$'\t' "$tsv" || false
   grep -q '合計(作業木の外・消さず)' "$tsv"
 }
 
@@ -371,8 +371,8 @@ SH
   tsv="$(latest_tsv)"
 
   # 新しい dir: du は呼ばず、find は -print -quit の打ち切りの 1 回だけ
-  ! grep -q "^du .*$W/young1" "$calls"
-  ! grep -q "^du .*$W/young_empty" "$calls"
+  ! grep -q "^du .*$W/young1" "$calls" || false
+  ! grep -q "^du .*$W/young_empty" "$calls" || false
   [ "$(grep -c "^find $W/young1 " "$calls")" -eq 1 ]
   # cmd_541: 今より先の更新の刻は状態の刻で見る式 (呼びは 1 回のまま)
   grep -q "^find $W/young1 -mindepth 1 -name .git -prune -o -type f ( ( ! -newermt @[0-9]* -mmin -[0-9]* ) -o ( -newermt @[0-9]* -cmin -[0-9]* ) ) -print -quit$" "$calls"
@@ -393,7 +393,7 @@ SH
   run bash "$GC" --apply
   [ "$status" -eq 0 ]
   [[ "$output" != *"量らぬ"* ]]
-  ! grep -q '量らぬ' "$(latest_tsv)"
+  ! grep -q '量らぬ' "$(latest_tsv)" || false
 }
 
 @test "16) 消せずに残った古い session の警告は残る(大きさつきの行と合計)。新しい dir を飛ばしても消えぬ" {
@@ -427,7 +427,7 @@ SH
   run bash "$GC"
   [ "$status" -eq 0 ]
   tsv="$(latest_tsv)"
-  ! grep -q "^$W/stale"$'\t'"-"$'\t' "$tsv"
+  ! grep -q "^$W/stale"$'\t'"-"$'\t' "$tsv" || false
   grep -q "^$W/stale"$'\t'"[1-9][0-9]*"$'\t'"消す予定"$'\t' "$tsv"
   [ -d "$W/stale/.git" ]
 
@@ -492,10 +492,10 @@ SH
   local calls="$BATS_TEST_TMPDIR/tool_calls" tsv
   tsv="$(latest_tsv)"
   # 両方の worktree の dir に、find も du も向けぬ
-  ! grep -q "^du .*$W/wtold" "$calls"
-  ! grep -q "^du .*$W/wtnew" "$calls"
-  ! grep -q "^find $W/wtold " "$calls"
-  ! grep -q "^find $W/wtnew " "$calls"
+  ! grep -q "^du .*$W/wtold" "$calls" || false
+  ! grep -q "^du .*$W/wtnew" "$calls" || false
+  ! grep -q "^find $W/wtold " "$calls" || false
+  ! grep -q "^find $W/wtnew " "$calls" || false
   grep -q "^$W/wtold"$'\t'"-"$'\t'"残した"$'\t'".*worktree" "$tsv"
   grep -q "^$W/wtnew"$'\t'"-"$'\t'"残した"$'\t'".*worktree" "$tsv"
   [ -d "$W/wtold/node_modules" ]
@@ -586,7 +586,7 @@ SH
   stub_gc 0
   run bash "$BOOT"
   [ "$status" -eq 0 ]
-  ! grep -q 'work_gc 失敗' "$R/dashboard.md"
+  ! grep -q 'work_gc 失敗' "$R/dashboard.md" || false
   grep -q '^本文$' "$R/dashboard.md"
 }
 
@@ -599,13 +599,10 @@ SH
 
 @test "14) 旗 features.work_gc は commit される config/settings.yaml.example で off。/tmp の下を消す字は work_gc.sh に無い" {
   grep -qE '^  work_gc: off' "$BATS_TEST_DIRNAME/../../config/settings.yaml.example"
-  # 手元の settings.yaml(git で追わぬ)が在れば、そちらも on でない
-  if [ -f "$BATS_TEST_DIRNAME/../../config/settings.yaml" ]; then
-    ! grep -qE '^  work_gc: on' "$BATS_TEST_DIRNAME/../../config/settings.yaml"
-  fi
+  # 手元の config/settings.yaml は見ない: 初回の実行の後に on にする決まりで、今は on(殿の決め factory281)
   # コメントを除いた字に、/tmp を的にする rm・find や -delete が無い(D002)
-  ! grep -v '^[[:space:]]*#' "$GC" | grep -E '(rm|find)[^#]*/tmp'
-  ! grep -v '^[[:space:]]*#' "$GC" | grep -E -e '-delete'
+  ! grep -v '^[[:space:]]*#' "$GC" | grep -E '(rm|find)[^#]*/tmp' || false
+  ! grep -v '^[[:space:]]*#' "$GC" | grep -E -e '-delete' || false
 }
 
 @test "19) .work/dark は古くても、固める時(WORK_GC_ARCHIVE_DIR)も残る" {

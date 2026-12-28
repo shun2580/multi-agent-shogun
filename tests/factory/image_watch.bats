@@ -278,7 +278,7 @@ EOF
     [ "$(curls)" = "0" ]
     # per run: the image-scan document and the code-scan document
     [ "$(grep -c . "$BASE/gh_calls")" = "4" ]
-    ! grep -q not-factory "$BASE/gh_calls"
+    ! grep -q not-factory "$BASE/gh_calls" || false
 }
 
 @test "GitHub cannot be read (HTTP 500): told once; another product is still watched" {
@@ -367,7 +367,7 @@ EOF
     [ "$(curls)" = "1" ]
     ! grep -v '^https://hub.docker.com/v2/repositories/' "$BASE/curl_calls" || false
     grep -q '^\["-q", "-sS", "--proto", "=https"' "$BASE/curl_args"
-    ! grep -q '"-L"\|--location' "$BASE/curl_args"
+    ! grep -q '"-L"\|--location' "$BASE/curl_args" || false
 }
 
 @test "the pinned tag is not on the list: its own page is read" {
@@ -555,7 +555,7 @@ T1="2026-12-18T04:38:00Z"
     [ "$status" -eq 0 ]
     [ "$(entries)" = "1" ]
     grep -q "slot-api のコードの検査の例外 1 件" "$LORD_REPORTS_FILE"
-    ! grep -q "plain\|empty" "$LORD_REPORTS_FILE"
+    ! grep -q "plain\|empty" "$LORD_REPORTS_FILE" || false
 }
 
 @test "code scan: GitHub is down: told (not silent) once, exit 1; told again after it worked in between" {

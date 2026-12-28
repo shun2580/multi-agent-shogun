@@ -204,7 +204,7 @@ notices()  {
     screen_idle
     cycle 360
     [ "$(sent /clear)" -eq 1 ]
-    ! pending clear
+    ! pending clear || false
 }
 
 @test "T-HC-16: a fresh request that meets a leftover does not press C-c again on the next cycle" {
@@ -220,7 +220,7 @@ notices()  {
     screen_idle
     cycle 35
     [ "$(sent /clear)" -eq 1 ]
-    ! pending clear
+    ! pending clear || false
 }
 
 @test "T-HC-06: a failure after the command was typed waits before typing again" {
@@ -238,7 +238,7 @@ notices()  {
     [ "$(sent /clear)" -eq 1 ]
     cycle 330
     [ "$(sent /clear)" -eq 2 ]
-    ! pending clear
+    ! pending clear || false
 }
 
 @test "T-HC-07: a screen that is not idle (confirm dialog) keeps the command pending without keys" {
@@ -253,7 +253,7 @@ notices()  {
     screen_idle
     cycle 60
     [ "$(sent /clear)" -eq 1 ]
-    ! pending clear
+    ! pending clear || false
 }
 
 @test "T-HC-08: repeated clear requests merge into one pending command and keep its start time" {
@@ -268,7 +268,7 @@ notices()  {
     cycle 630
     [[ "$output" == *"held=630s"* ]]
     [ "$(sent /clear)" -eq 1 ]
-    ! pending clear
+    ! pending clear || false
 }
 
 @test "T-HC-09: model_switch to a busy agent is kept and sent when idle (latest request wins)" {
@@ -285,7 +285,7 @@ notices()  {
     [[ "$output" == *"[MODEL-RESEND] agent=ashigaru9 held=60s"* ]]
     [ "$(sent '/model opus')" -eq 1 ]
     [ "$(sent '/model sonnet')" -eq 0 ]
-    ! pending model
+    ! pending model || false
 }
 
 @test "T-HC-10: the command is on disk before the message is marked read; if it cannot be written, the message stays unread" {
@@ -319,7 +319,7 @@ notices()  {
     [ "$(sent /clear)" -eq 0 ]
     [ "$(sent '/model opus')" -eq 0 ]
     ! pending clear || false
-    ! pending model
+    ! pending model || false
 }
 
 @test "T-HC-13: the coordinator's own watcher cannot message itself: the overdue notice goes to the phone, once" {
@@ -338,7 +338,7 @@ notices()  {
     cycle 0
     [[ "$output" == *"[CLI-RESTART-FAIL] agent=ashigaru9 rc=7"* ]]
     [ "$(grep -c 'heldcommand_ashigaru9' "$ROOT/queue/inbox/karo.yaml")" -eq 2 ]
-    ! pending model
+    ! pending model || false
 }
 
 @test "T-HC-17: further clear requests of one batch leave a log line; only one is sent" {

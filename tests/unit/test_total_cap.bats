@@ -508,7 +508,7 @@ repo() { # dir : a repo with two small folders, one commit
   mk s 1; mk over 101
   export TOTAL_CAP_USED_GB=90
   ok_ 'cp -r s d'
-  ! grep -q 'SMALL' "$R/logs/total_cap/total_cap.log"
+  ! grep -q 'SMALL' "$R/logs/total_cap/total_cap.log" || false
   flag observe
   export TOTAL_CAP_USED_GB=120
   ok_ 'cp -r s d'

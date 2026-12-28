@@ -37,7 +37,7 @@ SCRIPT_DIR="$(cd "$(dirname "$BATS_TEST_FILENAME")/../.." && pwd)"
         fi
     '
     [ "$status" -eq 0 ]
-    ! echo "$stderr" | grep -q "ERROR"
+    ! echo "$stderr" | grep -q "ERROR" || false
 }
 
 # --- T-FIX-003: non-fixed agent -> passes ---
@@ -53,5 +53,5 @@ SCRIPT_DIR="$(cd "$(dirname "$BATS_TEST_FILENAME")/../.." && pwd)"
         fi
     '
     [ "$status" -eq 0 ]
-    ! echo "$stderr" | grep -q "ERROR"
+    ! echo "$stderr" | grep -q "ERROR" || false
 }

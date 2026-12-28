@@ -220,7 +220,7 @@ no_sudo_typed() { ! grep -q '^sudo ' "$LOG"; }
   grep -q 'kb answer=\[n\]' "$LOG"
   ! grep -q 'answer=\[y\]' "$LOG" || false
   # and the source has no way to type an answer
-  ! grep -nE "yes \||echo y|printf 'y|input\(|stdin=subprocess\.PIPE|\.communicate\(input" "$IG"
+  ! grep -nE "yes \||echo y|printf 'y|input\(|stdin=subprocess\.PIPE|\.communicate\(input" "$IG" || false
 }
 
 @test "run: tells the person how many y to expect and to type n beyond that" {
@@ -591,7 +591,7 @@ one_line_of() { printf '%s\n' "$output" | grep -m1 '^  cd ' | sed 's/^  //'; }
   ! cmp -s "$IG" "$TOOL_SRC" || false
   run bash -c "$line --result '$RES' </dev/null"
   [ "$status" -ne 0 ]
-  ! grep -qE '^(sudo|started|kb|sr)' "$LOG"
+  ! grep -qE '^(sudo|started|kb|sr)' "$LOG" || false
 }
 
 @test "run itself also stops, with no sudo typed, when the tool sha256 in the expectation file is not the tool's" {

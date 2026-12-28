@@ -195,7 +195,7 @@ untouched() { cmp "$B" "$R/board.orig"; }
     grep -q '消せなかった 1 件' "$R/dashboard.md"
     row peak-a-dbdata gone -
     bash "$SCRIPT"
-    ! grep -q 'peak-a-dbdata' "$R/dashboard.md"
+    ! grep -q 'peak-a-dbdata' "$R/dashboard.md" || false
     grep -q 'peak-b-dbdata' "$R/dashboard.md"
     row peak-b-dbdata gone -
     run bash "$SCRIPT"

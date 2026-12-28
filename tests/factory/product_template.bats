@@ -1709,7 +1709,7 @@ check_xml() {
     check_xml "$w" '<testsuite name="s"><testcase name="a"/><testcase classname="c" name="x&#10;::add-mask::y&#13;::stop-commands::z"><skipped/></testcase></testsuite>'
     [ "$status" -eq 1 ]
     [[ "$output" == *"skipped: out.xml: c x ::add-mask::y ::stop-commands::z"* ]]
-    ! grep -qE '^[[:space:]]*::(add-mask|stop-commands)' <<<"$output"
+    ! grep -qE '^[[:space:]]*::(add-mask|stop-commands)' <<<"$output" || false
 }
 
 @test "9t) ci.yml: test の job は履歴を全部取り、test.sh の後に件数の検査を走らせ、検査は飛ばせぬ" {

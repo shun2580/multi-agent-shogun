@@ -307,7 +307,7 @@ MOCK
 
     # paste-buffer and set-buffer are NOT used
     ! echo "$executable_lines" | grep -q "paste-buffer" || false
-    ! echo "$executable_lines" | grep -q "set-buffer"
+    ! echo "$executable_lines" | grep -q "set-buffer" || false
 }
 
 # --- T-ESC-001: no unread → FIRST_UNREAD_SEEN stays 0 ---
@@ -346,7 +346,7 @@ MOCK
     echo "$output" | grep -q "PHASE1_NUDGE"
     grep -q "send-keys.*inbox2" "$MOCK_LOG"
     # No Escape-based nudge
-    ! grep -q "send-keys.*Escape" "$MOCK_LOG"
+    ! grep -q "send-keys.*Escape" "$MOCK_LOG" || false
 }
 
 # --- T-ESC-003: unread 2-4min → Escape+nudge ---
@@ -414,7 +414,7 @@ MOCK
     grep -q "send-keys.*C-c" "$MOCK_LOG"
     grep -q "send-keys.*Escape" "$MOCK_LOG"
     grep -q "send-keys.*inbox4" "$MOCK_LOG"
-    ! grep -q "send-keys.*/clear" "$MOCK_LOG"
+    ! grep -q "send-keys.*/clear" "$MOCK_LOG" || false
 }
 
 # --- T-BUSY-002: agent_is_busy returns 1 when idle ---
@@ -441,7 +441,7 @@ MOCK
 
     # Should send /new, NOT /clear
     grep -q "send-keys.*/new" "$MOCK_LOG"
-    ! grep -q "send-keys.*/clear" "$MOCK_LOG"
+    ! grep -q "send-keys.*/clear" "$MOCK_LOG" || false
 }
 
 # --- T-CODEX-002: codex /model → skip ---
@@ -480,7 +480,7 @@ MOCK
     grep -q "send-keys.*/new" "$MOCK_LOG"
     ! grep -q "send-keys.*/clear" "$MOCK_LOG" || false
     ! grep -q "send-keys.*Escape" "$MOCK_LOG" || false
-    ! grep -q "send-keys.*C-c" "$MOCK_LOG"
+    ! grep -q "send-keys.*C-c" "$MOCK_LOG" || false
 }
 
 # --- T-OPENCODE-001b: opencode pane that cannot be called idle → no keys at all ---
@@ -501,7 +501,7 @@ MOCK
 
     # The screen was inspected, but not a single key (/new, C-u, Enter, anything) was sent.
     grep -q "capture-pane" "$MOCK_LOG"
-    ! grep -q "send-keys" "$MOCK_LOG"
+    ! grep -q "send-keys" "$MOCK_LOG" || false
 }
 
 # --- T-OPENCODE-002: opencode /model → skip with restart-only note ---
@@ -527,7 +527,7 @@ MOCK
     [ "$status" -eq 0 ]
 
     grep -q "send-keys.*/clear" "$MOCK_LOG"
-    ! grep -q "send-keys.*/new" "$MOCK_LOG"
+    ! grep -q "send-keys.*/new" "$MOCK_LOG" || false
 }
 
 @test "T-ANTIGRAVITY-002: send_cli_command skips /model for antigravity" {
@@ -579,7 +579,7 @@ MOCK
 
     # Should send /clear directly (not /new)
     grep -q "send-keys.*/clear" "$MOCK_LOG"
-    ! grep -q "/new" "$MOCK_LOG"
+    ! grep -q "/new" "$MOCK_LOG" || false
 }
 
 # --- T-CODEX-006: inbox_watcher.sh has agent_is_busy and Codex/Copilot handlers ---
@@ -617,7 +617,7 @@ MOCK
     grep -q "send-keys.*inbox2" "$MOCK_LOG"
     # Codex: Escape escalation is suppressed (avoid interrupting work / human typing)
     ! grep -q "send-keys.*Escape" "$MOCK_LOG" || false
-    ! grep -q "send-keys.*C-c" "$MOCK_LOG"
+    ! grep -q "send-keys.*C-c" "$MOCK_LOG" || false
 }
 
 # --- T-CODEX-008: pane cli overrides stale CLI_TYPE in /clear path ---
@@ -633,7 +633,7 @@ MOCK
 
     grep -q "send-keys.*/new" "$MOCK_LOG"
     ! grep -q "send-keys.*/clear" "$MOCK_LOG" || false
-    ! grep -q "send-keys.*C-c" "$MOCK_LOG"
+    ! grep -q "send-keys.*C-c" "$MOCK_LOG" || false
 }
 
 # --- T-CODEX-009: invalid model_switch payload is rejected ---
@@ -660,7 +660,7 @@ MOCK
 
     grep -q "send-keys.*/new" "$MOCK_LOG"
     ! grep -q "send-keys.*/clear" "$MOCK_LOG" || false
-    ! grep -q "send-keys.*C-c" "$MOCK_LOG"
+    ! grep -q "send-keys.*C-c" "$MOCK_LOG" || false
 }
 
 # --- T-CODEX-011: clear_command auto-recovery injection ---
@@ -755,7 +755,7 @@ PY
     echo "$output" | grep -q "OK"
 
     ! grep -q "send-keys.*/new" "$MOCK_LOG" || false
-    ! grep -q "send-keys.*/clear" "$MOCK_LOG"
+    ! grep -q "send-keys.*/clear" "$MOCK_LOG" || false
 }
 
 # --- T-CODEX-012: auto-recovery dedupe ---
@@ -934,7 +934,7 @@ _wakes() { echo "$output" | grep -qx "r=msg_auto_recovery_.*" && echo "$output" 
     grep -q "send-keys.*copilot --yolo" "$MOCK_LOG"
     # NOT /clear or /new
     ! grep -q "send-keys.*/clear" "$MOCK_LOG" || false
-    ! grep -q "send-keys.*/new" "$MOCK_LOG"
+    ! grep -q "send-keys.*/new" "$MOCK_LOG" || false
 }
 
 # --- T-COPILOT-002: copilot /model → skip ---
@@ -1415,5 +1415,5 @@ YAML
     grep -q "send-keys.*/new" "$MOCK_LOG"
     ! grep -q "send-keys.*/clear" "$MOCK_LOG" || false
     ! grep -q "send-keys.*Escape" "$MOCK_LOG" || false
-    ! grep -q "send-keys.*C-c" "$MOCK_LOG"
+    ! grep -q "send-keys.*C-c" "$MOCK_LOG" || false
 }

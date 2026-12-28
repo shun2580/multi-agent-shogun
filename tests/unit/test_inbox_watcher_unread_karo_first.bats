@@ -215,7 +215,7 @@ print(ms[0].get(sys.argv[2], '') if ms else '')
     [[ "$c" == *"殿へ"* ]]
     [ "$(karo_field task_id)" = "busyguard_ashigaru9" ]
     ! grep -rqF "ZZ_FAKE_SECRET_TOPIC_9f3a" "$WORK/queue" "$WORK/logs" "$WORK/notify.out" "$WORK/driver.log" || false
-    ! grep -qiE "topic|token|bearer|password" <<<"$c"
+    ! grep -qiE "topic|token|bearer|password" <<<"$c" || false
 }
 
 @test "T-UK-A3: 家老への知らせは同じ未読の間に1通だけ(続く間に何通も積まぬ)" {
@@ -384,7 +384,7 @@ NEOF
     echo "--- notify.out ---"; cat "$WORK/notify.out"
     [ "$(notify_count)" -eq 1 ]
     grep -q "self_is_karo" "$WORK/driver.log"
-    ! grep -q "inbox_watcher" "$WORK/queue/inbox/karo.yaml"
+    ! grep -q "inbox_watcher" "$WORK/queue/inbox/karo.yaml" || false
 }
 
 @test "T-UK-E2: 家老への inbox_write が失敗したら、知らせの道を塞がぬよう30分でその場で殿へ ntfy する" {

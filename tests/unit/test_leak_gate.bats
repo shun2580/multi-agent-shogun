@@ -352,13 +352,13 @@ EOF
     run git -C "$PRODUCT" push origin main
     [ "$status" -ne 0 ]
     [[ "$output" == *"internal-word"* ]]
-    ! grep -q '^pre-push: passed ' <<< "$output"
+    ! grep -q '^pre-push: passed ' <<< "$output" || false
 }
 
 @test "25) leak_gate.py は python の構文が通り、語の一覧・利用者名・値をファイルに持たぬ" {
     python3 -I -c "import ast,sys; ast.parse(open(sys.argv[1]).read())" "$COMMON_DIR/leak_gate.py"
     ! grep -q -i -F -- "$USER_NAME" "$COMMON_DIR/leak_gate.py" || false
-    ! grep -q -i -F -- "$HOST_NAME" "$COMMON_DIR/leak_gate.py"
+    ! grep -q -i -F -- "$HOST_NAME" "$COMMON_DIR/leak_gate.py" || false
 }
 
 # ---- cmd_401 subtask_401a: 送り先が URL の時に全履歴を読まぬ・読む commit 数の上限 ----

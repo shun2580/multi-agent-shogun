@@ -347,7 +347,7 @@ taskgc() {
     wake "2026-01-10 10:00" "2026-01-10 12:00"
     [ "$(kinds)" = "c:alpha," ]
     grep -q '走りの中で失敗がありました(01-09 09:30)' "$T/lord"
-    ! grep -q 'その後は成功しています' "$T/lord"
+    ! grep -q 'その後は成功しています' "$T/lord" || false
 }
 
 @test "拾う: 日の log の失敗の後、1 時間より後の成功の印が在れば「後で成功」と添える。件の数も出る" {
@@ -536,7 +536,7 @@ PY
     look
     [ "$(kinds)" = "u:beta,a:alpha," ]
     [ "$(count lord)" -eq 1 ]
-    ! grep -q '乙' "$T/lord"
+    ! grep -q '乙' "$T/lord" || false
 }
 
 @test "u: 記録が読めない・中身が壊れている・証しが未記入" {

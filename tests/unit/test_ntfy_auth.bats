@@ -93,7 +93,7 @@ teardown() {
     result=$(ntfy_get_auth_args /dev/null)
 
     echo "$result" | grep -q 'Bearer tk_priority_token'
-    ! echo "$result" | grep -q 'should_not_use'
+    ! echo "$result" | grep -q 'should_not_use' || false
 }
 
 # --- T-AUTH-005: env file読み込み ---
@@ -226,7 +226,7 @@ MOCK
     grep -q "multi-agent-shogun/secrets.env" "$sample"
     grep -q "chmod 600" "$sample"
     # サンプルに実値(NTFY_TOPICの値)を書かない
-    ! grep -Eq '^NTFY_TOPIC=.+' "$sample"
+    ! grep -Eq '^NTFY_TOPIC=.+' "$sample" || false
 }
 
 # --- T-AUTH-014: git非追跡確認 ---

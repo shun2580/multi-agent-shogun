@@ -217,7 +217,7 @@ EOF
     done
     # 単に名を挙げるだけの bats は使用者に数えぬ
     ! bgi_uses_watcher "$BATS_TEST_DIRNAME/test_watcher_supervisor_dedup.bats" || false
-    ! bgi_uses_watcher "$BATS_TEST_DIRNAME/test_agent_registry.bats"
+    ! bgi_uses_watcher "$BATS_TEST_DIRNAME/test_agent_registry.bats" || false
 }
 
 @test "T-BGI-R3: tests/ 直下の走査が空振りしていない(agent_selfwatch.bats を使用者と判定し、他の直下 bats は誤検出しない)" {
@@ -225,5 +225,5 @@ EOF
     [ -f "$top/agent_selfwatch.bats" ]
     bgi_uses_watcher "$top/agent_selfwatch.bats"
     ! bgi_uses_watcher "$top/test_inbox_write.bats" || false
-    ! bgi_uses_watcher "$top/test_resume_auto_heal.bats"
+    ! bgi_uses_watcher "$top/test_resume_auto_heal.bats" || false
 }

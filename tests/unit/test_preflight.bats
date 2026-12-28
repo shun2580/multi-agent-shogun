@@ -45,7 +45,7 @@ teardown() {
         run_preflight
     "
     [ "$status" -eq 0 ]
-    ! echo "$output" | grep -q "PREFLIGHT ERROR"
+    ! echo "$output" | grep -q "PREFLIGHT ERROR" || false
 }
 
 # ─── T-PRE-002: inotifywait 欠落(Linux) → exit 1 ───
@@ -335,5 +335,5 @@ teardown() {
         run_preflight
     "
     [ "$status" -eq 0 ]
-    ! echo "$output" | grep -q "fswatch"
+    ! echo "$output" | grep -q "fswatch" || false
 }

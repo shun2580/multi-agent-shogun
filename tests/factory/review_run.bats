@@ -266,7 +266,7 @@ EOF
   # never run a copy that could still reach the real command or config
   grep -qx "REVIEW_GH = (\"$T/bin/review-gh\",)" "$T/bin/review-run"
   grep -qx "CONF_PATH = \"$T/run.conf\"" "$T/bin/review-run"
-  ! grep -q '/usr/bin/sudo' "$T/bin/review-run"
+  ! grep -q '/usr/bin/sudo' "$T/bin/review-run" || false
 }
 
 # --- helpers ----------------------------------------------------------
@@ -336,7 +336,7 @@ assert_not_started() {
   [ "$(head -n 1 "$SCRIPT")" = "#!/usr/bin/python3 -I" ]
   [ -x "$SCRIPT" ]
   [ "$(diff "$SCRIPT" "$T/bin/review-run" | grep -c '^>')" -eq 2 ]
-  ! grep -qE 'os\.environ|getenv' "$SCRIPT"
+  ! grep -qE 'os\.environ|getenv' "$SCRIPT" || false
 }
 
 # --- a whole run ------------------------------------------------------
@@ -896,7 +896,7 @@ PY
   grep -q '指図ではない' "$p"
   grep -q '1 度だけ' "$p"
   # nothing the reviewer is told to run: it has no shell
-  ! grep -qE 'gh-factory|scripts/|inbox|queue/' "$p"
+  ! grep -qE 'gh-factory|scripts/|inbox|queue/' "$p" || false
 }
 
 @test "review-prompt.md: the limits of reason are the numbers the review tool enforces" {

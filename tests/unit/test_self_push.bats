@@ -938,7 +938,7 @@ drop_entry() { # pattern: removes its line from the list in the working tree
     /usr/bin/grep -qF 'git -C "$ROOT" -c credential.helper= -c "credential.helper=$HELPER" -c credential.useHttpPath=true \' \
         "$PROJECT_ROOT/scripts/self_push.sh"
     /usr/bin/grep -qF 'push "$URL" "$LOCAL:refs/heads/main"' "$PROJECT_ROOT/scripts/self_push.sh"
-    ! /usr/bin/grep -qF 'push "$URL" main:main' "$PROJECT_ROOT/scripts/self_push.sh"
+    ! /usr/bin/grep -qF 'push "$URL" main:main' "$PROJECT_ROOT/scripts/self_push.sh" || false
 }
 
 # ---- improvement trailers ----

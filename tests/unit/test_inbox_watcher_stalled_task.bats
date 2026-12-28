@@ -472,7 +472,7 @@ EOF
     grep -q "from: inbox_watcher" "$WORK/queue/inbox/ashigaru9.yaml"
     ! grep -q "from: ashigaru9" "$WORK/queue/inbox/ashigaru9.yaml" || false
     ! grep -q "type: report_received" "$WORK/queue/inbox/ashigaru9.yaml" || false
-    ! grep -q "REJECTED" "$WORK/driver.log"
+    ! grep -q "REJECTED" "$WORK/driver.log" || false
 }
 
 @test "T-ST-K3: 手引きの例文 — 裏の処理が from=bgjob / type=info で自分宛てに送ると届く。from を本人にすると REJECT される" {
@@ -631,7 +631,7 @@ EOF
 
 @test "T-ST-W3: 秘匿値を書いていない(候補の見張り役・試験に ntfy の topic を含む URL・鍵の値が無い。値の置場は読まない)" {
     ! grep -qiE 'ntfy\.sh/[A-Za-z0-9_-]{8,}' "$WATCHER" "$BATS_TEST_FILENAME" || false
-    ! grep -qE 'NTFY_TOPIC''=[^ ]' "$WATCHER" "$BATS_TEST_FILENAME"
+    ! grep -qE 'NTFY_TOPIC''=[^ ]' "$WATCHER" "$BATS_TEST_FILENAME" || false
 }
 
 @test "T-ST-W4: 隔離 — 試験は本番の logs/watcher_busy/ にも /tmp の idle フラグにも触れていない" {

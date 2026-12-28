@@ -79,7 +79,7 @@ told() { grep -c 'from: inbox_watcher' "$W/queue/inbox/karo.yaml" || true; }
     screen_above '✻ 合銭… (7m 54s · ↓ 21.7k tokens)' '  ⎿  Tip: a' '     b' '⚔ seat' '    update' 'x' 'y'
     run_watcher 'cycle 7200'
     [ "$status" -eq 0 ]
-    ! cleared
+    ! cleared || false
     [ "$(told)" -eq 0 ]
 }
 
@@ -87,14 +87,14 @@ told() { grep -c 'from: inbox_watcher' "$W/queue/inbox/karo.yaml" || true; }
     screen_above '* Working… (7m 54s · ↓ 21.7k tokens)' '  ⎿  Tip: a' '     b' '⚔ seat' '    update' 'x' 'y'
     run_watcher 'cycle 7200'
     [ "$status" -eq 0 ]
-    ! cleared
+    ! cleared || false
 }
 
 @test "clear-hold: the queued-messages hint holds /clear" {
     printf 'x\n───────────────\n❯ Press up to edit queued messages\n───────────────\n' > "$W/screen"
     run_watcher 'cycle 7200'
     [ "$status" -eq 0 ]
-    ! cleared
+    ! cleared || false
 }
 
 @test "clear-hold: a turn live for an hour with unread messages is told to karo once" {
@@ -115,7 +115,7 @@ told() { grep -c 'from: inbox_watcher' "$W/queue/inbox/karo.yaml" || true; }
     [ "$status" -eq 0 ]
     [[ "$output" == *"before=0"* ]]
     [ "$(told)" -eq 1 ]
-    ! cleared
+    ! cleared || false
 }
 
 @test "clear-hold: a long turn that busy_guard already sees gets no second message" {
@@ -132,7 +132,7 @@ told() { grep -c 'from: inbox_watcher' "$W/queue/inbox/karo.yaml" || true; }
         done'
     [ "$status" -eq 0 ]
     [[ "$output" != *"[CLEAR-HOLD]"* ]]
-    ! cleared
+    ! cleared || false
 }
 
 @test "clear-hold: the line of a finished turn is no spinner" {
@@ -158,7 +158,7 @@ told() { grep -c 'from: inbox_watcher' "$W/queue/inbox/karo.yaml" || true; }
 @test "clear-hold: a background shell still running holds /clear until the limit" {
     screen_above '✻ Cogitated for 7m 41s · done 8:01 AM · 1 shell still running'
     run_watcher 'cycle 517'
-    ! cleared
+    ! cleared || false
     [[ "$output" == *"mark=shell"* ]]
     run_watcher 'cycle 3600'
     cleared
@@ -206,7 +206,7 @@ told() { grep -c 'from: inbox_watcher' "$W/queue/inbox/karo.yaml" || true; }
     mkdir -p "$W/.work/cmd999_ashigaru9/f/mut"
     echo log > "$W/.work/cmd999_ashigaru9/f/mut/run.log"
     run_watcher 'cycle 300'
-    ! cleared
+    ! cleared || false
     [[ "$output" == *"mark=files"* ]]
     touch -d '20 minutes ago' "$W/.work/cmd999_ashigaru9/f/mut/run.log"
     run_watcher 'cycle 300'
@@ -221,7 +221,7 @@ told() { grep -c 'from: inbox_watcher' "$W/queue/inbox/karo.yaml" || true; }
     cleared
     echo x > "$W/queue/reports/ashigaru9_report_subtask_999_A.yaml"
     run_watcher 'cycle 300'
-    ! cleared
+    ! cleared || false
 }
 
 @test "clear-hold: fresh files stop holding at the limit" {
@@ -247,7 +247,7 @@ told() { grep -c 'from: inbox_watcher' "$W/queue/inbox/karo.yaml" || true; }
     mv "$W/scripts/inbox_write.sh" "$W/inbox_write.keep"
     run_watcher 'cycle 300'
     [ "$status" -eq 0 ]
-    ! cleared
+    ! cleared || false
     [ "$(told)" -eq 0 ]
     mv "$W/inbox_write.keep" "$W/scripts/inbox_write.sh"
     run_watcher 'cycle 330'
@@ -257,7 +257,7 @@ told() { grep -c 'from: inbox_watcher' "$W/queue/inbox/karo.yaml" || true; }
 @test "clear-hold: the plain nudge still goes while /clear is held" {
     screen_above '✻ Cogitated for 1m · done 8:01 AM · 1 shell still running'
     run_watcher 'cycle 300'
-    ! cleared
+    ! cleared || false
     grep -q 'inbox1' "$W/keys"
 }
 

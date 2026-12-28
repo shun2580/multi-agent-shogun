@@ -184,7 +184,7 @@ open_gaps() { python3 -c 'import json,sys; print(" ".join(sorted(json.load(open(
     [ "$(open_gaps)" = "app:run" ]
     grep -q 'main の直近の ci が成功していません(結果 失敗)' "$BASE/notices"
     grep -q '急ぎです' "$BASE/notices"
-    ! grep -q '/logs' "$BASE/calls"
+    ! grep -q '/logs' "$BASE/calls" || false
 }
 
 @test "gap 2: main has never run the CI" {
@@ -242,8 +242,9 @@ open_gaps() { python3 -c 'import json,sys; print(" ".join(sorted(json.load(open(
     [ "$(open_gaps)" = "app:count:unreadable app:required:unreadable app:script:unreadable" ]
     [ "$(entries)" = "1" ]
     grep -q '読めませんでした' "$BASE/notices"
-    ! grep -q 'ありません' "$BASE/notices"
-    ! grep -q '入っていません' "$BASE/notices"
+    # every notice ends with 急ぎではありません; the missing-thing messages all say がありません
+    ! grep -q 'がありません' "$BASE/notices" || false
+    ! grep -q '入っていません' "$BASE/notices" || false
 }
 
 @test "unreadable keeps the gap that was known, and nothing is told twice after it can be read again" {
@@ -338,8 +339,8 @@ open_gaps() { python3 -c 'import json,sys; print(" ".join(sorted(json.load(open(
     [ "$(open_gaps)" = "tool:run" ]
     [ "$(wc -l < "$BASE/curls" | tr -d ' ')" = "1" ]
     grep -q 'repos/o/tool/actions/workflows/ci.yml/runs?branch=main&event=push' "$BASE/curls"
-    ! grep -qi 'authorization' "$BASE/curls"
-    ! grep -q '^tool ' "$BASE/calls"
+    ! grep -qi 'authorization' "$BASE/curls" || false
+    ! grep -q '^tool ' "$BASE/calls" || false
 
     touch "$BASE/data/public.fail"
     run "$TOOL"

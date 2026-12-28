@@ -762,7 +762,7 @@ ncount() { grep -c . "$WORK/notify.out" || true; }
     grep -q "subtask_999_A" "$WORK/notify.out"
     grep -q "確認画面" "$WORK/notify.out"
     ! grep -rqF "ZZ_FAKE_SECRET_TOPIC_77c1" "$WORK/notify.out" "$WORK/snippet.log" "$WORK/logs" || false
-    ! grep -qiE "topic|token|bearer|password" "$WORK/notify.out"
+    ! grep -qiE "topic|token|bearer|password" "$WORK/notify.out" || false
 }
 
 @test "T-KG-N2: 同じ確認画面が続く間は毎tick送らず、30分で1回だけ再通知する(猶予 0・30秒刻みの観測を含む)" {
@@ -1253,7 +1253,7 @@ EOF
     echo "$output" | grep -E "NOTIFY|TICKS"
     [[ "$output" == *"TICKS_DONE"* ]]
     echo "$output" | grep -q "\[NOTIFY-FAIL\] kind=confirm agent=ashigaru9 rc=1 reason=secrets_file_missing"
-    ! echo "$output" | grep -q "no_such_dir"
+    ! echo "$output" | grep -q "no_such_dir" || false
 }
 
 @test "T-KG-C1d: ESCALATION Phase 3(/clear)の後の回復の文も同じ短い文 — Phase 3 は /clear を送り、続けて回復の文を打つ口 send_startup_prompt が打つ文は _wk_startup_prompt_text の 1 か所で、旧い文は陣のコードのどこにも残らぬ" {

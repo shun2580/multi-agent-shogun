@@ -114,7 +114,7 @@ assert_values_not_shown() {
     [[ "$output" == *"件数: internal-word=1"* ]]
     [[ "$output" != *"user-or-host"* ]]
     assert_values_not_shown
-    ! arrived "$BASE"
+    ! arrived "$BASE" || false
 }
 
 @test "base: a word of the list in the commit message and in a branch name still stops the push" {
@@ -135,7 +135,7 @@ assert_values_not_shown() {
     export SHOGUN_LEAK_WORDS_FILE="$T/no-such-words.txt"
     push_main "$BASE"
     [ "$status" -ne 0 ]
-    ! arrived "$BASE"
+    ! arrived "$BASE" || false
 }
 
 @test "base: a new token shape still stops the push" {
@@ -144,7 +144,7 @@ assert_values_not_shown() {
     [ "$status" -ne 0 ]
     [[ "$output" == *"e.txt:1"*"secret-shape (github-token)"* ]]
     assert_values_not_shown
-    ! arrived "$BASE"
+    ! arrived "$BASE" || false
 }
 
 @test "base: another token in a listed file still stops the push" {
@@ -175,7 +175,7 @@ assert_values_not_shown() {
     [[ "$output" == *"added line docs/$ALLOWED_A:1"* ]]
     [[ "$output" == *"件数: secret-shape=2"* ]]
     assert_values_not_shown
-    ! arrived "$BASE"
+    ! arrived "$BASE" || false
 }
 
 @test "base: the listed value in a commit message stops the push" {
@@ -198,7 +198,7 @@ assert_values_not_shown() {
     push_main "$PRODUCT"
     [ "$status" -ne 0 ]
     [[ "$output" == *"c.txt:1"*"user-or-host"* ]]
-    ! arrived "$PRODUCT"
+    ! arrived "$PRODUCT" || false
 }
 
 @test "other guarded repo: the listed files at the same paths still stop the push" {
@@ -208,7 +208,7 @@ assert_values_not_shown() {
     [[ "$output" == *"added line $ALLOWED_A:"*"secret-shape (github-token)"* ]]
     [[ "$output" == *"added line $ALLOWED_B:"*"secret-shape (github-token)"* ]]
     assert_values_not_shown
-    ! arrived "$PRODUCT"
+    ! arrived "$PRODUCT" || false
 }
 
 @test "installed copy: no exception, neither for another repo nor for the base" {

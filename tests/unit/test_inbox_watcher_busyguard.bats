@@ -305,7 +305,7 @@ recv() { cat "$WORK/recv.log"; }
     grep -q "context reset withheld" "$WORK/driver.log"
     ! grep -q "Sending /clear before task_assigned" "$WORK/driver.log" || false
     # /clear は届かない(従来どおり届く短い nudge "inbox1" は非破壊ゆえ許す)
-    ! recv | grep -qx "/clear"
+    ! recv | grep -qx "/clear" || false
 }
 
 # ═══════════════════════════════════════════════════════════════
@@ -462,7 +462,7 @@ print(ms[0].get(sys.argv[2], '') if ms else '')
     [ "$(karo_notice_count)" -eq 1 ]
     ! grep -rqF "$fake" "$WORK/notify.out" "$WORK/driver.log" "$WORK/logs" "$WORK/queue" || false
     ! grep -qiE "topic|token|bearer|password" "$WORK/notify.out" || false
-    ! grep -qiE "topic|token|bearer|password" <<<"$(karo_field content)"
+    ! grep -qiE "topic|token|bearer|password" <<<"$(karo_field content)" || false
 }
 
 @test "T-BG-C7: fail-safe — 家老への inbox_write が失敗したら、知らせの道を塞がぬよう30分でその場で殿へ ntfy する(家老の inbox は作られぬ)" {

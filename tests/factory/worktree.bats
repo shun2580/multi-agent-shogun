@@ -228,7 +228,7 @@ teardown() {
     echo "status=$status stdout=[$output] stderr=[$stderr]"
     [ "$status" -eq 0 ]
     [ ! -e "$BASE/root/demo-app/ctr-7" ]
-    ! git -C "$DEMO" rev-parse --verify -q refs/heads/ctr-7-add-thing
+    ! git -C "$DEMO" rev-parse --verify -q refs/heads/ctr-7-add-thing || false
 }
 
 @test "remove: マージ済みなら worktree とブランチが消える" {
@@ -424,7 +424,7 @@ hook_verdict() {  # <cwd> <command>
     echo "no origin: status=$status stderr=[$stderr]"
     [ "$status" -eq 0 ]
     [[ "$stderr" == *"no remote 'origin'"* ]]
-    ! git -C "$DEMO" config --local --get extensions.worktreeConfig
+    ! git -C "$DEMO" config --local --get extensions.worktreeConfig || false
 }
 
 @test "create: repo の側に別の pushurl が在っても worktree の push 先は登録簿の HTTPS の 1 つで、repo の側は remove の後も元のまま" {
@@ -590,7 +590,7 @@ make_unmerged_branch() {
     [ "$status" -eq 1 ]
     [[ "$stderr" == *"already merged"* ]]
     git -C "$DEMO" rev-parse --verify -q refs/heads/ctr-7-merged-copy
-    ! git -C "$DEMO" rev-parse --verify -q refs/heads/archive-ctr-7-merged-copy
+    ! git -C "$DEMO" rev-parse --verify -q refs/heads/archive-ctr-7-merged-copy || false
 }
 
 @test "retire: 1 本が止める訳を持てば、ほかの枝も 1 本も改名されぬ" {

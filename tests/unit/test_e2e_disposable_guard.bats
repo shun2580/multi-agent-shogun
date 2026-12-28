@@ -382,7 +382,7 @@ wrap() { run "$WRAPPER" "$@"; }
     wrap kill-session -t ""
     [ "$status" -eq 97 ]
     [ "$(sendkeys_calls)" -eq 0 ]
-    ! grep -q 'CALL kill-session' "$FAKE_TMUX_LOG"
+    ! grep -q 'CALL kill-session' "$FAKE_TMUX_LOG" || false
 }
 
 @test "wrapper: omitted -t target is REFUSED even in a disposable env" {
@@ -392,7 +392,7 @@ wrap() { run "$WRAPPER" "$@"; }
     [ "$status" -eq 97 ]
     wrap respawn-pane -k
     [ "$status" -eq 97 ]
-    ! grep -q 'CALL kill-session\|CALL send-keys\|CALL respawn-pane' "$FAKE_TMUX_LOG"
+    ! grep -q 'CALL kill-session\|CALL send-keys\|CALL respawn-pane' "$FAKE_TMUX_LOG" || false
 }
 
 @test "wrapper: global -S / -L / -f before the subcommand is REFUSED on a write command" {
@@ -410,7 +410,7 @@ wrap() { run "$WRAPPER" "$@"; }
 @test "wrapper: kill-server is always REFUSED" {
     wrap kill-server
     [ "$status" -eq 97 ]
-    ! grep -q 'CALL kill-server' "$FAKE_TMUX_LOG"
+    ! grep -q 'CALL kill-server' "$FAKE_TMUX_LOG" || false
 }
 
 @test "wrapper: an unknown subcommand is treated as a write command (REFUSED without proof)" {
@@ -469,7 +469,7 @@ wrap() { run "$WRAPPER" "$@"; }
     [ "$status" -eq 0 ]
     ! grep -q 'CALL kill-session' "$FAKE_TMUX_LOG" || false
     # -n ガード自体が効いている: ラッパに拒否させるまでもなく、kill-session を試みてすらいない
-    ! grep -q 'kill-session' "$E2E_TMUX_WRAPPER_LOG"
+    ! grep -q 'kill-session' "$E2E_TMUX_WRAPPER_LOG" || false
 }
 
 @test "teardown_e2e_session: an unset E2E_SESSION does NOT call kill-session" {
@@ -477,7 +477,7 @@ wrap() { run "$WRAPPER" "$@"; }
     run bash -c 'source "$1/tests/e2e/helpers/setup.bash"; teardown_e2e_session' _ "$REPO_ROOT"
     [ "$status" -eq 0 ]
     ! grep -q 'CALL kill-session' "$FAKE_TMUX_LOG" || false
-    ! grep -q 'kill-session' "$E2E_TMUX_WRAPPER_LOG"
+    ! grep -q 'kill-session' "$E2E_TMUX_WRAPPER_LOG" || false
 }
 
 @test "teardown_e2e_session: a set E2E_SESSION still kills its own session (in a disposable env)" {
@@ -491,7 +491,7 @@ wrap() { run "$WRAPPER" "$@"; }
     # setup.bash が PATH 先頭へ置くラッパ経由で、空ターゲットの kill-session を直接打つ
     run bash -c 'source "$1/tests/e2e/helpers/setup.bash"; E2E_SESSION=""; tmux kill-session -t "$E2E_SESSION"' _ "$REPO_ROOT"
     [ "$status" -eq 97 ]
-    ! grep -q 'CALL kill-session' "$FAKE_TMUX_LOG"
+    ! grep -q 'CALL kill-session' "$FAKE_TMUX_LOG" || false
 }
 
 @test "setup_e2e_session: refuses before touching tmux when not disposable (no new-session / send-keys)" {
@@ -499,7 +499,7 @@ wrap() { run "$WRAPPER" "$@"; }
     run bash -c 'source "$1/tests/e2e/helpers/setup.bash"; setup_e2e_session 3' _ "$REPO_ROOT"
     [ "$status" -ne 0 ]
     [[ "$output" == *"refusing to run"* ]]
-    ! grep -q 'CALL new-session\|CALL send-keys\|CALL split-window' "$FAKE_TMUX_LOG"
+    ! grep -q 'CALL new-session\|CALL send-keys\|CALL split-window' "$FAKE_TMUX_LOG" || false
 }
 
 # ═══ 変異試験: 検査を1つ無効化すると、その拒否理由が出なくなる ═══

@@ -184,7 +184,7 @@ branches() { git -C "$DEMO" branch --list 'ctr-*' | wc -l | tr -d ' '; }
     grep -q "ctr-7	#5	残す	pull request is open" "$(tsv)"
     grep -q "ctr-8	-	残す	no pull request" "$(tsv)"
     grep -q "ctr-9	#5	残す	no merged pull request" "$(tsv)"
-    ! grep -q WORKTREE_GC_STATUS "$BASE/camp/dashboard.md"
+    ! grep -q WORKTREE_GC_STATUS "$BASE/camp/dashboard.md" || false
 }
 
 @test "open の PR と merged の PR が同じ枝に混在すれば、open が在る限り外さぬ" {
@@ -276,7 +276,7 @@ branches() { git -C "$DEMO" branch --list 'ctr-*' | wc -l | tr -d ' '; }
     # 字の確かめ: この script(docstring とコメントを除いた実行の字)は rm・--force・-D・ファイルの削除を持たぬ
     code="$(awk '/^"""/ && !d { d=1; next } d && /^"""$/ { d=0; next } !d' "$GC" | grep -v '^[[:space:]]*#')"
     [ -n "$code" ]
-    ! grep -E -- 'rm -rf|--force|rmtree|os\.remove|os\.unlink|"-D"|"rm"' <<<"$code"
+    ! grep -E -- 'rm -rf|--force|rmtree|os\.remove|os\.unlink|"-D"|"rm"' <<<"$code" || false
 }
 
 @test "旗が off(off・欄の欠落・空・未知の値)なら、本来外す条件を与えても何も外さず、何も出さず・書かず・GitHub も引かず exit 0" {
@@ -303,7 +303,7 @@ branches() { git -C "$DEMO" branch --list 'ctr-*' | wc -l | tr -d ' '; }
     [ -d "$WPATH" ]
     [ ! -e "$BASE/camp/logs/worktree_gc" ]
     [ ! -e "$BASE/gh_calls" ]
-    ! grep -q WORKTREE_GC_STATUS "$BASE/camp/dashboard.md"
+    ! grep -q WORKTREE_GC_STATUS "$BASE/camp/dashboard.md" || false
 }
 
 @test "旗が on の時だけ外す: 同じ条件で off では残り、on にすると外れる" {
@@ -444,7 +444,7 @@ branches() { git -C "$DEMO" branch --list 'ctr-*' | wc -l | tr -d ' '; }
     cat "$BASE/gh_calls"
     [ "$(wc -l < "$BASE/gh_calls")" -eq 2 ]
     ! grep -v -E '^demo api --method GET repos/example-owner/demo-app/pulls\?state=all&head=example-owner:ctr-[0-9]+-[a-z-]+&per_page=100$' "$BASE/gh_calls" || false
-    ! grep -E -- 'POST|PUT|PATCH|DELETE|--field|--raw-field|-f |-X ' "$BASE/gh_calls"
+    ! grep -E -- 'POST|PUT|PATCH|DELETE|--field|--raw-field|-f |-X ' "$BASE/gh_calls" || false
 }
 
 @test "使い方の誤りは終了 2 で何もしない(未知の引数・--issue だけ・不正な id)" {

@@ -120,7 +120,7 @@ close_cmd() { run bash "$R/scripts/done.sh" cmd "$1"; }
   [ "$status" -eq 0 ]
   # the cmd is closed (archived and gone from the body)
   [ -f "$R/queue/archive/cmds/cmd_900.yaml" ]
-  ! grep -q '^- id: cmd_900$' "$R/queue/shogun_to_karo.yaml"
+  ! grep -q '^- id: cmd_900$' "$R/queue/shogun_to_karo.yaml" || false
   # ashigaru1: tmp/ and node_modules are gone, evidence stays
   [ ! -e "$W/cmd900_ashigaru1/tmp" ]
   [ ! -e "$W/cmd900_ashigaru1/node_modules" ]
@@ -212,7 +212,7 @@ close_cmd() { run bash "$R/scripts/done.sh" cmd "$1"; }
   [ -f "$W/cmd900_ashigaru5/evidence.txt" ]
   grep -q '別の cmd の進行中' "$(latest_tsv)"
   grep -F "cmd900_ashigaru2" "$(latest_tsv)" | grep -q '閉じる cmd の task が assigned / in_progress のまま'
-  ! grep -F "cmd900_ashigaru1" "$(latest_tsv)" | grep -q '閉じる cmd の task が'
+  ! grep -F "cmd900_ashigaru1" "$(latest_tsv)" | grep -q '閉じる cmd の task が' || false
 }
 
 # --- 7: worktrees -----------------------------------------------------------------
@@ -256,7 +256,7 @@ close_cmd() { run bash "$R/scripts/done.sh" cmd "$1"; }
   close_cmd cmd_900
   [ "$status" -eq 0 ]
   [ -f "$R/queue/archive/cmds/cmd_900.yaml" ]
-  ! grep -q '^- id: cmd_900$' "$R/queue/shogun_to_karo.yaml"
+  ! grep -q '^- id: cmd_900$' "$R/queue/shogun_to_karo.yaml" || false
   [ -f "$W/cmd900_ashigaru1/tmp/sub/scratch.txt" ]
   tsv="$(latest_tsv)"
   grep -q $'\t失敗\t' "$tsv"
@@ -284,7 +284,7 @@ close_cmd() { run bash "$R/scripts/done.sh" cmd "$1"; }
   grep -q 'work_gc 失敗: old.tsv' "$R/dashboard.md"
   run env WORK_GC_ROOT="$R" bash "$R/scripts/work_gc_boot.sh"
   [ "$status" -eq 0 ]
-  ! grep -q 'work_gc 失敗' "$R/dashboard.md"
+  ! grep -q 'work_gc 失敗' "$R/dashboard.md" || false
 }
 
 # --- 12: the real tree is not touched ------------------------------------------------
@@ -320,7 +320,7 @@ close_cmd() { run bash "$R/scripts/done.sh" cmd "$1"; }
   [ -f "$W/cmd900_ashigaru1/tmp/sub/scratch.txt" ]
   [ -f "$W/cmd900_ashigaru1/node_modules/pkg/index.js" ]
   grep -q $'\t消す予定\t使い捨ての tmp/' "$(latest_tsv)"
-  ! grep -q $'\t消した\t' "$(latest_tsv)"
+  ! grep -q $'\t消した\t' "$(latest_tsv)" || false
 }
 
 @test "15) --cmd takes 900 or cmd_900, refuses --days and a non-number" {

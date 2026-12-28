@@ -120,7 +120,7 @@ sent_count() { if [ -f "$SENT" ]; then wc -l <"$SENT"; else echo 0; fi; }
   [ "$(sent_count)" = 1 ]
   grep -q 'cmd900_ashigaru1/c(ashigaru1' "$SENT"
   grep -q '自動では消さない' "$SENT"
-  ! grep -q '要対応' "$SENT"
+  ! grep -q '要対応' "$SENT" || false
   [ "$(col cmd900_ashigaru1/c 9)" = 2026-03-09 ]
   at 2026-03-10
   kc notify
@@ -203,8 +203,8 @@ sent_count() { if [ -f "$SENT" ]; then wc -l <"$SENT"; else echo 0; fi; }
   grep -q '台帳の外の古い控えと試し 2 件' "$SENT"
   grep -q '^.keep/wsl-20260101' "$R/logs/kept_copies/expired.txt"
   grep -q '^.trials/old' "$R/logs/kept_copies/expired.txt"
-  ! grep -q 'wsl-20260227' "$R/logs/kept_copies/expired.txt"
-  ! grep -q '.trials/new' "$R/logs/kept_copies/expired.txt"
+  ! grep -q 'wsl-20260227' "$R/logs/kept_copies/expired.txt" || false
+  ! grep -q '.trials/new' "$R/logs/kept_copies/expired.txt" || false
 }
 
 @test "names that a shell could read as a command do not reach the message" {
@@ -213,7 +213,7 @@ sent_count() { if [ -f "$SENT" ]; then wc -l <"$SENT"; else echo 0; fi; }
   at 2026-03-09
   kc notify
   [ "$(sent_count)" = 1 ]
-  ! grep -q '[`$\\]' "$SENT"
+  ! grep -q '[`$\\]' "$SENT" || false
   grep -q 'x_id__y_z' "$SENT"
 }
 

@@ -543,7 +543,7 @@ echo line2'
     echo "$output"
     [ "$status" -eq 1 ]
     # every line of the log that starts with :: is one of our own error or notice lines
-    ! printf '%s\n' "$output" | grep -E '^::' | grep -vE '^::(error|notice)::rerun-verify: '
+    ! printf '%s\n' "$output" | grep -E '^::' | grep -vE '^::(error|notice)::rerun-verify: ' || false
 }
 
 @test "21) the script is executable, has no local path or secret, and the stray scratch directories are removed" {

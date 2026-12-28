@@ -189,7 +189,7 @@ PY
     > "$MOCK_LOG"
     run bash -c "TEST_CLI_TYPE=codex; source '$TEST_HARNESS'; send_cli_command '/model opus'"
     [ "$status" -eq 0 ]
-    ! grep -q "/model opus" "$MOCK_LOG"
+    ! grep -q "/model opus" "$MOCK_LOG" || false
 }
 
 @test "TC-FR-010 [RED]: summary-first fast path exists (count/summary before full read)" {
@@ -228,5 +228,5 @@ PY
 }
 
 @test "TC-NFR-008: test file itself has no skip directives (SKIP=0 guard)" {
-    ! grep -Eq '^[[:space:]]*skip([[:space:]]|$)' "$BATS_TEST_FILENAME"
+    ! grep -Eq '^[[:space:]]*skip([[:space:]]|$)' "$BATS_TEST_FILENAME" || false
 }

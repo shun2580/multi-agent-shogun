@@ -121,7 +121,7 @@ CURL
     [ ! -f "$MOCK_PROJECT/CURL_WAS_CALLED" ]
     [ -f "$MOCK_PROJECT/logs/ntfy.log" ]
     grep -q "DRY-RUN" "$MOCK_PROJECT/logs/ntfy.log"
-    ! grep -q "OK (HTTP" "$MOCK_PROJECT/logs/ntfy.log"
+    ! grep -q "OK (HTTP" "$MOCK_PROJECT/logs/ntfy.log" || false
 }
 
 # T-NTFY-005: NTFY_DRY_RUN未設定(既定) → 従来どおり実送信される(回帰なし確認)
@@ -137,7 +137,7 @@ CURL
     [ "$status" -eq 0 ]
     [ -f "$MOCK_PROJECT/logs/ntfy.log" ]
     grep -q "OK (HTTP 200)" "$MOCK_PROJECT/logs/ntfy.log"
-    ! grep -q "DRY-RUN" "$MOCK_PROJECT/logs/ntfy.log"
+    ! grep -q "DRY-RUN" "$MOCK_PROJECT/logs/ntfy.log" || false
 }
 
 # T-NTFY-006: __PREFLIGHT_TESTING__=1 継承(preflight_check.shのテストからの実漏出経路) → 自動dry-run
@@ -188,7 +188,7 @@ CURL
     [ ! -f "$MOCK_PROJECT/CURL_WAS_CALLED" ]
     [ -f "$MOCK_PROJECT/logs/ntfy.log" ]
     grep -q "DRY-RUN" "$MOCK_PROJECT/logs/ntfy.log"
-    ! grep -q "OK (HTTP" "$MOCK_PROJECT/logs/ntfy.log"
+    ! grep -q "OK (HTTP" "$MOCK_PROJECT/logs/ntfy.log" || false
 }
 
 # T-NTFY-009: 本番リポジトリ配下のCWDから呼ぶと、従来どおり実送信される(cmd_122・回帰確認)
@@ -205,7 +205,7 @@ CURL
     [ "$status" -eq 0 ]
     [ -f "$MOCK_PROJECT/CURL_WAS_CALLED" ]
     grep -q "OK (HTTP 200)" "$MOCK_PROJECT/logs/ntfy.log"
-    ! grep -q "DRY-RUN" "$MOCK_PROJECT/logs/ntfy.log"
+    ! grep -q "DRY-RUN" "$MOCK_PROJECT/logs/ntfy.log" || false
 }
 
 # T-NTFY-010: secrets.env が無い → 非0 + stderrに理由(値は出さない)・curl未実行
@@ -260,7 +260,7 @@ CURL
     # dry-run経路のログにも出ない
     NTFY_DRY_RUN=1 run env -C "$MOCK_PROJECT" bash "$MOCK_PROJECT/scripts/ntfy.sh" "テスト通知"
     [ "$status" -eq 0 ]
-    ! grep -qF "$DUMMY_TOPIC" "$MOCK_PROJECT/logs/ntfy.log"
+    ! grep -qF "$DUMMY_TOPIC" "$MOCK_PROJECT/logs/ntfy.log" || false
 }
 
 # T-NTFY-013: 余計な式を含む secrets.env は実行されない(source でなくパース)
@@ -336,5 +336,5 @@ CURL
     [ "$status" -eq 1 ]
     [[ "$output" == *"curl exit=28"* ]]
     grep -qF "FAIL (curl error=28) msg=テスト通知" "$MOCK_PROJECT/logs/ntfy.log"
-    ! grep -q "OK (HTTP" "$MOCK_PROJECT/logs/ntfy.log"
+    ! grep -q "OK (HTTP" "$MOCK_PROJECT/logs/ntfy.log" || false
 }

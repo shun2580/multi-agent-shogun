@@ -77,7 +77,7 @@ untripped() {
 @test "G1) 素の雛形は全部 ok: 4 組とも通り、飛ばしは build する image の 4 つと DEVELOPMENT_NOT_FAILING の 1 つだけ。踏んだ道具は 0、一時の物は残らぬ" {
     check
     [ "$status" -eq 0 ]
-    ! grep -q '^NOT OK' <<<"$output"
+    ! grep -q '^NOT OK' <<<"$output" || false
     local group
     for group in "image scan" "audit" "classifier" "standing gate"; do
         grep -qE "^check-guards: $group: ok \([0-9]+ ok, 0 NOT OK, [0-9]+ skipped\)$" <<<"$output"
@@ -124,7 +124,7 @@ untripped() {
     check
     [ "$status" -eq 1 ]
     has_line "NOT OK: check-guards: the stand-in of docker is not the one that would be run; nothing was tried"
-    ! grep -q '^ok: ' <<<"$output"
+    ! grep -q '^ok: ' <<<"$output" || false
     untripped
 }
 
@@ -280,7 +280,7 @@ END
     red "classifier" "a fix of a package that does not ship is auto"
     grep -qF "the classifier can never answer auto here" <<<"$output"
     grep -qF "reading a file leaves no record here" <<<"$output"
-    ! grep -q '^skipped: classifier' <<<"$output"
+    ! grep -q '^skipped: classifier' <<<"$output" || false
 }
 
 @test "C8) classifier を壊す: lock のほかの file の変更を見ぬ" {
@@ -374,7 +374,7 @@ END
     has_line "ok: image scan: an image of the base that cannot be built fails"
     has_line "ok: image scan: a finding of an image built here fails when a file is added to what it is built from"
     has_line "ok: audit: an advisory of a package that ships fails without a base in a lock file of DEVELOPMENT_NOT_FAILING"
-    ! grep -q '^skipped: image scan' <<<"$output"
+    ! grep -q '^skipped: image scan' <<<"$output" || false
     untripped
 }
 
@@ -390,7 +390,7 @@ END
     has_line "ok: audit: Go: a change that cannot be audited fails"
     has_line "ok: audit: the workflow gives the base on a pull request"
     has_line "not tried: classifier: no case of an update with Go (verdict auto or owner)"
-    ! grep -q '^not tried: classifier: no case of an update with npm' <<<"$output"
+    ! grep -q '^not tried: classifier: no case of an update with npm' <<<"$output" || false
     local skipped
     skipped="$(grep -c '^skipped: ' <<<"$output")"
     tail -n 1 <<<"$output" | grep -qE "^check-guards: [0-9]+ ok, 0 NOT OK, $skipped skipped \(not in this product\)$"
@@ -406,7 +406,7 @@ END
     has_line "skipped: audit: npm: advisories that the base has too pass and are listed (this product has no npm)"
     has_line "skipped: audit: Go: a base that cannot be audited fails (this product has no Go)"
     has_line "ok: classifier: a fix of a package that does not ship is auto"
-    ! grep -q '^not tried: ' <<<"$output"
+    ! grep -q '^not tried: ' <<<"$output" || false
 }
 
 @test "P4) 開発用を赤にしない lock が npm の物なら、その場所に npm の作り物を置いて打つ" {

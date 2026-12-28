@@ -497,7 +497,7 @@ pull_with() {
 @test "blocks: open without blocks does not read the branch" {
     open_it
     [ "$status" -eq 0 ]
-    ! grep -q 'git/ref' "$FAKE_API/calls.log"
+    ! grep -q 'git/ref' "$FAKE_API/calls.log" || false
 }
 
 # ── leak gate ────────────────────────────────────────────────────────────────
@@ -1113,7 +1113,7 @@ stopped_after_ci() {
     [[ "$stderr" == "WARNING: pr-write: "* ]]
     [[ "$stderr" == *"cannot be merged as dark"* ]]
     sent_is '{"body": body}'
-    ! grep -q 'check-runs' "$FAKE_API/calls.log"
+    ! grep -q 'check-runs' "$FAKE_API/calls.log" || false
 }
 
 @test "after-ci: --after-ci still keeps the other checks of edit-body" {
@@ -1197,7 +1197,7 @@ old_head_ran() {
     [[ "$stderr" == *"$SHA_B"* ]]
     [[ "$stderr" == *"push that commit next"* ]]
     sent_is '{"body": body}'
-    ! grep -q 'check-runs' "$FAKE_API/calls.log"
+    ! grep -q 'check-runs' "$FAKE_API/calls.log" || false
 }
 
 @test "before-push: the same body is stopped without the flag (the stop of the started checks stays)" {
@@ -1305,14 +1305,14 @@ old_head_ran() {
     checkruns "[$RUN_STARTED]"
     retarget_to ctr-2-other
     [ "$status" -eq 0 ]
-    ! grep -q 'check-runs' "$FAKE_API/calls.log"
+    ! grep -q 'check-runs' "$FAKE_API/calls.log" || false
 }
 
 @test "after-ci: close does not read the check runs" {
     checkruns "[$RUN_STARTED]"
     close_it
     [ "$status" -eq 0 ]
-    ! grep -q 'check-runs' "$FAKE_API/calls.log"
+    ! grep -q 'check-runs' "$FAKE_API/calls.log" || false
 }
 
 # ── close ────────────────────────────────────────────────────────────────────

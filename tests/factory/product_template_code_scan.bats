@@ -1303,5 +1303,5 @@ scan_code_with_fake_fetch() {
     grep -q 'code-scan-debt.json' "$PRODUCT/docs/review-checklist.md"
     grep -q 'code-scan-debt.json' "$WORKFLOWS/security.yml"
     # 負債は例外ではない: 訳を書く欄を持たず、別の file
-    ! grep -q 'justification' "$PRODUCT/.github/code-scan-debt.json"
+    ! grep -q 'justification' "$PRODUCT/.github/code-scan-debt.json" || false
 }

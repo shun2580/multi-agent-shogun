@@ -110,7 +110,8 @@ ntfy_count() { grep -c . "$ROOT/ntfy.out" || true; }
 
 @test "T-FZ-02: the fixture holds no local path and no user name" {
     ! grep -aF -e "$HOME" -e "$(id -un)" "$FIXTURE" || false
-    ! grep -aF -e "$(basename "$PROJECT_ROOT")" "$FIXTURE" || false
+    # the whole path (also in its ~ form): a short directory name alone matches unrelated text of the capture
+    ! grep -aF -e "$PROJECT_ROOT" -e "${PROJECT_ROOT/#"$HOME"/\~}" "$FIXTURE" || false
     grep -aq '~/projects/example' "$FIXTURE"
 }
 

@@ -36,7 +36,7 @@ EOF
 
 # Whatever a test did, the guard never answered allow or ask.
 teardown() {
-    ! grep -Eq '"permissionDecision": *"(allow|ask|defer)"' "$OUTPUTS"
+    ! grep -Eq '"permissionDecision": *"(allow|ask|defer)"' "$OUTPUTS" || false
 }
 
 set_flag() { printf 'features:\n  yaml_guard_enabled: enforce\n  reread_guard: %s\n' "$1" > "$T/config/settings.yaml"; }

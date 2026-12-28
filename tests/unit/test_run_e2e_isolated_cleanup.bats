@@ -269,7 +269,7 @@ run_runner() { env -u TMUX -u TMUX_PANE SCRATCH_DIRFILE="$BATS_TEST_TMPDIR/dir.t
     calls="$(grep -E 'rm -rf' <<< "$code" | grep -v 'refuse ')"
     n="$(grep -c . <<< "$calls")"
     [ "$n" -eq 2 ]
-    ! grep -qv -- 'rm -rf -- "\$target"' <<< "$calls"
+    ! grep -qv -- 'rm -rf -- "\$target"' <<< "$calls" || false
 }
 
 @test "static: .e2e_work/ is git-ignored (explicitly)" {

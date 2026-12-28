@@ -221,7 +221,7 @@ EOF
   PATH="$D/bin:$PATH" bash "$SCRIPT" write
   PATH="$D/bin:$PATH" bash "$SCRIPT" check
   [ -s "$D/git_calls.log" ]
-  ! grep -qE '(^| )(fetch|push|pull|ls-remote|remote|clone)( |$)' "$D/git_calls.log"
+  ! grep -qE '(^| )(fetch|push|pull|ls-remote|remote|clone)( |$)' "$D/git_calls.log" || false
 }
 
 @test "the real queue state file is not touched by the tests" {

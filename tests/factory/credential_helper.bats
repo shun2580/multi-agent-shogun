@@ -163,7 +163,7 @@ make_client() { # reset(1|0)
     helper_get https github.com shogun-test/fake-repo.git >"$T/o1"
     helper_get https github.com shogun-test/fake-repo.git >"$T/o2"
     [ "$(wc -l <"$FAKE_ISSUE_DIR/calls.log")" -eq 2 ]
-    ! diff -q "$T/o1" "$T/o2" >/dev/null   # 毎回新しい token
+    ! diff -q "$T/o1" "$T/o2" >/dev/null || false   # 毎回新しい token
 }
 
 @test "get: 登録簿に無い repo は理由を標準エラーに出して止まる・発行は呼ばぬ・token は出ぬ" {
@@ -365,7 +365,7 @@ EOF
     run git -C "$T/gitroot/test/fake.git" rev-parse --verify -q main
     [ "$status" -ne 0 ]
     # 認証つきの要求は 1 件も通っていない
-    ! grep -q 'auth=ok' "$T/logs/server.log"
+    ! grep -q 'auth=ok' "$T/logs/server.log" || false
 }
 
 @test "git push: 登録簿に無い repo へは token を発行せず理由付きで止まる" {
@@ -455,7 +455,7 @@ EOF
     [ "$status" -eq 0 ]
     grep -qx 'proc_cmdline_has_token=no' "$FAKE_GH_LOG"
     # 親(bats 側の bash)の下に gh-factory が居残っていない = exec で gh に置き換わった
-    ! grep -qx 'parent_comm=gh-factory' "$FAKE_GH_LOG"
+    ! grep -qx 'parent_comm=gh-factory' "$FAKE_GH_LOG" || false
 }
 
 @test "gh-factory(記録): 子が動く間、token は子の環境として同じ利用者から /proc で読める" {
