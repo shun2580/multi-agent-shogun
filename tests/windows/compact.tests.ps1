@@ -114,19 +114,18 @@ Ask-Case 'already smaller than the first size' @{ VirtualGB = 70 } '' 'stage1=- 
 function Result-Case([string]$name, [hashtable]$with, [string]$result, [scriptblock]$before = $null) {
   $null = New-Sim $with
   if ($before) { & $before }
-  $r = Invoke-Compact
+  $script:r = Invoke-Compact
   Check "RESULT, ${name}: $result" ((Get-Result) -like "$result *") "$(Get-Result) || $(Line $r)"
   Trace $name $r
-  return $r
 }
-$r = Result-Case 'every size refused' @{ NoMin = $true; MinGB = 400 } 'ok reason=refused'
-$r = Result-Case 'already smaller than the first size' @{ VirtualGB = 70 } 'ok reason=refused'
-$r = Result-Case 'virtual size unknown' @{ VirtualGB = 0 } 'fail reason=size-unknown'
+Result-Case 'every size refused' @{ NoMin = $true; MinGB = 400 } 'ok reason=refused'
+Result-Case 'already smaller than the first size' @{ VirtualGB = 70 } 'ok reason=refused'
+Result-Case 'virtual size unknown' @{ VirtualGB = 0 } 'fail reason=size-unknown'
 Check 'virtual size unknown: nothing resized, still compacted and started' ((Asks $r) -eq '' -and (Has $r 'diskpart compact ext4.vhdx') -eq 1 -and (Has $r 'helper resume*') -eq 1) (Line $r)
-$r = Result-Case 'self test failed for this version' @{} 'fail reason=selftest' { Set-Content "$($Sim.Root)/state/selftest.ng" '2.7.3.0'; Microsoft.PowerShell.Management\Remove-Item "$($Sim.Root)/state/selftest.ok" }
+Result-Case 'self test failed for this version' @{} 'fail reason=selftest' { Set-Content "$($Sim.Root)/state/selftest.ng" '2.7.3.0'; Microsoft.PowerShell.Management\Remove-Item "$($Sim.Root)/state/selftest.ok" }
 Check 'self test failed for this version: compacted and started, no failure mark' ($r.Code -eq 0 -and (Has $r 'diskpart compact ext4.vhdx') -eq 1 -and (Get-Text 'C/WSL/compact.FAILED') -eq '') (Line $r)
-$r = Result-Case 'WSL version unreadable' @{ WslVersion = '' } 'fail reason=selftest'
-$r = Result-Case 'no target (Ubuntu alone, forced history)' @{ AskGB = 500; AfterGB = 100 } 'fail reason=no-target'
+Result-Case 'WSL version unreadable' @{ WslVersion = '' } 'fail reason=selftest'
+Result-Case 'no target (Ubuntu alone, forced history)' @{ AskGB = 500; AfterGB = 100 } 'fail reason=no-target'
 $null = New-Sim @{ WslGB = 90; DockerGB = 40; AfterGB = 89 }; Set-History 'last-docker.txt' 40
 $r = Invoke-Compact
 Check 'RESULT, Docker alone: ok reason=compact-only' ((Get-Result) -like 'ok reason=compact-only *' -and (Has $r 'diskpart compact docker_data.vhdx') -eq 1 -and (Has $r 'diskpart compact ext4.vhdx') -eq 0) "$(Get-Result) || $(Line $r)"
