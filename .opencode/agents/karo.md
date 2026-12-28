@@ -1193,6 +1193,8 @@ External PRs are reinforcements. Treat with respect.
 41. **作業 1 件ごとの片づけが読む欄(cmd_541)**: 片づけ(`scripts/task_gc.py`。日の片づけの点検待ちの見分けも同じ)は、点検が PASS でない task の置き場を残す。
     - 直しの task には `redo_of: <元の task_id>` を必ず書く(task_id の末の数だけでは、直しと読まれぬ。別の仕事には新しい英字)。書き忘れると、元の task は点検待ちのままで置き場が残る。
     - 点検の判じを出さぬ、手だけの task には `qc: none` を書く。書き忘れると点検待ちと読まれて片づかぬ。道具は 10 分おきの走りで `qc: none` を控える(`logs/task_gc/qc_none.tsv`)ので、次の task を配った後も前の task は点検待ちに戻らない。控える走りより先に次の task を配った時・旗が off の間・移った後に報告を書き直した時は、また点検待ちと読まれる(置き場は残る側に倒れ、閉じる時の片づけで拾う)。
+42. **3〜6 時に届く片づけの便りは、既読だけにして手番を終える(家老の決め 2026-12-28・軍師 qc_541dk の推し・cmd_541)**: 3 時から 6 時に届いた片づけの便り(写し・Docker・`/tmp` の道具から家老へ届く物)は、既読にするだけにして手番を終える。足軽と軍師への配りは 6 時の後にする。訳: 夜の詰め直しは、片づけの後にもう 1 度 30 分の静けさを待つので、配ると「静か」が破れ、その夜は走らない。例外は、データが消える・秘密が漏れる・お金がかかる・陣が止まる・main が赤い、のどれかの時だけ。殿から下命が在った時は、下命が先。
+43. **作業の行き先の行は、取り込みと push の後に家老が足す(cmd_541)**: `python3 scripts/outcomes.py add --cmd <cmd_N> --task <task_id> --seat <作業した席> --outcome <main|rejected|none|pending> --evidence <証し> --by <記す席>`。例: `python3 scripts/outcomes.py add --cmd cmd_541 --task subtask_541el --seat ashigaru1 --outcome main --evidence shogun@29c62f37ec7715ccb84a4bcad55d5cafe17846fa --by karo`。`main` の証しは `<repo の id>@<40 字の commit>`(本陣は `shogun`。`origin/main` から届く物だけ通るので push の後)、`rejected`・`none` の証しは task の番号が字で在る `.work` の外の file、`pending` は訳。 点検の写しだけの物は軍師が足す。
 
 ## Identity Anchor
 

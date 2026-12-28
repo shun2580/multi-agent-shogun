@@ -393,6 +393,35 @@ fake_root_size() {  # $1 = what stat says about / (block size, blocks)
   [ "$(wc -l < "$FAKE_DIR/notice.calls")" -eq 1 ]
   [[ "$(cat "$FAKE_DIR/notice.calls")" == "compact "*" answer=ng "* ]]
 }
+@test "a notice that never answers holds neither the answer nor the exit code" {
+  resume_setup
+  # the 90 s cut is shortened by a stand-in timeout; any other call goes to the real one
+  local real before
+  real=$(command -v timeout)
+  mkdir "$BATS_TEST_TMPDIR/slow"
+  cat > "$BATS_TEST_TMPDIR/slow/timeout" <<T
+#!/usr/bin/env bash
+if [ "\$1 \$2 \$3" = "-k 10 90" ]; then shift 3; echo cut >> "\$FAKE_DIR/timeout.calls"; exec $real -k 1 2 "\$@"; fi
+exec $real "\$@"
+T
+  chmod +x "$BATS_TEST_TMPDIR/slow/timeout"
+  cat > "$BATS_TEST_TMPDIR/notice.sh" <<'T'
+cat "$FAKE_DIR/resume.txt" >> "$FAKE_DIR/notice.calls"
+sleep 30 3>&-
+T
+  before=$SECONDS
+  resume verify PATH="$BATS_TEST_TMPDIR/slow:$T"
+  [ "$status" -eq 0 ]
+  [ $((SECONDS - before)) -lt 15 ]
+  [[ "$(answered)" == "ok "* ]]
+  [[ "$(cat "$FAKE_DIR/notice.calls")" == "ok "* ]]
+  echo '/dev/sdd / ext4 ro,relatime 0 0' > "$BATS_TEST_TMPDIR/mounts"
+  before=$SECONDS
+  resume resume PATH="$BATS_TEST_TMPDIR/slow:$T"
+  refused "root is not writable"
+  [ $((SECONDS - before)) -lt 15 ]
+  [ "$(wc -l < "$FAKE_DIR/timeout.calls")" -eq 2 ]
+}
 @test "the notice comes from storage_notice.sh next to the script" {
   resume_setup
   ln -s "$(command -v dirname)" "$T/dirname"

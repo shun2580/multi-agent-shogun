@@ -234,3 +234,6 @@ Plain text with emoji. No box/罫線.
 - compose を打つ呼び(中で compose を打つ製品の script を走らせる呼びも)は、頭に `COMPOSE_PROJECT_NAME=cmd<番号>_<席>` を付ける(小文字。例 `cmd541_ashigaru1`。2 組要る時は末に `-<字>`)。
 - `docker run`・`create`・`build`・`volume create`・`network create` を自分で打つ時は `--label shogun.task=<task_id> --label shogun.cmd=<cmd_番号>` を付ける。
 - 印の在る物は、その作業が点検に合格した後に `scripts/docker_gc.py` が消す。印の無い物は消えずに残り、一覧に載る。手で消さない。
+
+## 作業の行き先の行(cmd_541)
+- **点検の写しだけの物の行き先は軍師が足す(cmd_541)**: 点検のためだけの写しは、判定の報告を出した時に `python3 scripts/outcomes.py add --cmd <cmd_N> --task <task_id> --seat <作業した席> --outcome <main|rejected|none|pending> --evidence <証し> --by <記す席>`。例: `python3 scripts/outcomes.py add --cmd cmd_541 --task subtask_541el --seat ashigaru1 --outcome none --evidence queue/reports/gunshi_report_qc_541el2.yaml --by gunshi`。`main` の証しは `<repo の id>@<40 字の commit>`(本陣は `shogun`。`origin/main` から届く物だけ通るので push の後)、`rejected`・`none` の証しは task の番号が字で在る `.work` の外の file、`pending` は訳。 点検の写しは `--outcome none` で、証しは自分の点検の報告。取り込みと push の後の行は家老が足す。
