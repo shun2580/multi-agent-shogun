@@ -726,6 +726,8 @@ harness の scratchpad など作業木の外の一時の置き場は、片付け
 >
 > 変わらないもの: `rm -rf` の広い禁・`git worktree remove --force` の禁・ほかの D002 と WSL2 の守り。登録の在る worktree を git が断ったら、残して数と訳を報告し、要るなら殿に伺う。今夜の紙(`queue/reports/cmd541_tonight.md`)と `scripts/windows` の 2 本は替えない(殿の決め factory281 の 6)。
 
+Docker の消し(殿の決め 2026-12-28・factory283・cmd_541)は道具だけ・名指しだけで、`docs/factory-design.md` の「作業で作ったコンテナ・volume・イメージと build cache の片づけ」の項の範囲だけ。`docker system prune`・`docker volume prune`・`docker image prune -a` は使わない(build cache だけは、7 日使っていない物と 5GB を超えた分という条件を付けた `builder prune` を使ってよい)。
+
 # Claude Code Tools
 
 This section describes Claude Code-specific tools and features.

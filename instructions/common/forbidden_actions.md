@@ -139,3 +139,5 @@ harness の scratchpad など作業木の外の一時の置き場は、片付け
 > (c) 会話の記録の D への毎日の写し: 道具 `session_archive.py` が `D:\archive\claude-projects` の下へ書く事だけ。D ドライブの作業場所の外に触れない決まりの、この置き場への書きだけの例外でもある。元の記録は上書きしない・消さない。D の物は消さない。
 >
 > 変わらないもの: `rm -rf` の広い禁・`git worktree remove --force` の禁・ほかの D002 と WSL2 の守り。登録の在る worktree を git が断ったら、残して数と訳を報告し、要るなら殿に伺う。今夜の紙(`queue/reports/cmd541_tonight.md`)と `scripts/windows` の 2 本は替えない(殿の決め factory281 の 6)。
+
+Docker の消し(殿の決め 2026-12-28・factory283・cmd_541)は道具だけ・名指しだけで、`docs/factory-design.md` の「作業で作ったコンテナ・volume・イメージと build cache の片づけ」の項の範囲だけ。`docker system prune`・`docker volume prune`・`docker image prune -a` は使わない(build cache だけは、7 日使っていない物と 5GB を超えた分という条件を付けた `builder prune` を使ってよい)。
