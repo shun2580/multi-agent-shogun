@@ -20,6 +20,8 @@
 #     list は一覧だけ、on は --apply (初めの 3 回は軍師の合格の記しが無ければ一覧で止まる)。失敗は dashboard.md の印と
 #     家老の inbox に 1 通と、殿へ ntfy (1 日 1 度)。走り終えた刻は finished_copies.py が記し、26 時間途切れたら
 #     schedule-guard が殿へ知らせる。
+#     旗 features.outcome_gate も on なら、その前に outcomes.py settle(commit が origin/main に届いた pending の行を
+#     main にする)を打ち、数を logs/work_gc/settle.log に足す。
 #   - どの旗も on でなければ何もせぬ。
 #   - nice -n 19・ionice -c3・打ち切り WORK_GC_TIMEOUT 秒(既定 1800。写しの借り手の走査だけで 600 秒まで)。重ねぬ錠は logs/work_gc/.daily.lock と
 #     .archive.lock(古い dir を固める走り)。どちらかが握られているか work_gc が別の走り(終了 3)なら、今日の印を
@@ -192,6 +194,13 @@ if [ "$DAILY" -eq 1 ]; then
   finished_run() {
     local fargs=(--finished) fout frc ftsv
     [ -n "$DAILY_FINISHED" ] || return 0
+    # 行き先の台帳: commit が origin/main に届いた pending の行を main にしてから片づける
+    if [ "$(feature outcome_gate)" = "on" ] && [ -f "$SCRIPT_DIR/outcomes.py" ]; then
+      fout=$(OUTCOMES_ROOT="$ROOT" timeout -k 30 300 nice -n 19 python3 -I -B "$SCRIPT_DIR/outcomes.py" settle 2>&1 7>&- 8>&-) ||
+        echo "work_gc(日): 行き先の行の書き替えに失敗" >&2
+      printf 'work_gc(日): %s\n' "$fout"
+      printf '%s %s\n' "$(date '+%Y-%m-%dT%H:%M:%S%:z')" "$fout" >>"$ROOT/logs/work_gc/settle.log"
+    fi
     [ "$DAILY_FINISHED" = on ] && fargs=(--apply --finished)
     fout=$(cd "$ROOT" && WORK_GC_ROOT="$ROOT" FINISHED_COPIES_DAILY=1 nice -n 19 "${io[@]+"${io[@]}"}" timeout -k 30 "$TIMEOUT_SEC" bash "$GC" "${fargs[@]}" 2>&1 7>&- 8>&-)
     frc=$?

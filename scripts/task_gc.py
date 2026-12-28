@@ -25,6 +25,14 @@ qc: none は今の task の字で読み、席が次の task へ移った後の�
 qc: none なしで配り直されれば捨てる。控える tick より先に次の task を配れば控えは残らない (置き場は残る側)。
 task_id の末の数は読まぬ (541r2 と 541r9 が別の仕事の事が在る)。redo_of も supersedes も書き忘れれば、前の物は残る側に倒れる。
 waiting の軍師の席は、その cmd の判じの無い報告が 24 時間の内に書かれていれば待ちと見る (軍師が点検の途中と見る)。
+点検の要らぬ物 (supersedes・redo_of・qc: none の今の task と控え) は、足軽の席と同じに外す。
+
+記録が名指すが、もう要らない路は config/released_refs.tsv に人が足す (refs と named だけが読む)。欄は tab で 5 つ:
+路 (.work/…)・決めた日 (YYYY-MM-DD)・決めた者・訳・証拠の移し先 (repo の root からの路。複数は , で並べる)。
+次の全部を満たす行だけが効く。効かぬ行は訳を記録に出し、名指しは残る: 欄が 5 つとも在る / 路が .work/ の下で
+"..・星印・?・角括弧・波括弧" が無く、置き場そのものや .work の直下でない / 日が読める / 移し先がみな、repo の中の
+空でない file で、表に挙げた路の下でも、片づけが消す dir (tmp・部品の dir) の下でも、git の写しの中でもない。
+外すのは書いた路そのものへの名指しだけ (その下の物を記録が名指せば、その物は残る)。表が無い・読めぬ時は全部効く。
 
 旗 config/settings.yaml の features.task_gc = off | dry-run | on (欄が無い・空・未知の値は off)。
 on でも scripts/kept_copies.py (残した物の台帳) が無ければ消さない。
@@ -54,6 +62,8 @@ IDLE_HOURS = 24
 FIRST_HOURS = 24          # 初めての tick が遡る時間
 STATE = os.path.join(ROOT, 'logs/task_gc')
 RUN = {'cleaned': 0, 'failed': 0, 'passed': 0}
+RELEASED = 'config/released_refs.tsv'
+SWEPT = {'tmp', 'node_modules', 'vendor', '.venv', 'venv', 'gocache', '.next'}   # 移し先に使えぬ dir の名
 
 
 def log(line):
@@ -305,7 +315,10 @@ def checking(num, judged):
     for n in range(1, 8):
         seat = 'ashigaru%d' % n
         done = reports(seat, num)
-        skip = gone_of(seat, judged) | redone(seat, done)
+        skip = gone_of(seat, judged) | redone(seat, done) | qc_noted(seat, done)
+        t = task_of(seat)
+        if t and t['qc'] == 'none' and cmd_num(t['parent_cmd']) == num:
+            skip.add(t['task_id'])
         for tid, (at, _) in done.items():
             if at > limit and tid not in skip and (seat, tid) not in best:
                 return '%s %s' % (seat, tid)
@@ -585,6 +598,89 @@ def is_report(path):
     return rel.startswith('queue/reports/') or (rel.startswith('queue/archive/') and 'report' in os.path.basename(rel))
 
 
+def released_rel(path):
+    """表の路の欄を .work からの路にする。形が合わねば ''。"""
+    if not path.startswith('.work/') or '..' in path or re.search(r'[*?\[\]{}]', path):
+        return ''
+    rest = path[len('.work/'):]
+    if not rest or rest.startswith('/'):
+        return ''
+    rel = os.path.normpath(rest)
+    return rel if '/' in rel else ''
+
+
+def readable_day(text):
+    try:
+        return bool(re.fullmatch(r'[0-9]{4}-[0-9]{2}-[0-9]{2}', text) and datetime.date.fromisoformat(text))
+    except ValueError:
+        return False
+
+
+def moved_evidence(dest, listed):
+    """移し先が、片づけの消さぬ所に在る空でない file か。"""
+    if not dest or dest.startswith(('/', '~')) or '..' in dest:
+        return False
+    full = os.path.join(ROOT, dest)
+    if os.path.islink(full) or not os.path.isfile(full) or os.path.getsize(full) == 0:
+        return False
+    root, real = os.path.realpath(ROOT), os.path.realpath(full)
+    if not real.startswith(root + '/'):
+        return False
+    for rel in listed:
+        gone = os.path.realpath(os.path.join(WORK, rel))
+        if real == gone or real.startswith(gone + '/'):
+            return False
+    dirs = real[len(root) + 1:].split('/')[:-1]
+    if SWEPT & set(dirs):
+        return False
+    return not any(os.path.lexists(os.path.join(root, *dirs[:n], '.git')) for n in range(1, len(dirs) + 1))
+
+
+def released():
+    """({名指しから外す .work からの路}, [効かせぬ訳])。表が無い・読めぬ時は何も外さぬ。"""
+    try:
+        with open(os.path.join(ROOT, RELEASED), encoding='utf-8') as f:
+            text = f.read()
+    except FileNotFoundError:
+        return set(), []
+    except (OSError, ValueError) as e:
+        return set(), ['%s が読めぬ (%s) ゆえ全部の名指しが効く' % (RELEASED, type(e).__name__)]
+    if '\0' in text:
+        return set(), ['%s が壊れている (NUL) ゆえ全部の名指しが効く' % RELEASED]
+    rows = [(n, [c.strip() for c in line.split('\t')]) for n, line in enumerate(text.split('\n'), 1)
+            if line.strip() and not line.startswith('#')]
+    listed = {released_rel(cols[0]) for _, cols in rows} - {''}
+    out, why = set(), []
+    for n, cols in rows:
+        bad = ''
+        if len(cols) != 5 or not all(cols):
+            bad = '欄が 5 つ埋まっていない'
+        elif not released_rel(cols[0]):
+            bad = '路の形が合わない'
+        elif not readable_day(cols[1]):
+            bad = '決めた日が読めない'
+        else:
+            try:
+                if not all(moved_evidence(d.strip(), listed) for d in cols[4].split(',')):
+                    bad = '移し先の file が無い・空・消される所に在る'
+            except (OSError, ValueError):
+                bad = '移し先を確かめられない'
+        if bad:
+            why.append('%s の %d 行目は効かせない (%s)' % (RELEASED, n, bad))
+        else:
+            out.add(released_rel(cols[0]))
+    return out, why
+
+
+def note(line):
+    """refs の呼び元は stderr を捨てるので記録にも書く。書けずとも refs は止めぬ。"""
+    print('task_gc: ' + line, file=sys.stderr)
+    try:
+        log(line)
+    except OSError:
+        pass
+
+
 def named():
     """記録が名指す物の .work からの路。読めぬ記録が在れば例外 (呼び元は深い tmp を残す)。"""
     out, seen = set(), set()
@@ -624,15 +720,23 @@ def named():
                     part = re.sub(r'(:[0-9]+([-:,][0-9]+)*)?[.:]*$', '', part)   # 行番号と文の終わり
                     # 写しの名から書いた路 (<写し>/.work/…) は、どの置き場の写しか書き手からは決まらぬゆえ全部の置き場で探す
                     if '/.work/' in part and not part.startswith(('/', '~', '.')) and '://' not in part and '..' not in part:
-                        out.update(os.path.normpath(n + '/' + part) for n in places
-                                   if os.path.lexists(os.path.join(WORK, n, part)))
+                        if '*' in part or '?' in part:
+                            for n in places:
+                                full = os.path.join(glob.escape(os.path.join(WORK, n)), part)
+                                out.update(os.path.relpath(p, WORK) for p in glob.glob(full, include_hidden=True))
+                        else:
+                            out.update(os.path.normpath(n + '/' + part) for n in places
+                                       if os.path.lexists(os.path.join(WORK, n, part)))
                     for rel in rels_of(part, base):
                         if '*' in rel or '?' in rel:
                             full = os.path.join(glob.escape(WORK), rel)   # 数で切らぬ (切ると残りが消す側になる)
                             out.update(os.path.relpath(p, WORK) for p in glob.glob(full, include_hidden=True))
                         elif os.path.lexists(os.path.join(WORK, rel)):
                             out.add(rel)
-    return out
+    gone, why = released()
+    for line in why + ['名指しから外した: .work/' + rel for rel in sorted(out & gone)]:
+        note(line)
+    return out - gone
 
 
 def refs():

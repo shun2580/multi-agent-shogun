@@ -34,6 +34,10 @@
 # 成果の行き先の注意 (cmd_541): task を done にした後、旗 features.finished_copies が list か on で、台帳 queue/outcomes.tsv
 #   にその cmd と task の行が無ければ、注意を 1 行 stderr に出す。閉じる手と終了コードは変えぬ。
 #
+# 成果の行き先の止め (cmd_541): 旗 features.outcome_gate が on (既定 off・欄なしも off) なら、task は台帳にその cmd・task・席の行が
+#   無い間は閉じない (何も書かず、足す行の打ち方を 1 行 stderr に出して終了 1)。判じるのは scripts/outcomes.py has で、missing と
+#   答えた時だけ止める。台帳や outcomes.py が無い・読めない・壊れている時は止めない (上の注意だけ)。
+#
 # 週の使用量の記録 (cmd_448): task を done にした時 (task_done の末尾) と cmd を done にした時 (cmd_done の末尾) に、
 #   scripts/usage_gate.sh record-close --id=<id> を呼ぶ。最善の努め: 失敗しても出力せず、閉じる手は今のまま。旗 features.usage_gate が
 #   off (既定) の時は gate 側が何もせぬ。$DONE_ROOT/scripts/usage_gate.sh が無ければ呼ばぬ (試験の一時 root は記録を作らぬ)。
@@ -413,6 +417,20 @@ outcome_note() {
   return 0
 }
 
+# 上の止め。引数 $1=task_id $2=task YAML $3=席。行が無いと分かった時だけ 1、それ以外 (旗 off・判じられぬ) は 0。
+outcome_gate() {
+  local tid="$1" file="$2" seat="$3" settings="$DONE_ROOT/config/settings.yaml" tool="$DONE_ROOT/scripts/outcomes.py" flag="" cmd="" out=""
+  [[ -f "$settings" && -f "$tool" ]] || return 0
+  flag="$(awk '/^features:/ {f=1; next} f && /^[^ #\t]/ {f=0} f && /^  outcome_gate:/ {print $2; exit}' "$settings" 2>/dev/null | tr -d "\"'")"
+  [[ "$flag" == "on" ]] || return 0
+  cmd="$(task_field "$file" parent_cmd)"
+  [[ "$cmd" =~ ^cmd_[0-9]+$ ]] || return 0
+  out="$(OUTCOMES_ROOT="$DONE_ROOT" timeout -k 2 20 python3 -I -B "$tool" has --cmd "$cmd" --task "$tid" --seat "$seat" 2>/dev/null)" || true
+  [[ "$out" == "missing" ]] || return 0
+  echo "done.sh: 閉じていない: ${tid} の成果の行き先の行が台帳に無い。次を打ってから閉じ直す (main に入れる物の無い作業は、pending を none・証しを報告の路に替える): python3 scripts/outcomes.py add --cmd ${cmd} --task ${tid} --seat ${seat} --outcome pending --evidence まだ決まらない --by ${seat}" >&2
+  return 1
+}
+
 task_done() {
   local agent="" tid="" if_reported=0 have_mention=0 mention="" arg
   while [[ $# -gt 0 ]]; do
@@ -460,6 +478,8 @@ task_done() {
     rs=$(reported_status "$rep" "$tid")
     [[ "$rs" == "done" || "$rs" == "done_with_caveat" ]] || return 0
   fi
+
+  outcome_gate "$tid" "$file" "$agent" || return 1
 
   # cp -p で権限を引き継いだ一時ファイルへ書き、検証してから置換する (書込中の半端な内容を見せない)
   local tmp="$file.tmp.$$" now

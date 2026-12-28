@@ -7,6 +7,12 @@
   python3 scripts/outcomes.py get --cmd <cmd_N> [--task <task_id|*>]   (席ごとの後の行。無ければ終了 1)
   python3 scripts/outcomes.py check [--file <台帳>]                     (全部の行の証しを確かめる。1 件でも駄目なら終了 1)
   python3 scripts/outcomes.py import <台帳の形の file>                  (確かめの通る行だけを足す。通らぬ行は名を出す)
+  python3 scripts/outcomes.py has --cmd <cmd_N> --task <task_id> --seat <席>
+      (done.sh の止めの口。行が在れば found と出して終了 0・無ければ missing と出して終了 1・台帳が読めない・書けない・
+       壊れていて判じられなければ unknown と出して終了 3。呼び側は missing の字の時だけ止める)
+  python3 scripts/outcomes.py settle
+      (証しが commit の字だけの pending の行で、その全部が手元の origin/main から届く物に main の行を足す。
+       迷う物は触らず、数を出す)
 
 行き先と証し:
   main     完成品が公開済みの main に入った。証し= <repo の id>@<commit の 40 字> (本陣は shogun@…。複数は空白で並べる)。
@@ -196,10 +202,15 @@ def none_with_patch(evidence):
     return False
 
 
-def append(lines):
+def append(lines, recheck=None):
+    """recheck が在れば、錠を取った後に recheck(lines) で足す行を選び直す。足した行の数を返す。"""
     os.makedirs(os.path.dirname(LEDGER), exist_ok=True)
     with open(LEDGER + '.lock', 'a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
+        if recheck:
+            lines = recheck(lines)
+            if not lines:
+                return 0
         try:
             with open(LEDGER, 'rb') as f:
                 f.seek(-1, os.SEEK_END)
@@ -208,6 +219,7 @@ def append(lines):
             broken = False
         with open(LEDGER, 'a', encoding='utf-8') as f:
             f.write(('\n' if broken else '') + ''.join(x + '\n' for x in lines))
+    return len(lines)
 
 
 def check_shape(r):
@@ -223,6 +235,93 @@ def line_of(r):
     return '\t'.join(one_line(r[k]) for k in ('at', 'cmd', 'task', 'seat', 'outcome', 'evidence', 'by'))
 
 
+def has(cmd, task, seat):
+    """'found'・'missing'・'unknown' (台帳が読めない・書けない・壊れている、字の形が違う)。"""
+    if not CMD.match(cmd) or not TASK.match(task) or not SEAT.match(seat):
+        return 'unknown'
+    try:
+        # 行を足せぬ台帳で止めると、task が閉じられなくなる
+        if not os.access(LEDGER if os.path.exists(LEDGER) else os.path.dirname(LEDGER), os.W_OK):
+            return 'unknown'
+        all_rows = rows()
+        if any(key_of(r) == (seat, cmd, task) for r in all_rows):
+            return 'found'
+        if not all_rows and os.path.exists(LEDGER):
+            with open(LEDGER, 'rb') as f:
+                if any(x.strip() and not x.startswith(b'#') for x in f):
+                    return 'unknown'   # 中身が在るのに 1 行も読めない
+    except OSError:
+        return 'unknown'
+    return 'missing'
+
+
+COMMIT_ITEM = re.compile(r'(?:([A-Za-z0-9_.-]+)@)?([0-9a-f]{7,40})\Z')
+
+
+def full_commit(repo, sha):
+    """sha (7 字以上) の commit の 40 字。1 つに決まらなければ ''。"""
+    env = dict(os.environ, GIT_OPTIONAL_LOCKS='0')
+    for k in ('GIT_DIR', 'GIT_WORK_TREE'):
+        env.pop(k, None)
+    try:
+        r = subprocess.run(['git', '-C', repo, 'rev-parse', '--verify', '--quiet', sha + '^{commit}'],
+                           env=env, capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.TimeoutExpired):
+        return ''
+    out = r.stdout.strip()
+    # sha と同じ字の branch や tag を commit と読まない
+    return out if r.returncode == 0 and out.startswith(sha) else ''
+
+
+def settled_evidence(evidence, repos):
+    """(main の証し, '') か (None, 触らぬ訳)。証しは commit の字だけ (文が混じる行は、下地の commit と見分けられない)。"""
+    found = [COMMIT_ITEM.match(x) for x in re.split(r'[\s,、]+', evidence) if x]
+    if not found or not all(found):
+        return None, '証しが commit の字だけでない'
+    out = []
+    for m in found:
+        rid = m.group(1) or SHOGUN_IDS[0]
+        sha = full_commit(repos[rid], m.group(2)) if rid in repos else ''
+        if not sha or not in_origin_main(repos[rid], sha):
+            return None, 'origin/main に届くと確かめられない'
+        out.append('%s@%s' % (rid, sha))
+    return ' '.join(out), ''
+
+
+def settle(now):
+    all_rows = rows()
+    split, repos = split_keys(all_rows), repo_paths()
+    new, seen, skipped = [], {}, {}
+    for key, r in latest(all_rows).items():
+        if r['outcome'] != 'pending':
+            continue
+        if r['task'] == '*' or r['seat'] == '-':
+            why = 'まとめの行'
+        elif key in split:
+            why = '行き先が食い違う'
+        else:
+            evidence, why = settled_evidence(r['evidence'], repos)
+        if not why:
+            row = dict(r, at=now, outcome='main', evidence=evidence, by='-')
+            why = check_shape(row)
+        if why:
+            skipped[why] = skipped.get(why, 0) + 1
+            continue
+        line = line_of(row)
+        new.append(line)
+        seen[line] = (key, r['n'])
+
+    def recheck(lines):
+        # git を見ている間に同じ鍵の行が足されていたら、その行が勝つ
+        now_latest = latest(rows())
+        return [x for x in lines if now_latest.get(seen[x][0], {}).get('n') == seen[x][1]]
+
+    added = append(new, recheck) if new else 0
+    tail = ''.join('・%s %d' % (k, v) for k, v in sorted(skipped.items()))
+    print('settle: main の行を足した %d・触らぬ pending %d%s' % (added, sum(skipped.values()), tail))
+    return 0
+
+
 def main(argv):
     ap = argparse.ArgumentParser(prog='outcomes.py')
     sub = ap.add_subparsers(dest='verb', required=True)
@@ -236,6 +335,10 @@ def main(argv):
     c.add_argument('--file')
     i = sub.add_parser('import')
     i.add_argument('file')
+    h = sub.add_parser('has')
+    for k in ('cmd', 'task', 'seat'):
+        h.add_argument('--' + k, required=True)
+    sub.add_parser('settle')
     o = ap.parse_args(argv)
     now = datetime.datetime.now().astimezone().isoformat(timespec='seconds')
     if o.verb == 'add':
@@ -247,6 +350,12 @@ def main(argv):
             return 1
         append([line_of(r)])
         return 0
+    if o.verb == 'has':
+        answer = has(o.cmd, o.task, o.seat)
+        print(answer)
+        return {'found': 0, 'missing': 1}.get(answer, 3)
+    if o.verb == 'settle':
+        return settle(now)
     if o.verb == 'get':
         got = [r for r in latest(rows()).values() if r['cmd'] == o.cmd and (not o.task or r['task'] == o.task)]
         for r in sorted(got, key=lambda x: x['n']):

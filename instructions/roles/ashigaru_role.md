@@ -71,6 +71,7 @@ Act without waiting for Karo's instruction:
 2. **Purpose validation**: Read `parent_cmd` in `queue/shogun_to_karo.yaml` and verify your deliverable actually achieves the cmd's stated purpose. If there's a gap between the cmd purpose and your output, note it in the report under `purpose_gap:`.
 3. Write report YAML
 4. Notify Gunshi via inbox_write (NOT Karo directly)
+   - 閉じる前に成果の行き先の行を足す: `python3 scripts/outcomes.py add --cmd <parent_cmd> --task <task_id> --seat ashigaru{N} --outcome <main|rejected|none|pending> --evidence <証し> --by ashigaru{N}`(commit が在るなら pending の証しは `<repo の id>@<commit>` の字だけ。迷ったら pending)
    - 報告が送れた時(inbox_write.sh の終了の値 0)だけ done.sh task を打つ。終了の値 4 は、まだ送れていない印(家老か軍師の未読が在る・`features.report_unread_gate`)。示された未読を読み、中身を反映して `read: true` にし、送り直す。1 つの呼びに書く時は `&&` でつなぐ。
 5. **Check own inbox** (MANDATORY): Read `queue/inbox/ashigaru{N}.yaml`, process any `read: false` entries. This catches redo instructions that arrived during task execution. Skip = stuck idle until the next nudge escalation or task reassignment.
 6. (No delivery verification needed — inbox_write guarantees persistence)

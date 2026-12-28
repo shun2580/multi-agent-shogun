@@ -461,11 +461,16 @@ EOF
 
 @test "tick gives way while another run of the script holds its lock" {
   mkdir -p "$R/logs/task_gc"
-  ( exec 7>>"$R/logs/task_gc/.lock"; flock 7; : >"$R/locked"; exec timeout 4 sleep 4 ) >/dev/null 2>&1 3>&- &
-  for _ in $(seq 1 60); do [ -e "$R/locked" ] && break; sleep 0.05; done
+  # the lock is held until this test lets it go (at most two minutes), however slow the run under test is
+  ( exec 7>>"$R/logs/task_gc/.lock"; flock 7; : >"$R/locked"
+    for _ in $(seq 1 2400); do [ -e "$R/release" ] && break; sleep 0.05; done ) >/dev/null 2>&1 3>&- &
+  local holder=$!
+  for _ in $(seq 1 600); do [ -e "$R/locked" ] && break; sleep 0.05; done
+  [ -e "$R/locked" ]
   pass_qc
   intact "$W"
-  wait
+  : >"$R/release"
+  wait "$holder"
   gc tick
   gone "$W"
 }
@@ -985,6 +990,196 @@ kept_the_other() {
   [ "$status" -eq 0 ]
   [ ! -e "$W/a_repo" ]
   [ ! -e "$W/b_repo" ]
+}
+
+# ── the checker's place and qc: none ──
+@test "the checker does not wait for a qc: none task of that cmd, current or noted" {
+  report ashigaru2 sub_q cmd_${C1}
+  task ashigaru2 sub_q cmd_${C2} done none          # a task of another cmd says nothing about this one
+  run gc waiting gunshi ${C1}
+  [ "$status" -eq 0 ]
+  task ashigaru2 sub_q cmd_${C1} done none
+  run gc waiting gunshi ${C1}
+  [ "$status" -eq 1 ]
+  gc tick                                           # notes qc: none while it is current
+  task ashigaru2 sub_r cmd_${C1} done
+  run gc waiting gunshi ${C1}
+  [ "$status" -eq 1 ]
+  report ashigaru2 sub_r cmd_${C1}
+  run gc waiting gunshi ${C1}
+  [ "$status" -eq 0 ]
+  [ "$output" = 'ashigaru2 sub_r' ]
+}
+
+# ── names a person has released (config/released_refs.tsv) ──
+refs() { gc refs 2>/dev/null | tr '\0' '\n'; }
+named_ref() { refs | grep -qxF "ref:$1"; }
+row() { local IFS=$'\t'; printf '%s\n' "$*" >>"$R/config/released_refs.tsv"; }
+table() { : >"$R/config/released_refs.tsv"; row "$@"; }
+logged() { grep -qF "$1" "$R"/logs/task_gc/*.log; }
+# a trial image under tmp/, its small result already moved out, and a record that names the image dir
+image_dir() {
+  P="cmd${C1}_ashigaru6"
+  IMG="$P/f9/tmp/img"
+  EV=".work/$P/f9/results.json"
+  mkdir -p "$R/.work/$IMG"
+  echo image >"$R/.work/$IMG/a.img"
+  echo result >"$R/$EV"
+  printf 'notes: .work/%s\n' "$IMG" >"$R/queue/reports/gunshi_report_img.yaml"
+}
+
+@test "released: only the listed path leaves the names, and without the table nothing changes" {
+  image_dir
+  printf 'notes: .work/%s と .work/%s を見よ\n' "$IMG" "$P/result.txt" >"$R/queue/reports/gunshi_report_img.yaml"
+  named_ref "$IMG"
+  table ".work/$IMG/" 2026-12-28 karo 'numbers are in the report' "$EV"
+  run named_ref "$IMG"
+  [ "$status" -eq 1 ]
+  named_ref "$P/result.txt"
+  logged "名指しから外した: .work/$IMG"
+  run gc refs
+  [ "$status" -eq 0 ]
+}
+
+@test "released: something named under the released path still holds it" {
+  image_dir
+  echo log >"$R/.work/$IMG/fsck.log"
+  printf 'notes: .work/%s\n' "$IMG/fsck.log" >"$R/queue/reports/gunshi_report_log.yaml"
+  table ".work/$IMG" 2026-12-28 karo why "$EV"
+  named_ref "$IMG/fsck.log"
+  run named_ref "$IMG"
+  [ "$status" -eq 1 ]
+  old "$R/.work"
+  run daily
+  [ "$status" -eq 0 ]
+  [ -f "$R/.work/$IMG/fsck.log" ]
+  [ -f "$R/.work/$IMG/a.img" ]
+}
+
+@test "released: the daily look takes the released dir, and keeps it without the row" {
+  image_dir
+  old "$R/.work"
+  run daily
+  [ "$status" -eq 0 ]
+  [ -f "$R/.work/$IMG/a.img" ]
+  table ".work/$IMG" 2026-12-28 karo why "$EV"
+  run daily
+  [ "$status" -eq 0 ]
+  [ ! -e "$R/.work/$IMG" ]
+  [ -f "$R/$EV" ]
+}
+
+@test "released: a row whose path, date or columns are wrong releases nothing and says why" {
+  image_dir
+  T="$R/.work/$P/f9/tmp"
+  mkdir -p "$T/s*r" "$T/q?r" "$T/b[1]" "$T/c{1}"
+  echo x >"$R/.work/loose.txt"
+  printf 'notes: .work/%s/* と .work/%s/ と .work/loose.txt\n' "$P/f9/tmp" "$P" >"$R/queue/reports/gunshi_report_img.yaml"
+  local path name
+  for path in "$IMG" "cmd/$IMG" ".wurk/$IMG" ".work/$P/f9/../f9/tmp/img" ".work/$P/f9/tmp/s*r" ".work/$P/f9/tmp/q?r" \
+    ".work/$P/f9/tmp/b[1]" ".work/$P/f9/tmp/c{1}" ".work/$P" ".work/$P/" ".work/$P/." ".work/loose.txt"; do
+    table "$path" 2026-12-28 karo why "$EV"
+    name="${path#.work/}"; name="${name#cmd/}"; name="${name#.wurk/}"; name="${name/f9\/..\//}"; name="${name%/.}"
+    named_ref "${name%/}" || { echo "released by: $path"; return 1; }
+    logged '1 行目は効かせない (路の形が合わない)'
+  done
+  for day in 12/28 2026-13-01 20261228 yesterday; do
+    table ".work/$IMG" "$day" karo why "$EV"
+    named_ref "$IMG" || { echo "released by date: $day"; return 1; }
+  done
+  logged '決めた日が読めない'
+  table ".work/$IMG" 2026-12-28 karo "$EV"
+  named_ref "$IMG"
+  table ".work/$IMG" 2026-12-28 karo why "$EV" more
+  named_ref "$IMG"
+  table ".work/$IMG" 2026-12-28 ' ' why "$EV"
+  named_ref "$IMG"
+  table ".work/$IMG" 2026-12-28 karo ' ' "$EV"
+  named_ref "$IMG"
+  logged '欄が 5 つ埋まっていない'
+}
+
+@test "released: without moved evidence in a place that is kept, nothing is released" {
+  image_dir
+  local W1="$R/.work/$P" dest
+  : >"$W1/f9/empty.json"
+  ln -s results.json "$W1/f9/link.json"
+  mkdir -p "$W1/tmp" "$W1/node_modules" "$W1/clone/.git" "$BATS_TEST_TMPDIR/outside" "$W1/keepdir"
+  echo x >"$W1/tmp/e.json"
+  echo x >"$W1/node_modules/e.json"
+  echo x >"$W1/clone/e.json"
+  echo x >"$BATS_TEST_TMPDIR/outside/e.json"
+  ln -s "$BATS_TEST_TMPDIR/outside" "$W1/out"
+  for dest in ".work/$P/f9/none.json" ".work/$P/f9/empty.json" ".work/$P/f9/link.json" ".work/$P/f9" \
+    ".work/$P/tmp/e.json" ".work/$P/node_modules/e.json" ".work/$P/clone/e.json" ".work/$P/out/e.json" \
+    "$R/$EV" ".work/$P/f9/../f9/results.json" "$EV,.work/$P/f9/none.json" "$EV,"; do
+    table ".work/$IMG" 2026-12-28 karo why "$dest"
+    named_ref "$IMG" || { echo "released with: $dest"; return 1; }
+    logged '移し先の file が無い'
+  done
+  # the evidence may not sit under, or be, a path the table releases
+  echo x >"$W1/keepdir/e.json"
+  printf 'notes: .work/%s\n' "$P/keepdir" >"$R/queue/reports/gunshi_report_keep.yaml"
+  table ".work/$P/keepdir" 2026-12-28 karo why ".work/$P/keepdir/e.json"
+  named_ref "$P/keepdir"
+  printf 'notes: %s\n' "$EV" >"$R/queue/reports/gunshi_report_keep.yaml"
+  table "$EV" 2026-12-28 karo why "$EV"
+  named_ref "$P/f9/results.json"
+  table ".work/$IMG" 2026-12-28 karo why "$EV"
+  row "$EV" 2026-12-28 karo why ".work/$P/result.txt"
+  named_ref "$IMG"
+  # two good destinations release
+  table ".work/$IMG" 2026-12-28 karo why "$EV, .work/$P/result.txt"
+  run named_ref "$IMG"
+  [ "$status" -eq 1 ]
+}
+
+@test "released: a table that cannot be read or is broken keeps every name" {
+  image_dir
+  table ".work/$IMG" 2026-12-28 karo why "$EV"
+  run named_ref "$IMG"
+  [ "$status" -eq 1 ]
+  printf '\xff\n' >>"$R/config/released_refs.tsv"
+  named_ref "$IMG"
+  logged 'が読めぬ'
+  table ".work/$IMG" 2026-12-28 karo why "$EV"
+  printf '\0\n' >>"$R/config/released_refs.tsv"
+  named_ref "$IMG"
+  logged 'が壊れている'
+  table ".work/$IMG" 2026-12-28 karo why "$EV"
+  chmod 000 "$R/config/released_refs.tsv"
+  named_ref "$IMG"
+  run gc refs
+  [ "$status" -eq 0 ]
+  chmod 600 "$R/config/released_refs.tsv"
+}
+
+@test "released: the table in the repo releases nothing until a row is added" {
+  run grep -c -v -e '^#' -e '^$' "$REPO/config/released_refs.tsv"
+  [ "$output" = 0 ]
+}
+
+# ── names (refs) ──
+@test "refs: a wildcard written from a copy's own name is found in every place" {
+  mkdir -p "$W/h/.work/res"
+  echo x >"$W/h/.work/res/mine.txt"
+  echo x >"$W/h/.work/res/.hidden.txt"
+  printf 'notes: 控えは h/.work/res/*.txt\n' >"$R/queue/reports/gunshi_report_copy.yaml"
+  named_ref "cmd${C1}_ashigaru6/h/.work/res/mine.txt"
+  named_ref "cmd${C1}_ashigaru6/h/.work/res/.hidden.txt"
+  printf 'notes: 控えは h/.work/res/min?.txt\n' >"$R/queue/reports/gunshi_report_copy.yaml"
+  named_ref "cmd${C1}_ashigaru6/h/.work/res/mine.txt"
+}
+
+@test "refs: an unreadable dir under a brace that cannot be opened is an error, never fewer names" {
+  mkdir -p "$W/br/locked"
+  printf 'notes: .work/cmd%s_ashigaru6/br/{a b,c}\n' "$C1" >"$R/queue/reports/gunshi_report_br.yaml"
+  run gc refs
+  [ "$status" -eq 0 ]
+  chmod 000 "$W/br/locked"
+  run gc refs
+  chmod 700 "$W/br/locked"
+  [ "$status" -eq 3 ]
 }
 
 # ── verdicts are read by seat and task together ──

@@ -119,6 +119,7 @@
 !config/metrics_period.yaml
 !config/schedule_public_watch.yaml
 !config/main_flow_evidence.yaml
+!config/released_refs.tsv
 
 # config/settings.yaml contains secrets (ntfy_topic). Explicit deny (defense in
 # depth on top of the default whitelist exclusion) — cmd_149.

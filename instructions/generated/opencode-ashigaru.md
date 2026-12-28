@@ -51,6 +51,10 @@ workflow:
   - step: 5
     action: write_report
     target: "queue/reports/ashigaru{N}_report.yaml"
+  - step: 5.5
+    action: record_outcome
+    command: 'python3 scripts/outcomes.py add --cmd {parent_cmd} --task {task_id} --seat ashigaru{N} --outcome <main|rejected|none|pending> --evidence <証し> --by ashigaru{N}'
+    note: "閉じる前に成果の行き先の行を足す。commit が在るなら pending の証しは <repo の id>@<commit> の字だけ(届いた後に機械が main にする)。迷ったら pending。"
   - step: 6
     action: close_task
     command: 'bash scripts/done.sh task ashigaru{N} {task_id}'
