@@ -16,6 +16,10 @@
 #   - 旗 features.work_gc と features.work_gc_daily が両方 on: work_gc.sh --apply --daily で消す。
 #   - 消す旗が揃わず features.kept_copies が on: work_gc.sh --daily で見るだけ(置き去りの一覧の元を作る)。
 #   - features.kept_copies が on: 走りの後に scripts/kept_copies.py scan と notify(期限を過ぎた物が在れば家老へ 1 通)。
+#   - features.finished_copies が list か on: 上の後に、終わった作業の git の写しの片づけ (work_gc.sh --finished) を走らせる。
+#     list は一覧だけ、on は --apply (初めの 3 回は軍師の合格の記しが無ければ一覧で止まる)。失敗は dashboard.md の印と
+#     家老の inbox に 1 通と、殿へ ntfy (1 日 1 度)。走り終えた刻は finished_copies.py が記し、26 時間途切れたら
+#     schedule-guard が殿へ知らせる。
 #   - どの旗も on でなければ何もせぬ。
 #   - nice -n 19・ionice -c3・打ち切り WORK_GC_TIMEOUT 秒(既定 1800。写しの借り手の走査だけで 600 秒まで)。重ねぬ錠は logs/work_gc/.daily.lock と
 #     .archive.lock(古い dir を固める走り)。どちらかが握られているか work_gc が別の走り(終了 3)なら、今日の印を
@@ -75,9 +79,11 @@ feature() {
 flag=$(feature work_gc)
 DAILY_APPLY=0
 DAILY_LIST=0
+DAILY_FINISHED=""
 if [ "$DAILY" -eq 1 ]; then
   [ "$flag" = "on" ] && [ "$(feature work_gc_daily)" = "on" ] && DAILY_APPLY=1
   [ "$(feature kept_copies)" = "on" ] && DAILY_LIST=1
+  case "$(feature finished_copies)" in on) DAILY_FINISHED=on ;; list) DAILY_FINISHED=list ;; esac
 else
   [ "$flag" = "on" ] || exit 0
 fi
@@ -174,7 +180,7 @@ tell_karo() {
 }
 
 if [ "$DAILY" -eq 1 ]; then
-  if [ "$DAILY_APPLY" -eq 0 ] && [ "$DAILY_LIST" -eq 0 ]; then daily_stamp; exit 0; fi
+  if [ "$DAILY_APPLY" -eq 0 ] && [ "$DAILY_LIST" -eq 0 ] && [ -z "$DAILY_FINISHED" ]; then daily_stamp; exit 0; fi
   mkdir -p "$ROOT/logs/work_gc" || exit 0
   exec 7>"$ROOT/logs/work_gc/.daily.lock"
   flock -n 7 || exit 0
@@ -182,6 +188,29 @@ if [ "$DAILY" -eq 1 ]; then
   flock -n 8 || exit 0   # 固める走りの間は黙って抜ける(毎分呼ばれる)
   io=()
   command -v ionice >/dev/null 2>&1 && io=(ionice -c3)
+  # 終わった作業の写し (--finished)。失敗は日の片づけと別に知らせる
+  finished_run() {
+    local fargs=(--finished) fout frc ftsv
+    [ -n "$DAILY_FINISHED" ] || return 0
+    [ "$DAILY_FINISHED" = on ] && fargs=(--apply --finished)
+    fout=$(cd "$ROOT" && WORK_GC_ROOT="$ROOT" FINISHED_COPIES_DAILY=1 nice -n 19 "${io[@]+"${io[@]}"}" timeout -k 30 "$TIMEOUT_SEC" bash "$GC" "${fargs[@]}" 2>&1 7>&- 8>&-)
+    frc=$?
+    echo "🧹 work_gc(日・終わった写し): ${fargs[*]}"
+    [ -n "$fout" ] && printf '%s\n' "$fout"
+    [ "$frc" -eq 0 ] && return 0
+    ftsv=$(printf '%s\n' "$fout" | sed -n 's/^tsv: //p' | tail -n 1)
+    printf '【警告】work_gc 失敗(終わった写し): %s (exit %s)\n' "${ftsv:-(tsv の路は不明)}" "$frc" >&2
+    dashboard_mark "work_gc 失敗(終わった写し・exit $frc): ${ftsv:-(tsv の路は不明)}"
+    FINISHED_COPIES_ROOT="$ROOT" timeout 120 python3 -I -B "$SCRIPT_DIR/finished_copies.py" failed --tsv "${ftsv:-}" 7>&- 8>&- ||
+      echo "work_gc(日・終わった写し): 失敗の知らせを出せぬ" >&2
+    return 0
+  }
+
+  if [ "$DAILY_APPLY" -eq 0 ] && [ "$DAILY_LIST" -eq 0 ]; then
+    finished_run
+    daily_stamp
+    exit 0
+  fi
   args=(--daily)
   [ "$DAILY_APPLY" -eq 1 ] && args=(--apply --daily)
   out=$(cd "$ROOT" && WORK_GC_ROOT="$ROOT" nice -n 19 "${io[@]+"${io[@]}"}" timeout -k 30 "$TIMEOUT_SEC" bash "$GC" "${args[@]}" 2>&1 7>&- 8>&-)
@@ -200,6 +229,7 @@ if [ "$DAILY" -eq 1 ]; then
     key=dry-run; [ "$DAILY_APPLY" -eq 1 ] && key=apply
     tell_unfinished "$key" "$tsv" "$rc"
   fi
+  finished_run
   if [ "$DAILY_LIST" -eq 1 ] && [ -f "$KEPT" ]; then
     # 一覧の元は今の走りの tsv。途中で切れた走りの tsv でも、載っている行は使える
     if [ -n "$tsv" ]; then

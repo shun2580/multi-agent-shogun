@@ -60,6 +60,7 @@
 #                             looks at departure before that has ended (default 1200)
 #   SCHEDULE_GUARD_FIRST_DELAY  the loop waits this long before its first check   (default 10)
 #   SCHEDULE_DAILY_SESSION_ARCHIVE  the archive script asked with --check-stale (default scripts/session_archive.py)
+#   SCHEDULE_DAILY_FINISHED_COPIES  the cleanup script asked with "stale" (default scripts/finished_copies.py)
 #   SCHEDULE_DAILY_SETTINGS   settings file its flag is read from          (default <repo>/config/settings.yaml)
 #   (with SCHEDULE_DAILY_STATE elsewhere, a tool that is not named here is not called: see real())
 #   SCHEDULE_DAILY_JOB_WATCH  the watcher of the cleanup jobs                (default scripts/job_watch.py)
@@ -93,6 +94,7 @@ LOG="$STATE/schedule_guard.log"
 SARCH="${SCHEDULE_DAILY_SESSION_ARCHIVE:-$(real scripts/session_archive.py)}"
 JWATCH="${SCHEDULE_DAILY_JOB_WATCH:-$(real scripts/job_watch.py)}"
 SETTINGS="${SCHEDULE_DAILY_SETTINGS:-$ROOT/config/settings.yaml}"
+FCOPY="${SCHEDULE_DAILY_FINISHED_COPIES:-$(real scripts/finished_copies.py)}"
 
 case "$TIME" in
     [0-2][0-9]:[0-5][0-9]) ;;
@@ -235,6 +237,22 @@ tell() {
     fi
 }
 
+# Has the daily cleanup of the copies of finished work stopped (cmd_541)? The script reads its own flag and tells
+# the owner by itself, once a day. Same wait as below after a fresh start of the time-keeper.
+finished_copies_check() {
+    local started
+    [ -f "$FCOPY" ] || return 0
+    if alive_pid loop.pid 'schedule-daily'; then
+        started="$(stat -c %Y "$STATE/loop.pid" 2>/dev/null || echo 0)"
+        [ $(( $(date +%s) - started )) -lt "$CATCHUP_SEC" ] && return 0
+    fi
+    FINISHED_COPIES_SETTINGS="$SETTINGS" FINISHED_COPIES_LOGDIR="${STATE%/*}/finished_copies" \
+        FINISHED_COPIES_NTFY="${SCHEDULE_GUARD_NTFY:-}" \
+        timeout -k 30 60 python3 -I -B "$FCOPY" stale >> "$LOG" 2>&1 < /dev/null \
+        || log "finished-copies stale check failed"
+    return 0
+}
+
 # Has the daily copy of the conversation records stopped? Not asked while a just-started time-keeper is still on
 # its catch-up run (the camp was down: the copy of today runs on that first tick).
 session_archive_check() {
@@ -285,6 +303,7 @@ check() {
     local problems
     job_watch_check
     session_archive_check
+    finished_copies_check
     problems="$(look)"
     if [ -z "$problems" ]; then
         rm -f -- "$STATE/ALERT"
@@ -359,6 +378,6 @@ case "${1:---loop}" in
             sleep "$INTERVAL"
         done
         ;;
-    -h|--help) sed -n '2,63p' "${BASH_SOURCE[0]}" ;;
+    -h|--help) sed -n '2,64p' "${BASH_SOURCE[0]}" ;;
     *) echo "usage: schedule-guard [--loop|--check|--at-start|--status|--start|--stop]" >&2; exit 2 ;;
 esac

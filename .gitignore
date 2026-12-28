@@ -202,6 +202,9 @@ scripts/seo_qc.sh
 !config/docker_gc.yaml.example
 !tests/unit/test_docker_gc.bats
 !scripts/kept_copies.py
+!scripts/finished_copies.py
+!scripts/finished_copies_fix.py
+!scripts/outcomes.py
 !scripts/storage_notice.sh
 !scripts/tmp_clean.py
 !scripts/wsl_state.sh

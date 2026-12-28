@@ -39,6 +39,14 @@
 #                24 時間の代わりに 72 時間の見にする (72 時間変わらぬ物は点検を問わず消す)。
 #                task・process・点検は消す直前に読み直す。
 #                固めぬ (WORK_GC_ARCHIVE_DIR は見ぬ)。--cmd・--place とは併せられぬ。
+#     --finished 終わった作業の git の写しの片づけ (cmd_541)。的は .work の中の git の写しだけ (tmp/ や部品は見ぬ)。
+#                変更・未 push の commit・stash・remote 無しは、残す理由にせぬ。どの写しが終わった作業の物か (点検・成果の
+#                行き先の台帳・残す一覧・初めの 3 回の合格の記し) は scripts/finished_copies.py が判じる。この口は、その
+#                判じを通った写しに、次を見て残す: _keep・進行中の task・置き場の席が動いている・中を指す process・
+#                外の worktree に中身を貸している・中に登録の worktree が在る・24 時間の内 (か合格の一覧の後) に変わった
+#                (.git の中も見る)・中身を借りている写しが残る。消す直前にも見直す。
+#                登録の在る worktree は git worktree remove (--force なし) だけで外し、git が断れば残す。
+#                --apply でも、旗 features.finished_copies が on で、判じが消してよいと返す時だけ消す。
 #
 # 閉じた cmd の置き場: .work 直下の dir で名が cmd<番号> で始まり、その番号の cmd が閉じた物。閉じた = queue/archive/cmds/
 #   cmd_<番号>.yaml にその id が在り、台帳(queue/shogun_to_karo.yaml)に無い。番号が読めぬ・どちらかの file が無い・読めぬ時は
@@ -138,6 +146,7 @@ CMD_NUM=""
 PLACE=""
 PLACE_MODE=0
 DAILY=0
+FIN_MODE=0
 QUIET_MIN=1440   # --daily: この分の内に変わった物は残す (消す物 1 つずつ)
 PLACE_QUIET=$QUIET_MIN
 QC_WHY=""
@@ -154,6 +163,7 @@ while [ $# -gt 0 ]; do
     --cmd) shift; [ $# -gt 0 ] || die_usage "--cmd needs a number"; CMD_NUM="$1" ;;
     --cmd=*) CMD_NUM="${1#--cmd=}" ;;
     --daily) DAILY=1 ;;
+    --finished) FIN_MODE=1 ;;
     --place) shift; [ $# -gt 0 ] || die_usage "--place needs a name"; PLACE="$1"; PLACE_MODE=1 ;;
     -h|--help) sed -n '2,/^set -uo pipefail$/{/^set /!p}' "${BASH_SOURCE[0]}"; exit 0 ;;
     *) die_usage "unknown argument: $1" ;;
@@ -179,6 +189,11 @@ if [ "$PLACE_MODE" -eq 1 ]; then
 fi
 if [ "$DAILY" -eq 1 ]; then
   [ "$CMD_MODE" -eq 0 ] && [ "$PLACE_MODE" -eq 0 ] || die_usage "do not combine --daily with --cmd or --place"
+  ARCHIVE_DIR=""
+fi
+if [ "$FIN_MODE" -eq 1 ]; then
+  [ "$CMD_MODE" -eq 0 ] && [ "$PLACE_MODE" -eq 0 ] && [ "$DAILY" -eq 0 ] && [ "$DAYS_GIVEN" -eq 0 ] ||
+    die_usage "do not combine --finished with --cmd, --place, --daily or --days"
   ARCHIVE_DIR=""
 fi
 MIN=$((DAYS * 1440))
@@ -248,7 +263,7 @@ trap 'exit 130' INT
 # ── 準備 ────────────────────────────────────────────────────────────────────
 mkdir -p "$LOG_DIR" || { echo "work_gc.sh: cannot create $LOG_DIR" >&2; exit 1; }
 exec 9>"$LOG_DIR/.lock"
-if [ "$PLACE_MODE" -eq 1 ]; then
+if [ "$PLACE_MODE" -eq 1 ] || [ "$FIN_MODE" -eq 1 ]; then
   flock -w 60 9 || { echo "work_gc.sh: another run is still in progress after 60 s" >&2; FINISHED=1; exit 3; }
 elif [ "$CMD_MODE" -eq 1 ]; then
   flock -w 120 9 || { echo "work_gc.sh: another run is still in progress after 120 s" >&2; FINISHED=1; exit 3; }
@@ -264,6 +279,8 @@ if [ "$CMD_MODE" -eq 1 ]; then
   printf '# work_gc mode=%s root=%s cmd=%s started=%s\n' "$MODE" "$ROOT" "$CMD_NUM" "$(date '+%Y-%m-%dT%H:%M:%S%z')" >"$TSV"
 elif [ "$PLACE_MODE" -eq 1 ]; then
   printf '# work_gc mode=%s root=%s place=%s started=%s\n' "$MODE" "$ROOT" "$PLACE" "$(date '+%Y-%m-%dT%H:%M:%S%z')" >"$TSV"
+elif [ "$FIN_MODE" -eq 1 ]; then
+  printf '# work_gc mode=%s root=%s finished started=%s\n' "$MODE" "$ROOT" "$(date '+%Y-%m-%dT%H:%M:%S%z')" >"$TSV"
 else
   printf '# work_gc mode=%s root=%s days=%s%s started=%s\n' "$MODE" "$ROOT" "$DAYS" "$([ "$DAILY" -eq 1 ] && printf ' daily')" "$(date '+%Y-%m-%dT%H:%M:%S%z')" >"$TSV"
 fi
@@ -295,6 +312,7 @@ real_free() { # path → bytes
 record_old_sessions() {
   [ "$CMD_MODE" -eq 1 ] && return 0   # cmd を閉じる時の口は作業木の外を見ぬ
   [ "$PLACE_MODE" -eq 1 ] && return 0
+  [ "$FIN_MODE" -eq 1 ] && return 0
   [ -d "$SESSIONS_DIR" ] || return 0
   local s newest sz nd t
   while IFS= read -r -d '' s; do
@@ -652,7 +670,7 @@ gitlink_reason() { # git の dir 作業の dir → REASON (空=当たらぬ)
 }
 
 copy_reason() { # 写しの路 → REASON (空=消してよい)
-  local c="$1" g w="" out rc name url gd wt
+  local c="$1" g w="" out rc name url
   REASON=""
   if [ -L "$c/.git" ]; then REASON=".git が symlink ゆえ確かめず残す"; return; fi
   if [ -f "$c/.git" ]; then REASON="git の clone でない(.git が file=linked worktree か submodule)ゆえ確かめず残す"; return; fi
@@ -693,6 +711,11 @@ copy_reason() { # 写しの路 → REASON (空=消してよい)
   if [ "$rc" -ne 0 ]; then REASON="git rev-list が失敗(確かめられぬ)"; return; fi
   if [ -n "$out" ]; then REASON="push しておらぬ commit が在る"; return; fi
 
+  lends_outside "$c" "$g"
+}
+
+lends_outside() { # 写しの路 git の dir → 外の worktree に中身を貸しておれば REASON に訳
+  local c="$1" g="$2" gd wt
   for gd in "$g"/worktrees/*/gitdir; do
     [ -e "$gd" ] || continue
     wt=""
@@ -1061,14 +1084,14 @@ daily_drop_young() {
 # object が増えれば dir の刻が動く)
 # 更新の刻が今より先の file は、更新の刻では変わったと読まぬ (2033 年の file がいつまでも残る)。状態の刻が見始めより後なら
 # 変わったと読み、これには link の数と objects の外しを掛けぬ (迷えば残す側)。状態の刻も今より先ならこの式で残る
-moved_expr() { # 変わりの見の find の式を EXPR に入れる
+moved_expr() { # 変わりの見の find の式を EXPR に入れる。[今の刻 (--finished の 24 時間の見が渡す)]
   local now
-  now=$(date +%s.%N)
+  now="${1:-$(date +%s.%N)}"
   EXPR=( \( \( -newermt "@$START_AT" ! -newermt "@$now" \) -o \( -newermt "@$now" -newerct "@$START_AT" \) -o \( \( -type d -o \( -links 1 ! -path '*/.git/objects/*' \) \) -newerct "@$START_AT" \) \) )
 }
-moved_since_start() { # 路
+moved_since_start() { # 路 [今の刻]
   local hit rc
-  moved_expr
+  moved_expr "${2:-}"
   hit=$(find "$1" "${EXPR[@]}" -print -quit 2>/dev/null); rc=$?
   [ -n "$hit" ] || [ "$rc" -ne 0 ]
 }
@@ -1688,6 +1711,248 @@ sweep_place() {
   fi
   process_target "$d" 0 1
 }
+# ── 終わった作業の写し (--finished) ───────────────────────────────────────────
+FIN_TOOL="$SCRIPT_DIR/finished_copies.py"
+declare -A FIN_SET=() FIN_REF=() FIN_KIND=() FIN_REPO=() FIN_SIZE=() FIN_CUT=()   # 鍵は写しの解いた路
+FIN_BUDGET="${FINISHED_COPIES_BUDGET:-1200}"   # この秒を過ぎたら残りは次の回 (日の走りの打ち切り 1800 秒の内で記録を閉じる)
+FIN_T0=$SECONDS
+fin_late() { [ $((SECONDS - FIN_T0)) -ge "$FIN_BUDGET" ]; }
+declare -A FIN_MARK=() FIN_MARK_AT=()
+declare -A FIN_PROC=() FIN_PROC_AT=()                                  # 鍵は置き場の名 (process の見の控え・5 秒まで)
+FIN_ORDER=()
+
+fin_py() { FINISHED_COPIES_ROOT="$ROOT" PYTHONDONTWRITEBYTECODE=1 nice -n 19 python3 -I -B "$FIN_TOOL" "$@"; }
+
+# 中を指す process。置き場の単位で見て、当たる置き場だけ写しの単位で見直す
+fin_process() { # 写しの路 → REASON
+  local d="$1" rel place why
+  rel="${d#"$WORK_REAL"/}"; place="${rel%%/*}"
+  if [ -z "${FIN_PROC[$place]+set}" ] || [ $((SECONDS - FIN_PROC_AT[$place])) -ge 5 ]; then
+    if process_keep_reason "$WORK_REAL/$place" "$place" >/dev/null; then FIN_PROC[$place]=0; else FIN_PROC[$place]=1; fi
+    FIN_PROC_AT[$place]=$SECONDS
+  fi
+  [ "${FIN_PROC[$place]}" -eq 0 ] && return 0
+  if ! why=$(process_keep_reason "$d" "$rel"); then REASON="使っている process: $why"; fi
+}
+
+# 席が同じ cmd の今の task を動かしている置き場の、前の task の写し (判じの側が選んだ物) の見。
+# 席が動いている事は残す訳にせず、_keep・進行中の task の本文の置き場の名・読み切れぬ task は残す
+fin_marks() { # 置き場の名 → REASON
+  REASON=""
+  [ -e "$WORK_REAL/$1/_keep" ] && { REASON="_keep の印が在る"; return; }
+  read_active_tasks
+  if grep -qF -- "$1" <<<"$ACTIVE_TXT"; then REASON="進行中の task の本文に名が出る"; return; fi
+  [ "$UNKNOWN_SEATS" = " " ] || REASON="task の file を読み切れぬ席が在る"
+}
+
+# kept_meanwhile の答えを置き場ごとに 5 秒まで控える (写しが数百在る置き場で task の file を写しごとに読み直さぬ)
+fin_marked() { # 置き場の名 → REASON
+  if [ -z "${FIN_MARK[$1]+set}" ] || [ $((SECONDS - FIN_MARK_AT[$1])) -ge 5 ]; then
+    REASON=""
+    if kept_meanwhile "$WORK_REAL/$1"; then FIN_MARK[$1]="$REASON"; else FIN_MARK[$1]=""; fi
+    FIN_MARK_AT[$1]=$SECONDS
+  fi
+  REASON="${FIN_MARK[$1]}"
+}
+
+fin_hold() { # 写しの路 → REASON (空=消してよい)。一覧の時も、消す直前の見直しも同じ物を通る
+  local d="$1" rel place p g=""
+  REASON=""
+  rel="${d#"$WORK_REAL"/}"; place="${rel%%/*}"
+  if [ -L "$d" ] || [ ! -d "$d" ] || [ "$(realpath -- "$d" 2>/dev/null)" != "$d" ]; then REASON="路が変わった: symlink か dir でない"; return; fi
+  if [ "${FIN_CUT[$d]:-0}" = 1 ]; then
+    fin_marks "$place"
+    [ -z "$REASON" ] || { REASON="作業中か残す印: $REASON"; return; }
+  else
+    fin_marked "$place"
+    [ -z "$REASON" ] || { REASON="作業中か残す印: $REASON"; return; }
+  fi
+  REASON=""
+  fin_process "$d"
+  [ -z "$REASON" ] || return
+  for p in "${WT_PATHS[@]+"${WT_PATHS[@]}"}"; do
+    [[ "$p" == "$d"/* ]] && { REASON="中に登録の worktree が在る"; return; }
+  done
+  if [ "${FIN_KIND[$d]}" = worktree ]; then
+    IFS= read -r g <"$d/.git" 2>/dev/null || true
+    g="${g#gitdir: }"
+    [[ "$g" == /* ]] || g="$d/$g"
+    [ -d "$g" ] || { REASON="登録の無い worktree: git の dir が読めぬ"; return; }
+  else
+    if [ -d "$d/.git" ]; then g="$d/.git"; else g="$d"; fi
+    lends_outside "$d" "$g"
+    [ -z "$REASON" ] || { REASON="借りている写し: $REASON"; return; }
+    g=""
+  fi
+  local START_AT="${FIN_REF[$d]}"   # この見だけの「見始めた刻」= 24 時間前か、合格の一覧の刻の早い方
+  if moved_since_start "$d" "${WORK_GC_NOW:-}" || { [ -n "$g" ] && moved_since_start "$g" "${WORK_GC_NOW:-}"; }; then
+    REASON="24 時間の内か一覧の後に変わった (か読めぬ)"
+  fi
+}
+
+# 路を含む的 (FIN_SET の鍵) を CAND に置く。無ければ空
+fin_cand_of() {
+  local cur="$1"
+  CAND=""
+  while [[ "$cur" == "$WORK_REAL"/* ]]; do
+    if [ -n "${FIN_SET[$cur]+set}" ]; then CAND="$cur"; return; fi
+    cur="${cur%/*}"
+  done
+}
+
+# 消さぬ借り手の在る写しを的から外す (一覧の見立て。消す直前は fin_borrowed が実の有無で見る)
+fin_drop_lenders() {
+  local i lender changed=1 c
+  [ "${#FIN_SET[@]}" -gt 0 ] || return 0
+  scan_borrowers
+  if [ "$BORROW_OK" -ne 1 ]; then
+    for c in "${!FIN_SET[@]}"; do
+      rec "$c" "${FIN_SIZE[$c]}" "残した(内)" "借りている写し: 借り手を数え切れぬ($BORROW_WHY)"
+      unset 'FIN_SET[$c]'
+    done
+    return 0
+  fi
+  while [ "$changed" -eq 1 ]; do
+    changed=0
+    for i in "${!BORROW_FILES[@]}"; do
+      fin_cand_of "${BORROW_TARGETS[$i]}"; lender="$CAND"
+      [ -n "$lender" ] || continue
+      under "${BORROW_FILES[$i]}" "$lender" && continue
+      fin_cand_of "${BORROW_FILES[$i]}"
+      [ -n "$CAND" ] && continue
+      rec "$lender" "${FIN_SIZE[$lender]}" "残した(内)" "借りている写し: 中身を借りている写しが残る(${BORROW_FILES[$i]%/objects/info/alternates})"
+      unset 'FIN_SET[$lender]'
+      changed=1
+    done
+  done
+}
+
+fin_borrowed() { # 写しの路。0=中身を借りている写しが今も在る
+  local i
+  for i in "${!BORROW_FILES[@]}"; do
+    [ -e "${BORROW_FILES[$i]}" ] || continue
+    under "${BORROW_TARGETS[$i]}" "$1" && ! under "${BORROW_FILES[$i]}" "$1" && return 0
+  done
+  return 1
+}
+
+fin_delete() { # 写しの路。0=消した 1=残した (記録は中で書く) 2=借り手が在るので後で
+  local d="$1" sz err rc
+  fin_borrowed "$d" && return 2
+  fin_hold "$d"
+  if [ -n "$REASON" ]; then rec "$d" "${FIN_SIZE[$d]}" "残した(内)" "$REASON"; return 1; fi
+  sz="${FIN_SIZE[$d]}"
+  if [ "${FIN_KIND[$d]}" = worktree ]; then
+    if err=$(GIT_OPTIONAL_LOCKS=0 git -C "${FIN_REPO[$d]}" -c core.hooksPath=/dev/null -c core.fsmonitor=false worktree remove -- "$d" 2>&1) && [ ! -e "$d" ]; then
+      rec "$d" "$sz" 消した "終わった作業の worktree (git worktree remove)"; return 0
+    fi
+    rec "$d" "$sz" "残した(内)" "git が worktree の外しを断った: ${err%%$'\n'*}"; return 1
+  fi
+  safe_delete "$d"; rc=$?
+  case "$rc" in
+    0) rec "$d" "$sz" 消した "終わった作業の写し"; return 0 ;;
+    1) rec "$d" "$sz" 失敗 "root の .work の外か symlink ゆえ消さず"; fail "拒んだ: $d" ;;
+    *) rec "$d" "$sz" 失敗 "消せなかった"; fail "消せなかった: $d$DETAIL_NOTE" ;;
+  esac
+  return 1
+}
+
+sweep_finished() {
+  local plan mode closed=" " name num rel d c verdict kind repo ref rest place rc
+  local -a args=() places=() later=()
+  local -A seen=()
+  [ -f "$FIN_TOOL" ] || { fail "scripts/finished_copies.py が無い (何も消さぬ)"; return 0; }
+  mkdir -p "$ROOT/logs/finished_copies" || { fail "logs/finished_copies を作れぬ"; return 0; }
+  plan="$ROOT/logs/finished_copies/.plan.$$"
+  while IFS= read -r -d '' name; do
+    name="${name##*/}"
+    [[ "$name" =~ ^cmd([0-9]+) ]] || continue
+    num="${BASH_REMATCH[1]}"
+    [[ "$closed" == *" $num "* ]] && continue
+    cmd_closed "$num" && closed+="$num "
+  done < <(find "$WORK_REAL" -mindepth 1 -maxdepth 1 -type d -name 'cmd*' -print0 2>/dev/null)
+  # 対応の表の cmd (置き場の名に cmd が無い物) も、閉じたかを見る
+  local map="$ROOT/config/finished_copies_places.tsv"
+  [ "$APPLY" -eq 0 ] && [ -n "${FINISHED_COPIES_PLACES:-}" ] && map="$FINISHED_COPIES_PLACES"
+  while IFS= read -r num; do
+    [[ "$closed" == *" $num "* ]] && continue
+    cmd_closed "$num" && closed+="$num "
+  done < <([ -f "$map" ] && awk -F'\t' '$2 ~ /^cmd_[0-9]+$/ && !/^#/ { print substr($2, 5) }' "$map" | sort -u)
+  args=(plan --out "$plan" --closed "$closed")
+  [ "$APPLY" -eq 1 ] && [ "$WT_OK" -eq 1 ] && args+=(--apply)
+  # 別の台帳を読ませるのは見るだけの走りだけ (消す走りは queue/outcomes.tsv)
+  [ "$APPLY" -eq 0 ] && [ -n "${FINISHED_COPIES_LEDGER:-}" ] && args+=(--ledger "$FINISHED_COPIES_LEDGER")
+  if ! mode=$(fin_py "${args[@]}"); then fail "finished_copies の判じが失敗 (何も消さぬ)"; return 0; fi
+  if [ "$mode" != apply ]; then APPLY=0; MODE=dry-run; fi
+
+  local cut size
+  while IFS=$'\t' read -r verdict rel kind repo ref cut size rest; do
+    [ "$verdict" = ok ] || continue
+    d="$WORK_REAL/$rel"
+    FIN_KIND[$d]="$kind"; FIN_REPO[$d]="$repo"; FIN_REF[$d]="$ref"; FIN_CUT[$d]="$cut"; FIN_SIZE[$d]="$size"
+    if fin_late; then rec "$d" "${FIN_SIZE[$d]}" "残した(内)" "時間切れ: 次の回で見る"; continue; fi
+    fin_hold "$d"
+    if [ -n "$REASON" ]; then rec "$d" "${FIN_SIZE[$d]}" "残した(内)" "$REASON"; continue; fi
+    FIN_SET[$d]=1
+    FIN_ORDER+=("$d")
+  done < <(grep -v '^# ' "$plan")
+  fin_drop_lenders
+
+  if [ "$APPLY" -eq 0 ]; then
+    for d in "${FIN_ORDER[@]+"${FIN_ORDER[@]}"}"; do
+      [ -n "${FIN_SET[$d]+set}" ] && rec "$d" "${FIN_SIZE[$d]}" 消す予定 "終わった作業の写し"
+    done
+  else
+    for d in "${FIN_ORDER[@]+"${FIN_ORDER[@]}"}"; do
+      rel="${d#"$WORK_REAL"/}"; place="${rel%%/*}"
+      [ -n "${seen[$place]+set}" ] || { seen[$place]=1; places+=("$place"); }
+    done
+    for place in "${places[@]+"${places[@]}"}"; do
+      # 消す直前に、記録の判じをもう 1 度通し、証拠を _evidence/ へ写す。返った写しだけを消す
+      local -A again=()
+      if fin_late; then
+        for d in "${FIN_ORDER[@]}"; do
+          rel="${d#"$WORK_REAL"/}"
+          [ -n "${FIN_SET[$d]+set}" ] && [ "${rel%%/*}" = "$place" ] && rec "$d" "${FIN_SIZE[$d]}" "残した(内)" "時間切れ: 次の回で見る"
+        done
+        continue
+      fi
+      while IFS= read -r -d '' rel; do again[$rel]=1; done < <(fin_py recheck --plan "$plan" --place "$place" --closed "$closed")
+      for d in "${FIN_ORDER[@]}"; do
+        [ -n "${FIN_SET[$d]+set}" ] || continue
+        rel="${d#"$WORK_REAL"/}"
+        [ "${rel%%/*}" = "$place" ] || continue
+        if [ -z "${again[$rel]+set}" ]; then
+          rec "$d" "${FIN_SIZE[$d]}" "残した(内)" "直前の見直し: 記録の判じか証拠の写しが通らぬ"
+          continue
+        fi
+        fin_delete "$d"; rc=$?
+        [ "$rc" -eq 2 ] && later+=("$d")
+      done
+      unset again
+    done
+    # 借り手を先に消した後で、貸し手をもう 1 度 (借り手が残れば貸し手も残す)
+    local progress=1
+    while [ "$progress" -eq 1 ] && [ "${#later[@]}" -gt 0 ]; do
+      progress=0
+      local -a rest_list=()
+      for d in "${later[@]}"; do
+        fin_delete "$d"; rc=$?
+        if [ "$rc" -eq 2 ]; then rest_list+=("$d"); else progress=1; fi
+      done
+      later=("${rest_list[@]+"${rest_list[@]}"}")
+    done
+    for d in "${later[@]+"${later[@]}"}"; do
+      rec "$d" "${FIN_SIZE[$d]}" "残した(内)" "借りている写し: 中身を借りている写しが残る"
+    done
+  fi
+  fin_py finish --plan "$plan" --tsv "$TSV" || fail "finished_copies の記録か片づけに失敗が在る"
+}
+if [ "$FIN_MODE" -eq 1 ]; then
+  sweep_finished
+  [ "$FAIL" -ne 0 ] && exit 1
+  exit 0
+fi
 if [ "$PLACE_MODE" -eq 1 ]; then
   sweep_place
   [ "$FAIL" -ne 0 ] && exit 1
@@ -1719,6 +1984,12 @@ for entry in "${ENTRIES[@]+"${ENTRIES[@]}"}"; do
   # 自動マージの止めの file(STOP)と見張りの記録の置き場は、古さに依らず触れぬ(消えれば、止めたはずの自動マージが動き出す)
   if [ "$name" = "dark" ]; then
     rec "$d" - 残した "自動マージの止めの置き場(的にせぬ)"
+    continue
+  fi
+
+  # 消した写しから移した証拠 (cmd_541 の --finished が置き場自身の写しを消す時の行き先)。古さに依らず残す
+  if [ "$name" = "_evidence" ]; then
+    rec "$d" - 残した "移した証拠の置き場(的にせぬ)"
     continue
   fi
 

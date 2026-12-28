@@ -31,6 +31,9 @@
 #   読むだけ: 何も消さず、閉じる手も出力も終了コードも変えない。
 #   ただし測り(上限 20 秒)と inbox の待ちで、閉じの戻りが遅れる事がある。
 #
+# 成果の行き先の注意 (cmd_541): task を done にした後、旗 features.finished_copies が list か on で、台帳 queue/outcomes.tsv
+#   にその cmd と task の行が無ければ、注意を 1 行 stderr に出す。閉じる手と終了コードは変えぬ。
+#
 # 週の使用量の記録 (cmd_448): task を done にした時 (task_done の末尾) と cmd を done にした時 (cmd_done の末尾) に、
 #   scripts/usage_gate.sh record-close --id=<id> を呼ぶ。最善の努め: 失敗しても出力せず、閉じる手は今のまま。旗 features.usage_gate が
 #   off (既定) の時は gate 側が何もせぬ。$DONE_ROOT/scripts/usage_gate.sh が無ければ呼ばぬ (試験の一時 root は記録を作らぬ)。
@@ -395,6 +398,21 @@ copy_notice() {
   return 0
 }
 
+# 上の注意。引数 $1=task_id $2=task YAML $3=席。何があっても 0 で返る。
+outcome_note() {
+  local tid="$1" file="$2" seat="$3" settings="$DONE_ROOT/config/settings.yaml" ledger="$DONE_ROOT/queue/outcomes.tsv" flag="" cmd=""
+  [[ -f "$settings" ]] || return 0
+  flag="$(awk '/^features:/ {f=1; next} f && /^[^ #\t]/ {f=0} f && /^  finished_copies:/ {print $2; exit}' "$settings" 2>/dev/null | tr -d "\"'")"
+  [[ "$flag" == "on" || "$flag" == "list" ]] || return 0
+  cmd="$(task_field "$file" parent_cmd)"
+  [[ "$cmd" =~ ^cmd_[0-9]+$ ]] || return 0
+  if [[ -f "$ledger" ]] && awk -F '\t' -v c="$cmd" -v t="$tid" -v s="$seat" '$2 == c && $3 == t && $4 == s { found = 1 } END { exit !found }' "$ledger" 2>/dev/null; then
+    return 0
+  fi
+  echo "done.sh: 注意: ${tid} の成果の行き先が台帳に無い (写しは残る)。python3 scripts/outcomes.py add --cmd ${cmd} --task ${tid} --seat ${seat} --outcome <main|rejected|none|pending> --evidence <証し> --by <席>" >&2
+  return 0
+}
+
 task_done() {
   local agent="" tid="" if_reported=0 have_mention=0 mention="" arg
   while [[ $# -gt 0 ]]; do
@@ -463,6 +481,7 @@ task_done() {
   usage_record_close "$tid"
   echo "done: $file (task_id: $tid, status: $cur → done)"
   copy_notice "$agent" "$tid" "$file" || true
+  outcome_note "$tid" "$file" "$agent" || true
 }
 
 [[ $# -ge 2 ]] || usage

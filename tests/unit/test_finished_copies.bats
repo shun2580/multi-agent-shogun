@@ -1,0 +1,1151 @@
+#!/usr/bin/env bats
+# cmd_541: the git copies of finished work (work_gc.sh --finished, finished_copies.py, outcomes.py).
+# Everything runs in a fake root under BATS_TEST_TMPDIR. Nothing here calls rm; BATS removes BATS_TEST_TMPDIR itself.
+# The cmd numbers are made up and differ for every run.
+
+setup_file() { export BATS_NO_PARALLELIZE_WITHIN_FILE=true; }
+
+setup() {
+  N="96$BATS_ROOT_PID"
+  REPO="$(cd "$BATS_TEST_DIRNAME/../.." && pwd)"
+  R="$BATS_TEST_TMPDIR/root"
+  W="$R/.work"
+  export WORK_GC_ROOT="$R" FINISHED_COPIES_ROOT="$R" OUTCOMES_ROOT="$R" DONE_ROOT="$R"
+  export WORK_GC_SESSIONS_DIR="$BATS_TEST_TMPDIR/sessions"
+  export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.invalid GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.invalid
+  export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+  unset WORK_GC_ARCHIVE_DIR WORK_GC_SCRIPT WORK_GC_TIMEOUT WORK_GC_STAMP WORK_GC_TODAY FINISHED_COPIES_LEDGER FINISHED_COPIES_PLACES FINISHED_COPIES_BUDGET FINISHED_COPIES_KEEP
+  unset FINISHED_COPIES_LINE_FLOOR
+  mkdir -p "$R/scripts" "$R/config" "$R/queue/tasks" "$R/queue/reports" "$R/queue/archive/cmds" "$W" "$WORK_GC_SESSIONS_DIR"
+  for f in work_gc.sh work_gc_boot.sh finished_copies.py finished_copies_fix.py outcomes.py task_gc.py done.sh; do cp "$REPO/scripts/$f" "$R/scripts/"; done
+  printf '最終更新: 2026-01-01\n\n本文\n' >"$R/dashboard.md"
+  printf 'commands:\n- id: cmd_%s\n  status: in_progress\n' "$N" >"$R/queue/shogun_to_karo.yaml"
+  printf '# none\n' >"$R/config/finished_copies_keep.tsv"
+  git -C "$R" init -q -b main
+  git -C "$R" commit -q --allow-empty -m one
+  MAIN=$(git -C "$R" rev-parse HEAD)
+  git -C "$R" update-ref refs/remotes/origin/main "$MAIN"
+  export FINISHED_COPIES_SEND="$BATS_TEST_TMPDIR/send"
+  SENT="$BATS_TEST_TMPDIR/sent.log"
+  printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$1" >>"%s"\n' "$SENT" >"$FINISHED_COPIES_SEND"
+  chmod +x "$FINISHED_COPIES_SEND"
+  # the notices to the lord go to a fake too: nothing here may reach the real ntfy
+  export FINISHED_COPIES_NTFY="$BATS_TEST_TMPDIR/ntfy"
+  LORD="$BATS_TEST_TMPDIR/lord.log"
+  printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$1" >>"%s"\n' "$LORD" >"$FINISHED_COPIES_NTFY"
+  chmod +x "$FINISHED_COPIES_NTFY"
+  unset FINISHED_COPIES_SETTINGS FINISHED_COPIES_LOGDIR FINISHED_COPIES_DAILY
+  flags on
+  # a change time cannot be set on a fixture: the look is told that two days have passed
+  export WORK_GC_NOW=$(($(date +%s) + 172800))
+}
+
+teardown() {
+  chmod -R u+rwX "$BATS_TEST_TMPDIR" 2>/dev/null || true
+}
+
+flags() { printf 'features:\n  finished_copies: %s\n' "$1" >"$R/config/settings.yaml"; }
+
+# a git copy with a change that is not committed, a stash and no remote
+mkcopy() {
+  local d="$W/$1"
+  mkdir -p "$d"
+  git -C "$d" init -q -b main
+  echo one >"$d/a.txt"
+  git -C "$d" add a.txt
+  git -C "$d" commit -q -m one
+  echo two >"$d/a.txt"
+  git -C "$d" stash -q
+  echo three >"$d/a.txt"
+  old "$d"
+}
+old() { find "$@" -exec touch -h -d '10 days ago' {} +; }
+
+report() { # seat task [extra line]
+  printf 'worker_id: %s\ntask_id: %s\nparent_cmd: cmd_%s\nstatus: done\n%s\n' "$1" "$2" "$N" "${3:-}" \
+    >"$R/queue/reports/$1_report_$2.yaml"
+}
+verdict() { # seat task decision
+  printf 'worker_id: gunshi\nparent_cmd: cmd_%s\nashigaru_worker_id: %s\nashigaru_task_id: %s\nqa_decision: %s\n' \
+    "$N" "$1" "$2" "${3:-pass}" >"$R/queue/reports/gunshi_report_qc_$2.yaml"
+}
+row() { # task seat outcome evidence [cmd]
+  python3 "$R/scripts/outcomes.py" add --cmd "cmd_${5:-$N}" --task "$1" --seat "$2" --outcome "$3" --evidence "$4" --by karo
+}
+# a finished task of a seat with a copy in its place: everything the rules ask for
+finished() { # seat [task] [copy name]
+  local t="${2:-subtask_$1}"
+  mkcopy "cmd${N}_$1/${3:-tree}"
+  report "$1" "$t"
+  verdict "$1" "$t"
+  row "$t" "$1" none "queue/reports/$1_report_$t.yaml"
+}
+task() { # seat status [task_id]
+  printf 'task:\n  task_id: %s\n  parent_cmd: cmd_%s\n  status: %s\n' "${3:-subtask_$1}" "$N" "$2" >"$R/queue/tasks/$1.yaml"
+}
+
+gc() { bash "$R/scripts/work_gc.sh" --finished "$@"; }
+log_of() { sed -n 's/^finished_copies: //p' <<<"$output" | tail -n 1; }
+log_line() { grep -P -- "^$(printf '%s' "$1" | sed 's/[.]/\\./g')\t" "$(log_of)"; }
+approve() { # list file [who]
+  printf 'list: %s\nsha256: %s\nqa_decision: pass\nchecked_by: %s\n' "${1#"$R"/}" "$(sha256sum "$1" | cut -d' ' -f1)" "${2:-gunshi}" \
+    >"$R/queue/reports/finished_copies_pass_$RANDOM$RANDOM.yaml"
+}
+list_and_approve() { run gc; [ "$status" -eq 0 ]; approve "$(log_of)"; }
+has() { [ -e "$W/$1/a.txt" ]; }
+
+@test "a finished copy goes even with changes, a stash and no remote - after the list is approved" {
+  finished ashigaru1
+  run gc
+  [ "$status" -eq 0 ]
+  has "cmd${N}_ashigaru1/tree"
+  log_line "cmd${N}_ashigaru1/tree" | grep -q '消す予定'
+  run gc --apply
+  [ "$status" -eq 0 ]
+  has "cmd${N}_ashigaru1/tree"
+  grep -q '軍師の合格の記しが無い' "$SENT"
+  approve "$(log_of)"
+  run gc --apply
+  [ "$status" -eq 0 ]
+  ! has "cmd${N}_ashigaru1/tree" || false
+  log_line "cmd${N}_ashigaru1/tree" | grep -q '消した'
+  grep -q 'df の使用' "$(log_of)"
+}
+
+@test "flag off and list remove nothing; off does not even look on the daily run" {
+  finished ashigaru1
+  list_and_approve
+  flags list
+  run gc --apply
+  has "cmd${N}_ashigaru1/tree"
+  head -n 1 "$(log_of)" | grep -q 'mode=list'
+  flags off
+  run gc --apply
+  has "cmd${N}_ashigaru1/tree"
+  run bash "$R/scripts/work_gc_boot.sh" --daily
+  [ -z "$output" ]
+}
+
+@test "the daily run calls it: list under list, removal under on" {
+  finished ashigaru1
+  flags list
+  run bash "$R/scripts/work_gc_boot.sh" --daily
+  [ "$status" -eq 0 ]
+  has "cmd${N}_ashigaru1/tree"
+  log_line "cmd${N}_ashigaru1/tree" | grep -q '消す予定'
+  approve "$(log_of)"
+  flags on
+  run bash "$R/scripts/work_gc_boot.sh" --daily
+  [ "$status" -eq 0 ]
+  ! has "cmd${N}_ashigaru1/tree" || false
+}
+
+@test "take one condition away and the copy stays" {
+  finished ashigaru1
+  # no verdict
+  mkcopy "cmd${N}_ashigaru2/tree"; report ashigaru2 t2; row t2 ashigaru2 none queue/reports/ashigaru2_report_t2.yaml
+  # pending
+  mkcopy "cmd${N}_ashigaru3/tree"; report ashigaru3 t3; verdict ashigaru3 t3; row t3 ashigaru3 pending "not yet"
+  # no row
+  mkcopy "cmd${N}_ashigaru4/tree"; report ashigaru4 t4; verdict ashigaru4 t4
+  # the seat works on the cmd
+  finished ashigaru5; task ashigaru5 assigned t5new
+  # one of two tasks of the seat has no row
+  finished ashigaru6; report ashigaru6 t6b; verdict ashigaru6 t6b
+  # nothing is known about this place
+  mkcopy "cmd${N}_tools/tree"
+  mkcopy "scratch/tree"
+  # _keep
+  finished ashigaru7; : >"$W/cmd${N}_ashigaru7/_keep"
+  list_and_approve
+  run gc --apply
+  [ "$status" -eq 0 ]
+  ! has "cmd${N}_ashigaru1/tree" || false
+  for p in ashigaru2 ashigaru3 ashigaru4 ashigaru5 ashigaru6 ashigaru7 tools; do has "cmd${N}_$p/tree"; done
+  has scratch/tree
+  log_line "cmd${N}_ashigaru2/tree" | grep -q '点検が通っていない'
+  log_line "cmd${N}_ashigaru3/tree" | grep -q 'これから入れる'
+  log_line "cmd${N}_ashigaru4/tree" | grep -q '行き先の記録が無い'
+  log_line "cmd${N}_ashigaru5/tree" | grep -q '作業中: 席がこの cmd の task で動いている'
+  log_line "scratch/tree" | grep -q '判じられない'
+  grep -q '判じられない [1-9]' "$(log_of)"
+}
+
+@test "a ledger row whose evidence does not hold keeps the copy" {
+  finished ashigaru1 t1
+  finished ashigaru2 t2
+  finished ashigaru3 t3
+  sed -i "s#\tt2\tashigaru2\tnone\t[^\t]*\t#\tt2\tashigaru2\trejected\tqueue/reports/gone.yaml\t#" "$R/queue/outcomes.tsv"
+  git -C "$R" commit -q --allow-empty -m local
+  sed -i "s#\tt3\tashigaru3\tnone\t[^\t]*\t#\tt3\tashigaru3\tmain\tshogun@$(git -C "$R" rev-parse HEAD)\t#" "$R/queue/outcomes.tsv"
+  sed -i "s#\tt1\tashigaru1\tnone\t[^\t]*\t#\tt1\tashigaru1\tmain\tshogun@$MAIN\t#" "$R/queue/outcomes.tsv"
+  list_and_approve
+  run gc --apply
+  ! has "cmd${N}_ashigaru1/tree" || false
+  has "cmd${N}_ashigaru2/tree"
+  has "cmd${N}_ashigaru3/tree"
+}
+
+@test "the gate: wrong hash, another writer, changed after the list, not in the list" {
+  finished ashigaru1
+  run gc
+  list=$(log_of)
+  approve "$list" karo
+  run gc --apply
+  has "cmd${N}_ashigaru1/tree"
+  approve "$list"
+  echo x >>"$list"
+  run gc --apply
+  has "cmd${N}_ashigaru1/tree"
+  list_and_approve
+  echo later >"$W/cmd${N}_ashigaru1/tree/new.txt"
+  old "$W/cmd${N}_ashigaru1/tree/new.txt"
+  finished ashigaru2
+  sleep_until_next_second
+  run gc --apply
+  [ "$status" -eq 0 ]
+  has "cmd${N}_ashigaru1/tree"
+  has "cmd${N}_ashigaru2/tree"
+  log_line "cmd${N}_ashigaru2/tree" | grep -q '合格の一覧に無い'
+  log_line "cmd${N}_ashigaru1/tree" | grep -q '後に変わった'
+}
+sleep_until_next_second() { local s; s=$(date +%s); while [ "$(date +%s)" = "$s" ]; do read -r -t 0.2 <> <(:) || true; done; }
+
+@test "a fresh change keeps the copy, also when only .git changed" {
+  finished ashigaru1
+  finished ashigaru2
+  list_and_approve
+  touch -d '+47 hours' "$W/cmd${N}_ashigaru1/tree/a.txt"
+  touch -d '+47 hours' "$W/cmd${N}_ashigaru2/tree/.git/HEAD"
+  run gc --apply
+  has "cmd${N}_ashigaru1/tree"
+  has "cmd${N}_ashigaru2/tree"
+}
+
+@test "a copy a process stands in stays" {
+  finished ashigaru1
+  list_and_approve
+  (cd "$W/cmd${N}_ashigaru1/tree" && exec sleep 30) 3>&- &
+  sleep 0.5
+  run gc --apply
+  has "cmd${N}_ashigaru1/tree"
+  log_line "cmd${N}_ashigaru1/tree" | grep -q '使っている process'
+}
+
+@test "lent objects: kept while a borrower stays, both go when both are finished" {
+  finished ashigaru1
+  git clone -q --shared "$W/cmd${N}_ashigaru1/tree" "$W/cmd${N}_ashigaru2/borrow"
+  old "$W/cmd${N}_ashigaru2"
+  run gc
+  log_line "cmd${N}_ashigaru1/tree" | grep -q '中身を借りている写し'
+  report ashigaru2 t2; verdict ashigaru2 t2; row t2 ashigaru2 none queue/reports/ashigaru2_report_t2.yaml
+  list_and_approve
+  run gc --apply
+  [ "$status" -eq 0 ]
+  ! has "cmd${N}_ashigaru1/tree" || false
+  ! has "cmd${N}_ashigaru2/borrow" || false
+}
+
+@test "the sole source of an image stays, and without the list nothing goes" {
+  finished ashigaru1
+  finished ashigaru2
+  list_and_approve
+  printf 'cmd%s_ashigaru1/tree\tsole source\n' "$N" >"$R/config/finished_copies_keep.tsv"
+  mv "$R/config/finished_copies_keep.tsv" "$BATS_TEST_TMPDIR/keep"
+  run gc --apply
+  has "cmd${N}_ashigaru2/tree"
+  grep -q '残す一覧' "$SENT"
+  mv "$BATS_TEST_TMPDIR/keep" "$R/config/finished_copies_keep.tsv"
+  run gc --apply
+  has "cmd${N}_ashigaru1/tree"
+  ! has "cmd${N}_ashigaru2/tree" || false
+}
+
+@test "evidence a report points at is moved first; a credential-like name is neither moved nor written" {
+  finished ashigaru1
+  d="$W/cmd${N}_ashigaru1"
+  mkdir -p "$d/tree/out"
+  echo proof >"$d/tree/out/run.log"
+  echo other >"$d/tree/out/more.log"
+  echo hidden >"$d/tree/.env"
+  old "$d"
+  want=$(sha256sum "$d/tree/out/run.log" | cut -d' ' -f1)
+  report ashigaru1 subtask_ashigaru1 "  log: .work/cmd${N}_ashigaru1/tree/out/run.log:3 と tree/out/more.log、.work/cmd${N}_ashigaru1/tree/.env"
+  list_and_approve
+  [ ! -e "$d/_evidence" ]
+  run gc --apply
+  [ "$status" -eq 0 ]
+  ! has "cmd${N}_ashigaru1/tree" || false
+  [ "$(sha256sum "$d/_evidence/tree/out/run.log" | cut -d' ' -f1)" = "$want" ]
+  [ -f "$d/_evidence/tree/out/more.log" ]
+  [ ! -e "$d/_evidence/tree/.env" ]
+  ! grep -rq '\.env' "$(log_of)" "$d/_evidence/index.tsv" || false
+}
+
+@test "evidence that cannot be moved keeps the copy" {
+  finished ashigaru1
+  d="$W/cmd${N}_ashigaru1"
+  echo proof >"$d/tree/run.log"
+  old "$d"
+  report ashigaru1 subtask_ashigaru1 "  log: .work/cmd${N}_ashigaru1/tree/run.log"
+  list_and_approve
+  : >"$d/_evidence"
+  run gc --apply
+  has "cmd${N}_ashigaru1/tree"
+}
+
+@test "a closed cmd with a * row is taken as a whole; a later pending row holds it" {
+  printf 'commands:\n- id: cmd_1\n  status: in_progress\n' >"$R/queue/shogun_to_karo.yaml"
+  printf 'commands:\n- id: cmd_%s\n  status: done\n' "$N" >"$R/queue/archive/cmds/cmd_$N.yaml"
+  mkcopy "cmd${N}_tools/tree"
+  mkcopy "cmd${N}_gunshi/c"
+  mkcopy "cmd${N}_ashigaru1/tree"
+  run gc
+  log_line "cmd${N}_tools/tree" | grep -q '判じられない'
+  printf 'checked cmd_%s\n' "$N" >"$R/queue/reports/closed.md"
+  row '*' - none queue/reports/closed.md
+  row t9 ashigaru1 pending "one patch left"
+  run gc
+  log_line "cmd${N}_tools/tree" | grep -q 'これから入れる'
+  row '*' - none queue/reports/closed.md
+  list_and_approve
+  run gc --apply
+  [ "$status" -eq 0 ]
+  ! has "cmd${N}_tools/tree" || false
+  ! has "cmd${N}_gunshi/c" || false
+  ! has "cmd${N}_ashigaru1/tree" || false
+}
+
+@test "a registered worktree is removed only by git worktree remove without force" {
+  finished ashigaru1 t1
+  git -C "$R" worktree add -q --detach "$W/cmd${N}_ashigaru1/clean"
+  git -C "$R" worktree add -q --detach "$W/cmd${N}_ashigaru1/dirty"
+  echo x >"$W/cmd${N}_ashigaru1/dirty/untracked"
+  old "$W/cmd${N}_ashigaru1" "$R/.git/worktrees"
+  list_and_approve
+  run gc --apply
+  [ "$status" -eq 0 ]
+  [ ! -e "$W/cmd${N}_ashigaru1/clean" ]
+  [ -f "$W/cmd${N}_ashigaru1/dirty/untracked" ]
+  log_line "cmd${N}_ashigaru1/dirty" | grep -q 'git が worktree の外しを断った'
+}
+
+@test "from the fourth run no approval is needed, unless one run is far larger than usual" {
+  mkdir -p "$R/logs/finished_copies"
+  printf 'a\tx\t1\t900000000000\nb\ty\t1\t1000\nc\tz\t1\t1000\n' >"$R/logs/finished_copies/state.tsv"
+  finished ashigaru1
+  export FINISHED_COPIES_LINE_FLOOR=10
+  run gc --apply
+  has "cmd${N}_ashigaru1/tree"
+  grep -q '線を超えた' "$SENT"
+  export FINISHED_COPIES_LINE_FLOOR=1000000000
+  run gc --apply
+  [ "$status" -eq 0 ]
+  ! has "cmd${N}_ashigaru1/tree" || false
+}
+
+@test "a removal that fails is reported, the others go, and the exit code is not 0" {
+  finished ashigaru1
+  finished ashigaru2
+  mkdir -p "$W/cmd${N}_ashigaru1/tree/locked"
+  echo x >"$W/cmd${N}_ashigaru1/tree/locked/f"
+  old "$W/cmd${N}_ashigaru1"
+  chmod a-w "$W/cmd${N}_ashigaru1/tree/locked"
+  list_and_approve
+  mkdir -p "$R/scripts"
+  run bash "$R/scripts/work_gc_boot.sh" --daily
+  [ "$status" -eq 0 ]
+  [ -f "$W/cmd${N}_ashigaru1/tree/locked/f" ]
+  ! has "cmd${N}_ashigaru2/tree" || false
+  grep -q '片づけが失敗した' "$SENT"
+  grep -q '片づけが失敗しました' "$LORD"
+  grep -q 'work_gc 失敗(終わった写し' "$R/dashboard.md"
+  [ ! -e "$R/logs/finished_copies/last_ok" ]
+  # the lord is told once a day
+  run bash "$R/scripts/work_gc_boot.sh" --daily
+  [ "$(wc -l <"$LORD")" -eq 1 ]
+}
+
+@test "without the judging script nothing goes" {
+  finished ashigaru1
+  list_and_approve
+  mv "$R/scripts/finished_copies.py" "$BATS_TEST_TMPDIR/fc.py"
+  run gc --apply
+  [ "$status" -eq 1 ]
+  has "cmd${N}_ashigaru1/tree"
+}
+
+@test "outcomes: only checked rows are written, the later row wins" {
+  printf 'x t1 t2 qc_1\n' >"$R/queue/reports/r.md"
+  printf 'files_modified:\n  - .work/a/b.patch\n' >"$R/queue/reports/p.yaml"
+  run row t1 ashigaru1 none queue/reports/p.yaml
+  [ "$status" -eq 1 ]
+  run row t1 ashigaru1 rejected queue/reports/missing.md
+  [ "$status" -eq 1 ]
+  run row t1 ashigaru1 main "shogun@0000000000000000000000000000000000000000"
+  [ "$status" -eq 1 ]
+  mkdir -p "$W/x"; printf 'x\n' >"$W/x/r.md"
+  run row t1 ashigaru1 none .work/x/r.md
+  [ "$status" -eq 1 ]
+  [ ! -e "$R/queue/outcomes.tsv" ]
+  row t1 ashigaru1 pending why
+  row t1 ashigaru1 none queue/reports/r.md
+  run python3 "$R/scripts/outcomes.py" get --cmd "cmd_$N" --task t1
+  [[ "$output" == *$'\tnone\t'* ]]
+  run python3 "$R/scripts/outcomes.py" check
+  [ "$status" -eq 0 ]
+}
+
+@test "done.sh task says one line when there is no row, and still closes" {
+  task ashigaru1 assigned t1
+  run bash "$R/scripts/done.sh" task ashigaru1 t1
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"成果の行き先が台帳に無い"* ]]
+  task ashigaru2 assigned t2
+  printf 'x t1 t2 qc_1\n' >"$R/queue/reports/r.md"
+  row t2 ashigaru2 none queue/reports/r.md
+  run bash "$R/scripts/done.sh" task ashigaru2 t2
+  [[ "$output" != *"台帳に無い"* ]]
+  flags off
+  task ashigaru3 assigned t3
+  run bash "$R/scripts/done.sh" task ashigaru3 t3
+  [[ "$output" != *"台帳に無い"* ]]
+}
+
+@test "a * row does nothing while the cmd is open" {
+  mkcopy "cmd${N}_tools/tree"
+  printf 'checked cmd_%s\n' "$N" >"$R/queue/reports/closed.md"
+  row '*' - none queue/reports/closed.md
+  run gc
+  log_line "cmd${N}_tools/tree" | grep -q '判じられない'
+}
+
+@test "the place of the reviewer waits while a report has no verdict" {
+  mkcopy "cmd${N}_gunshi/c"
+  row qc_1 gunshi none queue/reports/r.md 2>/dev/null || { printf 'x qc_1\n' >"$R/queue/reports/r.md"; row qc_1 gunshi none queue/reports/r.md; }
+  run gc
+  log_line "cmd${N}_gunshi/c" | grep -q '消す予定'
+  report ashigaru1 t1
+  run gc
+  log_line "cmd${N}_gunshi/c" | grep -q '点検の途中'
+}
+
+@test "the daily run leaves the time it ended; 26 hours without it tells the lord once" {
+  finished ashigaru1
+  flags list
+  run bash "$R/scripts/work_gc_boot.sh" --daily
+  [ -s "$R/logs/finished_copies/last_ok" ]
+  run python3 "$R/scripts/finished_copies.py" stale
+  [ "$status" -eq 0 ]
+  [ ! -e "$LORD" ]
+  echo $(($(date +%s) - 27 * 3600)) >"$R/logs/finished_copies/last_ok"
+  flags off
+  run python3 "$R/scripts/finished_copies.py" stale
+  [ ! -e "$LORD" ]
+  flags on
+  run python3 "$R/scripts/finished_copies.py" stale
+  run python3 "$R/scripts/finished_copies.py" stale
+  [ "$(grep -c '26 時間' "$LORD")" -eq 1 ]
+}
+
+@test "schedule-guard asks about the missed run at each look" {
+  T="$BATS_TEST_TMPDIR/g"
+  mkdir -p "$T/sd"
+  printf '#!/usr/bin/env python3\nimport sys\nopen("%s", "a").write(" ".join(sys.argv[1:]) + "\\n")\n' "$T/calls" >"$T/fc"
+  export SCHEDULE_DAILY_STATE="$T/sd" SCHEDULE_DAILY_FINISHED_COPIES="$T/fc" SCHEDULE_DAILY_TIMES=/bin/false \
+    SCHEDULE_GUARD_NTFY=/bin/true SCHEDULE_DAILY_SETTINGS="$R/config/settings.yaml" SCHEDULE_DAILY_SESSION_ARCHIVE=/nonexistent
+  run bash "$REPO/scripts/factory/schedule-guard" --check
+  [ "$(cat "$T/calls")" = "stale" ]
+}
+
+# ── factory284 and the additions 11 to 16 ────────────────────────────────────
+reapply() { # patch dir, HEAD -> the HEAD patch, then the uncommitted one, in an empty repo; prints the dir
+  local x="$BATS_TEST_TMPDIR/re.$RANDOM"
+  git init -q "$x"
+  git -C "$x" apply --binary "$1"/commit_"${2:0:12}"_on_*.patch || return 1
+  git -C "$x" apply --binary "$1/uncommitted_on_${2:0:12}.patch" || return 1
+  printf '%s\n' "$x"
+}
+
+@test "none: what is only inside the copy is written out as patches first, and they give the same content back" {
+  finished ashigaru1
+  local c="$W/cmd${N}_ashigaru1/tree"
+  echo new >"$c/untracked.sh"
+  printf '*.log\n*.py\n' >"$c/.git/info/exclude"
+  echo proposal >"$c/ignored_fix.py"
+  echo noise >"$c/noise.log"
+  echo "TOKEN=abc" >"$c/.env"
+  old "$c"
+  local head
+  head=$(git -C "$c" rev-parse HEAD)
+  list_and_approve
+  log_line "cmd${N}_ashigaru1/tree" | grep -q '直しの案の patch'
+  run gc --apply
+  [ "$status" -eq 0 ]
+  [ ! -e "$c" ]
+  local d="$W/cmd${N}_ashigaru1/_evidence/fix/tree" x
+  x=$(reapply "$d" "$head")
+  [ "$(cat "$x/a.txt")" = three ]
+  [ "$(cat "$x/untracked.sh")" = new ]
+  [ "$(cat "$x/ignored_fix.py")" = proposal ]
+  [ ! -e "$x/noise.log" ]
+  ! grep -rq 'TOKEN=abc' "$W/cmd${N}_ashigaru1/_evidence" || false
+  # the stash is kept as its own patch
+  grep -l 'two' "$d"/commit_*.patch
+}
+
+@test "main: what is only inside the copy is written out too; a copy with nothing of its own writes nothing" {
+  mkcopy "cmd${N}_ashigaru1/tree"
+  report ashigaru1 subtask_ashigaru1
+  verdict ashigaru1 subtask_ashigaru1
+  row subtask_ashigaru1 ashigaru1 main "shogun@$MAIN"
+  list_and_approve
+  run gc --apply
+  ! has "cmd${N}_ashigaru1/tree" || false
+  local d="$W/cmd${N}_ashigaru1/_evidence/fix/tree"
+  grep -q three "$d"/*.patch
+  # a clean clone of main has nothing to write out
+  mkdir -p "$W/cmd${N}_ashigaru2"
+  git clone -q "$R" "$W/cmd${N}_ashigaru2/clean"
+  old "$W/cmd${N}_ashigaru2/clean"
+  report ashigaru2 t2
+  verdict ashigaru2 t2
+  row t2 ashigaru2 main "shogun@$MAIN"
+  list_and_approve
+  run gc --apply
+  [ "$status" -eq 0 ]
+  [ ! -e "$W/cmd${N}_ashigaru2/clean" ]
+  [ ! -e "$W/cmd${N}_ashigaru2/_evidence" ]
+}
+
+@test "none: a copy whose own content cannot be seen whole stays (nested copy, too large, bare, broken)" {
+  finished ashigaru1
+  git init -q "$W/cmd${N}_ashigaru1/tree/inner"
+  finished ashigaru2
+  head -c 6000000 /dev/urandom >"$W/cmd${N}_ashigaru2/tree/big.bin"
+  old "$W/cmd${N}_ashigaru1/tree" "$W/cmd${N}_ashigaru2/tree"
+  finished ashigaru3
+  git init -q --bare "$W/cmd${N}_ashigaru3/bare.git"
+  git init -q "$W/cmd${N}_ashigaru3/broken"
+  list_and_approve
+  log_line "cmd${N}_ashigaru1/tree" | grep -q '直しの案を見切れない: 写しの中に別の写し'
+  log_line "cmd${N}_ashigaru2/tree" | grep -q '直しの案を見切れない'
+  log_line "cmd${N}_ashigaru3/bare.git" | grep -q 'git が中を読めない写し (bare)'
+  log_line "cmd${N}_ashigaru3/broken" | grep -q 'git が中を読めない'
+  grep -q 'git が中を読めない (bare) 1 個' "$(log_of)"
+  run gc --apply
+  has "cmd${N}_ashigaru1/tree"
+  has "cmd${N}_ashigaru2/tree"
+  [ -d "$W/cmd${N}_ashigaru3/bare.git" ]
+  [ -d "$W/cmd${N}_ashigaru3/broken/.git" ]
+  ! has "cmd${N}_ashigaru3/tree" || false
+}
+
+@test "evidence that does not name the task keeps the copy" {
+  mkcopy "cmd${N}_ashigaru1/tree"
+  report ashigaru1 subtask_ashigaru1
+  verdict ashigaru1 subtask_ashigaru1
+  printf 'looked at something\n' >"$R/queue/reports/other.md"
+  run row subtask_ashigaru1 ashigaru1 none queue/reports/other.md
+  [ "$status" -eq 1 ]
+  printf '2026-01-01\tcmd_%s\tsubtask_ashigaru1\tashigaru1\tnone\tqueue/reports/other.md\tkaro\n' "$N" >>"$R/queue/outcomes.tsv"
+  run gc
+  log_line "cmd${N}_ashigaru1/tree" | grep -q 'task の番号'
+}
+
+@test "a seat still working on the same cmd: copies of its earlier tasks go, the current ones stay" {
+  finished ashigaru1 subtask_old before
+  finished ashigaru1 subtask_old named_now
+  printf 'task:\n  task_id: subtask_now\n  parent_cmd: cmd_%s\n  status: assigned\n  timestamp: "%s"\n  description: use named_now again\n' \
+    "$N" "$(date -d '+1 hour' +%Y-%m-%dT%H:%M:%S)" >"$R/queue/tasks/ashigaru1.yaml"
+  list_and_approve
+  log_line "cmd${N}_ashigaru1/before" | grep -q '消す予定'
+  log_line "cmd${N}_ashigaru1/named_now" | grep -q '今の task の本文'
+  run gc --apply
+  [ "$status" -eq 0 ]
+  ! has "cmd${N}_ashigaru1/before" || false
+  has "cmd${N}_ashigaru1/named_now"
+}
+
+@test "a seat still working: a copy changed after its current task began stays; so does all without a start time" {
+  finished ashigaru1 subtask_old
+  printf 'task:\n  task_id: subtask_now\n  parent_cmd: cmd_%s\n  status: assigned\n  timestamp: "%s"\n' \
+    "$N" "$(date -d '-1 hour' +%Y-%m-%dT%H:%M:%S)" >"$R/queue/tasks/ashigaru1.yaml"
+  run gc
+  log_line "cmd${N}_ashigaru1/tree" | grep -q '後に変わった'
+  task ashigaru1 assigned subtask_now
+  run gc
+  log_line "cmd${N}_ashigaru1/tree" | grep -q '始まりの刻が読めぬ'
+}
+
+@test "the place map: a place-root copy goes when mapped, its referenced file is moved outside it first" {
+  mkcopy "g${N}"
+  mkcopy "h${N}"
+  printf 'evidence\n' >"$W/g${N}/run.log"
+  old "$W/g${N}"
+  report ashigaru1 subtask_ashigaru1 "notes: looked in .work/g${N} and .work/g${N}/run.log"
+  verdict ashigaru1 subtask_ashigaru1
+  row subtask_ashigaru1 ashigaru1 none queue/reports/ashigaru1_report_subtask_ashigaru1.yaml
+  printf 'g%s\tcmd_%s\tashigaru1\tqueue/reports/ashigaru1_report_subtask_ashigaru1.yaml\n' "$N" "$N" \
+    >"$R/config/finished_copies_places.tsv"
+  # a line whose evidence does not name the place, and a place that is itself a copy with no line at all
+  mkcopy "j${N}"
+  printf 'j%s\tcmd_%s\tashigaru1\tqueue/reports/gunshi_report_qc_subtask_ashigaru1.yaml\n' "$N" "$N" \
+    >>"$R/config/finished_copies_places.tsv"
+  finished ashigaru2
+  mkcopy "cmd${N}_ashigaru3"
+  report ashigaru3 subtask_ashigaru3
+  verdict ashigaru3 subtask_ashigaru3
+  row subtask_ashigaru3 ashigaru3 none queue/reports/ashigaru3_report_subtask_ashigaru3.yaml
+  list_and_approve
+  log_line "j${N}" | grep -q '対応の表の cmd か証しが確かめられない'
+  log_line "cmd${N}_ashigaru3" | grep -q '置き場が写し'
+  log_line "g${N}" | grep -q '消す予定'
+  log_line "h${N}" | grep -q '対応の表にも無い\|置き場が写し'
+  run gc --apply
+  [ "$status" -eq 0 ]
+  [ ! -e "$W/g${N}" ]
+  [ -e "$W/h${N}/a.txt" ]
+  [ -e "$W/j${N}/a.txt" ]
+  [ -e "$W/cmd${N}_ashigaru3/a.txt" ]
+  [ "$(cat "$W/_evidence/g${N}/run.log")" = evidence ]
+}
+
+@test "out of time: nothing more is removed and the next run takes it up" {
+  finished ashigaru1
+  list_and_approve
+  FINISHED_COPIES_BUDGET=0 run gc --apply
+  [ "$status" -eq 0 ]
+  has "cmd${N}_ashigaru1/tree"
+  log_line "cmd${N}_ashigaru1/tree" | grep -q '時間切れ'
+  list_and_approve
+  run gc --apply
+  ! has "cmd${N}_ashigaru1/tree" || false
+}
+
+@test "the list has its own time limit: what it could not look into stays for the next run" {
+  finished ashigaru1
+  FINISHED_COPIES_PLAN_BUDGET=0 run gc
+  [ "$status" -eq 0 ]
+  log_line "cmd${N}_ashigaru1/tree" | grep -q '時間切れ'
+}
+
+@test "the age cleanup leaves the moved evidence alone" {
+  mkdir -p "$W/_evidence/g"
+  echo e >"$W/_evidence/g/run.log"
+  old "$W/_evidence"
+  run bash "$R/scripts/work_gc.sh" --apply --days 1
+  [ -f "$W/_evidence/g/run.log" ]
+  grep -q '移した証拠の置き場' "$(sed -n 's/^tsv: //p' <<<"$output" | tail -n 1)"
+}
+
+@test "none: a branch the source repository holds is not written out again" {
+  git -C "$R" checkout -q -b side
+  git -C "$R" commit -q --allow-empty -m side
+  git -C "$R" checkout -q main
+  mkdir -p "$W/cmd${N}_ashigaru1"
+  git clone -q -b side "$R" "$W/cmd${N}_ashigaru1/tree"
+  old "$W/cmd${N}_ashigaru1/tree"
+  report ashigaru1 subtask_ashigaru1
+  verdict ashigaru1 subtask_ashigaru1
+  row subtask_ashigaru1 ashigaru1 none queue/reports/ashigaru1_report_subtask_ashigaru1.yaml
+  run gc
+  log_line "cmd${N}_ashigaru1/tree" | grep -q '消す予定'
+  ! log_line "cmd${N}_ashigaru1/tree" | grep -q '直しの案' || false
+}
+
+@test "none: a changed subproject pointer is noted in the patch; a filled subproject dir keeps the copy" {
+  finished ashigaru1
+  local c="$W/cmd${N}_ashigaru1/tree"
+  git -C "$c" update-index --add --cacheinfo "160000,$MAIN,sub"
+  git -C "$c" commit -q -m link
+  old "$c"
+  finished ashigaru2
+  local d="$W/cmd${N}_ashigaru2/tree"
+  git -C "$d" update-index --add --cacheinfo "160000,$MAIN,sub"
+  git -C "$d" commit -q -m link
+  mkdir "$d/sub"
+  echo x >"$d/sub/f"
+  old "$d"
+  list_and_approve
+  log_line "cmd${N}_ashigaru2/tree" | grep -q '別の写し'
+  run gc --apply
+  [ ! -e "$c" ]
+  [ -d "$d" ]
+  grep -rq '^# subproject sub ' "$W/cmd${N}_ashigaru1/_evidence/fix"
+}
+
+@test "evidence outside the root is refused even when it names the task" {
+  printf 'subtask_ashigaru1\n' >"$BATS_TEST_TMPDIR/outside.md"
+  run row subtask_ashigaru1 ashigaru1 none "$BATS_TEST_TMPDIR/outside.md"
+  [ "$status" -eq 1 ]
+  [ ! -s "$R/queue/outcomes.tsv" ]
+}
+
+@test "none: content the patch cannot give back byte for byte keeps the copy" {
+  finished ashigaru1
+  local c="$W/cmd${N}_ashigaru1/tree"
+  printf '*.dat text\n' >"$c/.gitattributes"
+  printf 'a\r\nb\r\n' >"$c/x.dat"
+  old "$c"
+  run gc
+  log_line "cmd${N}_ashigaru1/tree" | grep -q '当て直すと元と違う'
+}
+
+# ── what only the copy holds, and the guards (review qc_541bd) ───────────────
+# a source repository with a whitelist .gitignore, like the real one
+whitelist_root() {
+  printf '*\n!.gitignore\n!scripts/\n!scripts/known.sh\n' >"$R/.gitignore"
+  echo 'echo 1' >"$R/scripts/known.sh"
+  git -C "$R" add .gitignore scripts/known.sh
+  git -C "$R" commit -q -m known
+  git -C "$R" update-ref refs/remotes/origin/main HEAD
+}
+clone_copy() { # seat name -> the path of a fresh clone of the source repository in the seat's place
+  local d="$W/cmd${N}_$1/$2"
+  mkdir -p "${d%/*}"
+  git clone -q "$R" "$d"
+  printf '%s\n' "$d"
+}
+inner_repo() { # dir: a repository with a commit that exists only there
+  mkdir -p "$1"
+  git -C "$1" init -q -b main
+  echo 'only here' >"$1/x.sh"
+  git -C "$1" add x.sh
+  git -C "$1" commit -q -m 'only here'
+}
+fix_of() { printf '%s\n' "$W/cmd${N}_${2:-ashigaru1}/_evidence/fix/$1"; }
+# applies one patch to a fresh clone of the source repository and prints the clone
+on_source() {
+  local x="$BATS_TEST_TMPDIR/src.$RANDOM$RANDOM"
+  git clone -q "$R" "$x"
+  git -C "$x" apply --binary "$1" || return 1
+  printf '%s\n' "$x"
+}
+
+@test "none: new files git ignores come out in a patch, whatever directory they sit in" {
+  whitelist_root
+  finished ashigaru1
+  a=$(clone_copy ashigaru1 a); printf '#!/bin/sh\necho fix\n' >"$a/scripts/new-tool"; chmod +x "$a/scripts/new-tool"
+  b=$(clone_copy ashigaru1 b); mkdir -p "$b/.work/fix"; printf -- '--- a\n+++ b\n' >"$b/.work/fix/better.patch"
+  f=$(clone_copy ashigaru1 f); mkdir -p "$f/config"; echo 'a: 1' >"$f/config/new.yaml"
+  x=$(clone_copy ashigaru1 x); printf 'echo run\n' >"$x/run-me"; chmod +x "$x/run-me"
+  s=$(clone_copy ashigaru1 s); printf '#!/bin/sh\n' >"$s/shebang-only"
+  old "$W/cmd${N}_ashigaru1"
+  list_and_approve
+  run gc --apply
+  [ "$status" -eq 0 ]
+  [ ! -e "$a" ] && [ ! -e "$b" ] && [ ! -e "$f" ] && [ ! -e "$x" ] && [ ! -e "$s" ]
+  y=$(on_source "$(fix_of a)"/uncommitted_on_*.patch)
+  [ -x "$y/scripts/new-tool" ]
+  y=$(on_source "$(fix_of b)"/uncommitted_on_*.patch)
+  [ -f "$y/.work/fix/better.patch" ]
+  y=$(on_source "$(fix_of f)"/uncommitted_on_*.patch)
+  [ "$(cat "$y/config/new.yaml")" = 'a: 1' ]
+  y=$(on_source "$(fix_of x)"/uncommitted_on_*.patch)
+  [ -x "$y/run-me" ]
+  y=$(on_source "$(fix_of s)"/uncommitted_on_*.patch)
+  [ -f "$y/shebang-only" ]
+}
+
+@test "none: another repository anywhere inside the copy keeps the copy" {
+  finished ashigaru1
+  d=$(clone_copy ashigaru1 d); inner_repo "$d/.work/inner"
+  d2=$(clone_copy ashigaru1 d2); inner_repo "$d2/sub"
+  d3=$(clone_copy ashigaru1 d3); mkdir -p "$d3/node_modules"; git init -q --bare "$d3/node_modules/b.git"
+  d4=$(clone_copy ashigaru1 d4); mkdir -p "$d4/tmp/w"; printf 'gitdir: /nowhere\n' >"$d4/tmp/w/.git"
+  d5=$(clone_copy ashigaru1 d5); echo 'a proposal' >"$d5/.git/idea.patch"
+  d6=$(clone_copy ashigaru1 d6); mkdir -p "$d6/tmp/closed"; chmod 000 "$d6/tmp/closed"
+  old "$W/cmd${N}_ashigaru1/tree" "$d" "$d2" "$d3" "$d4" "$d5"
+  list_and_approve
+  for c in d d2 d3 d4 d6; do log_line "cmd${N}_ashigaru1/$c" | grep -q '直しの案を見切れない'; done
+  log_line "cmd${N}_ashigaru1/d5" | grep -q '.git の中に手で置いた file'
+  run gc --apply
+  chmod 755 "$d6/tmp/closed"
+  for c in "$d" "$d2" "$d3" "$d4" "$d5" "$d6"; do [ -d "$c" ]; done
+}
+
+@test "none: what is not moved is listed by name; dependency dirs by count, credential-like names by count only" {
+  finished ashigaru1
+  local c="$W/cmd${N}_ashigaru1/tree"
+  printf '*.log\nnode_modules/\n*.bin\n.env\n' >"$c/.git/info/exclude"
+  echo noise >"$c/noise.log"
+  echo data >"$c/blob.bin"
+  mkdir -p "$c/node_modules/m"; echo js >"$c/node_modules/m/index.js"; echo js >"$c/node_modules/m/two.js"
+  echo 'TOKEN=abc' >"$c/.env"
+  chmod 000 "$c/.env"        # it is never opened
+  old "$c/noise.log" "$c/blob.bin" "$c/node_modules" "$c/.git"
+  list_and_approve
+  log_line "cmd${N}_ashigaru1/tree" | grep -q '移さない物の一覧 1 枚'
+  run gc --apply
+  [ "$status" -eq 0 ]
+  [ ! -e "$c" ]
+  local l="$(fix_of tree)/not_moved.txt"
+  grep -q $'^file\tnoise.log$' "$l"
+  grep -q $'^file\tblob.bin$' "$l"
+  grep -q $'^dir\tnode_modules/\t2 files$' "$l"
+  grep -q $'^credential-like names\t1 files$' "$l"
+  run grep -rlE '\.env|TOKEN=abc' "$W/cmd${N}_ashigaru1/_evidence"
+  [ "$status" -ne 0 ]
+}
+
+@test "none: what is only in the index comes out as its own patch" {
+  whitelist_root
+  finished ashigaru1
+  e=$(clone_copy ashigaru1 e)
+  echo 'echo 2' >"$e/scripts/known.sh"
+  git -C "$e" add scripts/known.sh
+  echo 'echo 1' >"$e/scripts/known.sh"
+  old "$e"
+  list_and_approve
+  run gc --apply
+  [ "$status" -eq 0 ]
+  [ ! -e "$e" ]
+  y=$(on_source "$(fix_of e)"/index_on_*.patch)
+  [ "$(cat "$y/scripts/known.sh")" = 'echo 2' ]
+}
+
+@test "none: content only a stash, an earlier commit or the reflog holds comes out too, with the messages" {
+  finished ashigaru1
+  local c="$W/cmd${N}_ashigaru1/tree"
+  echo 'only in the stash' >"$c/stash_only.sh"
+  git -C "$c" stash -q -u
+  echo 'added then removed' >"$c/mid.sh"; git -C "$c" add mid.sh; git -C "$c" commit -q -m 'add mid'
+  git -C "$c" rm -q mid.sh; git -C "$c" commit -q -m 'drop mid'
+  git -C "$c" checkout -q -b side
+  echo 'branch deleted' >"$c/gone.sh"; git -C "$c" add gone.sh; git -C "$c" commit -q -m 'a message that matters'
+  git -C "$c" checkout -q main
+  git -C "$c" branch -q -D side
+  git -C "$c" tag -a -m 'note on the tag' t1
+  old "$c"
+  list_and_approve
+  run gc --apply
+  [ "$status" -eq 0 ]
+  [ ! -e "$c" ]
+  local d; d=$(fix_of tree)
+  grep -q '^+only in the stash$' "$d"/*.patch
+  grep -q '^+added then removed$' "$d"/*.patch
+  grep -q '^+branch deleted$' "$d"/*.patch
+  grep -q 'a message that matters' "$d/commits.txt"
+  grep -q 'note on the tag' "$d/commits.txt"
+}
+
+@test "none, registered worktree: the shared stash is left alone, a commit only its HEAD log holds comes out" {
+  echo one >"$R/f"; git -C "$R" add f; git -C "$R" commit -q -m f
+  git -C "$R" update-ref refs/remotes/origin/main HEAD
+  echo s1 >"$R/f"; git -C "$R" stash -q
+  echo s2 >"$R/f"; git -C "$R" stash -q
+  finished ashigaru1
+  local plain="$W/cmd${N}_ashigaru1/plain" mine="$W/cmd${N}_ashigaru1/mine"
+  git -C "$R" worktree add -q --detach "$plain"
+  git -C "$R" worktree add -q --detach "$mine"
+  echo 'left behind' >"$mine/left.sh"; git -C "$mine" add left.sh; git -C "$mine" commit -q -m left
+  git -C "$mine" checkout -q --detach HEAD~1
+  old "$W/cmd${N}_ashigaru1" "$R/.git/worktrees"
+  list_and_approve
+  run log_line "cmd${N}_ashigaru1/plain"
+  [[ "$output" == *消す予定* ]]
+  [[ "$output" != *直しの案* ]]
+  run gc --apply
+  [ "$status" -eq 0 ]
+  [ ! -e "$plain" ] && [ ! -e "$mine" ]
+  [ ! -e "$(fix_of plain)" ]
+  grep -q '^+left behind$' "$(fix_of mine)"/*.patch
+  [ "$(git -C "$R" stash list | wc -l)" -eq 2 ]
+}
+
+# the names of evidence come from task_gc.py refs: these hold when that side changes
+evidence_run() { # the line a report of the seat carries
+  report ashigaru1 subtask_ashigaru1 "  log: $1"
+  old "$W/cmd${N}_ashigaru1"
+  list_and_approve
+  run gc --apply
+  [ "$status" -eq 0 ]
+  [ ! -e "$h" ]
+}
+
+@test "evidence: a path with .work/ twice, from the root or from the name of the copy, is moved" {
+  finished ashigaru1
+  h=$(clone_copy ashigaru1 h); mkdir -p "$h/.work/res"; echo p1 >"$h/.work/res/out.txt"; echo p2 >"$h/res.txt"
+  echo p4 >"$h/.work/res/mine.txt"
+  evidence_run ".work/cmd${N}_ashigaru1/h/.work/res/out.txt と .work/cmd${N}_ashigaru1/h/res.txt と h/.work/res/mine.txt"
+  local e="$W/cmd${N}_ashigaru1/_evidence/h"
+  [ "$(cat "$e/res.txt")" = p2 ]
+  [ "$(cat "$e/.work/res/out.txt")" = p1 ]
+  [ "$(cat "$e/.work/res/mine.txt")" = p4 ]
+}
+
+@test "evidence: files named with braces are moved" {
+  finished ashigaru1
+  h=$(clone_copy ashigaru1 h); mkdir -p "$h/res"; echo p1 >"$h/res/a.txt"; echo p2 >"$h/res/b.txt"
+  evidence_run ".work/cmd${N}_ashigaru1/h/res/{a,b}.txt"
+  local e="$W/cmd${N}_ashigaru1/_evidence/h"
+  [ "$(cat "$e/res/a.txt")" = p1 ]
+  [ "$(cat "$e/res/b.txt")" = p2 ]
+}
+
+@test "evidence: a star that matches more than 500 files moves them all" {
+  finished ashigaru1
+  h=$(clone_copy ashigaru1 h); mkdir -p "$h/many"
+  echo '*.log' >"$h/.git/info/exclude"
+  for i in $(seq 1 520); do echo "$i" >"$h/many/$i.log"; done
+  evidence_run ".work/cmd${N}_ashigaru1/h/many/*.log"
+  [ "$(find "$W/cmd${N}_ashigaru1/_evidence/h/many" -type f -name '*.log' | wc -l)" -eq 520 ]
+}
+
+@test "evidence: when a record cannot be read, nothing goes" {
+  finished ashigaru1
+  list_and_approve
+  printf 'x\n' >"$R/queue/reports/closed_note.md"
+  chmod 000 "$R/queue/reports/closed_note.md"
+  run gc --apply
+  chmod 644 "$R/queue/reports/closed_note.md"
+  [ "$status" -eq 1 ]
+  has "cmd${N}_ashigaru1/tree"
+}
+
+@test "evidence: the names are gathered once in a run, not once for each place" {
+  finished ashigaru1
+  finished ashigaru2
+  cat >>"$R/scripts/task_gc.py" <<'EOF'
+
+
+_counted_named = named
+
+
+def named():
+    with open(os.environ['NAMED_CALLS'], 'a') as f:
+        f.write('x')
+    return _counted_named()
+EOF
+  export NAMED_CALLS="$BATS_TEST_TMPDIR/named.calls"
+  list_and_approve
+  [ "$(cat "$NAMED_CALLS")" = x ]
+  : >"$NAMED_CALLS"
+  run gc --apply
+  [ "$status" -eq 0 ]
+  [ ! -e "$W/cmd${N}_ashigaru1/tree" ]
+  [ ! -e "$W/cmd${N}_ashigaru2/tree" ]
+  [ "$(cat "$NAMED_CALLS")" = x ]
+  [ -z "$(find "$R/logs/finished_copies" -name '.plan.*')" ]
+}
+
+# the judging script behind a shim: a command runs right before or right after the look before the removal
+shim() {
+  mv "$R/scripts/finished_copies.py" "$R/scripts/finished_copies_real.py"
+  cat >"$R/scripts/finished_copies.py" <<'EOF'
+import os, subprocess, sys
+here = os.path.dirname(os.path.abspath(__file__))
+if sys.argv[1] == 'recheck' and os.environ.get('SHIM_BEFORE'):
+    subprocess.run(['bash', '-c', os.environ['SHIM_BEFORE']], stdout=subprocess.DEVNULL, check=True)
+rc = subprocess.run([sys.executable, '-I', '-B', os.path.join(here, 'finished_copies_real.py')] + sys.argv[1:]).returncode
+if sys.argv[1] == 'recheck' and os.environ.get('SHIM_AFTER'):
+    subprocess.run(['bash', '-c', os.environ['SHIM_AFTER']], stdout=subprocess.DEVNULL, check=True)
+sys.exit(rc)
+EOF
+}
+
+@test "guard: a copy that changes after the last look of the records is still looked at before the removal" {
+  finished ashigaru1
+  shim
+  list_and_approve
+  sleep_until_next_second
+  SHIM_AFTER="echo late >'$W/cmd${N}_ashigaru1/tree/late.txt'" run gc --apply
+  [ "$status" -eq 0 ]
+  has "cmd${N}_ashigaru1/tree"
+  log_line "cmd${N}_ashigaru1/tree" | grep -q '後に変わった'
+}
+
+@test "guard: the flag turned off between the list and the removal stops the removal" {
+  finished ashigaru1
+  shim
+  list_and_approve
+  SHIM_BEFORE="printf 'features:\n  finished_copies: list\n' >'$R/config/settings.yaml'" run gc --apply
+  [ "$status" -eq 0 ]
+  has "cmd${N}_ashigaru1/tree"
+  log_line "cmd${N}_ashigaru1/tree" | grep -q '直前の見直し'
+}
+
+@test "guard: an approval is used only once" {
+  finished ashigaru1
+  finished ashigaru2
+  list_and_approve
+  printf 'cmd%s_ashigaru2/tree\tfor now\n' "$N" >"$R/config/finished_copies_keep.tsv"
+  run gc --apply
+  [ ! -e "$W/cmd${N}_ashigaru1/tree" ]
+  has "cmd${N}_ashigaru2/tree"
+  printf '# none\n' >"$R/config/finished_copies_keep.tsv"
+  run gc --apply
+  [ "$status" -eq 0 ]
+  has "cmd${N}_ashigaru2/tree"
+  grep -q '軍師の合格の記しが無い' "$SENT"
+}
+
+@test "guard: a copy that lends to a worktree outside it stays" {
+  finished ashigaru1
+  git -C "$W/cmd${N}_ashigaru1/tree" worktree add -q --detach "$BATS_TEST_TMPDIR/outside_wt"
+  old "$W/cmd${N}_ashigaru1/tree"
+  list_and_approve
+  log_line "cmd${N}_ashigaru1/tree" | grep -q '外の worktree に中身を貸している'
+  run gc --apply
+  has "cmd${N}_ashigaru1/tree"
+}
+
+@test "guard: a line of the keep list that points inside a copy keeps the whole copy" {
+  finished ashigaru1
+  printf 'cmd%s_ashigaru1/tree/sub/data\timage source\n' "$N" >"$R/config/finished_copies_keep.tsv"
+  list_and_approve
+  log_line "cmd${N}_ashigaru1/tree" | grep -q '残す一覧に当たる'
+  run gc --apply
+  has "cmd${N}_ashigaru1/tree"
+}
+
+# two seats hold the same task number: each row is looked up by seat, cmd and task
+both() { # task
+  local s
+  for s in ashigaru1 ashigaru2; do
+    mkcopy "cmd${N}_$s/tree"
+    report "$s" "$1"
+    verdict "$s" "$1"
+    mv "$R/queue/reports/gunshi_report_qc_$1.yaml" "$R/queue/reports/gunshi_report_qc_$1_$s.yaml"
+  done
+  printf 'x %s\n' "$1" >"$R/queue/reports/r.md"
+}
+
+@test "a row of another seat with the same task number hides nothing: the pending copy stays" {
+  both t1
+  row t1 ashigaru1 pending "not yet"
+  row t1 ashigaru2 main "shogun@$MAIN"
+  list_and_approve
+  log_line "cmd${N}_ashigaru1/tree" | grep -q 'これから入れる'
+  run gc --apply
+  [ "$status" -eq 0 ]
+  has "cmd${N}_ashigaru1/tree"
+  ! has "cmd${N}_ashigaru2/tree" || false
+  run python3 "$R/scripts/outcomes.py" get --cmd "cmd_$N" --task t1
+  [[ "$output" == *$'\tashigaru1\tpending\t'* ]]
+  [[ "$output" == *$'\tashigaru2\tmain\t'* ]]
+}
+
+@test "ledger rows of one seat, cmd and task: pending then main goes; main then none or pending keeps" {
+  local n
+  for n in 1 2 3; do finished "ashigaru$n" "t$n" tree; done
+  printf 'x t1 t2 t3\n' >"$R/queue/reports/r.md"
+  : >"$R/queue/outcomes.tsv"
+  row t1 ashigaru1 pending "not yet"
+  row t1 ashigaru1 main "shogun@$MAIN"
+  row t2 ashigaru2 main "shogun@$MAIN"
+  row t2 ashigaru2 none queue/reports/r.md
+  row t3 ashigaru3 main "shogun@$MAIN"
+  row t3 ashigaru3 pending "one more"
+  list_and_approve
+  log_line "cmd${N}_ashigaru2/tree" | grep -q '台帳の行が食い違う (ashigaru2 cmd_'
+  log_line "cmd${N}_ashigaru2/tree" | grep -q 't2: main→none'
+  log_line "cmd${N}_ashigaru3/tree" | grep -q 't3: main→pending'
+  run gc --apply
+  [ "$status" -eq 0 ]
+  ! has "cmd${N}_ashigaru1/tree" || false
+  has "cmd${N}_ashigaru2/tree"
+  has "cmd${N}_ashigaru3/tree"
+}
+
+@test "a pending row without a seat keeps the copies of every seat with that number" {
+  both t1
+  row t1 ashigaru1 main "shogun@$MAIN"
+  row t1 ashigaru2 main "shogun@$MAIN"
+  row t1 - pending "whose is it"
+  run gc
+  log_line "cmd${N}_ashigaru1/tree" | grep -q '席の名の無い pending'
+  log_line "cmd${N}_ashigaru2/tree" | grep -q '席の名の無い pending'
+}
+
+@test "a * row: a pending row hidden by another seat's later row holds it, and so do * rows that disagree" {
+  printf 'commands:\n- id: cmd_1\n  status: in_progress\n' >"$R/queue/shogun_to_karo.yaml"
+  printf 'commands:\n- id: cmd_%s\n  status: done\n' "$N" >"$R/queue/archive/cmds/cmd_$N.yaml"
+  mkcopy "cmd${N}_tools/tree"
+  printf 'checked cmd_%s t9\n' "$N" >"$R/queue/reports/closed.md"
+  row '*' - none queue/reports/closed.md
+  row t9 ashigaru1 pending "one patch left"
+  row t9 ashigaru2 none queue/reports/closed.md
+  run gc
+  log_line "cmd${N}_tools/tree" | grep -q 'これから入れる'
+  row '*' - none queue/reports/closed.md
+  run gc
+  log_line "cmd${N}_tools/tree" | grep -q '消す予定'
+  row '*' - rejected queue/reports/closed.md
+  run gc
+  log_line "cmd${N}_tools/tree" | grep -q '食い違う'
+}
+
+@test "done.sh task: a row of another seat with the same number is not this seat's row" {
+  task ashigaru1 assigned t1
+  printf 'x t1\n' >"$R/queue/reports/r.md"
+  row t1 ashigaru2 none queue/reports/r.md
+  run bash "$R/scripts/done.sh" task ashigaru1 t1
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"成果の行き先が台帳に無い"* ]]
+  [[ "$output" == *"--seat ashigaru1 "* ]]
+}
+
+# a seat under a redo still uses the copy of the version under repair
+redoing() { # seat task redo_of [status]
+  printf 'task:\n  task_id: %s\n  parent_cmd: cmd_%s\n  redo_of: %s\n  status: %s\n  timestamp: "%s"\n' \
+    "$2" "$N" "$3" "${4:-assigned}" "$(date -d '+1 hour' +%Y-%m-%dT%H:%M:%S)" >"$R/queue/tasks/$1.yaml"
+}
+
+@test "redo in progress: the copy of the version under repair stays, whatever the earlier rows say" {
+  finished ashigaru1 subtask_a olda
+  mkcopy "cmd${N}_ashigaru1/work_b"; report ashigaru1 subtask_b; verdict ashigaru1 subtask_b fail
+  redoing ashigaru1 subtask_b2 subtask_b
+  finished ashigaru2 subtask_c olda
+  row subtask_c ashigaru2 none queue/reports/ashigaru2_report_subtask_c.yaml
+  mkcopy "cmd${N}_ashigaru2/work_d"; report ashigaru2 subtask_d; verdict ashigaru2 subtask_d fail
+  redoing ashigaru2 subtask_d2 subtask_d
+  sed -i 's/redo_of: subtask_d$/redo_of:/' "$R/queue/tasks/ashigaru2.yaml"
+  run gc
+  log_line "cmd${N}_ashigaru1/work_b" | grep -q '直し中の task'
+  log_line "cmd${N}_ashigaru2/work_d" | grep -q '欄が読めぬ'
+  approve "$(log_of)"
+  run gc --apply
+  has "cmd${N}_ashigaru1/work_b"
+  has "cmd${N}_ashigaru1/olda"
+  has "cmd${N}_ashigaru2/work_d"
+}
+
+@test "redo done and passed, seat no longer on it: the failed version may go" {
+  mkcopy "cmd${N}_ashigaru1/work_b"; report ashigaru1 subtask_b; verdict ashigaru1 subtask_b fail
+  report ashigaru1 subtask_b2 "redo_of: subtask_b"; verdict ashigaru1 subtask_b2
+  row subtask_b2 ashigaru1 main "shogun@$MAIN"
+  run gc
+  log_line "cmd${N}_ashigaru1/work_b" | grep -q '消す予定'
+}
+
+@test "a task file of the seat with fields missing keeps the copy" {
+  finished ashigaru1
+  printf 'task:\n  description: cut off\n' >"$R/queue/tasks/ashigaru1.yaml"
+  run gc
+  log_line "cmd${N}_ashigaru1/tree" | grep -q '欄が欠けている'
+  printf 'task:\n  status: idle\n' >"$R/queue/tasks/ashigaru1.yaml"
+  run gc
+  log_line "cmd${N}_ashigaru1/tree" | grep -q '消す予定'
+}
+
+@test "a record written between the list and the removal names the place: it waits for the next run" {
+  finished ashigaru1
+  finished ashigaru2
+  list_and_approve
+  # the report appears after the plan, before the recheck of its place
+  python3 -I - "$R/scripts/finished_copies.py" "$R" "$N" <<'PY'
+import sys
+p, r, n = sys.argv[1:]
+s = open(p, encoding='utf-8').read()
+old = "    head, rows = read_plan(o.plan)\n    if head.get('mode') != 'apply'"
+assert s.count(old) == 1
+late = "    open('%s/queue/reports/late.md', 'w').write('proof .work/cmd%s_ashigaru2/tree/a.txt')\n" % (r, n)
+open(p, 'w', encoding='utf-8').write(s.replace(old, late + old))
+PY
+  run gc --apply
+  [ "$status" -eq 0 ]
+  ! has "cmd${N}_ashigaru1/tree" || false
+  has "cmd${N}_ashigaru2/tree"
+}
