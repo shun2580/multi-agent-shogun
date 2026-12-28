@@ -49,6 +49,14 @@ step() {
   esac
 }
 
+# 夜の詰め直しの中の片づけの後、走りはもう 1 度静けさを待つ。家老への便りは未読になって静けさを破るので、
+# features.night_quiet の時間帯だけ控えて、後で 1 通にまとめる (lib/night_quiet.sh。失敗の時はその場で送る)。
+if [ -f "$ROOT/lib/night_quiet.sh" ] && . "$ROOT/lib/night_quiet.sh" && night_quiet_active "$ROOT" "${WSL_CLEANUP_NOW:-$(date +%s)}"; then
+  export WORK_GC_SEND="${WORK_GC_SEND:-$ROOT/scripts/night_hold.sh}" DOCKER_GC_KARO="${DOCKER_GC_KARO:-$ROOT/scripts/night_hold.sh}"
+  export FINISHED_COPIES_SEND="${FINISHED_COPIES_SEND:-$ROOT/scripts/night_hold.sh}" KEPT_COPIES_SEND="${KEPT_COPIES_SEND:-$ROOT/scripts/night_hold.sh}"
+  printf 'wsl_cleanup: letters to the coordinator are held until after the night window\n'
+fi
+
 # 日の片づけは錠が握られていると黙って 0 で返るので、先に見る
 if held logs/work_gc/.daily.lock logs/work_gc/.archive.lock; then
   note work locked -

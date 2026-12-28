@@ -66,6 +66,7 @@
 !lib/cli_adapter.sh
 !lib/ntfy_auth.sh
 !lib/agent_status.sh
+!lib/night_quiet.sh
 !lib/agent_registry.sh
 !lib/watcher_lifecycle.sh
 !lib/branch_policy.sh
@@ -156,6 +157,7 @@ mods/**/*.log
 !scripts/githooks/common/hook_names.txt
 !scripts/inbox_write.sh
 !scripts/inbox_watcher.sh
+!scripts/night_hold.sh
 !scripts/idle_seats_ack.sh
 !scripts/inbox_watcher.sh.new
 !scripts/watcher_supervisor.sh
@@ -202,6 +204,7 @@ scripts/seo_qc.sh
 !scripts/docker_gc.py
 !config/docker_gc.yaml.example
 !tests/unit/test_docker_gc.bats
+!tests/unit/test_night_quiet.bats
 !scripts/kept_copies.py
 !scripts/finished_copies.py
 !scripts/finished_copies_bare.py

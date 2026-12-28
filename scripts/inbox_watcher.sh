@@ -3678,6 +3678,60 @@ _st_tick() {
 #   評価するのは AGENT_ID=karo の見張り役だけ。新しい常駐プロセス・cron は作らず、busy_guard_tick の1周期に乗るだけ。
 #   黙って何もしない分岐を作らぬ: 判定の結果は [ALL-IDLE] でログに残す。見送り・間引きは理由が変わったときだけ(毎tickは出さない)。
 #   状態は busy_guard の状態ファイルに同居(ai_* の鍵。家老の分だけ使う)。
+# ─── Night quiet (features.night_quiet, lib/night_quiet.sh) ───
+# While the night run waits for a quiet camp, the "nothing to do" prompts (all-idle, idle seats) are held. The
+# silence notice has its own hours (07-23) and never falls in the window.
+# Stalled and frozen seats, confirm screens, unread and delivery failures and seat-to-seat messages are not.
+if [ -f "${SCRIPT_DIR}/lib/night_quiet.sh" ]; then
+    # shellcheck source=/dev/null
+    source "${SCRIPT_DIR}/lib/night_quiet.sh"
+fi
+BG_NQ_AI=0; BG_NQ_IS=0; BG_NQ_ATTEMPT=0
+
+_nq_active() { declare -F night_quiet_active >/dev/null && night_quiet_active "$SCRIPT_DIR" "$1"; }
+
+# _nq_flush <now> — after the window (or with the flag off) one message with everything that was held. The coordinator
+# watcher only. The lines are moved aside under the lock first and kept there until inbox_write.sh took them.
+_nq_flush() {
+    local now="$1" f body n had_allidle=0 had_seats=0
+    [ "$AGENT_ID" = "karo" ] && declare -F night_quiet_file >/dev/null || return 0
+    f=$(night_quiet_file "$SCRIPT_DIR")
+    [ -s "$f" ] || [ -s "$f.sending" ] || return 0
+    if [ "$(night_quiet_flag "$SCRIPT_DIR")" = on ] && night_quiet_in_window "$now"; then return 0; fi
+    if [ "$BG_NQ_ATTEMPT" -gt 0 ] && [ "$((now - BG_NQ_ATTEMPT))" -lt "$BUSYGUARD_RETRY_SEC" ]; then return 0; fi
+    BG_NQ_ATTEMPT=$now
+    ( flock -w 5 9 || exit 1
+      if [ -s "$f" ]; then cat "$f" >> "$f.sending" && : > "$f"; fi ) 9> "$f.lock" || return 0
+    n=$(wc -l < "$f.sending")
+    body="夜の間(${NIGHT_QUIET_FROM}〜${NIGHT_QUIET_TO})は詰め直しの静けさのため黙っていた知らせ ${n} 件:"
+    local ts kind text shown=0
+    while IFS=$'\t' read -r ts kind text; do
+        case "$kind" in allidle) had_allidle=1 ;; idleseats) had_seats=1 ;; esac
+        [ "$shown" -lt 12 ] || continue
+        shown=$((shown + 1))
+        body="${body} [$(date -d "@$ts" +%H:%M 2>/dev/null || echo '?')] ${text:0:300}"
+    done < "$f.sending"
+    [ "$n" -le "$shown" ] || body="${body} ほか $((n - shown)) 件(logs/night_quiet/ の held の記録を読め)。"
+    body=$(printf '%s' "$body" | tr -d '`\\"'"'")
+    if ! timeout 20 bash "${SCRIPT_DIR}/scripts/inbox_write.sh" karo "$body" info inbox_watcher \
+        --task_id=nightquiet >/dev/null 2>&1; then
+        echo "[$(date)] [NIGHT-QUIET] summary-FAIL n=$n — inbox_write.sh failed; retry in ${BUSYGUARD_RETRY_SEC}s" >&2
+        return 0
+    fi
+    cat "$f.sending" >> "$f.sent" && : > "$f.sending"
+    BG_NQ_ATTEMPT=0; BG_NQ_AI=0; BG_NQ_IS=0
+    echo "[$(date)] [NIGHT-QUIET] summary sent n=$n" >&2
+    # the summary stands for the held prompt: the normal one comes again only after its repeat gap
+    if [ "$had_allidle" -eq 1 ]; then
+        _ai_read_cmds
+        if [ "$AI_CMDS_OK" = 1 ] && [ -n "$AI_CMDS_ACTIVE" ]; then
+            BG_AI_SENT=$now; BG_AI_SENT_SIG=$(printf '%s' "$AI_CMDS_ACTIVE" | cksum | cut -d' ' -f1)
+        fi
+    fi
+    if [ "$had_seats" -eq 1 ]; then BG_IS_SENT=$now; fi
+    return 0
+}
+
 _ai_log_state() {
     local key="$1" sig
     shift
@@ -4085,6 +4139,15 @@ _ai_tick() {
             since_sent=$(( (now - BG_AI_SENT) / 60 ))
             _ai_log_state "throttled:$ids" "stage1-throttled agent=$AGENT_ID cmds=$disp idle_for=${mins}m last_sent=${since_sent}m前 — 同じ cmd への1段目は${BUSYGUARD_ALLIDLE_REPEAT_MIN}分に1回まで"
         else
+            if _nq_active "$now"; then
+                # one line for one stretch and set of commands
+                if [ "$BG_NQ_AI" != "$BG_AI_SINCE:$sig" ] \
+                   && night_quiet_hold "$SCRIPT_DIR" "$now" allidle "全員待機(${mins} 分)。開いた cmd: ${disp}。止まっている所が無いか確かめよ。"; then
+                    BG_NQ_AI="$BG_AI_SINCE:$sig"
+                    echo "[$(date)] [NIGHT-QUIET] held all-idle cmds=$disp idle_for=${mins}m" >&2
+                fi
+                return 0
+            fi
             cap=$((BG_AI_SINCE + (BUSYGUARD_ALLIDLE_MIN + BUSYGUARD_STALLED_NTFY_AFTER_MIN) * 60))
             _ai_defer_until "$cap"
             if [ "$now" -lt "$AI_DEFER_UNTIL" ]; then
@@ -4103,6 +4166,7 @@ _ai_tick() {
     fi
 
     # 2段目: 1段目の後さらに待機のままで、かつ1段目の inbox が未読のままなら殿へ ntfy(続く間は repeat_notify_minutes ごと)。
+    if _nq_active "$now"; then return 0; fi
     # 既読(read: true)なら出さず計時を戻す(cmd_252 の修正①と同じ。確かめて待機に戻った家老に知らせると誤報になる)。
     if [ "$BG_AI_RUN_FIRST" -gt 0 ] \
        && [ "$((now - BG_AI_RUN_FIRST))" -ge "$((BUSYGUARD_ALLIDLE_NTFY_AFTER_MIN * 60))" ]; then
@@ -4426,6 +4490,15 @@ _is_tick() {
     if [ "$mode" = "observe" ]; then
         echo "[$(date)] [IDLE-SEATS] observe agent=$AGENT_ID idle=$count seats=$names for=${mins}m cmds=$disp ${review} — flag is observe: log only, nothing sent" >&2
         BG_IS_SENT=$now
+        return 0
+    fi
+    if _nq_active "$now"; then
+        # one line for one stretch and set of commands
+        if [ "$BG_NQ_IS" != "$BG_IS_SINCE:$sig" ] \
+           && night_quiet_hold "$SCRIPT_DIR" "$now" idleseats "足軽の空き: ${count} 席(${names})が ${mins} 分、任を持っていない。開いた cmd: ${disp}。"; then
+            BG_NQ_IS="$BG_IS_SINCE:$sig"
+            echo "[$(date)] [NIGHT-QUIET] held idle-seats idle=$count seats=$names for=${mins}m" >&2
+        fi
         return 0
     fi
     BG_IS_ATTEMPT=$now
@@ -4777,6 +4850,8 @@ busy_guard_tick() {
 
     # cmd_252: task を持ったまま待機が続く agent の2段の起こし(状態は同じ状態ファイルに同居)
     _st_tick "$cls" "$now" || true
+    # what was held at night goes out in one message before the prompts are judged again
+    _nq_flush "$now" || true
     # cmd_255: 進行中の cmd があるのに全員が待機のまま続く陣全体の沈黙を、家老の見張り役だけが2段で起こす
     _ai_tick "$cls" "$now" || true
     # some worker seats without a task while commands are open (flag features.idle_seats_notify)
