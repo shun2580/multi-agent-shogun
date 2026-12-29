@@ -788,3 +788,245 @@ PY
     [ "$(jw 'states()')" = "['fail']" ]
     all_there
 }
+
+# ---- 走りの途絶え(--check-stale の片づけの分)-----------------------------------
+
+sdir() { echo "$T/root/logs/session_archive"; }
+ago() { mkdir -p "$(sdir)"; echo $(($(date +%s) - $2 * 3600)) > "$(sdir)/$1"; }
+stale() { run python3 "$SCRIPT" --check-stale; [ "$status" -eq 0 ]; [[ "$output" != *Traceback* ]]; }
+told() { [ "$(grep -c '走り終えていません' "$T/notices")" -eq "$1" ] && [ "$(grep -c '走り終えていません' "$T/lord")" -eq "$2" ]; }
+
+@test "途絶え: 26 時間 終わりの行が無ければ、写しの旗が off でも家老と殿へ 1 度ずつ" {
+    for v in dry-run on; do
+        flags off "$v"
+        ago prune_on_since 100
+        ago prune_last_end 27
+        : > "$(sdir)/told_prune_stale_karo"
+        : > "$(sdir)/told_prune_stale_lord"
+        : > "$T/notices"
+        : > "$T/lord"
+        stale
+        stale
+        told 1 1
+    done
+    ago prune_last_end 25
+    : > "$(sdir)/told_prune_stale_karo"
+    : > "$T/notices"
+    stale
+    [ ! -s "$T/notices" ]
+}
+
+@test "途絶え: 旗を入れた直ぐ後は知らせない。26 時間 1 度も走らなければ知らせる" {
+    flags off on
+    ago prune_last_end 500
+    stale
+    told 0 0
+    [ -s "$(sdir)/prune_on_since" ]
+    ago prune_on_since 25
+    stale
+    told 0 0
+    ago prune_on_since 27
+    stale
+    told 1 1
+}
+
+@test "途絶え: 旗が off の間は知らせず、on を見た刻を消す(入れ直した直ぐ後も知らせない)" {
+    ago prune_on_since 100
+    ago prune_last_end 100
+    flags off off
+    stale
+    told 0 0
+    [ ! -e "$(sdir)/prune_on_since" ]
+    flags off on
+    stale
+    told 0 0
+}
+
+@test "途絶え: 3 時から 6 時は知らせない" {
+    flags off on
+    ago prune_on_since 100
+    at_hour 4
+    stale
+    told 0 0
+    at_hour 6
+    stale
+    told 1 1
+}
+
+@test "途絶え: 終わりの行が出た回は、成功・見送り・失敗のどれも刻を控える" {
+    fresh_end() { [ $(($(date +%s) - $(cat "$(sdir)/prune_last_end"))) -lt 60 ]; }
+    flags off on
+    ago prune_last_end 100
+    daily
+    ended failed dest_not_mounted
+    fresh_end
+    copy
+    ago prune_last_end 100
+    daily
+    ended held need_pass
+    fresh_end
+    flags off dry-run
+    ago prune_last_end 100
+    daily
+    ended ok none
+    fresh_end
+    flags on on
+    export SESSION_ARCHIVE_MOUNT="$T/not-mounted"
+    ago prune_last_end 100
+    daily
+    ended failed copy_failed
+    fresh_end
+    unset SESSION_ARCHIVE_MOUNT
+    ago prune_on_since 100
+    stale
+    told 0 0
+}
+
+# ---- 知らせの控えが読めない・書けない -------------------------------------------
+
+@test "控え: 置き場が dir でなくても、例外で止まらず家老と殿へ知らせる" {
+    copy
+    flags off on
+    mv "$(sdir)" "$T/session_archive.kept"
+    printf 'x\n' > "$(sdir)"
+    daily
+    [ "$status" -eq 1 ]
+    [[ "$output" != *Traceback* ]]
+    [ "$(wc -l < "$T/notices")" -eq 1 ]
+    [ "$(wc -l < "$T/lord")" -eq 1 ]
+    stale
+}
+
+@test "控え: 書けない・読めない時は知らせを出して止まらない(次の回も出る)" {
+    flags off on
+    ago prune_on_since 100
+    : > "$(sdir)/told_prune_stale_karo"
+    chmod 000 "$(sdir)/told_prune_stale_karo"
+    chmod 500 "$(sdir)"
+    stale
+    told 1 1
+    stale
+    told 2 2
+    chmod 700 "$(sdir)"
+    mkdir "$(sdir)/told_prune_stale_karo.new" "$(sdir)/told_prune_stale_lord.new"
+    stale
+    stale
+    told 4 4
+}
+
+@test "控え: 25 日の知らせの控えを戻せなくても、写しは失敗にしない" {
+    flags on off
+    mkdir -p "$(sdir)/told_old_karo.new" "$(sdir)/told_old_lord.new"
+    run python3 "$SCRIPT" --daily
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"result=ok"* ]]
+    [[ "$output" != *"result=failed"* ]]
+    [ ! -s "$T/notices" ]
+}
+
+# ---- 戻した写しの片づけ ----------------------------------------------------------
+
+rdir() { echo "$T/root/.work/session_restore"; }
+stamped() { echo "$(date -d "$1" +%Y%m%d_%H%M%S)_$2"; }
+restored() { mkdir -p "$(rdir)/$1/proj-a"; echo kept > "$(rdir)/$1/proj-a/x.jsonl"; }
+# 消すはずの 1 件と、残すはずの物を一通り置く
+lay() {
+    OLD="$(stamped '25 hours ago' abcd_123)"
+    YOUNG="$(stamped '23 hours ago' abcd_123)"
+    FUTURE="$(stamped '2 days' abcd_123)"
+    OTHER="my-notes"
+    SHORT="$(stamped '25 hours ago' abc)"
+    BADDATE="20261399_999999_abcd_123"
+    FILE="$(stamped '26 hours ago' file_123)"
+    LINK="$(stamped '27 hours ago' link_123)"
+    for d in "$OLD" "$YOUNG" "$FUTURE" "$OTHER" "$SHORT" "$BADDATE"; do restored "$d"; done
+    mkdir -p "$T/outside"
+    echo precious > "$T/outside/keep.txt"
+    echo plain > "$(rdir)/$FILE"
+    ln -s "$T/outside" "$(rdir)/$LINK"
+    ln -s "$T/outside" "$(rdir)/$OLD/way-out"
+    ln -s "$T/outside/keep.txt" "$(rdir)/$OLD/proj-a/way-out-file"
+}
+kept_all() {
+    local n
+    for n in "$YOUNG" "$FUTURE" "$OTHER" "$SHORT" "$BADDATE" "$FILE" "$LINK"; do [ -e "$(rdir)/$n" ] || return 1; done
+    [ -L "$(rdir)/$LINK" ] && [ "$(cat "$T/outside/keep.txt")" = precious ]
+}
+said() { grep -qx "restore_sweep $1" <<< "$output"; }
+
+@test "戻した写し: on は形が全部合い 24 時間より前の dir だけを消し、link を辿らず、残す物の名を出す" {
+    flags off on
+    lay
+    daily
+    [ ! -e "$(rdir)/$OLD" ]
+    kept_all
+    said "removed name=$OLD"
+    said "keep name=$FUTURE reason=future"
+    said "keep name=$OTHER reason=other_name"
+    said "keep name=$SHORT reason=other_name"
+    said "keep name=$BADDATE reason=other_name"
+    said "keep name=$FILE reason=not_dir"
+    said "keep name=$LINK reason=link"
+    [[ "$output" != *"$YOUNG"* ]]
+    [ "$(grep -c '^restore_sweep ' <<< "$output")" -eq 7 ]
+}
+
+@test "戻した写し: dry-run は一覧だけ。off は何もしない。3 時から 6 時は何もしない" {
+    lay
+    flags off dry-run
+    daily
+    said "would_remove name=$OLD"
+    [ -d "$(rdir)/$OLD" ]
+    flags on off
+    daily
+    [[ "$output" != *restore_sweep* ]]
+    flags off on
+    at_hour 4
+    daily
+    [[ "$output" != *restore_sweep* ]]
+    [ -d "$(rdir)/$OLD" ]
+}
+
+@test "戻した写し: session_restore か .work が link なら、先の物に触らない" {
+    flags off on
+    OLD="$(stamped '25 hours ago' abcd_123)"
+    mkdir -p "$T/elsewhere/session_restore/$OLD" "$T/root/.work"
+    ln -s "$T/elsewhere/session_restore" "$(rdir)"
+    daily
+    [ -d "$T/elsewhere/session_restore/$OLD" ]
+    grep -q '^restore_sweep result=skipped ' <<< "$output"
+    rm "$(rdir)"
+    rmdir "$T/root/.work"
+    ln -s "$T/elsewhere" "$T/root/.work"
+    daily
+    [ -d "$T/elsewhere/session_restore/$OLD" ]
+}
+
+@test "戻した写し: 消せない物が在っても片づけは続き、名と訳を出す" {
+    flags off on
+    mkdir -p "$T/dest"
+    OLD="$(stamped '25 hours ago' abcd_123)"
+    restored "$OLD"
+    chmod 500 "$(rdir)/$OLD/proj-a"
+    daily
+    chmod 700 "$(rdir)/$OLD/proj-a"
+    [ "$status" -eq 0 ]
+    said "failed name=$OLD reason=PermissionError"
+    ended ok none
+}
+
+@test "戻した写し: 道具が戻した dir は形に合い、戻した時に 24 時間の事を出す" {
+    copy
+    flags off on
+    run python3 "$SCRIPT" --restore-check "proj-b/$B.jsonl"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"24 時間で消えます。残すなら別の所へ写す"* ]]
+    local out name
+    out="$(sed -n 's/.* restored_dir=\(.*\)$/\1/p' <<< "$output")"
+    name="${out##*/}"
+    [[ "$name" =~ ^[0-9]{8}_[0-9]{6}_[a-z0-9_]{8}$ ]]
+    # 名の刻を古くすれば、毎日の走りが消す
+    mv "$out" "$(rdir)/20200101_000000_${name: -8}"
+    daily
+    said "removed name=20200101_000000_${name: -8}"
+}

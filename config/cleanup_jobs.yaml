@@ -128,7 +128,7 @@ jobs:
     every_hours: 24              # 家老が入れる
     grace_hours: 2               # 家老が入れる
     runner: schedule-daily
-    # 失敗と止めは道具が知らせる。走っていない事は、同じ回の先に走る写しの知らせ(--check-stale・26 時間)が受ける
+    # 失敗・止め・走りの途絶え(--check-stale・26 時間)は道具が知らせる
     told_by_itself: true
     evidence:                    # 道具の終わりの 1 行(日の log)。見送り = 軍師の合格待ちと量の線
       kind: log

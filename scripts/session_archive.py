@@ -12,6 +12,7 @@
   --restore-check [相対路]  D の写しから 1 件を .work/session_restore/ の新しい dir へ戻し、中身が合うかを見る
              (相対路が無ければ、最後に消した物。消した物が無ければ D の一覧の 1 件)。元には触れない。
   --check-stale  別の見張り(schedule-guard)の呼び。旗が on で、最後の成功から 26 時間を超えていれば知らせる。
+                 片づけの旗が dry-run か on で、片づけの終わりの行が 26 時間 出ていない時も知らせる(写しの旗に依らない)。
                  何も写さない。旗が off なら「on を見た刻」を消すだけ。
 
 相手: ~/.claude/projects の下の普通の file の全部(前の回から変わった物だけを写す)。memory の dir と symlink は相手から外す。
@@ -42,6 +43,8 @@
   片づけの走りは終わりに 1 行 `prune_end result=ok|held|failed reason=<訳> at=<刻>` を出す(見張りの証し)。ok = 済んだ
   (消す物が 0 件・dry-run も)・held = 軍師の合格待ちか量の線で止めた・failed = 失敗(D が無いか読めない・D の写しが
   読めないか元と違う・写しが失敗して片づけなかった)。3 時から 6 時の見送りと旗 off は、この行を出さない。
+  戻した写し(.work/session_restore/ の直下の、道具が付ける形の名の dir)は、名の刻が 24 時間より前なら、毎日の走りの
+  中で消す(on だけ。dry-run は一覧)。人が --restore-check で戻した物も同じ。形の合わない名・link・file は残して名を出す。
   3 時から 6 時(手元の時刻)は何もしない。1 回の時間の上限(既定 600 秒)で切り、残りは次の回。
 
 保管の形(置き場 = /mnt/d/archive/claude-projects):
@@ -103,6 +106,8 @@ FATAL_ERRNO = {errno.ENOMEM, errno.ENOSPC, errno.EMFILE, errno.ENFILE}
 WAIT_FIRST, WAIT_MAX, BLOCK_CAP_SEC = 0.5, 10.0, 300.0
 SKIP_DIRS = {"memory"}
 PRUNE_DAYS = 14                 # 最後に変わってからこの日数がたった元だけを消す(殿の決め 2026-12-28)
+RESTORE_KEEP_SEC = 86400          # 戻した写し(.work/session_restore/ の下)を残す秒
+RESTORED_RE = re.compile(r"([0-9]{8}_[0-9]{6})_[a-z0-9_]{8}\Z")   # restore_one の付ける名(刻_mkdtemp の 8 字)
 QUIET_HOURS = (3, 4, 5)         # 夜の詰め直しの静けさ(3〜6 時)は何もしない
 MANIFEST_RE = re.compile(r"^(sessions_\d{8}_\d{6}(?:_\d+)?)\.manifest\.tsv$")
 SELF = os.path.realpath(__file__)
@@ -438,6 +443,15 @@ def load_state(name):
         return ""
 
 
+def keep_state(name, data):
+    """知らせの控えを書く。書けなくても止まらない(控えられないので、次の回にもう 1 度知らせる事は受ける)。"""
+    try:
+        os.makedirs(STATE, exist_ok=True)
+        save_state(name, data)
+    except OSError:
+        print("state result=not_saved name=%s" % name)
+
+
 def save_ledger(done):
     save_state("ledger.tsv", b"".join(ledger_line(k, done[k]) for k in sorted(done)))
 
@@ -654,7 +668,7 @@ def tell(kind, key, karo_text, lord_text):
             continue
         if fn(text):
             # 今日の分だけを残す(key の頭が日付の物)。
-            save_state(name, "\n".join([k for k in told if k[:10] == key[:10] and k] + [key]).encode())
+            keep_state(name, "\n".join([k for k in told if k[:10] == key[:10] and k] + [key]).encode())
 
 
 def stamp():
@@ -665,8 +679,8 @@ def alert_old(items, done, now_ns):
     """25 日を過ぎて写せていない物が在れば 1 通。同じ中身は繰り返さない。"""
     old = [i for i in pending(items, done) if now_ns - i.mtime_ns > ALERT_DAYS * DAY_NS]
     if not old:
-        save_state("told_old_karo", b"")
-        save_state("told_old_lord", b"")
+        keep_state("told_old_karo", b"")
+        keep_state("told_old_lord", b"")
         return
     key = hashlib.sha256(b"".join(ledger_line((i.rel, i.size, i.mtime_ns), "-") for i in old)).hexdigest()
     size = sum(i.size for i in old) / 1024 ** 2
@@ -715,6 +729,15 @@ def load_epoch(name):
     return int(v) if v.isdigit() else 0
 
 
+def seen_on(name, now):
+    """旗が入っているのを初めて見た刻。控えが無ければ今を書く。"""
+    since = load_epoch(name)
+    if not since:
+        since = now
+        keep_state(name, str(since).encode())
+    return since
+
+
 def check_stale():
     """旗が on で、最後の成功(無ければ on を見た刻)から 26 時間を超えたら知らせる。"""
     if not flag_on():
@@ -723,12 +746,8 @@ def check_stale():
         except OSError:
             pass
         return 0
-    os.makedirs(STATE, exist_ok=True)
     now = int(time.time())
-    since = load_epoch("on_since")
-    if not since:
-        since = now
-        save_state("on_since", str(since).encode())
+    since = seen_on("on_since", now)
     last = load_epoch("last_ok")
     if now - max(last, since) <= STALE_HOURS * 3600:
         return 0
@@ -738,6 +757,28 @@ def check_stale():
          " session-archive の行と常駐を確かめてください。" % (STALE_HOURS, when),
          "会話の記録の D ドライブへの写しが、%d 時間を超えて 1 度も成功していません(最後の成功: %s)。"
          "元の記録はそのままです。陣が原因を調べます。" % (STALE_HOURS, when))
+    return 0
+
+
+def check_prune_stale():
+    """片づけの旗が dry-run か on の間に、終わりの行(prune_end)が 26 時間 出ていなければ知らせる。写しの旗に依らない。
+    数え始めは、最後の終わりの行と、旗が入っているのを初めて見た刻の新しい方。3 時から 6 時は知らせない。"""
+    if prune_mode() == "off":
+        try:
+            os.unlink(os.path.join(STATE, "prune_on_since"))
+        except OSError:
+            pass
+        return 0
+    now = int(time.time())
+    since = seen_on("prune_on_since", now)
+    last = load_epoch("prune_last_end")
+    if now - max(last, since) <= STALE_HOURS * 3600 or time.localtime(now).tm_hour in QUIET_HOURS:
+        return 0
+    when = time.strftime("%m-%d %H:%M", time.localtime(last)) if last else "まだ 1 度もありません"
+    tell("prune_stale", time.strftime("%Y-%m-%d"),
+         "会話の記録の古い元の片づけが %d 時間を超えて 1 度も走り終えていません(最後: %s)。logs/schedule_daily の"
+         " session-archive と prune_end の行と常駐を確かめてください。" % (STALE_HOURS, when),
+         "会話の記録の古い元の片づけが、%d 時間を超えて 1 度も走り終えていません(最後: %s)。陣が原因を調べます。" % (STALE_HOURS, when))
     return 0
 
 
@@ -1224,8 +1265,10 @@ def alert_prune_held(hold, files, size, listed, digest):
 
 
 def prune_end(result, reason):
-    """片づけの走りの終わりの 1 行。見張り(config/cleanup_jobs.yaml の session_prune)がこの行だけを読む。"""
+    """片づけの走りの終わりの 1 行。見張り(config/cleanup_jobs.yaml の session_prune)がこの行だけを読む。
+    同じ刻を控え、--check-stale が走りの途絶えを見る。"""
     print("prune_end result=%s reason=%s at=%s" % (result, reason, stamp()))
+    keep_state("prune_last_end", str(int(time.time())).encode())
 
 
 # -- 本体 --
@@ -1458,6 +1501,55 @@ def restore_one(rows, key, record):
     return ok, said, out
 
 
+def plain_name(name):
+    """log の 1 行に出せる形の名。"""
+    text = name.encode("utf-8", "backslashreplace").decode("utf-8")
+    return "".join(c if c.isprintable() else "?" for c in text)
+
+
+def sweep_restored(mode):
+    """戻した写し(.work/session_restore/ の直下の、道具が付ける形の名の dir)のうち、名の刻が 24 時間より前の物を消す。
+    on は消し、dry-run は一覧だけ。形の合わない名・link・file は残して名を出し、未来の刻も残す。.work か
+    session_restore が link か dir でなければ何もしない。3 時から 6 時は何もしない。D は要らない。"""
+    if time.localtime().tm_hour in QUIET_HOURS:
+        return
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    try:
+        workfd = os.open(os.path.join(ROOT, ".work"), flags)
+        try:
+            fd = os.open("session_restore", flags, dir_fd=workfd)
+        finally:
+            os.close(workfd)
+    except FileNotFoundError:
+        return
+    except OSError as e:
+        print("restore_sweep result=skipped reason=%s" % type(e).__name__)
+        return
+    try:
+        now = time.time()
+        for name in sorted(os.listdir(fd)):
+            try:
+                st = os.stat(name, dir_fd=fd, follow_symlinks=False)
+                m = RESTORED_RE.match(name)
+                try:
+                    made = time.mktime(time.strptime(m.group(1), "%Y%m%d_%H%M%S")) if m else None
+                except (ValueError, OverflowError):
+                    made = None
+                why = ("link" if stat.S_ISLNK(st.st_mode) else "not_dir" if not stat.S_ISDIR(st.st_mode)
+                       else "other_name" if made is None else "future" if made > now else "")
+                if why:
+                    print("restore_sweep keep name=%s reason=%s" % (plain_name(name), why))
+                elif now - made > RESTORE_KEEP_SEC:
+                    if mode == "on":
+                        shutil.rmtree(name, dir_fd=fd)     # 中の link は辿らず、link だけを外す
+                    print("restore_sweep %s name=%s" % ("removed" if mode == "on" else "would_remove",
+                                                        plain_name(name)))
+            except OSError as e:
+                print("restore_sweep failed name=%s reason=%s" % (plain_name(name), type(e).__name__))
+    finally:
+        os.close(fd)
+
+
 def restore_check(rel):
     """--restore-check。路が無ければ、最後に消した物(無ければ D の一覧の新しい組の 1 件)。"""
     if not mount_ok() or not os.path.isdir(DEST):
@@ -1475,6 +1567,7 @@ def restore_check(rel):
         print("restore result=failed reason=not_in_d")
         return 1
     ok, said, out = restore_one(rows, keys[-1], record)
+    print("restore note=この戻した写しは 24 時間で消えます。残すなら別の所へ写す(旗 features.session_prune が on の時)")     # 結果の行を最後に置く
     print("restore result=%s at=%s manifest=%s source=%s deleted_record=%s restored_dir=%s"
           % ("ok" if ok else "failed", stamp(), said["manifest"], said["source"], said["deleted_record"], out))
     return 0 if ok else 1
@@ -1493,7 +1586,8 @@ def main(argv):
         return pipe_read(argv[1], argv[2:] == ["--sha"])
     if argv == ["--check-stale"]:
         os.umask(0o077)
-        return check_stale()
+        check_stale()
+        return check_prune_stale()
     restoring = argv[:1] == ["--restore-check"] and len(argv) <= 2
     if argv not in (["--dry-run"], ["--once"], ["--daily"], ["--prune"]) and not restoring:
         sys.stderr.write("Usage: session_archive.py --dry-run | --once | --daily | --check-stale | --prune |"
@@ -1528,6 +1622,8 @@ def main(argv):
             rc, items, done, bad_files, bad_dirs = archive()
             alert_old(items, done, time.time_ns())
             alert_unreadable(bad_files, bad_dirs)
+        if mode != "off":
+            sweep_restored(mode)        # 戻した写しは .work の中だけ。D と写しの成否に依らない
         if mode != "off" and rc == 0:
             rc = prune(mode)
         elif mode != "off":
