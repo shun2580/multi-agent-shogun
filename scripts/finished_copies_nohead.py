@@ -121,6 +121,8 @@ def local_objects(objects, env):
                     shas.update(line.split()[1] for line in out.split(b'\n') if line)
         elif name != 'info':
             raise fix.Unreadable('object を並べられない')
+    if fix.unpaired_pack(objects):                # 上の見に無い形: pack の無い idx と multi-pack-index だけ
+        raise fix.Unreadable('object を並べられない')
     if not shas:
         return {}
     order = sorted(shas)

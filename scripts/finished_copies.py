@@ -32,7 +32,7 @@
 (は) の 24 時間・使っている process・借りている写し・動いている task は work_gc.sh が見る。
   消す直前に、一覧の刻より後に書かれた記録が置き場を名指していれば、その置き場は次の回に回す。
 
-bare の写しは、finished_copies_bare.py の最小の形 (試験が作った使い捨て) だけが消せる側。書き出さずに消す。
+bare の写しは、finished_copies_bare.py の最小の形 (固有の物が無いか、試験が作った使い捨て) だけが消せる側。書き出さずに消す。
 
 門: 初めの 3 回の消しは、軍師の合格の記しの在る一覧の行だけ。記し = queue/reports/finished_copies_pass_<任意>.yaml
       list: logs/finished_copies/<刻>.tsv
@@ -804,7 +804,7 @@ def judge_copy(records, path, rel, kind, keep, refs, mains, deadline=None):
     mapped = records.mapped(rel)[0] is not None
     why = mark_of(path, rel, kind, keep, mapped)
     headless = why == nohead.WHY and kind == 'clone'     # HEAD の無い写しは nohead が中身で判じる
-    minimal = why == bare.WHY and kind == 'bare' and bare.candidate(rel)   # 試験が作った bare は bare が形で判じる
+    minimal = why == bare.WHY and kind == 'bare' and bare.candidate(rel)   # bare は bare が形で判じる
     if headless or minimal:
         why = ''
     if not why and got['ok'] and got['cut']:
@@ -827,9 +827,10 @@ def judge_copy(records, path, rel, kind, keep, refs, mains, deadline=None):
             return dict(got, reason='%s。%s (commit も ref も無い)。本陣に無い file %d 本と一覧を _evidence/ へ移してから消す'
                         % (got['reason'], nohead.MARK, len(more))), files, patches
         if minimal:
-            commits, blobs = bare.judge(path)
-            return dict(got, reason='%s。%s (作者は全部試験の形・commit %d・中身 %d byte)。書き出さずに消す'
-                        % (got['reason'], bare.MARK, commits, blobs)), files, []
+            own = bare.judge(path)
+            shape = ('固有の物は無い: 全部の object が本陣か登録の製品の ref と HEAD から届く' if own is None
+                     else '作者は全部試験の形・commit %d・中身 %d byte' % own)
+            return dict(got, reason='%s。%s (%s)。書き出さずに消す' % (got['reason'], bare.MARK, shape)), files, []
         patches = fix.local_fixes(path, mains[0], mains[1], CRED, LOGDIR)
     except fix.Unreadable as e:
         if minimal:

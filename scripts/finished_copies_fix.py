@@ -53,6 +53,21 @@ class Unreadable(Exception):
     """直しの案を見切れない (写しは残す)。"""
 
 
+UNPAIRED = 'pack と索引が対でない'
+
+
+def unpaired_pack(objects):
+    """objects/pack の .pack と .idx の名の集まりが違うか、pack が 1 つも無いのに multi-pack-index が在るか。
+    そういう pack の中身は git が並べず、fsck も 0 で終わり得るので、固有の物が在っても見えない。"""
+    try:
+        names = os.listdir(os.path.join(objects, 'pack'))
+    except FileNotFoundError:
+        return False
+    packs = {n[:-len('.pack')] for n in names if n.endswith('.pack')}
+    idxs = {n[:-len('.idx')] for n in names if n.endswith('.idx')}
+    return packs != idxs or ('multi-pack-index' in names and not packs)
+
+
 def run(argv, env, data, cwd, ok=(0,)):
     try:
         r = subprocess.run(argv, env=env, input=data, capture_output=True, cwd=cwd, timeout=120)
@@ -531,6 +546,15 @@ def local_fixes(path, main_repos, main_shas, cred, scratch):
     main_shas = 本陣と製品の repo の ref が指す sha (そこから届く commit は写しの外に在るので数えない)。"""
     with tempfile.TemporaryDirectory(dir=scratch) as tmp:
         repo = Repo(path, tmp, main_repos, cred)
+        # reflog にだけ在る commit が対でない pack に在ると、new_commits の --ignore-missing が黙って読み飛ばす。
+        # worktree の object は元の repo の物で、写しを外しても残る
+        if not repo.linked and unpaired_pack(os.path.join(repo.gitdir, 'objects')):
+            raise Unreadable(UNPAIRED)
+        # 部品を外した (deinit した) 後の commit は .git/modules にだけ残り、下の見はそこを読まない。
+        # 読めぬ時は OSError が出て、呼び元は写しを残す
+        modules = os.path.join(repo.gitdir, 'modules')
+        if not repo.linked and os.path.lexists(modules) and os.listdir(modules):
+            raise Unreadable('.git/modules に部品の git の中身が在る')
         try:
             parts = repo.safe_parts(main_repos)
         except Unreadable:

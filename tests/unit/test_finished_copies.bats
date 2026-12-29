@@ -2566,14 +2566,19 @@ kept_as() { # seat, copy path, words of the reason
   kept_as ashigaru1 tmp/blob/_store.git 'commit が無いのに object が在る'
 }
 
+# a ref that holds a commit of an author not of the test form, as a stash of a person would
+other_stash() { # bare, ref
+  git -C "$1" update-ref "$2" "$(GIT_AUTHOR_EMAIL=someone@corp.co.jp git -C "$1" commit-tree 'main^{tree}' -p main -m s)"
+}
+
 @test "bare: a stash, a hook, a worktree, borrowed objects, a link, a strange file or a broken object keeps it" {
   done_seat ashigaru1
   local n d
   for n in stash deep packed hook info log worktree alt link odd inobj inpack broken lost; do mkbare ashigaru1 "tmp/$n/_store.git"; done
   d="$W/cmd${N}_ashigaru1/tmp"
-  git -C "$d/stash/_store.git" update-ref refs/stash main
-  git -C "$d/deep/_store.git" update-ref refs/keep/a/stash/0 main
-  git -C "$d/packed/_store.git" update-ref refs/stash main
+  other_stash "$d/stash/_store.git" refs/stash
+  other_stash "$d/deep/_store.git" refs/keep/a/stash/0
+  other_stash "$d/packed/_store.git" refs/stash
   git -C "$d/packed/_store.git" pack-refs --all
   mkdir -p "$d/hook/_store.git/hooks"; echo 'echo 1' >"$d/hook/_store.git/hooks/pre-receive"
   echo x >"$d/info/_store.git/info/attributes"
@@ -2589,9 +2594,9 @@ kept_as() { # seat, copy path, words of the reason
   old "$W/cmd${N}_ashigaru1"
   run gc
   [ "$status" -eq 0 ]
-  kept_as ashigaru1 tmp/stash/_store.git 'stash が在る'
-  kept_as ashigaru1 tmp/deep/_store.git 'stash が在る'
-  kept_as ashigaru1 tmp/packed/_store.git 'stash が在る'
+  kept_as ashigaru1 tmp/stash/_store.git '試験の形でない作者が在る'
+  kept_as ashigaru1 tmp/deep/_store.git '試験の形でない作者が在る'
+  kept_as ashigaru1 tmp/packed/_store.git '試験の形でない作者が在る'
   kept_as ashigaru1 tmp/hook/_store.git '手で置いた hook が在る'
   kept_as ashigaru1 tmp/info/_store.git 'info に見知らぬ物が在る'
   kept_as ashigaru1 tmp/log/_store.git 'reflog が在る'
@@ -2693,12 +2698,12 @@ stays_beside_an_ordinary_one() { # words of the reason, copy path... (all of ash
   for n in nested:refs/keep/a/stash deeper:refs/keep/a/b/stash/r; do
     ref=${n#*:}
     mkbare ashigaru1 "tmp/${n%%:*}/_store.git"
-    git -C "$B" update-ref "$ref" main
+    other_stash "$B" "$ref"
     git -C "$B" pack-refs --all
     [ -z "$(find "$B/refs" -name stash)" ]
     grep -q " $ref\$" "$B/packed-refs"
   done
-  stays_beside_an_ordinary_one 'stash が在る' tmp/nested/_store.git tmp/deeper/_store.git
+  stays_beside_an_ordinary_one '試験の形でない作者が在る' tmp/nested/_store.git tmp/deeper/_store.git
 }
 
 @test "bare: a dir below hooks keeps it, empty or holding only a sample name" {
