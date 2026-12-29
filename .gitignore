@@ -30,10 +30,6 @@
 !.claude/agents/
 !.claude/agents/quick-explore.md
 
-# Claude Code skills (codd: greenfield and evolve)
-!.claude/skills/codd-greenfield/**
-!.claude/skills/codd-evolve/**
-
 # Instructions (core OSS)
 !instructions/
 !instructions/shogun.md

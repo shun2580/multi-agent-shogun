@@ -191,6 +191,7 @@ GitHub など外部のサービスの使い方は、業界標準のベストプ�
   - 控えは週に 1 度、`scripts/factory/schedule-daily` が `scripts/caveat_watch.py` を呼んで家老へ 1 通出し、30 日動かない行は「対応しない」で閉じる(行は消さない)。旗は `features.caveat_review`(off|on・欄なしは off)
   - 効き目は cmd ごとの task の数で見る。足軽の task に `origin: cmd|redo|noticed` を記し、`scripts/task_origin_count.py` で数える(記しの無い物は「分けられない」)
   - 軍師の合格の線・「急ぐ」の定め・製品の点検表は変えない
+- CoDD は使わない。要件とコードのずれを防ぐ役は、契約(イシュー)・CI・審のレビューに置き換えた(殿の命 factory301、2026-12-29、journal の同日の DECISION 行、cmd_548)
 
 ### 対象範囲
 

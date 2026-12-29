@@ -201,8 +201,7 @@ Race condition is eliminated: the context reset wipes old context. Agent re-read
 
 ```
 Layer 1: Auto-memory (file-based) — persistent across sessions (preferences, rules, lessons)
-         2026-07-01以降は4分割: グローバル(~/.copilot/global-memory/)、
-         CoDD固有(~/.copilot/projects/-home-tono-codd-dev/memory/)、
+         2026-07-01以降は分割: グローバル(~/.copilot/global-memory/)、
          大里LMS固有(~/.copilot/projects/-home-tono-osato-lms/memory/)、
          shogun固有(本ディレクトリ memory/)。各プロジェクトの autoMemoryDirectory 設定で振り分け。
          Memory MCP(server-memory)は廃止済み。

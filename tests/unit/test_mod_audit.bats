@@ -101,6 +101,9 @@ setup_file() {
 
 @test "no instruction file tells an agent to read the audit log" {
     cd "$REPO_ROOT"
-    run grep -rlE "logs/audit" CLAUDE.md instructions .claude/skills 2>/dev/null
+    # a fresh clone tracks no skill, so the folder can be absent (grep would exit 2 for it)
+    local places=(CLAUDE.md instructions)
+    if [ -d .claude/skills ]; then places+=(.claude/skills); fi
+    run grep -rlE "logs/audit" "${places[@]}" 2>/dev/null
     [ "$status" -eq 1 ]
 }
