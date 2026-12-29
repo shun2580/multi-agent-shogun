@@ -47,6 +47,35 @@ fi
 # ─── Define inbox path early (used in multiple places below) ───
 INBOX="$SCRIPT_DIR/queue/inbox/${AGENT_ID}.yaml"
 
+# ─── Count what is for the seat (cmd_541) ───
+# A clear_command is not a message for the seat: inbox_watcher.sh turns it into /clear. Handing it over here
+# started the new task before the /clear arrived, and the late /clear then cut that work.
+# Sets UNREAD_COUNT (unread messages for the seat) and CLEAR_WAITING (1 = a /clear is on its way: do not
+# keep the pane busy by waiting). If the inbox cannot be parsed, every unread line counts, as before.
+count_unread() {
+    local out
+    CLEAR_WAITING=0
+    UNREAD_COUNT=$(grep -c 'read: false' "$INBOX" 2>/dev/null || true)
+    UNREAD_COUNT=${UNREAD_COUNT:-0}
+    if [ "$UNREAD_COUNT" -gt 0 ]; then
+        out=$(__STOP_HOOK_INBOX="$INBOX" python3 -c '
+import os, yaml
+with open(os.environ["__STOP_HOOK_INBOX"], encoding="utf-8") as f:
+    text = f.read()   # one snapshot: the watcher marks a clear_command read at any moment
+msgs = (yaml.safe_load(text) or {}).get("messages") or []
+clears = sum(1 for m in msgs if not m.get("read", True) and m.get("type") == "clear_command")
+lines = sum(1 for line in text.splitlines() if "read: false" in line)   # what grep -c counts
+print(max(lines - clears, 0), clears)
+' 2>/dev/null) || out=""
+        if [[ "$out" =~ ^([0-9]+)\ ([0-9]+)$ ]]; then
+            UNREAD_COUNT=${BASH_REMATCH[1]}
+            [ "${BASH_REMATCH[2]}" -eq 0 ] || CLEAR_WAITING=1
+        fi
+    fi
+    # the watcher already took the request and keeps it until the pane is idle
+    [ ! -f "${BUSYGUARD_STATE_DIR:-$SCRIPT_DIR/logs/watcher_busy}/${AGENT_ID}.clear_pending" ] || CLEAR_WAITING=1
+}
+
 # ─── Infinite loop prevention ───
 # When stop_hook_active=true, the agent is already continuing from a
 # previous Stop hook block. Allow it to stop this time to prevent loops.
@@ -60,12 +89,15 @@ if [ "$STOP_HOOK_ACTIVE" = "True" ]; then
     touch "$FLAG"
     # When stop_hook_active=True, the first block already delivered the inbox
     # message to the agent. Check if the agent processed it (UNREAD decreased).
-    UNREAD_COUNT=$(grep -c 'read: false' "$INBOX" 2>/dev/null || true)
+    count_unread
     if [ "${UNREAD_COUNT:-0}" -gt 0 ]; then
         # Agent did not process the inbox yet. EXIT 0 here to avoid:
         #   (a) 55s inotifywait → timeout → "Stop hook error occurred"
         #   (b) infinite block loop (block → active → block → ...)
         # inbox_watcher will re-deliver a fresh nudge via the idle flag.
+        exit 0
+    fi
+    if [ "$CLEAR_WAITING" = 1 ]; then
         exit 0
     fi
     # UNREAD=0: agent processed its inbox. Wait for new incoming messages.
@@ -80,7 +112,7 @@ if [ "$STOP_HOOK_ACTIVE" = "True" ]; then
             --timeout 55 \
             "${WATCH_TARGETS_ACTIVE[@]}" 2>/dev/null || true
     fi
-    UNREAD_COUNT=$(grep -c 'read: false' "$INBOX" 2>/dev/null || true)
+    count_unread
     if [ "${UNREAD_COUNT:-0}" -eq 0 ]; then
         exit 0
     fi
@@ -122,12 +154,14 @@ if [ ! -f "$INBOX" ]; then
     exit 0
 fi
 
-# Count unread messages using grep (fast, no python dependency)
-UNREAD_COUNT=$(grep -c 'read: false' "$INBOX" 2>/dev/null || true)
+count_unread
 
 FLAG="${IDLE_FLAG_DIR:-/tmp}/shogun_idle_${AGENT_ID}"
 if [ "${UNREAD_COUNT:-0}" -eq 0 ]; then
     touch "$FLAG"
+    if [ "$CLEAR_WAITING" = 1 ]; then
+        exit 0
+    fi
     # inotifywait で inbox 変更を最大55秒待機
     # dashboard.md も監視（shogunの場合のみ）
     WATCH_TARGETS=("$INBOX")
@@ -143,7 +177,7 @@ if [ "${UNREAD_COUNT:-0}" -eq 0 ]; then
         :
     fi
     # 待機後に再チェック
-    UNREAD_COUNT=$(grep -c 'read: false' "$INBOX" 2>/dev/null || true)
+    count_unread
     if [ "${UNREAD_COUNT:-0}" -eq 0 ]; then
         exit 0
     fi
@@ -178,7 +212,7 @@ try:
     with open(inbox, 'r') as f:
         data = yaml.safe_load(f)
     msgs = (data.get('messages') or []) if data else []
-    unread = [m for m in msgs if not m.get('read', True)]
+    unread = [m for m in msgs if not m.get('read', True) and m.get('type') != 'clear_command']
     parts = []
     for m in unread[:5]:
         frm = m.get('from', '?')

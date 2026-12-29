@@ -147,3 +147,106 @@ YAML
     [ -f "$TEST_TMP/inbox_write_calls.log" ]
     grep -q "report_completed" "$TEST_TMP/inbox_write_calls.log"
 }
+
+# --- T-HOOK-011..016: a clear_command is the watcher's to deliver, not the seat's (cmd_541) ---
+
+# A fake inotifywait records each wait and, when told, lets a message arrive during it
+_fake_wait() {
+    mkdir -p "$TEST_TMP/bin"
+    cat > "$TEST_TMP/bin/inotifywait" << 'MOCK'
+#!/bin/bash
+root="$(dirname "$0")/.."
+echo wait >> "$root/wait.log"
+[ ! -f "$root/arrives.yaml" ] || cp "$root/arrives.yaml" "$root/queue/inbox/ashigaru1.yaml"
+MOCK
+    chmod +x "$TEST_TMP/bin/inotifywait"
+    PATH="$TEST_TMP/bin:$PATH"
+    export IDLE_FLAG_DIR="$TEST_TMP"
+    unset BUSYGUARD_STATE_DIR
+}
+_waits() { if [ -f "$TEST_TMP/wait.log" ]; then grep -c wait "$TEST_TMP/wait.log"; else echo 0; fi; }
+_msgs() {   # <file> <type> <content> [<type> <content> ...]
+    local f="$1" n=0
+    shift
+    echo "messages:" > "$f"
+    while [ "$#" -ge 2 ]; do
+        n=$((n + 1))
+        printf -- '- id: m%s\n  from: karo\n  type: %s\n  content: "%s"\n  read: false\n' "$n" "$1" "$2" >> "$f"
+        shift 2
+    done
+}
+STOP='{"stop_hook_active": false, "last_assistant_message": ""}'
+AGAIN='{"stop_hook_active": true, "last_assistant_message": ""}'
+
+@test "T-HOOK-011: only a clear_command unread: the seat may stop at once and is told nothing" {
+    _fake_wait
+    _msgs "$TEST_TMP/queue/inbox/ashigaru1.yaml" clear_command "start-the-new-task"
+    run_hook "$STOP"
+    [ "$status" -eq 0 ]
+    [ -z "$output" ]
+    [ "$(_waits)" -eq 0 ]
+    [ -f "$TEST_TMP/shogun_idle_ashigaru1" ]
+    grep -q 'read: false' "$TEST_TMP/queue/inbox/ashigaru1.yaml"
+}
+
+@test "T-HOOK-012: other unread messages still block; the clear_command is left out of the text and the count" {
+    _fake_wait
+    _msgs "$TEST_TMP/queue/inbox/ashigaru1.yaml" clear_command "start-the-new-task" info "hello-there" model_switch "/model opus"
+    run_hook "$STOP"
+    [ "$status" -eq 0 ]
+    echo "$output" | grep -q '"block"'
+    echo "$output" | grep -q 'hello-there'
+    echo "$output" | grep -q '/model opus'
+    echo "$output" | grep -q 'inbox未読2件'
+    ! echo "$output" | grep -q 'start-the-new-task' || false
+}
+
+@test "T-HOOK-013: a pending /clear at the watcher: no wait. Without it the hook waits as before" {
+    _fake_wait
+    echo "messages: []" > "$TEST_TMP/queue/inbox/ashigaru1.yaml"
+    run_hook "$STOP"
+    [ "$(_waits)" -eq 1 ]
+    mkdir -p "$TEST_TMP/logs/watcher_busy"
+    : > "$TEST_TMP/logs/watcher_busy/ashigaru1.clear_pending"
+    run_hook "$STOP"
+    [ "$status" -eq 0 ]
+    [ -z "$output" ]
+    [ "$(_waits)" -eq 1 ]
+    run_hook "$AGAIN"
+    [ "$status" -eq 0 ]
+    [ -z "$output" ]
+    [ "$(_waits)" -eq 1 ]
+}
+
+@test "T-HOOK-014: a clear_command that arrives during the wait does not block (both passes)" {
+    _fake_wait
+    local json
+    for json in "$STOP" "$AGAIN"; do
+        echo "messages: []" > "$TEST_TMP/queue/inbox/ashigaru1.yaml"
+        _msgs "$TEST_TMP/arrives.yaml" clear_command "start-the-new-task"
+        run_hook "$json"
+        [ "$status" -eq 0 ]
+        [ -z "$output" ]
+    done
+    [ "$(_waits)" -eq 2 ]
+}
+
+@test "T-HOOK-015: a task message that arrives during the wait still blocks (both passes)" {
+    _fake_wait
+    local json
+    for json in "$STOP" "$AGAIN"; do
+        echo "messages: []" > "$TEST_TMP/queue/inbox/ashigaru1.yaml"
+        _msgs "$TEST_TMP/arrives.yaml" task_assigned "next-one"
+        run_hook "$json"
+        [ "$status" -eq 0 ]
+        echo "$output" | grep -q '"block"'
+    done
+}
+
+@test "T-HOOK-016: an inbox that does not parse still blocks on its unread lines" {
+    _fake_wait
+    printf 'messages:\n- type: [unclosed\n  read: false\n' > "$TEST_TMP/queue/inbox/ashigaru1.yaml"
+    run_hook "$STOP"
+    [ "$status" -eq 0 ]
+    echo "$output" | grep -q '"block"'
+}
