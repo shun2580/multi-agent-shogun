@@ -16,8 +16,9 @@ setup() {
   export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
   unset WORK_GC_ARCHIVE_DIR WORK_GC_SCRIPT WORK_GC_TIMEOUT WORK_GC_STAMP WORK_GC_TODAY FINISHED_COPIES_LEDGER FINISHED_COPIES_PLACES FINISHED_COPIES_BUDGET FINISHED_COPIES_KEEP
   unset FINISHED_COPIES_LINE_FLOOR
+  export NOTICE_CAP_SPARE="$BATS_TEST_TMPDIR/spare"
   mkdir -p "$R/scripts" "$R/config" "$R/queue/tasks" "$R/queue/reports" "$R/queue/archive/cmds" "$W" "$WORK_GC_SESSIONS_DIR"
-  for f in work_gc.sh work_gc_boot.sh finished_copies.py finished_copies_bare.py finished_copies_fix.py finished_copies_nohead.py outcomes.py task_gc.py done.sh; do cp "$REPO/scripts/$f" "$R/scripts/"; done
+  for f in work_gc.sh work_gc_boot.sh notice_cap.py finished_copies.py finished_copies_bare.py finished_copies_fix.py finished_copies_nohead.py outcomes.py task_gc.py done.sh; do cp "$REPO/scripts/$f" "$R/scripts/"; done
   printf '最終更新: 2026-01-01\n\n本文\n' >"$R/dashboard.md"
   printf 'commands:\n- id: cmd_%s\n  status: in_progress\n' "$N" >"$R/queue/shogun_to_karo.yaml"
   printf '# none\n' >"$R/config/finished_copies_keep.tsv"
@@ -2859,4 +2860,83 @@ stays_beside_an_ordinary_one() { # words of the reason, copy path... (all of ash
   mkbare ashigaru1 tmp/hookdir/_store.git
   mkdir -p "$B/hooks/emptydir"
   stays_beside_an_ordinary_one '手で置いた hook が在る' tmp/hooksub/_store.git tmp/hookdir/_store.git
+}
+
+# ---- 印が書けない・読めない時の、途絶えの知らせの上限 (cmd_541) -------------------
+# looks <始まりの 時:分> <回の数> : 偽の時計で 5 分ごとに stale を打つ (成功は大昔=ずっと途絶え)。
+# FC_FULL=1 で 2 つ目の控えは開けても書けない。返り = 殿への通の数
+looks() {
+  L="$R/logs/finished_copies"
+  printf '#!/usr/bin/env bash\necho "$1" >>"%s"\n' "$BATS_TEST_TMPDIR/lord_cap" >"$BATS_TEST_TMPDIR/ntfy_cap"
+  chmod +x "$BATS_TEST_TMPDIR/ntfy_cap"
+  printf 'features:\n  finished_copies: on\n' >"$R/config/cap_settings.yaml"
+  echo 1 >"$L/last_ok"
+  FINISHED_COPIES_LOGDIR="$L" FINISHED_COPIES_SETTINGS="$R/config/cap_settings.yaml" FINISHED_COPIES_NTFY="$BATS_TEST_TMPDIR/ntfy_cap" \
+    python3 - "$R/scripts/finished_copies.py" "$@" <<'PY'
+import datetime, importlib.util, os, sys, time
+sys.path.insert(0, os.path.dirname(sys.argv[1]))
+spec = importlib.util.spec_from_file_location("fc", sys.argv[1]); fc = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(fc)
+h, m = map(int, sys.argv[2].split(":")); start = h * 60 + m
+clock = ["00:00"]
+real_form = time.strftime
+time.strftime = lambda form, *a: clock[0] if form == "%H:%M" else real_form(form, *a)
+if os.environ.get("FC_FULL"):
+    real = os.write
+    def write(fd, data):
+        if os.readlink("/proc/self/fd/%d" % fd).startswith(os.environ["NOTICE_CAP_SPARE"]):
+            raise OSError(28, "full")
+        return real(fd, data)
+    os.write = write
+for i in range(int(sys.argv[3])):
+    clock[0] = "%02d:%02d" % divmod(start + i * 5, 60)
+    try:
+        fc.stale(None)
+    except OSError:
+        pass    # 印を書けなければ今までどおり落ちる
+PY
+  if [ -f "$BATS_TEST_TMPDIR/lord_cap" ]; then wc -l <"$BATS_TEST_TMPDIR/lord_cap" | tr -d ' '; else echo 0; fi
+}
+told() { mkdir -p "$R/logs/finished_copies"; echo 2000-01-01 >"$R/logs/finished_copies/told_stale"; chmod "$1" "$R/logs/finished_copies/told_stale"; }
+
+@test "stale cap: mark writable: one notice a day" {
+  told 644
+  got="$(looks 00:00 288)"; echo "stale, writable: $got" >&3
+  [ "$got" = 1 ]
+}
+
+@test "stale cap: mark not writable: still one" {
+  told 400
+  got="$(looks 00:00 288)"; echo "stale, not writable: $got" >&3
+  [ "$got" = 1 ]
+}
+
+@test "stale cap: mark not readable: still one" {
+  told 200
+  got="$(looks 00:00 288)"; echo "stale, not readable: $got" >&3
+  [ "$got" = 1 ]
+}
+
+@test "stale cap: neither record usable: the 09:00 and 09:05 looks only" {
+  told 400; : >"$NOTICE_CAP_SPARE"
+  got="$(looks 00:00 288)"; echo "stale, neither: $got" >&3
+  [ "$got" = 2 ]
+}
+
+@test "stale cap: the second record opens but cannot be written: the 09:00 and 09:05 looks only" {
+  told 400
+  got="$(FC_FULL=1 looks 00:00 288)"; echo "stale, second record full: $got" >&3
+  [ "$got" = 2 ]
+}
+
+@test "stale cap: the notice of a failed run is not held to the clock window" {
+  L="$R/logs/finished_copies"; mkdir -p "$L"; : >"$NOTICE_CAP_SPARE"
+  echo 2000-01-01 >"$L/told_failed"; chmod 400 "$L/told_failed"    # 失敗の知らせの印も書けない
+  printf '#!/usr/bin/env bash\necho "$1" >>"%s"\n' "$BATS_TEST_TMPDIR/lord_cap" >"$BATS_TEST_TMPDIR/ntfy_cap"
+  chmod +x "$BATS_TEST_TMPDIR/ntfy_cap"
+  FINISHED_COPIES_NTFY="$BATS_TEST_TMPDIR/ntfy_cap" FINISHED_COPIES_LOGDIR="$R/logs/finished_copies" \
+    python3 -c 'import sys, time; sys.path.insert(0, sys.argv[1]); import finished_copies as f
+time.strftime = lambda form, *a: "12:00"
+f.tell_lord("failed", "x")' "$R/scripts" || true    # 印を書けなければ今までどおり落ちる
+  [ "$(wc -l <"$BATS_TEST_TMPDIR/lord_cap")" -eq 1 ]
 }

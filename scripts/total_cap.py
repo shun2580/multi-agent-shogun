@@ -44,6 +44,9 @@ import subprocess
 import sys
 import time
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import notice_cap  # noqa: E402
+
 ROOT = os.environ.get('TOTAL_CAP_ROOT') or os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 LOG_DIR = os.path.join(ROOT, 'logs/total_cap')
 GIB = 2 ** 30
@@ -61,10 +64,13 @@ RANK = {'ok': 0, 'warn': 1, 'stop': 2}
 
 
 def log(line):
-    os.makedirs(LOG_DIR, exist_ok=True)
     now = datetime.datetime.now()
-    with open(os.path.join(LOG_DIR, 'total_cap.log'), 'a', encoding='utf-8') as f:
-        f.write('%s %s\n' % (now.strftime('%Y-%m-%dT%H:%M:%S'), line.replace('\n', ' ')[:400]))
+    try:
+        os.makedirs(LOG_DIR, exist_ok=True)
+        with open(os.path.join(LOG_DIR, 'total_cap.log'), 'a', encoding='utf-8') as f:
+            f.write('%s %s\n' % (now.strftime('%Y-%m-%dT%H:%M:%S'), line.replace('\n', ' ')[:400]))
+    except OSError:
+        pass    # 記録が書けなくても(満杯)、判じと知らせは止めぬ
 
 
 def features():
@@ -149,7 +155,7 @@ def send_lord(text):
     return r.returncode == 0
 
 
-def notify_lord(level, used, current_mode, told):
+def notify_lord(level, used, current_mode, told, path, kept, now):
     """上の段へ越えた時だけ 1 度。段が下がれば控えも下げる。送れなければ控えを変えず、次の回に送り直す。"""
     if level == 'unknown':
         return
@@ -158,7 +164,10 @@ def notify_lord(level, used, current_mode, told):
         text = lord_message(level, used)
         if current_mode != 'on':
             log('observe: 殿へ送る筈だった: ' + text)
+        elif not notice_cap.may(path, 'lord', 'total_cap_' + level, now[:10], now[11:16], kept, '09:01'):
+            return
         elif send_lord(text):
+            notice_cap.sent(path, 'lord', 'total_cap_' + level, now[:10])
             log('殿へ知らせた: %s' % level)
         else:
             log('殿への知らせを送れぬ(次の回に送り直す): %s' % level)
@@ -217,23 +226,35 @@ def check(tell_lord=False):
             state, previous = {}, 'ok'
         told = {k: state[k] for k in ('lord', 'lord_would') if state.get(k) in ('ok', 'warn', 'stop')}
         level = 'unknown' if used is None else level_of(used, previous)
+        saved = previous
+
+        def save():
+            try:
+                with open(state_path + '.new', 'w', encoding='utf-8') as f:
+                    json.dump(dict(told, level=saved, at=datetime.datetime.now().isoformat(timespec='seconds')), f)
+                os.replace(state_path + '.new', state_path)
+            except OSError:
+                return False    # 残せなくても知らせは進む。上限は notice_cap (hook の呼びは刻の窓で送らぬ)
+            return True
+
+        now = os.environ.get('TOTAL_CAP_NOW') or datetime.datetime.now().isoformat(timespec='seconds')
+        kept = save()    # 送る前に 1 度書いてみる
         saved = level
         # 量れない状態から戻った時は、線の下なら黙って戻す
         if level != previous and not (previous == 'unknown' and level == 'ok'):
-            if send(message(level, previous, used, current_mode)):
+            if not notice_cap.may(state_path, 'karo', 'total_cap_' + level, now[:10], now[11:16], kept,
+                                  '09:01' if tell_lord else ''):
+                saved = previous
+            elif send(message(level, previous, used, current_mode)):
+                notice_cap.sent(state_path, 'karo', 'total_cap_' + level, now[:10])
                 log('%s -> %s used=%s' % (previous, level, 'x' if used is None else '%.1f' % used))
             else:
                 log('知らせを送れぬ(次の回に送り直す): %s -> %s' % (previous, level))
                 saved = previous
 
-        def save():
-            with open(state_path + '.new', 'w', encoding='utf-8') as f:
-                json.dump(dict(told, level=saved, at=datetime.datetime.now().isoformat(timespec='seconds')), f)
-            os.replace(state_path + '.new', state_path)
-
         save()    # 殿への送りで打ち切られても、家老への分は繰り返さぬ
         if tell_lord:
-            notify_lord(level, used, current_mode, told)
+            notify_lord(level, used, current_mode, told, state_path, kept, now)
             save()
     return level, used
 

@@ -6,7 +6,7 @@
   notice_cap.py may  <1 つ目の控えの路> <宛て> <訳の名> <日 YYYY-MM-DD> <刻 HH:MM>   終了 0=送ってよい・3=送らない
   notice_cap.py sent <1 つ目の控えの路> <宛て> <訳の名> <日>
 判じ: 1 つ目の控えが使える時は送ってよい(呼び手の控えだけで決まる=今までどおり)。使えない時だけ 2 つ目を見て、
-在れば送らない。2 つとも使えない時は、09:00 から 09:05 の間だけ送る。
+在れば送らない。2 つとも書けない時は、09:00 から 09:05 (1 分ごとの呼び手は 09:01) の間だけ送る。
 2 つ目の控え: /dev/shm/shogun-notice-cap-<uid>-<1 つ目の控えの dir の hash>/told_<日>。dir は 0700・file は 0600 で、
 どちらも自分の持ち物でなければ使わず、link は辿らない。中身は 宛て<TAB>訳の名 の行だけ(日は file の名)。
 NOTICE_CAP_SPARE で dir を差し替える(試験の口)。何も送らない。消すのは自分の試し書きの file だけ。
@@ -54,8 +54,17 @@ def open_spare(mark, day, create):
 
 def has(fd, line):
     try:
-        os.lseek(fd, 0, os.SEEK_SET)
-        return line.encode() in os.read(fd, 1 << 16).split(b"\n")
+        return line.encode() in os.pread(fd, 1 << 20, 0).split(b"\n")
+    except OSError:
+        return False
+
+
+def room(fd, line):
+    try:    # 送る前の試し書き(書いた分は戻す): 一杯の置き場は開けても書けず、記しが残らない
+        size, data = os.fstat(fd).st_size, b" " * len(line.encode()) + b"\n"
+        written = os.write(fd, data)
+        os.ftruncate(fd, size)
+        return written == len(data)
     except OSError:
         return False
 
@@ -78,17 +87,21 @@ def mark_kept(mark):
             pass
 
 
-def may(mark, who, kind, day, clock, kept=None):
-    """送ってよいか。kept を渡せば、1 つ目の控えの書ける・書けないは呼び手の判じを使う。"""
+def may(mark, who, kind, day, clock, kept=None, until=BLIND_TO):
+    """送ってよいか。kept は呼び手が判じた 1 つ目の控えの書ける・書けない。until は 1 分ごとの呼び手が 09:01 にする。"""
     if mark_kept(mark) if kept is None else kept:
         return True
     fd = open_spare(mark, day, create=True)
-    if fd is None:
-        return BLIND_FROM <= clock <= BLIND_TO
-    try:
-        return not has(fd, "%s\t%s" % (who, kind))
-    finally:
-        os.close(fd)
+    if fd is not None:
+        try:
+            line = "%s\t%s" % (who, kind)
+            if has(fd, line):
+                return False
+            if room(fd, line):
+                return True
+        finally:
+            os.close(fd)
+    return BLIND_FROM <= clock <= until
 
 
 def sent(mark, who, kind, day):
@@ -107,12 +120,12 @@ def sent(mark, who, kind, day):
 
 
 def main(argv):
-    if len(argv) == 6 and argv[0] == "may":
-        return 0 if may(*argv[1:]) else 3
+    if len(argv) in (6, 7) and argv[0] == "may":
+        return 0 if may(*argv[1:6], until=(argv[6:] or [BLIND_TO])[0]) else 3
     if len(argv) == 5 and argv[0] == "sent":
         sent(*argv[1:])
         return 0
-    sys.stderr.write("Usage: notice_cap.py may <mark> <who> <kind> <day> <HH:MM> | sent <mark> <who> <kind> <day>\n")
+    sys.stderr.write("Usage: notice_cap.py may <mark> <who> <kind> <day> <HH:MM> [<until HH:MM>] | sent <mark> <who> <kind> <day>\n")
     return 2
 
 

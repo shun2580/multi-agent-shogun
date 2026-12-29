@@ -1043,6 +1043,13 @@ start, count = sys.argv[2], int(sys.argv[3])
 if os.environ.get("PATROL_UNREADABLE"):     # 1 つ目の控えは、書けるが読めない
     sa.read_told = lambda name: ([], False)
 at = int(sys.argv[4]) if len(sys.argv) > 4 else -1
+if os.environ.get("PATROL_SPARE_FULL"):     # 2 つ目の控えは、開けるが書けない(一杯)
+    real_write = os.write
+    def full_write(fd, data):
+        if os.readlink("/proc/self/fd/%d" % fd).startswith(sa.SPARE):
+            raise OSError(28, "full")
+        return real_write(fd, data)
+    os.write = full_write
 real_local, real_form = time.localtime, time.strftime
 clock = [datetime.datetime.fromisoformat("2026-01-10T" + start).timestamp()]
 time.time = lambda: clock[0]
@@ -1135,6 +1142,15 @@ each() { [ "$(count_of notices "$COPY_WORD")" -eq "$1" ] && [ "$(count_of notice
     tally "2 つとも使えない(9:00 に出陣の 1 回も)"
     chmod 700 "$(sdir)"
     each 2
+}
+
+@test "上限: 2 つ目が開けても書けない(一杯)時も 09:00 の回の 1 通ずつ" {
+    both_stale
+    lock_state
+    PATROL_SPARE_FULL=1 patrol 00:00 288
+    tally "2 つ目が開けても書けない"
+    chmod 700 "$(sdir)"
+    each 1
 }
 
 @test "上限: 途中で控えが書けるようになっても 2 通まで(2 つ目が残る時・消えた時・2 つとも使えなかった時)" {

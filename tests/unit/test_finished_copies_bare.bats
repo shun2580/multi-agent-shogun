@@ -16,7 +16,7 @@ setup() {
   unset WORK_GC_ARCHIVE_DIR WORK_GC_SCRIPT WORK_GC_TIMEOUT WORK_GC_STAMP WORK_GC_TODAY FINISHED_COPIES_LEDGER FINISHED_COPIES_PLACES FINISHED_COPIES_BUDGET FINISHED_COPIES_KEEP
   unset FINISHED_COPIES_LINE_FLOOR FINISHED_COPIES_SETTINGS FINISHED_COPIES_LOGDIR FINISHED_COPIES_DAILY
   mkdir -p "$R/scripts" "$R/config" "$R/queue/tasks" "$R/queue/reports" "$R/queue/archive/cmds" "$W/cmd${N}_ashigaru1" "$WORK_GC_SESSIONS_DIR"
-  for f in work_gc.sh work_gc_boot.sh finished_copies.py finished_copies_bare.py finished_copies_fix.py finished_copies_nohead.py outcomes.py task_gc.py done.sh; do cp "$REPO/scripts/$f" "$R/scripts/"; done
+  for f in work_gc.sh work_gc_boot.sh finished_copies.py finished_copies_bare.py finished_copies_fix.py finished_copies_nohead.py notice_cap.py outcomes.py task_gc.py done.sh; do cp "$REPO/scripts/$f" "$R/scripts/"; done
   printf '最終更新: 2026-01-01\n\n本文\n' >"$R/dashboard.md"
   printf 'commands:\n- id: cmd_%s\n  status: in_progress\n' "$N" >"$R/queue/shogun_to_karo.yaml"
   printf '# none\n' >"$R/config/finished_copies_keep.tsv"

@@ -22,6 +22,8 @@ setup() {
     export SCHEDULE_DAILY_NTFY="$BASE/ntfy"
     export SCHEDULE_DAILY_TIME="07:30"
     export SCHEDULE_DAILY_INTERVAL=1
+    # the second record of the notices: the one of this tree, in a place of this test
+    export SCHEDULE_DAILY_NOTICE_CAP="$REPO/scripts/notice_cap.py" NOTICE_CAP_SPARE="$BASE/spare"
     # the registry of the products: none by default (the reader is then run once, with no --project);
     # a test that wants products writes $SHOGUN_FACTORY_REGISTRY with registry_of
     export SHOGUN_FACTORY_REGISTRY="$BASE/projects.yaml"
@@ -1145,4 +1147,61 @@ not_called() { local tool; for tool in $TOOLS; do grep -qxF "$tool" "$MARKS" || 
     [ "$status" -eq 1 ] || { echo "$output"; return 1; }
     run grep -rn 'SCHEDULE_DAILY_STATE' "$REPO/lib" "$REPO/shutsujin_departure.sh"
     [ "$status" -eq 1 ]
+}
+
+# ---- cmd_541: the notice of a dead guard when its mark cannot be written or read -----------------
+# a tick every minute from 08:50 to 09:19 with a guard.pid that has nothing behind it: how many notices
+guard_gone_ticks() {
+    local m
+    mkdir -p "$SCHEDULE_DAILY_STATE"
+    echo 999999999 > "$SCHEDULE_DAILY_STATE/guard.pid"
+    touch -d "@$(( $(date +%s) - 3600 ))" "$SCHEDULE_DAILY_STATE/guard.pid"
+    for ((m = 530; m < 560; m++)); do
+        SCHEDULE_DAILY_NOW="$(printf '2026-12-07 %02d:%02d' $((m / 60)) $((m % 60)))" "$TOOL" --tick > /dev/null 2>&1
+    done
+    grep -c 'schedule-guard, which watches' "$BASE/notices" 2>/dev/null || true
+}
+mark() { printf '2026-12-06\n' > "$SCHEDULE_DAILY_STATE/guard_missing_notified"; chmod "$1" "$SCHEDULE_DAILY_STATE/guard_missing_notified"; }
+
+@test "a dead guard, mark writable: told once" {
+    mkdir -p "$SCHEDULE_DAILY_STATE"; mark 644
+    got="$(guard_gone_ticks)"; echo "guard gone, writable: $got" >&3
+    [ "$got" = "1" ]
+}
+
+@test "a dead guard, mark not writable: still told once" {
+    mkdir -p "$SCHEDULE_DAILY_STATE"; mark 400
+    got="$(guard_gone_ticks)"; echo "guard gone, not writable: $got" >&3
+    [ "$got" = "1" ]
+}
+
+@test "a dead guard, mark not readable: still told once" {
+    mkdir -p "$SCHEDULE_DAILY_STATE"; mark 200
+    got="$(guard_gone_ticks)"; echo "guard gone, not readable: $got" >&3
+    [ "$got" = "1" ]
+}
+
+@test "a dead guard, neither record usable: the 09:00 and 09:01 ticks only" {
+    mkdir -p "$SCHEDULE_DAILY_STATE"; mark 400
+    : > "$NOTICE_CAP_SPARE"
+    got="$(guard_gone_ticks)"; echo "guard gone, neither: $got" >&3
+    [ "$got" = "2" ]
+}
+
+@test "a dead guard, the second record opens but cannot be written: the 09:00 and 09:01 ticks only" {
+    mkdir -p "$SCHEDULE_DAILY_STATE"; mark 400
+    cat > "$BASE/full_cap.py" <<EOF
+import os, runpy, sys
+_real = os.write
+def _write(fd, data):
+    if os.readlink("/proc/self/fd/%d" % fd).startswith(os.environ["NOTICE_CAP_SPARE"]):
+        raise OSError(28, "No space left on device")
+    return _real(fd, data)
+os.write = _write
+sys.argv[0] = "$REPO/scripts/notice_cap.py"
+runpy.run_path(sys.argv[0], run_name="__main__")
+EOF
+    export SCHEDULE_DAILY_NOTICE_CAP="$BASE/full_cap.py"
+    got="$(guard_gone_ticks)"; echo "guard gone, second record full: $got" >&3
+    [ "$got" = "2" ]
 }

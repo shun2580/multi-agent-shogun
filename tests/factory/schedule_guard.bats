@@ -801,3 +801,25 @@ a, b = notice_cap.spare_dir("/x/a/mark"), notice_cap.spare_dir("/x/b/mark")
 print(a != b and a == notice_cap.spare_dir("/x/a/other") and a.startswith("/dev/shm/shogun-notice-cap-%d-" % os.getuid()))' "$REPO/scripts"
     [ "$output" = "True" ]
 }
+
+@test "a second record that opens but cannot be written counts as unusable: the 09:00 window only" {
+    broken_camp
+    records 400
+    cat > "$BASE/full_cap.py" <<EOF
+import os, runpy, sys
+_real = os.write
+def _write(fd, data):
+    if os.readlink("/proc/self/fd/%d" % fd).startswith(os.environ["NOTICE_CAP_SPARE"]):
+        raise OSError(28, "No space left on device")
+    return _real(fd, data)
+os.write = _write
+sys.argv[0] = "$REPO/scripts/notice_cap.py"
+runpy.run_path(sys.argv[0], run_name="__main__")
+EOF
+    export SCHEDULE_DAILY_NOTICE_CAP="$BASE/full_cap.py"
+    : > "$BASE/notices"; : > "$BASE/karo"
+    check_at 10:00; check_at 10:05
+    [ "$(notices)" -eq 0 ] && [ ! -s "$BASE/karo" ]
+    check_at 09:00
+    [ "$(notices)" -eq 2 ] && [ "$(wc -l < "$BASE/karo")" -eq 1 ]
+}

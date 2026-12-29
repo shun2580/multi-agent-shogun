@@ -85,6 +85,7 @@ os.environ['TASK_GC_ROOT'] = ROOT
 os.environ['OUTCOMES_ROOT'] = ROOT
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import finished_copies_bare as bare  # noqa: E402
+import notice_cap  # noqa: E402
 import finished_copies_fix as fix  # noqa: E402
 import finished_copies_nohead as nohead  # noqa: E402
 import outcomes  # noqa: E402
@@ -1147,6 +1148,8 @@ def tell_lord(kind, text):
     today = datetime.date.today().isoformat()
     if (task_gc.read(mark) or '').strip() == today:
         return
+    if kind == 'stale' and not notice_cap.may(mark, 'lord', 'finished_copies_stale', today, time.strftime('%H:%M')):
+        return
     cmd = os.environ.get('FINISHED_COPIES_NTFY')
     argv = shlex.split(cmd) + [text] if cmd else ['bash', os.path.join(ROOT, 'scripts/ntfy.sh'), text]
     try:
@@ -1155,6 +1158,7 @@ def tell_lord(kind, text):
     except (OSError, subprocess.TimeoutExpired):
         ok = False
     if ok:
+        notice_cap.sent(mark, 'lord', 'finished_copies_%s' % kind, today)
         os.makedirs(LOGDIR, exist_ok=True)
         with open(mark, 'w', encoding='utf-8') as f:
             f.write(today + '\n')

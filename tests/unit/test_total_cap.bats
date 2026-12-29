@@ -9,7 +9,8 @@ setup() {
   [ -n "$B" ]
   R="$BATS_TEST_TMPDIR/root"
   mkdir -p "$R/scripts" "$R/lib" "$R/config" "$R/.work"
-  cp "$REPO/scripts/total_cap.py" "$REPO/scripts/pretooluse_total_cap.sh" "$R/scripts/"
+  cp "$REPO/scripts/total_cap.py" "$REPO/scripts/notice_cap.py" "$REPO/scripts/pretooluse_total_cap.sh" "$R/scripts/"
+  export NOTICE_CAP_SPARE="$BATS_TEST_TMPDIR/spare"
   cp "$REPO/lib/worktree_path_lex.py" "$R/lib/"
   cat >"$R/scripts/inbox_write.sh" <<EOF
 #!/usr/bin/env bash
@@ -733,4 +734,113 @@ open(p, "w", encoding="utf-8").write(t.replace(a, a + "    raise RuntimeError(1)
   passed $'bash s.sh -c "$(cat <<\'E\'\ngit clone a b\nE\n)"'
   passed $'source f.sh <<\'E\'\ngit clone a b\nE'
   passed $'. f.sh /dev/stdin <<\'E\'\ngit clone a b\nE'
+}
+
+# ---- 控えが残せない時の知らせの上限 (cmd_541) -----------------------------------
+# day <始まりの 時:分> <回の数> [loop|hook] : 偽の時計で 1 分ごとに check を打つ (中の使用 120GB=止める線の上)。
+# TOTAL_FULL=1 で 2 つ目の控えは開けても書けない。TOTAL_DAY で日 (1 月の何日か・無ければ 10)。
+# TOTAL_CUT=1 で家老への送りの途中で走りが切れる。返り = 「家老の通 殿の通」(これまでの合計)
+day() {
+  TOTAL_CAP_USED_GB=120 python3 - "$R/scripts/total_cap.py" "$@" <<'PY'
+import importlib.util, os, sys
+spec = importlib.util.spec_from_file_location("tc", sys.argv[1]); tc = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(tc)
+h, m = map(int, sys.argv[2].split(":")); start = h * 60 + m
+loop = (sys.argv[4] if len(sys.argv) > 4 else "loop") == "loop"
+if os.environ.get("TOTAL_FULL"):
+    real = os.write
+    def write(fd, data):
+        if os.readlink("/proc/self/fd/%d" % fd).startswith(os.environ["NOTICE_CAP_SPARE"]):
+            raise OSError(28, "full")
+        return real(fd, data)
+    os.write = write
+if os.environ.get("TOTAL_CUT"):
+    def cut(text):
+        raise SystemExit(0)
+    tc.send = cut
+for i in range(int(sys.argv[3])):
+    stamp = (int(os.environ.get("TOTAL_DAY", "10")),) + divmod(start + i, 60)
+    os.environ["TOTAL_CAP_NOW"] = "2026-01-%02dT%02d:%02d:00" % stamp
+    try:
+        tc.check(tell_lord=loop)
+    except OSError:
+        pass    # 直す前の版はここで落ちる
+PY
+  echo "$(sent) $(if [ -f "$R/ntfy" ]; then wc -l <"$R/ntfy" | tr -d ' '; else echo 0; fi)"
+}
+S() { echo "$R/logs/total_cap"; }
+before() { mkdir -p "$(S)"; printf '{"level": "ok"}\n' >"$(S)/state"; }
+no_save() { mkdir -p "$(S)/state.new"; }     # 書き足し先が dir: 読めるが残せない
+
+@test "cap: a day of checks with a writable record: one to the coordinator, one to the owner" {
+  before
+  got="$(day 00:00 1440)"; echo "writable: $got" >&3
+  [ "$got" = "1 1" ]
+}
+
+@test "cap: a record that cannot be saved: still one each (the owner is reached)" {
+  before; no_save
+  got="$(day 00:00 1440)"; echo "not writable: $got" >&3
+  [ "$got" = "1 1" ]
+}
+
+@test "cap: a record that cannot be read is written anew: one each" {
+  before; chmod 000 "$(S)/state"
+  got="$(day 00:00 1440)"; echo "not readable: $got" >&3
+  [ "$got" = "1 1" ]
+}
+
+@test "cap: neither record usable: the 09:00 and 09:01 checks only, two each" {
+  before; no_save; : >"$NOTICE_CAP_SPARE"
+  got="$(day 00:00 1440)"; echo "neither: $got" >&3
+  [ "$got" = "2 2" ]
+}
+
+@test "cap: the second record opens but cannot be written: counted as unusable, two each" {
+  before; no_save
+  got="$(TOTAL_FULL=1 day 00:00 1440)"; echo "second record full: $got" >&3
+  [ "$got" = "2 2" ]
+}
+
+@test "cap: the hook's checks do not send by the clock window when nothing can be recorded" {
+  before; no_save; : >"$NOTICE_CAP_SPARE"
+  [ "$(day 09:00 30 hook)" = "0 0" ]
+}
+
+@test "cap: the record and the log unwritable, the coordinator unreachable: the owner is still told once" {
+  before; no_save; mkdir -p "$(S)/total_cap.log"; : >"$R/inbox_fail"
+  got="$(day 00:00 60)"; echo "log too: $got" >&3
+  [ "$got" = "0 1" ]
+}
+
+@test "cap: a warning already sent does not hold back the stop notice of the same day" {
+  before; no_save
+  TOTAL_CAP_NOW=2026-01-10T10:00:00 TOTAL_CAP_USED_GB=90 cap check
+  [ "$(sent)" = 1 ]
+  got="$(day 10:01 5)"
+  [ "$got" = "2 2" ]
+}
+
+@test "cap: a record that cannot be saved, over midnight: the next day gets one each again" {
+  before; no_save
+  got="$(day 23:00 60)"; echo "day 10: $got" >&3
+  [ "$got" = "1 1" ]
+  got="$(TOTAL_DAY=11 day 00:00 60)"; echo "after day 11: $got" >&3
+  [ "$got" = "2 2" ]
+}
+
+@test "cap: a run cut off while sending to the coordinator: a later check still sends it" {
+  before
+  [ "$(TOTAL_CUT=1 day 10:00 1)" = "0 0" ]
+  got="$(day 10:01 600)"; echo "after the cut: $got" >&3
+  [ "$got" = "1 1" ]
+}
+
+@test "cap: a record that cannot be saved, sends that fail and then work: one each arrives" {
+  before; no_save
+  : >"$R/inbox_fail"; : >"$R/ntfy_fail"
+  [ "$(day 10:00 3)" = "0 0" ]
+  mv "$R/inbox_fail" "$R/inbox_fail.off"; mv "$R/ntfy_fail" "$R/ntfy_fail.off"
+  got="$(day 10:03 600)"; echo "after recovery: $got" >&3
+  [ "$got" = "1 1" ]
 }

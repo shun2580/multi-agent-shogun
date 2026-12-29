@@ -172,6 +172,7 @@ USAGE_WAIT_MIN="${SCHEDULE_DAILY_USAGE_WAIT_MIN:-40}"
 VOLALERT="${SCHEDULE_DAILY_VOLUME_ALERT:-$(real scripts/volume_sweep_alert.sh)}"
 DGC="${SCHEDULE_DAILY_DOCKER_GC:-$(real scripts/docker_gc.py)}"
 SARCH="${SCHEDULE_DAILY_SESSION_ARCHIVE:-$(real scripts/session_archive.py)}"
+CAP="${SCHEDULE_DAILY_NOTICE_CAP:-$(real scripts/notice_cap.py)}"
 SARCH_TIMEOUT="${SCHEDULE_DAILY_SESSION_ARCHIVE_TIMEOUT:-1800}"
 IMGW="${SCHEDULE_DAILY_IMAGE_WATCH:-$(real scripts/factory/image-watch)}"
 IMGW_TIMEOUT="${SCHEDULE_DAILY_IMAGE_WATCH_TIMEOUT:-300}"
@@ -436,9 +437,18 @@ check_guard() {
     guard_alive && return 0
     guard_not_up_yet && return 0
     [ "$(cat "$STATE/guard_missing_notified" 2>/dev/null || true)" = "$today" ] && return 0
-    printf '%s\n' "$today" > "$STATE/guard_missing_notified"
+    # the cap when the mark cannot be written or read (3 = do not send); with no record at all only 09:00-09:01 send
+    local mark="$STATE/guard_missing_notified" clock
+    printf -v clock '%02d:%02d' $((hm / 100)) $((hm % 100))
+    [ ! -f "$CAP" ] || python3 -I -B "$CAP" may "$mark" lord guard_missing "$today" "$clock" 09:01 > /dev/null 2>&1 < /dev/null 8>&- 9>&-
+    [ $? -ne 3 ] || return 0
+    printf '%s\n' "$today" > "$mark"
     log "the guard process is gone (guard.pid is stale)"
-    notify "schedule-daily: schedule-guard, which watches the morning reader of the products' scheduled runs, is not running. Start it: bash scripts/factory/schedule-guard --start" || log "notice could not be sent"
+    if notify "schedule-daily: schedule-guard, which watches the morning reader of the products' scheduled runs, is not running. Start it: bash scripts/factory/schedule-guard --start"; then
+        [ ! -f "$CAP" ] || python3 -I -B "$CAP" sent "$mark" lord guard_missing "$today" > /dev/null 2>&1 < /dev/null 8>&- 9>&- || true
+    else
+        log "notice could not be sent"
+    fi
 }
 
 # cmd_481: pick up the worktrees of merged contracts that the closing step missed. Once a day, on the first tick

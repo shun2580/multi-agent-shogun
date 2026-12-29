@@ -115,6 +115,8 @@ RESTORED_RE = re.compile(r"([0-9]{8}_[0-9]{6})_[a-z0-9_]{8}\Z")   # restore_one 
 QUIET_HOURS = (3, 4, 5)         # 夜の詰め直しの静けさ(3〜6 時)は何もしない
 MANIFEST_RE = re.compile(r"^(sessions_\d{8}_\d{6}(?:_\d+)?)\.manifest\.tsv$")
 SELF = os.path.realpath(__file__)
+sys.path.insert(0, os.path.dirname(SELF))
+import notice_cap  # noqa: E402
 ROOT = os.environ.get("SESSION_ARCHIVE_ROOT") or os.path.dirname(os.path.dirname(SELF))
 SRC = os.environ.get("SESSION_ARCHIVE_SRC") or os.path.expanduser("~/.claude/projects")
 DEST = os.environ.get("SESSION_ARCHIVE_DEST") or "/mnt/d/archive/claude-projects"
@@ -747,7 +749,7 @@ def tell(kind, key, karo_text, lord_text):
         try:
             if spare is not None and spare_has(spare, line):
                 continue
-            if not sound and spare is None and not blind_turn(kind):
+            if not (sound or spare is not None and notice_cap.room(spare, line) or blind_turn(kind)):
                 continue
             if not fn(text):
                 continue
