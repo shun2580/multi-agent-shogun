@@ -191,15 +191,25 @@ EOF
 
 # ── 2. not enough ──
 
-@test "IS-2: everybody busy, or only 3 of seats 1-6 idle (the light-work seat does not count): nothing" {
+@test "IS-2: everybody busy, or only 3 seats without a task: nothing" {
     cmds "$CMD_OPEN"
     seats ""
     tick 0 3600
     [ "$(msgs)" -eq 0 ]
-    seats "ashigaru1 ashigaru2 ashigaru3 ashigaru7"
+    seats "ashigaru1 ashigaru2 ashigaru7"
     fresh
     tick 0 3600
     [ "$(msgs)" -eq 0 ]
+}
+
+@test "IS-2d: seat 7 counts like the others: idle seats 1-3 and 7 make four, and the message names seat 7" {
+    seats "ashigaru1 ashigaru2 ashigaru3 ashigaru7"; cmds "$CMD_OPEN"
+    tick 0 900
+    [ "$(msgs)" -eq 1 ]
+    run last_content
+    echo "$output"
+    [[ "$output" == *"4 席"* ]]
+    [[ "$output" == *"ashigaru1・ashigaru2・ashigaru3・ashigaru7"* ]]
 }
 
 @test "IS-2b: a seat that gets a task inside the run ends it (the task files are read again when they change)" {

@@ -391,9 +391,9 @@ nq() { # run one function of the lib with the test folder as the repo
     [ "$(grep -c 'task_id: idleseats_' "$WORK/queue/inbox/karo.yaml" || true)" -eq 0 ]
     [ "$(grep -c idleseats "$(held_file)")" -eq 1 ]
     rm -f -- "$(held_file)"
-    # the idle-seats notice judges ashigaru1-6
-    printf 'task: [\n' > "$WORK/queue/tasks/ashigaru6.yaml"
-    ai_run "$(steps 3600 60 9000)" AI_CMDS="$CMD_ACTIVE" AI_TASKS="${tasks% ashigaru6=done:f ashigaru7=done:g}" AI_SCHED="karo=0:0"
+    # the idle-seats notice judges every worker seat, seat 7 too
+    printf 'task: [\n' > "$WORK/queue/tasks/ashigaru7.yaml"
+    ai_run "$(steps 3600 60 9000)" AI_CMDS="$CMD_ACTIVE" AI_TASKS="${tasks% ashigaru7=done:g}" AI_SCHED="karo=0:0"
     [ "$(grep -c 'task_id: idleseats_' "$WORK/queue/inbox/karo.yaml" || true)" -eq 1 ]
 }
 

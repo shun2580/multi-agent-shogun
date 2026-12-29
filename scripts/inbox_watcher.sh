@@ -376,12 +376,12 @@ BUSYGUARD_ALLIDLE_AGENTS=${BUSYGUARD_ALLIDLE_AGENTS:-"karo gunshi ashigaru1 ashi
 #   idle_seats_repeat_minutes  shortest gap between two notices of one run; also the window in which a
 #                              recent all-idle notice keeps this one quiet (default 30)
 # Not a positive integer = the default. env: BUSYGUARD_IDLESEATS_MIN / _COUNT / _REPEAT_MIN / _UNKNOWN_MIN
-# The counted seats: BUSYGUARD_IDLESEATS_AGENTS (the light-work seat is left out).
+# The counted seats: BUSYGUARD_IDLESEATS_AGENTS (all seven worker seats).
 BUSYGUARD_IDLESEATS_MIN=$(_bg_posint "${BUSYGUARD_IDLESEATS_MIN:-$(_read_busy_guard_setting idle_seats_minutes 15)}" 15)
 BUSYGUARD_IDLESEATS_COUNT=$(_bg_posint "${BUSYGUARD_IDLESEATS_COUNT:-$(_read_busy_guard_setting idle_seats_min_count 4)}" 4)
 BUSYGUARD_IDLESEATS_REPEAT_MIN=$(_bg_posint "${BUSYGUARD_IDLESEATS_REPEAT_MIN:-$(_read_busy_guard_setting idle_seats_repeat_minutes 30)}" 30)
 BUSYGUARD_IDLESEATS_UNKNOWN_MIN=$(_bg_posint "${BUSYGUARD_IDLESEATS_UNKNOWN_MIN:-}" 10)
-BUSYGUARD_IDLESEATS_AGENTS=${BUSYGUARD_IDLESEATS_AGENTS:-"ashigaru1 ashigaru2 ashigaru3 ashigaru4 ashigaru5 ashigaru6"}
+BUSYGUARD_IDLESEATS_AGENTS=${BUSYGUARD_IDLESEATS_AGENTS:-"ashigaru1 ashigaru2 ashigaru3 ashigaru4 ashigaru5 ashigaru6 ashigaru7"}
 IDLESEATS_ACK_MAX_SEC=10800   # an acknowledgement silences for three hours at most
 # ─── Silence notify config (cmd_410 P1) ───
 # 陣が待ちに入ったまま殿へ何も上がらぬ時、殿へ 1 通知らせる(_ai_silence_notify。_ai_tick の not_karo の return の直後から呼ばれる)。
