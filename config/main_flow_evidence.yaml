@@ -122,3 +122,10 @@ products:
       - scripts/ci/test.sh
       - tests/page.test.mjs
     reason: '主な流れの「表示される」までを見るテストも、手で確かめる手順も無い。tests/page.test.mjs はビルドが書き出した HTML に 6 つの節と data/ の字があることを見るが、About・Skills・Projects・Career・Contact の中身はブラウザの JavaScript が動くまで透明(components/FadeInSection.tsx と app/globals.css の opacity: 0)で、その表示の仕組みが壊れてもテスト 8 件は緑のままだった(写しで確かめた)。サイトが起動して応答することと見た目も見ていない。表示まで見るテストか手順が main に入ったら見直す'
+  attendance-import-api:
+    value: none
+    read_at: 2026-12-29
+    commit: 5a2ea90944f1d06cd3e557941ae7c2666a2246ba
+    flow: '連携元が複数件の勤怠データをまとめて送ると、確認を通ったデータが保存され、結果と件数が返る'
+    watch: []
+    reason: 'まだ機能が無く、テストも手順も無い'
