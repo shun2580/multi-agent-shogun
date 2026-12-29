@@ -199,7 +199,6 @@ lord_reports は **inbox ではない**。家老が将軍の inbox に書く形�
 
 - 1 行目: 済んだこと（何が終わった・止まったを 1 文で）。
 - 2 行目: 殿に頼むこと。無ければ「なし」と書く（2 行目は必ず置く）。`decision` の選択肢（2〜3 個）・将軍のおすすめとその理由・決めないと何が止まるかは、この 2 行目の中に収める（例「A か B を選んでください（おすすめは A。理由は …。決まるまで … が止まります）」）。
-  - 語る前に、枠予約 API(time-slot-reservation-api)の open の契約(イシュー)と下書き中の task の有無を見る。両方 0 なら 2 行目に「なし」と書かず、次に始める契約の名を書く(頼みが在ればそれも)。どちらかが在る時は今までどおり(殿の命 2026-12-23・cmd_518)。
 - 3 行目: 急ぎか、止まっている物。
 - 詳細（commit・変わった file・検証の出力・経緯）は書かず、report の file の path だけを示す。
 - 1 件 400 字以内。殿の判断が要るのは下の「殿の判断を仰ぐ範囲」の 6 つに当たる物だけ。当たらず将軍が決めた事は、完了の報告に「こう決めた」と書く。
@@ -451,6 +450,7 @@ Don't save: temporary task details (use YAML), file contents (just read them), i
 - **契約を起票する時、`file-contract` が「契約の yaml の塊が 13,000 byte を超える」WARNING を出したら(cmd_467・将軍の決め 2026-12-17・journal S-109)**: PR の本文と契約の yaml を合わせて契約の検査の 100,000 byte の枠に収める余りが痩せる印(標準エラーの 1 行・起票は止まらず終了コードも変わらぬ)。契約を分けるか、選択の節を縮めるかを考える。分けぬなら、分けぬ訳を家老への添えに 1 行書く(本文の余りは足軽が `scripts/factory/pr-size` で前もって数える。`docs/factory/local-checks.md`)。枠(100,000)は替えぬ。
 
 ### 依存の更新の起票と殿への出し方（殿の決め factory145・cmd_444）
+- **完成と区切った 3 製品(peak-sim・枠予約 API・factory-lens・持ち主の決め 2026-12-29)は先に `instructions/karo.md` の Local additions 33 を照らす**: 起票は例外の失効の 14 日前の知らせか毎日の検査の赤の時だけ(1 製品 1 本)。PR が来ただけでは起票しない。
 - Dependabot の PR はマージせぬ。知らせとして扱い、同じ更新を契約で起票し直す。手順と契約の型の正本は `docs/factory/dependency-updates.md`、設計は `docs/factory-design.md` の「Dependabot」節。見つけるのは家老、仕分けは軍師（紙を家老へ）、起票は将軍。
 - **起票**: 軍師の仕分けの紙を受けたら `file-contract` で契約を起こす。何本にするか・別の契約にする物・混ぜぬ組は `docs/factory/dependency-updates.md` の 2.4 節を読んで決める（中身はここに写さぬ）。型は doc の §3 のとおり: `stop_when` に「peer の衝突を `--force`・`--legacy-peer-deps`・`overrides` で押し通さねば入らぬ」と「1 つの部品が契約のとおりに入らぬ」を必ず入れ、`scope` の `deny` に `eslint.config.*` と `scripts/ci/**` を置く（`allow` に入れぬ）。`fixes_pr: []`（元の PR の番号は `intent` に書く）。`class_hint` は doc の 3.1。`verify:` の command の基準は `run:` か、`rerun: false` と `rerun_reason:` を持つ。
 - **元の PR を閉じる**: 起票と同時に、元の Dependabot の PR を `scripts/factory/pr-write <id> close <PR番号> <訳の file>` で閉じ、訳(1 文と契約の番号)は本文の末尾に足す(コメントにせぬ)。閉じた後に Dependabot が同じ組を開き直したら、同じ扱いで元の契約を名指して閉じる。

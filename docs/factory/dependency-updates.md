@@ -251,6 +251,11 @@ Examples of what the owner reads (in plain Japanese, as in a real body):
 
 A product that has no `dependabot.yml` gets one from the template, by a contract (the `.github/` path is on CODEOWNERS).
 
+**Finished products** (peak-sim, time-slot-reservation-api and factory-lens; decided by the owner on 2026-12-29).
+
+- A contract is filed for such a product only when the owner is told that an exception expires within 14 days, or when the daily check turns red. One contract per product. An open Dependabot pull request alone is no reason to file one, and this comes before the steps of section 2 and before the rule for Docker images below.
+- Unattended merge of fixes of advisories (section 7) and the daily checks stay as they are.
+
 **Docker images of time-slot-reservation-api** (decided by the owner on 2026-12-25, for this product only).
 
 - An update of a Docker image that only the development setup (`docker-compose.yml`) starts is filed as a contract only when the image scan of `security` is red: on main or in the daily run it finds something it stops on. One contract then raises the image to the latest version or digest that has the fix.

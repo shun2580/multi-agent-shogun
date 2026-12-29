@@ -1059,7 +1059,6 @@ External PRs are reinforcements. Treat with respect.
     - **頼み直し・差し替えは `--supersedes=<旧 lr>`**(cmd_420)。開きの旧い `decision` を 1 つだけ指せて、旧は閉じ新が開く。頼みそのものが要らなくなれば `result` で「取り下げ: lr_…」と上げる(閉じるのは将軍の `answered`)。
     - **本文は殿への字の様式(`instructions/shogun.md` の「殿への報告 (lord_reports)」の「様式」と同じ・殿の決め factory115 ②・cmd_422)**: 平易な現代の日本語で **3 行以内・400 字以内**。殿が読む字ゆえ、陣の内の語りと分ける。
       - 1 行目=済んだこと(何が終わった・止まったかを 1 文で) / 2 行目=殿に頼むこと(無ければ「なし」と書く。2 行目は必ず置く) / 3 行目=急ぎか・止まっている物。
-      - **枠予約 API が空の時の 2 行目(殿の命 2026-12-23・cmd_518)**: 報告を足す前に、枠予約 API(time-slot-reservation-api)の open の契約(イシュー)と下書き中の task の有無を見る。両方 0 なら 2 行目に「なし」と書かず、次に始める契約の名を書く(頼みが在ればそれも。下の `result` の「殿の頼みか「なし」」もこの時は次の契約を書く)。どちらかが在る時は今までどおり。open の契約は `scripts/factory/gh-factory time-slot-reservation-api api "repos/shun2580/time-slot-reservation-api/issues?state=open&labels=contract&per_page=100" --jq '.[] | select(.pull_request==null) | [.number, .title] | @tsv'`(読みだけ・出力が空で終了 0 なら 0 件)。下書き中は `grep -lE '^ *project: time-slot-reservation-api' queue/tasks/*.yaml | xargs -r grep -HE '^ *status: (assigned|in_progress)'` で出た task が契約の下書きかを中身で見る。点検か起票を待つ下書き(task は done)も下書き中に数える。次に始める契約の元は `queue/reports/cmd475_tsr_plan_v2.md` の 5-1 の表。
       - `decision` の選択肢(2〜3 個)・おすすめとその理由・決めないと何が止まるかは、2 行目の中に収める(例「A か B を選んでください(おすすめは A。理由は …。決まるまで … が止まります)」)。
       - `result` は 1 行目に終わった・止まったことを 1 文で、2 行目は殿の頼みか「なし」、3 行目は急ぎか・止まっている物。変わった file・commit の hash・検証の出力・経緯は本文に書かず、report の file の path だけを添える(例「詳細は queue/reports/xxx.yaml」)。
       - 古風な言い回し(〜ござる・〜候・文末や読点の前の〜ぬ・〜ておる・〜ゆえ・〜たし 等)と、陣の内の略語(座り・三照らし・「6 つの N」・段階 N・内部番号 S-nn・Qnn・Dnnn・Fnnn・factoryNNN 等)を、殿への字に使わぬ。要るなら平易に言い換える(例「ダーク」→「自動マージ」、「審」→「自動レビュー」、「抜き取り」→「抜き取りの確認」)。cmd の番号は「cmd_nnn(何の cmd か一言)」の形で使ってよい。lr の id・URL・file の path・commit の hash は略語に数えぬ。
@@ -1299,12 +1298,14 @@ External PRs are reinforcements. Treat with respect.
     - 出典: `docs/factory-design.md` の「週の使用量の知らせと配る前の関門」・`mandate/decisions_journal.md`(殿の答え factory148)。
 32. **殿の gh を使わせる紙には、認証の前後の手順を書く(殿の命 2026-12-21・cmd_497)**: 殿の手の紙(lord_reports の頼みに添える紙・据え付けの紙 等)で殿の gh を使う行を書く時は、その行の前後に次の順を必ず書く: ① `export GH_TELEMETRY=false` → ② `gh auth login` → ③ `gh auth status`(入れ先の利用者を確かめる) → ④ 打つ行 → ⑤ `gh auth logout`。足軽に殿の手の紙を作らせる task にも、この 1 行を書く。
     - 理由: 2026-12-19 の殿の手の 1 つが、認証の段が紙に無く最初の段で止まった。
-33. **peak-sim の契約を起こす前に、保守の線に照らす(殿の決め 2026-12-23)**: peak-sim は作る段を終え、保守だけにする。peak-sim の契約を起こす(下書きを配る・起票を頼む)前に、家老が次を照らす。
-    - 起こす契約が次の 5 つのどれに当たるかを、その task か `lord_reports` に書く: ① 毎日の安全の検査 ② main の検査が赤になった時の直し ③ 月 1 回の依存の更新 ④ 安全の更新 ⑤ peak-sim の lock だけの小さな依存の更新を自動で入れる仕組み(2026-12-22 の殿の決め・`docs/factory-design.md` の「Dependabot」の節。2026-12-25 改め: 自動にするのは弱点の直しだけ)に要る契約
-    - 新しい機能・精度の改善・測定の仕組みの改善・文言だけの直しの契約は起こさぬ。見つけた改善の種は、控え(本陣の `mandate/open_caveats.md`)に `- <日付> peak-sim 控え: <何が・どこに・何をすれば閉じるか>` の 1 行を足すだけにする。
-    - 5 つのどれにも当たらぬ契約が要ると思ったら起票を頼まず、`lord_reports` の `decision`(8 の 5。様式は 20)で将軍経由で殿へ伺う。当たるか迷う時も伺う側にする。
-    - 順: 枠予約 API(time-slot-reservation-api)の作業を peak-sim より常に先に配る。例外は peak-sim の main の赤の直しと安全の更新だけ。⑤ の仕組みの作り(本陣の分を含む)も枠予約 API の後でよい。
-    - 本節の他の項・`context/peak-sim.md`・基盤の確かめの試しの定めと食い違う時は、本項を優先する。
+33. **完成と区切った 3 製品の契約を起こす前に照らす(持ち主の決め 2026-12-29・factory296)**: peak-sim・枠予約 API(time-slot-reservation-api)・factory-lens は完成と区切った製品である。この 3 つの契約を起こす(下書きを配る・起票を頼む)前に、家老が次を照らす。
+    - 新しい契約を起こしてよいのは、次のどちらかが来た時だけ: ① 例外の失効の 14 日前の知らせ(image-watch が `lord_reports` へ出す物) ② 毎日の検査が赤になった時。どちらに当たるか(知らせの id か赤の走りの URL)を、その task か `lord_reports` に書く。
+    - 1 製品 1 本にまとめる。
+    - 上の 2 つに当たらぬ契約(新しい機能・改善・文言だけの直し・版を上げるだけの更新・基盤の確かめの試し)は起こさぬ。image の新しい版も、それだけでは上げぬ。見つけた改善の種は、控え(本陣の `mandate/open_caveats.md`)に `- <日付> <製品> 控え: <何が・どこに・何をすれば閉じるか>` の 1 行を足すだけにする。
+    - これ以外が要ると思ったら起票を頼まず、`lord_reports` の `decision`(8 の 5。様式は 20)で将軍経由で殿へ伺う。当たるか迷う時も伺う側にする。
+    - **peak-sim に契約を起こす時は、次の 1 文の直しも入れる**: `.github/workflows/README.md` の「It reads the repository only」は、実際より狭い(lock の更新の時は、判定の道具が部品の配り元も読み、監査が問い合わせる。PR #104 の本文には正しく書いてある)。この 1 文だけの契約は起こさぬ。
+    - 弱点の直しの自動マージと毎日の検査は今のまま続ける。
+    - 本節の他の項・`context/` の 3 製品の file・基盤の確かめの試しの定めと食い違う時は、本項を優先する。
 34. **足軽が契約の `stop_when` で止めて上げたら、続ける前に持ち主の記録を殿へ頼む(cmd_507・将軍の決め 2026-12-22。出典 `queue/reports/cmd495_review_cap_analysis.md` の案 2)**: 足軽が契約の `stop_when` に当たって止め、上げてきた時は、同じ足軽に続けさせる・別の解き方へ替えさせる前に、持ち主の記録(契約のイシューのコメント。止めを解く、または続ける道を示す物)を `lord_reports` の decision で殿へ頼む(項 8 の 6=GitHub の画面での殿の手。殿の gh で書く道を紙に書く時は、項 32 の gh の手順を添える)。
     - コメントの英文は軍師が下書きし、紙に貼る。家老は下書きを自分で書かぬ。
     - 審が解き方を複数示した時は、持ち主の記録の道を先に採る(前の回の審が示した「持ち主が確かめる」を飛ばして別の道を選ばぬ)。
