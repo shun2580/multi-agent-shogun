@@ -568,3 +568,248 @@ EOF
     tick 2100 2100
     [ "$(msgs)" -eq 2 ]
 }
+
+# ── 11. waiting commands (cmd_550) ──
+# The reader of the ledger is scripts/wait_check.py. Here a stand-in prints the agreed rows (six tab separated
+# fields: kind, number, why, part, for, note); what it does is set by fake.rows, fake.rc and fake.sleep.
+
+fake_tool() {
+    cat > "$WORK/scripts/wait_check.py" <<'PY'
+import os, sys, time
+root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+def read(name, other):
+    try:
+        with open(os.path.join(root, name), encoding='utf-8') as f:
+            return f.read()
+    except FileNotFoundError:
+        return other
+with open(os.path.join(root, 'calls'), 'a') as f:
+    f.write('x\n')
+time.sleep(float(read('fake.sleep', '0')))
+sys.stdout.write(read('fake.rows', ''))
+sys.exit(int(read('fake.rc', '0')))
+PY
+    : > "$WORK/fake.rows"
+}
+row() { printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$1" "$2" "$3" "$4" "$5" "${6:-}" >> "$WORK/fake.rows"; }
+calls() { if [ -f "$WORK/calls" ]; then wc -l < "$WORK/calls"; else echo 0; fi; }
+waits_msgs() { grep -c "task_id: waits_" "$WORK/queue/inbox/karo.yaml" || true; }
+waits_content() {
+    "$ROOT/.venv/bin/python3" -c "
+import sys, yaml
+d = yaml.safe_load(open(sys.argv[1], encoding='utf-8'))
+print([m for m in d['messages'] if str(m.get('task_id', '')).startswith('waits_')][-1]['content'])
+" "$WORK/queue/inbox/karo.yaml"
+}
+# task_of <seat> <status> <parent_cmd> [task_id]
+task_of() { printf 'task:\n  task_id: %s\n  parent_cmd: %s\n  status: %s\n' "${4:-t_$1}" "$3" "$2" > "$WORK/queue/tasks/$1.yaml"; }
+ALL_WAIT="cmd_900=waiting cmd_901=blocked_on_lord"
+
+@test "IW-1: the idle-seats notice carries the waits: BAD, DONE, then five WAIT and the rest as a number" {
+    seats "$FOUR"; cmds "$CMD_OPEN"; fake_tool
+    local i
+    for i in 1 2 3 4 5 6 7; do row WAIT "cmd_80$i" result all cmd_700; done
+    row DONE cmd_810 lord all lr_1 "answered"
+    row BAD cmd_811 - all ""
+    tick 0 900
+    [ "$(msgs)" -eq 1 ]
+    run last_content
+    echo "$output"
+    [[ "$output" == *"scripts/idle_seats_ack.sh"* ]]
+    [[ "$output" == *"待ちの一覧(BAD 1・DONE 1・WAIT 7):"* ]]
+    [[ "$output" == *"DONE cmd_810(why=lord・part=all・for=lr_1) answered"* ]]
+    [[ "$output" == *"WAIT cmd_805("* ]]
+    [[ "$output" != *"WAIT cmd_806("* ]]
+    [[ "$output" == *"WAIT ほか 2 件"* ]]
+    [ "$(grep -n '^BAD ' <<< "$output" | cut -d: -f1)" -lt "$(grep -n '^DONE ' <<< "$output" | cut -d: -f1)" ]
+    [ "$(grep -n '^DONE ' <<< "$output" | cut -d: -f1)" -lt "$(grep -n '^WAIT cmd_801' <<< "$output" | cut -d: -f1)" ]
+}
+
+@test "IW-2: open commands that no seat holds a task for and that have no wait get one line" {
+    cmds "cmd_900=in_progress cmd_901=in_progress cmd_902=pending cmd_903=in_progress cmd_904=in_progress"; fake_tool
+    seats "ashigaru1 ashigaru2 ashigaru3 ashigaru4 ashigaru5 ashigaru6"
+    task_of ashigaru7 assigned cmd_900                  # a seat holds it
+    task_of ashigaru1 done cmd_901                      # only a finished task
+    task_of ashigaru2 blocked cmd_902 subtask_902a      # its task waits: the tool names the task
+    row WAIT subtask_902a result all subtask_x
+    row WAIT cmd_903 result "一部" subtask_x            # the command has a wait written
+    task_of ashigaru3 done cmd_904
+    printf 'task:\n  task_id: g\n  parent_cmd: cmd_904\n  status: assigned\n' > "$WORK/queue/tasks/gunshi.yaml"
+    tick 0 900
+    run last_content
+    echo "$output"
+    [ "$(grep -c '^任も待ちの欄も無い: cmd_901$' <<< "$output")" -eq 1 ]
+}
+
+@test "IW-3: no wait and nothing left over: the notice says nothing about waits" {
+    seats "ashigaru1 ashigaru2 ashigaru3 ashigaru4"; cmds "$CMD_OPEN"; fake_tool
+    task_of ashigaru7 assigned cmd_900
+    tick 0 900
+    [ "$(msgs)" -eq 1 ]
+    run last_content
+    [[ "$output" != *"待ちの"* ]]
+    [[ "$output" != *"任も待ちの欄も無い"* ]]
+}
+
+@test "IW-4: a tool that is missing, fails, hangs or prints something else leaves the notice as it is, with one line added" {
+    seats "$FOUR"; cmds "$CMD_OPEN"
+    local how want
+    for how in missing fails hangs broken odd; do
+        fresh
+        rm -f -- "$WORK/fake.rc" "$WORK/fake.sleep" "$WORK/scripts/wait_check.py"
+        case "$how" in
+            missing) want="待ちの一覧は読めなかった(道具が無い)。" ;;
+            fails) fake_tool; echo 3 > "$WORK/fake.rc"; row ERR - - - - "ledger"; want="待ちの一覧は読めなかった(終わりの値 3)。" ;;
+            hangs) fake_tool; echo 30 > "$WORK/fake.sleep"; want="待ちの一覧は読めなかった(1 秒で終わらない)。" ;;
+            broken) echo 'def (:' > "$WORK/scripts/wait_check.py"; want="待ちの一覧は読めなかった(終わりの値 1)。" ;;
+            odd) fake_tool; echo "Traceback: something" > "$WORK/fake.rows"; want="待ちの一覧に読めない行が 1 行ある。" ;;
+        esac
+        tick 900 900 BUSYGUARD_IDLESEATS_MIN=1 BUSYGUARD_WAITS_TIMEOUT_SEC=1
+        tick 960 960 BUSYGUARD_IDLESEATS_MIN=1 BUSYGUARD_WAITS_TIMEOUT_SEC=1
+        echo "how=$how msgs=$(msgs)"
+        [ "$(msgs)" -eq 1 ]
+        run last_content
+        echo "$output"
+        [[ "$output" == *"4 席"* ]]
+        [[ "$output" == *"この通知を既読(read: true)にしてから手番を終えよ。"* ]]
+        [[ "$output" == *"$want"* ]]
+    done
+}
+
+@test "IW-5: every command waits and a wait is over: one letter to karo, looked at once in 10 minutes, never twice" {
+    seats ""; cmds "$ALL_WAIT"; fake_tool
+    row DONE cmd_900 result all cmd_700
+    row WAIT cmd_901 lord all lr_9
+    tick 0 540
+    [ "$(calls)" -eq 1 ]
+    [ "$(waits_msgs)" -eq 1 ]
+    tick 600 7200
+    [ "$(calls)" -eq 13 ]
+    [ "$(waits_msgs)" -eq 1 ]
+    [ "$(msgs)" -eq 0 ]
+    grep -q "from: inbox_watcher" "$WORK/queue/inbox/karo.yaml"
+    grep -q "type: info" "$WORK/queue/inbox/karo.yaml"
+    grep -q "task_id: waits_cmd_900" "$WORK/queue/inbox/karo.yaml"
+    run waits_content
+    echo "$output"
+    [[ "$output" == *"DONE cmd_900(why=result・part=all・for=cmd_700)"* ]]
+    [[ "$output" == *"WAIT cmd_901("* ]]
+    [ "$(grep -c inbox_watcher "$WORK/queue/inbox/shogun.yaml" || true)" -eq 0 ]
+    [ ! -s "$WORK/notify.out" ]
+}
+
+@test "IW-5b: correct waits ring nothing, and nothing is looked at with no waiting command or with the flag off" {
+    seats "$FOUR"; cmds "$ALL_WAIT"; fake_tool
+    row WAIT cmd_900 result all cmd_700
+    tick 0 3600
+    [ "$(calls)" -gt 0 ]
+    [ "$(waits_msgs)" -eq 0 ]
+    [ "$(msgs)" -eq 0 ]
+    rm -f -- "$WORK/calls"
+    row BAD cmd_901 - all ""
+    fresh; cmds "cmd_900=done"
+    tick 0 3600
+    [ "$(calls)" -eq 0 ]
+    fresh; cmds "$ALL_WAIT"; set_flag off
+    tick 0 3600
+    [ "$(calls)" -eq 0 ]
+    [ "$(waits_msgs)" -eq 0 ]
+    fresh; set_flag observe
+    tick 0 3600
+    [ "$(waits_msgs)" -eq 0 ]
+    logged "observe agent=karo waits new=1"
+}
+
+@test "IW-5c: a new line rings again; a line that goes does not; one that went and came back does" {
+    seats ""; cmds "$ALL_WAIT"; fake_tool
+    row BAD cmd_900 - all ""
+    tick 0 0
+    [ "$(waits_msgs)" -eq 1 ]
+    row DONE cmd_901 lord all lr_9
+    tick 600 600
+    [ "$(waits_msgs)" -eq 2 ]
+    : > "$WORK/fake.rows"; row DONE cmd_901 lord all lr_9 "another note"
+    tick 1200 1200
+    [ "$(waits_msgs)" -eq 2 ]
+    row BAD cmd_900 - all ""
+    tick 1800 1800
+    [ "$(waits_msgs)" -eq 3 ]
+}
+
+@test "IW-5f: a line that done.sh has already sent (logs/wait_check/sent.tsv) is not sent again; a new one is" {
+    seats ""; cmds "$ALL_WAIT"; fake_tool
+    row DONE cmd_900 result all cmd_700 "a note that may change"
+    row BAD cmd_901 - - "" "no waits"
+    mkdir -p "$WORK/logs/wait_check"
+    printf 'DONE\tcmd_900\tresult\tall\tcmd_700\nBAD\tcmd_901\t-\t-\t\tno waits\n' > "$WORK/logs/wait_check/sent.tsv"
+    cp "$WORK/logs/wait_check/sent.tsv" "$WORK/sent.before"
+    tick 0 1200
+    [ "$(waits_msgs)" -eq 0 ]
+    row DONE cmd_901 lord all lr_9
+    tick 1800 1800
+    [ "$(waits_msgs)" -eq 1 ]
+    run waits_content
+    echo "$output"
+    [[ "$output" == *"DONE cmd_901("* ]]
+    cmp "$WORK/sent.before" "$WORK/logs/wait_check/sent.tsv"
+}
+
+@test "IW-5d: a letter that could not be written is tried again at the next look" {
+    seats ""; cmds "$ALL_WAIT"; fake_tool
+    row DONE cmd_900 result all cmd_700
+    mv "$WORK/scripts/inbox_write.sh" "$WORK/scripts/inbox_write.real"
+    echo 'exit 1' > "$WORK/scripts/inbox_write.sh"
+    tick 0 0
+    [ "$(waits_msgs)" -eq 0 ]
+    logged "notify-FAIL agent=karo waits"
+    mv "$WORK/scripts/inbox_write.real" "$WORK/scripts/inbox_write.sh"
+    tick 60 540
+    [ "$(waits_msgs)" -eq 0 ]
+    tick 600 600
+    [ "$(waits_msgs)" -eq 1 ]
+}
+
+@test "IW-5e: a tool that cannot be read while every command waits: a log line, no letter, the watcher goes on" {
+    seats ""; cmds "$ALL_WAIT"
+    tick 0 1200
+    [ "$(waits_msgs)" -eq 0 ]
+    logged "waits-unread agent=karo"
+}
+
+@test "IW-6: at night the rows are held one by one and go out after the window, once" {
+    # BASE is 17:00; 03:00 is inside the quiet window, 06:00 ends it
+    local night=36000 morning=46800
+    seats ""; cmds "$ALL_WAIT"; fake_tool
+    printf '  night_quiet: on\n' >> "$WORK/config/settings.yaml"
+    printf '1 0 0\n' > "$WORK/wsl-state.txt"
+    touch -d "@$((BASE + 90000))" "$WORK/wsl-state.txt"
+    row BAD cmd_900 - all ""
+    row DONE cmd_901 lord all lr_9
+    local -a env_=(NIGHT_QUIET_STATE_FILE="$WORK/wsl-state.txt" NIGHT_QUIET_ROOT_GB=10)
+    tick "$night" "$((night + 1800))" "${env_[@]}"
+    [ "$(waits_msgs)" -eq 0 ]
+    [ "$(grep -c $'\twaits\t' "$WORK/logs/night_quiet/held.tsv")" -eq 2 ]
+    tick "$morning" "$((morning + 1800))" "${env_[@]}"
+    [ "$(waits_msgs)" -eq 0 ]
+    [ "$(grep -c 'task_id: nightquiet' "$WORK/queue/inbox/karo.yaml")" -eq 1 ]
+    run "$ROOT/.venv/bin/python3" -c "
+import sys, yaml
+print(yaml.safe_load(open(sys.argv[1], encoding='utf-8'))['messages'][-1]['content'])
+" "$WORK/queue/inbox/karo.yaml"
+    echo "$output"
+    [[ "$output" == *"BAD cmd_900"* ]]
+    [[ "$output" == *"DONE cmd_901"* ]]
+}
+
+@test "IW-6b: the idle-seats notice held at night carries the waits too" {
+    local night=36000
+    seats "$FOUR"; cmds "$CMD_OPEN"; fake_tool
+    printf '  night_quiet: on\n' >> "$WORK/config/settings.yaml"
+    printf '1 0 0\n' > "$WORK/wsl-state.txt"
+    touch -d "@$((BASE + 90000))" "$WORK/wsl-state.txt"
+    row DONE cmd_901 lord all lr_9
+    tick "$night" "$((night + 1800))" NIGHT_QUIET_STATE_FILE="$WORK/wsl-state.txt" NIGHT_QUIET_ROOT_GB=10
+    [ "$(msgs)" -eq 0 ]
+    [ "$(calls)" -eq 1 ]
+    grep $'\tidleseats\t' "$WORK/logs/night_quiet/held.tsv" | grep -q 'DONE cmd_901'
+}

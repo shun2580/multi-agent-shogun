@@ -383,6 +383,9 @@ BUSYGUARD_IDLESEATS_REPEAT_MIN=$(_bg_posint "${BUSYGUARD_IDLESEATS_REPEAT_MIN:-$
 BUSYGUARD_IDLESEATS_UNKNOWN_MIN=$(_bg_posint "${BUSYGUARD_IDLESEATS_UNKNOWN_MIN:-}" 10)
 BUSYGUARD_IDLESEATS_AGENTS=${BUSYGUARD_IDLESEATS_AGENTS:-"ashigaru1 ashigaru2 ashigaru3 ashigaru4 ashigaru5 ashigaru6 ashigaru7"}
 IDLESEATS_ACK_MAX_SEC=10800   # an acknowledgement silences for three hours at most
+# Waiting commands (scripts/wait_check.py, cmd_550). Not settings: env only (for tests).
+BUSYGUARD_WAITS_CHECK_SEC=$(_bg_posint "${BUSYGUARD_WAITS_CHECK_SEC:-}" 600)       # every command waits: at most one look in this time
+BUSYGUARD_WAITS_TIMEOUT_SEC=$(_bg_posint "${BUSYGUARD_WAITS_TIMEOUT_SEC:-}" 10)    # the tool is cut after this
 # ─── Silence notify config (cmd_410 P1) ───
 # 陣が待ちに入ったまま殿へ何も上がらぬ時、殿へ 1 通知らせる(_ai_silence_notify。_ai_tick の not_karo の return の直後から呼ばれる)。
 # 旗: config/settings.yaml の features.silence_notify_enabled(off|on・既定 off。節も鍵も無ければ off=一切入らぬ)。
@@ -2799,6 +2802,8 @@ BG_LR_NTFY_ATTEMPT=0
 #   si_recheck=数え直しの合図を最後に打った epoch / si_notified=殿へ最後に ntfy した epoch / si_ep_first=知らせた止まりの始め /
 #   si_attempt=ntfy 失敗の最後の試み。将軍の state だけが持つ(0 の鍵・空は 1 行も書かぬ)
 declare -A BG_SI_SEEN=()
+# cmd_550: 全部の cmd が待ちの時に知らせ済みの BAD・DONE の行(cksum → 知らせた epoch)。状態ファイルの wt_sent_<cksum> 行
+declare -A BG_WT_SENT=()
 BG_SI_RECHECK=0; BG_SI_NOTIFIED=0; BG_SI_EP_FIRST=0; BG_SI_ATTEMPT=0
 
 # ─── cmd_449 直し1: 止まりをまたいだ数え直し(A1 無音・A2 将軍の未読 30 分・A3 lord_reports 30 分・A4 保留 15 分) ───
@@ -2918,6 +2923,8 @@ _bg_load() {
             is_ack_sig) BG_IS_ACK_SIG=$v ;;
             is_ack_log) BG_IS_ACK_LOG=$v ;;
             is_state) BG_IS_STATE=$v ;;
+            wt_at) BG_WT_AT=$v ;;
+            wt_sent_*) if [[ "${k#wt_sent_}" =~ ^[0-9]+$ ]]; then BG_WT_SENT[${k#wt_sent_}]=$v; fi ;;
             unread_karo) BG_UNREAD_KARO=$v ;;
             unread_karo_attempt) BG_UNREAD_KARO_ATTEMPT=$v ;;
             lr_ntfy_attempt) BG_LR_NTFY_ATTEMPT=$v ;;
@@ -2997,6 +3004,9 @@ _bg_save() {
         if [ "${BG_IS_ACK_SIG:-0}" != 0 ]; then echo "is_ack_sig=$BG_IS_ACK_SIG"; fi
         if [ "${BG_IS_ACK_LOG:-0}" != 0 ]; then echo "is_ack_log=$BG_IS_ACK_LOG"; fi
         if [ "${BG_IS_STATE:-0}" != 0 ]; then echo "is_state=$BG_IS_STATE"; fi
+        if [ "${BG_WT_AT:-0}" != 0 ]; then echo "wt_at=$BG_WT_AT"; fi
+        local _wt_key
+        for _wt_key in "${!BG_WT_SENT[@]}"; do echo "wt_sent_${_wt_key}=${BG_WT_SENT[$_wt_key]}"; done
         echo "unread_karo=$BG_UNREAD_KARO"
         echo "unread_karo_attempt=$BG_UNREAD_KARO_ATTEMPT"
         # cmd_274: 殿への報告(lord_reports)の合図済み・ntfy 済みの id(将軍の state だけが持つ。空なら1行も出さぬ)
@@ -4349,6 +4359,7 @@ _is_state_zero() {
     BG_IS_SINCE=0; BG_IS_SENT=0; BG_IS_ATTEMPT=0
     BG_IS_UNK_SINCE=0; BG_IS_UNK_SENT=0; BG_IS_UNK_ATTEMPT=0
     BG_IS_ACK_TS=0; BG_IS_ACK_SIG=0; BG_IS_ACK_LOG=0; BG_IS_STATE=0
+    BG_WT_AT=0; BG_WT_SENT=()
 }
 
 # _is_reset_run — the watcher was away: every clock starts again (the acknowledgement stays)
@@ -4540,6 +4551,149 @@ _is_unknown_notice() {
     return 0
 }
 
+# ── Waiting commands (cmd_550) ──
+# scripts/wait_check.py reads the ledger and prints one wait per line, six tab separated fields:
+# kind (BAD / DONE / WAIT / ERR), number, why, part, for, note. The watcher only reads and shows them.
+# A tool that is missing, fails or does not end in time changes nothing else: the notice gets one line saying so.
+
+# _is_waits_run — WT_ROWS = what the tool printed, WT_ERR = why it could not be read (empty = read)
+_is_waits_run() {
+    local tool="${SCRIPT_DIR}/scripts/wait_check.py" rc=0
+    WT_ROWS=""; WT_ERR=""
+    if [ ! -f "$tool" ]; then WT_ERR="道具が無い"; return 0; fi
+    WT_ROWS=$(timeout "$BUSYGUARD_WAITS_TIMEOUT_SEC" "$SCRIPT_DIR/.venv/bin/python3" "$tool" 2>/dev/null) || rc=$?
+    case "$rc" in
+        0) ;;
+        124) WT_ERR="${BUSYGUARD_WAITS_TIMEOUT_SEC} 秒で終わらない" ;;
+        *) WT_ERR="終わりの値 ${rc}" ;;
+    esac
+    [ -z "$WT_ERR" ] || WT_ROWS=""
+    return 0
+}
+
+# _is_waits_format <rows> <active cmd ids> [bare] — the rows as notice lines, each with a newline in front:
+# every BAD, every DONE, at most five WAIT and the number of the rest. With active ids, one more line names the
+# open commands that no seat holds a task for and that have no wait written. bare = the rows only, no header.
+_is_waits_format() {
+    printf '%s\n' "$1" | "$SCRIPT_DIR/.venv/bin/python3" -c "
+import glob, os, sys, yaml
+root, active, bare = sys.argv[1], sys.argv[2].split(), sys.argv[3] == 'bare'
+rows = {'BAD': [], 'DONE': [], 'WAIT': []}
+waiting, odd = set(), 0
+for line in sys.stdin.read().split('\\n'):
+    if not line.strip():
+        continue
+    f = line.split('\\t')
+    if f[0] not in rows or len(f) < 5:
+        odd += 1
+        continue
+    rows[f[0]].append(f + [''] * (6 - len(f)))
+    waiting.add(f[1])
+
+def cut(s):
+    s = ' '.join(s.split())
+    return s if len(s) <= 80 else s[:80] + '…'
+
+def show(f):
+    kind, num, why, part, on, note = f[:6]
+    text = '%s %s(why=%s・part=%s・for=%s)' % (kind, cut(num), cut(why), cut(part), cut(on))
+    return text + (' ' + cut(note) if note.strip() else '')
+
+out = [show(f) for f in rows['BAD'] + rows['DONE'] + rows['WAIT'][:5]]
+if len(rows['WAIT']) > 5:
+    out.append('WAIT ほか %d 件' % (len(rows['WAIT']) - 5))
+if out and not bare:
+    out.insert(0, '待ちの一覧(BAD %d・DONE %d・WAIT %d):' % tuple(len(rows[k]) for k in ('BAD', 'DONE', 'WAIT')))
+if active:
+    loader = getattr(yaml, 'CSafeLoader', yaml.SafeLoader)
+    held = set()
+    for p in glob.glob(os.path.join(root, 'queue/tasks/*.yaml')):
+        try:
+            with open(p, encoding='utf-8') as fh:
+                t = yaml.load(fh, Loader=loader)['task']
+            if str(t.get('status') or '') in ('assigned', 'in_progress') or str(t.get('task_id')) in waiting:
+                held.add(str(t.get('parent_cmd')))
+        except Exception:
+            pass
+    lost = [c for c in active if c not in held and c not in waiting]
+    if lost:
+        out.append('任も待ちの欄も無い: ' + '・'.join(lost))
+if odd:
+    out.append('待ちの一覧に読めない行が %d 行ある。' % odd)
+print(''.join(chr(10) + x for x in out))
+" "$SCRIPT_DIR" "$2" "${3:-}" 2>/dev/null || printf '\n待ちの一覧は読めなかった(整形の失敗)。'
+}
+
+# _is_waits_block — the waits for the idle-seats notice (starts with a newline; empty when there is nothing to say)
+_is_waits_block() {
+    _is_waits_run
+    if [ -n "$WT_ERR" ]; then printf '\n待ちの一覧は読めなかった(%s)。' "$WT_ERR"; return 0; fi
+    _is_waits_format "$WT_ROWS" "$AI_CMDS_ACTIVE"
+}
+
+# _is_waits_alone <now> <mode> — no command is open for work and some wait. Nobody finishes a task then, so
+# done.sh is not called: the watcher looks itself, at most once in BUSYGUARD_WAITS_CHECK_SEC, and sends one
+# message for BAD or DONE lines that it has not sent yet. A line that is gone is forgotten.
+# done.sh sends the same waits and writes them down in logs/wait_check/sent.tsv (kind, number, why, part, for,
+# and for BAD the note, tab separated). A line written there is not sent a second time. Read only.
+_is_waits_alone() {
+    local now="$1" mode="$2" due row key primary body done_key
+    local done_record="${SCRIPT_DIR}/logs/wait_check/sent.tsv"
+    local -a rows=() keys=()
+    local -A seen=()
+    [ -n "$AI_CMDS_BLOCKED" ] || return 0
+    [ "$BG_WT_AT" -eq 0 ] || [ "$((now - BG_WT_AT))" -ge "$BUSYGUARD_WAITS_CHECK_SEC" ] || return 0
+    BG_WT_AT=$now
+    _is_waits_run
+    if [ -n "$WT_ERR" ]; then
+        echo "[$(date)] [IDLE-SEATS] waits-unread agent=$AGENT_ID every command waits and the waits cannot be read: $WT_ERR" >&2
+        return 0
+    fi
+    due=$(printf '%s\n' "$WT_ROWS" | awk -F'\t' '$1 == "BAD" || $1 == "DONE"')
+    while IFS= read -r row; do
+        [ -n "$row" ] || continue
+        key=$(printf '%s' "$row" | cut -f1-5 | cksum | cut -d' ' -f1)
+        seen[$key]=1
+        [ -z "${BG_WT_SENT[$key]:-}" ] || continue
+        case "$row" in
+            BAD*) done_key=$(printf '%s' "$row" | cut -f1-6) ;;
+            *) done_key=$(printf '%s' "$row" | cut -f1-5) ;;
+        esac
+        if [ -f "$done_record" ] && grep -Fxq -- "$done_key" "$done_record"; then continue; fi
+        rows+=("$row"); keys+=("$key")
+    done <<< "$due"
+    for key in "${!BG_WT_SENT[@]}"; do
+        [ -n "${seen[$key]:-}" ] || unset "BG_WT_SENT[$key]"
+    done
+    [ "${#keys[@]}" -gt 0 ] || return 0
+
+    if [ "$mode" = "observe" ]; then
+        echo "[$(date)] [IDLE-SEATS] observe agent=$AGENT_ID waits new=${#keys[@]} — flag is observe: log only, nothing sent" >&2
+        for key in "${keys[@]}"; do BG_WT_SENT[$key]=$now; done
+        return 0
+    fi
+    if _nq_active "$now"; then
+        # one held line for each row: the summary cuts a long line, a row is not lost in it
+        local i
+        for i in "${!keys[@]}"; do
+            night_quiet_hold "$SCRIPT_DIR" "$now" waits "開いた cmd は全部が待ち。$(_is_waits_format "${rows[$i]}" "" bare)" || continue
+            BG_WT_SENT[${keys[$i]}]=$now
+            echo "[$(date)] [NIGHT-QUIET] held waits key=${keys[$i]}" >&2
+        done
+        return 0
+    fi
+    primary=${AI_CMDS_BLOCKED%% *}
+    body="開いた cmd は全部が待ちで、終わった待ちか欄の無い待ちがある。DONE は待ちを解いて配り、BAD は waits を直せ。この通知を既読(read: true)にしてから手番を終えよ。$(_is_waits_format "$WT_ROWS" "")"
+    if timeout 20 bash "${SCRIPT_DIR}/scripts/inbox_write.sh" "$AGENT_ID" "$body" info inbox_watcher \
+        --cmd_id="$primary" --task_id="waits_${primary}" >/dev/null 2>&1; then
+        for key in "${keys[@]}"; do BG_WT_SENT[$key]=$now; done
+        echo "[$(date)] [IDLE-SEATS] notify(waits) agent=$AGENT_ID new=${#keys[@]} cmds=$(_ai_ids_disp "$AI_CMDS_BLOCKED")" >&2
+    else
+        echo "[$(date)] [IDLE-SEATS] notify-FAIL agent=$AGENT_ID waits — inbox_write.sh failed; next look in ${BUSYGUARD_WAITS_CHECK_SEC}s" >&2
+    fi
+    return 0
+}
+
 # _is_tick <いま(epoch秒)> — once per cycle from busy_guard_tick, after _ai_tick
 _is_tick() {
     local now="$1" mode a count=0 unknown=0 names="" ids="" disp sig mins primary what="" body review
@@ -4577,6 +4731,7 @@ _is_tick() {
     fi
 
     if [ -z "$ids" ]; then
+        _is_waits_alone "$now" "$mode" || true
         BG_IS_SINCE=0; BG_IS_SENT=0; BG_IS_ATTEMPT=0
         _is_log_state "no_open_cmd" "skip agent=$AGENT_ID reason=seats_no_open_cmd"
         return 0
@@ -4622,14 +4777,14 @@ _is_tick() {
 
     review=$(_is_review_line "$now")
     if [ "$mode" = "observe" ]; then
-        echo "[$(date)] [IDLE-SEATS] observe agent=$AGENT_ID idle=$count seats=$names for=${mins}m cmds=$disp ${review} — flag is observe: log only, nothing sent" >&2
+        echo "[$(date)] [IDLE-SEATS] observe agent=$AGENT_ID idle=$count seats=$names for=${mins}m cmds=$disp ${review} — flag is observe: log only, nothing sent$(_is_waits_block)" >&2
         BG_IS_SENT=$now
         return 0
     fi
     if _nq_active "$now"; then
         # one line for one stretch and set of commands
         if [ "$BG_NQ_IS" != "$BG_IS_SINCE:$sig" ] \
-           && night_quiet_hold "$SCRIPT_DIR" "$now" idleseats "足軽の空き: ${count} 席(${names})が ${mins} 分、任を持っていない。開いた cmd: ${disp}。"; then
+           && night_quiet_hold "$SCRIPT_DIR" "$now" idleseats "足軽の空き: ${count} 席(${names})が ${mins} 分、任を持っていない。開いた cmd: ${disp}。$(_is_waits_block)"; then
             BG_NQ_IS="$BG_IS_SINCE:$sig"
             echo "[$(date)] [NIGHT-QUIET] held idle-seats idle=$count seats=$names for=${mins}m" >&2
         fi
@@ -4637,7 +4792,7 @@ _is_tick() {
     fi
     BG_IS_ATTEMPT=$now
     primary=${ids%% *}
-    body="足軽の空き: ${count} 席(${names})が ${mins} 分、任を持っていない。開いた cmd: ${disp}。${review}配れる仕事を配るか、bash scripts/idle_seats_ack.sh で配れない訳と次に配れる刻(HH:MM)を記せ。この通知を既読(read: true)にしてから手番を終えよ。"
+    body="足軽の空き: ${count} 席(${names})が ${mins} 分、任を持っていない。開いた cmd: ${disp}。${review}配れる仕事を配るか、bash scripts/idle_seats_ack.sh で配れない訳と次に配れる刻(HH:MM)を記せ。この通知を既読(read: true)にしてから手番を終えよ。$(_is_waits_block)"
     if _is_send "$primary" "$body"; then
         BG_IS_SENT=$now; BG_IS_ATTEMPT=0
         echo "[$(date)] [IDLE-SEATS] notify agent=$AGENT_ID idle=$count seats=$names for=${mins}m cmds=$disp" >&2
