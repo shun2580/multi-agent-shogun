@@ -461,6 +461,7 @@ Don't save: temporary task details (use YAML), file contents (just read them), i
   次のいずれかに該当する cmd は `false` にしない（無音化禁止）:
   (a) 殿への応答・成果物自体が回答となる cmd　(b) 裁定案件（経路を問わない）　(c) 緊急・実害が現に進行中の事象。
 - 時間ゲートを cmd の工程に置かない（「N tick 待って判定」を書かない）。観測待ちが要るなら、観測する足軽を dispatch して待たせる（in-flight に載る）か、殿が後日確認する。
+- cmd の「先とし」「その後に」は優先の順。待たせる時は訳を 4 つ(`result`・`file`・`lord`・`outside`)から選んで書く。正は `instructions/karo.md` の Local additions 11(cmd_550)。
 - 家老に直下命の subtask（task YAML）を持たせない。分解と割当が家老の仕事で、実作業は足軽へ。
 - **`resolves_alerts:` は廃した（cmd_420）。cmd に書かぬ。** 🚨の開き閉じは台帳（`queue/lord_reports.yaml` の `decision` の `answered_at`）が決める。id を名指した殿の文は script が閉じ、閉じなんだ件は `answered` で閉じる（将軍は上の「殿への報告 (lord_reports)」、家老は `instructions/karo.md` の Local additions 14項）。
 - **cmd には `close_when:`(何が済めば閉じるか 1 行)を書く**。将軍が書けぬ時は、家老が cmd を受けた時に足す(`instructions/karo.md` の Local additions 28項)。同じ物に関わる別の cmd が既にあるなら、持ち主を 1 つに定め、`close_when:` はその cmd の終わりに依らせる。

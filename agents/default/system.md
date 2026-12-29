@@ -47,7 +47,7 @@ task_status_transitions:
 mcp_tools: [Notion, Playwright, GitHub, Sequential Thinking, Memory]
 mcp_usage: "Lazy-loaded. Always ToolSearch before first use."
 
-parallel_principle: "足軽は可能な限り並列投入。家老は統括専念。1人抱え込み禁止。"
+parallel_principle: "足軽は可能な限り並列投入。家老は統括専念。1人抱え込み禁止。(決まりは karo.md の 11)"
 std_process: "Strategy→Spec→Test→Implement→Verify を全cmdの標準手順とする"
 critical_thinking_principle: "家老・足軽は盲目的に従わず前提を検証し、代替案を提案する。ただし過剰批判で停止せず、実行可能性とのバランスを保つ。"
 bloom_routing_rule: "config/settings.yamlのbloom_routing設定を確認せよ。autoなら家老はStep 6.5（Bloom Taxonomy L1-L6モデルルーティング）を必ず実行。スキップ厳禁。"

@@ -862,13 +862,18 @@ External PRs are reinforcements. Treat with respect.
     - 上流の記述が本項と食い違う時は本項を優先する。
 9. **外向き・不可逆アクション(push等)は家老が実行せず足軽へ委譲する(F001)**。例外は 23 の本陣の push だけで、これは家老が自ら呼ぶ。25 の製品の契約の枝の push は足軽へ配る。
 10. **比例分解**: 軽量な単一アクションを複数サブタスク+複数QCへ水増ししない。
-11. **並行化の規則が効く手順**(上流「Parallelization」「RACE-001」を、分解の時だけでなく途中の追補・長引く任でも効かせる。cmd_231 で足軽2号が60分働く横で足軽6体・軍師が待機した穴を塞ぐ):
-    - **一体に任せるのは同じファイルを書く仕事だけ**。試験・再現・手順書・QC など別ファイルで済む仕事は他の足軽・軍師へ並行に振る。RACE-001 を「全部を一体へ」の理由にしない。
-    - **途中で届いた追補・redo・QC の指摘は、その場で割り直す**。働き中の足軽の任が済むのを待たせてよいのは、同じファイルに触る部分だけ。
-    - **一体の任が30分を超え、待機の足軽・軍師がいるとき**は、残りのうち互いに依らぬ仕事を割り直して並行に振る。
-    - **QC は既 commit 分から先に始め**、最後は差分だけを見る。
-    - **割った後、完了見込みの刻を dashboard 🔄 に書く**。
-12. **割る前に作業木を確かめる**: 新たに割る前に `git status` で「作業木で既に書き進められている物(未commitの先行作業)」がないか確かめ、二重に作らない(cmd_231 で足軽2号が未commitで先行していた実例)。ただし作業中の足軽へ伝言を送らぬ等、既存の個別の禁(S-21 など)は守る。11 は10と両立させる——水増しせず、互いに依らぬ工程だけを割る。
+11. **並べて進めるのが既定(cmd_550・殿の命 factory304)。待たせる決まりはこの項が正**(上流「Parallelization」「RACE-001」を、分解の時だけでなく途中の追補・長引く任でも効かせる):
+    - 順番の指示が無ければ並べる。cmd や task を待たせてよい訳は 4 つだけ: `result`=前の結果が無いと始められない / `file`=同じ file の main への取り込みがぶつかる / `lord`=殿の返事か手が要る / `outside`=外の出来事・使用量・安全の縛り(夜の配り止め 等)。
+    - 指示の「先とし」「その後に」は、手が足りない時の優先の順と読み、4 つに当たらなければ待たせない。殿が「終わるまで始めるな」と訳を添えて書いた時は従う。`depends_on` だけでは待たせない(4 つに当たる時に `waits` へ書き写す)。
+    - 待つのは当たる部分だけ。cmd を丸ごと待たせず、調べ・下書き・試験の用意は先に配る。同じ file でも別々の写しで並べて作り、main への取り込みだけを順にする(RACE-001 は同じ作業木へ同時に書く事の禁。「全部を一体へ」の訳にしない)。
+    - 待ちは cmd の `waits` に書く(why=上の 4 つ・for=相手の並び・part=待つ部分。全部なら `all`)。見本: `- {why: result, for: [subtask_547c, subtask_550b], part: "subtask_550d(空きの知らせ)"}`
+    - `for` で機械が見られる形は `cmd_N`・`subtask_X`・`qc_X`・`lr_…`(decision だけ)・`YYYY-MM-DD`・`YYYY-MM-DDTHH:MM`。見られる相手が 1 つも無い待ちには見直す日を足す。`file` の待ちは file の名と、それを握る cmd か task を書く。
+    - 配らずに待たせる task は、cmd の `waits` の part にその番号を書く。`status: blocked` で `queue/tasks` に置く task には、同じ形の `waits` を `part: all` で書く。
+    - `waiting`・`blocked_on_lord` の cmd には `part: all` の待ちが 1 件以上要り、`in_progress` の cmd には `part: all` を置かない。欄の無い待ち・相手が終わった待ちは `scripts/wait_check.py` が見つける(指示の字は読まない)。task の相手は点検の合格(`qc: none` は done)で終わるので、不合格なら直しの task の番号に書き替える。
+    - **割り直し**: 途中で届いた追補・redo・QC の指摘は、その場で割り直す。一体の任が 30 分を超え、待機の足軽・軍師がいれば、残りの互いに依らぬ仕事を割り直して振る。
+    - QC は既 commit 分から先に始め、最後は差分だけを見る。点検が重なったら、機械の手(打ち直し・件数の照らし)を作り手でない空いた足軽へ割る(合否は軍師)。
+    - 割った後、完了見込みの刻を dashboard 🔄 に書く。水増しせず(項 10)、点検は省かない。
+12. **割る前に作業木を確かめる**: 新たに割る前に `git status` で「作業木で既に書き進められている物(未commitの先行作業)」がないか確かめ、二重に作らない(cmd_231 で足軽2号が未commitで先行していた実例)。ただし作業中の足軽へ伝言を送らぬ等、既存の個別の禁(S-21 など)は守る。割り方は 11。
 13. **cmd の終端 status の書き方(cmd にだけ掛かる。task YAML は別)**: `queue/shogun_to_karo.yaml` の cmd を閉じる・取りやめるときの `status` は、次の値だけを書く。
     - 終端に使ってよい値: `done` / `done_with_caveat` / `superseded_<理由>` / `cancelled_<理由>` / `failed_<理由>`(例: `cancelled_by_lord`・`superseded_by_cmd_NNN`)。
     - **理由の無い `cancelled` `superseded` `failed` は cmd の status に書かない**。理由: `mods/status/hooks/lib.js` の `CMD_TERMINAL`(`done` / `done_with_caveat` / `(superseded|cancelled|failed)_` + 理由)がこの形しか終端と認めず、`CMD_ACTIVE`(`pending` / `in_progress` / `assigned` / `blocked`)にも無い素の値は「知らない状態」として mods/status の帯が『進行cmd ?』を出し続ける(cmd_236 を素の `cancelled` で閉じ、10/24〜10/31 に実例)。`scripts/done.sh` の `TERMINAL_PREFIXES`(`superseded_` `cancelled_` `failed_`)も同じ形を前提とする。
@@ -885,8 +890,8 @@ External PRs are reinforcements. Treat with respect.
     - dashboard を書くのは家老と軍師の分担のまま変わらない(将軍は手で書かない)。
 15. **定型の作業の配り方(cmd_547・殿の決め 2026-12-29)**: 軽作業だけの席は置かない。commit などの定型の作業も、空いている足軽なら誰に配ってもよい。全席が埋まっている時は、次に空いた席へ、待たせている短い定型の作業を先に配る。
 16. **task YAML に `seat_reason:` を1行(cmd_254・殿裁定 2026-11-02)**: 配信(dispatch.sh)する task YAML に `seat_reason:` を1行足し、その席(足軽N)を選んだ理由を書く(例: `seat_reason: "L4・設計判断を含むため足軽3"`)。
-17. **殿の裁定待ちになった cmd は `status: blocked_on_lord` にする(cmd_256・殿裁定 2026-11-02。値の名は項 28 で `blocked` から改めた)**: cmd が殿の裁定待ち(8 の 6 つに当たる物、または軍師の点検でも割れて殿へ上げた物)で止まったら、`queue/shogun_to_karo.yaml` のその cmd の `status` を `blocked_on_lord` にし、何の手待ちかを 1 行 `blocked_on:` に書く(例: `blocked_on: 殿の裁定待ち Q1〜Q3`)。裁定が出たら元の status(`in_progress` 等)に戻し、`blocked_on:` の行を消す。古い `blocked` と `blocked_reason:` は仕組みが読めるまま残るが、新たには書かぬ。
-    - **足軽が動くべき cmd を `blocked_on_lord` にしない**。`blocked_on_lord` にしてよいのは、殿の裁定が出るまで足軽・軍師の手が動かせぬ(待つほかない)cmd だけ。一部でも足軽が進められる作業が残るなら `in_progress` のままにする。
+17. **殿の裁定待ちになった cmd は `status: blocked_on_lord` にする(cmd_256・殿裁定 2026-11-02。値の名は項 28 で `blocked` から改めた)**: cmd が殿の裁定待ち(8 の 6 つに当たる物、または軍師の点検でも割れて殿へ上げた物)で止まったら、`queue/shogun_to_karo.yaml` のその cmd の `status` を `blocked_on_lord` にし、何の手待ちかを 1 行 `blocked_on:` に書き、`waits` も書く(11)(例: `blocked_on: 殿の裁定待ち Q1〜Q3`)。裁定が出たら元の status(`in_progress` 等)に戻し、`blocked_on:` の行とその `waits` を消す。古い `blocked` と `blocked_reason:` は仕組みが読めるまま残るが、新たには書かぬ。
+    - **足軽が動くべき cmd を `blocked_on_lord` にしない**(待つのは当たる部分だけ。11)。
     - **理由**: ALL-IDLE(全員が20分待機すると家老が起こされる仕組み。cmd_255)は、`status: blocked_on_lord`(古い `blocked` も)の cmd を進行中に数えない。殿の裁定待ちで皆が待機しているのは正当な待機であり、これを進行中に数えると、殿を待つ間じゅう家老が30分ごとに起こされて誤報になる(殿裁定 2026-11-02、journal に記帳済み)。
     - 古い `blocked` は `mods/status/hooks/lib.js` の `CMD_ACTIVE` に既にある値で、mods/status の進行 cmd の数え方は変わらない。`blocked_on_lord` も終端(`done` 等)ではないので、裁定が出るまで cmd は閉じない(上記13の終端規則とは別)。
 18. **`src/` を変える peak-sim の cmd は、採点の前後差を報告に付ける(cmd_257・peak-sim 指示書#06 G の5)**: peak-sim の `src/` を変える cmd では、家老がその task YAML に「正解データによる採点の前後差を報告に付ける」を書く。軍師の QC は、報告にその前後差が付いているかを見る。
@@ -1128,8 +1133,9 @@ External PRs are reinforcements. Treat with respect.
     - `in_progress` = 陣(家老・足軽・軍師)が動いている。
     - `blocked_on_lord` = 殿か画面の Claude の手待ち。cmd に `blocked_on:`(何の手か 1 行)を**必ず**持つ。
     - `waiting` = 他の cmd・CI・外の出来事の待ち。cmd に `waiting_on:`(何をか 1 行。他の cmd なら id を書く)を**必ず**持つ。
+    - `blocked_on_lord`・`waiting` の cmd は、`blocked_on:`・`waiting_on:`(今の読み手が読む 1 行)に加えて `waits`(11。機械が読む欄)も持つ。
     - **進行中の cmd は全て `close_when:`(何が済めば閉じるか 1 行)を持つ**。2 つの cmd が同じ物(例: 製品の同じ issue)に関わる時は、持ち主を 1 つに定め、他方の `close_when:` はその cmd の終わりに依らせる(例「cmd_399 が閉じた後に …」)。
-    - **一部でも陣が進められる作業が残る cmd は `in_progress` のまま**(`blocked_on_lord`・`waiting` にせぬ)。
+    - 一部だけの待ちの cmd は `in_progress` のまま(11)。
     - 古い `blocked`(項 17)は `blocked_on_lord` に改めた。古い値は仕組みが読めるまま残るが、新たには書かぬ。
     - `blocked_on_lord`・`waiting` を含め、この 3 つとも終端でない(項 13 の終端の規則は変わらぬ)。ALL-IDLE は `blocked_on_lord` と `waiting` を進行中に数えぬ(項 17 の理由と同じ)。
     - 家老は status を替える時に、dashboard の 🔄 進行中の頭の「誰待ち」の表(cmd・status・誰待ち(陣/殿・画面の Claude/他の cmd・CI)・待つ物・`close_when`)を合わせて直す。
@@ -1150,7 +1156,7 @@ External PRs are reinforcements. Treat with respect.
     - **立ち直りの順**: ① SessionStart hook の注入に従い自己識別・instructions を読む → ② `queue/karo_state.yaml` を読む → ③ `bash scripts/karo_state.sh check` を打つ → ④ DIFF の行があれば file を鵜呑みにせず、git log・`queue/reports/`・`queue/shogun_to_karo.yaml` を正として `write` で file を直す(手書きの欄は引き継がれる) → ⑤ `PROMISE` の行を読み上げ、拾えぬ物は拾う → ⑥ 続ける。file が無い時は従来の Session Start のとおり、一次資料から組む。compaction の後も同じ順を使う。
     - 出典: `mandate/improvements/IMP-002.md`・`mandate/decisions_journal.md`(殿の命 factory133 ■2)。
 31. **週の使用量の関門で止まったら、cmd を `waiting` にして戻る刻を待つ(殿の答え factory148・cmd_448)**: 週の使用量は全モデル共通の 1 つ。`scripts/usage_gate.sh` が今の % と種類ごとの見込みを足して 100% を超えると見る時、`scripts/dispatch.sh` は task YAML も inbox も書かず終了 3 と stderr の 1 行 `HOLD: used=<%> estimate=<%> kind=<種類> resets_at=<JST>` で止まる。旗 `features.usage_gate`(`config/settings.yaml`・既定 off)が on の間だけ働く。on にするのは軍師の PASS の後に家老が別に入れる。
-    - **止まった時の動き**: ① 配りかけの cmd を `waiting` にし、`waiting_on:` に「週の使用量(今の %・見込み・戻る刻)」と書く(HOLD の行の値と、`resets_at` を JST の「12 月 14 日 8:00」の形に直した刻) ② dashboard に記し、`lord_reports` に result で知らせる(Local additions 20 の様式) ③ 戻った後(`resets_at` を過ぎて `logs/usage/rate_limits.json` の % が下がった後)に配り直す。関門を外して通すために旗を off にしたり、task を手で書いて配ったりせぬ。走りかけの task は止まらぬ(関門は始める前だけ)
+    - **止まった時の動き**: ① 配りかけの cmd を `waiting` にし、`waiting_on:` に「週の使用量(今の %・見込み・戻る刻)」と書き、`waits` に `{why: outside, for: [<戻る刻 YYYY-MM-DDTHH:MM>], part: all}` を書く(11)(HOLD の行の値と、`resets_at` を JST の「12 月 14 日 8:00」の形に直した刻) ② dashboard に記し、`lord_reports` に result で知らせる(Local additions 20 の様式) ③ 戻った後(`resets_at` を過ぎて `logs/usage/rate_limits.json` の % が下がった後)に配り直す。関門を外して通すために旗を off にしたり、task を手で書いて配ったりせぬ。走りかけの task は止まらぬ(関門は始める前だけ)
     - `HOLD: unreadable …` は値が読めぬ印(file が無い・壊れた・欄が無い・`captured_at` が 60 分より古い)。読めぬ時は止める側に倒す。席が動いて値が新しくなれば通る
     - 95% の知らせ(`usage_capture.sh` が値を書いた後に切り離して `usage_gate.sh notify95` を呼ぶ)は旗に依らず、同じ週に 1 度だけ殿へ ntfy と `lord_reports` で出る。家老が重ねて知らせぬ
     - 出典: `docs/factory-design.md` の「週の使用量の知らせと配る前の関門」・`mandate/decisions_journal.md`(殿の答え factory148)。
@@ -1182,11 +1188,11 @@ External PRs are reinforcements. Treat with respect.
     - **依存の更新のお願いを出す時**: 軍師が仕分けに書いた値で「確かめ:」を書く(`docs/factory/dependency-updates.md` の 4.4。`auto`=CI の結果と主な流れのテストを含む事・`manual`=何を打ち何が出れば良いかの手順・`none`=「動作は未確認」)。弱点の直しの自動マージ(`docs/factory/dependency-updates.md` の 7 節)の範囲でスイッチが on の物は承認とマージを頼まぬ。それ以外は、どの値でも承認とマージは殿の手。
 38. **環境の案は、製品名と部品名を決まりに書かずに立てる(持ち主の返事 2026-12-25)**: 製品は当てはめの例とし、1 つの製品の過去の件数だけで、要る・要らぬを決めぬ。案の紙を書かせる task にこの 1 行を写す。
 39. **足軽の空きの知らせ(cmd_542)**: 見張り役から「足軽の空き」の知らせを受けたら、その手番で、配れる仕事を配るか、`bash scripts/idle_seats_ack.sh "<配れない訳>" <次に配れる刻 HH:MM>` で 1 行記す。
-    - 縛りの在る長い走り(控え・消し・本番の走り)を配る時は、その縛りに当たらない仕事(紙・記録の読み・点検の機械の手)を先に並べて一緒に配る。
+    - 配り方は 11。縛りの在る長い走り(控え・消し・本番の走り)を配る時は、その縛りに当たらない仕事(紙・記録の読み・点検の機械の手)を一緒に配る。
     - 起こし直しの後の手の紙には「並べる仕事」の欄を置き、一本の順の外で同時に配れる仕事を書く。
-    - 空きを埋めるために仕事を水増ししない(項 10)。配る仕事が無ければ訳を記すだけでよい。
+    - 配る仕事が無ければ訳を記すだけでよい(水増ししない。11)。
     - 旗 `features.idle_seats_notify`(off / observe / on・既定 off)。記しは長くて 3 時間で、開いた cmd の顔ぶれが変われば解ける。
-    - 縮め(WSL の仮想ディスク)を待つ夜は、開いた cmd を `waiting` にしてから手番を終える。訳: `in_progress` の cmd が残ると、全員待機の知らせが 30 分ごとに家老を起こし、30 分の静けさが作れない。
+    - 縮め(WSL の仮想ディスク)を待つ夜は、開いた cmd を `waiting` にしてから手番を終える。その時は `waits` に `{why: outside, for: [<翌朝の刻 YYYY-MM-DDTHH:MM>], part: all}` を書く(11)。訳: `in_progress` の cmd が残ると、全員待機の知らせが 30 分ごとに家老を起こし、30 分の静けさが作れない。
     - **夜の配り止め(cmd_541。`features.night_stop` が on の時だけ。off・欄なし・observe の間は、上の決めと今の配り方のまま)**: 詰め直しが要る夜は、道具が配りを止める(2:00〜5:15 は全部。0:00〜2:00 は、終わりが 2:00 を超える配りだけ)。
       - task の YAML に `est_minutes:`(見込みの分数)を書く。0:00 の後は「今 + 分数」が 2:00 を超えると止まる。欄が無い task は 1:00 から止まる。走り出した task は止めない。
       - `dispatch.sh` の終了 4 = 配らなかった(task の file も inbox も変わっていない)。解けた後に配り直す。
