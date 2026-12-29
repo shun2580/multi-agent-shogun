@@ -1246,3 +1246,44 @@ EOF2
     [ ! -e "$SCHEDULE_DAILY_STATE/caveat_watch_date" ]
     [ "$(runs)" = 1 ]
 }
+
+# ---- cmd_547: the before and after of a change of a seat ----------------------------------------
+seat_fake() {
+    cat > "$BASE/seat.py" <<EOF2
+import sys
+open("$BASE/seatruns", "a").write(" ".join(sys.argv[1:]) + "\\n")
+try:
+    sys.exit(int(open("$BASE/seat_rc").read()))
+except FileNotFoundError:
+    pass
+EOF2
+    export SCHEDULE_DAILY_SEAT_LOAD="$BASE/seat.py"
+}
+
+@test "cmd_547: seat-load is called as due once a day, at or after the set time" {
+    seat_fake
+    SCHEDULE_DAILY_NOW="2026-12-29 07:29" "$TOOL" --tick
+    [ ! -e "$BASE/seatruns" ]
+    SCHEDULE_DAILY_NOW="2026-12-29 07:30" "$TOOL" --tick
+    SCHEDULE_DAILY_NOW="2026-12-29 09:00" "$TOOL" --tick
+    [ "$(cat "$BASE/seatruns")" = "due" ]
+    SCHEDULE_DAILY_NOW="2026-12-30 09:00" "$TOOL" --tick
+    [ "$(wc -l < "$BASE/seatruns")" -eq 2 ]
+    [ "$(notices)" = 0 ]
+}
+
+@test "cmd_547: a failed seat-load is told once a day and the reader still runs" {
+    seat_fake
+    echo 1 > "$BASE/seat_rc"
+    SCHEDULE_DAILY_NOW="2026-12-29 07:30" "$TOOL" --tick
+    SCHEDULE_DAILY_NOW="2026-12-29 08:00" "$TOOL" --tick
+    [ "$(grep -c '席の前後の比べの紙' "$BASE/notices")" = 1 ]
+    [ "$(runs)" = 1 ]
+}
+
+@test "cmd_547: a seat-load that does not exist is skipped without a stamp" {
+    export SCHEDULE_DAILY_SEAT_LOAD="$BASE/no-such-seat-load"
+    SCHEDULE_DAILY_NOW="2026-12-29 07:30" "$TOOL" --tick
+    [ ! -e "$SCHEDULE_DAILY_STATE/seat_load_date" ]
+    [ "$(runs)" = 1 ]
+}

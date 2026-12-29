@@ -309,6 +309,7 @@ scripts/seo_qc.sh
 !scripts/session_archive.py
 !scripts/job_watch.py
 !scripts/caveat_watch.py
+!scripts/seat_load.py
 !scripts/task_origin_count.py
 !scripts/notice_cap.py
 !scripts/log_pack.py

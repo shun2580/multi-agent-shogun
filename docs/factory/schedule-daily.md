@@ -51,6 +51,18 @@ B を採る理由: sudo 0 で今すぐ動く・陣の型と同じ・追い走り
 
 `schedule-daily` は刻(`SCHEDULE_DAILY_TIME`)以後の最初の周に 1 日 1 度 `scripts/caveat_watch.py` を呼ぶ(印は `caveat_watch_date`)。旗 `features.caveat_review` が `on` の時だけ、週(月曜はじまり)の初めて呼ばれた日に家老の inbox へ 1 通送り、30 日動かない控えの行を閉じる。陣が落ちていた週は、次に起きた日に 1 度だけ出る。控えの形と扱いは `instructions/karo.md` の Local additions 40。走っている待ち手は、起こし直すまで新しい呼びを持たない。
 
+## 席の前後の比べ(cmd_547)
+
+足軽の席のモデルを替えた前後の 7 日を比べる(週の使用量の増えた分・足軽が全員埋まっていた時間)。道具は `scripts/seat_load.py`(記録を読むだけ。数え方は道具の頭の注)。
+
+1. 席が替わった刻を 1 度だけ渡す(家老): `python3 scripts/seat_load.py arm --since 2026-12-29T22:00`。渡し直すのは `--replace`。
+2. `schedule-daily` は刻(`SCHEDULE_DAILY_TIME`)以後の最初の周に 1 日 1 度 `seat_load.py due` を呼ぶ(印は `seat_load_date`)。旗は無い。渡していない間は何もしない。
+3. 渡した刻から 7 日たった後の最初の呼びで、比べの紙 `queue/reports/cmd547_compare.md` を作り、家老の inbox へ 1 通送る。その後は何もしない。陣が落ちていた日は、次に起きた日に出る。
+4. 作れない・読めない時は、家老の inbox へ 1 通(1 日 1 度まで)知らせて、次の日にやり直す。家老の inbox へも送れない時は、待ち手が殿へ 1 日 1 度知らせる。
+5. 状態は `logs/seat_load/`(`armed.json`・`failed`・`lock`)。手で値を見るのは `python3 scripts/seat_load.py --from <刻> --to <刻>`。
+
+待ち手を起こし直す事: `lib/watcher_lifecycle.sh` の起こし方は、待ち手が既に走っていれば何もしない。陣を起こし直すだけでは古い待ち手が残り、新しい呼びは走らない(WSL が起き直した時は新しくなる)。`arm` は、走っている待ち手が今の `schedule-daily` より古い時に注意を 1 行出す。起こし直すには `bash scripts/factory/schedule-daily --stop` の後、待ち手が終わるのを待って(1 分以内)、`bash -c 'source lib/watcher_lifecycle.sh; start_schedule_daily_if_missing "$PWD"'` を本陣の頭で打つ。
+
 ## 起こし方と止め方
 
 ```bash
