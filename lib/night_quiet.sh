@@ -6,7 +6,15 @@
 # inside the window below and reported once, in one message, after it. Messages between seats, stalled or frozen
 # seats, failures and anomalies, and the owner's messages are never held.
 #
+# Nothing is held either when the tool's own records say it stops nothing tonight (stopped recently, grown back
+# given up, ...). That judgment is lib/night_stop.sh's (ns_no_stop), not a second copy here.
+#
 # The window is written here and nowhere else.
+if ! declare -F ns_no_stop > /dev/null; then
+    # shellcheck source=/dev/null
+    . "${BASH_SOURCE[0]%/*}/night_stop.sh" 2> /dev/null || true   # without it: hold as before
+fi
+
 NIGHT_QUIET_FROM="02:00"   # first held minute
 NIGHT_QUIET_TO="06:00"     # first minute that is no longer held
 
@@ -67,6 +75,8 @@ _night_quiet_tenths() { # <file> — its size, or nothing
     echo $(((b * 10 + 536870912) / 1073741824))
 }
 
+_night_quiet_docker_disk() { echo "${NIGHT_QUIET_DOCKER_DISK:-/mnt/c/Users/user/AppData/Local/Docker/wsl/disk/docker_data.vhdx}"; }
+
 # night_quiet_run_possible <now epoch> — 1 only when it is certain that no night run can happen:
 # no state file or an old one (the run never sees a quiet camp), or nothing worth packing
 # (estimate under the line, / already grown back, Docker disk under its limit). Anything unclear: 0.
@@ -77,7 +87,7 @@ night_quiet_run_possible() {
     [ "$((now - mtime))" -le "$NIGHT_QUIET_STATE_MAX_SEC" ] || return 1
     root="${NIGHT_QUIET_ROOT_GB:-$(df -B1 / 2>/dev/null | awk 'NR==2{print int($2/1073741824)}')}"
     if [[ "$root" =~ ^[0-9]+$ ]] && [ "$root" -lt "$NIGHT_QUIET_ROOT_MIN_GB" ]; then return 0; fi
-    docker=$(_night_quiet_tenths "${NIGHT_QUIET_DOCKER_DISK:-/mnt/c/Users/user/AppData/Local/Docker/wsl/disk/docker_data.vhdx}") || docker=0
+    docker=$(_night_quiet_tenths "$(_night_quiet_docker_disk)") || docker=0
     [ "$docker" -le "$((NIGHT_QUIET_DOCKER_LIMIT_GB * 10))" ] || return 0
     line=$(_night_quiet_io head -n 1 -- "$state") || return 1
     read -r used since at target after <<< "$line" || true
@@ -96,12 +106,29 @@ night_quiet_released() {
     [ -e "${NS_DIR:-$1/logs/night_stop}/$day/released" ]
 }
 
+# night_quiet_nothing_stops <repo root> <now epoch> — 0 = it is certain that the tool stops nothing tonight
+night_quiet_nothing_stops() {
+    local kind docker
+    declare -F ns_no_stop > /dev/null || return 1
+    kind=$(ns_no_stop "$1" "$2")
+    case "$kind" in
+        all) return 0 ;;
+        ubuntu)   # the Docker disk over its limit can still stop WSL on its own
+            docker=$(_night_quiet_tenths "$(_night_quiet_docker_disk)") || return 1
+            [ "$docker" -le "$((NIGHT_QUIET_DOCKER_LIMIT_GB * 10))" ] ;;
+        *) return 1 ;;
+    esac
+}
+
+# night_quiet_over <repo root> <now epoch> — 0 = nothing to be quiet for tonight: what was held goes out now
+night_quiet_over() { night_quiet_released "$1" "$2" || night_quiet_nothing_stops "$1" "$2"; }
+
 # night_quiet_active <repo root> <now epoch> — 0 = hold the prompt
 night_quiet_active() {
     [ "$(night_quiet_flag "$1")" = on ] || return 1
     night_quiet_in_window "$2" || return 1
-    ! night_quiet_released "$1" "$2" || return 1
-    night_quiet_run_possible "$2"
+    night_quiet_run_possible "$2" || return 1
+    ! night_quiet_over "$1" "$2"
 }
 
 # night_quiet_file <repo root> — what was held, one line each: <epoch> TAB <kind> TAB <text>

@@ -13,6 +13,9 @@ BASE=$(date -d '2027-01-15 01:00' +%s)
 ALL_AGENTS="karo gunshi ashigaru1 ashigaru2 ashigaru3 ashigaru4 ashigaru5 ashigaru6 ashigaru7"
 
 setup() {
+    # the records of the night tool: none, so a night is never known to stop nothing (the real C: is not read)
+    export NS_TOOL="$BATS_TEST_TMPDIR/no-night-tool/compact-wsl.ps1"
+    unset NS_DIR
     WORK="$BATS_TEST_TMPDIR/w"
     mkdir -p "$WORK"
     export WORK

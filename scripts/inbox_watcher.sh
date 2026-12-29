@@ -3712,7 +3712,7 @@ _nq_flush() {
     f=$(night_quiet_file "$SCRIPT_DIR")
     [ -s "$f" ] || [ -s "$f.sending" ] || return 0
     if [ "$(night_quiet_flag "$SCRIPT_DIR")" = on ] && night_quiet_in_window "$now" \
-       && ! night_quiet_released "$SCRIPT_DIR" "$now"; then return 0; fi
+       && ! night_quiet_over "$SCRIPT_DIR" "$now"; then return 0; fi
     if [ "$BG_NQ_ATTEMPT" -gt 0 ] && [ "$((now - BG_NQ_ATTEMPT))" -lt "$BUSYGUARD_RETRY_SEC" ]; then return 0; fi
     BG_NQ_ATTEMPT=$now
     ( flock -w 5 9 || exit 1

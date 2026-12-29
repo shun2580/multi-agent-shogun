@@ -562,3 +562,15 @@ EOF
     grep -q idleseats "$R/logs/night_quiet/held.tsv"
     [ ! -e "$R/logs/night_stop" ]
 }
+
+@test "T-NF-9: a night that needs no packing (stopped a day ago) stops nothing — the prompts are not held either" {
+    printf 'x\n' > "$W/tool/last-stop.txt"
+    touch -d "@$((BASE - 86400))" "$W/tool/last-stop.txt"
+    other_night_acts
+    other_night
+    [[ "$(cut -f1,4 "$(night_dir)/verdict")" == noneed*too-soon* ]]
+    fact "d210 rc=0"
+    cat "$R/facts"
+    grep -q '^karo_from_watcher [1-9]' "$R/facts"
+    fact "karo_letter 1"
+}

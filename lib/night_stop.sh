@@ -21,6 +21,11 @@
 #   ns_hold_state <root> <now>           prints pre (a need night, 0:00-1:59) | stop (2:00-05:14, not released)
 #                                        | nothing. Judges first. Ignores on/observe.
 #   ns_active <root> <now>               rc 0 = the flag is on and the state is stop (watchers: keep quiet)
+#   ns_no_stop <root> <now>              for lib/night_quiet.sh, whatever the flag says. prints all (tonight the
+#                                        tool certainly stops nothing) | ubuntu (nothing for the Ubuntu disk; the
+#                                        Docker disk alone could still stop WSL) | nothing. Nothing too when
+#                                        tonight's verdict is need, unknown or broken, or the tool or its records
+#                                        cannot be read. Judged from the tool's own records, not from the estimate.
 #   ns_gate <root> <now> <to> <task_id> [est_minutes] [urgent]
 #                                        for dispatch.sh, before anything is written.
 #                                        rc 0 = hand it out. rc 4 = stop (reason on stderr, recorded).
@@ -129,17 +134,66 @@ _ns_const() { # <tool> <name> — the whole number it is set to, or nothing
     LC_ALL=C sed -n "s/^\\\$$2[[:space:]]*=[[:space:]]*\([0-9]\{1,6\}\)[[:space:]]*\(#.*\)\{0,1\}\r\{0,1\}\$/\1/p" "$1" 2>/dev/null | head -n 1
 }
 
+# The judgments below are shared by the verdict (_ns_look) and by ns_no_stop: what the night tool's own records
+# say (compact-wsl.ps1: Get-Decision and the "stopped recently" gate). Days are counted to 3:00, when the tool is
+# started every night.
+# an installed tool that writes no RESULT line could never release the night
+_ns_tool_current() { # <tool>
+    [ -f "$1" ] && [ -r "$1" ] && { grep -Eq '^\$GrowGB[[:space:]]*=' "$1" && grep -q 'RESULT ' "$1"; } 2>/dev/null
+}
+_ns_t3() { # <now> — 3:00 of that day
+    local day
+    day=$(_ns_date "$1" %F) && date -d "$day 03:00" +%s 2>/dev/null
+}
+# <file> <t3> <seconds> — rc 0 = the file was written less than that before t3
+_ns_younger() {
+    local m
+    m=$(_ns_mtime "$1") && [ -n "$m" ] && [ $(($2 - m)) -lt "$3" ]
+}
+# / was left small: grow (the tool grows it) | stopped (given up) | nothing
+_ns_small_root() { # <dir> <RootMinGB> <GrowTries>
+    local root fails
+    root=$(_ns_number "$1/root-wsl.txt")
+    [ -n "$root" ] && [ "$root" -lt "$2" ] || return 0
+    fails=$(_ns_number "$1/grow-fails.txt")
+    if [ "${fails:-0}" -ge "$3" ]; then echo stopped; else echo grow; fi
+}
+# the last compaction gave back too little for an estimate to be trusted yet
+_ns_small_last() { # <dir> <t3> <SmallGainGB> <SmallRetryDays>
+    local text
+    text=$(_ns_line "$1/gain-wsl.txt")
+    [[ "$text" =~ ^-?[0-9]{1,15}$ ]] && _ns_younger "$1/last-wsl.txt" "$2" $(($4 * 86400)) &&
+        awk -v b="$text" -v s="$3" 'BEGIN { exit !(sprintf("%.1f", b / 1073741824) + 0 < s) }'
+}
+_ns_no_stop_read() { # <now> — the words of ns_no_stop
+    local tool dir stop small retry rootmin tries t3 root m
+    tool="${NS_TOOL:-/mnt/c/Program Files/WslCompact/compact-wsl.ps1}"
+    dir="${tool%/*}"
+    _ns_tool_current "$tool" || return 0
+    stop=$(_ns_const "$tool" StopEveryDays); small=$(_ns_const "$tool" SmallGainGB)
+    retry=$(_ns_const "$tool" SmallRetryDays); rootmin=$(_ns_const "$tool" RootMinGB); tries=$(_ns_const "$tool" GrowTries)
+    for m in "$stop" "$small" "$retry" "$rootmin" "$tries"; do [ -n "$m" ] || return 0; done
+    t3=$(_ns_t3 "$1") || return 0
+    root=$(_ns_small_root "$dir" "$rootmin" "$tries")
+    # a / to be grown back is not held back by a recent stop
+    [ "$root" != grow ] || return 0
+    if _ns_younger "$dir/last-stop.txt" "$t3" $((stop * 86400)); then echo all; return 0; fi
+    if [ "$root" = stopped ] || _ns_younger "$dir/last-wsl.txt" "$t3" 86400 ||
+        _ns_small_last "$dir" "$t3" "$small" "$retry"; then
+        echo ubuntu
+    fi
+}
+
 # _ns_look <now> — "<verdict> TAB <why>" from what the night tool itself reads
 _ns_look() {
-    local now="$1" tool dir state disk t3 day
-    local min stop small retry usedmax rootmin tries root fails last m text size gain ok
+    local now="$1" tool dir state disk t3
+    local min stop small retry usedmax rootmin tries root m text size gain ok
     tool="${NS_TOOL:-/mnt/c/Program Files/WslCompact/compact-wsl.ps1}"
     dir="${tool%/*}"
     state="${NS_STATE_FILE:-/mnt/c/WSL/wsl-state.txt}"
     disk="${NS_DISK:-/mnt/c/WSL/Ubuntu/ext4.vhdx}"
     [ -f "$tool" ] && [ -r "$tool" ] || { printf 'unknown\ttool-missing\n'; return 0; }
-    # an installed tool that writes no RESULT line could never release the night
-    { grep -Eq '^\$GrowGB[[:space:]]*=' "$tool" && grep -q 'RESULT ' "$tool"; } 2>/dev/null || { printf 'unknown\ttool-old\n'; return 0; }
+    _ns_tool_current "$tool" || { printf 'unknown\ttool-old\n'; return 0; }
     min=$(_ns_const "$tool" MinReclaimGB); stop=$(_ns_const "$tool" StopEveryDays)
     small=$(_ns_const "$tool" SmallGainGB); retry=$(_ns_const "$tool" SmallRetryDays)
     usedmax=$(_ns_const "$tool" UsedMaxDays); rootmin=$(_ns_const "$tool" RootMinGB); tries=$(_ns_const "$tool" GrowTries)
@@ -148,18 +202,15 @@ _ns_look() {
     done
 
     # a / that was not grown back comes before every other judgment, as in the tool
-    root=$(_ns_number "$dir/root-wsl.txt")
-    if [ -n "$root" ] && [ "$root" -lt "$rootmin" ]; then
-        fails=$(_ns_number "$dir/grow-fails.txt")
-        if [ "${fails:-0}" -ge "$tries" ]; then printf 'noneed\tgrow-stopped\n'; else printf 'need\tgrow-back\n'; fi
-        return 0
-    fi
+    root=$(_ns_small_root "$dir" "$rootmin" "$tries")
+    case "$root" in
+        stopped) printf 'noneed\tgrow-stopped\n'; return 0 ;;
+        grow) printf 'need\tgrow-back\n'; return 0 ;;
+    esac
 
-    day=$(_ns_date "$now" %F) && t3=$(date -d "$day 03:00" +%s 2>/dev/null) || { printf 'unknown\tclock\n'; return 0; }
-    last=$(_ns_mtime "$dir/last-wsl.txt") || last=""
-    if [ -n "$last" ] && [ $((t3 - last)) -lt 86400 ]; then printf 'noneed\tcooldown\n'; return 0; fi
-    m=$(_ns_mtime "$dir/last-stop.txt") || m=""
-    if [ -n "$m" ] && [ $((t3 - m)) -lt $((stop * 86400)) ]; then printf 'noneed\ttoo-soon\n'; return 0; fi
+    t3=$(_ns_t3 "$now") || { printf 'unknown\tclock\n'; return 0; }
+    if _ns_younger "$dir/last-wsl.txt" "$t3" 86400; then printf 'noneed\tcooldown\n'; return 0; fi
+    if _ns_younger "$dir/last-stop.txt" "$t3" $((stop * 86400)); then printf 'noneed\ttoo-soon\n'; return 0; fi
 
     [ -e "$state" ] || { printf 'noneed\tno-estimate\n'; return 0; }
     m=$(_ns_mtime "$state") || { printf 'unknown\tstate-unreadable\n'; return 0; }
@@ -179,11 +230,7 @@ _ns_look() {
         print g, (g + 0 >= m ? 1 : 0) }')
     [ "${ok:-0}" = 1 ] || { printf 'noneed\tbelow-line %s\n' "${gain:-?}"; return 0; }
 
-    text=$(_ns_line "$dir/gain-wsl.txt")
-    if [[ "$text" =~ ^-?[0-9]{1,15}$ ]] && [ -n "$last" ] && [ $((t3 - last)) -lt $((retry * 86400)) ] &&
-        awk -v b="$text" -v s="$small" 'BEGIN { exit !(sprintf("%.1f", b / 1073741824) + 0 < s) }'; then
-        printf 'noneed\tsmall-last\n'; return 0
-    fi
+    if _ns_small_last "$dir" "$t3" "$small" "$retry"; then printf 'noneed\tsmall-last\n'; return 0; fi
     printf 'need\testimate %s\n' "$gain"
 }
 
@@ -226,6 +273,18 @@ ns_judge() {
     fi
     [ -z "$NS_V" ] || echo "$NS_V"
     return 0
+}
+
+ns_no_stop() {
+    local NS_V="" NS_J="" NS_T="" day rc=0
+    day=$(_ns_date "$2" %F) || return 0
+    _ns_verdict "$(_ns_base "$1")/$day" || rc=$?
+    case "$rc" in
+        0) [ "$NS_V" = noneed ] || return 0 ;;
+        1) ;;
+        *) return 0 ;;
+    esac
+    _ns_capped _ns_no_stop_read "$2" || true
 }
 
 # the RESULT lines the night tool wrote on <date> at 2:00 or later
