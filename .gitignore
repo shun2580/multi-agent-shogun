@@ -214,6 +214,7 @@ scripts/seo_qc.sh
 !scripts/finished_copies_fix.py
 !scripts/finished_copies_nohead.py
 !scripts/outcomes.py
+!scripts/qc_wait.py
 !scripts/storage_notice.sh
 !scripts/tmp_clean.py
 !scripts/wsl_state.sh
