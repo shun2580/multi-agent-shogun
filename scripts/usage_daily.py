@@ -5,6 +5,11 @@
   usage_daily.py            旗 features.usage_daily が on で、今日の記録が無ければ測る
   usage_daily.py --force    旗を見ずに測る(手で元の値を取る時)
   usage_daily.py --table    近い 14 日分の使用と仮想ディスクの表を出す(測らない)
+旗 features.growth_notice が on なら、毎日の記録を数日でならした増えも見る(cmd_541・殿の命 factory297):
+近い 3 日の df の使用の増えを記録の刻の差で割り、1 日 0.2GB を超えたら殿へ ntfy、家老の inbox へ 1 通(内訳の紙は
+queue/reports/usage_growth_avg_<日>.md)。3 日に 1 度まで。数え始めは旗を on にして初めて走った日(logs/usage_daily/growth_since と
+logs/usage_growth_since の 2 か所に残し、片方が消えれば戻して家老へ知らせる)。今日の記録が取れない・読めない時は家老へ 1 日 1 通、
+続けて 2 日なら殿へ 1 通。走らなかった時は scripts/job_watch.py の役。
 記録は logs/usage_daily/<日>.tsv。頭の行には Docker の仮想ディスクの大きさ・中の使用(docker system df の
 4 つの字。10 進の単位を byte に直す)・Go の部品 2 か所の量も書く。読めない物は「読めない」と書き、0 にしない。
 知らせの線は scripts/storage_notice.sh がこの記録を読んで判じる。前の記録から df の使用が 10GB(1GB=1024 の 3 乗)以上増えていたら
@@ -24,11 +29,21 @@ import stat
 import subprocess
 import sys
 import time
+import traceback
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import notice_cap  # noqa: E402
 
 GB = 1024 ** 3
 THRESHOLD = 10 * GB
 TOP = 10
 TABLE_DAYS = 14
+# 増えの知らせ(growth_notice)。線は 1 日 0.2GB = 1/GROWTH_PER_DAY GB
+GROWTH_PER_DAY = 5
+GROWTH_WINDOW = 3     # 何日前の記録と比べるか
+GROWTH_AGAIN = 3      # 続いている間、次に知らせるまでの日数
+MISSING_LORD = 2      # 記録の取れない日がこの数だけ続いたら殿へ
 # 中を歩かない置き場(home の直下)。大きさも数えない
 SECRET_DIRS = ('.ssh', '.config', '.gnupg', '.aws', '.azure', '.docker', '.kube')
 # 名が資格情報らしい file は stat もしない
@@ -355,6 +370,191 @@ def send_pending(root, state):
     return rc
 
 
+def read_text(path):
+    """1 行の控え。無い・読めない時は ''。"""
+    try:
+        with open(path, encoding='utf-8', errors='replace') as f:
+            return f.read(200).strip()
+    except OSError:
+        return ''
+
+
+def write_text(path, text):
+    """控えを書く。書けなければ字を出すだけ(知らせは止めない)。"""
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path + '.partial', 'w', encoding='utf-8') as f:
+            f.write(text + '\n')
+        os.replace(path + '.partial', path)
+    except OSError as e:
+        print('usage_daily: 控えを書けない: %s(%s)' % (path, type(e).__name__))
+
+
+def as_date(text):
+    try:
+        return datetime.date.fromisoformat(text)
+    except ValueError:
+        return None
+
+
+def send(root, who, text, mark, kind, today):
+    """who='lord' は ntfy、'karo' は inbox。控え mark が書けない時は、scripts/notice_cap.py の 2 つ目の控えで
+    同じ日の重ねを止める(止めた回は、送れた扱い)。"""
+    day = str(today)
+    if not notice_cap.may(mark, who, kind, day, time.strftime('%H:%M')):
+        return True
+    if who == 'lord':
+        command = ['bash', os.path.join(root, 'scripts', 'ntfy.sh'), text]
+    else:
+        command = ['bash', os.path.join(root, 'scripts', 'inbox_write.sh'), 'karo', text, 'info', 'usage_daily']
+    try:
+        ok = subprocess.run(command, cwd=root, stdin=subprocess.DEVNULL, capture_output=True, timeout=120).returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        ok = False
+    if ok:
+        notice_cap.sent(mark, who, kind, day)
+    else:
+        print('usage_daily: %s へ知らせを送れなかった(次の回に送る)' % ('殿' if who == 'lord' else '家老'))
+    return ok
+
+
+def due(mark, today, again):
+    """前に送れた日から again 日たった(送った事が無い・控えが読めない時も)。"""
+    last = as_date(read_text(mark))
+    return last is None or (today - last).days >= again
+
+
+def since_copies(root, state):
+    """数え始めの日の控え 2 か所。"""
+    return [os.path.join(state, 'growth_since'), os.path.join(root, 'logs', 'usage_growth_since')]
+
+
+def growth_off(root, state):
+    """旗が off の間の走り。数え始めの控えが在れば off と書き、次に on にした日から数え直す。"""
+    for path in since_copies(root, state):
+        if os.path.exists(path) and read_text(path) != 'off':
+            write_text(path, 'off')
+
+
+def growth_since(root, state, today):
+    """数え始めの日。2 か所の片方でも消えた・壊れた時は、残った日(無ければ今日)に戻して家老へ知らせる。"""
+    paths = since_copies(root, state)
+    texts = [read_text(p) for p in paths]
+    note = os.path.join(state, 'growth_since_lost')
+    if 'off' in texts or not any(os.path.exists(p) for p in paths):
+        since = today  # 初めて、か、旗を on にし直した
+    else:
+        good = [d for d in map(as_date, texts) if d and d <= today]
+        since = min(good) if good else today
+        if len(good) < len(paths):
+            write_text(note, '増えの知らせの数え始めの日の控えが消えたか壊れていた。数え始めを %s にして続ける(控えは '
+                             'logs/usage_daily/growth_since と logs/usage_growth_since)' % since)
+    for path, text in zip(paths, texts):
+        if text != str(since):
+            write_text(path, str(since))
+    return since
+
+
+def moment(head):
+    """記録を取った刻。読めなければ None。"""
+    try:
+        return datetime.datetime.combine(head['date'], datetime.time.fromisoformat(head.get('time', '')))
+    except ValueError:
+        return None
+
+
+def top_place(prev, now):
+    grown = {n: row[0] - prev[1].get(n, (0,))[0] for n, row in now[1].items()}
+    name = min(grown, key=lambda n: (-grown[n], n), default=None)
+    if name is None or grown[name] <= 0:
+        return '分かりません(数えられない所の増えです)'
+    return '%s で +%.2fGB' % (clean(name), grown[name] / GB)
+
+
+def growth_missing(root, state, today):
+    """今日の記録が取れない・読めない。家老へ 1 日 1 通、続けて MISSING_LORD 日なら殿へ 1 通。"""
+    path = os.path.join(state, 'growth_missing')
+    fields = read_text(path).split()
+    count, last, told = 0, None, '-'
+    if len(fields) == 3 and fields[0].isdigit():
+        count, last, told = int(fields[0]), as_date(fields[1]), fields[2]
+    if last != today:
+        count += 1
+    ok = True
+    mark = os.path.join(state, 'growth_missing_karo')
+    if due(mark, today, 1):
+        if send(root, 'karo', '使用の記録が今日(%s)は取れないか読めない(続けて %d 日)。増えの知らせを判じられない。'
+                              'logs/schedule_daily/schedule_daily.log を見よ' % (today, count), mark, 'growth_missing', today):
+            write_text(mark, str(today))
+        else:
+            ok = False
+    if count >= MISSING_LORD and told != 'told':
+        if send(root, 'lord', '済んだこと: 容量の記録が %d 日続けて取れていないのを見つけました(増えていても分かりません)。\n'
+                              '頼むこと: いまはありません。陣が直します。\n急ぎ: ありません。' % count, path, 'growth_missing', today):
+            told = 'told'
+        else:
+            ok = False
+    write_text(path, '%d %s %s' % (count, today, told))
+    return ok
+
+
+def growth_over(root, state, today, since, now):
+    """近い GROWTH_WINDOW 日の 1 日あたりの増えが線を超えていれば知らせる。"""
+    edge = today - datetime.timedelta(days=GROWTH_WINDOW)
+    old = [r for r in records(state) if since <= r[0]['date'] <= edge and moment(r[0])]
+    if not old:
+        return True  # 記録がまだ GROWTH_WINDOW 日分たまっていない
+    prev = old[-1]
+    seconds = int((moment(now[0]) - moment(prev[0])).total_seconds())
+    grown = now[0]['used_bytes'] - prev[0]['used_bytes']
+    # grown / (seconds / 86400) > GB / GROWTH_PER_DAY を整数で。ちょうどは超えない
+    if grown * 86400 * GROWTH_PER_DAY <= GB * seconds:
+        return True
+    days = seconds / 86400
+    lord = os.path.join(state, 'growth_sent_lord')
+    karo = os.path.join(state, 'growth_sent_karo')
+    ok = True
+    if due(lord, today, GROWTH_AGAIN):
+        if send(root, 'lord', '済んだこと: 容量が直近 %.1f 日の平均で 1 日 %.2fGB 増えているのを見つけました(知らせの線は 1 日 0.2GB。'
+                              'いちばん増えた置き場: %s)。\n頼むこと: いまはありません。陣が内訳を見ます。\n急ぎ: ありません。'
+                              % (days, grown / days / GB, top_place(prev, now)), lord, 'growth_over', today):
+            write_text(lord, str(today))
+        else:
+            ok = False
+    if due(karo, today, GROWTH_AGAIN):
+        name = 'queue/reports/usage_growth_avg_%s.md' % today
+        try:
+            os.makedirs(os.path.join(root, 'queue', 'reports'), exist_ok=True)
+            with open(os.path.join(root, name), 'w', encoding='utf-8', errors='replace') as f:
+                f.write(paper(prev, now))
+        except OSError:
+            name = '書けなかった(logs/usage_daily/ の %s と %s を比べよ)' % (prev[0]['date'], today)
+        if send(root, 'karo', '使用が %.1f 日の平均で 1 日 %s GB 増えた(線 0.2GB)。置き場ごとの内訳は %s'
+                              % (days, signed(grown / days), name), karo, 'growth_over', today):
+            write_text(karo, str(today))
+        else:
+            ok = False
+    return ok
+
+
+def growth_check(root, state, today):
+    """返り = 送るべき物が全部届いた(か、送る物が無い)。"""
+    since = growth_since(root, state, today)
+    ok = True
+    note = os.path.join(state, 'growth_since_lost')
+    text = read_text(note)
+    if text:
+        if send(root, 'karo', text, note, 'growth_lost', today):
+            write_text(note, '')
+        else:
+            ok = False
+    now = read_record(os.path.join(state, '%s.tsv' % today))
+    if not now or not moment(now[0]):
+        return growth_missing(root, state, today) and ok
+    write_text(os.path.join(state, 'growth_missing'), '0 %s -' % today)
+    return growth_over(root, state, today, since, now) and ok
+
+
 def main(argv):
     here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     p = argparse.ArgumentParser(add_help=True)
@@ -373,11 +573,17 @@ def main(argv):
     if a.table:
         table(state)
         return 0
-    if not a.force and features_flag(a.settings or os.path.join(root, 'config', 'settings.yaml'), 'usage_daily') != 'on':
+    settings = a.settings or os.path.join(root, 'config', 'settings.yaml')
+    measure = a.force or features_flag(settings, 'usage_daily') == 'on'
+    notice = features_flag(settings, 'growth_notice') == 'on'
+    if not notice and os.access(settings, os.R_OK):
+        growth_off(root, state)
+    if not measure and not notice:
         return 0
     today = a.today or datetime.date.today()
     final = os.path.join(state, '%s.tsv' % today)
-    if read_record(final) and not glob.glob(os.path.join(glob.escape(state), '????-??-??.unsent')):
+    unsent = glob.glob(os.path.join(glob.escape(state), '????-??-??.unsent'))
+    if not notice and read_record(final) and not unsent:
         return 0
     os.makedirs(os.path.join(root, '.work'), exist_ok=True)
     os.makedirs(state, exist_ok=True)
@@ -393,15 +599,28 @@ def main(argv):
                 return 3
             time.sleep(5)
     rc = send_pending(root, state)  # 前の回の分。この後の測りが落ちても先に届く
-    if read_record(final):
-        return rc
+    if measure and not read_record(final):
+        try:
+            rc = record_day(root, home, top, a.vhdx, state, today, final)
+        except Exception:
+            if not notice:
+                raise
+            traceback.print_exc()  # 測れない事も下の確かめが知らせる
+            rc = 1
+    if notice and not growth_check(root, state, today):
+        rc = 1
+    return rc
+
+
+def record_day(root, home, top, vhdx_path, state, today, final):
+    """今日の記録を 1 つ書き、前の記録から大きく増えていれば紙と家老への 1 通。返り = 送りの終了コード。"""
     used_before = used_bytes(top)
     started = datetime.datetime.now()
     docker = dict(docker_sizes(), docker_vhdx_bytes=docker_vhdx_bytes())
     go = {key: os.path.join(home, rel) for key, rel in GO_PLACES.items()}
     sizes, unreadable = walk(root, home, top, go)
     try:
-        vhdx = os.stat(a.vhdx).st_size
+        vhdx = os.stat(vhdx_path).st_size
     except OSError:
         vhdx = '-'
     partial = final + '.partial'

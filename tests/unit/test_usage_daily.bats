@@ -10,7 +10,8 @@ setup() {
     HOMEDIR="$TOP/home/u"
     R="$HOMEDIR/projects/fleet"
     mkdir -p "$R/scripts" "$R/config" "$R/.work/cmd901_ashigaru1" "$R/.work/karo" "$HOMEDIR/.cache/go" "$HOMEDIR/.ssh" "$HOMEDIR/.config"
-    cp "$REPO/scripts/usage_daily.py" "$R/scripts/"
+    cp "$REPO/scripts/usage_daily.py" "$REPO/scripts/notice_cap.py" "$R/scripts/"
+    export NOTICE_CAP_SPARE="$BATS_TEST_TMPDIR/spare"
     printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$1|$2|$3|$4" >> "%s/inbox.log"\nexit $(cat "%s/inbox_rc" 2>/dev/null || echo 0)\n' "$R" "$R" >"$R/scripts/inbox_write.sh"
     printf 'features:\n  usage_daily: on\n' >"$R/config/settings.yaml"
     head -c 100000 /dev/zero >"$R/.work/cmd901_ashigaru1/a"
@@ -221,7 +222,7 @@ mark() { echo "$R/logs/usage_daily/$1"; }
 sd() {
     local st="$BATS_TEST_TMPDIR/state"
     mkdir -p "$BATS_TEST_TMPDIR/s"
-    printf 'features:\n' >"$BATS_TEST_TMPDIR/s/settings.yaml"
+    printf "${SD_SETTINGS:-features:\n}" >"$BATS_TEST_TMPDIR/s/settings.yaml"
     printf 'repos: []\n' >"$BATS_TEST_TMPDIR/s/public.yaml"
     env SCHEDULE_DAILY_STATE="$st" SCHEDULE_DAILY_SETTINGS="$BATS_TEST_TMPDIR/s/settings.yaml" \
         SCHEDULE_DAILY_READER=/bin/true SCHEDULE_DAILY_NTFY=/bin/true SCHEDULE_DAILY_WORKTREE_GC=/bin/true \
@@ -442,4 +443,301 @@ stamped() { for _ in $(seq 1 100); do [ "$(cat "$BATS_TEST_TMPDIR/state/work_gc_
     grep -vE '^# (docker|go)_' "$(tsv 2026-01-01)" >"$R/old" && cp "$R/old" "$(tsv 2026-01-01)"
     run gc --table
     printf '%s\n' "$output" | grep -qP '^2026-01-01\t.*\t-\t-\t-$'
+}
+
+# ── features.growth_notice: the averaged growth (cmd_541, factory297) ──
+# The records here are written by hand so that the times, and with them the days between, are exact.
+notice_on() {
+    printf 'features:\n  usage_daily: on\n  growth_notice: on\n' >"$R/config/settings.yaml"
+    printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$1" >>"%s/ntfy.log"\nexit $(cat "%s/ntfy_rc" 2>/dev/null || echo 0)\n' "$R" "$R" >"$R/scripts/ntfy.sh"
+}
+lord() { grep -c '^済んだこと' "$R/ntfy.log" 2>/dev/null || true; }
+karo() { grep -c '^karo|' "$R/inbox.log" 2>/dev/null || true; }
+since() { mkdir -p "$R/logs/usage_daily"; echo "$1" >"$R/logs/usage_daily/growth_since"; echo "$1" >"$R/logs/usage_growth_since"; }
+rec() { # date used_bytes [time] [place bytes]...
+    local d="$1" used="$2" at="${3:-07:30:00}"
+    shift 2; [ $# -eq 0 ] || shift
+    mkdir -p "$R/logs/usage_daily"
+    {
+        printf '# date=%s\n# time=%s\n# used_bytes=%s\n# vhdx_bytes=-\nplace\tbytes\tcmd\tseat\n' "$d" "$at" "$used"
+        while [ $# -ge 2 ]; do printf '%s\t%s\t-\t-\n' "$1" "$2"; shift 2; done
+        printf '# complete=yes\n'
+    } >"$(tsv "$d")"
+}
+look() { gc --today "$1"; } # the record of that day is there: only the judging runs
+M=$((1024 * 1024))
+
+@test "growth notice: off, missing or unknown sends nothing and writes nothing of its own" {
+    notice_on
+    for v in off observe ''; do
+        printf 'features:\n  usage_daily: on\n  growth_notice: %s\n' "$v" >"$R/config/settings.yaml"
+        rec 2026-01-01 $((100 * GB))
+        rec 2026-01-04 $((200 * GB))
+        run look 2026-01-04
+        [ "$status" -eq 0 ]
+        [ ! -e "$R/ntfy.log" ]
+        [ ! -e "$R/inbox.log" ]
+        [ ! -e "$R/logs/usage_growth_since" ]
+    done
+}
+
+@test "growth notice: over the line, one short message to the owner and one to the coordinator with the breakdown" {
+    notice_on
+    since 2026-01-01
+    rec 2026-01-01 $((100 * GB)) 07:30:00 .work/a $((1 * GB)) .work/b $((1 * GB))
+    rec 2026-01-04 $((100 * GB + 900 * M)) 07:30:00 .work/a $((1 * GB + 100 * M)) .work/b $((1 * GB + 700 * M))
+    look 2026-01-04
+    [ "$(lord)" = 1 ]
+    [ "$(wc -l <"$R/ntfy.log")" -eq 3 ]
+    grep -q '^済んだこと: 容量が直近 3.0 日の平均で 1 日 0.29GB 増えているのを見つけました.*いちばん増えた置き場: .work/b で +0.68GB' "$R/ntfy.log"
+    grep -q '^頼むこと: いまはありません' "$R/ntfy.log"
+    grep -q '^急ぎ: ' "$R/ntfy.log"
+    [ "$(karo)" = 1 ]
+    grep -q '^karo|使用が 3.0 日の平均で 1 日 +0.29 GB 増えた.*queue/reports/usage_growth_avg_2026-01-04.md|info|usage_daily$' "$R/inbox.log"
+    grep -q '^| 1 | `.work/b` |' "$R/queue/reports/usage_growth_avg_2026-01-04.md"
+}
+
+@test "growth notice: under the line and shrinking say nothing" {
+    notice_on
+    since 2026-01-01
+    rec 2026-01-01 $((100 * GB))
+    rec 2026-01-04 $((100 * GB + 500 * M))
+    look 2026-01-04
+    rec 2026-01-05 $((50 * GB))
+    look 2026-01-05
+    [ ! -e "$R/ntfy.log" ]
+    [ ! -e "$R/inbox.log" ]
+}
+
+@test "growth notice: exactly 0.2GB a day is not over, one byte more is" {
+    notice_on
+    since 2026-01-01
+    rec 2026-01-01 $((100 * GB))
+    rec 2026-01-06 $((101 * GB))
+    look 2026-01-06
+    [ ! -e "$R/ntfy.log" ]
+    [ ! -e "$R/inbox.log" ]
+    rec 2026-01-06 $((101 * GB + 1))
+    look 2026-01-06
+    [ "$(lord)" = 1 ]
+    [ "$(karo)" = 1 ]
+}
+
+@test "growth notice: missing days are divided by the real days, and by the times of the records" {
+    notice_on
+    since 2026-01-01
+    rec 2026-01-01 $((100 * GB))
+    rec 2026-01-06 $((100 * GB + 900 * M))   # 0.18GB a day over 5 days (0.29 if 3)
+    look 2026-01-06
+    [ ! -e "$R/ntfy.log" ]
+    rec 2026-02-01 $((100 * GB)) 00:00:00
+    rec 2026-02-04 $((100 * GB + 700 * M)) 23:00:00   # 3.96 days: 0.17 (0.23 if 3)
+    since 2026-02-01
+    look 2026-02-04
+    [ ! -e "$R/ntfy.log" ]
+    rec 2026-02-04 $((100 * GB + 900 * M)) 23:00:00
+    look 2026-02-04
+    grep -q '直近 4.0 日の平均で 1 日 0.22GB' "$R/ntfy.log"
+}
+
+@test "growth notice: silent until three days of records, and records before the start day are left out" {
+    notice_on
+    since 2026-01-03
+    rec 2026-01-01 $((10 * GB))     # before the start: a big cleanup or growth must not count
+    rec 2026-01-03 $((100 * GB))
+    rec 2026-01-05 $((110 * GB))
+    look 2026-01-05
+    [ ! -e "$R/ntfy.log" ]
+    rec 2026-01-06 $((100 * GB + 300 * M))
+    look 2026-01-06
+    [ ! -e "$R/ntfy.log" ]
+    rec 2026-01-06 $((100 * GB + 700 * M))
+    look 2026-01-06
+    [ "$(lord)" = 1 ]
+}
+
+@test "growth notice: the start day is the first run with the flag on, and off then on counts again" {
+    notice_on
+    rec 2026-01-01 $((100 * GB))
+    look 2026-01-01
+    [ "$(cat "$R/logs/usage_daily/growth_since")" = 2026-01-01 ]
+    [ "$(cat "$R/logs/usage_growth_since")" = 2026-01-01 ]
+    printf 'features:\n  usage_daily: on\n  growth_notice: off\n' >"$R/config/settings.yaml"
+    look 2026-01-02
+    notice_on
+    rec 2026-01-10 $((200 * GB))
+    look 2026-01-10
+    [ "$(cat "$R/logs/usage_daily/growth_since")" = 2026-01-10 ]
+    [ ! -e "$R/ntfy.log" ]
+    [ ! -e "$R/inbox.log" ]
+}
+
+@test "growth notice: a lost or broken start-day note is put back and the coordinator is told" {
+    notice_on
+    since 2026-01-01
+    rec 2026-01-04 $((100 * GB))
+    mv "$R/logs/usage_daily/growth_since" "$R/gone"
+    look 2026-01-04
+    [ "$(cat "$R/logs/usage_daily/growth_since")" = 2026-01-01 ]
+    [ "$(karo)" = 1 ]
+    grep -q '数え始めの日の控えが消えた' "$R/inbox.log"
+    look 2026-01-04
+    [ "$(karo)" = 1 ]
+    echo broken >"$R/logs/usage_daily/growth_since"
+    echo broken >"$R/logs/usage_growth_since"
+    rec 2026-01-05 $((100 * GB))
+    echo 1 >"$R/inbox_rc"
+    run look 2026-01-05
+    [ "$status" -eq 1 ]
+    echo 0 >"$R/inbox_rc"
+    look 2026-01-05
+    [ "$(cat "$R/logs/usage_daily/growth_since")" = 2026-01-05 ]
+    [ "$(karo)" = 3 ]
+    look 2026-01-05
+    [ "$(karo)" = 3 ]
+}
+
+@test "growth notice: while it goes on, once in 3 days" {
+    notice_on
+    since 2026-01-01
+    for i in 1 2 3 4 5 6 7 8 9 10; do
+        d="$(printf '2026-01-%02d' "$i")"
+        rec "$d" $(( (100 + i) * GB ))
+        look "$d"
+        case "$i" in
+            1|2|3) [ ! -e "$R/ntfy.log" ] ;;
+            4|5|6) [ "$(lord)" = 1 ] && [ "$(karo)" = 1 ] ;;
+            7|8|9) [ "$(lord)" = 2 ] && [ "$(karo)" = 2 ] ;;
+            10) [ "$(lord)" = 3 ] && [ "$(karo)" = 3 ] ;;
+        esac
+    done
+}
+
+@test "growth notice: a message that cannot be sent is sent by the next run, the other one is not repeated" {
+    notice_on
+    since 2026-01-01
+    rec 2026-01-01 $((100 * GB))
+    rec 2026-01-04 $((101 * GB))
+    echo 1 >"$R/ntfy_rc"
+    run look 2026-01-04
+    [ "$status" -eq 1 ]
+    [ ! -e "$R/logs/usage_daily/growth_sent_lord" ]
+    [ "$(karo)" = 1 ]
+    echo 0 >"$R/ntfy_rc"
+    look 2026-01-04
+    [ "$(lord)" = 2 ]   # the failed try and the delivered one
+    look 2026-01-04
+    [ "$(lord)" = 2 ]
+    [ "$(karo)" = 1 ]
+    rec 2026-01-07 $((103 * GB))
+    echo 1 >"$R/inbox_rc"
+    run look 2026-01-07
+    [ "$status" -eq 1 ]
+    [ "$(lord)" = 3 ]
+    echo 0 >"$R/inbox_rc"
+    look 2026-01-07
+    [ "$(lord)" = 3 ]
+    [ "$(karo)" = 3 ]
+    look 2026-01-07
+    [ "$(karo)" = 3 ]
+}
+
+@test "growth notice: marks that cannot be written do not make it repeat on every run" {
+    notice_on
+    since 2026-01-01
+    rec 2026-01-01 $((100 * GB))
+    rec 2026-01-04 $((101 * GB))
+    mkdir -p "$R/queue/reports" "$R/.work"
+    chmod 555 "$R/logs/usage_daily"
+    run look 2026-01-04
+    run look 2026-01-04
+    run look 2026-01-04
+    chmod 755 "$R/logs/usage_daily"
+    [ "$(lord)" = 1 ]
+    [ "$(karo)" = 1 ]
+}
+
+@test "growth notice: no record today is told to the coordinator each day and to the owner on the second day, once" {
+    notice_on
+    printf 'features:\n  usage_daily: off\n  growth_notice: on\n' >"$R/config/settings.yaml"
+    look 2026-01-01
+    [ "$(karo)" = 1 ]
+    [ ! -e "$R/ntfy.log" ]
+    look 2026-01-01
+    [ "$(karo)" = 1 ]
+    [ ! -e "$R/ntfy.log" ]   # two runs of one day are one day
+    look 2026-01-02
+    [ "$(karo)" = 2 ]
+    [ "$(lord)" = 1 ]
+    grep -q '^済んだこと: 容量の記録が 2 日続けて取れていない' "$R/ntfy.log"
+    [ "$(wc -l <"$R/ntfy.log")" -eq 3 ]
+    look 2026-01-03
+    [ "$(karo)" = 3 ]
+    [ "$(lord)" = 1 ]
+    rec 2026-01-04 $((100 * GB))
+    look 2026-01-04
+    [ "$(karo)" = 3 ]
+    look 2026-01-05
+    [ "$(lord)" = 1 ]
+    look 2026-01-06
+    [ "$(lord)" = 2 ]
+}
+
+@test "growth notice: the owner message of the missing record is tried again when it cannot be sent" {
+    notice_on
+    printf 'features:\n  growth_notice: on\n' >"$R/config/settings.yaml"
+    look 2026-01-01
+    echo 1 >"$R/ntfy_rc"
+    run look 2026-01-02
+    [ "$status" -eq 1 ]
+    echo 0 >"$R/ntfy_rc"
+    look 2026-01-02
+    look 2026-01-02
+    [ "$(lord)" = 2 ]
+    [ "$(karo)" = 2 ]
+}
+
+@test "growth notice: a measuring that fails, and a record that cannot be read, are not silent" {
+    notice_on
+    run day 2026-01-01 not-a-number
+    [ "$status" -eq 1 ]
+    [ "$(karo)" = 1 ]
+    grep -q '今日(2026-01-01)は取れないか読めない' "$R/inbox.log"
+    printf 'features:\n  growth_notice: on\n' >"$R/config/settings.yaml"
+    rec 2026-01-02 $((100 * GB))
+    sed -i '/^# complete=yes$/d' "$(tsv 2026-01-02)"
+    look 2026-01-02
+    [ "$(karo)" = 2 ]
+    [ "$(lord)" = 1 ]
+    rec 2026-01-03 $((100 * GB)) 'no-time'
+    look 2026-01-03
+    [ "$(karo)" = 3 ]
+}
+
+@test "growth notice: the whole daily run with a made-up clock delivers exactly one message to the owner" {
+    notice_on
+    printf 'import os, runpy, sys\nsys.argv += ["--root", "%s", "--home", "%s", "--top", "%s", "--vhdx", "%s/none", "--today", os.environ["SCHEDULE_DAILY_NOW"].split()[0]]\nrunpy.run_path("%s/scripts/usage_daily.py", run_name="__main__")\n' \
+        "$R" "$HOMEDIR" "$TOP" "$TOP" "$R" >"$R/daily_tool.py"
+    mkdir -p "$BATS_TEST_TMPDIR/s"
+    cp "$R/daily_tool.py" "$BATS_TEST_TMPDIR/s/tool.py"
+    export SD_SETTINGS='features:\n  usage_daily: on\n  growth_notice: on\n'
+    for i in 1 2 3 4 5; do
+        USAGE_DAILY_DF_USED=$(( (100 + i) * GB )) sd "2026-01-0$i 07:30"
+        settle "$i"
+    done
+    [ "$(grep -c 'usage-daily finished rc=0' "$BATS_TEST_TMPDIR/state/schedule_daily.log")" = 5 ]
+    [ "$(lord)" = 1 ]
+    [ "$(karo)" = 1 ]
+    grep -q '平均で 1 日 1.00GB' "$R/ntfy.log"
+}
+
+@test "the watcher of the cleanup jobs already reports a usage_daily that stopped running (not built twice)" {
+    W="$BATS_TEST_TMPDIR/jw"
+    mkdir -p "$W/logs/schedule_daily" "$W/config"
+    printf 'features:\n  usage_daily: on\n' >"$W/config/settings.yaml"
+    printf '2026-01-01T07:31:00+0900 [schedule-daily] usage-daily finished rc=0\n' >"$W/logs/schedule_daily/schedule_daily.log"
+    run env JOB_WATCH_ROOT="$W" JOB_WATCH_CATALOG="$REPO/config/cleanup_jobs.yaml" JOB_WATCH_SETTINGS="$W/config/settings.yaml" \
+        JOB_WATCH_NOW="$(date -d '2026-01-03 09:00' +%s)" python3 "$REPO/scripts/job_watch.py" --report
+    [ "$status" -eq 0 ]
+    printf '%s\n' "$output" | grep -qP '^b\tusage_daily\t.*予定どおりに走っていません'
 }

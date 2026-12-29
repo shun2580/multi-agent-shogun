@@ -556,6 +556,7 @@ evidence:
   - 最初の 3 回は軍師が一覧を読んで合格にしてから消す。volume の中身は戻せないので、判じられない物は残す
   - `docker system prune`・`docker volume prune`・`docker image prune -a` は使わない。build cache だけは、上の条件を付けた builder prune を使ってよい
   - Go の部品(`~/go-workspace/pkg/mod` と `~/go/pkg/mod`)は量を毎日の記録に入れ、合わせて 5GB を超えたら殿に伺う。自動では消さない
+  - 増えの知らせ(cmd_541・殿の命 2026-12-29・factory297・旗 `features.growth_notice`): 毎日の記録の df の使用が、近い 3 日の平均で 1 日 0.2GB を超えたら、`scripts/usage_daily.py` が殿へ ntfy、家老へ内訳の紙を知らせる(3 日に 1 度まで・記録が取れない日も知らせる)。走らなかった時は `scripts/job_watch.py` が拾う
   - 作業 1 件ごとの片づけ(task_gc。今は dry-run)は、記録を軍師が確かめ、12-30 までに on にする(できない時は、分かった時点で訳と見込みを知らせる)
   - Docker の仮想ディスクの大きさと中の使用(イメージ・コンテナ・volume・build cache ごと)を毎日記録し、仮想ディスクが 30GB を超えたら知らせる。コンテナが動いていて片づけが 3 日続けてできない時も知らせる。`storage_notice` と `volume_sweep_alert` が使えるなら、点検の後に on にする
   - 名指しで消す道と build cache の道は、12-30 までに一覧だけの形で動かす。作業の終わりと毎日の呼び口まで配線し、試験と軍師の点検を通す。失敗した時と、予定した日に走らなかった時は知らせる
