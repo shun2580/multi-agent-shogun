@@ -524,10 +524,12 @@ make_settings() { # $1=features の work_gc の行(空なら欄を書かぬ)
 stub_gc() { # 呼ばれた印を残す偽の work_gc.sh。$1=終了コード
   export WORK_GC_BOOT_WAIT=1   # 裏に放す形は test_work_gc_boot_catchup.bats が見る
   export WORK_GC_BOOT_NOW=1767236400   # 2026-01-01 12:00 JST (夜の時間の外)
+  STUB_TSV="$BATS_TEST_TMPDIR/stub.tsv"   # 包みは読める tsv が在る時だけ成功と記すゆえ、本物と同じく置く
+  printf '# work_gc mode=apply\n' >"$STUB_TSV"
   cat >"$BATS_TEST_TMPDIR/stub_gc.sh" <<SH
 #!/bin/bash
 echo "called \$*" >>"$BATS_TEST_TMPDIR/stub_calls"
-echo "tsv: /fake/logs/work_gc/stub.tsv"
+echo "tsv: $STUB_TSV"
 exit $1
 SH
   chmod +x "$BATS_TEST_TMPDIR/stub_gc.sh"
@@ -576,8 +578,8 @@ SH
   stub_gc 1
   run --separate-stderr bash "$BOOT"
   [ "$status" -eq 0 ]
-  [[ "$stderr" == *"【警告】work_gc 失敗(日の片づけ): /fake/logs/work_gc/stub.tsv (exit 1)"* ]]
-  grep -q '^> 🚨 work_gc 失敗(日の片づけ・exit 1): /fake/logs/work_gc/stub.tsv' "$R/dashboard.md"
+  [[ "$stderr" == *"【警告】work_gc 失敗(日の片づけ): $STUB_TSV (exit 1)"* ]]
+  grep -qF "> 🚨 work_gc 失敗(日の片づけ・exit 1): $STUB_TSV" "$R/dashboard.md"
   # 目立つ所=「最終更新」の行の直後。本文は残る
   [ "$(sed -n 2p "$R/dashboard.md")" = "最終更新: 2026-12-18 00:00" ]
   grep -q '^本文$' "$R/dashboard.md"

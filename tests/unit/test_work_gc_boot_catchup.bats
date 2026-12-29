@@ -25,14 +25,26 @@ teardown() {
   [ ! -d "$R/logs/work_gc" ] || { idle || true; }
 }
 
-# 偽の work_gc.sh: 呼びを記し、$1 秒 (release が出来れば直ぐ) かかって $2 で終わる
+# 偽の work_gc.sh: 呼びを記し、$1 秒 (release が出来れば直ぐ) かかって $2 で終わる。
+# 本物と同じく tsv の路を 1 行出す。$3 は tsv の形: swept(片づけた)・stop(# stop の行)・noline(路を出さぬ)・
+# missing(無い路)・noperm(読む権が無い)・dir(file でない)
 stub() {
-  rm -f -- "$BATS_TEST_TMPDIR/release"
+  local tsv="$BATS_TEST_TMPDIR/stub.tsv" line
+  rm -f -- "$BATS_TEST_TMPDIR/release" "$tsv" "$tsv.noperm"
+  printf '# work_gc mode=apply\n' >"$tsv"
+  line="echo \"tsv: $tsv\""
+  case "${3:-swept}" in
+    stop) printf '# stop\ttask の file を読み切れぬ\n' >>"$tsv" ;;
+    noline) line=":" ;;
+    missing) line="echo \"tsv: $tsv.none\"" ;;
+    noperm) cp "$tsv" "$tsv.noperm"; chmod 000 "$tsv.noperm"; line="echo \"tsv: $tsv.noperm\"" ;;
+    dir) line="echo \"tsv: $BATS_TEST_TMPDIR\"" ;;
+  esac
   cat >"$BATS_TEST_TMPDIR/gc.sh" <<SH
 #!/bin/bash
 echo "called \$*" >>"$CALLS"
 for _ in \$(seq 1 $(($1 * 10))); do [ -e "$BATS_TEST_TMPDIR/release" ] && break; sleep 0.1; done
-echo "tsv: /fake/stub.tsv"
+$line
 echo "ended" >>"$CALLS"
 exit $2
 SH
@@ -111,6 +123,63 @@ runs_once() { # $1=渡るべき引数
   : >"$CALLS"
   stub 4 0
   runs_once '--apply --daily'
+}
+
+# 陣の失敗の印が残る dashboard.md
+marked_dashboard() {
+  printf '最終更新: 2026-01-01\n\n<!-- WORK_GC_STATUS_START -->\n> 🚨 work_gc 失敗(前の分)\n<!-- WORK_GC_STATUS_END -->\n' >"$R/dashboard.md"
+}
+mark_stays() { grep -qF 'work_gc 失敗(前の分)' "$R/dashboard.md"; }
+
+@test "a stopped day (# stop in the tsv): the success time and the failure mark stay, today's stamp is written" {
+  okat $((NOW - 90000))
+  marked_dashboard
+  stub 0 0 stop
+  mkdir -p "$R/logs/schedule_daily"
+  WORK_GC_STAMP="$STAMP" WORK_GC_TODAY=2026-01-01 run bash "$R/scripts/work_gc_boot.sh" --daily
+  [ "$status" -eq 0 ]
+  [ "$(calls)" -eq 1 ]
+  [ "$(cat "$OK_AT")" = "$((NOW - 90000))" ]
+  mark_stays
+  [ "$(cat "$STAMP")" = "2026-01-01" ]
+}
+
+@test "a day that did not stop: the success time is written and the failure mark goes" {
+  okat $((NOW - 90000))
+  marked_dashboard
+  stub 0 0
+  run bash "$R/scripts/work_gc_boot.sh" --daily
+  [ "$status" -eq 0 ]
+  [ "$(cat "$OK_AT")" = "$NOW" ]
+  ! mark_stays || false
+}
+
+@test "no tsv, or one that cannot be read: not recorded as a success" {
+  local kind
+  for kind in noline missing noperm dir; do
+    okat $((NOW - 90000))
+    marked_dashboard
+    stub 0 0 "$kind"
+    run bash "$R/scripts/work_gc_boot.sh" --daily
+    [ "$status" -eq 0 ]
+    [ "$(cat "$OK_AT")" = "$((NOW - 90000))" ] || { echo "written: $kind"; false; }
+    mark_stays || { echo "mark gone: $kind"; false; }
+  done
+}
+
+@test "after a stopped day, a departure 24 hours past the last success makes one run in the background" {
+  okat $((NOW - 86400))
+  stub 0 0 stop
+  run bash "$R/scripts/work_gc_boot.sh" --daily
+  [ "$(cat "$OK_AT")" = "$((NOW - 86400))" ]
+  : >"$CALLS"
+  stub 4 0 stop
+  runs_once '--apply --daily'
+  [ "$(cat "$OK_AT")" = "$((NOW - 86400))" ]   # 裏の走りも止まった日は書かぬ
+  : >"$CALLS"
+  stub 4 0
+  runs_once '--apply --daily'
+  [ "$(cat "$OK_AT")" = "$NOW" ]
 }
 
 @test "the daily run itself writes the success time only when it removes and succeeds" {

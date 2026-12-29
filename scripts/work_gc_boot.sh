@@ -44,6 +44,8 @@
 #   - nice -n 19・ionice -c3・打ち切り WORK_GC_TIMEOUT 秒(既定 1800。写しの借り手の走査だけで 600 秒まで)。重ねぬ錠は logs/work_gc/.daily.lock と
 #     .archive.lock(古い dir を固める走り)。どちらかが握られているか work_gc が別の走り(終了 3)なら、今日の印を
 #     書かずに抜ける(次の tick がまた呼ぶ)。
+#   - tsv に「# stop」の行が在る走り(task の file が読み切れず何も片づけておらぬ)と、tsv が無い・読めぬ走りは、終了 0 でも
+#     下の「成功」に数えぬ。今日の印と家老への知らせは出す。
 #   - WORK_GC_STAMP が在れば、走り終えた日(WORK_GC_TODAY)をそこへ書く。失敗した日も書く(毎分やり直さぬ)。
 #   - 消す走り(--apply --daily)が成功で終わった時だけ、刻(秒)を logs/work_gc/daily_ok_at に書き、前の失敗の印を
 #     dashboard.md から消す (失敗した走りはどちらもせぬ。引数なしの陣立ての口がこの刻で判じる)。
@@ -226,6 +228,14 @@ daily_ok() {
   dashboard_mark ""
 }
 
+# tsv に「# stop」の行が在る走りは何も片づけておらぬ。grep の終了 1 (読めて行が無い) だけを片づけたと読む。
+# tsv の路が空・tsv が無い・読めぬ時は終了 2 ゆえ、成功と記さぬ側へ倒れる。$1=work_gc の tsv
+daily_swept() {
+  local rc=0
+  grep -q $'^# stop\t' -- "$1" 2>/dev/null || rc=$?
+  [ "$rc" -eq 1 ]
+}
+
 # 日の走りを終えた印
 daily_stamp() {
   [ -n "${WORK_GC_STAMP:-}" ] || return 0
@@ -398,7 +408,7 @@ if [ "$DAILY" -eq 1 ]; then
   if [ "$rc" -ne 0 ]; then
     printf '【警告】work_gc 失敗(日の片づけ): %s (exit %s)\n' "${tsv:-(tsv の路は不明)}" "$rc" >&2
     dashboard_mark "work_gc 失敗(日の片づけ・exit $rc): ${tsv:-(tsv の路は不明)}"
-  elif [ "$DAILY_APPLY" -eq 1 ]; then
+  elif [ "$DAILY_APPLY" -eq 1 ] && daily_swept "$tsv"; then
     daily_ok
   fi
   [ -n "$tsv" ] && tell_unreadable "$tsv"

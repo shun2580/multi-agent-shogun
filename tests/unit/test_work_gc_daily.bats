@@ -789,6 +789,30 @@ boot_on() { WORK_GC_STAMP="$STAMP" WORK_GC_TODAY="$1" bash "$R/scripts/work_gc_b
   [ "$(told)" -eq 1 ]
 }
 
+@test "cmd_544: a day the real work_gc stops on an unreadable task file is not recorded as a success" {
+  local ok="$R/logs/work_gc/daily_ok_at"
+  teller
+  mkplace cmd${C901}_notes
+  mkdir -p "$R/logs/work_gc"
+  echo 1000 >"$ok"
+  printf '<!-- WORK_GC_STATUS_START -->\n> 🚨 work_gc 失敗(前の分)\n<!-- WORK_GC_STATUS_END -->\n' >>"$R/dashboard.md"
+  blind noperm
+  run boot_on 2026-03-01
+  [ "$status" -eq 0 ]
+  has_dep cmd${C901}_notes
+  grep -q $'^# stop\t' "$R"/logs/work_gc/*.tsv
+  [ "$(cat "$ok")" = 1000 ]
+  grep -qF 'work_gc 失敗(前の分)' "$R/dashboard.md"
+  [ "$(cat "$STAMP")" = "2026-03-01" ]
+  [ "$(told)" -eq 1 ]
+  sighted
+  run boot_on 2026-03-02
+  [ "$status" -eq 0 ]
+  ! has_dep cmd${C901}_notes || false
+  [ "$(cat "$ok")" != 1000 ]
+  ! grep -qF 'work_gc 失敗(前の分)' "$R/dashboard.md" || false
+}
+
 @test "cmd_541: without a test sender the notice goes to karo through inbox_write.sh" {
   printf '#!/usr/bin/env bash\nprintf "%%s|%%s|%%s|%%s\\n" "$1" "$2" "$3" "$4" >>"%s"\n' "$BATS_TEST_TMPDIR/inbox.log" >"$R/scripts/inbox_write.sh"
   broken ashigaru3
