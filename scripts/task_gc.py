@@ -920,24 +920,26 @@ def note(line):
 
 
 def check_records():
-    """glob は読めない dir を黙って飛ばし、その中だけの名指しが消える側になる。記録の dir か途中の dir が読めなければ例外。
+    """glob は読めない dir を黙って飛ばし、その中だけの名指しが消える側になる。読めぬ記録の dir と途中の dir の OSError を返す。
     無い物・file・輪の link は通す。** の下は glob が降りる所 (隠しでない物) を全部見る。"""
     todo = [(os.path.join(ROOT, pat.split('*')[0]), '**' in pat) for pat in RECORDS]
+    bad = []
     while todo:
         top, deep = todo.pop()
         try:
             names = os.listdir(top)
         except OSError as e:
             if e.errno not in (errno.ENOENT, errno.ENOTDIR, errno.ELOOP):
-                raise
+                bad.append(e)
             continue
         if deep:
             todo += [(os.path.join(top, n), deep) for n in names if not n.startswith('.')]
+    return bad
 
 
 def named():
     """記録が名指す物の .work からの路。読めぬ記録が在れば例外 (呼び元は深い tmp を残す)。"""
-    check_records()
+    bad = check_records()
     out, seen = set(), set()
     places = os.listdir(WORK) if os.path.isdir(WORK) else []
     for pat in RECORDS:
@@ -945,8 +947,14 @@ def named():
             if not path.endswith(('.yaml', '.yml', '.md', '.txt', '.tsv', '.json', '.log', '.diff', '.patch',
                                   '.py', '.sh', '.out')) or os.path.isdir(path):
                 continue
-            with open(path, encoding='utf-8', errors='replace') as f:
-                text = f.read()
+            try:
+                with open(path, encoding='utf-8', errors='replace') as f:
+                    text = f.read()
+            except OSError as e:
+                if e.errno != errno.ELOOP:          # 輪の link は切れた link と同じく何も名指さない
+                    e.filename = e.filename or path
+                    bad.append(e)
+                continue
             if is_report(path):
                 text = drop_leftovers(text)
             who = re.match(r'(%s)_report' % SEAT, os.path.basename(path))   # 相対の路は、書いた席の置き場から読む
@@ -988,6 +996,9 @@ def named():
                             out.update(os.path.relpath(p, WORK) for p in glob.glob(full, include_hidden=True))
                         elif os.path.lexists(os.path.join(WORK, rel)):
                             out.add(rel)
+    if bad:                                         # 読めぬ物を全部数えてから止める (知らせに路を載せる)
+        bad[0].paths = [os.fsdecode(e.filename) for e in bad]
+        raise bad[0]
     gone, why = released()
     for line in why + ['名指しから外した: .work/' + rel for rel in sorted(out & gone)]:
         note(line)

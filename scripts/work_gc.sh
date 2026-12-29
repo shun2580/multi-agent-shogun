@@ -816,7 +816,8 @@ BORROW_WHY=""      # 数え切れぬ訳(最初の 1 つ)
 BORROW_FILES=()     # alternates の file
 BORROW_TARGETS=()   # その行が指す objects の dir (解いた路)
 
-borrow_fail() { BORROW_OK=0; [ -n "$BORROW_WHY" ] || BORROW_WHY="$1"; }
+BORROW_UNREAD=()    # 読めぬ路の行(全部。--finished が tsv に写し、家老への文に載せる)
+borrow_fail() { BORROW_OK=0; [ -n "$BORROW_WHY" ] || BORROW_WHY="$1"; [[ "$1" != "読めぬ: "* ]] || BORROW_UNREAD+=("${1#読めぬ: }"); }
 
 # 走査の間に路が無くなった回は、何も飛ばさずに走査を最初からやり直す(上限 2 回)。無くなった路は名を替えただけで、借り手は
 # 別の所に生きておるかもしれぬため。数え切れたと読むのは、無くなる路が 1 つも無かった回だけ。時間の上限は全部の回の通し。
@@ -1912,6 +1913,7 @@ fin_drop_lenders() {
   [ "${#FIN_SET[@]}" -gt 0 ] || return 0
   scan_borrowers
   if [ "$BORROW_OK" -ne 1 ]; then
+    for c in "${BORROW_UNREAD[@]+"${BORROW_UNREAD[@]}"}"; do c="${c%\': *}"; c="${c#\'}"; printf '# unread\t%s\n' "${c//[$'\t\n']/ }" >>"$TSV"; done
     for c in "${!FIN_SET[@]}"; do
       rec "$c" "${FIN_SIZE[$c]}" "残した(内)" "借りている写し: 借り手を数え切れぬ($BORROW_WHY)"
       unset 'FIN_SET[$c]'
@@ -1999,7 +2001,7 @@ sweep_finished() {
     [[ "$closed" == *" $num "* ]] && continue
     cmd_closed "$num" && closed+="$num "
   done < <([ -f "$map" ] && awk -F'\t' '$2 ~ /^cmd_[0-9]+$/ && !/^#/ { print substr($2, 5) }' "$map" | sort -u)
-  args=(plan --out "$plan" --closed "$closed")
+  args=(plan --out "$plan" --closed "$closed" --tsv "$TSV")
   [ "$APPLY" -eq 1 ] && [ "$WT_OK" -eq 1 ] && args+=(--apply)
   # 別の台帳を読ませるのは見るだけの走りだけ (消す走りは queue/outcomes.tsv)
   [ "$APPLY" -eq 0 ] && [ -n "${FINISHED_COPIES_LEDGER:-}" ] && args+=(--ledger "$FINISHED_COPIES_LEDGER")

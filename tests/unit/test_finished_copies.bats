@@ -1564,7 +1564,7 @@ named_then() {
 import sys
 p, r, n = sys.argv[1:]
 s = open(p, encoding='utf-8').read()
-old = "    found = references()\n    copies = " if "    found = references()\n    copies = " in s else "    found = references()\n"
+old = "    try:\n        found = references()\n"
 assert s.count(old) == 1
 late = "    open('%s/queue/reports/mid.md', 'a').write('see cmd%s_ashigaru1\\n') if o.apply else None\n" % (r, n)
 open(p, 'w', encoding='utf-8').write(s.replace(old, late + old))
@@ -1699,6 +1699,77 @@ past_margin() { read -r -t 3 <> <(:) || true; }
   ! has "cmd${N}_ashigaru1/tree" || false
 }
 
+# the run's own tsv, then the notice the daily start sends for a failed clean-up
+told_failed() { python3 -I -B "$R/scripts/finished_copies.py" failed --tsv "$(sed -n 's/^tsv: //p' <<<"$output" | tail -n 1)"; }
+told_paths() { grep -c '読めなかった路' "$SENT" || true; }
+
+@test "record folders: links that loop among the records do not stop the clean-up, at the list or after it" {
+  mkdir -p "$R/queue/reports" "$R/docs"
+  ln -s loop "$R/queue/reports/loop"
+  ln -s loop.md "$R/queue/reports/loop.md"
+  ln -s .. "$R/docs/up"
+  finished ashigaru1
+  shim
+  list_and_approve
+  SHIM_BEFORE="ln -s later.md '$R/queue/reports/later.md'" run gc --apply
+  [ "$status" -eq 0 ]
+  ! has "cmd${N}_ashigaru1/tree" || false
+}
+
+@test "notice: records that cannot be read stop the run, and karo is told their paths, once a day for the same ones" {
+  finished ashigaru1
+  list_and_approve
+  mkdir -p "$R/docs"
+  local n
+  for n in 1 2 3 4; do echo x >"$R/docs/n$n.md"; chmod 000 "$R/docs/n$n.md"; done
+  : >"$SENT"
+  run gc --apply
+  [ "$status" -ne 0 ]
+  has "cmd${N}_ashigaru1/tree"
+  told_failed
+  grep -q '失敗した.*。読めなかった路: docs/n1.md、docs/n2.md、docs/n3.md (ほか 1)。何も消していない。$' "$SENT"
+  ! grep -q 'docs' "$LORD" || false
+  grep -q '消し残しが在ります' "$LORD"
+  run gc --apply
+  told_failed
+  [ "$(told_paths)" -eq 1 ]
+  chmod 644 "$R/docs/n4.md"   # another set of paths is another stop
+  run gc --apply
+  told_failed
+  [ "$(told_paths)" -eq 2 ]
+}
+
+@test "notice: a line break, quotes and signs in an unreadable path leave one plain line" {
+  finished ashigaru1
+  list_and_approve
+  local d="$R/docs/a"$'\n'"b\$(x)\`q'\"\\"
+  mkdir -p "$d"
+  chmod 000 "$d"
+  : >"$SENT"
+  run gc --apply
+  [ "$status" -ne 0 ]
+  told_failed
+  [ "$(wc -l <"$SENT")" -eq 1 ]
+  grep -qF '読めなかった路: docs/a?b?(x)?q???。何も消していない。' "$SENT"
+}
+
+@test "notice: a folder in .work that cannot be read keeps every copy, and karo is told its path once" {
+  finished ashigaru1
+  list_and_approve
+  mkdir -p "$W/zz/shut"
+  chmod 000 "$W/zz/shut"
+  : >"$SENT"
+  run gc --apply
+  [ "$status" -eq 0 ]
+  has "cmd${N}_ashigaru1/tree"
+  grep -q '借り手を数え切れず写しを全部残した。読めなかった路: .work/zz/shut。何も消していない。$' "$SENT"
+  run gc --apply
+  [ "$(told_paths)" -eq 1 ]
+  [ ! -s "$LORD" ]
+  run gc   # a run that only looks tells nobody
+  [ "$(told_paths)" -eq 1 ]
+}
+
 @test "later names: a link among the records pointed at another old file holds the copy" {
   premade
   mkdir -p "$R/queue/reports"
@@ -1727,7 +1798,7 @@ past_margin() { read -r -t 3 <> <(:) || true; }
   has "cmd${N}_ashigaru1/tree"
 }
 
-@test "later names: a record that is gone by the time it is read, or cannot be looked at, holds the copy" {
+@test "later names: a record that is gone by the time it is read holds the copy, a looping or dangling link does not" {
   mkdir -p "$R/queue/reports"
   ln -s "$R/queue/reports/loop.md" "$R/queue/reports/loop.md"
   ln -s "$BATS_TEST_TMPDIR/nowhere" "$R/queue/reports/dangling.md"
@@ -1745,7 +1816,8 @@ for name in ('gone.md', 'loop.md', 'dangling.md'):
 print(*out)
 PY
   [ "$status" -eq 0 ]
-  [ "$output" = 'True True False' ]
+  # gone: it may have moved. a link that loops or points nowhere names nothing
+  [ "$output" = 'True False False' ]
 }
 
 @test "later names: a line added after the list by a clock a second behind it holds the copy" {

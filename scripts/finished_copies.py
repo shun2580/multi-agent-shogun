@@ -62,6 +62,7 @@ FINISHED_COPIES_NTFY (殿へ知らせる command)・FINISHED_COPIES_SETTINGS・F
 import argparse
 import concurrent.futures
 import datetime
+import errno
 import glob
 import hashlib
 import collections
@@ -548,9 +549,7 @@ def named_since(at, place, before):
     控えと比べられる置き場は at の NAMED_SLACK 秒 前に変わった記録から見る。"""
     if before is None:
         return True
-    try:
-        task_gc.check_records()                           # 一覧の後に読めなくなった dir (控えに 1 本も無い dir も)
-    except OSError:
+    if task_gc.check_records():                           # 一覧の後に読めなくなった dir (控えに 1 本も無い dir も)
         return True
     since = at - NAMED_SLACK if 'cmd' in place else at
     listed = set()
@@ -563,7 +562,9 @@ def named_since(at, place, before):
             if os.path.islink(path):                      # 切れた link は何も名指さない
                 continue
             return True                                   # 拾った直後に消えた: 移った先を今回は拾えぬ事が在る
-        except OSError:
+        except OSError as e:
+            if e.errno == errno.ELOOP:                    # 輪の link も切れた link と同じく何も名指さない
+                continue
             return True
         try:
             if not stat.S_ISREG(st.st_mode):
@@ -895,7 +896,12 @@ def plan(o):
     copies = find_copies()
     if o.apply:
         write_named(o.out + '.named')
-    found = references()
+    try:
+        found = references()
+    except OSError as e:                                  # 失敗の知らせが読む。何も消さずに止まる
+        with open(o.tsv or os.devnull, 'a', encoding='utf-8') as f:
+            f.write(''.join('# unread\t%s\n' % plain(p) for p in getattr(e, 'paths', [str(e.filename)])))
+        raise
     t = lap('拾う', t)
     rows, sizes = [], {}
     deadline = time.time() + PLAN_BUDGET
@@ -1153,8 +1159,34 @@ def tell_lord(kind, text):
             f.write(today + '\n')
 
 
+def plain(path):
+    """知らせと tsv に載せる路: 本陣の下は相対に。改行・引用符・$ などは ? にする (文と行が壊れぬ)。"""
+    path = path.replace(os.path.realpath(ROOT) + '/', '')
+    return ''.join(c if c.isprintable() and c not in '\'"`\\$' else '?' for c in path)[:160]
+
+
+def tell_unread(head, tsv):
+    """tsv に読めぬ路が在れば、家老へ 1 通 (同じ路の組は 1 日 1 度)。路が無ければ False。"""
+    lines = (task_gc.read(tsv) or '').split('\n')
+    paths = sorted({plain(x.split('\t', 1)[1]) for x in lines if x.startswith('# unread\t')})
+    if not paths:
+        return False
+    mark = os.path.join(LOGDIR, 'told_unread')
+    key = '%s %s' % (datetime.date.today().isoformat(), '|'.join(paths))
+    if (task_gc.read(mark) or '').rstrip('\n') == key:
+        return True
+    more = ' (ほか %d)' % (len(paths) - 3) if len(paths) > 3 else ''
+    if send('%s読めなかった路: %s%s。何も消していない。' % (head, '、'.join(paths[:3]), more)):
+        os.makedirs(LOGDIR, exist_ok=True)
+        with open(mark, 'w', encoding='utf-8') as f:
+            f.write(key + '\n')
+    return True
+
+
 def failed_verb(o):
-    send('終わった作業の写しの片づけが失敗した。記録は logs/finished_copies/ と %s' % (o.tsv or 'logs/work_gc/'))
+    text = '終わった作業の写しの片づけが失敗した。記録は logs/finished_copies/ と %s' % (o.tsv or 'logs/work_gc/')
+    if not tell_unread(text + '。', o.tsv):
+        send(text)
     tell_lord('failed', '終わった作業の写しの片づけが失敗しました。消し残しが在ります。記録は logs/finished_copies/ に在り、家老にも知らせました。')
     return 0
 
@@ -1243,6 +1275,8 @@ def finish(o):
     for line in summary:
         print(line)
     rel_log = os.path.relpath(path, ROOT)
+    if not o.look:                                        # 借り手を数え切れぬ走りは成功で終わるので、ここで知らせる
+        tell_unread('終わった作業の写しの片づけは、借り手を数え切れず写しを全部残した。', o.tsv)
     if mode == 'apply':
         with open(STATE, 'a', encoding='utf-8') as f:
             f.write('%s\t%s\t%d\t%d\n' % (stamp, head.get('pass', '-') if gone else '-', len(gone), freed(gone)))
@@ -1283,6 +1317,7 @@ def main(argv):
     p.add_argument('--out', required=True)
     p.add_argument('--closed', default='')
     p.add_argument('--ledger')
+    p.add_argument('--tsv')
     p.add_argument('--apply', action='store_true')
     r = sub.add_parser('recheck')
     r.add_argument('--plan', required=True)
