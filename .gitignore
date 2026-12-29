@@ -198,6 +198,7 @@ scripts/seo_qc.sh
 !scripts/dispatch.sh
 !scripts/report_skeleton.sh
 !scripts/done.sh
+!scripts/wait_check.py
 !scripts/work_gc.sh
 !scripts/work_gc_boot.sh
 !scripts/total_cap.py

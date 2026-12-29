@@ -48,6 +48,13 @@
 #   失敗しても cmd の閉じは変えぬ (終了コードは 0 のまま。失敗は logs/work_gc/ の記録と dashboard.md の印と家老への 1 通に出る)。
 #   done.sh task・report は何も片づけぬ。$DONE_ROOT/scripts/work_gc_boot.sh が無ければ呼ばぬ (試験の一時 root)。
 #
+# 待ちの知らせ (cmd_550): task を done にした後と cmd を閉じた後に、scripts/wait_check.py (読むだけ) で待ちの欄を見る。
+#   欄の直しが要る待ち (BAD) と相手が全部終わった待ち (DONE) のうち、新しい物だけを家老の inbox へ 1 通 (差出人 wait_check・
+#   種類 info)。同じ物は 1 度だけ (控え logs/wait_check/sent.tsv・錠つき)。消えた物は控えから落とし、また起きたら知らせる。
+#   送れなかった物は控えない。night_quiet・night_stop の刻の間は scripts/night_hold.sh に預ける。cmd を閉じた時は、
+#   その cmd を待っていた所を画面にも出す。道具は DONE_WAIT_TIMEOUT 秒 (既定と上限 10) で切り、切れた時と読めない時は
+#   1 行だけ stderr に出す。閉じる手と終了コードは変えぬ。$DONE_ROOT/scripts/wait_check.py が無ければ呼ばぬ。
+#
 # cmd の移管先: $DONE_ROOT/queue/archive/cmds/<cmd_id>.yaml  (`commands:` 配下の1要素。status: done 済み)
 # 手順: (1) archive先へ書込・検証 → (2) 本体からブロック除去。失敗時は本体を壊さず exit 非0 (部分成功を残さない)。
 set -euo pipefail
@@ -78,6 +85,131 @@ work_gc_close() {
   if ! WORK_GC_ROOT="$DONE_ROOT" bash "$boot" --cmd-detach "$num"; then
     echo "done.sh: WARNING: work_gc の片づけを呼べなかった ($1)。cmd は閉じた。" >&2
   fi
+  return 0
+}
+
+# 待ちの道具を呼ぶ (cmd_550)。引数は道具へ渡す。出力=道具の行。読めない・切れた時は 1 行だけ stderr に出して 1 を返す。
+wait_lines() {
+  local py="$SCRIPT_DIR/../.venv/bin/python3" limit="${DONE_WAIT_TIMEOUT:-10}" out="" rc=0 why=""
+  [[ -x "$py" ]] || py=python3
+  [[ "$limit" =~ ^([1-9]|10|0\.[0-9]+)$ ]] || limit=10
+  out="$(WAIT_CHECK_ROOT="$DONE_ROOT" timeout -k 1 "$limit" "$py" -I -B "$DONE_ROOT/scripts/wait_check.py" "$@" 2>/dev/null)" || rc=$?
+  if [[ $rc -eq 0 ]]; then
+    printf '%s' "$out"
+    return 0
+  fi
+  case "$rc" in
+    124|137) why="道具が ${limit} 秒で切れた" ;;
+    3)       why="${out##*$'\t'}" ;;
+    *)       why="道具が落ちた。終了コード ${rc}" ;;
+  esac
+  echo "done.sh: 注意: 待ちを見られなかった (${why})。閉じは済んでいる。scripts/wait_check.py を打って確かめよ。" >&2
+  return 1
+}
+
+# 0 = 夜の静けさ (night_quiet) か配り止め (night_stop) の刻の間。lib か預け先が無ければ夜でないとする。
+wait_is_night() {
+  [[ -f "$DONE_ROOT/lib/night_quiet.sh" && -f "$DONE_ROOT/scripts/night_hold.sh" ]] || return 1
+  (
+    set +eu
+    now="${DONE_WAIT_NOW:-$(date +%s)}"
+    . "$DONE_ROOT/lib/night_quiet.sh" || exit 1
+    night_quiet_active "$DONE_ROOT" "$now" && exit 0
+    declare -F ns_active >/dev/null && ns_active "$DONE_ROOT" "$now"
+  ) </dev/null >/dev/null 2>&1 9>&-
+}
+
+# wait_notify の中身。$1=控えの dir。fd 9 の錠を取り、道具の打ちから控えの書き換えまでを 1 人ずつにする。
+wait_notify_locked() {
+  local state="$1/sent.tsv" out="" line kind num why part refs note key text msg i total=0
+  local -A old=() now_keys=()
+  local -a keep=() keys=() texts=()
+  if ! flock -w 15 9; then
+    echo "done.sh: 注意: 待ちの知らせの控えの錠が取れず、今回は知らせていない。" >&2
+    return 0
+  fi
+  out="$(wait_lines 9>&-)" || return 0
+  if [[ -f "$state" ]]; then
+    while IFS= read -r key; do [[ -z "$key" ]] || old["$key"]=1; done < "$state"
+  fi
+  while IFS= read -r line; do
+    IFS=$'\t' read -r kind num why part refs note <<< "$line" || true
+    [[ "$kind" == "BAD" || "$kind" == "DONE" ]] || continue
+    # 鍵 = 種類・番号・待ちの中身。DONE の添え字は時で変わる事が在るので入れぬ。
+    key="$kind"$'\t'"$num"$'\t'"$why"$'\t'"$part"$'\t'"$refs"
+    [[ "$kind" == "DONE" ]] || key+=$'\t'"$note"
+    [[ -z "${now_keys[$key]:-}" ]] || continue
+    now_keys["$key"]=1
+    if [[ -n "${old[$key]:-}" ]]; then
+      keep+=("$key")
+      continue
+    fi
+    total=$((total + 1))
+    [[ ${#keys[@]} -lt 8 ]] || continue    # 載せきれぬ分は控えず、次の知らせに回す
+    if [[ "$kind" == "DONE" ]]; then
+      text="終わった待ち: ${num} (${why}・待つ部分 ${part}) の相手 ${refs} が終わった。${note}"
+    else
+      text="欄の直しが要る: ${num}: ${note}"
+      [[ "$part" == "-" ]] || text+=" (待つ部分 ${part}・相手 ${refs})"
+    fi
+    keys+=("$key")
+    texts+=("${text//\`/}")
+  done <<< "$out"
+
+  if [[ ${#keys[@]} -gt 0 ]]; then
+    if wait_is_night; then
+      # 預かりの 1 件は 300 字で切れるので、1 件ずつ預ける
+      for i in "${!keys[@]}"; do
+        if NIGHT_HOLD_ROOT="$DONE_ROOT" timeout -k 2 20 bash "$DONE_ROOT/scripts/night_hold.sh" \
+             "待ちの知らせ: ${texts[$i]}" >/dev/null 2>&1 9>&-; then
+          keep+=("${keys[$i]}")
+        fi
+      done
+    else
+      msg="待ちの知らせ ${total} 件 (全部は scripts/wait_check.py):"
+      for i in "${!texts[@]}"; do msg+=" [$((i + 1))] ${texts[$i]}"; done
+      [[ "$total" -le ${#keys[@]} ]] || msg+=" ほか $((total - ${#keys[@]})) 件。"
+      if timeout -k 2 20 bash "$DONE_ROOT/scripts/inbox_write.sh" karo "$msg" info wait_check >/dev/null 2>&1 9>&-; then
+        keep+=("${keys[@]}")
+      else
+        echo "done.sh: 注意: 待ちの知らせを家老へ送れなかった (次の閉じでもう 1 度送る)。" >&2
+      fi
+    fi
+  fi
+
+  { [[ ${#keep[@]} -eq 0 ]] || printf '%s\n' "${keep[@]}"; } > "$state.tmp" && mv "$state.tmp" "$state"
+  return 0
+}
+
+# 待ちの知らせを家老へ (cmd_550)。何があっても 0 で返る (閉じは既に済んでいる)。
+wait_notify() {
+  local dir="$DONE_ROOT/logs/wait_check"
+  [[ -f "$DONE_ROOT/scripts/wait_check.py" && -f "$DONE_ROOT/scripts/inbox_write.sh" ]] || return 0
+  if ! mkdir -p "$dir" 2>/dev/null; then
+    echo "done.sh: 注意: 待ちの知らせの控えの置き場を作れず、知らせていない。" >&2
+    return 0
+  fi
+  ( wait_notify_locked "$dir" ) 9> "$dir/sent.lock" || true
+  return 0
+}
+
+# cmd を閉じた時 (cmd_550)。その cmd を待っていた所を画面に出し、家老への知らせを打つ。何があっても 0 で返る。
+wait_cmd_closed() {
+  local id="$1" out="" line kind num why part refs note
+  [[ -f "$DONE_ROOT/scripts/wait_check.py" ]] || return 0
+  out="$(wait_lines --closed "$id")" || return 0
+  if [[ -n "$out" ]]; then
+    echo "done.sh: ${id} を待っていた所:"
+    while IFS= read -r line; do
+      IFS=$'\t' read -r kind num why part refs note <<< "$line" || true
+      case "$kind" in
+        DONE) echo "  始められる: ${num} (${why}・待つ部分 ${part}) 相手 ${refs}。${note}" ;;
+        WAIT) echo "  まだ待ち: ${num} (${why}・待つ部分 ${part}) 相手 ${refs}。${note}" ;;
+        *)    echo "  欄の直しが要る: ${num}: ${note}" ;;
+      esac
+    done <<< "$out"
+  fi
+  wait_notify
   return 0
 }
 
@@ -246,6 +378,7 @@ cmd_done() {
     echo "done: $id → $archive_file (本体から除去済み)"
   fi
   work_gc_close "$id"
+  wait_cmd_closed "$id" || true
 }
 
 report_done() {
@@ -561,6 +694,7 @@ task_done() {
   copy_notice "$agent" "$tid" "$file" || true
   outcome_note "$tid" "$file" "$agent" || true
   place_notice "$agent" "$file" || true
+  wait_notify || true
 }
 
 [[ $# -ge 2 ]] || usage

@@ -390,3 +390,227 @@ YAML
     rm -f "$archive"
   done
 }
+
+# ---- cmd_550: done.sh が待ちを見て家老へ知らせる ----
+
+# 道具を一時 root へ写し、inbox_write.sh は偽物 (宛て・種類・差出人・本文を sent.log に記す) にする。
+wait_setup() {
+  mkdir -p "$DONE_ROOT/scripts" "$DONE_ROOT/queue/tasks"
+  cp "$BATS_TEST_DIRNAME/../../scripts/wait_check.py" "$BATS_TEST_DIRNAME/../../scripts/task_gc.py" "$DONE_ROOT/scripts/"
+  cat > "$DONE_ROOT/scripts/inbox_write.sh" <<'EOS'
+#!/bin/bash
+root="$(cd "$(dirname "$0")/.." && pwd)"
+[ -e "$root/send_fails" ] && exit 1
+printf '%s|%s|%s|%s\n' "$1" "$3" "$4" "$2" >> "$root/sent.log"
+EOS
+  export SENT="$DONE_ROOT/sent.log"
+  : > "$SENT"
+}
+
+# 台帳を書き直す。引数 = cmd の段
+wait_ledger() { { echo "commands:"; printf '%s\n' "$@"; } > "$BODY"; }
+wait_task() { # $1=席 $2=task_id
+  printf 'task:\n  task_id: %s\n  parent_cmd: cmd_1\n  status: assigned\n' "$2" > "$DONE_ROOT/queue/tasks/$1.yaml"
+}
+close_task() { # 席の task を 1 つ配って閉じる
+  wait_task "${1:-ashigaru1}" "subtask_close"
+  run bash "$SCRIPT_PATH" task "${1:-ashigaru1}" subtask_close
+}
+sent_n() { grep -c . "$SENT" || true; }
+
+W_WAIT='- id: cmd_20
+  status: waiting
+  waits:
+    - {why: result, for: [cmd_21, cmd_22], part: all}'
+W_21='- id: cmd_21
+  status: in_progress'
+W_22='- id: cmd_22
+  status: in_progress'
+
+@test "(w1) cmd done: 待っていた cmd を画面に出し、家老へ 1 通 (差出人 wait_check・種類 info)" {
+  wait_setup
+  wait_ledger '- id: cmd_20
+  status: waiting
+  waits:
+    - {why: result, for: [cmd_21], part: all}' "$W_21"
+  run bash "$SCRIPT_PATH" cmd cmd_21
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"cmd_21 を待っていた所:"* ]]
+  [[ "$output" == *"始められる: cmd_20 (result・待つ部分 all) 相手 cmd_21"* ]]
+  [ "$(sent_n)" -eq 1 ]
+  grep -q '^karo|info|wait_check|待ちの知らせ 1 件.*終わった待ち: cmd_20 .*cmd_21' "$SENT"
+}
+
+@test "(w2) 相手の一部だけを閉じた時は、残りを画面に出し、便りにしない" {
+  wait_setup
+  wait_ledger "$W_WAIT" "$W_21" "$W_22"
+  run bash "$SCRIPT_PATH" cmd cmd_21
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"まだ待ち: cmd_20"*"残り: cmd_22"* ]]
+  [ "$(sent_n)" -eq 0 ]
+  run bash "$SCRIPT_PATH" cmd cmd_22
+  [ "$(sent_n)" -eq 1 ]
+}
+
+@test "(w3) task done: 欄の無い待ちを知らせ、同じ物は 2 度出ない。直って消え、また起きたら知らせる" {
+  wait_setup
+  wait_ledger '- id: cmd_20
+  status: waiting'
+  close_task
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"status: assigned → done)"* ]]
+  [ "$(sent_n)" -eq 1 ]
+  grep -q '欄の直しが要る: cmd_20: status が waiting なのに waits が無い' "$SENT"
+  close_task
+  close_task ashigaru2
+  [ "$(sent_n)" -eq 1 ]
+  wait_ledger '- id: cmd_20
+  status: in_progress'
+  close_task
+  [ "$(sent_n)" -eq 1 ]
+  [ ! -s "$DONE_ROOT/logs/wait_check/sent.tsv" ]
+  wait_ledger '- id: cmd_20
+  status: waiting'
+  close_task
+  [ "$(sent_n)" -eq 2 ]
+}
+
+@test "(w4) 正しい待ちは鳴らない。「先とし」とだけ在る cmd も鳴らない" {
+  wait_setup
+  wait_ledger "$W_WAIT" "$W_21" "$W_22" '- id: cmd_23
+  status: pending
+  command: cmd_21 を先とし、その後に進めよ'
+  close_task
+  [ "$status" -eq 0 ]
+  [ "$(sent_n)" -eq 0 ]
+  [ "${#lines[@]}" -eq 1 ]
+}
+
+@test "(w5) 新しい物が後から増えれば、その分だけを送る" {
+  wait_setup
+  wait_ledger '- id: cmd_20
+  status: waiting'
+  close_task
+  wait_ledger '- id: cmd_20
+  status: waiting' '- id: cmd_24
+  status: blocked_on_lord'
+  close_task
+  [ "$(sent_n)" -eq 2 ]
+  tail -n 1 "$SENT" | grep -q '待ちの知らせ 1 件.*cmd_24'
+  ! tail -n 1 "$SENT" | grep -q 'cmd_20' || false
+}
+
+@test "(w6) 台帳が読めない: 黙らず stderr に 1 行。done.sh は止まらず、控えは残る" {
+  wait_setup
+  wait_ledger '- id: cmd_20
+  status: waiting'
+  close_task
+  cp "$DONE_ROOT/logs/wait_check/sent.tsv" "$BATS_TEST_TMPDIR/sent.before"
+  printf 'commands:\n- id: cmd_20\n  status: [\n' > "$BODY"
+  close_task
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s\n' "$output" | grep -c '待ちを見られなかった.*shogun_to_karo.yaml が読めない')" -eq 1 ]
+  [ "$(sent_n)" -eq 1 ]
+  cmp "$DONE_ROOT/logs/wait_check/sent.tsv" "$BATS_TEST_TMPDIR/sent.before"
+}
+
+@test "(w7) 道具が落ちる・10 秒で切れる: task も cmd も終了コードと閉じは変わらず、1 行だけ出る" {
+  wait_setup
+  printf 'raise SystemExit(1)\n' > "$DONE_ROOT/scripts/wait_check.py"
+  close_task
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"道具が落ちた。終了コード 1"* ]]
+  grep -q '^  status: done$' "$DONE_ROOT/queue/tasks/ashigaru1.yaml"
+  printf 'import time\ntime.sleep(30)\n' > "$DONE_ROOT/scripts/wait_check.py"
+  wait_task ashigaru1 subtask_close
+  DONE_WAIT_TIMEOUT=1 run bash "$SCRIPT_PATH" task ashigaru1 subtask_close
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"道具が 1 秒で切れた"* ]]
+  DONE_WAIT_TIMEOUT=1 run bash "$SCRIPT_PATH" cmd cmd_002
+  [ "$status" -eq 0 ]
+  [ -f "$DONE_ROOT/queue/archive/cmds/cmd_002.yaml" ]
+  [ "$(printf '%s\n' "$output" | grep -c '待ちを見られなかった')" -eq 1 ]
+  [ "$(sent_n)" -eq 0 ]
+}
+
+@test "(w8) 送れなかった物は控えず、次の閉じで送る" {
+  wait_setup
+  wait_ledger '- id: cmd_20
+  status: waiting'
+  : > "$DONE_ROOT/send_fails"
+  close_task
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"家老へ送れなかった"* ]]
+  [ ! -s "$DONE_ROOT/logs/wait_check/sent.tsv" ]
+  rm -f "$DONE_ROOT/send_fails"
+  close_task
+  [ "$(sent_n)" -eq 1 ]
+}
+
+@test "(w9) 多い時は 8 件まで載せ、残りは次の便りに回す" {
+  wait_setup
+  local items=() i
+  for i in $(seq 30 39); do items+=("- id: cmd_$i"$'\n'"  status: waiting"); done
+  wait_ledger "${items[@]}"
+  close_task
+  [ "$(sent_n)" -eq 1 ]
+  grep -q '待ちの知らせ 10 件.*ほか 2 件' "$SENT"
+  [ "$(grep -c . "$DONE_ROOT/logs/wait_check/sent.tsv")" -eq 8 ]
+  close_task
+  [ "$(sent_n)" -eq 2 ]
+  tail -n 1 "$SENT" | grep -q '待ちの知らせ 2 件.*cmd_38.*cmd_39'
+}
+
+@test "(w10) 夜の静けさの刻は便りを打たず night_hold に預け、刻の外は打つ" {
+  wait_setup
+  mkdir -p "$DONE_ROOT/lib" "$DONE_ROOT/config"
+  cp "$BATS_TEST_DIRNAME/../../lib/night_quiet.sh" "$BATS_TEST_DIRNAME/../../lib/night_stop.sh" "$DONE_ROOT/lib/"
+  cp "$BATS_TEST_DIRNAME/../../scripts/night_hold.sh" "$DONE_ROOT/scripts/"
+  printf 'features:\n  night_quiet: on\n' > "$DONE_ROOT/config/settings.yaml"
+  export TZ=Asia/Tokyo NS_TOOL="$BATS_TEST_TMPDIR/no-night-tool/compact-wsl.ps1"
+  export NIGHT_QUIET_STATE_FILE="$BATS_TEST_TMPDIR/wsl-state.txt" NIGHT_QUIET_ROOT_GB=100
+  unset NS_DIR NIGHT_QUIET_HELD_FILE
+  local night
+  night=$(date -d '2026-12-29 03:00' +%s)
+  : > "$NIGHT_QUIET_STATE_FILE"
+  touch -d "@$night" "$NIGHT_QUIET_STATE_FILE"
+  wait_ledger '- id: cmd_20
+  status: waiting'
+  wait_task ashigaru1 subtask_close
+  DONE_WAIT_NOW=$night run bash "$SCRIPT_PATH" task ashigaru1 subtask_close
+  [ "$status" -eq 0 ]
+  [ "$(sent_n)" -eq 0 ]
+  grep -q '	letter	待ちの知らせ: 欄の直しが要る: cmd_20' "$DONE_ROOT/logs/night_quiet/held.tsv"
+  [ "$(grep -c . "$DONE_ROOT/logs/wait_check/sent.tsv")" -eq 1 ]
+  wait_ledger '- id: cmd_25
+  status: waiting'
+  wait_task ashigaru1 subtask_close
+  DONE_WAIT_NOW=$(date -d '2026-12-29 12:00' +%s) run bash "$SCRIPT_PATH" task ashigaru1 subtask_close
+  [ "$(sent_n)" -eq 1 ]
+  [ "$(grep -c . "$DONE_ROOT/logs/night_quiet/held.tsv")" -eq 1 ]
+}
+
+@test "(w11) 同時に何人が閉じても、同じ物の便りは 1 通" {
+  wait_setup
+  wait_ledger '- id: cmd_20
+  status: waiting'
+  local n
+  for n in 1 2 3 4 5; do wait_task "ashigaru$n" "subtask_$n"; done
+  for n in 1 2 3 4 5; do
+    bash "$SCRIPT_PATH" task "ashigaru$n" "subtask_$n" > "$BATS_TEST_TMPDIR/out.$n" 2>&1 3>&- &
+  done
+  wait
+  [ "$(sent_n)" -eq 1 ]
+}
+
+@test "(w12) 自動の閉じが何もしない時 (--if-reported で報告なし) は待ちを見ない" {
+  wait_setup
+  wait_ledger '- id: cmd_20
+  status: waiting'
+  wait_task ashigaru1 subtask_close
+  run bash "$SCRIPT_PATH" task ashigaru1 --if-reported
+  [ "$status" -eq 0 ]
+  [ -z "$output" ]
+  [ "$(sent_n)" -eq 0 ]
+  [ ! -e "$DONE_ROOT/logs/wait_check" ]
+}
