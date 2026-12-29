@@ -1,7 +1,7 @@
 #!/usr/bin/env bats
 # test_night_stop_watch.bats — cmd_541: the watcher's side of features.night_stop (lib/night_stop.sh)
 # The coordinator watcher judges tonight, records why the camp was not quiet, tells karo what was stopped, delivers
-# held messages and counts nights; the shogun pane is not woken; a done seat gets no recovery message.
+# held messages and counts nights; the shogun pane is not woken; a done seat gets no recovery message (flag or not).
 # The harness is the one of test_night_quiet.bats (own tmux server, injected clock, ntfy to a copy).
 # The clock: 0 = 2027-01-15 01:00 (02:00=3600 03:00=7200 05:00=14400 05:15=15300 06:00=18000).
 
@@ -537,7 +537,7 @@ lr_notices() { grep -c '読まれていません' "$WORK/notify.out" || true; }
 
 # ── 済んだ task の席 ──
 
-@test "T-NSW-14: flag on — no recovery message for a done seat; off and no field send it as before" {
+@test "T-NSW-14: no recovery message for a done seat, with the flag on, off or absent" {
     local flag s
     for flag in on off none; do
         stop_world "$flag"
@@ -546,7 +546,7 @@ lr_notices() { grep -c '読まれていません' "$WORK/notify.out" || true; }
             printf 'task:\n  task_id: subtask_x\n  status: %s\n' "$s" > "$WORK/queue/tasks/ashigaru1.yaml"
             ai_run 0 AI_KEEP=1 ST_AGENT=ashigaru1 NS_EVAL='enqueue_recovery_task_assigned'
             echo "flag=$flag status=$s"; cat "$WORK/driver.log"
-            if [ "$s" = assigned ] || { [ "$s" = done ] && [ "$flag" != on ]; }; then
+            if [ "$s" = assigned ]; then
                 grep -q 'auto-recovery' "$WORK/queue/inbox/ashigaru1.yaml"
             else
                 grep -q "SKIP_CANCELLED:$s" "$WORK/driver.log"

@@ -897,13 +897,22 @@ _wakes() { echo "$output" | grep -qx "r=msg_auto_recovery_.*" && echo "$output" 
 
 @test "T-CODEX-019: a task that should run still wakes; a status inside the description is not read" {
     local s
-    for s in assigned in_progress done; do
+    for s in assigned in_progress; do
         _recover_with_task "$(_real_task "$s")"
         _wakes
     done
     # task.status wins over a top level one
     _recover_with_task "$(_real_task assigned)"$'\nstatus: idle'
     _wakes
+}
+
+@test "T-CODEX-021: recovery is skipped for a done task (quoted, and at the top level too)" {
+    _recover_with_task "$(_real_task done)"
+    _stops done
+    _recover_with_task "$(_real_task '"done"')"
+    _stops done
+    _recover_with_task $'worker_id: test_agent\nstatus: done'
+    _stops done
 }
 
 @test "T-CODEX-020: no status, broken file, no file and an odd shape all wake (safety net)" {

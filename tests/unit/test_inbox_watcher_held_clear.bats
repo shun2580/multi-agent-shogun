@@ -102,6 +102,45 @@ notices()  {
     grep -c 'from: inbox_watcher' "$f" || true
 }
 
+# A seat whose task is done gets the /clear and no recovery message; a message that is unread still wakes it
+done_task() { printf 'task:\n  task_id: t1\n  status: done\n' > "$ROOT/queue/tasks/ashigaru9.yaml"; }
+recoveries() { grep -c 'auto-recovery' "$ROOT/queue/inbox/ashigaru9.yaml" || true; }
+
+@test "T-HC-DONE-1: done task: a fresh and a kept /clear are sent, and no recovery message or wake-up follows" {
+    done_task
+    put_inbox clear_command redo
+    cycle 0
+    [ "$status" -eq 0 ]
+    [ "$(sent /clear)" -eq 1 ]
+    [[ "$output" == *"[AUTO-RECOVERY] skipped for ashigaru9 — task is done"* ]]
+    [ "$(recoveries)" -eq 0 ]
+    # the kept one, sent by a later process (measured 2026-12-28 18:58)
+    put_inbox clear_command again
+    screen_working
+    cycle 600
+    screen_idle
+    cycle 900
+    [[ "$output" == *"[CLEAR-RESEND]"* ]]
+    [ "$(sent /clear)" -eq 2 ]
+    [ "$(recoveries)" -eq 0 ]
+    touch "$ROOT/flags/shogun_idle_ashigaru9"
+    cycle 960
+    [ "$(sent inbox1)" -eq 0 ]
+}
+
+@test "T-HC-DONE-2: done task with another unread message: the inbox1 wake-up still goes out" {
+    done_task
+    put_inbox clear_command redo info hello
+    cycle 0
+    [ "$(sent /clear)" -eq 1 ]
+    [ "$(recoveries)" -eq 0 ]
+    # the seat ends its turn: the Stop hook leaves the idle flag
+    touch "$ROOT/flags/shogun_idle_ashigaru9"
+    cycle 60
+    [ "$status" -eq 0 ]
+    [ "$(sent inbox1)" -ge 1 ]
+}
+
 @test "T-HC-01: busy agent: /clear is not sent, the message is read and the command is kept as pending" {
     put_inbox clear_command redo
     screen_working

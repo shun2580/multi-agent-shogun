@@ -646,10 +646,7 @@ enqueue_recovery_task_assigned() {
             exit 0
         fi
         trap release_inbox_lock EXIT
-        # night stop on: a done seat has nothing to resume, and the message would wake it and break the quiet
-        local skip_done=0
-        if _ns_ready && [ "$(ns_mode "$SCRIPT_DIR")" = on ]; then skip_done=1; fi
-        SKIP_DONE="$skip_done" INBOX_PATH="$INBOX" AGENT_ID="$AGENT_ID" "$SCRIPT_DIR/.venv/bin/python3" - << 'PY'
+        INBOX_PATH="$INBOX" AGENT_ID="$AGENT_ID" "$SCRIPT_DIR/.venv/bin/python3" - << 'PY'
 import datetime
 import os
 import uuid
@@ -675,8 +672,8 @@ try:
             print("SKIP_DUPLICATE")
             raise SystemExit(0)
 
-    # Task YAML status guard: skip auto-recovery if task is cancelled or idle.
-    # This prevents restarting a task that Karo intentionally cancelled via clear_command.
+    # Task YAML status guard: a done, cancelled or idle task leaves nothing to resume, so no message (cmd_541).
+    # This also prevents restarting a task that Karo intentionally cancelled via clear_command.
     # Task files keep status under task: (cmd_541); the older top-level status is still read when that one is absent.
     task_yaml_path = os.path.join(
         os.path.dirname(os.path.dirname(inbox)), "tasks", f"{agent_id}.yaml"
@@ -690,7 +687,7 @@ try:
             if raw_status is None:
                 raw_status = task_data.get("status")
             task_status = str(raw_status or "").strip().strip("'\"")
-            if task_status in ("cancelled", "idle") or (task_status == "done" and os.environ.get("SKIP_DONE") == "1"):
+            if task_status in ("done", "cancelled", "idle"):
                 print(f"SKIP_CANCELLED:{task_status}")
                 raise SystemExit(0)
         except SystemExit:
