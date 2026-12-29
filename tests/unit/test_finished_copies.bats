@@ -1504,6 +1504,151 @@ PY
   log_line "cmd${N}_gunshi/c" | grep -q '消す予定'
 }
 
+# ── whole exports with a part's .git that leads nowhere (subtask_541hx) ──
+# the source repository: a part at tests/h and more files than one patch takes
+big_root() {
+  part_root
+  many "$R/many" 501
+  git -C "$R" add many
+  git -C "$R" commit -q -m many
+  git -C "$R" update-ref refs/remotes/origin/main HEAD
+}
+# the source's HEAD written out with the part's files and its one line .git, then `git init` and one commit
+exported() { # name -> the path (not committed yet)
+  local d="$W/cmd${N}_ashigaru1/$1"
+  mkdir -p "$d"
+  git -C "$R" archive HEAD | tar -x -C "$d"
+  git -C "$R/tests/h" archive HEAD | tar -x -C "$d/tests/h"
+  printf 'gitdir: ../../.git/modules/tests/h\n' >"$d/tests/h/.git"
+  git -C "$d" init -q -b main
+  printf '%s\n' "$d"
+}
+one_commit() { git -C "$1" add -A && git -C "$1" commit -q -m base && old "$1"; }
+
+@test "export: a whole export with a dead part pointer goes, its changes as a patch on a near commit" {
+  big_root
+  finished ashigaru1
+  e=$(exported e); echo 'echo new' >"$e/new.sh"; one_commit "$e"
+  echo 'echo later' >"$e/later.sh"; old "$e"
+  list_and_approve
+  run gc --apply
+  [ "$status" -eq 0 ]
+  [ ! -e "$e" ]
+  y=$(on_source "$(fix_of e)"/commit_*_on_"$(git -C "$R" rev-parse --short=12 HEAD)".patch)
+  [ "$(cat "$y/new.sh")" = 'echo new' ]
+  grep -q 'later.sh' "$(fix_of e)"/uncommitted_on_*.patch
+}
+
+@test "export: a live pointer, a part the source does not hold or a part path turned into a link keeps it" {
+  big_root
+  finished ashigaru1
+  # the pointer is turned after the commit: before it, git would record the dir as a part
+  live=$(exported live); one_commit "$live"; printf 'gitdir: %s/.git/modules/tests/h\n' "$R" >"$live/tests/h/.git"; old "$live"
+  here=$(exported here); mkdir -p "$here/.git/modules/tests/h"; one_commit "$here"
+  byte=$(exported byte); echo 'load me ' >"$byte/tests/h/load.bash"; one_commit "$byte"
+  more=$(exported more); echo mine >"$more/tests/h/mine"; one_commit "$more"
+  off=$(exported off); mv "$off/tests/h/.git" "$off/tests/.git"; one_commit "$off"
+  link=$(exported link); mv "$link/tests/h" "$BATS_TEST_TMPDIR/moved"; ln -s "$R/tests/h" "$link/tests/h"; one_commit "$link"
+  list_and_approve
+  for c in live byte more off; do log_line "cmd${N}_ashigaru1/$c" | grep -q '別の写しが在る'; done
+  log_line "cmd${N}_ashigaru1/here" | grep -qF '.git/modules に部品の git の中身が在る'
+  log_line "cmd${N}_ashigaru1/link" | grep -q '部品の路が file か link に替わっている'
+  run gc --apply
+  for c in "$live" "$here" "$byte" "$more" "$off" "$link"; do [ -d "$c" ]; done
+}
+
+# ── a near base must not drop what the work tree still holds (subtask_541hx2) ──
+# the source also tracks a file it ignores: `git add` in an export leaves it out of the commit
+ignored_root() {
+  big_root
+  echo result.txt >>"$R/.gitignore"
+  echo measured >"$R/result.txt"
+  git -C "$R" add .gitignore
+  git -C "$R" add -f result.txt
+  git -C "$R" commit -q -m tracked-and-ignored
+  git -C "$R" update-ref refs/remotes/origin/main HEAD
+}
+
+@test "export: a file the source tracks and ignores keeps the export only when it differs from the near commit" {
+  ignored_root
+  finished ashigaru1
+  same=$(exported same); one_commit "$same"
+  # one byte more, a line end that git's conversion would fold: the bytes on disk are what is compared
+  text=$(exported text); printf 'measured\r\n' >"$text/result.txt"; one_commit "$text"
+  bit=$(exported bit); chmod +x "$bit/result.txt"; one_commit "$bit"
+  turned=$(exported turned); ln -sfn many/f0.sh "$turned/result.txt"; one_commit "$turned"
+  [ -z "$(git -C "$same" ls-files result.txt)" ]
+  list_and_approve
+  for c in text bit turned; do log_line "cmd${N}_ashigaru1/$c" | grep -q 'commit に無いまま作業の木に在る'; done
+  run gc --apply
+  [ "$status" -eq 0 ]
+  [ ! -e "$same" ]
+  printf 'measured\r\n' | cmp - "$text/result.txt"
+  [ -d "$bit" ] && [ -d "$turned" ]
+}
+
+@test "export: a tracked and ignored file with a credential-like name keeps the export though it is the same" {
+  big_root
+  # a made-up value under a name the rules never open: it cannot be compared, so the export stays
+  echo token.txt >>"$R/.gitignore"
+  echo made-up >"$R/token.txt"
+  git -C "$R" add .gitignore
+  git -C "$R" add -f token.txt
+  git -C "$R" commit -q -m named-like-a-credential
+  git -C "$R" update-ref refs/remotes/origin/main HEAD
+  finished ashigaru1
+  e=$(exported e); one_commit "$e"
+  [ -z "$(git -C "$e" ls-files token.txt)" ]
+  cmp "$R/token.txt" "$e/token.txt"
+  list_and_approve
+  run gc --apply
+  [ "$status" -eq 0 ]
+  [ -d "$e" ]
+  log_line "cmd${N}_ashigaru1/e" | grep -q 'commit に無いまま作業の木に在る'
+}
+
+@test "export: a file rewritten after the list is seen again just before the removal" {
+  ignored_root
+  finished ashigaru1
+  late=$(exported late); one_commit "$late"
+  list_and_approve
+  log_line "cmd${N}_ashigaru1/late" | grep -q '直しの案の patch'
+  # an old time on the rewritten file: only the second reading of the contents can see it
+  echo 'measured later' >"$late/result.txt"; old "$late"
+  run gc --apply
+  [ "$(cat "$late/result.txt")" = 'measured later' ]
+  log_line "cmd${N}_ashigaru1/late" | grep -q 'commit に無いまま作業の木に在る'
+}
+
+@test "export: the near commit is one that a branch or a tag of the source reaches" {
+  big_root
+  finished ashigaru1
+  onbranch=$(git -C "$R" rev-parse HEAD)
+  # a commit only another ref name holds (it may go with that ref): not a base
+  echo 'echo aside' >"$R/aside.sh"; git -C "$R" add aside.sh; git -C "$R" commit -q -m aside
+  git -C "$R" update-ref refs/keep/aside HEAD
+  e=$(exported e); one_commit "$e"
+  git -C "$R" update-ref refs/heads/main "$onbranch"
+  list_and_approve
+  run gc --apply
+  [ ! -e "$e" ]
+  y=$(on_source "$(fix_of e)"/commit_*_on_"${onbranch:0:12}".patch)
+  [ "$(cat "$y/aside.sh")" = 'echo aside' ]
+}
+
+@test "export: the near commit is used only for a history of one commit" {
+  big_root
+  finished ashigaru1
+  # a small first commit, then the whole export: two commits, so the empty tree stays the base
+  two=$(exported two); echo 'echo first' >"$two/first.sh"
+  git -C "$two" add first.sh && git -C "$two" commit -q -m first
+  one_commit "$two"
+  list_and_approve
+  log_line "cmd${N}_ashigaru1/two" | grep -q '変わった file が多すぎる'
+  run gc --apply
+  [ -d "$two" ]
+}
+
 # ── a name added after the list, not merely a record file written after it ──
 # the ledger names the place before the list is made; $1 runs between the list and the look before the removal
 named_then() {

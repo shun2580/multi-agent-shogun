@@ -6,7 +6,8 @@
 時刻を新しくして、写しが「一覧の後に変わった」と読まれる)。読み切れぬ時は Unreadable を投げ、呼び元は写しを残す。
 写しの中のどこかに別の .git か bare の repo が在れば、その中は移せないので、写しごと残す。
 ただし HEAD が記す部品 (submodule) の dir は、本陣の部品の dir への link か、中の file が全部 記された commit と同じ
-中身と権で余分が無い時に限り、写しの中の別の写しと数えない (消しても失う物が無い)。
+中身と権で余分が無い時に限り、写しの中の別の写しと数えない (消しても失う物が無い)。部品の印の無い写しでも、.git の
+指し先が確かに無く、中が本陣の部品の commit と同じ dir は同じ扱い。
 移さない物は黙って捨てず、路の名を一覧 (not_moved.txt) に書く。資格情報らしい名の file は開かず、patch にも
 一覧にも名を入れない (数だけ書く)。
 """
@@ -21,6 +22,7 @@ EXPORT_MAX = 5 * 1024 * 1024
 TIPS_MAX = 40
 COMMITS_MAX = 200
 FILES_MAX = 500
+NEAR_MAX = 60                                  # 親の無い commit の比べる元を探す、本陣と製品の commit の数
 EMPTY_TREE = '4b825dc642cb6eb9a060e54bf8d69288fbee4904'
 DIFF = ('--binary', '--full-index', '--no-renames', '--no-ext-diff', '--no-textconv', '--src-prefix=a/',
         '--dst-prefix=b/', '--ignore-submodules=all')
@@ -101,9 +103,25 @@ def refuse_nested(path, parts=()):
             raise Unreadable('写しの中に別の写しが在る')
 
 
+def dead_pointer(path):
+    """path/.git が指し札の file で、指し先が確かに無いか。"""
+    dot = os.path.join(path, '.git')
+    if os.path.islink(dot) or not os.path.isfile(dot):
+        return False
+    with open(dot, 'rb') as f:
+        head, mark, target = os.fsdecode(f.read(4096)).rstrip('\n').partition('gitdir: ')
+    if head or not mark:
+        return False
+    try:
+        os.lstat(os.path.realpath(os.path.join(path, target)))
+    except FileNotFoundError:
+        return True
+    return False
+
+
 class Repo:
     def __init__(self, path, tmp, main_repos, cred):
-        self.path, self.tmp, self.cred = path, tmp, cred
+        self.path, self.tmp, self.cred, self.main_repos = path, tmp, cred, main_repos
         dot = os.path.join(path, '.git')
         if os.path.isfile(dot):
             with open(dot, encoding='utf-8', errors='surrogateescape') as f:
@@ -185,7 +203,7 @@ class Repo:
         """HEAD が記す部品のうち、消しても何も失わない物の路の集まり。迷う形は入れない (入らぬ物は今までどおり残る)。"""
         head = self.gitlinks_of('ls-tree', '-r', '-z', 'HEAD')
         # 写し自身が部品の git の中身を持つ時は、そこだけの commit が消え得るので 1 つも通さない
-        if not head or os.path.lexists(os.path.join(self.gitdir, 'modules')):
+        if os.path.lexists(os.path.join(self.gitdir, 'modules')):
             return set()
         staged, index = head, os.path.join(self.gitdir, 'index')
         if os.path.isfile(index):                          # 写しの index には書かぬ
@@ -194,7 +212,24 @@ class Repo:
                 dst.write(src.read())
             staged = self.gitlinks_of('ls-files', '-s', '-z', env=dict(self.env, GIT_INDEX_FILE=copy))
         return {name for name, sha in head.items()
-                if staged.get(name) == sha and self.same_part(name, sha, main_repos)}
+                if staged.get(name) == sha and self.same_part(name, sha, main_repos)} \
+            | self.dead_parts(main_repos, set(head) | set(staged))
+
+    def dead_parts(self, main_repos, marked):
+        """部品の印 (marked) の無い写し (本陣の書き出しに git init した形) の部品の dir。本陣の部品の路に在り、.git の
+        指し先が確かに無く、中が全部 本陣の記す commit と同じ (余分が無い) 物だけ。"""
+        found = set()
+        for main in main_repos:
+            if not os.path.isdir(os.path.join(main, '.git', 'modules')):
+                continue                                   # 部品を持たぬ repo は並べない (same_part が照らせない)
+            try:
+                links = self.gitlinks_of('ls-tree', '-r', '-z', '--full-tree', 'HEAD',
+                                         env=dict(self.env, GIT_DIR=os.path.join(main, '.git')))
+            except Unreadable:
+                continue
+            found |= {name for name, sha in links.items() if name not in marked
+                      and dead_pointer(os.path.join(self.path, name)) and self.same_part(name, sha, [main])}
+        return found
 
     def same_part(self, name, sha, main_repos):
         """部品の dir が、本陣の部品の dir への link か、中が全部 sha の commit と同じ (余分が無い) か。"""
@@ -345,6 +380,8 @@ class Repo:
         """base..tip の patch (資格情報らしい名は除く) → (中身, 移る blob の sha の集まり)。"""
         links = self.gitlinks(base, tip)
         rows = self.raw('diff', '--raw', '--no-renames', '--abbrev=40', '-z', base, tip)
+        if any(r[0] == b'160000' and r[1] not in (b'000000', b'160000') for r in rows):
+            raise Unreadable('部品の路が file か link に替わっている (%s)' % label)
         kept = [r for r in rows if not self.hide(r[5]) and r[5] not in links]
         names = [r[5] for r in kept]
         blobs = {r[3] for r in kept}
@@ -358,6 +395,22 @@ class Repo:
             raise Unreadable('直しの案が大きい (%s)' % label)
         self.verify(body, names, lambda n: self.entry(base, n), lambda n: self.entry(tip, n), label)
         return notes + body, blobs
+
+    def near_base(self, tip):
+        """親の無い commit の比べる元: 本陣と製品の枝かタグから届く tip の刻までの commit のうち、違う路が最も
+        少ない物。無ければ空の木。"""
+        tops = b''
+        for main in self.main_repos:
+            try:
+                tops += self.git('for-each-ref', '--format=%(objectname)', 'refs/heads', 'refs/remotes', 'refs/tags',
+                                 env=dict(self.env, GIT_DIR=os.path.join(main, '.git')))
+            except Unreadable:
+                continue
+        when = self.git('log', '-1', '--format=%ct', tip, '--').decode().strip()
+        near = self.git('rev-list', '--ignore-missing', '--max-count=%d' % NEAR_MAX, '--min-age=' + when, '--stdin',
+                        data=tops).decode().split()
+        return min(near, default=EMPTY_TREE,
+                   key=lambda c: len(self.names('diff-tree', '-r', '-z', '--name-only', '--no-renames', c, tip)))
 
     def new_commits(self, tips, outside):
         """main に無い commit の全部 → [(sha, 1 つ目の親)]。refs と reflog から届く物 (reset や amend で外れた物、
@@ -408,7 +461,24 @@ class Repo:
             if len(new) > COMMITS_MAX:
                 raise Unreadable('main に無い commit が多すぎる')
             edge = [x[1:] for x in lines if x.startswith('-')]
-            local.append((tip, edge[0] if edge else EMPTY_TREE))
+            base = edge[0] if edge else EMPTY_TREE
+            # 親の無い丸ごとの 1 commit (本陣の書き出し) は、空の木との差では本数の上限を超える
+            if not edge and len(new) == 1 and len(self.names('ls-tree', '-r', '-z', '--name-only', tip)) > FILES_MAX:
+                base = self.near_base(tip)
+                # 近い commit と比べて「消した」と出た路が作業の木に在り、中身か権か種類が比べる元と違えば (照らせぬ時も)、
+                # その中身は移る当てが無いので残す (追うが無視もする file は書き出しの commit に載らぬ)
+                for r in self.raw('diff', '--raw', '--no-renames', '--abbrev=40', '-z', base, tip):
+                    if r[1] != b'000000':
+                        continue
+                    try:
+                        st = os.lstat(os.path.join(os.fsencode(self.path), r[5]))
+                    except (FileNotFoundError, NotADirectoryError):
+                        continue
+                    if r[0] == b'160000' and stat.S_ISDIR(st.st_mode):
+                        continue                           # 部品の印が dir になった物。中の file は別の行に載る
+                    if self.secret(r[5]) or self.on_disk(r[5]) != self.entry(base, r[5]):
+                        raise Unreadable('比べる元の commit と違う file が、commit に無いまま作業の木に在る')
+            local.append((tip, base))
         out, covered = [], set()
 
         def add(tip, base):
