@@ -97,7 +97,7 @@ archive_of_dest() { find "$T/dest" -name '*.tar.zst' | sort | head -1; }
     [ "$(awk -F'\t' '$1=="消す予定"' "$l" | wc -l)" -eq 3 ]
     [ "$(awk -F'\t' -v p="proj-b/$B.jsonl" '$3==p{print $7}' "$l")" = "$(sha256sum "$T/src/proj-b/$B.jsonl" | cut -c1-64)" ]
     [ "$(stat -c %a "$l")" = 600 ]
-    ! grep -q -e 'proj-' -e "$A" <<< "$output"
+    if grep -q -e 'proj-' -e "$A" <<< "$output"; then return 1; fi
     [ ! -e "$T/root/logs/session_prune/deleted.tsv" ]
 }
 
@@ -225,7 +225,7 @@ archive_of_dest() { find "$T/dest" -name '*.tar.zst' | sort | head -1; }
     a="$(archive_of_dest)"
     # 同じ中身を別の詰め方で固め直す(中身の照らしは合い、全体の sha256 だけが違う)
     zstd -q -dc "$a" | zstd -q -19 -c > "$T/re.zst"
-    ! cmp -s "$T/re.zst" "$a"
+    if cmp -s "$T/re.zst" "$a"; then return 1; fi
     cp "$T/re.zst" "$a"
     flags on on
     sleep 1.1
@@ -614,7 +614,8 @@ EOF
     mk "proj-b/$C.jsonl" "fresh conversation changed" 1
     run python3 "$SCRIPT" --daily
     [ "$status" -eq 1 ]
-    ! grep -q '^prune' <<< "$output"
+    if grep -q '^prune ' <<< "$output"; then return 1; fi
+    [ "$(grep -c '^prune_end result=failed ' <<< "$output")" -eq 1 ]
     all_there
     unset SESSION_ARCHIVE_TEST_FAULT
     mk "proj-b/88888888-aaaa-4bbb-8ccc-000000000008.jsonl" "old and not yet archived" 40
