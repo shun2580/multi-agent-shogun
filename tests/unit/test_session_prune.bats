@@ -13,7 +13,7 @@ C=33333333-aaaa-4bbb-8ccc-000000000003
 setup() {
     T="$BATS_TEST_TMPDIR"
     export SESSION_ARCHIVE_ROOT="$T/root" SESSION_ARCHIVE_SRC="$T/src" SESSION_ARCHIVE_DEST="$T/dest" \
-        SESSION_ARCHIVE_NOTIFY="$T/notify" SESSION_ARCHIVE_NTFY="$T/ntfy"
+        SESSION_ARCHIVE_NOTIFY="$T/notify" SESSION_ARCHIVE_NTFY="$T/ntfy" SESSION_ARCHIVE_SPARE="$T/spare"
     unset SESSION_ARCHIVE_SETTINGS SESSION_ARCHIVE_MOUNT SESSION_ARCHIVE_BATCH SESSION_ARCHIVE_TEST_FAULT \
         SESSION_PRUNE_MAX_SEC SESSION_PRUNE_LINE_FLOOR
     at_hour 12
@@ -897,7 +897,7 @@ told() { [ "$(grep -c '走り終えていません' "$T/notices")" -eq "$1" ] &&
     stale
 }
 
-@test "控え: 書けない・読めない時は知らせを出して止まらない(次の回も出る)" {
+@test "控え: 書けない・読めない時も止まらず、知らせは 1 度だけ出る" {
     flags off on
     ago prune_on_since 100
     : > "$(sdir)/told_prune_stale_karo"
@@ -906,12 +906,12 @@ told() { [ "$(grep -c '走り終えていません' "$T/notices")" -eq "$1" ] &&
     stale
     told 1 1
     stale
-    told 2 2
+    told 1 1
     chmod 700 "$(sdir)"
     mkdir "$(sdir)/told_prune_stale_karo.new" "$(sdir)/told_prune_stale_lord.new"
     stale
     stale
-    told 4 4
+    told 1 1
 }
 
 @test "控え: 25 日の知らせの控えを戻せなくても、写しは失敗にしない" {
@@ -1029,4 +1029,190 @@ said() { grep -qx "restore_sweep $1" <<< "$output"; }
     mv "$out" "$(rdir)/20200101_000000_${name: -8}"
     daily
     said "removed name=20200101_000000_${name: -8}"
+}
+
+# ---- 知らせの数の上限(偽の時計で 5 分ごとの見回りを 1 日分)---------------------
+
+# patrol <始まりの 時:分> <回の数> [<何回目で直すか> <直し方: mend|reboot>]
+patrol() {
+    python3 - "$SCRIPT" "$@" <<'PY'
+import datetime, importlib.util, os, shutil, sys, time
+spec = importlib.util.spec_from_file_location("sa", sys.argv[1]); sa = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(sa)
+start, count = sys.argv[2], int(sys.argv[3])
+if os.environ.get("PATROL_UNREADABLE"):     # 1 つ目の控えは、書けるが読めない
+    sa.read_told = lambda name: ([], False)
+at = int(sys.argv[4]) if len(sys.argv) > 4 else -1
+real_local, real_form = time.localtime, time.strftime
+clock = [datetime.datetime.fromisoformat("2026-01-10T" + start).timestamp()]
+time.time = lambda: clock[0]
+time.localtime = lambda t=None: real_local(clock[0] if t is None else t)
+time.strftime = lambda form, t=None: real_form(form, real_local(clock[0]) if t is None else t)
+for i in range(count):
+    if i == at:
+        os.chmod(sa.STATE, 0o700)
+        if sys.argv[5] == "reboot":
+            shutil.rmtree(sa.SPARE)     # 作り物の 2 つ目の控えが起こし直しで消えた形
+    assert sa.main(["--check-stale"]) == 0
+    clock[0] += 300
+PY
+}
+# 写しと片づけの両方が途絶えている(控えは偽の時計より前の刻)
+both_stale() {
+    flags on on
+    mkdir -p "$(sdir)"
+    local n
+    for n in on_since last_ok prune_on_since prune_last_end; do date -d 2026-01-01 +%s > "$(sdir)/$n"; done
+}
+# 1 つ目を書けなくする(中の控えは読める)
+lock_state() { chmod 500 "$(sdir)"; }
+# 2 つ目も使えなくする(dir の所が file)
+no_spare() { printf 'x\n' > "$T/spare"; }
+count_of() { grep -c -- "$2" "$T/$1" || true; }
+# tally <場面>: 写しの途絶え・片づけの途絶えの、家老と殿への通の数
+COPY_WORD='1 度も成功していません'
+PRUNE_WORD='走り終えていません'
+tally() {
+    echo "# 通の数 $1: 家老 写し=$(count_of notices "$COPY_WORD") 片づけ=$(count_of notices "$PRUNE_WORD")" \
+        "/ 殿 写し=$(count_of lord "$COPY_WORD") 片づけ=$(count_of lord "$PRUNE_WORD")" >&3
+}
+each() { [ "$(count_of notices "$COPY_WORD")" -eq "$1" ] && [ "$(count_of notices "$PRUNE_WORD")" -eq "$1" ] &&
+    [ "$(count_of lord "$COPY_WORD")" -eq "$1" ] && [ "$(count_of lord "$PRUNE_WORD")" -eq "$1" ]; }
+
+@test "上限: 控えが書ける時は 1 日 288 回の見回りで 1 通ずつ。2 つ目は作らない" {
+    both_stale
+    patrol 00:00 288
+    tally "控えが書ける"
+    each 1
+    [ ! -e "$T/spare" ]
+    # 2 つ目の既定の置き場は /dev/shm の下(呼び手の環境に依らない路)
+    local d
+    d="$(env -u SESSION_ARCHIVE_SPARE XDG_RUNTIME_DIR=/nowhere python3 -c \
+        'import importlib.util,sys; s=importlib.util.spec_from_file_location("sa",sys.argv[1]); m=importlib.util.module_from_spec(s); s.loader.exec_module(m); print(m.SPARE)' "$SCRIPT")"
+    [[ "$d" =~ ^/dev/shm/shogun-session-archive-$(id -u)-[0-9a-f]{12}$ ]]
+}
+
+@test "上限: 控えが書けるが読めない時も 1 通ずつ" {
+    both_stale
+    PATROL_UNREADABLE=1 patrol 00:00 288
+    tally "控えが書けるが読めない"
+    each 1
+}
+
+@test "上限: 控えが書けない時も 288 回で 1 通ずつ。2 つ目は自分だけの dir と file で、中身は宛てと訳の名と日だけ" {
+    both_stale
+    lock_state
+    patrol 00:00 288
+    tally "控えが書けない"
+    chmod 700 "$(sdir)"
+    each 1
+    [ "$(stat -c %a "$T/spare")" = 700 ]
+    [ "$(stat -c %a "$T/spare/told_20260110")" = 600 ]
+    [ "$(wc -l < "$T/spare/told_20260110")" -eq 4 ]
+    [ "$(grep -cE $'^(karo|lord)\t(prune_)?stale\t2026-01-10$' "$T/spare/told_20260110")" -eq 4 ]
+}
+
+@test "上限: 控えが読めず書けない(置き場の控えが dir)時も 1 通ずつ" {
+    both_stale
+    local n
+    for n in stale_karo stale_lord prune_stale_karo prune_stale_lord; do mkdir "$(sdir)/told_$n"; done
+    patrol 00:00 288
+    tally "控えが読めず書けない"
+    each 1
+}
+
+@test "上限: 2 つとも使えない時は 09:00 の回の 1 通ずつ。出陣の 1 回が重なっても 2 通まで" {
+    both_stale
+    lock_state
+    no_spare
+    patrol 00:00 288
+    tally "2 つとも使えない"
+    each 1
+    : > "$T/notices"
+    : > "$T/lord"
+    patrol 09:00 1
+    patrol 09:00 288
+    tally "2 つとも使えない(9:00 に出陣の 1 回も)"
+    chmod 700 "$(sdir)"
+    each 2
+}
+
+@test "上限: 途中で控えが書けるようになっても 2 通まで(2 つ目が残る時・消えた時・2 つとも使えなかった時)" {
+    both_stale
+    lock_state
+    patrol 00:00 288 144 mend
+    tally "途中から書ける"
+    each 1
+    rm -r "$T/spare"
+    rm "$(sdir)"/told_*
+    : > "$T/notices"
+    : > "$T/lord"
+    lock_state
+    patrol 00:00 288 144 reboot
+    tally "途中から書ける+2 つ目が消える"
+    each 2
+    rm "$(sdir)"/told_*
+    : > "$T/notices"
+    : > "$T/lord"
+    lock_state
+    no_spare
+    # 09:00 の回の後、12:00 に控えが書けるようになる
+    patrol 00:00 288 144 mend
+    tally "2 つとも使えず、途中から書ける"
+    each 2
+}
+
+@test "上限: 写しの失敗と 25 日の知らせも、控えが書けない時に日の走りを繰り返して 1 通ずつ" {
+    flags on off
+    export SESSION_ARCHIVE_MOUNT="$T/not-mounted"
+    mkdir -p "$(sdir)"
+    : > "$(sdir)/lock"      # 錠の file が無いと、写しに入る前に止まる
+    lock_state
+    local i
+    for i in 1 2 3 4 5; do run python3 "$SCRIPT" --daily; [[ "$output" != *Traceback* ]]; done
+    chmod 700 "$(sdir)"
+    echo "# 通の数 日の走り 5 回: 家老 失敗=$(count_of notices '保管に失敗') 25日=$(count_of notices '写せていない物が')" \
+        "/ 殿 失敗=$(count_of lord '写しが失敗') 25日=$(count_of lord '写せていません')" >&3
+    [ "$(count_of notices '保管に失敗')" -eq 1 ]
+    [ "$(count_of lord '写しが失敗')" -eq 1 ]
+    [ "$(count_of notices '写せていない物が')" -eq 1 ]
+    [ "$(count_of lord '写せていません')" -eq 1 ]
+}
+
+@test "上限: 2 つとも使えなくても、日の走りの知らせは出る(刻で絞らない)" {
+    flags on off
+    export SESSION_ARCHIVE_MOUNT="$T/not-mounted"
+    mkdir -p "$(sdir)"
+    lock_state
+    no_spare
+    run python3 "$SCRIPT" --daily
+    chmod 700 "$(sdir)"
+    [ "$(count_of notices '保管に失敗')" -eq 1 ]
+    [ "$(count_of lord '写しが失敗')" -eq 1 ]
+}
+
+@test "上限: 2 つ目が link・ほかの人に開ける dir・file が link の時は使わず、先に書かない" {
+    both_stale
+    lock_state
+    mkdir -m 700 "$T/real"
+    ln -s "$T/real" "$T/spare"
+    patrol 12:00 3
+    [ -z "$(ls -A "$T/real")" ]
+    each 0
+    rm "$T/spare"
+    mkdir -m 755 "$T/spare"
+    patrol 12:00 3
+    [ -z "$(ls -A "$T/spare")" ]
+    each 0
+    chmod 700 "$T/spare"
+    echo keep > "$T/target"
+    ln -s "$T/target" "$T/spare/told_20260110"
+    patrol 12:00 3
+    [ "$(cat "$T/target")" = keep ]
+    each 0
+    rm "$T/spare/told_20260110"
+    mkfifo "$T/spare/told_20260110"
+    patrol 12:00 3
+    chmod 700 "$(sdir)"
+    each 0
 }

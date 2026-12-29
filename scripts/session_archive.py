@@ -61,6 +61,9 @@
 D への書きと読みは 4MiB ずつ pwrite と fsync。ENOMEM・EINTR の時だけ待って同じ塊を書き直す。照らしの前に溜めを捨てる。
 出力と知らせと記録に出すのは件数・大きさ・刻だけ(file の名と project の名は出さない)。
 知らせは 2 通: 家老の inbox と、殿のスマホ(scripts/ntfy.sh)。どちらも同じ訳は 1 日 1 度。片方が送れなければ次の回に送り直す。
+  送った事の控えは <state>/told_*。読めないか書けない時は、ディスクと別の所(/dev/shm の下の自分の 0700 の dir・0600 の
+  file・link は辿らない・中身は日ごとの file に宛てと訳の名と日だけ)にも記し、そこに在る物は送らない(1 日 2 通を超えない)。
+  2 つとも使えない時は、見回りの度に聞かれる知らせ(途絶え)は 09:00 から 5 分の間の回だけ送る。日の走りの知らせはそのまま送る。
 
 終了: 0 = 済んだ(何も無い・off を含む) / 1 = 失敗 / 2 = 使い方の誤り / 3 = 別の回が走っている。
 
@@ -69,6 +72,7 @@ D への書きと読みは 4MiB ずつ pwrite と fsync。ENOMEM・EINTR の時�
   SESSION_ARCHIVE_SRC     相手の根(既定 ~/.claude/projects)
   SESSION_ARCHIVE_DEST    置き場(既定 /mnt/d/archive/claude-projects)
   SESSION_ARCHIVE_MOUNT   繋がっていなければならない mount 点(既定 = 置き場が /mnt/<字>/ の下ならそれ)
+  SESSION_ARCHIVE_SPARE   知らせの控えの 2 つ目の置き場(既定 /dev/shm/shogun-session-archive-<uid>-<根の sha256 の 12 字>)
   SESSION_ARCHIVE_SETTINGS  旗を読む file(既定 <ROOT>/config/settings.yaml)
   SESSION_ARCHIVE_NOTIFY  家老への知らせの命令。本文が引数 1 つ(既定 bash scripts/inbox_write.sh karo <本文> warning session_archive)
   SESSION_ARCHIVE_NTFY    殿への知らせの命令。本文が引数 1 つ(既定 bash scripts/ntfy.sh <本文>)
@@ -115,6 +119,11 @@ ROOT = os.environ.get("SESSION_ARCHIVE_ROOT") or os.path.dirname(os.path.dirname
 SRC = os.environ.get("SESSION_ARCHIVE_SRC") or os.path.expanduser("~/.claude/projects")
 DEST = os.environ.get("SESSION_ARCHIVE_DEST") or "/mnt/d/archive/claude-projects"
 STATE = os.path.join(ROOT, "logs", "session_archive")
+# 知らせの控えの 2 つ目。呼び手ごとに環境が違っても同じ所になるよう、環境の実行時の dir は使わず固定の路にする
+SPARE = os.environ.get("SESSION_ARCHIVE_SPARE") or "/dev/shm/shogun-session-archive-%d-%s" % (
+    os.getuid(), hashlib.sha256(ROOT.encode("utf-8", "surrogateescape")).hexdigest()[:12])
+PATROL_KINDS = ("stale", "prune_stale")     # 見回り(--check-stale・5 分ごと)の度に聞かれる知らせ
+BLIND_HOUR, BLIND_MINUTES = 9, 5            # 控えが 2 つとも使えない時に、見回りの知らせを送る刻
 PSTATE = os.path.join(ROOT, "logs", "session_prune")
 
 FAULT = {"pwrite_enomem": 0, "fsync_enomem": 0, "pwrite_enospc": 0, "pread_enomem": 0, "die_after_blocks": 0,
@@ -444,12 +453,74 @@ def load_state(name):
 
 
 def keep_state(name, data):
-    """知らせの控えを書く。書けなくても止まらない(控えられないので、次の回にもう 1 度知らせる事は受ける)。"""
+    """知らせの控えを書く。書けなくても止まらない。返り = 書けたか。"""
     try:
         os.makedirs(STATE, exist_ok=True)
         save_state(name, data)
     except OSError:
         print("state result=not_saved name=%s" % name)
+        return False
+    return True
+
+
+def read_told(name):
+    """1 つ目の控え。返り = (中の行, 読めたか)。無いのは読めたと数える。"""
+    try:
+        with open(os.path.join(STATE, name), "rb") as f:
+            return f.read().decode("utf-8", "replace").strip().split("\n"), True
+    except FileNotFoundError:
+        return [], True
+    except OSError:
+        return [], False
+
+
+def open_spare(create):
+    """2 つ目の控えの今日の file の fd。自分の持ち物の dir(ほかの人に開けない)と普通の file だけを、link を辿らずに開く。
+    使えないか、create でなくまだ無ければ None。"""
+    try:
+        if create:
+            try:
+                os.mkdir(SPARE, 0o700)
+            except FileExistsError:
+                pass
+        dirfd = os.open(SPARE, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            st = os.fstat(dirfd)
+            if st.st_uid != os.getuid() or st.st_mode & 0o077:
+                return None
+            flags = os.O_RDWR | os.O_APPEND | os.O_NOFOLLOW | os.O_NONBLOCK | (os.O_CREAT if create else 0)
+            fd = os.open("told_" + time.strftime("%Y%m%d"), flags, 0o600, dir_fd=dirfd)
+        finally:
+            os.close(dirfd)
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid():
+            os.close(fd)
+            return None
+        return fd
+    except OSError:
+        return None
+
+
+def spare_has(fd, line):
+    try:
+        return line.encode("utf-8") in os.pread(fd, 1 << 20, 0).split(b"\n")
+    except OSError:
+        return False
+
+
+def spare_add(fd, line):
+    try:
+        os.write(fd, (line + "\n").encode("utf-8"))
+    except OSError:
+        print("state result=spare_not_saved")
+
+
+def blind_turn(kind):
+    """控えが 2 つとも使えない時に送ってよい回か。見回りの知らせは決まった刻の回だけ。"""
+    if kind not in PATROL_KINDS:
+        return True
+    now = time.localtime()
+    return now.tm_hour == BLIND_HOUR and now.tm_min < BLIND_MINUTES
 
 
 def save_ledger(done):
@@ -658,17 +729,37 @@ def to_lord(text):
 
 
 def tell(kind, key, karo_text, lord_text):
-    """同じ kind の同じ key は 1 度だけ。家老と殿を別々に記し、送れなかった方は次の回に送り直す。None の宛ては送らない。"""
+    """同じ kind の同じ key は 1 度だけ。家老と殿を別々に記し、送れなかった方は次の回に送り直す。None の宛ては送らない。
+    1 つ目の控えが読めないか書けない時は 2 つ目に記す。どちらかに在れば送らない。"""
     for who, fn, text in (("karo", to_karo, karo_text), ("lord", to_lord, lord_text)):
         if text is None:
             continue
         name = "told_%s_%s" % (kind, who)
-        told = load_state(name).split("\n")
+        told, readable = read_told(name)
         if key in told:
             continue
-        if fn(text):
-            # 今日の分だけを残す(key の頭が日付の物)。
-            keep_state(name, "\n".join([k for k in told if k[:10] == key[:10] and k] + [key]).encode())
+        # 今日の分だけを残す(key の頭が日付の物)。
+        kept = [k for k in told if k[:10] == key[:10] and k]
+        # 控えが使えるかを、送る前に同じ大きさの字で書いて確かめる(空白の行は読む時に落ちる)
+        sound = readable and keep_state(name, "\n".join(kept + [" " * len(key)]).encode())
+        line = "%s\t%s\t%s" % (who, kind, key)
+        spare = open_spare(create=not sound)
+        try:
+            if spare is not None and spare_has(spare, line):
+                continue
+            if not sound and spare is None and not blind_turn(kind):
+                continue
+            if not fn(text):
+                continue
+            saved = keep_state(name, "\n".join(kept + [key]).encode())
+            if not (sound and saved):
+                if spare is None:
+                    spare = open_spare(create=True)
+                if spare is not None:
+                    spare_add(spare, line)
+        finally:
+            if spare is not None:
+                os.close(spare)
 
 
 def stamp():

@@ -8,7 +8,7 @@ SCRIPT="${SESSION_ARCHIVE_UNDER_TEST:-$REPO/scripts/session_archive.py}"
 setup() {
     T="$BATS_TEST_TMPDIR"
     export SESSION_ARCHIVE_ROOT="$T/root" SESSION_ARCHIVE_SRC="$T/src" SESSION_ARCHIVE_DEST="$T/dest" \
-        SESSION_ARCHIVE_NOTIFY="$T/notify" SESSION_ARCHIVE_NTFY="$T/ntfy"
+        SESSION_ARCHIVE_NOTIFY="$T/notify" SESSION_ARCHIVE_NTFY="$T/ntfy" SESSION_ARCHIVE_SPARE="$T/spare"
     unset SESSION_ARCHIVE_SETTINGS SESSION_ARCHIVE_MOUNT SESSION_ARCHIVE_BATCH SESSION_ARCHIVE_TEST_FAULT
     mkdir -p "$T/root/config" "$T/src/proj-a/sub" "$T/src/proj-a/memory" "$T/src/proj-b"
     printf '#!/usr/bin/env bash\necho "$1" >> "%s/notices"\n' "$T" > "$T/notify"
