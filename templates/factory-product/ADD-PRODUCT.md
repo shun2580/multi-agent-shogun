@@ -2,7 +2,7 @@
 
 - 作成: 2026-12-05(`docs/factory/add-product.md` の 2026-12-02 の版を取り込み、雛形の dir から写す形と守りの既定を足した)
 - 対象: ファクトリーに 2 つ目以降の製品リポジトリを足す。設計は `docs/factory-design.md` の「決定済み」の「製品の追加(段階9)」と「製品の雛形の守りの既定」
-- 方針: 流れは「殿が空の repo を作る → 将軍が雛形を写して製品に合わせる → 殿が main を push → claude.ai の Claude が画面で App の導入先・設定・ルールセット → 殿が sudo 1 行」。Organization のルールセット(有料)は使わない。App を全リポジトリに入れる形は採らない
+- 方針: 流れは「殿が空の repo を作る → 将軍が雛形を写して製品に合わせる → 殿が main を push → 殿が App の導入先(画面)→ 殿が設定とルールセット(端末の script)と sudo 1 行(この 2 つはどちらが先でもよい)」。Organization のルールセット(有料)は使わない。App を全リポジトリに入れる形は採らない
 - 雛形の前提は**公開リポジトリ**(扱う製品は当面公開のみ。2026-12-04 の決め)。作業の枝も公開になるため、push 前の秘匿値・内部語の関門は必須。非公開の製品は要る時に別に決める(殿の判断の 2)
 - 確かめの度合い: この手順を、新しい製品で通しで打ったことはない。手元で試した命令と、試していない命令は、末尾の「未確認」に分けて書いた
 - この本は製品へ写さない。写すのは `repo/` の下だけ([README.md](README.md))
@@ -16,7 +16,7 @@
 | 1-1・1-2 | 殿 | 画面で空の repo を作る。手元に clone する | 2・6 | 1 |
 | 1-3〜1-5 | 将軍(陣) | 登録簿に足す。雛形を写して製品に合わせ、commit する。関門が見ることを確かめる | ― | 1 |
 | 1-6 | 殿 | main を push する(main への push は殿の鍵) | 6 | 1 |
-| 2 | claude.ai の Claude(押す前に殿の承認) | 書き手の App と審の App の導入先に repo を足す。画面の設定を入れて見る。ルールセットを JSON から読み込む。ラベルを作る | 6 | 2 |
+| 2 | 殿(script と打つ行は陣が用意。画面の Claude は読みと助言だけ) | 書き手の App と審の App の導入先に repo を足す。画面の設定を入れて見る。ルールセットを JSON から読み込む。ラベルを作る | 6 | 2 |
 | 3 | 殿 | `sudo bash scripts/factory/setup-key-boundary.sh --add-project <id>` の 1 行 | 6 | 3 |
 | 4 | 殿と将軍(陣) | 最後の確かめ(境界・関門・初の PR・検査が実に落ちること・main への直の push) | 6 | 4 |
 | 5 | (App に 1 度だけ。製品ごとではない) | App の Workflows の権限(2026-12-07 に付与済み。確かめと手順は経緯) | 3(済)・6 | 5 |
@@ -414,11 +414,11 @@ push の後、main の `ci` と `security` の走りが success であること�
 | --- | --- | --- | --- |
 | a | 将軍(陣) | 前調べ。雛形と同じ路の file を挙げる(下の命令)。追われぬ写しに雛形を写し、木の全体の走査と依存の監査の指摘の数を数える(PR の code の走査は足した分しか見ず、既存の指摘は後の毎日の走りで出る) | 同じ路の file・指摘があるのに、扱いが決まっていない |
 | b | 将軍(陣) | 1-3(項が既にあれば置き換える)と「登録簿の後の手」の `context/<id>.md` と主な流れの値、1-5 | 1-3 の確かめが通らぬ・`GUARDED` でない |
-| c | claude.ai の Claude | 2-1〜2-3 と 2-5〜2-7。**2-4(main のルールセット)はまだ読み込まぬ** | repository secrets がある・知らぬルールセットや枝の守りがある |
+| c | 殿(script と打つ行は陣が用意) | 2-1〜2-3 と 2-5〜2-7。repo の設定・ラベル・ルールセット(ctr と tag)は、陣が作って点検を通した script を、殿が自分の端末と自分の `gh` で 1 回打つ。打つ紙と知らせの文には、次の 5 つをこの順で必ず書く: `export GH_TELEMETRY=false` → `gh auth login` → `gh auth status`(入れ先の利用者を確かめる) → 打つ行 → `gh auth logout`。書き手と審の App 2 つへの repo の追加は、殿が画面で行う(d より前)。**2-4(main のルールセット)はまだ有効(Active)にしない**(無効のまま先に入れる道は 2-4)。c の script と d の sudo の 1 行は、どちらが先でもよい。c と d は、打つ行・予告の出力・画面の手順を 1 つにまとめて殿へ知らせる | repository secrets がある・知らぬルールセットや枝の守りがある |
 | d | 殿 | 3 の 1 行 | 3 の合否が PASS でない |
-| e | 将軍(陣)・claude.ai の Claude | 手元の main を進め(下)、雛形を入れる契約を起票して `approved` を付ける | `approved` が無い |
+| e | 陣(下書き)・将軍(起票)・殿(`approved`) | 手元の main を進め(下)、雛形を入れる契約の下書きを陣が作り、点検の後に将軍が起票する。殿が `approved` を付ける(2026-12-10 16:00 から殿の手。画面の Claude は読みと助言だけ) | `approved` が無い |
 | f | 陣(push は足軽) | `assign-contract <id> <N> <短い名>` の worktree の中で、1-4 の写し・埋め・確かめ・commit。案Q の形で push し、`pr-write <id> open` で下書きの PR(この PR は自動レビューの可が出ず `pr-write ready` が通らぬゆえ、下書きのまま g へ) | 1-4 の確かめの出力が合わぬ・PR の `ci`・`security` が success でない |
-| g | claude.ai の Claude(押す前に殿の承認) | 殿が画面で「Ready for review」を 1 回押してから(下書きの PR はマージできぬ)、殿の承認で PR を squash マージし、**続けて** 2-4 の `main-protection` を読み込む | マージの前に読み込まぬ(審は base の `docs/review-checklist.md` を読むため、この PR には `ai-review` を出せぬ)。repo の設定で merge commit か rebase が許されたまま(2-3 の Pull Requests の行と合わぬ)なら押さぬ |
+| g | 殿 | 画面で「Ready for review」を 1 回押し(下書きの PR はマージできぬ)、中身を見て PR を Approve し、squash マージして、**続けて** 2-4 の `main-protection` を有効にする。端末で入れる時は別の 1 行で、打つ紙と知らせの文に `export GH_TELEMETRY=false` → `gh auth login` → `gh auth status`(入れ先の利用者を確かめる) → 打つ行 → `gh auth logout` の 5 つをこの順で書く。無効のまま先に入れた時は画面で Active に替えるだけにする(2-4)(PR の Approve・マージ・main のルールセットの手は 2026-12-10 16:00 から殿。画面の Claude は読みと助言だけ) | マージの前に有効(Active)にしない(審は base の `docs/review-checklist.md` を読むため、この PR には `ai-review` を出せぬ)。repo の設定で merge commit か rebase が許されたまま(2-3 の Pull Requests の行と合わぬ)なら押さぬ |
 | h | 陣 | 手元の main を進め(下)、`schedule_expected: true` を足す | 下の 2 つの確かめが合わぬ・fast-forward できぬ |
 | i | 殿と将軍(陣) | 4 | 4 の各節 |
 
@@ -453,11 +453,111 @@ git -C "$D" fetch "https://github.com/shun2580/my-product.git" main      # 実�
 git -C "$D" merge --ff-only FETCH_HEAD
 ```
 
-## 2. 画面の操作(claude.ai の Claude・押す前に殿の承認)
+## 2. 画面の操作と端末の script(殿の手)
 
-どれも、殿の sudo 1 行(3)より前に済ませる(中身のある repo の 2-4 だけは、雛形の PR のマージの後。1-7)。画面を直す操作は 6 つの 6。
+2-1・2-2 は、殿の sudo 1 行(3)より前に済ませる。2 の script(2-3・2-5〜2-7)と sudo の 1 行は、どちらが先でもよい。中身のある repo の 2-4 を有効にするのは、雛形の PR のマージの後(1-7)。画面を直す操作と script を打つ手は 6 つの 6。画面の Claude は読みと助言だけで、操作はしない。
+
+| 節 | 手 | やり方 |
+| --- | --- | --- |
+| 2-1・2-2 | App 2 つの導入先に repo を足す | 殿が画面で行う |
+| 2-3・2-5〜2-7 | repo の設定、ルールセット(ctr と tag)、ラベル | 陣が作って点検を通した script を、殿が自分の端末と自分の `gh` で 1 回打つ |
+| 2-4 | main のルールセット | 殿が別の 1 行で入れる(無効のまま先に入れて画面で有効に替える道も在る) |
+
+2-3〜2-7 の表は、script が入れる値と、打った後の照らしの表である。画面で GitHub が本人確認(sudo モード)を求めたら、スマホの GitHub Mobile で承認できる(2026-12-15 に実に通った)。
+
+### 殿の gh で打つ時の順(必ず)
+
+殿の `gh` を使わせる紙と知らせの文には、次の 5 つをこの順で必ず書く(2 の script も 2-4 の行も同じ)。無い物は殿へ出さない。
+
+1. `export GH_TELEMETRY=false`
+2. `gh auth login`
+3. `gh auth status`(入れ先の利用者を確かめる)
+4. 打つ行
+5. `gh auth logout`
+
+### 端末で打つ script の作り
+
+手本は `.work/cmd480_ashigaru4/h1_paste.sh`(2-3・2-5〜2-7)と `.work/cmd492_ashigaru5/h8_paste.sh`(2-4)。どちらも git で追わぬ場所の file ゆえ、消えても下の字から作り直す。どちらも上の 5 つの順が無い古い物ゆえ、打つ紙と知らせの文は 5 つの順を添えて作る。写す時は、持ち主と repo の名・契約の番号・JSON の指紋を製品に合わせ、必須の検査の名と、repo に既に在る設定との差を見直す。
+
+共通の形:
+
+- `bash <file の路>` で打つ。全体を `main() ( … )`(subshell)に包み、`set -euo pipefail` を置く。止まっても打った端末は閉じず、設定も残らない
+- 頭に値の塊(持ち主・repo・本陣の置き場・JSON の sha256)を置く
+- 確かめは、違えば「何を見たか・期待・実際」を出して止まる。「無い」の確かめは、`gh api` が HTTP 404 の時だけ合格(返りが取れれば「在る」で止まる。404 以外の失敗も、無いと言い切れないので止まる)
+- 殿の `gh` のログインを使う(打つ前後は上の 5 つの順)。`sudo` は使わない
+- 軍師の点検を通し、file の路と sha256、打つ呼びの表(読むか書くか・何が変わるか)を添えて殿へ渡す
+- 途中で止まったら、画面の出力をそのまま陣へ渡してもらう。段 0 で止まった時は何も書いていないので、原因を直して打ち直せる。書く段より後で止まった時は打ち直さず、陣が残りの手順を出す
+
+以下の `{r}` は `repos/<owner>/<repo>`。
+
+#### repo の設定・ラベル・ルールセット(ctr と tag)の script
+
+段 0(何も書かない。違えば何も書かずに止まる):
+
+1. `gh` と `sha256sum` が在る
+2. `GET user` の `login` が持ち主
+3. `GET {r}` の持ち主・名・`visibility`・`private`・既定の枝が、持ち主・repo の名・`public`・`false`・`main`
+4. main の先頭の commit を出す(参考。合否にしない)
+5. `GET {r}/rulesets` が 0 件
+6. `GET {r}/branches/main/protection` が 404(従来型の枝の守りが無い)
+7. `GET {r}/actions/secrets` の `total_count` が 0
+8. これから作る 4 つのラベルの `GET {r}/labels/<名>` が、どれも 404
+9. 本陣に `templates/factory-product` が在り、`ruleset-ctr.json` と `ruleset-tag.json` の sha256 が値の塊のとおり
+
+全て通れば 10 秒待つ(Ctrl-C でやめられる)。
+
+段 1(repo の設定。書くたびに `GET` で読み返し、違えば止まる):
+
+| 呼び | 書く値と読み返し |
+| --- | --- |
+| `PUT {r}/actions/permissions/workflow` | `default_workflow_permissions=read`・`can_approve_pull_request_reviews=false` |
+| `PUT {r}/actions/permissions/fork-pr-contributor-approval` | `approval_policy=all_external_contributors` |
+| `PATCH {r}` | `allow_squash_merge=true`・`allow_merge_commit=false`・`allow_rebase_merge=false`・`delete_branch_on_merge=true`(他の欄は触れない) |
+| `PUT {r}/vulnerability-alerts` | 同じ路の `GET` が通る(204)まで 3 秒おきに 10 回まで見て、通らねば止まる |
+| `PUT {r}/automated-security-fixes` | 警告を入れた後に打つ。読み返しの `enabled` が `true` |
+
+段 2: `POST {r}/labels` を 4 回(名・色・説明は 2-7)。色を読み返す。
+
+段 3: `POST {r}/rulesets` を 2 回。`ruleset-ctr.json` と `ruleset-tag.json` を `--input` でそのまま送り、ルールセットが 2 件であることを読み返す。`main-protection` は入れない。
+
+段 4(何も書かない): ルールセットの名・対象・状態、ラベルの名と色を出し、repository secrets が 0 件であることを見る。殿がこの出力を陣へ渡す。
+
+書くのは段 1〜3 の 11 回だけ。この script がしないこと: main のルールセット、`dark`・`dark-sample` のラベル、App の導入先の追加、Environment の作成、main への push。
+
+#### main のルールセットの script(別の 1 行)
+
+段 0(何も書かない):
+
+1. `gh`・`sha256sum`・`python3` が在る
+2. `GET user` の `login` が持ち主
+3. `GET {r}` の持ち主・名・`visibility`・既定の枝が、持ち主・repo の名・`public`・`main`
+4. 雛形の PR がマージ済み。閉じた PR のうち base が `main` で、マージ済み、head が同じ repo の `ctr-<契約の番号>-` で始まる枝、作成者が書き手の App の物が在る
+5. `main-protection` という名のルールセットが 0 件。今あるルールセットを参考に出す
+
+段 1(何も書かない): `ruleset-main.json` の sha256 を、file と送る字の両方で照らす。中身(`name`・`target`・`enforcement`・`include`・`bypass_actors`・規則の種類・必須の検査と出し手)を画面に出して、10 秒待つ。
+
+段 2(書くのはこの 1 回だけ): `POST {r}/rulesets` に、照らした字をそのまま送る。
+
+段 3(何も書かない。違えば止まる。この時ルールセットは入っているので、消さずに知らせる):
+
+| 見る物 | 期待 |
+| --- | --- |
+| `main-protection` の数 | ちょうど 1 |
+| 名・対象・状態 | `main-protection`・`branch`・`active` |
+| 対象の枝・外す枝 | `~DEFAULT_BRANCH` か `refs/heads/main`・0 件 |
+| 規則の種類 | `deletion`・`non_fast_forward`・`pull_request`・`required_status_checks` |
+| PR の規則 | code owner の承認 `true`・承認の数 0・古い承認の取り消し `true`・追加の承認 `true`・マージは `squash` だけ |
+| 必須の検査と出し手 | `ai-review=6052903`・`ci-attest=6052903`・`ci=15368`・`security=15368` |
+| 迂回 | `5 RepositoryRole always` の 1 つ |
+| `current_user_can_bypass` | `always` |
+
+この script がしないこと: 既に在るルールセットと repo の設定の変更・削除。
+
+空の repo では 1-6 の push の後に入れる。この時は雛形の PR が無いため、段 0 の 4 は置かない。
 
 ### 2-1. 書き手の App の導入先に新しい repo を足す
+
+殿が画面で行う。
 
 1. 右上のプロフィール画像 → Settings → 「Integrations」の下の Applications → Installed GitHub Apps → App(`shun2580-factory-bot`)の「Configure」〔S3〕
 2. 「Repository access」は **「Only select repositories」のまま**。「Select repositories」で新しい repo を足し、「Save」〔S3〕
@@ -467,7 +567,7 @@ installation の ID は、同じ導入に repo を足すだけなので変わら
 
 ### 2-2. 審の App の導入先に同じ repo を足す
 
-App `shun2580-factory-reviewer` で 2-1 と同じ手。installation の ID が変わらない見込み(推定)。変われば `scripts/factory/setup-reviewer.sh` の `INSTALLATION_ID` を直して打ち直す要がある(殿の sudo)。
+殿が画面で、App `shun2580-factory-reviewer` に 2-1 と同じ手を打つ。installation の ID が変わらない見込み(推定)。変われば `scripts/factory/setup-reviewer.sh` の `INSTALLATION_ID` を直して打ち直す要がある(殿の sudo)。
 
 審の側に、製品ごとの登録の欄はほかに無い。
 
@@ -477,7 +577,7 @@ App `shun2580-factory-reviewer` で 2-1 と同じ手。installation の ID が�
 | `review-gh.conf` の `READ_PATHS`(観点表の路) | 全製品で共通。雛形は `docs/review-checklist.md` に置くため直さない。別の路にしない |
 | 審の sudoers | 引数なしの呼びだけで、製品の名を持たないため直さない |
 
-### 2-3. repo の画面の設定を入れて見る
+### 2-3. repo の設定(2 の script が入れる)
 
 | 画面 | 期待の値 | 確かめの番号(5) |
 | --- | --- | --- |
@@ -487,22 +587,26 @@ App `shun2580-factory-reviewer` で 2-1 と同じ手。installation の ID が�
 | Settings → Secrets and variables → Actions | repository secrets が 0 件 | V3 |
 | Settings → Advanced Security(名は版で変わる) | Dependency graph・Dependabot alerts・security updates が入 | ― |
 | Settings → General → Pull Requests | 「Allow squash merging」が入・「Allow merge commits」と「Allow rebase merging」が切・「Automatically delete head branches」が入 | ― |
-| Settings → Rules → Rulesets(target は tag) | `v*` の作成・更新・削除を縛り、迂回は殿だけ(2-6 で JSON から読み込む)〔S2〕 | V8 |
+| Settings → Rules → Rulesets(target は tag) | `v*` の作成・更新・削除を縛り、迂回は殿だけ(2-6 の JSON を script が送る)〔S2〕 | V8 |
 
-- 陣の App はこれらの設定の多くを読めない(Administration の権限が要る)ため、画面で見る。ただし Pull Requests の 4 つ(allow_squash_merge・allow_merge_commit・allow_rebase_merge・delete_branch_on_merge)は、陣が `gh-factory <id> api repos/<owner>/<repo>` で読める(2026-12-15 に 3 製品で読めた)
+- 陣の App はこれらの設定の多くを読めない(Administration の権限が要る)ため、script の読み返し(殿の `gh`)と画面で照らす。ただし Pull Requests の 4 つ(allow_squash_merge・allow_merge_commit・allow_rebase_merge・delete_branch_on_merge)は、陣が `gh-factory <id> api repos/<owner>/<repo>` で読める(2026-12-15 に 3 製品で読めた)
 - 次の製品の repo を作る命令(命令 B。正本は本陣の git で追われぬ `.work/factory-lens/command_b.sh`)を写して作る時は、merge commit と rebase を切る欄(`allow_merge_commit=false`・`allow_rebase_merge=false`)を含める
 - 秘匿値が要る製品だけ: Environment を作り、承認者(required reviewers)を殿、使える枝を main だけにする(`refs/pull/*/merge` を足さぬ)。値は殿が手で入れ、陣は名だけを書く。秘匿値を使う job は PR の code を走らせぬ。workflow が指す Environment の名の綴りは PR で見る(存在せぬ名を指すと守りの無い Environment ができる)〔S5〕。作成と値の投入は 6 つの 6。「Allow administrators to bypass configured protection rules」は切る(進め方を承認の 1 本にする。admin は戻せるゆえ境界ではない)。`prevent_self_review` は切のまま(走りを起こした本人が承認できるようにする)
 
-### 2-4. main のルールセットを読み込む
+### 2-4. main のルールセット(殿が別の 1 行で入れる)
 
-読み込む物は本陣の `templates/factory-product/ruleset-main.json`。
+入れる物は本陣の `templates/factory-product/ruleset-main.json`。中身のある repo では雛形の PR のマージの直後に、空の repo では 1-6 の push の後に、殿が自分の端末と自分の `gh` で、2 の script とは別の 1 行を打つ(作りは上の「main のルールセットの script」。打つ順は上の 5 つ)。
 
-1. 新しい repo の Settings → 「Code, planning, and automation」の下の Rulesets → Rulesets〔S2〕
-2. 「New ruleset」の開き → 「Import a ruleset」→ JSON を開く → 中身を確かめて「Create」〔S2〕
+中身のある repo では、次の道も使える(持ち主が端末を使わず画面だけで済ませたい時など)。今回だけ使うのでも常の道にするのでも、どちらでもよい。上の、マージの後に端末で入れる道も残る。
 
-GitHub が本人確認(sudo モード)を求めたら、スマホの GitHub Mobile で承認できる(2026-12-15 に実に通った)。
+1. 2 の script の後、雛形の PR のマージより前に、同じ JSON の `enforcement` だけを `disabled` に替えた物を、端末の script で先に入れる(打つ順は上の 5 つ)。この間、main は何も縛られない。script は、`enforcement` のほかに違いが無い事を確かめてから送り、読み返しで `disabled` を見る
+2. 雛形の PR をマージした**直後**に、殿が画面(Settings → Rules → Rulesets → `main-protection`)の Enforcement status を Active に替えて保存する。スマホのブラウザ(デスクトップ用の表示)でもできる見込み(未確認)。ほかの欄は変えない
+3. **マージの前には Active にしない**(この PR には `ai-review` が出せず、マージが止まる)
+4. 替え忘れると、main は守りの無いまま進む。陣は、公開の `GET {r}/rules/branches/main`(効いている規則だけが返る)で、規則 4 種(`deletion`・`non_fast_forward`・`pull_request`・`required_status_checks`)と必須の検査 4 つ(`ci`・`security`・`ai-review`・`ci-attest`)と出し手の番号を見るまで、次の契約を起票しない
 
-画面の値を JSON と突き合わせる。公式は、読み込んだ物が Active になるか否かを書いていない〔S2〕。
+この道を使った repo では、端末で入れる `main-protection` の行は打たない(同じ名が在ると段 0 で止まる)。
+
+打った後、画面(Settings → Rules → Rulesets)の値を JSON と突き合わせる。
 
 | 画面の項目 | 期待 | JSON の鍵 |
 | --- | --- | --- |
@@ -528,12 +632,9 @@ GitHub が本人確認(sudo モード)を求めたら、スマホの GitHub Mobi
 - 一度も走っていない status を含む JSON が読み込めるかは確かめていない。**必須の 4 つのどれかが欠けて読み込まれたら、欠けたまま先へ進まず**、足してから保存する(画面の選びは直近に走った物に限られる見込み。その時は 4-3 の初の PR を出して一度走らせ、マージの前に足す)
 - 必須チェックや規則を減らす・迂回を足すのは 6 つの 3
 
-### 2-5. ctr-* のルールセットも作る(殿の画面)
+### 2-5. ctr-* のルールセット(2 の script が入れる)
 
-読み込む物は本陣の `templates/factory-product/ruleset-ctr.json`。2-4 と同じ手で、もう 1 つ読み込む。
-
-1. Settings → Rules → Rulesets →「New ruleset」→「Import a ruleset」→ `ruleset-ctr.json` を開く → 中身を確かめて「Create」〔S2〕
-2. 画面の値を JSON と突き合わせる
+入れる物は本陣の `templates/factory-product/ruleset-ctr.json`。打った後、画面(Settings → Rules → Rulesets)の値を JSON と突き合わせる。
 
 | 画面の項目 | 期待 | JSON の鍵 |
 | --- | --- | --- |
@@ -546,14 +647,11 @@ GitHub が本人確認(sudo モード)を求めたら、スマホの GitHub Mobi
 
 - 訳: 契約の枝(`ctr-*`)は、足軽の rebase の後の force を必ず落とす。2026-12-06、殿の端末から App の身元で契約の枝への force が通った事故があり、その塞ぎ(`docs/factory-design.md` の「決定済み」)
 - 迂回は空のまま(殿も App も force は通らぬ)。殿が契約の枝を force したい時の手順は `docs/factory-design.md` の同じ項に書いた
-- 作るのは殿の画面の手(6 つの 6)。押す前に殿の承認、作った後は App の `GET {r}/rulesets` で Active と `include` を照らす
+- 入れるのは殿が打つ 2 の script(6 つの 6)。打った後は App の `GET {r}/rulesets` で Active と `include` を照らす
 
-### 2-6. tag のルールセットを読み込む(殿の画面)
+### 2-6. tag のルールセット(2 の script が入れる)
 
-読み込む物は本陣の `templates/factory-product/ruleset-tag.json`。2-4 と同じ手で、もう 1 つ読み込む。
-
-1. Settings → Rules → Rulesets →「New ruleset」→「Import a ruleset」→ `ruleset-tag.json` を開く → 中身を確かめて「Create」〔S2〕
-2. 画面の値を JSON と突き合わせる
+入れる物は本陣の `templates/factory-product/ruleset-tag.json`。打った後、画面(Settings → Rules → Rulesets)の値を JSON と突き合わせる。
 
 | 画面の項目 | 期待 | JSON の鍵 |
 | --- | --- | --- |
@@ -566,16 +664,16 @@ GitHub が本人確認(sudo モード)を求めたら、スマホの GitHub Mobi
 - この JSON の読み込みは試していない。迂回の一覧は、今の製品の実の tag のルールセットと照らしていないため、読み込む時に並べて見る
 - 規則を減らす・迂回を足すのは 6 つの 3
 
-### 2-7. ラベルを作る
+### 2-7. ラベル(2 の script が作る)
 
-repo の Issues → Labels → New label で、次の 4 つを作る。**契約を起票する前に作る**(無い名のラベルは issue に付かぬ)。色と説明の元は `docs/factory/labels.md`。
+次の 4 つを 2 の script が作る。**契約を起票する前に作る**(無い名のラベルは issue に付かぬ)。色と説明の元は `docs/factory/labels.md`。
 
-| 名 | 色 | 説明 |
-| --- | --- | --- |
-| `contract` | `0e8a16` | 将軍ファクトリーの契約(判定基準つきの仕事) |
-| `approved` | `1d76db` | 殿が判定基準を承認した。殿のアカウントで付けた物だけが有効 |
-| `light` | `fbca04` | ライト: 殿が受け入れを判断する変更 |
-| `escalated` | `d93f0b` | 技術的な詰まり、または差し戻しの上限超えで止めた |
+| 名 | 色 | 説明 | script が入れる説明(公開の repo に出る字) |
+| --- | --- | --- | --- |
+| `contract` | `0e8a16` | 将軍ファクトリーの契約(判定基準つきの仕事) | `A unit of work with acceptance criteria` |
+| `approved` | `1d76db` | 殿が判定基準を承認した。殿のアカウントで付けた物だけが有効 | `Acceptance criteria approved. Valid only when added by the approver account itself` |
+| `light` | `fbca04` | ライト: 殿が受け入れを判断する変更 | `Needs the owner's word before merge` |
+| `escalated` | `d93f0b` | 技術的な詰まり、または差し戻しの上限超えで止めた | `Sent up for a decision` |
 
 `dark` と `dark-sample` は作らぬ(無人のマージをさせると決めた製品だけ、その時に作る)。
 
@@ -647,7 +745,7 @@ sudo -k
 ```
 
 - 合格の印: 2 つとも末尾が `RESULT: PASS`
-- `setup-reviewer.sh --check` の製品ごとの見は peak-sim に固定。新しい製品で審が読めて書けることは、4-3 の初の PR で見る
+- `setup-reviewer.sh --check` は、`factory: true` の全製品(と据え付けが使う `peak-sim`)で、読みだけのトークンの発行を試す。新しい製品で審が読めて書けることは、4-3 の初の PR で見る
 
 ### 4-2. 内部語の関門(将軍)
 
