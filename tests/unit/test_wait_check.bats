@@ -385,3 +385,16 @@ $(cmd cmd_11 waiting '{why: lord, for: [lr_1], part: all}')"
   has DONE cmd_10
   [ "$before" = "$(cd "$WAIT_CHECK_ROOT" && find . -type f -exec sha256sum {} + | sort -k2)" ]
 }
+
+@test "読むだけ: 伺いの相手が在り殿の返事が届いていても、台帳も dashboard も書き換えない" {
+  lord "- {id: lr_20261229_000000_0001, kind: decision, close_on: answer, answered_at: ''}"
+  mkdir -p "$Q/inbox"
+  printf 'messages:\n- id: msg_1\n  from: lord\n  content: "lr_20261229_000000_0001 はい"\n' > "$Q/inbox/shogun.yaml"
+  printf '<!-- lr-open:begin -->\nold\n<!-- lr-open:end -->\n' > "$WAIT_CHECK_ROOT/dashboard.md"
+  ledger "$(cmd cmd_10 blocked_on_lord '{why: lord, for: [lr_20261229_000000_0001], part: all}')"
+  before="$(cd "$WAIT_CHECK_ROOT" && find . -type f -exec sha256sum {} + | sort -k2)"
+  run_tool
+  [ "$status" -eq 0 ]
+  has WAIT cmd_10
+  [ "$before" = "$(cd "$WAIT_CHECK_ROOT" && find . -type f -exec sha256sum {} + | sort -k2)" ]
+}

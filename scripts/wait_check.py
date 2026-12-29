@@ -25,7 +25,10 @@ import datetime
 import importlib.util
 import os
 import re
+import shutil
+import subprocess
 import sys
+import tempfile
 
 sys.dont_write_bytecode = True
 
@@ -48,13 +51,39 @@ class Unreadable(Exception):
     pass
 
 
-def load_yaml(rel):
+def load_yaml(rel, at=None):
+    """at = rel の代わりに読む写し。読めない時の文は rel の名で出す。"""
     import yaml
     try:
-        with open(os.path.join(ROOT, rel), encoding='utf-8') as f:
+        with open(at or os.path.join(ROOT, rel), encoding='utf-8') as f:
             return yaml.load(f, Loader=getattr(yaml, 'CSafeLoader', yaml.SafeLoader))
     except Exception as e:     # 無い・読めぬ・YAML でない・在り得ぬ日付
         raise Unreadable('%s が読めない (%s)' % (rel, type(e).__name__))
+
+
+def lord_ledger():
+    """伺いの台帳の (id → 件, 開きの伺いの id の集まり)。
+
+    開き閉じの判じは lord_reports.sh の open に任せる。open は殿の文での閉じと dashboard の書き換えも走らせるので、
+    台帳の写し 1 枚だけを置いた一時の所へ向ける (隣に殿の文も dashboard も無く、本物の file は書かない)。"""
+    rel = 'queue/lord_reports.yaml'
+    with tempfile.TemporaryDirectory() as tmp:
+        copy = os.path.join(tmp, rel)
+        os.mkdir(os.path.dirname(copy))
+        try:
+            shutil.copyfile(os.path.join(ROOT, rel), copy)
+        except OSError as e:
+            raise Unreadable('%s が読めない (%s)' % (rel, type(e).__name__))
+        data = load_yaml(rel, copy)
+        if not isinstance(data, dict) or not isinstance(data.get('reports') or [], list):
+            raise Unreadable('%s の形が違う' % rel)
+        out = subprocess.run(['bash', os.path.join(HERE, 'lord_reports.sh'), 'open'],
+                             env=dict(os.environ, LORD_REPORTS_FILE=copy), capture_output=True)
+    if out.returncode != 0:
+        raise Unreadable('%s の開きを lord_reports.sh open で引けない (終わりの値 %d)' % (rel, out.returncode))
+    records = {r.get('id'): r for r in data.get('reports') or [] if isinstance(r, dict)}
+    opens = {row.split('\t')[0] for row in out.stdout.decode('utf-8', 'replace').split('\n') if row}
+    return records, opens
 
 
 def terminal(status):
@@ -73,7 +102,7 @@ class Records:
     def __init__(self, ledger, now):
         self.now = now
         self.ledger = {c.get('id'): str(c.get('status') or '') for c in ledger}
-        self._old = self._lr = self._tg = None
+        self._old = self._lr = self._open = self._tg = None
 
     # ── cmd ──
     def cmd(self, ref):
@@ -103,16 +132,13 @@ class Records:
     # ── 伺い ──
     def lr(self, ref):
         if self._lr is None:
-            data = load_yaml('queue/lord_reports.yaml')
-            if not isinstance(data, dict) or not isinstance(data.get('reports') or [], list):
-                raise Unreadable('queue/lord_reports.yaml の形が違う')
-            self._lr = {r.get('id'): r for r in data.get('reports') or [] if isinstance(r, dict)}
+            self._lr, self._open = lord_ledger()
         r = self._lr.get(ref)
         if r is None:
             return False, '%s は見つからない (番号を確かめよ)' % ref
         if r.get('kind') != 'decision':
             raise ValueError('%s は kind が decision でない (終わりが無い)' % ref)
-        if not r.get('answered_at'):
+        if ref in self._open:
             return False, ''
         if r.get('answered_by') == 'superseded':
             return True, '%s は新しい伺い (%s) に替わった。欄の番号を書き替えよ' % (ref, r.get('answer_source'))
