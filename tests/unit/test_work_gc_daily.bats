@@ -325,7 +325,7 @@ EOF
   # only the look at the processes fails; the review check still works, so it cannot stand in for this guard
   local real
   real="$(command -v python3)"
-  printf '#!/usr/bin/env bash\ncase "$*" in\n  *task_gc.py*) exec "%s" "$@" ;;\nesac\nexit 2\n' "$real" >"$BATS_TEST_TMPDIR/bin/python3"
+  printf '#!/usr/bin/env bash\ncase "$*" in\n  *task_gc.py*|*"import yaml"*) exec "%s" "$@" ;;\nesac\nexit 2\n' "$real" >"$BATS_TEST_TMPDIR/bin/python3"
   chmod +x "$BATS_TEST_TMPDIR/bin/python3"
   PATH="$BATS_TEST_TMPDIR/bin:$PATH" run gc --apply --daily
   has_dep cmd${C901}_ashigaru1
@@ -807,7 +807,7 @@ boot_on() { WORK_GC_STAMP="$STAMP" WORK_GC_TODAY="$1" bash "$R/scripts/work_gc_b
   chmod 644 "$R/queue/tasks/ashigaru2.yaml"
   [ "$status" -eq 0 ]
   has_dep cmd${C901}_ashigaru1
-  tsv_line cmd${C901}_ashigaru1 | grep -q '点検待ちを確かめられぬ'
+  tsv_line cmd${C901}_ashigaru1 | grep -q 'task の file を読み切れぬ'
   has_dep cmd${C901}_ashigaru2
   has_dep cmd${C901}_notes
   tsv_line cmd${C901}_ashigaru2 | grep -q 'task の file を読み切れぬ'
@@ -827,6 +827,183 @@ boot_on() { WORK_GC_STAMP="$STAMP" WORK_GC_TODAY="$1" bash "$R/scripts/work_gc_b
   [ "$status" -eq 0 ]
   [ -e "$BATS_TEST_TMPDIR/hit.cmd${C901}_ashigaru1" ]
   [ "$(told)" -eq 0 ]
+}
+
+# --- cmd_541: a task file that cannot be read through stops every removal of places --------------
+# karo.yaml is not the file of the seat that owns the place: only the names written in it could hold the place
+
+blind() { # kind
+  local f="$R/queue/tasks/karo.yaml"
+  case "$1" in
+    noperm) printf 'task:\n  status: done\n' >"$f"; chmod 000 "$f" ;;
+    broken) printf 'task:\n  status: done\n  description: "cut off\n' >"$f" ;;
+    empty) : >"$f" ;;
+    spaces) printf '\n  \n' >"$f" ;;
+    scalar) printf 'task\n' >"$f" ;;
+  esac
+}
+sighted() { chmod 644 "$R/queue/tasks/karo.yaml"; printf 'task:\n  status: done\n' >"$R/queue/tasks/karo.yaml"; }
+# one place with a seat in the name, one without, and one closed cmd
+blind_board() {
+  mkplace cmd${C901}_ashigaru1
+  mkplace cmd${C901}_notes
+  mkplace cmd${C902}_ashigaru2
+  mkplace local-scan/run.a
+  find "$W" -exec touch -d '10 days ago' {} +
+  task ashigaru1 cmd_1 done
+  close_cmd "${C902}" '1 hour ago'
+}
+all_stay() {
+  has_dep cmd${C901}_ashigaru1 && has_dep cmd${C901}_notes && has_dep cmd${C902}_ashigaru2 && has_dep local-scan/run.a &&
+    [ -f "$W/cmd${C901}_ashigaru1/tmp/x/f" ] && [ -f "$W/cmd${C902}_ashigaru2/tmp/x/f" ]
+}
+
+blind_case() { # kind reason
+  local p
+  blind_board
+  blind "$1"
+  # one place (the task-by-task run): ends 0, and the reason is one that task_gc.py tries again
+  run gc --apply --place cmd${C901}_ashigaru1
+  [ "$status" -eq 0 ]
+  all_stay
+  tsv_line cmd${C901}_ashigaru1 | grep -qF "task の file を読み切れぬ"
+  tsv_line cmd${C901}_ashigaru1 | grep -qF "queue/tasks/karo.yaml($2)"
+  # the daily run: ends 0 and leaves the line that is told to karo
+  run gc --apply --daily
+  [ "$status" -eq 0 ]
+  all_stay
+  tsv_line cmd${C901}_notes | grep -qF "queue/tasks/karo.yaml($2)"
+  grep -qF "$(printf '# unreadable_task\tkaro\t%s' "$2")" "$R"/logs/work_gc/*.tsv
+  # the closing run and the run by days: end 1, so the failure notice of the caller goes out
+  run gc --apply --cmd "${C902}"
+  [ "$status" -eq 1 ]
+  all_stay
+  tsv_line cmd${C902}_ashigaru2 | grep -qF "queue/tasks/karo.yaml($2)"
+  run gc --apply
+  [ "$status" -eq 1 ]
+  all_stay
+  tsv_line cmd${C901}_notes | grep -qF "queue/tasks/karo.yaml($2)"
+  # a run that only looks says the same
+  run gc --daily
+  [ "$status" -eq 0 ]
+  ! tsv_line cmd${C901}_notes | grep -q '消す予定' || false
+  # the file is whole again: the same runs remove what they removed before
+  sighted
+  run gc --apply --place cmd${C901}_ashigaru1
+  [ "$status" -eq 0 ]
+  ! has_dep cmd${C901}_ashigaru1 || false
+  run gc --apply --cmd "${C902}"
+  [ "$status" -eq 0 ]
+  ! has_dep cmd${C902}_ashigaru2 || false
+  run gc --apply
+  [ "$status" -eq 0 ]
+  ! has_dep cmd${C901}_notes || false
+  [ ! -e "$W/local-scan/run.a" ]
+}
+
+@test "cmd_541 blind: a task file without read permission: no run removes anything of any place" {
+  [ "$(id -u)" -ne 0 ] || skip "root reads every file"
+  blind_case noperm 'file を読めない'
+}
+
+@test "cmd_541 blind: a task file that does not open as YAML: no run removes anything of any place" {
+  blind_case broken 'YAML として開けない'
+}
+
+@test "cmd_541 blind: an empty task file: no run removes anything of any place" {
+  blind_case empty '中身が空'
+}
+
+@test "cmd_541 blind: only blank lines, or one word that is not a table, stop the removal too" {
+  blind_board
+  blind spaces
+  run gc --apply --daily
+  all_stay
+  tsv_line cmd${C901}_notes | grep -qF 'queue/tasks/karo.yaml(中身が空)'
+  blind scalar
+  run gc --apply --daily
+  all_stay
+  tsv_line cmd${C901}_notes | grep -qF 'queue/tasks/karo.yaml(YAML として開けない)'
+}
+
+@test "cmd_541 blind: the task file directory cannot be listed: nothing goes" {
+  [ "$(id -u)" -ne 0 ] || skip "root reads every directory"
+  blind_board
+  chmod 000 "$R/queue/tasks"
+  run gc --apply --daily
+  chmod 755 "$R/queue/tasks"
+  all_stay
+  tsv_line cmd${C901}_notes | grep -qF 'queue/tasks(dir を読めない)'
+}
+
+@test "cmd_541 blind: a task file caught half written is whole at the second reading: the run goes on" {
+  blind_board
+  blind broken
+  mkdir -p "$BATS_TEST_TMPDIR/bin"
+  # the writer finishes during the short wait between the two readings
+  printf '#!/usr/bin/env bash\n[ "$1" = 0.3 ] && { : >"%s"; printf "task:\\n  status: done\\n" >"%s"; }\nexit 0\n' \
+    "$BATS_TEST_TMPDIR/waited" "$R/queue/tasks/karo.yaml" >"$BATS_TEST_TMPDIR/bin/sleep"
+  chmod +x "$BATS_TEST_TMPDIR/bin/sleep"
+  PATH="$BATS_TEST_TMPDIR/bin:$PATH" run gc --apply --daily
+  [ "$status" -eq 0 ]
+  [ -e "$BATS_TEST_TMPDIR/waited" ]
+  ! has_dep cmd${C901}_ashigaru1 || false
+  ! has_dep cmd${C901}_notes || false
+  ! grep -q 'unreadable_task' "$R"/logs/work_gc/*.tsv || false
+}
+
+@test "cmd_541 blind: a task file breaks while things are being removed: the rest stays" {
+  local p=cmd${C901}_ashigaru1
+  mkplace $p
+  task ashigaru1 cmd_1 done
+  printf 'task:\n  description: "cut off\n' >"$BATS_TEST_TMPDIR/late.$p"
+  at_first_removal "cp '$BATS_TEST_TMPDIR/late.$p' '$R/queue/tasks/karo.yaml'" "$p"
+  PATH="$BATS_TEST_TMPDIR/bin:$PATH" run gc --apply --place $p
+  one_left $p
+  tsv_line $p | grep -qF 'queue/tasks/karo.yaml(YAML として開けない)'
+}
+
+@test "cmd_541 blind: a task file breaks during a run that packs: the place is neither packed nor removed" {
+  local real arch="$BATS_TEST_TMPDIR/arch"
+  real="$(command -v du)"
+  mkdir -p "$W/cmd${C901}_notes" "$BATS_TEST_TMPDIR/bin" "$arch"
+  echo proof >"$W/cmd${C901}_notes/result.txt"
+  find "$W" -exec touch -d '10 days ago' {} +
+  # the file breaks when the size of the place is taken, after the look at the start of the run
+  printf '#!/usr/bin/env bash\n: >"%s"\nexec "%s" "$@"\n' "$R/queue/tasks/karo.yaml" "$real" >"$BATS_TEST_TMPDIR/bin/du"
+  chmod +x "$BATS_TEST_TMPDIR/bin/du"
+  WORK_GC_ARCHIVE_DIR="$arch" PATH="$BATS_TEST_TMPDIR/bin:$PATH" run gc --apply
+  [ -f "$R/queue/tasks/karo.yaml" ]
+  [ -f "$W/cmd${C901}_notes/result.txt" ]
+  [ -z "$(find "$arch" -type f)" ]
+}
+
+@test "cmd_541 blind: when the tool that opens YAML does not run, nothing goes" {
+  local real
+  real="$(command -v python3)"
+  blind_board
+  mkdir -p "$BATS_TEST_TMPDIR/bin"
+  printf '#!/usr/bin/env bash\ncase "$*" in *"import yaml"*) exit 3 ;; esac\nexec "%s" "$@"\n' "$real" >"$BATS_TEST_TMPDIR/bin/python3"
+  chmod +x "$BATS_TEST_TMPDIR/bin/python3"
+  PATH="$BATS_TEST_TMPDIR/bin:$PATH" run gc --apply --daily
+  all_stay
+  tsv_line cmd${C901}_notes | grep -qF 'YAML を開く道具が動かない'
+}
+
+@test "cmd_541 blind: karo is told that every place is stopped, not only those of one seat" {
+  teller
+  blind broken
+  mkplace cmd${C901}_ashigaru1
+  run boot_on 2026-03-01
+  [ "$status" -eq 0 ]
+  has_dep cmd${C901}_ashigaru1
+  grep -qF 'karo(queue/tasks/karo.yaml・YAML として開けない)' "$TOLD"
+  grep -qF '置き場の片づけはすべて止まる' "$TOLD"
+  # a status that cannot be read stops only that seat, and the words say so
+  sighted
+  broken ashigaru3
+  run boot_on 2026-03-02
+  tail -n 1 "$TOLD" | grep -qF 'その席の置き場と持ち主の分からない置き場は片づかない'
 }
 
 # ── speed: the same judgement, without one find or one full pass for every thing ──

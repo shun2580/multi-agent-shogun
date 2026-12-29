@@ -51,6 +51,12 @@
 #                (殿の決め factory288 の 3。このscriptは強制の外しを打たない)。
 #                --apply でも、旗 features.finished_copies が on で、判じが消してよいと返す時だけ消す。
 #
+# 読めぬ task の file: queue/tasks/*.yaml の 1 つでも、読めぬ・空・YAML の表として開けぬ時は、どの置き場が名指されておるか
+#   分からぬ。どの走りも (見るだけの走りも) 置き場を何も消さず、残した訳を tsv に記す。読めぬ時は 0.3 秒後に 1 度だけ
+#   読み直す (書きかけの一瞬)。閉じた cmd の片づけ・日数の走り・--finished は終了 1 (呼び元の失敗の知らせに乗る)。--daily は
+#   終了 0 で「# unreadable_task」の行を残し (work_gc_boot.sh が家老へ知らせる)、--place は終了 0 (呼び元の task_gc.py が控え、
+#   後で呼び直す)。YAML の開きは python3 の yaml で確かめ、その道具が動かぬ時も消さぬ。
+#
 # 閉じた cmd の置き場: .work 直下の dir で名が cmd<番号> で始まり、その番号の cmd が閉じた物。閉じた = queue/archive/cmds/
 #   cmd_<番号>.yaml にその id が在り、台帳(queue/shogun_to_karo.yaml)に無い。番号が読めぬ・どちらかの file が無い・読めぬ時は
 #   閉じたと見ず、下の日数の決まりのまま。閉じた置き場は日数を待たず、tmp/ と「的の中で消す物」を消す(残りは置く)。
@@ -131,7 +137,7 @@
 #   WORK_GC_NOW           --daily の 24 時間の見の「今」(秒・試験用。ctime は作り置けぬゆえ)。
 #   WORK_GC_SCAN_TIMEOUT  借り手の走査の打ち切り秒 (既定 600・--cmd の口は 150)。
 #
-# 終了コード: 0=成功・1=失敗(消せぬ・固めが通らぬ・root の外・worktree 一覧が取れぬ等)・2=使い方の誤り・3=別の走りが動いている
+# 終了コード: 0=成功・1=失敗(消せぬ・固めが通らぬ・root の外・worktree 一覧が取れぬ・task の file が読み切れぬ(--daily と --place を除く)等)・2=使い方の誤り・3=別の走りが動いている
 set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -388,6 +394,33 @@ if [ "$WT_OK" -eq 0 ]; then
   fail "git worktree list が取れぬ repo が在る。worktree を守れぬゆえ --apply は何も消さぬ"
 fi
 
+# task の file の本文が YAML の表として開けるか。終了 0=開ける・1=開けぬ・他=確かめる道具が動かぬ
+TASK_YAML_PY='
+import sys
+try:
+    import yaml
+except Exception:
+    sys.exit(3)
+try:
+    data = yaml.load(sys.stdin.buffer.read(), Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader))
+except Exception:
+    sys.exit(1)
+sys.exit(0 if isinstance(data, dict) else 1)
+'
+declare -A TASK_OPENED=()   # 席 → 開けると確かめた本文 (同じ本文は開き直さぬ。subshell の読みも頭の控えを使う)
+open_task() { # file 席 → TASK_BODY と TASK_WHY (空=読めて開けた)
+  TASK_BODY=""; TASK_WHY=""
+  if [ -d "$1" ] || ! { TASK_BODY=$(<"$1"); } 2>/dev/null; then TASK_WHY="file を読めない"; return 0; fi
+  [[ "$TASK_BODY" =~ [^[:space:]] ]] || { TASK_WHY="中身が空"; return 0; }
+  [ "${TASK_OPENED[$2]-}" != "$TASK_BODY" ] || return 0
+  python3 -I -c "$TASK_YAML_PY" <<<"$TASK_BODY" >/dev/null 2>&1
+  case $? in
+    0) TASK_OPENED[$2]="$TASK_BODY" ;;
+    1) TASK_WHY="YAML として開けない" ;;
+    *) TASK_WHY="YAML を開く道具が動かない" ;;
+  esac
+}
+
 # 進行中の task の本文(assigned / in_progress)。--daily と --place は消す直前にもう 1 度読む
 read_active_tasks() {
   local tf st pc body seat why line
@@ -399,10 +432,20 @@ read_active_tasks() {
   UNKNOWN_SEATS=" "       # task の file を読み切れぬ席 (読めぬ・status が無いか知らぬ字。書きかけを含む)
   NOCMD_SEATS=" "         # 動いているが parent_cmd が読めぬ席 (どの cmd の置き場も持ち得る)
   UNKNOWN_NOTES=()        # 読み切れぬ席ごとの "席<TAB>訳" (--daily の知らせの元)
+  BLIND=""                # 中が分からぬ task の file (読めぬ・空・開けぬ)。在れば、どの置き場も消さぬ
+  if [ -d "$ROOT/queue/tasks" ] && { [ ! -r "$ROOT/queue/tasks" ] || [ ! -x "$ROOT/queue/tasks" ]; }; then
+    BLIND=" queue/tasks(dir を読めない)"; UNKNOWN_SEATS+="_dir "; UNKNOWN_NOTES+=("_dir"$'\t'"dir を読めない")
+  fi
   shopt -s nullglob
   for tf in "$ROOT"/queue/tasks/*.yaml; do
     seat="${tf##*/}"; seat="${seat%.yaml}"
-    if [ -d "$tf" ] || ! { body=$(<"$tf"); } 2>/dev/null; then UNKNOWN_SEATS+="$seat "; UNKNOWN_NOTES+=("$seat"$'\t'"file を読めない"); continue; fi
+    open_task "$tf" "$seat"
+    [ -z "$TASK_WHY" ] || { sleep 0.3; open_task "$tf" "$seat"; }   # 書きかけの一瞬
+    if [ -n "$TASK_WHY" ]; then
+      BLIND+=" queue/tasks/$seat.yaml($TASK_WHY)"
+      UNKNOWN_SEATS+="$seat "; UNKNOWN_NOTES+=("$seat"$'\t'"$TASK_WHY"); continue
+    fi
+    body="$TASK_BODY"
     st=""
     while IFS= read -r line; do [[ "$line" =~ $re_st ]] && { st="${BASH_REMATCH[1]}"; break; }; done <<<"$body"
     case "$st" in
@@ -427,9 +470,13 @@ read_active_tasks() {
   done
   shopt -u nullglob
 }
+# 残した訳の字。「task の file を読み切れぬ」は task_gc.py が呼び直す訳として読む
+blind_why() { printf 'task の file を読み切れぬ(どの置き場が名指されておるか分からぬゆえ、置き場は何も消さぬ):%s' "$BLIND"; }
+
 # 0=この置き場は、席か cmd の task が動いているゆえ残す (訳を標準出力へ)。read_active_tasks の後に呼ぶ。
 # task の file を読み切れぬ席が在れば、その席の置き場と、持ち主の席が名で分からぬ置き場を残す
 task_holds() { # 置き場の名
+  if [ -n "$BLIND" ]; then blind_why; echo; return 0; fi
   if [[ "$1" =~ ^cmd([0-9]+)_(ashigaru[0-9]+|gunshi)(_|$) ]]; then
     if [[ "$ACTIVE_SEATS" == *" ${BASH_REMATCH[2]}:${BASH_REMATCH[1]} "* ]]; then
       echo "置き場の席がこの cmd の task で動いている(本文に名が無くても残す)"; return 0
@@ -1339,7 +1386,9 @@ process_target() { # D [tmp_only] [closed] [fresh]  (D=.work 直下の dir の�
     if safe_delete "$d"; then rec "$d" 0 消した "中の物を消した結果、空になった dir"; return 0; fi
     clean "$d"; echo "work_gc.sh: 空になった dir を消せなかった(残す): $CLEANED$DETAIL_NOTE" >&2
   fi
-  if [ -n "$ARCHIVE_DIR" ] && [ "$fresh" -eq 1 ]; then
+  if [ -n "$ARCHIVE_DIR" ] && [ "$APPLY" -eq 1 ] && ( read_active_tasks; [ -n "$BLIND" ] ); then
+    rec "$d" "$remain" 残した "task の file を読み切れぬ(走りの間に。固めも消しもせぬ)"
+  elif [ -n "$ARCHIVE_DIR" ] && [ "$fresh" -eq 1 ]; then
     rec "$d" "$remain" 残した "閉じた cmd の置き場だが中の更新が ${DAYS} 日以内ゆえ固めず置く"
   elif [ -n "$ARCHIVE_DIR" ] && [ "${#KEEP_COPY[@]}" -gt 0 ]; then
     rec "$d" "$remain" 残した "残す写しを含むゆえ固めず置く"
@@ -2017,6 +2066,29 @@ sweep_finished() {
   fi
   fin_py finish --plan "$plan" --tsv "$TSV" "${look[@]+"${look[@]}"}" || fail "finished_copies の記録か片づけに失敗が在る"
 }
+# 走りの頭で task の file が読み切れぬ時は、どの走りも置き場を見ずに残す。的の置き場ごとに訳を 1 行ずつ記す
+stop_blind() {
+  local why e
+  why=$(blind_why)
+  if [ "$PLACE_MODE" -eq 1 ]; then
+    [ ! -d "$WORK_REAL/$PLACE" ] || rec "$WORK_REAL/$PLACE" - 残した "$why"
+  else
+    for e in "$WORK_REAL"/*; do
+      [ -d "$e" ] || continue
+      [ "$CMD_MODE" -eq 0 ] || [[ "${e##*/}" =~ $CMD_NAME_RE ]] || continue
+      rec "$e" - 残した "$why"
+    done
+  fi
+  clean "$why"; printf '# stop\t%s\n' "$CLEANED" >>"$TSV"
+  # --daily と --place は呼び元が知らせるか呼び直す。他の走りは失敗として終える (黙って止まらぬように)
+  if [ "$DAILY" -eq 1 ] || [ "$PLACE_MODE" -eq 1 ]; then echo "work_gc.sh: $CLEANED" >&2; else fail "$why"; fi
+}
+if [ -n "$BLIND" ]; then
+  stop_blind
+  [ "$FAIL" -ne 0 ] && exit 1
+  exit 0
+fi
+
 if [ "$FIN_MODE" -eq 1 ]; then
   sweep_finished
   [ "$FAIL" -ne 0 ] && exit 1

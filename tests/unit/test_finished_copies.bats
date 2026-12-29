@@ -1438,6 +1438,15 @@ redoing() { # seat task redo_of [status]
   log_line "cmd${N}_ashigaru1/work_b" | grep -q '消す予定'
 }
 
+@test "cmd_541: a task file of another seat that does not open as YAML: no finished copy goes, and the run fails" {
+  finished ashigaru1
+  printf 'task:\n  description: "cut off\n' >"$R/queue/tasks/karo.yaml"
+  run gc --apply
+  [ "$status" -eq 1 ]
+  [ -d "$W/cmd${N}_ashigaru1/tree" ]
+  grep -qF 'queue/tasks/karo.yaml(YAML として開けない)' "$R"/logs/work_gc/*.tsv
+}
+
 @test "a task file of the seat with fields missing keeps the copy" {
   finished ashigaru1
   printf 'task:\n  description: cut off\n' >"$R/queue/tasks/ashigaru1.yaml"

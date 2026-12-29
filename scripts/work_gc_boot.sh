@@ -169,14 +169,17 @@ dashboard_mark() {
   return 0
 }
 
-# 日の走りが、task の file を読み切れぬ席を見たら家老へ 1 通 (その席の置き場の片づけが黙って止まるため)。
+# 日の走りが、task の file を読み切れぬ席を見たら家老へ 1 通 (置き場の片づけが黙って止まるため)。
 # 同じ中身は 1 日 1 度。送れなかった時は記さず、次の走りでまた送る。$1=work_gc の tsv
 tell_unreadable() {
   local tsv="$1" text key told today
   [ -f "$tsv" ] || return 0
-  text=$(awk -F'\t' '$1 == "# unreadable_task" { printf "%s%s(queue/tasks/%s.yaml・%s)", sep, $2, $2, $3; sep = "、" }' "$tsv" | LC_ALL=C tr -d "'\"\\\\\`")
+  text=$(awk -F'\t' '$1 == "# unreadable_task" { if ($2 == "_dir") printf "%squeue/tasks(%s)", sep, $3; else printf "%s%s(queue/tasks/%s.yaml・%s)", sep, $2, $2, $3; sep = "、" }' "$tsv" | LC_ALL=C tr -d "'\"\\\\\`")
   [ -n "$text" ] || return 0
-  text="日の片づけ: task の file を読み切れない席が在る: ${text}。直すまで、その席の置き場と持ち主の分からない置き場は片づかない。"
+  # status の字の訳は、その席の分だけ残る。他の訳 (中が分からぬ) は、どの置き場も残る
+  local held="その席の置き場と持ち主の分からない置き場は片づかない"
+  awk -F'\t' '$1 == "# unreadable_task" && $3 !~ /status/ { found = 1 } END { exit !found }' "$tsv" && held="置き場の片づけはすべて止まる"
+  text="日の片づけ: task の file を読み切れない席が在る: ${text}。直すまで、${held}。"
   tell_karo "$text" work_gc_unreadable "読み切れぬ席"
 }
 
