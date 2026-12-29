@@ -1609,10 +1609,115 @@ PY
   ! has "cmd${N}_ashigaru1/tree" || false
 }
 
+# a record written long before the list, outside the record folders: brought in with its change time kept
+premade() {
+  PRE="$BATS_TEST_TMPDIR/pre.md"
+  echo "see cmd${N}_ashigaru1" >"$PRE"
+  old "$PRE"
+}
+# a state time cannot be set: wait until what was just made is older than the margin before the list
+past_margin() { read -r -t 3 <> <(:) || true; }
+
+@test "later names: an old file moved into the records after the list holds the copy" {
+  premade
+  named_then "mv '$PRE' '$R/queue/reports/moved.md'"
+  [ "$(stat -c %Y "$R/queue/reports/moved.md")" -lt $(($(date +%s) - 86400)) ]
+  has "cmd${N}_ashigaru1/tree"
+}
+
+@test "later names: an old file copied with its time into the records after the list holds the copy" {
+  premade
+  named_then "cp -p '$PRE' '$R/queue/reports/copied.md'"
+  [ "$(stat -c %Y "$R/queue/reports/copied.md")" -lt $(($(date +%s) - 86400)) ]
+  has "cmd${N}_ashigaru1/tree"
+}
+
+@test "later names: an old file copied with its time over a record that the list had noted holds the copy" {
+  premade
+  mkdir -p "$R/queue/reports"
+  echo 'nothing here' >"$R/queue/reports/over.md"
+  named_then "cp -p '$PRE' '$R/queue/reports/over.md'"
+  [ "$(stat -c %Y "$R/queue/reports/over.md")" -lt $(($(date +%s) - 86400)) ]
+  has "cmd${N}_ashigaru1/tree"
+}
+
+@test "later names: a record only renamed inside the record folders holds the copy for that run, not for the next" {
+  mkdir -p "$R/queue/reports" "$R/queue/archive/reports"
+  echo "see cmd${N}_ashigaru1" >"$R/queue/reports/kept.md"
+  named_then "mv '$R/queue/reports/kept.md' '$R/queue/archive/reports/kept.md'"
+  has "cmd${N}_ashigaru1/tree"
+  run gc --apply
+  [ "$status" -eq 0 ]
+  ! has "cmd${N}_ashigaru1/tree" || false
+}
+
+@test "later names: a record folder that can no longer be listed holds the copy" {
+  mkdir -p "$R/queue/reports/sub"
+  echo 'nothing here' >"$R/queue/reports/sub/a.md"
+  named_then "chmod 000 '$R/queue/reports/sub'"
+  has "cmd${N}_ashigaru1/tree"
+}
+
+@test "later names: a link among the records pointed at another old file holds the copy" {
+  premade
+  mkdir -p "$R/queue/reports"
+  echo 'nothing here' >"$BATS_TEST_TMPDIR/other.md"
+  ln -s "$BATS_TEST_TMPDIR/other.md" "$R/queue/reports/link.md"
+  past_margin
+  named_then "ln -sfn '$PRE' '$R/queue/reports/link.md'"
+  has "cmd${N}_ashigaru1/tree"
+}
+
+@test "later names: a link among the records that comes to point nowhere after the list does not hold the copy" {
+  mkdir -p "$R/queue/reports"
+  echo 'nothing here' >"$BATS_TEST_TMPDIR/target.md"
+  ln -s "$BATS_TEST_TMPDIR/target.md" "$R/queue/reports/dangling.md"
+  named_then "mv '$BATS_TEST_TMPDIR/target.md' '$BATS_TEST_TMPDIR/target.away'"
+  [ -L "$R/queue/reports/dangling.md" ] && [ ! -e "$R/queue/reports/dangling.md" ]
+  ! has "cmd${N}_ashigaru1/tree" || false
+}
+
+@test "later names: a whole folder moved into the records after the list holds the copy, though nothing in it changed" {
+  mkdir -p "$BATS_TEST_TMPDIR/bundle" "$R/queue/reports"
+  echo "see cmd${N}_ashigaru1" >"$BATS_TEST_TMPDIR/bundle/pre.md"
+  old "$BATS_TEST_TMPDIR/bundle"
+  past_margin
+  named_then "mv '$BATS_TEST_TMPDIR/bundle' '$R/queue/reports/bundle'"
+  has "cmd${N}_ashigaru1/tree"
+}
+
+@test "later names: a record that is gone by the time it is read, or cannot be looked at, holds the copy" {
+  mkdir -p "$R/queue/reports"
+  ln -s "$R/queue/reports/loop.md" "$R/queue/reports/loop.md"
+  ln -s "$BATS_TEST_TMPDIR/nowhere" "$R/queue/reports/dangling.md"
+  run python3 -I -B - "$R" <<'PY'
+import importlib.util, os, sys
+r = sys.argv[1]
+sys.path.insert(0, r + '/scripts')
+spec = importlib.util.spec_from_file_location('fc', r + '/scripts/finished_copies.py')
+m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+m.ROOT = m.task_gc.ROOT = r
+out = []
+for name in ('gone.md', 'loop.md', 'dangling.md'):
+    m.record_paths = lambda: [r + '/queue/reports/' + name]
+    out.append(m.named_since(0, 'cmd1', {'files': {}}))
+print(*out)
+PY
+  [ "$status" -eq 0 ]
+  [ "$output" = 'True True False' ]
+}
+
+@test "later names: a line added after the list by a clock a second behind it holds the copy" {
+  sed -i 's/listed_at = file_clock(LOGDIR)/listed_at = file_clock(LOGDIR) + 1/' "$R/scripts/finished_copies.py"
+  grep -q 'file_clock(LOGDIR) + 1' "$R/scripts/finished_copies.py"
+  named_then "echo '  more: cmd${N}_ashigaru1' >>'$R/queue/shogun_to_karo.yaml'"
+  has "cmd${N}_ashigaru1/tree"
+}
+
 @test "later names: the list's time is read from the file clock, a finer process clock running ahead loses no record" {
   sed -i 's/^import time$/import time\ntime.time = (lambda real=time.time: real() + 5)/' "$R/scripts/finished_copies.py"
   grep -q 'real() + 5' "$R/scripts/finished_copies.py"
-  named_then "echo 'see cmd${N}_ashigaru1' >'$R/queue/reports/new.md'"
+  named_then "echo '  more: cmd${N}_ashigaru1' >>'$R/queue/shogun_to_karo.yaml'"
   has "cmd${N}_ashigaru1/tree"
 }
 
@@ -1629,12 +1734,9 @@ m.ROOT = m.task_gc.ROOT = r
 note = r + '/note.json'
 m.write_named(note)
 got = m.read_named(note)
-at = 1000000.0
-out = []
-for offset in (0, -1):
-    os.utime(r + '/queue/reports/old.md', (at + offset, at + offset))
-    out.append(m.named_since(at, 'dark', got))
-print(*out)
+st = os.stat(r + '/queue/reports/old.md')
+changed = max(st.st_mtime, st.st_ctime)
+print(m.named_since(changed, 'dark', got), m.named_since(changed + 1, 'dark', got))
 PY
   [ "$status" -eq 0 ]
   [ "$output" = 'True False' ]

@@ -70,6 +70,7 @@ import os
 import re
 import shlex
 import shutil
+import stat
 import statistics
 import subprocess
 import sys
@@ -522,22 +523,56 @@ def read_named(path):
     return None
 
 
+def changed_at(path, st):
+    """path (link はそれ自身と指す先) の、更新の刻と状態の刻のいちばん新しい物。mv や cp -p は更新の刻を保って
+    中身を持ち込めるが、状態の刻は今になる。"""
+    own = os.lstat(path)
+    return max(st.st_mtime, st.st_ctime, own.st_mtime, own.st_ctime)
+
+
+def still_there(rel):
+    """控えに在るのに今回拾えなかった記録が、まだ在るか (確かめられぬのも真)。消えた・移した物は偽。"""
+    try:
+        os.lstat(os.path.join(ROOT, rel))
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
+    return True
+
+
 def named_since(at, place, before):
-    """at より後に書かれた記録で、置き場の名を言う行が控え before より増えたか。行が減っただけ・名と関わりの無い行が
-    足されただけなら偽。控えが無い・記録が読めぬ時は真。名に cmd の無い置き場は控えと比べられぬ (言う行が在れば真)。
-    控えと比べられる置き場は at の NAMED_SLACK 秒 前の記録から見る。"""
+    """一覧の後に、置き場の名を言う行が控え before より増えたかも知れぬか。読む記録は、控えに無い物 (更新の刻に依らぬ) と、
+    控えに在って at より後に変わった物。行が減っただけ・名と関わりの無い行が足されただけなら偽。控えが無い・記録が
+    読めぬか拾えぬ時は真。名に cmd の無い置き場は控えの行と比べられぬ (読む記録に言う行が在れば真)。
+    控えと比べられる置き場は at の NAMED_SLACK 秒 前に変わった記録から見る。"""
     if before is None:
         return True
     since = at - NAMED_SLACK if 'cmd' in place else at
+    listed = set()
     for path in record_paths():
+        rel = os.path.relpath(path, ROOT)
+        listed.add(rel)
         try:
-            if os.path.isfile(path) and os.path.getmtime(path) >= since:
-                old = before['files'].get(os.path.relpath(path, ROOT), {}) if 'cmd' in place else {}
-                if any(n > old.get(line, 0) for line, n in naming_lines(path, place).items()):
-                    return True
+            st = os.stat(path)
+        except FileNotFoundError:
+            if os.path.islink(path):                      # 切れた link は何も名指さない
+                continue
+            return True                                   # 拾った直後に消えた: 移った先を今回は拾えぬ事が在る
         except OSError:
             return True
-    return False
+        try:
+            if not stat.S_ISREG(st.st_mode):
+                continue
+            noted = before['files'].get(rel)
+            if noted is not None and changed_at(path, st) < since:
+                continue
+            old = (noted or {}) if 'cmd' in place else {}
+            if any(n > old.get(line, 0) for line, n in naming_lines(path, place).items()):
+                return True
+        except OSError:
+            return True
+    return any(still_there(rel) for rel in before['files'].keys() - listed)   # 読めなくなった dir の中の記録
 
 
 def write_refs(path, refs):
