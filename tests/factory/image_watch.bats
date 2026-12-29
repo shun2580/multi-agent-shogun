@@ -339,8 +339,10 @@ json.dump({"told": {key: mark for key in sys.argv[2:]}}, open(sys.argv[1], "w"),
     [ "$status" -eq 1 ]
     [[ "$output" == *"Docker Hub cannot be reached (curl exit 6)"* ]]
     [ "$(entries)" = "1" ]
-    grep -q "読めない物がありました: Docker Hub の library/mysql。" "$LORD_REPORTS_FILE"
+    grep -q "slot-api の image の例外の期限の見張りに、読めない物がありました: Docker Hub の library/mysql。" "$LORD_REPORTS_FILE"
     grep -qx " *頼むこと: なし(エージェント側が訳を調べます)" "$LORD_REPORTS_FILE"
+    grep -qx " *急ぎではありません。期限の 14 日前の知らせは出ます。" "$LORD_REPORTS_FILE"
+    ! grep -q "新しい版" "$LORD_REPORTS_FILE" || false
     ! grep -q "陣が" "$LORD_REPORTS_FILE" || false
     run "$TOOL"
     [ "$status" -eq 1 ]
@@ -396,7 +398,8 @@ EOF
     run "$TOOL"
     [ "$status" -eq 1 ]
     [ "$(entries)" = "1" ]
-    grep -q "broken の image の版の見張りに、読めない物がありました: 製品の例外の file。" "$LORD_REPORTS_FILE"
+    grep -q "broken の image の例外の期限の見張りに、読めない物がありました: 製品の例外の file。" "$LORD_REPORTS_FILE"
+    grep -qx " *急ぎではありません。直るまで、期限が近づいても気づけない恐れがあります。" "$LORD_REPORTS_FILE"
     recorded library/mysql 8.4.13.1 "$H1" 8.4.14 -
     run "$TOOL"
     [ "$(entries)" = "1" ]
@@ -438,20 +441,65 @@ EOF
     [ "$(entries)" = "1" ]
     grep -q "固定した版が、製品の file に見つかりません" "$LORD_REPORTS_FILE"
     grep -qx " *頼むこと: なし(エージェント側が固定と例外の食い違いを調べます)" "$LORD_REPORTS_FILE"
+    grep -qx " *急ぎではありません。期限の 14 日前の知らせは出ます。" "$LORD_REPORTS_FILE"
+    ! grep -q "新しい版" "$LORD_REPORTS_FILE" || false
     ! grep -q "陣が" "$LORD_REPORTS_FILE" || false
     [ "$(curls)" = "0" ]
 }
 
-@test "an image outside Docker Hub: no request is sent anywhere else; told once" {
+@test "an image outside Docker Hub: no request is sent anywhere else; recorded once, not told" {
     product slot-api "quay.io/keycloak/keycloak:26.8.3@$D1" keycloak "$D1" quay.io/keycloak/keycloak
     run "$TOOL"
     [ "$status" -eq 0 ]
+    [[ "$output" == *"recorded only (not told to the owner): slot-api: quay.io/keycloak/keycloak"* ]]
+    recorded quay.io/keycloak/keycloak 26.8.3 "$H1" not-watched -
+    grep -q '"entry": "newer.tsv"' "$BASE/logs/image_watch/state.json"
     run "$TOOL"
-    [ "$(entries)" = "1" ]
-    grep -q "Docker Hub の外にある" "$LORD_REPORTS_FILE"
-    grep -qx " *頼むこと: なし(エージェント側が版を手で確かめます)" "$LORD_REPORTS_FILE"
-    ! grep -q "陣が" "$LORD_REPORTS_FILE" || false
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"already recorded: nohub:slot-api:"* ]]
+    [ "$(records)" = "1" ]
+    [ "$(entries)" = "0" ]
+    [ ! -e "$LORD_REPORTS_FILE" ]
     [ "$(curls)" = "0" ]
+}
+
+@test "an image outside Docker Hub near its last day: the expiry is told, and nothing about newer versions" {
+    product slot-api "quay.io/keycloak/keycloak:26.8.3@$D1" keycloak "$D1" quay.io/keycloak/keycloak
+    IMAGE_WATCH_NOW="2027-03-05T00:00:00Z" run "$TOOL"
+    [ "$status" -eq 0 ]
+    [ "$(entries)" = "1" ]
+    [ "$(records)" = "1" ]
+    grep -q "期限を迎えます(残り 14 日以内): keycloak/keycloak。" "$LORD_REPORTS_FILE"
+    ! grep -q "Docker Hub の外" "$LORD_REPORTS_FILE" || false
+    ! grep -q "新しい版" "$LORD_REPORTS_FILE" || false
+}
+
+@test "from an old state file: an image outside Docker Hub told before is neither told nor recorded again" {
+    product slot-api "quay.io/keycloak/keycloak:26.8.3@$D1" keycloak "$D1" quay.io/keycloak/keycloak
+    old_state "nohub:slot-api:$D1"
+    run "$TOOL"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"already told: nohub:slot-api:"* ]]
+    [ "$(entries)" = "0" ]
+    [ "$(records)" = "0" ]
+}
+
+@test "the fixed versions cannot be read: told in the words of the expiry watch, which goes on" {
+    mysql_product
+    python3 - "$BASE/fix/gh.json" <<'EOF'
+import json, sys
+table = json.load(open(sys.argv[1]))
+table["slot-api repos/own/slot-api/git/trees/main?recursive=1"] = {"_http": 500}
+json.dump(table, open(sys.argv[1], "w"))
+EOF
+    IMAGE_WATCH_NOW="2027-03-05T00:00:00Z" run "$TOOL"
+    [ "$status" -eq 1 ]
+    [ "$(entries)" = "2" ]
+    grep -q "期限を迎えます" "$LORD_REPORTS_FILE"
+    grep -q "slot-api の image の例外の期限の見張りに、読めない物がありました: 固定した版を書いた file。" "$LORD_REPORTS_FILE"
+    grep -qx " *急ぎではありません。期限の 14 日前の知らせは出ます。" "$LORD_REPORTS_FILE"
+    ! grep -q "新しい版" "$LORD_REPORTS_FILE" || false
+    ! grep -q "気づけない" "$LORD_REPORTS_FILE" || false
 }
 
 @test "the purl without repository_url: the repository is taken from the pin" {
@@ -548,9 +596,10 @@ EOF
         specs+=("quay.io/o/img$i:1.0@sha256:$(printf '%064d' "$i")|img$i|sha256:$(printf '%064d' "$i")|quay.io/o/img$i")
     done
     many slot-api "${specs[@]}"
-    run "$TOOL"
+    IMAGE_WATCH_NOW="2027-03-05T00:00:00Z" run "$TOOL"
     [ "$status" -eq 0 ]
     [ "$(entries)" = "1" ]
+    [ "$(records)" = "5" ]
     [ "$(grep -c 'ほか 2 件' "$LORD_REPORTS_FILE")" = "1" ]
 }
 

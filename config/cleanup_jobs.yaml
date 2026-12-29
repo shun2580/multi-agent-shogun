@@ -207,7 +207,7 @@ jobs:
     told_by_itself: true         # 日過ぎだけを見る(2026-12-28 家老の決め)
 
   - name: image_watch
-    title: 製品のイメージの新しい版の知らせ
+    title: 製品のイメージの例外の期限の見張り
     flag: image_watch
     on_date: 2026-12-29          # 家老が入れる
     owner: 家老                  # 家老が入れる

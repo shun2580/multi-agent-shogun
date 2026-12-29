@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """image-watch: tell once when an exception of the image scan or of the code scan (Semgrep) is about to expire, and
-keep a record when a newer image is out than the one an image-scan exception names (cmd_490, S-114).
+keep a record when a newer image is out than the one an image-scan exception names, or when the image is one
+whose newer versions cannot be watched (cmd_490, S-114).
 
 Usage: image-watch [--dry-run] [--project <id>]
 
@@ -9,7 +10,8 @@ lives 90 days. Dependabot does not offer every fixed version (a newer major hide
 major), and the 14-day warning of the check is not red, so nobody reads it. The exceptions of the code scan
 (.github/code-scan-exceptions.json) expire the same way, with the same unread warning.
 A newer image by itself is no reason to move a pin of a finished product: the owner is told when an exception is
-about to expire (or the daily check of the product turns red), and a newer image is only recorded.
+about to expire (or the daily check of the product turns red), and a newer image is only recorded. So is an image
+outside Docker Hub: all that is missed there is a newer version.
 
 What it does, for each factory product of the registry (config/projects.yaml; or only --project):
   1. Read .github/image-scan.openvex.json of the default branch through scripts/factory/gh-factory (GET only). No
@@ -21,6 +23,7 @@ What it does, for each factory product of the registry (config/projects.yaml; or
        - Docker Hub (the public read, no credential): the digest the pinned tag has now, and the tags of the same
          major, same form and higher version. Either differs -> record it, do not tell. A newer tag is not proof of a
          fix; the product's image scan judges that when the pin is moved.
+       - an image outside Docker Hub: no request is sent; record that its newer versions are not watched.
   3. Read .github/code-scan-exceptions.json the same way (no such file, or no entry: nothing is said). An entry lives
      90 days from its timestamp, counted as scripts/ci/check-code-exceptions.sh of the products does; within 14 days of
      the last day (or past it) -> tell. Only the expiry is watched; whether an entry is still true is the check's work.
@@ -28,8 +31,8 @@ What it does, for each factory product of the registry (config/projects.yaml; or
      keeps the marks and what each said. "Told" means a `result` entry in the owner's ledger (scripts/lord_reports.sh,
      the 3-line plain form). The new states of one product and one kind go into one entry (images: the first LISTED of
      them by name, then the number of the rest; code scan: the number of entries), so a product with many of them does
-     not send the owner one notice each. "Recorded" (a newer image or a rebuilt tag) means one line per state in
-     logs/image_watch/newer.tsv and in the output; nothing goes into the ledger.
+     not send the owner one notice each. "Recorded" (a newer image, a rebuilt tag or an image outside Docker Hub)
+     means one line per state in logs/image_watch/newer.tsv and in the output; nothing goes into the ledger.
 A read that fails (GitHub, Docker Hub, an unreadable answer) is never silent: it is printed, the exit status is 1, and
 it is told once; the mark is dropped when that read works again, so a later failure is told again.
 
@@ -75,9 +78,15 @@ LOG_DIR = os.path.join(ROOT, "logs", "image_watch")
 STATE_FILE = os.path.join(LOG_DIR, "state.json")
 RECORD_NAME = "newer.tsv"
 RECORD_FILE = os.path.join(LOG_DIR, RECORD_NAME)
-# digest and new_digest are heads of the sha256; "-" = no higher tag / the tag still has the pinned digest
+# digest and new_digest are heads of the sha256; "-" = no higher tag / the tag still has the pinned digest.
+# An image outside Docker Hub has NOT_WATCHED as newer_tag: nothing is known about newer versions of it.
 RECORD_COLUMNS = ("at", "project", "image", "tag", "digest", "newer_tag", "new_digest")
 DIGEST_HEAD = len("sha256:") + 12
+RECORDED_ONLY = ("newer", "nohub")   # kinds of states that are never told to the owner
+NOT_WATCHED = "not-watched"
+# the labels of the two failed reads that leave the expiry watch whole (it needs only the exceptions document)
+PINS_LABEL = "固定した版を書いた file"
+HUB_LABEL = "Docker Hub の "
 
 VEX_FILE = ".github/image-scan.openvex.json"
 CODE_FILE = ".github/code-scan-exceptions.json"
@@ -425,22 +434,20 @@ def compose(pid, kind, items):
         return body("%s の image の検査の例外が、%s に期限を過ぎました: %s。" % (pid, day, names),
                     "なし(エージェント側が確かめ直して、版を上げるか例外を書き直します)",
                     "急ぎです。このままだと、毎日の検査と全ての PR の検査が赤になります。")
+    still_told = "急ぎではありません。期限の %d 日前の知らせは出ます。" % WARNING_DAYS
     if kind == "nopin":
         return body("%s の例外が指す image の固定した版が、製品の file に見つかりません: %s。" % (pid, names),
                     "なし(エージェント側が固定と例外の食い違いを調べます)",
-                    "急ぎではありません。この image の新しい版は見張れていません。")
-    if kind == "nohub":
-        return body("%s の次の image は Docker Hub の外にあるので、新しい版を見張れません: %s。" % (pid, names),
-                    "なし(エージェント側が版を手で確かめます)",
-                    "急ぎではありません。期限の %d 日前の知らせは出ます。" % WARNING_DAYS)
-    return body("%s の image の版の見張りに、読めない物がありました: %s。" % (pid, names),
+                    still_told)
+    expiry_whole = all(i["name"] == PINS_LABEL or i["name"].startswith(HUB_LABEL) for i in items)
+    return body("%s の image の例外の期限の見張りに、読めない物がありました: %s。" % (pid, names),
                 "なし(エージェント側が訳を調べます)",
-                "急ぎではありません。直るまで、新しい版が出ても気づけない恐れがあります。")
+                still_told if expiry_whole else "急ぎではありません。直るまで、期限が近づいても気づけない恐れがあります。")
 
 
 class Teller:
     """Each state once. add() collects the new states of one product; flush() puts one entry per kind into the ledger
-    (the kind "newer" only into the record) and marks its states. The state file is rewritten right after each."""
+    (the kinds of RECORDED_ONLY only into the record) and marks its states. The state file is rewritten right after each."""
 
     def __init__(self, dry):
         self.dry = dry
@@ -480,7 +487,7 @@ class Teller:
     def flush(self, pid):
         pending, self.pending = self.pending, {}
         for kind, items in pending.items():
-            if kind == "newer":
+            if kind in RECORDED_ONLY:
                 self.record(pid, items)
                 continue
             text = compose(pid, kind, list(items.values()))
@@ -508,7 +515,7 @@ class Teller:
         self.save()
 
     def record(self, pid, items):
-        """A newer image alone is not told to the owner: one line per state in the record, then marked like a told one."""
+        """What only concerns newer versions is not told: one line per state in the record, then marked like a told one."""
         if self.dry:
             for item in items.values():
                 out("dry-run, would only record (not told to the owner): %s: %s" % (pid, item["name"]))
@@ -620,7 +627,7 @@ def check_images(teller, pid, owner, repo, branch):
         texts = pin_texts(pid, owner, repo, branch)
     except (Unreadable, Missing) as e:
         texts = None
-        teller.failure(pid, "pins", "固定した版を書いた file", e)
+        teller.failure(pid, "pins", PINS_LABEL, e)
     else:
         teller.recovered(pid, "pins")
 
@@ -637,13 +644,15 @@ def check_images(teller, pid, owner, repo, branch):
         tag = ref[1]
         parts = path.split("/")
         if host != "docker.io" or len(parts) != 2 or not all(HUB_PART_RE.fullmatch(p) for p in parts):
-            teller.add("nohub", "nohub:%s:%s" % (pid, digest), path)
+            name = "%s/%s" % (host, path)
+            teller.add("nohub", "nohub:%s:%s" % (pid, digest), name,
+                       fields=(name, tag, digest[:DIGEST_HEAD], NOT_WATCHED, "-"))
             continue
         mark = "hub:%s:%s" % (path, tag)   # per tag: another tag of the same repository must not drop the mark
         try:
             current, best = hub_look(parts[0], parts[1], tag, digest)
         except Unreadable as e:
-            teller.failure(pid, mark, "Docker Hub の %s" % path, "%s:%s: %s" % (path, tag, e))
+            teller.failure(pid, mark, HUB_LABEL + path, "%s:%s: %s" % (path, tag, e))
             continue
         teller.recovered(pid, mark)
         out("%s: %s:%s digest %s, higher tag %s" % (
