@@ -127,6 +127,13 @@ EOF
 
 entries() { if [ -f "$LORD_REPORTS_FILE" ]; then grep -c '^- id:' "$LORD_REPORTS_FILE"; else echo 0; fi; }
 curls() { if [ -f "$BASE/curl_calls" ]; then wc -l < "$BASE/curl_calls" | tr -d ' '; else echo 0; fi; }
+# the record of newer images: it is not told to the owner
+record() { printf '%s' "$BASE/logs/image_watch/newer.tsv"; }
+records() { if [ -f "$(record)" ]; then tail -n +2 "$(record)" | grep -c .; else echo 0; fi; }
+# recorded <image> <tag> <digest head> <higher tag or -> <new digest head or ->
+recorded() { cut -f2- "$(record)" | grep -qxF -- "$(printf 'slot-api\t%s\t%s\t%s\t%s\t%s' "$@")"; }
+H1="sha256:111111111111"
+H2="sha256:222222222222"
 
 @test "flag off (off, empty, unknown, missing): nothing is read or written, exit 0" {
     mysql_product
@@ -153,39 +160,134 @@ curls() { if [ -f "$BASE/curl_calls" ]; then wc -l < "$BASE/curl_calls" | tr -d 
     run "$TOOL"
     [ "$status" -eq 0 ]
     [ "$(entries)" = "0" ]
+    [ ! -e "$(record)" ]
     [[ "$output" == *"digest unchanged, higher tag none"* ]]
     [ "$(curls)" = "1" ]
 }
 
-@test "a higher version of the same major: told once, with the highest tag; the second run is silent" {
+@test "only a higher version: no call of the ledger, one line in the record and in the output" {
     mysql_product
     hub "8.4.15=$D9" "8.4.13.1=$D1" "8.4.14=$D9" "9.9.9=$D9"
-    run "$TOOL"
+    printf '#!/usr/bin/env bash\necho "$*" >>"%s"\ncat >/dev/null\n' "$BASE/ledger_calls" > "$BASE/ledger_spy"
+    IMAGE_WATCH_LORD_REPORTS="$BASE/ledger_spy" run "$TOOL"
     [ "$status" -eq 0 ]
-    [ "$(entries)" = "1" ]
-    grep -q "slot-api の image に新しい版が出ています: library/mysql:8.4.13.1(上の版 8.4.15)。" "$LORD_REPORTS_FILE"
-    grep -q "kind: result" "$LORD_REPORTS_FILE"
-    grep -q "2027-03-18" "$LORD_REPORTS_FILE"
-    grep -qx " *頼むこと: なし(エージェント側が版を上げて例外を外せるかを確かめます)" "$LORD_REPORTS_FILE"
-    ! grep -q "陣が" "$LORD_REPORTS_FILE" || false
-    run "$TOOL"
-    [ "$status" -eq 0 ]
-    [ "$(entries)" = "1" ]
-    [[ "$output" == *"already told"* ]]
-    # a further release is a new state
-    hub "8.4.16=$D9" "8.4.15=$D9" "8.4.13.1=$D1"
-    run "$TOOL"
-    [ "$(entries)" = "2" ]
+    [ ! -e "$BASE/ledger_calls" ]
+    [ "$(entries)" = "0" ]
+    [ "$(records)" = "1" ]
+    [ "$(head -n 1 "$(record)")" = "$(printf 'at\tproject\timage\ttag\tdigest\tnewer_tag\tnew_digest')" ]
+    [ "$(tail -n 1 "$(record)" | cut -f1)" = "2026-12-19T00:00:00+00:00" ]
+    recorded library/mysql 8.4.13.1 "$H1" 8.4.15 -
+    [[ "$output" == *"recorded only (not told to the owner): slot-api: library/mysql:8.4.13.1(上の版 8.4.15)"* ]]
+    [[ "$output" != *"would tell"* ]]
 }
 
-@test "the pinned tag was rebuilt (another digest): told once" {
+@test "the same state is not recorded again the next day; a further release is one more line" {
+    mysql_product
+    hub "8.4.15=$D9" "8.4.13.1=$D1"
+    run "$TOOL"
+    IMAGE_WATCH_NOW="2026-12-20T00:00:00Z" run "$TOOL"
+    [ "$status" -eq 0 ]
+    [ "$(records)" = "1" ]
+    [[ "$output" == *"already recorded: newer:slot-api:"* ]]
+    [[ "$output" != *"recorded only"* ]]
+    hub "8.4.16=$D9" "8.4.15=$D9" "8.4.13.1=$D1"
+    IMAGE_WATCH_NOW="2026-12-21T00:00:00Z" run "$TOOL"
+    [ "$(records)" = "2" ]
+    [ "$(grep -c '^at' "$(record)")" = "1" ]
+    recorded library/mysql 8.4.13.1 "$H1" 8.4.16 -
+    [ "$(entries)" = "0" ]
+}
+
+@test "the pinned tag was rebuilt (another digest): recorded once, not told" {
     mysql_product
     hub "8.4.13.1=$D2"
     run "$TOOL"
     [ "$status" -eq 0 ]
     run "$TOOL"
+    [ "$(entries)" = "0" ]
+    [ "$(records)" = "1" ]
+    recorded library/mysql 8.4.13.1 "$H1" - "$H2"
+}
+
+@test "a newer image and an expiry in the same run: only the expiry reaches the ledger (before and after the last day)" {
+    mysql_product
+    hub "8.4.14=$D9" "8.4.13.1=$D1"
+    IMAGE_WATCH_NOW="2027-03-05T00:00:00Z" run "$TOOL" --dry-run
+    [[ "$output" == *"dry-run, would tell (1 state(s))"* ]]
+    [[ "$output" == *"dry-run, would only record (not told to the owner): slot-api: library/mysql:8.4.13.1(上の版 8.4.14)"* ]]
+    [ ! -e "$BASE/logs" ]
+    [ ! -e "$LORD_REPORTS_FILE" ]
+    IMAGE_WATCH_NOW="2027-03-05T00:00:00Z" run "$TOOL"
+    [ "$status" -eq 0 ]
     [ "$(entries)" = "1" ]
-    grep -q "library/mysql:8.4.13.1(中身の作り直し)" "$LORD_REPORTS_FILE"
+    grep -q "slot-api の image の検査の例外が、2027-03-18 に期限を迎えます(残り 14 日以内): library/mysql。" "$LORD_REPORTS_FILE"
+    ! grep -q "新しい版" "$LORD_REPORTS_FILE" || false
+    [ "$(records)" = "1" ]
+    TS="2026-09-01T00:00:00Z" mysql_product
+    hub "8.4.15=$D9" "8.4.13.1=$D1"
+    IMAGE_WATCH_NOW="2027-03-06T00:00:00Z" run "$TOOL"
+    [ "$(entries)" = "2" ]
+    grep -q "期限を過ぎました: library/mysql。" "$LORD_REPORTS_FILE"
+    ! grep -q "新しい版" "$LORD_REPORTS_FILE" || false
+    [ "$(records)" = "2" ]
+}
+
+# old_state <key>...: a state.json as written before the record existed (every mark says it was told in the ledger)
+old_state() {
+    mkdir -p "$BASE/logs/image_watch"
+    python3 -c 'import json, sys
+mark = {"at": "2026-12-18T00:00:00+00:00", "day": "2027-03-18", "entry": "lr_20261218_000000_0000", "name": "x"}
+json.dump({"told": {key: mark for key in sys.argv[2:]}}, open(sys.argv[1], "w"), indent=1)' "$BASE/logs/image_watch/state.json" "$@"
+}
+
+@test "from an old state file: what was told is neither recorded nor told again" {
+    mysql_product
+    hub "8.4.14=$D9" "8.4.13.1=$D1"
+    old_state "newer:slot-api:$D1:$D1:8.4.14" "expiry:slot-api:$D1:2027-03-18"
+    IMAGE_WATCH_NOW="2027-03-05T00:00:00Z" run "$TOOL"
+    [ "$status" -eq 0 ]
+    [ "$(entries)" = "0" ]
+    [ "$(records)" = "0" ]
+    [[ "$output" == *"already told: newer:slot-api:"* ]]
+    [[ "$output" == *"already told: expiry:slot-api:"* ]]
+    hub "8.4.15=$D9" "8.4.13.1=$D1"
+    IMAGE_WATCH_NOW="2027-03-05T00:00:00Z" run "$TOOL"
+    [ "$(entries)" = "0" ]
+    [ "$(records)" = "1" ]
+}
+
+@test "from an old state file: an expiry not yet told and a failure told before behave as before" {
+    mysql_product
+    hub "8.4.13.1=$D1"
+    old_state "newer:slot-api:$D1:$D1:8.4.14" "fail:slot-api:hub:library/mysql:8.4.13.1"
+    echo 6 > "$BASE/fix/curl_rc"
+    IMAGE_WATCH_NOW="2027-03-05T00:00:00Z" run "$TOOL"
+    [ "$status" -eq 1 ]
+    [ "$(entries)" = "1" ]
+    grep -q "期限を迎えます" "$LORD_REPORTS_FILE"
+    ! grep -q "読めない物" "$LORD_REPORTS_FILE" || false
+    mv -- "$BASE/fix/curl_rc" "$BASE/fix/curl_rc.off"
+    IMAGE_WATCH_NOW="2027-03-05T00:00:00Z" run "$TOOL"
+    [ "$status" -eq 0 ]
+    echo 6 > "$BASE/fix/curl_rc"
+    IMAGE_WATCH_NOW="2027-03-05T00:00:00Z" run "$TOOL"
+    [ "$(entries)" = "2" ]
+    grep -q "読めない物がありました: Docker Hub の library/mysql。" "$LORD_REPORTS_FILE"
+}
+
+@test "the record cannot be written: exit 1, not marked, recorded by the next run; nothing reaches the ledger" {
+    mysql_product
+    hub "8.4.14=$D9" "8.4.13.1=$D1"
+    mkdir -p "$(record)"
+    run "$TOOL"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"the record cannot be written"* ]]
+    [ "$(entries)" = "0" ]
+    ! grep -q '"newer:' "$BASE/logs/image_watch/state.json" 2>/dev/null || false
+    mv -- "$(record)" "$(record).blocked"
+    run "$TOOL"
+    [ "$status" -eq 0 ]
+    [ "$(records)" = "1" ]
 }
 
 @test "a v-prefixed image of a user namespace: v4.21.0 is higher, v5 and 4.22.0 are not" {
@@ -193,7 +295,7 @@ curls() { if [ -f "$BASE/curl_calls" ]; then wc -l < "$BASE/curl_calls" | tr -d 
     hub "v4.20.1=$D2" "v4.21.0=$D9" "v5.0.0=$D9" "4.22.0=$D9"
     run "$TOOL"
     [ "$status" -eq 0 ]
-    grep -q "migrate/migrate:v4.20.1(上の版 v4.21.0)" "$LORD_REPORTS_FILE"
+    recorded migrate/migrate v4.20.1 "$H2" v4.21.0 -
     grep -q "repositories/migrate/migrate/tags?.*name=v4\." "$BASE/curl_calls"
 }
 
@@ -293,11 +395,12 @@ json.dump(table, open(sys.argv[1], "w"))
 EOF
     run "$TOOL"
     [ "$status" -eq 1 ]
-    [ "$(entries)" = "2" ]
+    [ "$(entries)" = "1" ]
     grep -q "broken の image の版の見張りに、読めない物がありました: 製品の例外の file。" "$LORD_REPORTS_FILE"
-    grep -q "slot-api の image に新しい版が出ています: library/mysql" "$LORD_REPORTS_FILE"
+    recorded library/mysql 8.4.13.1 "$H1" 8.4.14 -
     run "$TOOL"
-    [ "$(entries)" = "2" ]
+    [ "$(entries)" = "1" ]
+    [ "$(records)" = "1" ]
 }
 
 @test "no token (the wrapper fails and its message has a 404): told, not read as 'no such file'" {
@@ -376,17 +479,17 @@ EOF
     run "$TOOL"
     [ "$status" -eq 0 ]
     [ "$(curls)" = "2" ]
-    grep -q "(中身の作り直し)" "$LORD_REPORTS_FILE"
+    recorded library/mysql 8.4.13.1 "$H1" - "$H2"
 }
 
-@test "--dry-run works with the flag off, prints the notice and writes nothing" {
+@test "--dry-run works with the flag off, prints what it would only record and writes nothing" {
     flag off
     mysql_product
     hub "8.4.14=$D9" "8.4.13.1=$D1"
     run "$TOOL" --dry-run
     [ "$status" -eq 0 ]
-    [[ "$output" == *"dry-run, would tell"* ]]
-    [[ "$output" == *"library/mysql:8.4.13.1(上の版 8.4.14)"* ]]
+    [[ "$output" == *"dry-run, would only record (not told to the owner): slot-api: library/mysql:8.4.13.1(上の版 8.4.14)"* ]]
+    [[ "$output" != *"would tell"* ]]
     [ ! -e "$BASE/logs" ]
     [ ! -e "$LORD_REPORTS_FILE" ]
 }
@@ -395,15 +498,17 @@ EOF
     mysql_product
     hub "8.4.14=$D9" "8.4.13.1=$D1"
     printf '#!/usr/bin/env bash\ncat >/dev/null\necho boom >&2\nexit 3\n' > "$BASE/ledger_broken"
-    IMAGE_WATCH_LORD_REPORTS="$BASE/ledger_broken" run "$TOOL"
+    IMAGE_WATCH_NOW="2027-03-05T00:00:00Z" IMAGE_WATCH_LORD_REPORTS="$BASE/ledger_broken" run "$TOOL"
     [ "$status" -eq 1 ]
     [[ "$output" == *"could not be put into the ledger"* ]]
-    run "$TOOL"
+    [ "$(records)" = "1" ]
+    IMAGE_WATCH_NOW="2027-03-05T00:00:00Z" run "$TOOL"
     [ "$status" -eq 0 ]
     [ "$(entries)" = "1" ]
+    [ "$(records)" = "1" ]
 }
 
-@test "several images: one entry per kind, three named and the rest counted; later only the new one is told" {
+@test "several images: a line each in the record, the expiry in one entry; later only the new one is recorded" {
     local r="docker.io/library/php" specs=() i
     for i in 1 2 3 4 5; do
         specs+=("php:8.$i-cli@sha256:$(printf '%064d' "$i")|php|sha256:$(printf '%064d' "$i")|$r")
@@ -416,22 +521,37 @@ EOF
     printf '}' >> "$BASE/fix/hub.json"
     IMAGE_WATCH_NOW="2027-03-05T00:00:00Z" run "$TOOL"
     [ "$status" -eq 0 ]
-    [ "$(entries)" = "2" ]
-    [ "$(grep -c 'ほか 2 件' "$LORD_REPORTS_FILE")" = "1" ]
+    [ "$(entries)" = "1" ]
+    [ "$(records)" = "5" ]
+    ! grep -q '新しい版' "$LORD_REPORTS_FILE" || false
     grep -q "期限を迎えます(残り 14 日以内): library/php。" "$LORD_REPORTS_FILE"
     [ "$(grep -c '"newer:slot-api:' "$BASE/logs/image_watch/state.json")" = "5" ]
     [ "$(grep -c '"expiry:slot-api:' "$BASE/logs/image_watch/state.json")" = "5" ]
     grep -q 'library/php:8.5-cli(上の版 8.9-cli)' "$BASE/logs/image_watch/state.json"
     grep -q 'name=-cli' "$BASE/curl_calls"
     IMAGE_WATCH_NOW="2027-03-05T00:00:00Z" run "$TOOL"
-    [ "$(entries)" = "2" ]
+    [ "$(entries)" = "1" ]
+    [ "$(records)" = "5" ]
     specs+=("php:8.6-cli@sha256:$(printf '%064d' 6)|php|sha256:$(printf '%064d' 6)|$r")
     many slot-api "${specs[@]}"
     printf '{"/tags?": {"results": [{"name": "8.9-cli", "digest": "%s"}, {"name": "8.1-cli", "digest": "sha256:%064d"}, {"name": "8.2-cli", "digest": "sha256:%064d"}, {"name": "8.3-cli", "digest": "sha256:%064d"}, {"name": "8.4-cli", "digest": "sha256:%064d"}, {"name": "8.5-cli", "digest": "sha256:%064d"}, {"name": "8.6-cli", "digest": "sha256:%064d"}], "next": null}}' "$D9" 1 2 3 4 5 6 > "$BASE/fix/hub.json"
     IMAGE_WATCH_NOW="2026-12-19T00:00:00Z" run "$TOOL"
     [ "$status" -eq 0 ]
-    [ "$(entries)" = "3" ]
-    grep -q "library/php:8.6-cli(上の版 8.9-cli)。" "$LORD_REPORTS_FILE"
+    [ "$(entries)" = "1" ]
+    [ "$(records)" = "6" ]
+    [ "$(tail -n 1 "$(record)" | cut -f3,4,6)" = "$(printf 'library/php\t8.6-cli\t8.9-cli')" ]
+}
+
+@test "several images of one kind: one entry, three named and the rest counted" {
+    local specs=() i
+    for i in 1 2 3 4 5; do
+        specs+=("quay.io/o/img$i:1.0@sha256:$(printf '%064d' "$i")|img$i|sha256:$(printf '%064d' "$i")|quay.io/o/img$i")
+    done
+    many slot-api "${specs[@]}"
+    run "$TOOL"
+    [ "$status" -eq 0 ]
+    [ "$(entries)" = "1" ]
+    [ "$(grep -c 'ほか 2 件' "$LORD_REPORTS_FILE")" = "1" ]
 }
 
 @test "one tag of a repository fails for good while another works: the failure is told once, not every run" {
@@ -450,7 +570,7 @@ EOF
     hub "2.4.0=$D1" "2.5.0=$D9"
     run "$TOOL"
     [ "$status" -eq 0 ]
-    grep -q "grafana/k6:2.4.0(上の版 2.5.0)" "$LORD_REPORTS_FILE"
+    recorded grafana/k6 2.4.0 "$H1" 2.5.0 -
     python3 - "$BASE/fix/gh.json" "$D1" <<'EOF'
 import base64, json, sys
 table = json.load(open(sys.argv[1]))
@@ -463,7 +583,7 @@ EOF
     hub "2.6.0=$D1" "2.7.0=$D9"
     run "$TOOL"
     [ "$status" -eq 0 ]
-    grep -q "grafana/k6:2.6.0(上の版 2.7.0)" "$LORD_REPORTS_FILE"
+    recorded grafana/k6 2.6.0 "$H1" 2.7.0 -
 }
 
 @test "usage and an unknown project are refused with exit 2" {
@@ -583,9 +703,9 @@ T1="2026-12-18T04:38:00Z"
     code slot-api "yesterday"
     run "$TOOL"
     [ "$status" -eq 1 ]
-    [ "$(entries)" = "2" ]
+    [ "$(entries)" = "1" ]
     grep -q "コードの検査の例外の期限の見張りに、読めない物がありました。" "$LORD_REPORTS_FILE"
-    grep -q "slot-api の image に新しい版が出ています" "$LORD_REPORTS_FILE"
+    recorded library/mysql 8.4.13.1 "$H1" 8.4.14 -
 }
 
 @test "code scan: an unreadable image document does not hide the code-scan expiry" {

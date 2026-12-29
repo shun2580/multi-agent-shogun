@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""image-watch: tell once when a newer image is out than the one an image-scan exception names (cmd_490, S-114),
-and when an exception of the image scan or of the code scan (Semgrep) is about to expire.
+"""image-watch: tell once when an exception of the image scan or of the code scan (Semgrep) is about to expire, and
+keep a record when a newer image is out than the one an image-scan exception names (cmd_490, S-114).
 
 Usage: image-watch [--dry-run] [--project <id>]
 
@@ -8,6 +8,8 @@ Why: an exception of the image scan (.github/image-scan.openvex.json of a produc
 lives 90 days. Dependabot does not offer every fixed version (a newer major hides the newer version of the pinned
 major), and the 14-day warning of the check is not red, so nobody reads it. The exceptions of the code scan
 (.github/code-scan-exceptions.json) expire the same way, with the same unread warning.
+A newer image by itself is no reason to move a pin of a finished product: the owner is told when an exception is
+about to expire (or the daily check of the product turns red), and a newer image is only recorded.
 
 What it does, for each factory product of the registry (config/projects.yaml; or only --project):
   1. Read .github/image-scan.openvex.json of the default branch through scripts/factory/gh-factory (GET only). No
@@ -17,21 +19,24 @@ What it does, for each factory product of the registry (config/projects.yaml; or
        - the pinned tag: the tracked Dockerfiles and compose files of the product are read and the `:<tag>@<digest>`
          of that digest is taken from them.
        - Docker Hub (the public read, no credential): the digest the pinned tag has now, and the tags of the same
-         major, same form and higher version. Either differs -> tell. A newer tag is not proof of a fix; the product's
-         image scan judges that when the pin is moved.
+         major, same form and higher version. Either differs -> record it, do not tell. A newer tag is not proof of a
+         fix; the product's image scan judges that when the pin is moved.
   3. Read .github/code-scan-exceptions.json the same way (no such file, or no entry: nothing is said). An entry lives
      90 days from its timestamp, counted as scripts/ci/check-code-exceptions.sh of the products does; within 14 days of
      the last day (or past it) -> tell. Only the expiry is watched; whether an entry is still true is the check's work.
-  4. Each state (of one image, or of one entry of the code scan) is told once; logs/image_watch/state.json keeps the marks and what each said. "Told"
-     means a `result` entry in the owner's ledger (scripts/lord_reports.sh, the 3-line plain form). The new states of
-     one product and one kind go into one entry (images: the first LISTED of them by name, then the number of the rest;
-     code scan: the number of entries), so a product with many of them does not send the owner one notice each.
+  4. Each state (of one image, or of one entry of the code scan) is told or recorded once; logs/image_watch/state.json
+     keeps the marks and what each said. "Told" means a `result` entry in the owner's ledger (scripts/lord_reports.sh,
+     the 3-line plain form). The new states of one product and one kind go into one entry (images: the first LISTED of
+     them by name, then the number of the rest; code scan: the number of entries), so a product with many of them does
+     not send the owner one notice each. "Recorded" (a newer image or a rebuilt tag) means one line per state in
+     logs/image_watch/newer.tsv and in the output; nothing goes into the ledger.
 A read that fails (GitHub, Docker Hub, an unreadable answer) is never silent: it is printed, the exit status is 1, and
 it is told once; the mark is dropped when that read works again, so a later failure is told again.
 
 The flag: config/settings.yaml features.image_watch (off|on; a missing field, an empty or an unknown value is off).
 Off: nothing is read, nothing is written, exit 0. The one exception is --dry-run (by hand only): it reads GitHub and
-Docker Hub, prints what it would tell, and writes neither the ledger nor the state.
+Docker Hub, prints what it would tell and what it would only record, and writes neither the ledger, the record nor the
+state.
 
 Network: hub.docker.com (public API) and GitHub through gh-factory. Nothing else; redirects are not followed.
 
@@ -43,8 +48,8 @@ Environment (differences for the tests; not boundaries):
   IMAGE_WATCH_NOW           fake clock, RFC 3339 with a zone (tests only)
   SHOGUN_FACTORY_REGISTRY   the registry (default: <root>/config/projects.yaml)
 
-Exit: 0 = everything was read (flag off, nothing to watch, or told/already told) / 1 = a read or a notice failed /
-2 = wrong usage / 3 = another run holds the lock.
+Exit: 0 = everything was read (flag off, nothing to watch, or told/recorded, now or before) / 1 = a read, a notice or
+the record failed / 2 = wrong usage / 3 = another run holds the lock.
 """
 import base64
 import datetime
@@ -68,6 +73,11 @@ REGISTRY = os.environ.get("SHOGUN_FACTORY_REGISTRY") or os.path.join(ROOT, "conf
 SETTINGS = os.path.join(ROOT, "config", "settings.yaml")
 LOG_DIR = os.path.join(ROOT, "logs", "image_watch")
 STATE_FILE = os.path.join(LOG_DIR, "state.json")
+RECORD_NAME = "newer.tsv"
+RECORD_FILE = os.path.join(LOG_DIR, RECORD_NAME)
+# digest and new_digest are heads of the sha256; "-" = no higher tag / the tag still has the pinned digest
+RECORD_COLUMNS = ("at", "project", "image", "tag", "digest", "newer_tag", "new_digest")
+DIGEST_HEAD = len("sha256:") + 12
 
 VEX_FILE = ".github/image-scan.openvex.json"
 CODE_FILE = ".github/code-scan-exceptions.json"
@@ -407,10 +417,6 @@ def compose(pid, kind, items):
         return body("%s のコードの検査の例外の期限の見張りに、読めない物がありました。" % pid,
                     "なし(エージェント側が訳を調べます)",
                     "急ぎではありません。直るまで、期限が近づいても気づけない恐れがあります。")
-    if kind == "newer":
-        return body("%s の image に新しい版が出ています: %s。" % (pid, names),
-                    "なし(エージェント側が版を上げて例外を外せるかを確かめます)",
-                    "急ぎではありません。今の例外の期限は、早い物で %s です。" % day)
     if kind == "expiry":
         return body("%s の image の検査の例外が、%s に期限を迎えます(残り %d 日以内): %s。" % (pid, day, WARNING_DAYS, names),
                     "なし(エージェント側が確かめ直して、版を上げるか例外を書き直します)",
@@ -434,13 +440,14 @@ def compose(pid, kind, items):
 
 class Teller:
     """Each state once. add() collects the new states of one product; flush() puts one entry per kind into the ledger
-    and marks its states. The state file is rewritten right after each entry."""
+    (the kind "newer" only into the record) and marks its states. The state file is rewritten right after each."""
 
     def __init__(self, dry):
         self.dry = dry
         self.failed = False
         self.told = {}
         self.pending = {}
+        self.fields = {}   # of the states that are recorded: the columns of RECORD_COLUMNS after the project
         try:
             with open(STATE_FILE, encoding="utf-8") as f:
                 told = json.load(f)["told"]
@@ -459,17 +466,23 @@ class Teller:
             json.dump({"told": self.told}, f, ensure_ascii=False, indent=1, sort_keys=True)
         os.replace(tmp, STATE_FILE)
 
-    def add(self, kind, key, name, day=""):
+    def add(self, kind, key, name, day="", fields=()):
         if key in self.told:
-            out("already told: %s" % key)
+            mark = self.told[key]
+            recorded = isinstance(mark, dict) and mark.get("entry") == RECORD_NAME
+            out("already %s: %s" % ("recorded" if recorded else "told", key))
             return
         items = self.pending.setdefault(kind, {})
         items[key] = {"name": name, "day": day}
+        self.fields[key] = fields
         out("new: %s: %s %s" % (key, name, day))
 
     def flush(self, pid):
         pending, self.pending = self.pending, {}
         for kind, items in pending.items():
+            if kind == "newer":
+                self.record(pid, items)
+                continue
             text = compose(pid, kind, list(items.values()))
             if self.dry:
                 out("dry-run, would tell (%d state(s)):" % len(items))
@@ -487,10 +500,34 @@ class Teller:
                 continue
             entry = clean(stdout.strip())
             out("told (%s): %d state(s)" % (entry, len(items)))
-            stamp = now().isoformat(timespec="seconds")
-            for key, item in items.items():
-                self.told[key] = dict(item, at=stamp, entry=entry)
-            self.save()
+            self.mark(items, entry, now().isoformat(timespec="seconds"))
+
+    def mark(self, items, entry, stamp):
+        for key, item in items.items():
+            self.told[key] = dict(item, at=stamp, entry=entry)
+        self.save()
+
+    def record(self, pid, items):
+        """A newer image alone is not told to the owner: one line per state in the record, then marked like a told one."""
+        if self.dry:
+            for item in items.values():
+                out("dry-run, would only record (not told to the owner): %s: %s" % (pid, item["name"]))
+            return
+        stamp = now().isoformat(timespec="seconds")
+        lines = ["\t".join([stamp, pid] + [clean(v) for v in self.fields[key]]) + "\n" for key in items]
+        try:
+            os.makedirs(LOG_DIR, exist_ok=True)
+            with open(RECORD_FILE, "a", encoding="utf-8") as f:
+                if f.tell() == 0:
+                    f.write("\t".join(RECORD_COLUMNS) + "\n")
+                f.write("".join(lines))
+        except OSError as e:
+            out("the record cannot be written (%s: %s); it will be tried again" % (e.__class__.__name__, RECORD_FILE))
+            self.failed = True
+            return
+        for item in items.values():
+            out("recorded only (not told to the owner): %s: %s" % (pid, item["name"]))
+        self.mark(items, RECORD_NAME, stamp)
 
     def failure(self, project, what, label, why, kind="fail"):
         self.failed = True
@@ -522,7 +559,8 @@ def newer_state(teller, pid, path, tag, digest, current, best, last):
     if current != digest:
         what.append("中身の作り直し")
     teller.add("newer", "newer:%s:%s:%s:%s" % (pid, digest, current, best or "-"),
-               "%s:%s(%s)" % (path, tag, "・".join(what)), day_of(last))
+               "%s:%s(%s)" % (path, tag, "・".join(what)), day_of(last),
+               fields=(path, tag, digest[:DIGEST_HEAD], best or "-", "-" if current == digest else current[:DIGEST_HEAD]))
 
 
 def repository_of(teller, proj):
