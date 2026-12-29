@@ -84,7 +84,7 @@ cmd_264 ■3。2026-11-08 時点の実ファイルを読んで作った。推測
 | T21 | `scripts/model_update_check.py`（新モデル版の検知・通知のみ） | 人間（T20 経由） | — | 同上 | ない | 自動適用はしない旨が冒頭に明記 |
 | T22 | `scripts/cmd254_aggregate.py`（cmd_254 の前後比較集計・読取専用） | 人間 | — | ない | ない | — |
 | T23 | `scripts/dashboard-viewer.py`（dashboard.md のブラウザ表示） | 人間 | — | ない | ない | — |
-| T24 | `scripts/model_audit.sh`（各エージェントが実際に動いているモデルを、セッション記録の実測値で settings.yaml と突き合わせる。読取専用・cmd_264 ■1・5ea456d） | 人間（殿が手で実行。hook・watcher・settings.json に配線しない） | —（読むだけ。判定不能は終了コード 3 で返し 0 扱いにしない。不一致は 1） | ない | `scripts/model_audit_selftest.sh`（T25） | model_audit.sh:2-4・:30-35（終了コード）/ 呼び元: `docs/my_setup.md:262`（運用コマンドの記述のみ。スクリプトからの呼び出しなし） |
+| T24 | `scripts/model_audit.sh`（各エージェントが実際に動いているモデルを、セッション記録の実測値で settings.yaml と突き合わせる。読取専用・cmd_264 ■1・5ea456d） | 人間（殿が手で実行。hook・watcher・settings.json に配線しない） | —（読むだけ。判定不能は終了コード 3 で返し 0 扱いにしない。不一致は 1） | ない | `scripts/model_audit_selftest.sh`（T25） | model_audit.sh:2-4・:30-35（終了コード）/ 呼び元: `docs/history/my_setup.md` の `model_audit` の行（運用コマンドの記述のみ。スクリプトからの呼び出しなし） |
 | T25 | `scripts/model_audit_selftest.sh`（T24 の試験。`mktemp -d` の jsonl で固定し trap で片付ける） | 人間 | — | ない | ない（試験そのもの） | model_audit_selftest.sh:2-12 |
 
 ### 行数の検算
@@ -109,8 +109,8 @@ cmd_264 ■3。2026-11-08 時点の実ファイルを読んで作った。推測
 | `features.yaml_guard_enabled` | enforce | G1 | スクリプト | settings.yaml:2 / yaml_guard.sh:96-108 |
 | `features.parent_cmd_done_gate_enabled` | enforce | G2 | スクリプト | settings.yaml:5 / yaml_guard.sh:119-132 |
 | `features.git_push_block_enabled` | enforce | G3 | スクリプト | settings.yaml:4 / git_push_block.sh:75-82 |
-| `features.reporting_mode` | exception | T9（通知の出し方）のはずだが、現行の読み手が見当たらない | スクリプトは読まない。`instructions/`・`CLAUDE.md`・`skills/` にも記述なし。残るのは `.opencode/agents/karo.md:637-645`（OpenCode 用の生成物）と `docs/my_setup.md:254` のみ | settings.yaml:3 |
-| `feature_freeze.active` | false | なし | **読むコードなし**（記録と `docs/my_setup.md:258` の記述のみ） | settings.yaml:6-7 |
+| `features.reporting_mode` | exception | T9（通知の出し方）のはずだが、現行の読み手が見当たらない | スクリプトは読まない。`instructions/`・`CLAUDE.md`・`skills/` にも記述なし。残るのは `.opencode/agents/karo.md:637-645`（OpenCode 用の生成物）と `docs/history/my_setup.md` の `reporting_mode` の行 のみ | settings.yaml:3 |
+| `feature_freeze.active` | false | なし | **読むコードなし**（記録と `docs/history/my_setup.md` の `feature_freeze` の行 の記述のみ） | settings.yaml:6-7 |
 | `auto_heal.silent_heal_enabled` | true | C1（auto_heal の部分） | スクリプト | settings.yaml:12 / inbox_watcher.sh:167・:2918 |
 | `enabled`（model_autoupdate） | true | T20・T21 | スクリプト | config/model_autoupdate.yaml:8 |
 

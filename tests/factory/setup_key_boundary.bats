@@ -358,7 +358,7 @@ no_leftover_tmp() { [ -z "$(ls -A "$R/run" 2>/dev/null)" ]; }
 @test "the sudoers text is the one in the setup document (user name aside)" {
   installed
   diff <(sed -n '/^```sudoers$/,/^```$/p' "$REPO/docs/factory/setup-key-boundary.md" | sed '1d;$d' | grep -v '^#') \
-       <(grep -v '^#' "$R/etc/sudoers.d/shogun-factory" | sed 's/^tester /nishikawa /')
+       <(grep -v '^#' "$R/etc/sudoers.d/shogun-factory" | sed 's/^tester /<あなたの利用者名> /')
 }
 
 @test "running the same line again gives the same machine and keeps the key" {

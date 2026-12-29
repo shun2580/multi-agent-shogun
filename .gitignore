@@ -404,7 +404,10 @@ logs/
 !docs/
 !docs/philosophy.md
 !docs/vps_pr118_verification_plan.md
-!docs/my_setup.md
+!docs/history/my_setup.md
+!docs/upstream/README.md
+!docs/upstream/README_ja.md
+!docs/fork-changes.md
 !docs/loop_engineering_design.md
 !docs/watcher_switchover.md
 !docs/harness_audit.md

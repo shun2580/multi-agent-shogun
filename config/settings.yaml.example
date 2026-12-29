@@ -8,9 +8,10 @@
 #   4. Secrets (ntfy topic / auth) do NOT live here — see config/secrets.env.sample
 #      (cmd_213: ~/.config/multi-agent-shogun/secrets.env, outside the repo)
 #
-# This file mirrors the full key structure of config/settings.yaml but
-# contains no real operational values — see each project doc / instructions/
-# for the meaning and recommended defaults of each key.
+# This file mirrors the full key structure of config/settings.yaml. Apart from
+# cli.agents (see the note above `cli:`) and the flags / thresholds written as
+# plain values, it contains no real operational values — see each project doc /
+# instructions/ for the meaning and recommended defaults of each key.
 
 features:
   yaml_guard_enabled: <off|observe|enforce>
@@ -85,46 +86,54 @@ busy_guard:  # cmd_231: 働き中の足軽へ /clear は送らぬ。働き中が
   idle_seats_minutes: 15  # 任を持たぬ席が下の数に達してからの分数
   idle_seats_min_count: 4  # 数える足軽 1〜7 のうち何席で知らせるか
   idle_seats_repeat_minutes: 30  # 同じ帯で出し直す最短の間隔
+# cli.agents: type / model / effort はこの repo の今の布陣(README の「役ごとのモデル」の表と同じ)。
+# 布陣を変えたら README_ja.md・README.md の表と一緒に直す(違えば tests/unit/test_readme_model_table.bats が落ちる)。
+# 自分の環境では好きな値に替えてよい。選べる値:
+#   type:   claude|codex|opencode|copilot|kimi
+#   model:  使う CLI のモデルの id
+#   effort: low|medium|high
 cli:
   agents:
     karo:
-      type: <claude|codex|opencode|copilot|kimi>
-      model: <model-id>
-      effort: <low|medium|high>
+      type: claude
+      model: claude-opus-5-6
+      effort: high
     ashigaru1:
-      type: <claude|codex|opencode|copilot|kimi>
-      model: <model-id>
-      effort: <low|medium|high>
+      type: claude
+      model: claude-sonnet-5-6
+      effort: high
     ashigaru2:
-      type: <claude|codex|opencode|copilot|kimi>
-      model: <model-id>
-      effort: <low|medium|high>
+      type: claude
+      model: claude-sonnet-5-6
+      effort: high
     ashigaru3:
-      type: <claude|codex|opencode|copilot|kimi>
-      model: <model-id>
-      effort: <low|medium|high>
+      type: claude
+      model: claude-sonnet-5-6
+      effort: high
     ashigaru4:
-      type: <claude|codex|opencode|copilot|kimi>
-      model: <model-id>
-      effort: <low|medium|high>
+      type: claude
+      model: claude-sonnet-5-6
+      effort: high
     ashigaru5:
-      type: <claude|codex|opencode|copilot|kimi>
-      model: <model-id>
-      effort: <low|medium|high>
+      type: claude
+      model: claude-sonnet-5-6
+      effort: high
     ashigaru6:
-      type: <claude|codex|opencode|copilot|kimi>
-      model: <model-id>
+      type: claude
+      model: claude-sonnet-5-6
+      effort: high
     ashigaru7:
-      type: <claude|codex|opencode|copilot|kimi>
-      model: <model-id>
+      type: claude
+      model: claude-sonnet-5-6
+      effort: high
     gunshi:
-      type: <claude|codex|opencode|copilot|kimi>
-      model: <model-id>
-      effort: <low|medium|high>
+      type: claude
+      model: claude-opus-5-6
+      effort: high
     shogun:
-      model: <model-id>
-      type: <claude|codex|opencode|copilot|kimi>
-      effort: <low|medium|high>
+      model: claude-opus-5-6
+      type: claude
+      effort: high
       mods:  # optional (claude only): Mod dirs loaded via --plugin-dir, relative to project root. Remove this key to unload (then restart the agent).
         - mods/status
         - mods/audit  # cmd_224: audit log; declare mods/audit for every agent (karo, gunshi, ashigaru1-7 too)

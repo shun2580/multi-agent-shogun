@@ -6,6 +6,7 @@ GitHub App の秘密鍵を、エージェントの利用者から読めない場
 - 命令は上から順に、そのまま写して打てる。`$` は打たない。`#` で始まる行は説明。
 - 打つ場所は、**エージェントの pane の外にある別の端末**。sudo の認証は端末ごとに 15 分残る(sudo-rs の man `sudoers(5)`「timestamp」)。エージェントの pane の中で(`!` 前置きなどで)sudo を打つと、その間にエージェントも同じ端末で sudo を使えてしまう。
 - 手順の途中で出る確認の出力に、鍵の中身・トークンの中身は出ない形にしてある。出てしまう命令は書いていない。
+- `<あなたの利用者名>` は、陣(エージェント)を動かす自分の Linux の利用者名に替える(`id -un` で出る)。`~/` はその利用者の home で、命令はその利用者のまま打つ(root の殻では `~` が `/root` を指す)。sudoers の中では `~` が使えないので、4-1 の中身は利用者名を替えてから書く。
 
 ## この機の版(2026-12-02 に読み取りだけで確かめた)
 
@@ -16,7 +17,7 @@ GitHub App の秘密鍵を、エージェントの利用者から読めない場
 | 元の sudo | 1.9.17p2 も入っている(`/usr/bin/sudo.ws`・`/usr/sbin/visudo.ws`)。切り替えても同じ sudoers が通る |
 | `install`・`shred` | uutils coreutils 0.8.0 |
 | `openssl` | 3.5.5 |
-| `/home/nishikawa` の権限 | 0750 |
+| `/home/<あなたの利用者名>` の権限 | 0750 |
 | WSL の Windows 連携(interop) | **有効**。`wsl.exe`・`cmd.exe`・`powershell.exe` が PATH にある |
 
 sudo-rs と元の sudo では、`sudo -l` の出力の字面などが少し違う。本書の「期待する出力」は**形の目安**で、一字一句は版による。見るべきは、各手順に書いた「合格の印」。
@@ -40,7 +41,7 @@ sudo-rs と元の sudo では、`sudo -l` の出力の字面などが少し違�
 - 行を作る時に、読みだけの道具(`sudo` 不要)を打ち、出力(差が出る file・呼ばれる script・`y` の問いの数・終わりの `diffs: N  files: …  scripts: …  y-prompts: N` の 1 行)を渡す行の file に貼る。
 
   ```bash
-  cd /home/nishikawa/projects/multi-agent-shogun && scripts/factory/preview-install
+  cd ~/projects/multi-agent-shogun && scripts/factory/preview-install
   ```
 
 - **製品を足す行の予告は `--add-project <id>` を付けて打つ**(`scripts/factory/preview-install --add-project <id>`)。対象は、足す行と、その後の `--check` の 2 本(`setup-key-boundary.sh`・`setup-reviewer.sh`)。
@@ -59,7 +60,7 @@ sudo-rs と元の sudo では、`sudo -l` の出力の字面などが少し違�
 1〜5 節の手は、`scripts/factory/setup-key-boundary.sh` の 1 行でも打てる。**0 節の確認は先に済ませる。** 打つ場所は上と同じく、エージェントの pane の外の端末。
 
 ```bash
-cd /home/nishikawa/projects/multi-agent-shogun
+cd ~/projects/multi-agent-shogun
 
 # 打つ前に、スクリプトと正本が commit 済みの物のままかを見る(エージェントが書ける場所にあるため)
 git status --short scripts/factory
@@ -80,7 +81,7 @@ sudo -k
 - ID を入れた後の `--check` は、発行の呼びごと(製品ごとに `git` と `gh`)に短命のトークンを発行する(表示せず捨てる)。
 - 何度打っても同じ形になる。途中で止まったら、理由を直して同じ行を打ち直す。元の `.pem` が消えた後の打ち直しは、据え付け済みの鍵をそのまま使う(一覧にその旨が出る)。
 - 3-4 の「写し直し」もこの行で行える。据え付け済みの script・登録簿との差分が一覧に出るので、**読んでから** `y` を打つ。
-- sudoers の「元の利用者」は、`sudo` を打った利用者(この機では `nishikawa`)になる。
+- sudoers の「元の利用者」は、`sudo` を打った利用者(`<あなたの利用者名>`)になる。
 - 手で打つ手順と違う所: 元の `.pem` は元の利用者の権で消す(この節の行が行う)。`/mnt` の下(Windows のドライブ)なら `rm`、それ以外は `shred -u`。sudo の確かめは、認証の記録を使わない `sudo -k -n …` の形。
 - `shred` が失敗した時は、そこで `FAIL` で止まる(鍵の写しは済んでいる)。`shred` は消す前に名を `0` の並びへ変えて行くので、元の置き場に残りがあれば、その路が表示される。**スクリプトは残りを消さない。** 確かめて消してから、同じ行を打ち直す(据え付け済みの鍵をそのまま使って先へ進む)。
 
@@ -95,7 +96,7 @@ App をその repo に入れる前に打つと、ID を入れた後の合否で�
 打つ場所は上と同じく、エージェントの pane の外の端末。
 
 ```bash
-cd /home/nishikawa/projects/multi-agent-shogun
+cd ~/projects/multi-agent-shogun
 
 # 打つ前に、スクリプトと正本が commit 済みの物のままかを見る
 git status --short scripts/factory      # 何も出ないこと
@@ -173,7 +174,7 @@ id
 | A. 連携を切る | `/etc/wsl.conf` の `[interop]` に `enabled=false` と `appendWindowsPath=false` を書き、PowerShell で `wsl --shutdown` して入れ直す(公式: [wsl.conf の interop 節](https://learn.microsoft.com/windows/wsl/wsl-config))。エージェントが Windows の実行ファイルを呼べなくなる | `powershell.exe`・`cmd.exe`・`clip.exe` などを使う手順(スクリーンショットの取り込みなど、Windows の道具を呼ぶもの)が動かなくなる。**陣の中の洗い出しは、下の「案 A の代償」** |
 | B. 残す | そのままにして、deny と hook(「うっかり」を止める層)に頼る。残る危うさとして受ける | 鍵の境界は、エージェントが意図して `wsl.exe` を打てば破れる |
 
-`/etc/wsl.conf` の今の中身は `[user]` の `default=nishikawa` だけ(読み取りで確認)。案 A を採るなら、次を**追記**する(殿が手で。書き換えは `sudo` を付けて、エディタで開く):
+`/etc/wsl.conf` の今の中身は `[user]` の `default=<あなたの利用者名>` だけ(読み取りで確認)。案 A を採るなら、次を**追記**する(殿が手で。書き換えは `sudo` を付けて、エディタで開く):
 
 ```ini
 [interop]
@@ -334,7 +335,7 @@ sudo install -d -m 0755 -o root -g root /usr/local/lib/shogun-factory
 
 # 陣の中の正本を、root 持ち・0755 で写す
 sudo install -m 0755 -o root -g root \
-    /home/nishikawa/projects/multi-agent-shogun/scripts/factory/issue-token \
+    ~/projects/multi-agent-shogun/scripts/factory/issue-token \
     /usr/local/lib/shogun-factory/issue-token
 ```
 
@@ -344,7 +345,7 @@ sudo install -m 0755 -o root -g root \
 namei -l /usr/local/lib/shogun-factory/issue-token
 ```
 
-- **合格の印**: 道すがらの各部(`/`・`usr`・`local`・`lib`・`shogun-factory`・`issue-token`)の持ち主がすべて `root root`で、`issue-token` が `-rwxr-xr-x`、その上の箱が `drwxr-xr-x`。殿のユーザー(`nishikawa`)が書ける所が一つも無い。
+- **合格の印**: 道すがらの各部(`/`・`usr`・`local`・`lib`・`shogun-factory`・`issue-token`)の持ち主がすべて `root root`で、`issue-token` が `-rwxr-xr-x`、その上の箱が `drwxr-xr-x`。殿のユーザー(`<あなたの利用者名>`)が書ける所が一つも無い。
 
 ### 3-2. 設定ファイル
 
@@ -371,7 +372,7 @@ namei -l /usr/local/lib/shogun-factory/issue-token
 sudo install -d -m 0755 -o root -g root /etc/shogun-factory
 
 # 下書きを DRAFT に作ってから(エディタで書く)、root 持ち・0644 で置く
-DRAFT=/home/nishikawa/projects/multi-agent-shogun/.work/issue-token.conf.draft
+DRAFT=~/projects/multi-agent-shogun/.work/issue-token.conf.draft
 sudo install -m 0644 -o root -g root "$DRAFT" /etc/shogun-factory/issue-token.conf
 ```
 
@@ -383,7 +384,7 @@ sudo install -m 0644 -o root -g root "$DRAFT" /etc/shogun-factory/issue-token.co
 
 **理由**(陣の中の正本を直に読ませない):
 
-1. `/home/nishikawa` の権限は **0750**(持ち主と同グループだけが入れる)。`ghapp` はその中に入れず、陣の中の `config/projects.yaml` を読めない(読ませようとすれば失敗する)。
+1. `/home/<あなたの利用者名>` の権限は **0750**(持ち主と同グループだけが入れる)。`ghapp` はその中に入れず、陣の中の `config/projects.yaml` を読めない(読ませようとすれば失敗する)。
 2. `config/projects.yaml` と、その箱 `config/` は **エージェントが書ける**(ファイルは 0644 殿持ち、箱は 0777)。エージェントが登録簿に project を足せば、トークンを出す対象の絞りを、エージェントの手で広げられる。
 
 **2 枚の壁**:
@@ -394,11 +395,11 @@ sudo install -m 0644 -o root -g root "$DRAFT" /etc/shogun-factory/issue-token.co
 ```bash
 # 写し(root 持ち・0644)
 sudo install -m 0644 -o root -g root \
-    /home/nishikawa/projects/multi-agent-shogun/config/projects.yaml \
+    ~/projects/multi-agent-shogun/config/projects.yaml \
     /etc/shogun-factory/projects.yaml
 ```
 
-退けた案: `ghapp` をグループ `nishikawa` に入れて home を読ませる形は、殿の home の全体を `ghapp` に読ませる広い権限になり、登録簿をエージェントが書ける問題も残るので採らぬ。
+退けた案: `ghapp` をグループ `<あなたの利用者名>` に入れて home を読ませる形は、殿の home の全体を `ghapp` に読ませる広い権限になり、登録簿をエージェントが書ける問題も残るので採らぬ。
 
 ### 3-4. 陣の中の正本を直したあとの写し直し
 
@@ -407,9 +408,9 @@ sudo install -m 0644 -o root -g root \
 ```bash
 # 1. 差分を読む(写し先と正本の差。何も出なければ同じ)
 diff -u /usr/local/lib/shogun-factory/issue-token \
-    /home/nishikawa/projects/multi-agent-shogun/scripts/factory/issue-token
+    ~/projects/multi-agent-shogun/scripts/factory/issue-token
 diff -u /etc/shogun-factory/projects.yaml \
-    /home/nishikawa/projects/multi-agent-shogun/config/projects.yaml
+    ~/projects/multi-agent-shogun/config/projects.yaml
 
 # 2. 読んで納得したものだけ、3-1 と 3-3 の install を打ち直す
 ```
@@ -424,12 +425,12 @@ diff -u /etc/shogun-factory/projects.yaml \
 
 ```sudoers
 # /etc/sudoers.d/shogun-factory (mode 0440, root:root)
-# nishikawa may run exactly these two command lines, as user ghapp, without a password.
+# <あなたの利用者名> may run exactly these two command lines, as user ghapp, without a password.
 Cmnd_Alias SHOGUN_FACTORY_TOKEN = \
     /usr/local/lib/shogun-factory/issue-token peak-sim git, \
     /usr/local/lib/shogun-factory/issue-token peak-sim gh
 Defaults!SHOGUN_FACTORY_TOKEN !setenv
-nishikawa ALL = (ghapp) NOPASSWD: SHOGUN_FACTORY_TOKEN
+<あなたの利用者名> ALL = (ghapp) NOPASSWD: SHOGUN_FACTORY_TOKEN
 ```
 
 読み方:
@@ -460,7 +461,7 @@ sudo visudo -f /etc/sudoers.d/shogun-factory
 
 ```bash
 # DRAFT に 4-1 の中身を写したファイルを置いて検査する(置き場は自由。下は一例)
-DRAFT=/home/nishikawa/projects/multi-agent-shogun/.work/shogun-factory.sudoers.draft
+DRAFT=~/projects/multi-agent-shogun/.work/shogun-factory.sudoers.draft
 visudo -c -f "$DRAFT"
 ```
 
