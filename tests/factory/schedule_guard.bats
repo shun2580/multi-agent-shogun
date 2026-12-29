@@ -62,6 +62,8 @@ setup() {
     export SCHEDULE_DAILY_FINISHED_COPIES="$BASE/no-such-finished-copies"
     # nor the watcher of the cleanup jobs (it has its own tests)
     export SCHEDULE_DAILY_JOB_WATCH="$BASE/no-such-job-watch"
+    # the second record of the notices: the one of this tree, in a place of this test
+    export SCHEDULE_DAILY_NOTICE_CAP="$REPO/scripts/notice_cap.py" NOTICE_CAP_SPARE="$BASE/spare"
     # the used space of the disk: the real one is never called (with its flag on it would message the real inbox)
     export SCHEDULE_DAILY_TOTAL_CAP="$BASE/no-such-total-cap"
 
@@ -657,4 +659,145 @@ not_called() { local tool; for tool in $TOOLS; do grep -qxF "$tool" "$MARKS" || 
 @test "every tool of the guard is reached through real()" {
     run bash -c "grep -v '^[[:space:]]*#' '$GUARD' | grep -v 'scripts/factory/schedule-guard\" --loop' | grep -nE '[$][{]?ROOT[}]?\"?/scripts|&& (bash|python3( -I)?) scripts/'"
     [ "$status" -eq 1 ] || { echo "$output"; return 1; }
+}
+
+# ---- cmd_541: a record of the notices that cannot be written or read ---------------------------
+# A day of the guard with two standing troubles: the job watcher fails (the karo and the owner) and the time-keeper
+# has no live process (the owner). Today's run is marked green, so that no other trouble joins them.
+broken_camp() {
+    mkdir -p "$SCHEDULE_DAILY_STATE"
+    printf '2026-12-07\n' > "$SCHEDULE_DAILY_STATE/last_run_date"
+    printf '0\n' > "$SCHEDULE_DAILY_STATE/last_run_rc"
+    printf 'import sys\nsys.exit(1)\n' > "$BASE/jw.py"
+    printf '#!/usr/bin/env bash\n[ -f "%s/karo_fail" ] && exit 1\nprintf "%%s\\n" "$1" >> "%s/karo"\n' "$BASE" "$BASE" > "$BASE/karo_send"
+    chmod +x "$BASE/karo_send"
+    export SCHEDULE_DAILY_JOB_WATCH="$BASE/jw.py" SCHEDULE_GUARD_KARO="$BASE/karo_send" SCHEDULE_DAILY_TIMES=/bin/false
+}
+# records <mode>: the three records of the guard with yesterday's mark in them, at that mode
+records() {
+    local f
+    for f in job_watch_broken job_watch_broken_karo guard_sent; do
+        printf '2026-12-06\n' > "$SCHEDULE_DAILY_STATE/$f"
+        chmod "$1" "$SCHEDULE_DAILY_STATE/$f"
+    done
+}
+check_at() { SCHEDULE_DAILY_NOW="2026-12-07 $1" "$GUARD" --check; }
+# the checks of one day, every 5 minutes: "<to the karo> <to the owner: watcher> <to the owner: time-keeper>"
+day_of_checks() {
+    local m
+    : > "$BASE/notices"; : > "$BASE/karo"
+    for ((m = 0; m < 1440; m += 5)); do
+        check_at "$(printf '%02d:%02d' $((m / 60)) $((m % 60)))"
+    done
+    printf '%s %s %s\n' "$(grep -c 'job_watch.py' "$BASE/karo")" "$(grep -c '片づけの仕組みの見張り' "$BASE/notices")" \
+        "$(grep -c '^schedule-guard:' "$BASE/notices")"
+}
+
+@test "288 checks, records writable: one notice of each a day" {
+    broken_camp
+    records 644
+    got="$(day_of_checks)"; echo "writable: $got" >&3
+    [ "$got" = "1 1 1" ]
+}
+
+@test "288 checks, records not writable: still one notice of each" {
+    broken_camp
+    records 400
+    got="$(day_of_checks)"; echo "not writable: $got" >&3
+    [ "$got" = "1 1 1" ]
+    [ "$(cat "$SCHEDULE_DAILY_STATE/guard_sent")" = "2026-12-06" ]
+}
+
+@test "288 checks, records not readable: still one notice of each" {
+    broken_camp
+    records 200
+    got="$(day_of_checks)"; echo "not readable: $got" >&3
+    [ "$got" = "1 1 1" ]
+}
+
+@test "288 checks, neither record can be written: the 09:00 and 09:05 checks only, two of each" {
+    broken_camp
+    records 400
+    : > "$NOTICE_CAP_SPARE"      # a file where the directory should be
+    got="$(day_of_checks)"; echo "neither: $got" >&3
+    [ "$got" = "2 2 2" ]
+}
+
+@test "records that work decide alone: a record taken away by hand is told again, as before" {
+    broken_camp
+    : > "$BASE/notices"; : > "$BASE/karo"
+    check_at 10:00
+    mv "$SCHEDULE_DAILY_STATE/job_watch_broken" "$BASE/old_broken"
+    mv "$SCHEDULE_DAILY_STATE/job_watch_broken_karo" "$BASE/old_broken_karo"
+    mv "$SCHEDULE_DAILY_STATE/guard_sent" "$BASE/old_sent"
+    check_at 10:05
+    [ "$(wc -l < "$BASE/karo")" -eq 2 ]
+    [ "$(notices)" -eq 4 ]
+}
+
+@test "a notice that was not sent is not counted: it goes out once the road is back" {
+    broken_camp
+    records 400
+    : > "$BASE/ntfy_fail"; : > "$BASE/karo_fail"; : > "$BASE/notices"; : > "$BASE/karo"
+    check_at 10:00
+    mv "$BASE/ntfy_fail" "$BASE/ntfy_back"; mv "$BASE/karo_fail" "$BASE/karo_back"
+    rm -f -- "$SCHEDULE_DAILY_STATE/guard_retry_at"
+    check_at 10:05
+    check_at 10:10
+    [ "$(wc -l < "$BASE/karo")" -eq 1 ]
+    [ "$(notices)" -eq 2 ]
+}
+
+@test "the second record missing or broken: the notices go out as before, stamped once" {
+    broken_camp
+    printf 'import sys\nsys.exit(1)\n' > "$BASE/cap_broken.py"
+    local cap
+    for cap in "$BASE/cap_broken.py" "$BASE/no-such-cap"; do
+        records 644
+        rm -f -- "$NOTICE_CAP_SPARE/told_20261207"
+        : > "$BASE/notices"; : > "$BASE/karo"
+        SCHEDULE_DAILY_NOTICE_CAP="$cap" check_at 10:00
+        SCHEDULE_DAILY_NOTICE_CAP="$cap" check_at 10:05
+        [ "$(wc -l < "$BASE/karo")" -eq 1 ]
+        [ "$(notices)" -eq 2 ]
+    done
+}
+
+@test "the second record holds who, which trouble and the day only, and is closed to others" {
+    broken_camp
+    records 400
+    check_at 10:00
+    [ "$(stat -c %a "$NOTICE_CAP_SPARE")" = "700" ]
+    [ "$(stat -c %a "$NOTICE_CAP_SPARE/told_20261207")" = "600" ]
+    [ "$(LC_ALL=C sort "$NOTICE_CAP_SPARE/told_20261207" | tr '\t\n' ':,')" = \
+      "karo:job_watch_broken,lord:job_watch_broken,lord:loop-down," ]
+}
+
+# a second record that is not ours to use: the directory open to others, a link for the directory, a link for the file
+@test "a second record through a link or open to others is not used: two a day by the clock instead" {
+    broken_camp
+    records 400
+    local bad
+    mkdir -p "$BASE/open" "$BASE/elsewhere" "$BASE/linked"
+    chmod 755 "$BASE/open"; chmod 700 "$BASE/elsewhere" "$BASE/linked"
+    ln -s "$BASE/elsewhere" "$BASE/dirlink"
+    : > "$BASE/target"
+    ln -s "$BASE/target" "$BASE/linked/told_20261207"
+    for bad in "$BASE/open" "$BASE/dirlink" "$BASE/linked"; do
+        : > "$BASE/notices"; : > "$BASE/karo"
+        NOTICE_CAP_SPARE="$bad" check_at 10:00
+        [ "$(notices)" -eq 0 ] || { echo "sent outside the window: $bad"; return 1; }
+        NOTICE_CAP_SPARE="$bad" check_at 09:00
+        [ "$(notices)" -eq 2 ] || { echo "not sent in the window: $bad"; return 1; }
+    done
+    [ ! -s "$BASE/target" ]
+    [ -z "$(find "$BASE/elsewhere" "$BASE/open" -mindepth 1)" ]
+}
+
+@test "without a place named, the second record is under /dev/shm and differs with the first record's directory" {
+    run python3 -I -B -c 'import sys; sys.path.insert(0, sys.argv[1]); import os, notice_cap
+os.environ.pop("NOTICE_CAP_SPARE", None)
+a, b = notice_cap.spare_dir("/x/a/mark"), notice_cap.spare_dir("/x/b/mark")
+print(a != b and a == notice_cap.spare_dir("/x/a/other") and a.startswith("/dev/shm/shogun-notice-cap-%d-" % os.getuid()))' "$REPO/scripts"
+    [ "$output" = "True" ]
 }

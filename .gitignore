@@ -308,6 +308,7 @@ scripts/seo_qc.sh
 !scripts/volume_sweep_alert.sh
 !scripts/session_archive.py
 !scripts/job_watch.py
+!scripts/notice_cap.py
 !scripts/log_pack.py
 !scripts/usage_daily.py
 !tests/unit/test_usage_daily.bats

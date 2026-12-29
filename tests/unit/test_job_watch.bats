@@ -8,7 +8,8 @@ setup() {
     export TZ=Asia/Tokyo
     T="$BATS_TEST_TMPDIR"
     export JOB_WATCH_ROOT="$T/root" JOB_WATCH_CATALOG="$T/jobs.yaml" JOB_WATCH_SETTINGS="$T/settings.yaml" \
-        JOB_WATCH_NOTIFY="$T/notify" JOB_WATCH_NTFY="$T/ntfy" JOB_WATCH_SCHEDULE_STATE="$T/sd"
+        JOB_WATCH_NOTIFY="$T/notify" JOB_WATCH_NTFY="$T/ntfy" JOB_WATCH_SCHEDULE_STATE="$T/sd" \
+        NOTICE_CAP_SPARE="$T/spare"
     mkdir -p "$T/root/logs" "$T/sd"
     printf '#!/usr/bin/env bash\n[ -f "%s/karo_fail" ] && exit 1\nprintf "%%s\\n----\\n" "$1" >> "%s/karo"\n' "$T" "$T" > "$T/notify"
     printf '#!/usr/bin/env bash\n[ -f "%s/ntfy_fail" ] && exit 1\nprintf "%%s\\n----\\n" "$1" >> "%s/lord"\n' "$T" "$T" > "$T/ntfy"
@@ -712,4 +713,48 @@ guard() {
     ran "2026-01-10 08:00"
     look
     [ "$(count karo)" -eq 0 ]
+}
+
+# ---- 控え(state.json)が書けない時の上限(cmd_541) ----------------------------------
+# 00:00 から 5 分ごとに 288 回。$1=09:00 の回の前に打つ事(控えを書けなくする)。返り=「家老の通 殿の通」
+day_of_ticks() {
+    local m base
+    base="$(ep '2026-01-10 00:00')"
+    settings job_watch on alpha off
+    alpha
+    up "2026-01-09 20:00" "2026-01-09 23:55"
+    for ((m = 0; m < 1440; m += 5)); do
+        [ "$m" -ne 540 ] || $1
+        JOB_WATCH_NOW=$((base + m * 60)) python3 "$SCRIPT" --tick > /dev/null 2>&1 || true
+    done
+    printf '%s %s\n' "$(count karo)" "$(count lord)"
+}
+# state.json の書き足し先が dir: 読めるが書けない
+no_save() { mkdir "$T/root/logs/job_watch/state.json.new"; }
+no_record() { no_save; : > "$T/spare"; }
+
+@test "288 回: state.json が書ければ家老と殿へ 1 通ずつ" {
+    got="$(day_of_ticks true)"; echo "writable: $got" >&3
+    [ "$got" = "1 1" ]
+}
+
+@test "288 回: state.json が書けなくても 1 通ずつ" {
+    got="$(day_of_ticks no_save)"; echo "not writable: $got" >&3
+    [ "$got" = "1 1" ]
+}
+
+@test "288 回: 2 つとも書けなければ 09:00 と 09:05 の回だけ(2 通ずつ)" {
+    got="$(day_of_ticks no_record)"; echo "neither: $got" >&3
+    [ "$got" = "2 2" ]
+}
+
+@test "送れなかった知らせは 2 つ目の控えに数えない(次の回に送る)" {
+    settings job_watch on alpha off
+    alpha
+    : > "$T/ntfy_fail"; : > "$T/karo_fail"
+    look
+    mv "$T/ntfy_fail" "$T/ntfy_back"; mv "$T/karo_fail" "$T/karo_back"
+    next "2026-01-10 10:05"
+    [ "$(count karo)" -eq 1 ]
+    [ "$(count lord)" -eq 1 ]
 }

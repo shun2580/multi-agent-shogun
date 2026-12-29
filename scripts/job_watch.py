@@ -17,6 +17,7 @@
 見る刻: 起きて 2 時間(追いかけの走りを待つ)より後の、09:00 以降の最初の回に 1 日 1 度。
 知らせ: 家老の inbox へ 1 通と、殿のスマホ(scripts/ntfy.sh)へ 1 通。どちらも 1 日 1 通まで。同じ中身は、変わった時か
 3 日に 1 度(新しい失敗は、中身が変わったと数える)。送れなければ次の回に送り直す。
+state.json が書けない・読めない時も同じ日に 2 通までにする(scripts/notice_cap.py の 2 つ目の控え)。
 前に見た刻(state.json の seen_at)は、殿と家老の両方に届いた所までだけ進める。初めは 24 時間前。記録を読めなかった
 仕組みと、走っている最中の回がある仕組みは、そこから先へ進めない(held)。
 重ねない分け: told_by_itself の仕組みは b・c を自分で知らせるので a だけを見る。runner: schedule-daily の仕組みは、
@@ -24,7 +25,7 @@
 
 この script は台帳の記録を読むだけで、何も消さず、旗も変えない。
 環境変数(試験の差替口): JOB_WATCH_ROOT / JOB_WATCH_CATALOG / JOB_WATCH_SETTINGS / JOB_WATCH_NOW(epoch 秒) /
-  JOB_WATCH_NOTIFY(家老・本文が引数 1 つ) / JOB_WATCH_NTFY(殿・同) / JOB_WATCH_SCHEDULE_STATE
+  JOB_WATCH_NOTIFY(家老・本文が引数 1 つ) / JOB_WATCH_NTFY(殿・同) / JOB_WATCH_SCHEDULE_STATE / NOTICE_CAP_SPARE
 """
 import datetime
 import fcntl
@@ -38,6 +39,10 @@ import sys
 import time
 
 import yaml
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import notice_cap  # noqa: E402
 
 ROOT = os.environ.get("JOB_WATCH_ROOT") or os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
 CATALOG = os.environ.get("JOB_WATCH_CATALOG") or os.path.join(ROOT, "config", "cleanup_jobs.yaml")
@@ -463,8 +468,8 @@ def due(sent, key, now):
     return key != sent.get("key") or now - sent.get("at", 0) >= AGAIN
 
 
-def notify(state, found, now):
-    """返り = 送るべき物が全部届いた(か、送る物が無い)。"""
+def notify(state, found, now, kept=True):
+    """返り = 送るべき物が全部届いた(か、送る物が無い)。kept は state.json が今 書けたか。"""
     ok = True
     targets = (
         ("karo", found, "JOB_WATCH_NOTIFY",
@@ -486,7 +491,12 @@ def notify(state, found, now):
             if key == sent.get("key"):
                 sent["upto"] = now
             continue
+        # state.json が書けない・読めない時は、ここが同じ日の重ねを止める
+        if not notice_cap.may(STATE, who, "job_watch", day_of(now),
+                              time.strftime("%H:%M", time.localtime(now)), kept):
+            continue
         if send(env, default, words(items)):
+            notice_cap.sent(STATE, who, "job_watch", day_of(now))
             sent.update(key=key, at=now, day=day_of(now), upto=now)
         else:
             ok = False
@@ -513,6 +523,15 @@ def save(path, text):
     os.replace(path + ".new", path)
 
 
+def saves(state):
+    """送る前に 1 度 書いてみる。書けなければ False(送った事を state.json に残せない)。"""
+    try:
+        save(STATE, json.dumps(state))
+    except OSError:
+        return False
+    return True
+
+
 def tick(mode, now):
     os.makedirs(STATE_DIR, exist_ok=True)
     lock = open(os.path.join(STATE_DIR, "lock"), "w")
@@ -537,7 +556,7 @@ def tick(mode, now):
         save(os.path.join(STATE_DIR, "report.txt"),
              "# job_watch %s mode=%s\n%s\n" % (short(now), mode, "\n".join(lines_of(found)) or "何もありません"))
         print("job-watch %s mode=%s problems=%d" % (short(now), mode, len(found)))
-        if mode == "observe" or notify(state, found, now):
+        if mode == "observe" or notify(state, found, now, saves(state)):
             state["eval_day"] = today
             heard = now if mode == "observe" else min(state["sent"].get(w, {}).get("upto", seen) for w in ("karo", "lord"))
             state["seen_at"] = seen if None in holds else heard

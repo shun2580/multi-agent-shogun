@@ -358,6 +358,8 @@ waited() { local i; for i in $(seq 50); do [ -s "$1" ] && return 0; sleep 0.1; d
         SCHEDULE_GUARD_NTFY=/bin/true SCHEDULE_DAILY_SETTINGS="$T/root/config/settings.yaml"
     # 片づけの見張りは本物を呼ばない
     export SCHEDULE_DAILY_JOB_WATCH="$T/no-such-job-watch"
+    # 走りの刻(07:30)と追いかけの間より後の刻で聞く
+    export SCHEDULE_DAILY_NOW="2026-01-01 12:00"
     mkdir -p "$T/sd"
     # 常駐が死んでいる時: 聞く
     bash "$REPO/scripts/factory/schedule-guard" --check
@@ -370,7 +372,69 @@ waited() { local i; for i in $(seq 50); do [ -s "$1" ] && return 0; sleep 0.1; d
     [ "$(wc -l < "$T/sd_calls")" -eq 1 ]
     SCHEDULE_GUARD_CATCHUP_SEC=0 bash "$REPO/scripts/factory/schedule-guard" --check
     [ "$(wc -l < "$T/sd_calls")" -eq 2 ]
+    # 常駐が生きていて、今日の写しの番がまだ来ていない刻: 聞かない
+    SCHEDULE_DAILY_NOW="2026-01-01 07:29" SCHEDULE_GUARD_CATCHUP_SEC=0 \
+        bash "$REPO/scripts/factory/schedule-guard" --check
+    [ "$(wc -l < "$T/sd_calls")" -eq 2 ]
+    SCHEDULE_DAILY_NOW="2026-01-01 07:30" SCHEDULE_GUARD_CATCHUP_SEC=0 \
+        bash "$REPO/scripts/factory/schedule-guard" --check
+    [ "$(wc -l < "$T/sd_calls")" -eq 3 ]
     wait
+}
+
+# 陣を 30 時間 落とした後に起こす。起こした刻から 13:00 まで 5 分ごとに schedule-guard を打ち、途絶えの知らせが
+# 最初に出た刻を答える(出なければ none)。$2=ok なら、今日の写しは 07:30 と起こした刻の遅い方で成功する。
+first_stale_notice() {
+    local start="$1" copy="$2" m begin runs root="$T/camp.${1/:/}.$2"
+    mkdir -p "$root/config" "$root/logs/session_archive" "$root/sd"
+    printf 'features:\n  session_archive: on\n' > "$root/config/settings.yaml"
+    hours_ago 30 > "$root/logs/session_archive/on_since"
+    hours_ago 30 > "$root/logs/session_archive/last_ok"
+    : > "$T/lord"
+    begin=$((10#${start%:*} * 60 + 10#${start#*:}))
+    runs=$((begin > 450 ? begin : 450))
+    : > "$root/alive"
+    bash -c 'exec -a schedule-daily-fake bash -c "while [ -e \"$1\" ]; do sleep 0.2; done"' _ "$root/alive" 3>&- &
+    echo $! > "$root/sd/loop.pid"
+    sleep 0.3
+    local got=none
+    for ((m = begin; m <= 780; m += 5)); do
+        if [ "$copy" = ok ] && [ "$m" -ge "$runs" ]; then date +%s > "$root/logs/session_archive/last_ok"; fi
+        touch -d "@$(($(date +%s) - (m - begin) * 60 - 1))" "$root/sd/loop.pid"
+        SESSION_ARCHIVE_ROOT="$root" SESSION_ARCHIVE_SPARE="$root/spare" SCHEDULE_DAILY_STATE="$root/sd" \
+            SCHEDULE_DAILY_SETTINGS="$root/config/settings.yaml" \
+            SCHEDULE_DAILY_NOW="$(printf '2026-01-01 %02d:%02d' $((m / 60)) $((m % 60)))" \
+            bash "$REPO/scripts/factory/schedule-guard" --check
+        if [ -s "$T/lord" ]; then got="$(printf '%02d:%02d' $((m / 60)) $((m % 60)))"; break; fi
+    done
+    mv "$root/alive" "$root/done"
+    wait
+    echo "$got"
+}
+
+@test "長く落ちた後に起こす: 今日の写しが走れば知らせず、走らなければ走りの刻の後にその日のうちに知らせる" {
+    export SCHEDULE_DAILY_SESSION_ARCHIVE="$SCRIPT" SCHEDULE_DAILY_TIMES=/bin/false SCHEDULE_GUARD_NTFY=/bin/true \
+        SCHEDULE_DAILY_JOB_WATCH="$T/no-such-job-watch"
+    local start want got_ok got_ng
+    for start in 06:10=07:50 07:29=07:54 07:35=07:55 12:00=12:20; do
+        want="${start#*=}"; start="${start%=*}"
+        got_ok="$(first_stale_notice "$start" ok)"
+        got_ng="$(first_stale_notice "$start" ng)"
+        echo "start=$start copy-ok=$got_ok copy-ng=$got_ng" >&3
+        [ "$got_ok" = none ]
+        [ "$got_ng" = "$want" ]
+    done
+}
+
+@test "常駐が死んでいれば、走りの刻の前でも途絶えを知らせる" {
+    export SCHEDULE_DAILY_SESSION_ARCHIVE="$SCRIPT" SCHEDULE_DAILY_TIMES=/bin/false SCHEDULE_GUARD_NTFY=/bin/true \
+        SCHEDULE_DAILY_JOB_WATCH="$T/no-such-job-watch" SCHEDULE_DAILY_STATE="$T/sd" \
+        SCHEDULE_DAILY_SETTINGS="$T/root/config/settings.yaml" SCHEDULE_DAILY_NOW="2026-01-01 06:00"
+    flag on
+    mkdir -p "$T/root/logs/session_archive" "$T/sd"
+    hours_ago 30 > "$T/root/logs/session_archive/on_since"
+    bash "$REPO/scripts/factory/schedule-guard" --check
+    [ "$(lord)" -eq 1 ]
 }
 
 @test "毎日の写し: 書き足されている途中の file は、開いた時の大きさまでを写し、次の回に増えた版を写す" {

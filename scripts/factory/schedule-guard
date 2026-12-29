@@ -18,12 +18,18 @@
 # time-keeper runs are watched from outside it; a dead guard is told by schedule-daily as before. When the watcher
 # itself fails, the guard tells the karo and the owner once a day.
 #
+# The copy of the conversation records is asked about only once today's run of it has had its turn: from the set
+# time of the time-keeper plus the catch-up wait (a camp that was down for long and is started before the run time
+# would otherwise be told that the copy has stopped, just before it runs). Without a live time-keeper it is asked
+# at any time.
+#
 # Usage: schedule-guard [--loop | --check | --at-start | --status | --start | --stop]
 #   --loop      (default) run forever: every SCHEDULE_GUARD_INTERVAL seconds do one --check.
 #               One loop at a time (flock on guard.lock; a second one exits 0 at once).
 #               Removes guard.pid when it ends on request; a crash leaves guard.pid behind, which
 #               schedule-daily then notices (it tells the owner once a day).
-#   --check     one look. Problems found (each is told at most once per day):
+#   --check     one look. Problems found (each is told at most once per day; scripts/notice_cap.py keeps it at
+#               two a day at most also when the record of what was told cannot be written or read):
 #                 loop-down     schedule-daily's loop has no live process, or its stop file says stop
 #                 loop-hung     the loop's heartbeat is older than SCHEDULE_GUARD_HUNG_SEC
 #                 no-run-today  a product's reading time + SCHEDULE_GUARD_GRACE_MIN has passed and today has no
@@ -64,6 +70,7 @@
 #   SCHEDULE_DAILY_SETTINGS   settings file its flag is read from          (default <repo>/config/settings.yaml)
 #   (with SCHEDULE_DAILY_STATE elsewhere, a tool that is not named here is not called: see real())
 #   SCHEDULE_DAILY_JOB_WATCH  the watcher of the cleanup jobs                (default scripts/job_watch.py)
+#   SCHEDULE_DAILY_NOTICE_CAP the second record of the notices told          (default scripts/notice_cap.py)
 #   SCHEDULE_GUARD_KARO       command that writes one message to the karo, text as $1 (default: inbox_write.sh)
 #   SCHEDULE_GUARD_NTFY       command that sends one notice, text as $1      (default: bash scripts/ntfy.sh)
 #
@@ -95,6 +102,7 @@ SARCH="${SCHEDULE_DAILY_SESSION_ARCHIVE:-$(real scripts/session_archive.py)}"
 JWATCH="${SCHEDULE_DAILY_JOB_WATCH:-$(real scripts/job_watch.py)}"
 SETTINGS="${SCHEDULE_DAILY_SETTINGS:-$ROOT/config/settings.yaml}"
 FCOPY="${SCHEDULE_DAILY_FINISHED_COPIES:-$(real scripts/finished_copies.py)}"
+CAP="${SCHEDULE_DAILY_NOTICE_CAP:-$(real scripts/notice_cap.py)}"
 
 case "$TIME" in
     [0-2][0-9]:[0-5][0-9]) ;;
@@ -116,6 +124,7 @@ now_min() {
     if [ -n "${SCHEDULE_DAILY_NOW:-}" ]; then hm="${SCHEDULE_DAILY_NOW##* }"; else hm="$(TZ="$TZ_NAME" date +%H:%M)"; fi
     printf '%s\n' "$((10#${hm%:*} * 60 + 10#${hm#*:}))"
 }
+clock() { local m; m="$(now_min)"; printf '%02d:%02d\n' $((m / 60)) $((m % 60)); }
 stamp_time() { TZ="$TZ_NAME" date '+%Y-%m-%dT%H:%M:%S%z'; }
 log() { printf '%s [schedule-guard] %s\n' "$(stamp_time)" "$*" >> "$LOG"; }
 
@@ -213,6 +222,19 @@ look() {
 
 already_sent() { grep -qxF -- "$1 $2" "$STATE/guard_sent" 2>/dev/null; }
 
+# The cap on a notice when its record ($1) cannot be written or read ($2 = karo or lord, $3 = the kind). Only the
+# answer 3 holds a notice back: a tool that is missing or broken leaves things as they were without it. Nothing
+# goes to the log here: a log that cannot be written must not stop the question.
+cap_may() {
+    [ -f "$CAP" ] || return 0
+    python3 -I -B "$CAP" may "$1" "$2" "$3" "$(now_date)" "$(clock)" > /dev/null 2>&1 < /dev/null
+    [ $? -ne 3 ]
+}
+cap_sent() {
+    [ -f "$CAP" ] || return 0
+    python3 -I -B "$CAP" sent "$1" "$2" "$3" "$(now_date)" > /dev/null 2>&1 < /dev/null || true
+}
+
 # $1 = problems ("kind|text" lines). Tells the owner of those not yet told today: one notice for all.
 tell() {
     local problems="$1" today kind text fresh="" kinds="" now retry_at
@@ -220,6 +242,7 @@ tell() {
     while IFS='|' read -r kind text; do
         [ -n "$kind" ] || continue
         already_sent "$today" "$kind" && continue
+        cap_may "$STATE/guard_sent" lord "$kind" || continue
         fresh="${fresh}${fresh:+; }${text}"
         kinds="${kinds}${kinds:+ }${kind}"
     done <<< "$problems"
@@ -228,7 +251,10 @@ tell() {
     retry_at="$(cat "$STATE/guard_retry_at" 2>/dev/null || echo 0)"
     if [ $((now - retry_at)) -lt $((RETRY_MIN * 60)) ]; then return 0; fi
     if notify "schedule-guard: $fresh. Look at: bash scripts/factory/schedule-daily --status"; then
-        for kind in $kinds; do printf '%s %s\n' "$today" "$kind" >> "$STATE/guard_sent"; done
+        for kind in $kinds; do
+            cap_sent "$STATE/guard_sent" lord "$kind"
+            printf '%s %s\n' "$today" "$kind" >> "$STATE/guard_sent"
+        done
         rm -f -- "$STATE/guard_retry_at"
         log "told the owner: $kinds"
     else
@@ -253,12 +279,14 @@ finished_copies_check() {
     return 0
 }
 
-# Has the daily copy of the conversation records stopped? Not asked while a just-started time-keeper is still on
-# its catch-up run (the camp was down: the copy of today runs on that first tick).
+# Has the daily copy of the conversation records stopped? With a live time-keeper it is asked only once today's
+# copy has had its turn: not before the set time plus the catch-up wait, and not while a just-started time-keeper is
+# still on its catch-up run (the camp was down: the copy of today runs on that first tick).
 session_archive_check() {
     local started
     [ -f "$SARCH" ] || return 0
     if alive_pid loop.pid 'schedule-daily'; then
+        [ "$(now_min)" -ge $(( TARGET + (CATCHUP_SEC + 59) / 60 )) ] || return 0
         started="$(stat -c %Y "$STATE/loop.pid" 2>/dev/null || echo 0)"
         [ $(( $(date +%s) - started )) -lt "$CATCHUP_SEC" ] && return 0
     fi
@@ -278,10 +306,14 @@ job_watch_check() {
     [ "$(cat "$STATE/job_watch_broken" 2>/dev/null || true)" = "$today" ] && return 0
     # stamped apart: while the owner cannot be reached, the karo still gets one message a day, not one a check
     if [ "$(cat "$STATE/job_watch_broken_karo" 2>/dev/null || true)" != "$today" ] \
+        && cap_may "$STATE/job_watch_broken_karo" karo job_watch_broken \
         && tell_karo "片づけの見張り(scripts/job_watch.py)が失敗しています。失敗と走り忘れが知らされません。logs/schedule_daily/schedule_guard.log を見てください。"; then
+        cap_sent "$STATE/job_watch_broken_karo" karo job_watch_broken
         printf '%s\n' "$today" > "$STATE/job_watch_broken_karo"
     fi
-    if notify "片づけの仕組みの見張りが動かず、失敗や走り忘れを知らせられない状態です。陣が直します。お願いすることはありません。"; then
+    if cap_may "$STATE/job_watch_broken" lord job_watch_broken \
+        && notify "片づけの仕組みの見張りが動かず、失敗や走り忘れを知らせられない状態です。陣が直します。お願いすることはありません。"; then
+        cap_sent "$STATE/job_watch_broken" lord job_watch_broken
         printf '%s\n' "$today" > "$STATE/job_watch_broken"
     fi
     return 0
@@ -378,6 +410,6 @@ case "${1:---loop}" in
             sleep "$INTERVAL"
         done
         ;;
-    -h|--help) sed -n '2,64p' "${BASH_SOURCE[0]}" ;;
+    -h|--help) sed -n '2,80p' "${BASH_SOURCE[0]}" ;;
     *) echo "usage: schedule-guard [--loop|--check|--at-start|--status|--start|--stop]" >&2; exit 2 ;;
 esac
