@@ -887,6 +887,7 @@ main(保護) ← ctr-<issue番号>-<短い名前>(契約1件に1本、マージ�
 - 関門を通す道(呼ぶ道は 3 つ。どれも終了 3 が「関門の止め」で、他の失敗の 1・2 と分ける): 家老の配り `scripts/dispatch.sh`(種類=task の `bloom_level`)、将軍が家老へ渡す `scripts/inbox_write.sh`(宛て karo・型 cmd_new・送り手 shogun のみ・種類 `cmd`)。止めた時は task も inbox も書かず知らせもしない
 - **見込み**: 種類ごとに、**今の週の**実の消費の最大。記録は `logs/usage/task_usage.tsv`(追われぬ)に、配った時(`dispatch.sh`・`inbox_write.sh`)と閉じた時(`scripts/done.sh` の task と cmd)の行を足し、同じ id の閉じた時の % から配った時の % を引く。並ぶ仕事が重なると差は大きめに出るが、厳しい側ゆえそれでよい。使う行は、配った時と閉じた時の `resets_at` が**今の週の `resets_at` と同じ物だけ**(前の週の差・`resets_at` の無い古い行・週を跨ぐ差は捨てる)。さらに**上限**を置く: 見込み = max(既定値, min(実の差の最大, 既定値 × 倍率))。倍率は下の表の `cap` の行(今は 2。手で替えられる)。訳: 1 日に渡る cmd の差には全ての席の消費が入り、1 度の大きな差が以後ずっと見込みになって 70〜80% 台で全ての cmd が止まるのを防ぐ(家老の決め 2026-12-11・qc_448c の W1・将軍と殿は覆せる)。今の週に実の差がまだ無い種類は下の既定値(`usage_gate.sh` が表から読む)
 - 止まった時の動き(家老): cmd を `waiting`・`waiting_on:` に「週の使用量(今の %・見込み・戻る刻)」と書き、dashboard と lord_reports で知らせ、戻った後に配り直す。将軍は `inbox_write.sh` が止めたら cmd を渡さず殿へ知らせる
+- 足軽の空きの知らせ(旗 `features.idle_seats_notify`・off|observe|on・既定 off。cmd_542・2026-12-29 に on): 足軽 1〜6 のうち 4 人以上が 15 分任を持たず、開いた cmd がある時、家老の inbox へ 1 通(殿の端末と将軍には送らない)。家老は配るか、配れない訳と次に配れる刻を `scripts/idle_seats_ack.sh` で記す。閾は `busy_guard.idle_seats_*`。
 - 現在の週の値は 82%(12-14 08:00 に戻る)。旗は軍師の点検が通った後に家老が別に入れる
 
 <!-- usage-gate-defaults:begin -->
