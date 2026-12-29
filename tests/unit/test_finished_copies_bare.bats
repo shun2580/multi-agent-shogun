@@ -422,3 +422,90 @@ modules_clone() { # path
   [ "$(tr '\0' ' ' <"$BATS_TEST_TMPDIR/go")" = "cmd${N}_ashigaru1/plain " ] || { cat "$BATS_TEST_TMPDIR/why"; return 1; }
   grep -q "cmd${N}_ashigaru1/later: .*\.git/modules に部品の git の中身が在る" "$BATS_TEST_TMPDIR/why"
 }
+
+# ── a reflog that points at something git cannot read (subtask_541il) ──
+# the pair of the pack is whole, so the look at the pairs passes; git then skips the commit and ends 0.
+broken_pack_stays() { # empty_index | garbled_index | cut_pack
+  local got size
+  reflog_clone "one-$1"
+  got=$(fixes "$C")
+  [ "$got" = go ] || { echo "$got"; return 1; }
+  chmod u+w "$PK.pack" "$PK.idx"
+  case "$1" in
+    empty_index) : >"$PK.idx" ;;
+    garbled_index)
+      size=$(stat -c %s "$PK.idx")
+      head -c "$size" /dev/zero | tr '\0' x >"$PK.idx" ;;
+    cut_pack)
+      size=$(stat -c %s "$PK.pack")
+      truncate -s $((size / 2)) "$PK.pack" ;;
+  esac
+  got=$(fixes "$C")
+  [ "$got" = 'keep reflog の指す物が読めぬ' ] || { echo "$got"; return 1; }
+}
+
+@test "reflog: an ordinary clone stays when the index of the pack holding its commit is empty" {
+  broken_pack_stays empty_index
+}
+
+@test "reflog: an ordinary clone stays when that index is garbled" {
+  broken_pack_stays garbled_index
+}
+
+@test "reflog: an ordinary clone stays when that pack is cut short" {
+  broken_pack_stays cut_pack
+}
+
+# asking only for the name answers from the file being there; the type has to be read out of it
+@test "reflog: an ordinary clone stays when the loose file of its own commit is empty" {
+  local got own obj
+  git clone -q "$R" "$P/hollow"
+  echo own >"$P/hollow/own"
+  git -C "$P/hollow" add own
+  git -C "$P/hollow" commit -q -m own
+  own=$(git -C "$P/hollow" rev-parse HEAD)
+  git -C "$P/hollow" reset -q --hard HEAD~1
+  got=$(fixes "$P/hollow")
+  [ "$got" = go ] || { echo "$got"; return 1; }
+  obj="$P/hollow/.git/objects/${own:0:2}/${own:2}"
+  chmod u+w "$obj"
+  : >"$obj"
+  got=$(fixes "$P/hollow")
+  [ "$got" = 'keep reflog の指す物が読めぬ' ] || { echo "$got"; return 1; }
+}
+
+@test "reflog: a line git would skip, and a lost object in the log of a worktree of the clone, keep it" {
+  local got zero one
+  zero=$(printf '%040d' 0)
+  one=$(printf '%040d' 1)
+  git clone -q "$R" "$P/line"
+  git -C "$P/line" worktree add -q --detach "$BATS_TEST_TMPDIR/of_line"
+  got=$(fixes "$P/line")
+  [ "$got" = go ] || { echo "$got"; return 1; }
+  cp -a "$P/line/.git/logs/HEAD" "$BATS_TEST_TMPDIR/head.log"
+  echo 'not a reflog line' >>"$P/line/.git/logs/HEAD"
+  got=$(fixes "$P/line")
+  [ "$got" = 'keep reflog の行が読めぬ' ] || { echo "$got"; return 1; }
+  cp "$BATS_TEST_TMPDIR/head.log" "$P/line/.git/logs/HEAD"
+  printf '%s %s t <t@example.invalid> 1 +0000\tx\n' "$zero" "$one" >>"$P/line/.git/worktrees/of_line/logs/HEAD"
+  got=$(fixes "$P/line")
+  [ "$got" = 'keep reflog の指す物が読めぬ' ] || { echo "$got"; return 1; }
+}
+
+@test "reflog: the look right before the removal sees it too - a pack broken after the list keeps the copy" {
+  local plan="$R/logs/finished_copies/.plan.t" py="$R/scripts/finished_copies.py"
+  mkdir -p "$R/logs/finished_copies"
+  printf 'a\t-\t1\t10\nb\t-\t1\t10\nc\t-\t1\t10\n' >"$R/logs/finished_copies/state.tsv"
+  done_seat ashigaru1
+  git clone -q "$R" "$P/plain"
+  reflog_clone later
+  find "$P" -exec touch -h -d '10 days ago' {} +
+  run python3 -B "$py" plan --apply --out "$plan"
+  [ "$status" -eq 0 ] && [ "$output" = apply ] || { echo "$output"; return 1; }
+  [ "$(grep -c "^ok	cmd${N}_ashigaru1/" "$plan")" -eq 2 ]
+  chmod u+w "$PK.idx"
+  : >"$PK.idx"
+  python3 -B "$py" recheck --plan "$plan" --place "cmd${N}_ashigaru1" >"$BATS_TEST_TMPDIR/go" 2>"$BATS_TEST_TMPDIR/why"
+  [ "$(tr '\0' ' ' <"$BATS_TEST_TMPDIR/go")" = "cmd${N}_ashigaru1/plain " ] || { cat "$BATS_TEST_TMPDIR/why"; return 1; }
+  grep -q "cmd${N}_ashigaru1/later: .*reflog の指す物が読めぬ" "$BATS_TEST_TMPDIR/why"
+}

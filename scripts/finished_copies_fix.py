@@ -56,6 +56,9 @@ class Unreadable(Exception):
 
 
 UNPAIRED = 'pack と索引が対でない'
+BAD_REFLOG = 'reflog の行が読めぬ'
+LOST_REFLOG = 'reflog の指す物が読めぬ'
+REFLOG_LINE = re.compile(rb'([0-9a-f]{40,64}) ([0-9a-f]{40,64}) ')
 
 
 def unpaired_pack(objects):
@@ -419,12 +422,42 @@ class Repo:
         if self.linked:
             where = []
             start += self.git('log', '-g', '--format=%H', 'HEAD', '--', ok=(0, 128)).decode().split()
+        else:           # --ignore-missing は読めぬ物を黙って飛ばし、そこだけの直しの案が載らぬ
+            self.check_reflogs()
         lines = self.git('rev-list', '--ignore-missing', '--parents', '-n', str(COMMITS_MAX + 1), *where, '--stdin',
                          data=(''.join('%s\n' % t for t in start) + outside).encode()).decode().split('\n')
         rows = [x.split() for x in lines if x]
         if len(rows) > COMMITS_MAX:
             raise Unreadable('main に無い commit が多すぎる')
         return [(r[0], r[1] if len(r) > 1 else EMPTY_TREE) for r in rows]
+
+    def check_reflogs(self):
+        """reflog の行か、その指す物が 1 つでも読めなければ Unreadable (この写しが持つ worktree の reflog も)。"""
+        def unreadable(error):
+            raise error
+
+        tops = [os.path.join(self.gitdir, 'logs')]
+        trees = os.path.join(self.gitdir, 'worktrees')
+        if os.path.lexists(trees):
+            tops += [os.path.join(trees, n, 'logs') for n in os.listdir(trees)]
+        shas = set()
+        for top in tops:
+            if not os.path.lexists(top):
+                continue
+            for base, _, files in os.walk(top, onerror=unreadable):
+                for n in files:
+                    with open(os.path.join(base, n), 'rb') as f:
+                        for line in f.read().split(b'\n'):
+                            found = REFLOG_LINE.match(line)
+                            if line and not found:
+                                raise Unreadable(BAD_REFLOG)
+                            shas.update(s for s in (found.groups() if found else ()) if s.strip(b'0'))
+        if not shas:
+            return
+        got = self.git('cat-file', '--batch-check=%(objecttype)', data=b''.join(s + b'\n' for s in sorted(shas)),
+                       env=dict(self.env, GIT_NO_LAZY_FETCH='1'))
+        if any(x.endswith(b' missing') for x in got.split(b'\n')):
+            raise Unreadable(LOST_REFLOG)
 
     def reaches(self, commit, main_shas):
         """commit が本陣か製品の ref から届くか。"""
