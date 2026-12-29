@@ -218,13 +218,19 @@ token = creds.get('claudeAiOauth', {}).get('accessToken', '')
 if not token:
     sys.exit(1)
 
+# 認証の値は命令の行に載せず、curl の設定(-K -)を標準入力で渡す。
+# 設定の二重引用符の中の字は、逆斜線と二重引用符の前に逆斜線を付ける。
+bs, quote = chr(92), chr(34)
+value = token.replace(bs, bs + bs).replace(quote, bs + quote)
+config = 'header = ' + quote + 'Authorization: Bearer ' + value + quote + chr(10)
+
 result = subprocess.run([
     'curl', '-s', '-m', '10',
-    '-H', f'Authorization: Bearer {token}',
+    '-K', '-',
     '-H', 'Accept: application/json',
     '-H', 'anthropic-beta: oauth-2025-04-20',
     'https://api.anthropic.com/api/oauth/usage'
-], capture_output=True, text=True)
+], input=config, capture_output=True, text=True)
 
 data = json.loads(result.stdout)
 
@@ -630,8 +636,12 @@ except:
             printf "  OPENROUTER_API_KEY 未設定・auth.json なし — 利用状況を取得できません\n"
             printf "  設定方法: export OPENROUTER_API_KEY=<your_key> または opencode auth login openrouter\n"
         else
+            # 認証の値は命令の行に載せず、curl の設定(-K)で渡す(printf は bash の組み込み)。
+            _bs='\' _quote='"'
+            _or_cfg_key="${_or_api_key//"$_bs"/"$_bs$_bs"}"
+            _or_cfg_key="${_or_cfg_key//"$_quote"/"$_bs$_quote"}"
             _or_response=$(curl -s --max-time 5 \
-                -H "Authorization: Bearer ${_or_api_key}" \
+                -K <(printf 'header = "Authorization: Bearer %s"\n' "$_or_cfg_key") \
                 "https://openrouter.ai/api/v1/auth/key" 2>/dev/null || echo "")
             if [[ -z "$_or_response" ]]; then
                 printf "  OpenRouter API 取得失敗 (タイムアウトまたはネットワークエラー)\n"

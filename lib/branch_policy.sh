@@ -132,7 +132,8 @@ branch_policy_notify() {
         return 1
     fi
 
-    curl -fsS -d "$message" "https://ntfy.sh/$topic" >/dev/null
+    # topic を含む URL は命令の行に載せず、-K の設定で渡す。
+    curl -fsS -d "$message" -K <(ntfy_curl_config "https://ntfy.sh/$topic") >/dev/null
 }
 
 branch_policy_remote_refs() {

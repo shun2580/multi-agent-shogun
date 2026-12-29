@@ -62,11 +62,12 @@ fi
 
 # cmd_541: 時間の上限。網が詰まっても呼び手の待ちの上限より先に返る(時間切れは curl の終了 28 で下の失敗になる)。
 # URL(topic を含む)と認証は命令の行に載せず、-K の設定で渡す。
+# 本文は --data-raw で字のまま送る(-d は @ で始まる本文をその名の file と読む)。
 HTTP_STATUS=$(curl -s -o /dev/null -w "%{http_code}" \
     --connect-timeout 5 --max-time 10 \
     -K <(ntfy_curl_config "https://ntfy.sh/$TOPIC" "${AUTH_ARGS[@]}") \
     -H "Tags: outbound" \
-    -d "$1" 2>/dev/null)
+    --data-raw "$1" 2>/dev/null)
 CURL_EXIT=$?
 
 if [ $CURL_EXIT -ne 0 ]; then

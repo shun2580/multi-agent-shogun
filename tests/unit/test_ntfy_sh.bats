@@ -372,6 +372,56 @@ CURL
     # 命令の行は -K の路のほかは決まった字だけ
     local got
     got="$(sed '/^-K$/{n;s|.*|PATH|}' "$MOCK_PROJECT/curl_args.txt")"
-    [ "$got" = "$(printf '%s\n' -s -o /dev/null -w '%{http_code}' --connect-timeout 5 --max-time 10 -K PATH -H 'Tags: outbound' -d 'dummy message')" ]
+    [ "$got" = "$(printf '%s\n' -s -o /dev/null -w '%{http_code}' --connect-timeout 5 --max-time 10 -K PATH -H 'Tags: outbound' --data-raw 'dummy message')" ]
     [ "$(cat "$MOCK_PROJECT/curl_conf.txt")" = "$(printf 'header = "Authorization: Bearer %s"\nurl = "https://ntfy.sh/%s"' "$token" "$DUMMY_TOPIC")" ]
+}
+
+# ── cmd_541: 本文は字のまま送る(@ で始まっても file を読まない)──
+# 偽の curl は本物と同じに読む: -d は @ で始まると file の中身(改行を除く)、--data-raw は字のまま。
+# 送った本文は sent_body に残す。
+
+write_body_curl() {
+    cat > "$MOCK_BIN/curl" << 'CURL'
+#!/bin/bash
+prev=""
+for a in "$@"; do
+    case "$prev" in
+        -d|--data)
+            case "$a" in
+                @*) cat "${a#@}" 2>/dev/null | tr -d '\r\n' > "$MOCK_PROJECT/sent_body" ;;
+                *) printf '%s' "$a" > "$MOCK_PROJECT/sent_body" ;;
+            esac ;;
+        --data-raw) printf '%s' "$a" > "$MOCK_PROJECT/sent_body" ;;
+    esac
+    prev="$a"
+done
+echo "200"
+CURL
+    chmod +x "$MOCK_BIN/curl"
+    unset NTFY_DRY_RUN __PREFLIGHT_TESTING__ __INBOX_WATCHER_TESTING__
+}
+
+# $1 の字を送り、送った本文が 1 byte も違わない事を見る
+sends_as_is() {
+    rm -f "$MOCK_PROJECT/sent_body"
+    env -C "$MOCK_PROJECT" bash "$MOCK_PROJECT/scripts/ntfy.sh" "$1"
+    printf '%s' "$1" > "$TEST_TMPDIR/expected_body"
+    cmp "$TEST_TMPDIR/expected_body" "$MOCK_PROJECT/sent_body"
+}
+
+@test "T-NTFY-018: a body that starts with @ is sent as text, not as the named file" {
+    write_body_curl
+    printf 'made-up-file-content\n' > "$TEST_TMPDIR/some_file"
+    sends_as_is "@$TEST_TMPDIR/some_file"
+    sends_as_is "@nobody: hello"
+}
+
+@test "T-NTFY-019: multi-line, long and empty bodies are sent unchanged" {
+    write_body_curl
+    sends_as_is $'line one\nline two\r\n\n  trailing space \n'
+    local long
+    long="$(head -c 6000 /dev/zero | tr '\0' 'x')"
+    sends_as_is "$long"
+    sends_as_is ""
+    sends_as_is 'a=b&c=%20 "quoted" \backslash $HOME'
 }

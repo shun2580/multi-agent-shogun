@@ -90,3 +90,33 @@ teardown() {
     grep -qF "Tags: outbound" "$TEST_TMPDIR/curl.args"
     grep -qF "OK (HTTP 200) msg=hello from policy" "$root/logs/ntfy.log"
 }
+
+# cmd_541: ntfy.sh が無い時の予備の道も、topic を命令の行に載せない
+@test "branch_policy_notify fallback passes the topic URL by config, not on the command line" {
+    local root="$TEST_TMPDIR/bare_root"
+    mkdir -p "$root/lib" "$TEST_TMPDIR/bin"
+    cp "$PROJECT_ROOT/lib/branch_policy.sh" "$PROJECT_ROOT/lib/ntfy_auth.sh" "$root/lib/"
+    cat > "$TEST_TMPDIR/bin/curl" << 'CURL'
+#!/bin/bash
+printf '%s\n' "$@" > "$OUT_DIR/curl.args"
+prev=""
+for a in "$@"; do
+    [ "$prev" = "-K" ] && cat "$a" > "$OUT_DIR/curl.conf"
+    prev="$a"
+done
+exit "${FAKE_CURL_EXIT:-0}"
+CURL
+    chmod +x "$TEST_TMPDIR/bin/curl"
+
+    run env -u BRANCH_POLICY_DRY_RUN OUT_DIR="$TEST_TMPDIR" PATH="$TEST_TMPDIR/bin:$PATH" \
+        bash -c 'source "$1/lib/branch_policy.sh"; branch_policy_notify "hello from fallback"' _ "$root"
+    [ "$status" -eq 0 ]
+    [ "$(grep -cF -e test-topic-12345 -e ntfy.sh "$TEST_TMPDIR/curl.args" || true)" -eq 0 ]
+    [ "$(sed '/^-K$/{n;s|.*|PATH|}' "$TEST_TMPDIR/curl.args")" = "$(printf '%s\n' -fsS -d 'hello from fallback' -K PATH)" ]
+    [ "$(cat "$TEST_TMPDIR/curl.conf")" = 'url = "https://ntfy.sh/test-topic-12345"' ]
+
+    # curl の失敗の値はそのまま返る
+    run env -u BRANCH_POLICY_DRY_RUN OUT_DIR="$TEST_TMPDIR" FAKE_CURL_EXIT=22 PATH="$TEST_TMPDIR/bin:$PATH" \
+        bash -c 'source "$1/lib/branch_policy.sh"; branch_policy_notify "hello from fallback"' _ "$root"
+    [ "$status" -eq 22 ]
+}
