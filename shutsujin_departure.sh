@@ -534,18 +534,6 @@ else
 fi
 echo ""
 
-# ═══════════════════════════════════════════════════════════════════════════════
-# STEP 3.5: .work の片づけ (cmd_478・work_gc)
-# エージェントを起こす前に走らせる(動いておる作業が無い間)。旗 features.work_gc が on の時だけ
-# scripts/work_gc.sh --apply を呼ぶ(包み scripts/work_gc_boot.sh が旗を読む)。off・欄なしは何もせぬ。
-# 失敗しても陣立ては続ける(包みが赤字の警告と dashboard.md の行を出す)。/tmp の下は消さず tsv に記すだけ。
-# ═══════════════════════════════════════════════════════════════════════════════
-timing_step "STEP 3.5 work_gc"
-if [ -f "$SCRIPT_DIR/scripts/work_gc_boot.sh" ]; then
-    bash "$SCRIPT_DIR/scripts/work_gc_boot.sh" || true
-    echo ""
-fi
-
 # STEP 3.6: WSL の静けさと使用量を書く見張り (cmd_541)
 # 旗 features.wsl_state_write が on の時だけ働く(既定 off・off なら直ぐ終わる)。AI は呼ばぬ。
 if [ -f "$SCRIPT_DIR/scripts/wsl_state.sh" ]; then
@@ -1301,6 +1289,16 @@ timing_step "STEP 8.5 古いworkの固め"
 if [ "$SETUP_ONLY" = false ] && [ -f "$SCRIPT_DIR/scripts/work_archive.sh" ]; then
     mkdir -p "$SCRIPT_DIR/logs/work_gc" || true
     nohup setsid bash "$SCRIPT_DIR/scripts/work_archive.sh" >>"$SCRIPT_DIR/logs/work_gc/work_archive.out" 2>&1 </dev/null &
+fi
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# STEP 8.6: .work の片づけ (cmd_478・work_gc。cmd_544 で陣立ての末へ移した)
+# 陣を起こした後に包み scripts/work_gc_boot.sh(引数なし)を呼ぶ。旗の読みも、走らせるかの判じも包みの側が持ち、
+# 片づけは裏に放すゆえ陣立ては待たぬ。features.work_gc_daily が on の時は毎日の走りに任せる。
+# ═══════════════════════════════════════════════════════════════════════════════
+timing_step "STEP 8.6 work_gc"
+if [ -f "$SCRIPT_DIR/scripts/work_gc_boot.sh" ]; then
+    bash "$SCRIPT_DIR/scripts/work_gc_boot.sh" || true
 fi
 
 # ═══════════════════════════════════════════════════════════════════════════════

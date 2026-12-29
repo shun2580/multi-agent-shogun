@@ -283,7 +283,7 @@ close_cmd() { run bash "$R/scripts/done.sh" cmd "$1"; }
   close_cmd cmd_901
   [ "$status" -eq 0 ]
   grep -q 'work_gc 失敗: old.tsv' "$R/dashboard.md"
-  run env WORK_GC_ROOT="$R" bash "$R/scripts/work_gc_boot.sh"
+  run env WORK_GC_ROOT="$R" WORK_GC_BOOT_WAIT=1 WORK_GC_BOOT_NOW=1767236400 bash "$R/scripts/work_gc_boot.sh"
   [ "$status" -eq 0 ]
   ! grep -q 'work_gc 失敗' "$R/dashboard.md" || false
 }

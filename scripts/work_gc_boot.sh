@@ -1,11 +1,20 @@
 #!/bin/bash
-# work_gc_boot.sh — 陣立て(shutsujin_departure.sh)から work_gc.sh を呼ぶ小さな包み (cmd_478)
+# work_gc_boot.sh — 陣立て(shutsujin_departure.sh)・cmd の閉じ・日の走りから work_gc.sh を呼ぶ小さな包み (cmd_478)
 #
-# 旗 config/settings.yaml の features.work_gc (off|on。欄が無い時も空も未知の値も off) が on の時だけ
-# bash scripts/work_gc.sh --apply を呼ぶ。旗が off なら work_gc.sh に一切入らず、何も出さずに exit 0。
-# work_gc.sh が非 0 で終わった時は、端末に赤字で警告し、dashboard.md の目立つ所(「最終更新」の行の直後)に
-# 「work_gc 失敗: <tsv の路>」を書く。それでも陣立ては止めぬ(この script は常に exit 0 で返る)。
-# 成功した時は、前の失敗の印が dashboard.md に残っておれば消す。
+# 旗 config/settings.yaml の features.work_gc (off|on。欄が無い時も空も未知の値も off) が on の時だけ働く。
+# 旗が off なら work_gc.sh に一切入らず、何も出さずに exit 0。常に exit 0 で返り、陣立ては止めぬ。
+#
+# 引数なし (陣立ての口・shutsujin_departure.sh が陣を起こした後に呼ぶ・cmd_544): 片づけを待たぬ。work_gc.sh を
+# 呼ぶ時は、この script を --boot-bg で裏に放して 1 行を出してすぐ返る。記録は logs/work_gc/boot.log。
+#   - 2:30〜6:00 (Asia/Tokyo) は放さぬ。夜の詰め直し(3〜6 時)は陣の静けさ(scripts/wsl_state.sh: 低い load など)を
+#     待つゆえ。走りは打ち切り 1800 秒までゆえ、30 分前からも始めぬ。
+#   - 旗 features.work_gc_daily が on: 毎日の走り(schedule-daily の --daily)に任せる。毎日の走りが 24 時間以上
+#     成功しておらぬ時だけ、--daily を裏で 1 度走らせる。元は logs/work_gc/daily_ok_at (成功で終わった刻・秒)。
+#     印が無い・読めぬ(数でない)・今より先の刻は、走らせる側へ倒す (重なりは錠が防ぎ、余分な 1 度は害が無いため)。
+#     今日の印 logs/schedule_daily/work_gc_daily_date も渡すゆえ、走り終えれば今日の毎日の走りは重ねて打たれぬ。
+#   - 旗 features.work_gc_daily が off (か欄なし): 陣立てのたびに、裏で片づけだけを 1 度走らせる。陣が動いている
+#     間に走るゆえ、形は --apply --daily の守り(24 時間変わらぬ物だけ・使用中と点検待ちは残す)を使う。
+#     写しの片づけ・置き去りの拾い・記録の固め・今日の印は、この道では打たぬ (旗が off の毎日の走りを代わらぬ)。
 #
 # --cmd <番号> (cmd を閉じる時の口。scripts/done.sh cmd が呼ぶ): 同じ旗 features.work_gc が on の時だけ、
 # bash scripts/work_gc.sh --apply --cmd <番号> を呼ぶ(名が cmd<番号> で始まるその cmd の置き場だけ・日数の待ち無し)。
@@ -36,6 +45,11 @@
 #     .archive.lock(古い dir を固める走り)。どちらかが握られているか work_gc が別の走り(終了 3)なら、今日の印を
 #     書かずに抜ける(次の tick がまた呼ぶ)。
 #   - WORK_GC_STAMP が在れば、走り終えた日(WORK_GC_TODAY)をそこへ書く。失敗した日も書く(毎分やり直さぬ)。
+#   - 消す走り(--apply --daily)が成功で終わった時だけ、刻(秒)を logs/work_gc/daily_ok_at に書き、前の失敗の印を
+#     dashboard.md から消す (失敗した走りはどちらもせぬ。引数なしの陣立ての口がこの刻で判じる)。
+#
+# --boot-bg (内の口。引数なしの陣立ての口が裏で放す): 上の --daily と同じ錠と守り。固める走りの錠は待ち、待った後に
+# 時刻と成功の刻を見直す (待つ間に毎日の走りが済むか、夜の時間に入れば何もせぬ)。
 #
 # 環境変数(試験の差替口。本番では使わぬ):
 #   WORK_GC_ROOT     root (既定=この script の repo の root)。settings.yaml・dashboard.md はこの下。
@@ -43,6 +57,8 @@
 #   WORK_GC_TIMEOUT  work_gc.sh の打ち切り秒 (既定 1800)。切れた時は失敗として扱う。
 #   WORK_GC_LOCK_WAIT   裏の走り (--cmd-detach) が他の work_gc の終わりを待つ秒 (既定 3600)。
 #   WORK_GC_CLOSE_WAIT  1 なら --cmd-detach も前で走らせる。
+#   WORK_GC_BOOT_WAIT   1 なら引数なしの口も前で走らせる。
+#   WORK_GC_BOOT_NOW    引数なしの口と成功の刻が使う「今」(秒)。
 #   WORK_GC_SEND     日の走りの知らせの command。文を $1 で受ける (既定=scripts/inbox_write.sh で家老へ)。
 set -uo pipefail
 
@@ -55,8 +71,10 @@ KEPT="$SCRIPT_DIR/kept_copies.py"
 CMD_NUM=""
 DAILY=0
 DETACH=0
+BOOT_BG=0
 case "${1:-}" in
   --daily) DAILY=1 ;;
+  --boot-bg) DAILY=1; BOOT_BG=1 ;;
   --cmd-detach) CMD_NUM="${2:-}"; DETACH=1 ;;
   --cmd) CMD_NUM="${2:-}" ;;
   --cmd=*) CMD_NUM="${1#--cmd=}" ;;
@@ -108,6 +126,76 @@ fi
 io=()
 command -v ionice >/dev/null 2>&1 && io=(ionice -c3)
 
+OK_AT="$ROOT/logs/work_gc/daily_ok_at"
+boot_now() {
+  if [[ "${WORK_GC_BOOT_NOW:-}" =~ ^[0-9]+$ ]]; then printf '%s\n' "$WORK_GC_BOOT_NOW"; else date +%s; fi
+}
+# 夜の詰め直しの静けさを壊さぬ時間 (2:30〜5:59)
+boot_night() {
+  local hm
+  hm=$(TZ=Asia/Tokyo date -d "@$(boot_now)" +%H%M) || return 1
+  [ "$((10#$hm))" -ge 230 ] && [ "$((10#$hm))" -lt 600 ]
+}
+# 毎日の走りが 24 時間以上成功しておらねば 0 (訳を出す)。新しければ 1
+daily_stale() {
+  local at="" now age
+  [ -e "$OK_AT" ] || { echo "成功の刻の印が無い"; return 0; }
+  IFS= read -r at 2>/dev/null <"$OK_AT" || true
+  [[ "$at" =~ ^[0-9]{1,12}$ ]] || { echo "成功の刻の印が読めぬ"; return 0; }
+  now=$(boot_now)
+  age=$((now - 10#$at))
+  [ "$age" -ge 0 ] || { echo "成功の刻の印が今より先"; return 0; }
+  [ "$age" -ge 86400 ] || return 1
+  echo "最後の成功から $((age / 3600)) 時間"
+  return 0
+}
+
+# 引数なし = 陣立ての口。片づけは裏に放して、待たずに返る
+if [ "$DAILY" -eq 0 ] && [ -z "$CMD_NUM" ]; then
+  why="旗 features.work_gc_daily が off"
+  if [ "$(feature work_gc_daily)" = "on" ]; then
+    why=$(daily_stale) || { echo "🧹 work_gc: 毎日の走りに任せる(24 時間の内に成功している)"; exit 0; }
+  fi
+  if boot_night; then
+    echo "🧹 work_gc: 夜の詰め直しの時間(2:30〜6:00)ゆえ、陣立ての片づけは走らせぬ"
+    exit 0
+  fi
+  log="$ROOT/logs/work_gc/boot.log"
+  if [ "${WORK_GC_BOOT_WAIT:-0}" = 1 ]; then
+    bash "$SCRIPT_DIR/work_gc_boot.sh" --boot-bg
+    exit 0
+  fi
+  if command -v setsid >/dev/null 2>&1 && mkdir -p "$ROOT/logs/work_gc" 2>/dev/null && { : >>"$log"; } 2>/dev/null &&
+    setsid -f nice -n 19 "${io[@]+"${io[@]}"}" bash "$SCRIPT_DIR/work_gc_boot.sh" --boot-bg \
+      </dev/null >>"$log" 2>&1 3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; then
+    echo "🧹 work_gc: 片づけを裏で走らせた(${why})。記録: $log"
+  else
+    echo "🧹 work_gc: 裏に放せぬゆえ走らせぬ(${why})。毎日の走りに任せる" >&2
+  fi
+  exit 0
+fi
+
+# 裏に放された陣立ての走り。旗と時刻と成功の刻を見直す。$1 が無ければ 0 = 走ってよい
+boot_still_wanted() {
+  [ "$flag" = "on" ] || return 1
+  ! boot_night || return 1
+  [ "$(feature work_gc_daily)" != "on" ] || daily_stale >/dev/null
+}
+if [ "$BOOT_BG" -eq 1 ]; then
+  echo "work_gc(陣立て): $(date '+%Y-%m-%dT%H:%M:%S%:z')"
+  boot_still_wanted || { echo "work_gc(陣立て): 走らせる訳が無くなった(旗・時刻・成功の刻)"; exit 0; }
+  if [ "$(feature work_gc_daily)" = "on" ]; then
+    # 毎日の走りの代わり。今日の印も書く
+    if [ -z "${WORK_GC_STAMP:-}" ] && mkdir -p "$ROOT/logs/schedule_daily" 2>/dev/null; then
+      WORK_GC_STAMP="$ROOT/logs/schedule_daily/work_gc_daily_date"
+      WORK_GC_TODAY="${WORK_GC_TODAY:-$(TZ=Asia/Tokyo date -d "@$(boot_now)" +%F)}"
+    fi
+  else
+    # 片づけだけ。今日の印は書かぬ(旗が off の毎日の走りの、写しの片づけなどを止めぬため)
+    DAILY_APPLY=1; DAILY_LIST=0; DAILY_FINISHED=""; DAILY_PACK=0; WORK_GC_STAMP=""
+  fi
+fi
+
 # 閉じる手から切り離す。放せぬ時は下へ落ちて前で走る
 if [ "$DETACH" -eq 1 ]; then
   log="$ROOT/logs/work_gc/close_cmd${CMD_NUM}.log"
@@ -126,6 +214,12 @@ gc_lock_wait() {
   [ "$sec" -gt 0 ] || sec=0
   mkdir -p "$ROOT/logs/work_gc" 2>/dev/null || return 0
   ( flock -w "$sec" 9 ) 9>>"$ROOT/logs/work_gc/.lock" || true
+}
+
+# 消す走りが成功で終わった刻を書く。前の失敗の印も消す(後の段が失敗すれば、その段がまた書く)
+daily_ok() {
+  { boot_now >"$OK_AT.tmp" && mv -f -- "$OK_AT.tmp" "$OK_AT"; } || echo "work_gc(日): 成功の刻を書けぬ: $OK_AT" >&2
+  dashboard_mark ""
 }
 
 # 日の走りを終えた印
@@ -229,7 +323,14 @@ if [ "$DAILY" -eq 1 ]; then
   exec 7>"$ROOT/logs/work_gc/.daily.lock"
   flock -n 7 || exit 0
   exec 8>"$ROOT/logs/work_gc/.archive.lock"
-  flock -n 8 || exit 0   # 固める走りの間は黙って抜ける(毎分呼ばれる)
+  if [ "$BOOT_BG" -eq 1 ]; then
+    # 陣立ての走りは次の tick が無いゆえ、固める走りを待つ。待った後に見直す
+    flock -w "$TIMEOUT_SEC" 8 || exit 0
+    boot_still_wanted || exit 0
+    gc_lock_wait "$TIMEOUT_SEC"
+  else
+    flock -n 8 || exit 0   # 固める走りの間は黙って抜ける(毎分呼ばれる)
+  fi
   # 終わった作業の写し (--finished)。失敗は日の片づけと別に知らせる
   finished_run() {
     local fargs=(--finished) fout frc ftsv
@@ -282,6 +383,8 @@ if [ "$DAILY" -eq 1 ]; then
   if [ "$rc" -ne 0 ]; then
     printf '【警告】work_gc 失敗(日の片づけ): %s (exit %s)\n' "${tsv:-(tsv の路は不明)}" "$rc" >&2
     dashboard_mark "work_gc 失敗(日の片づけ・exit $rc): ${tsv:-(tsv の路は不明)}"
+  elif [ "$DAILY_APPLY" -eq 1 ]; then
+    daily_ok
   fi
   [ -n "$tsv" ] && tell_unreadable "$tsv"
   if [ "$rc" -ne 0 ]; then
@@ -300,23 +403,16 @@ if [ "$DAILY" -eq 1 ]; then
   exit 0
 fi
 
+# ここから下は --cmd だけ (--daily と引数なしは上で返る)
 run_gc() {
-  if [ -n "$CMD_NUM" ]; then
-    out=$(cd "$ROOT" && WORK_GC_ROOT="$ROOT" timeout -k 30 "$TIMEOUT_SEC" bash "$GC" --apply --cmd "$CMD_NUM" 2>&1)
-  else
-    out=$(cd "$ROOT" && WORK_GC_ROOT="$ROOT" timeout "$TIMEOUT_SEC" bash "$GC" --apply 2>&1)
-  fi
+  out=$(cd "$ROOT" && WORK_GC_ROOT="$ROOT" timeout -k 30 "$TIMEOUT_SEC" bash "$GC" --apply --cmd "$CMD_NUM" 2>&1)
   rc=$?
 }
 
 BG=0
-[ -n "$CMD_NUM" ] && [ "${WORK_GC_CLOSE_BG:-}" = 1 ] && BG=1
+[ "${WORK_GC_CLOSE_BG:-}" = 1 ] && BG=1
 unset WORK_GC_CLOSE_BG
-if [ -n "$CMD_NUM" ]; then
-  echo "🧹 work_gc: cmd${CMD_NUM} の .work を片づける(--apply --cmd ${CMD_NUM}) $(date '+%Y-%m-%dT%H:%M:%S%:z')"
-else
-  echo "🧹 work_gc: .work を片づける(--apply)"
-fi
+echo "🧹 work_gc: cmd${CMD_NUM} の .work を片づける(--apply --cmd ${CMD_NUM}) $(date '+%Y-%m-%dT%H:%M:%S%:z')"
 if [ "$BG" -eq 1 ]; then
   wait_sec="${WORK_GC_LOCK_WAIT:-3600}"
   [[ "$wait_sec" =~ ^[0-9]+$ ]] || wait_sec=3600
@@ -332,10 +428,6 @@ fi
 [ -n "$out" ] && printf '%s\n' "$out"
 
 if [ "$rc" -eq 0 ]; then
-  if [ -z "$CMD_NUM" ]; then
-    dashboard_mark ""
-    exit 0
-  fi
   # 打ち直しがうまくいった cmd の失敗の印だけを消す
   grep -q "^> 🚨 work_gc 失敗(cmd${CMD_NUM} を閉じる時): " "$DASHBOARD" 2>/dev/null && dashboard_mark ""
   echo "work_gc: cmd${CMD_NUM} の片づけを終えた $(date '+%Y-%m-%dT%H:%M:%S%:z')"
@@ -346,7 +438,7 @@ tsv=$(printf '%s\n' "$out" | sed -n 's/^tsv: //p' | tail -n 1)
 TOLD_UNFINISHED=0
 if [ -n "$tsv" ]; then
   mkdir -p "$ROOT/logs/work_gc"
-  if [ -n "$CMD_NUM" ]; then tell_unfinished cmd "$tsv" "$rc"; else tell_unfinished apply "$tsv" "$rc"; fi
+  tell_unfinished cmd "$tsv" "$rc"
 fi
 # 裏の走りは画面を誰も見ぬゆえ、途中で切れた知らせが出ておらぬ失敗も 1 通送る
 if [ "$BG" -eq 1 ] && [ "$TOLD_UNFINISHED" -eq 0 ]; then
@@ -354,11 +446,6 @@ if [ "$BG" -eq 1 ] && [ "$TOLD_UNFINISHED" -eq 0 ]; then
   tell_karo "閉じた時の片づけが失敗した(cmd${CMD_NUM}・exit ${rc})。打ち直し: bash scripts/work_gc_boot.sh --cmd ${CMD_NUM} 。記録: ${tsv:-$ROOT/logs/work_gc/close_cmd${CMD_NUM}.log}" work_gc_failed "閉じた時の片づけの失敗"
 fi
 [ -n "$tsv" ] || tsv="(tsv の路は不明・exit $rc)"
-if [ -n "$CMD_NUM" ]; then
-  printf '\033[1;31m【警告】work_gc 失敗(cmd%s を閉じる時): %s (exit %s)。cmd は閉じた。tsv を読め。\033[0m\n' "$CMD_NUM" "$tsv" "$rc" >&2
-  dashboard_mark "work_gc 失敗(cmd${CMD_NUM} を閉じる時): $tsv"
-else
-  printf '\033[1;31m【警告】work_gc 失敗: %s (exit %s)。陣立ては続ける。tsv を読め。\033[0m\n' "$tsv" "$rc" >&2
-  dashboard_mark "work_gc 失敗: $tsv"
-fi
+printf '\033[1;31m【警告】work_gc 失敗(cmd%s を閉じる時): %s (exit %s)。cmd は閉じた。tsv を読め。\033[0m\n' "$CMD_NUM" "$tsv" "$rc" >&2
+dashboard_mark "work_gc 失敗(cmd${CMD_NUM} を閉じる時): $tsv"
 exit 0

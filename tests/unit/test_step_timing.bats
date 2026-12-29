@@ -46,9 +46,9 @@ teardown() {
 
 @test "shutsujin_departure.sh の全 STEP に刻があり、attach の exec の前に終わりを書く" {
     local name
-    for name in "STEP 0 " "STEP 1 " "STEP 1.5 " "STEP 2 " "STEP 3 " "STEP 3.5 " "STEP 4 " "STEP 5 " \
+    for name in "STEP 0 " "STEP 1 " "STEP 1.5 " "STEP 2 " "STEP 3 " "STEP 4 " "STEP 5 " \
         "STEP 5.1 " "STEP 6 " "STEP 6.5 指示書" "STEP 6.5 依存" "STEP 6.55 " "STEP 6.6 " "STEP 6.6.5 " \
-        "STEP 6.7.5 " "STEP 6.8 " "STEP 6.9 " "STEP 7 " "STEP 8 " "STEP 8.5 " "STEP 9 "; do
+        "STEP 6.7.5 " "STEP 6.8 " "STEP 6.9 " "STEP 7 " "STEP 8 " "STEP 8.5 " "STEP 8.6 " "STEP 9 "; do
         [ "$(grep -cE "^[[:space:]]*timing_step \"${name}" "$SHUTSUJIN")" -eq 1 ] || { echo "no timing for $name"; return 1; }
     done
     run grep -B1 -E '^[[:space:]]*exec tmux attach-session -t shogun$' "$SHUTSUJIN"
