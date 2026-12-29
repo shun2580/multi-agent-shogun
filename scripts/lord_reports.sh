@@ -28,6 +28,15 @@
 #       本文は末尾の空白・改行を除いて改行1つで保存する。空の本文は拒む(exit 2)。
 #       本文は殿が読む字ゆえ、書く前に様式を検める(下の「殿への字の様式」)。外れれば何も書かず exit 1 と
 #       標準エラーに `ERROR: …` を 1 行(どの決まりに外れたか)。
+#       decision の本文が殿の gh を使わせる頼みなら、認証の前後の手順 5 つ(export GH_TELEMETRY=false → gh auth login →
+#       gh auth status → 打つ行 → gh auth logout)がこの順で無ければ、書かず exit 1 と `ERROR: …` を 1 行(cmd_551)。
+#       頼みと見る形: (ア) 本文に gh の命令 (イ) 本文が名指す *.sh の中身が gh を呼ぶ(注・引用の字は数えない)
+#       (ウ) 本文が名指す queue/reports/*.md の打つ行(shell の fence・番号の行の `…`)に gh の命令か (イ) の script。(ウ) は紙にも
+#       同じ順を求める。gh-factory・pr-write は数えない。相対の路は台帳の 1 つ上の dir から読む。result は検めない。
+#       名指した file が読めない時と、名指した紙・紙の打つ行の script が無い時は断る。本文が名指した script が無い時に断るのは、
+#       打てと頼む形の時だけ: bash か sh の後の路 / .work/ で始まる路 / 絶対の路か ~/ の路 / 名の直後が
+#       「を打つ・を打って・を走らせる・を走らせて・を実行」。名を挙げただけ(製品の repo の script 等)は通す。
+#       見本 templates/lord-gh-steps.md。
 #       --close-on   decision だけ。answer=決めだけの頼み / done=殿か画面の Claude の手を含む頼み。省けば done。
 #       --supersedes decision だけ・1 つ。開きの旧い decision を superseded で閉じ、新しい件が開く(頼み直し)。
 #                    旧が無い・decision でない・閉じておる時は何も変えず exit 1。
@@ -601,6 +610,284 @@ def format_error(body):
     return None
 
 
+# ---------------------------------------------------------------- 殿の gh を使わせる頼みの検め(cmd_551)
+
+# 認証の前後の手順の正本(この順)。紙に貼る見本は templates/lord-gh-steps.md(試験で同じ事を固める)。「打つ行」は場所取り。
+GH_STEPS = ("export GH_TELEMETRY=false", "gh auth login", "gh auth status", "打つ行", "gh auth logout")
+GH_SUBS = ("auth|api|pr|issue|repo|run|label|secret|variable|release|workflow|ruleset|search|cache|gist|browse|status|"
+           "config|extension|alias|attestation|codespace|org|project|ssh-key|gpg-key")
+# 本文の中の gh の命令(gh-factory・pr-write は当たらぬ)
+GH_TEXT_RE = re.compile(r"(?<![A-Za-z0-9_.-])gh[ \t]+(%s)(?![A-Za-z0-9_-])" % GH_SUBS)
+# shell の字の中で命令の位置(行の頭・区切りの後・then などの後)。引用と注を落とした字に当てる
+_AT = r"(?:^|[;&|({`!]|\$\(|(?<![A-Za-z0-9_-])(?:then|do|else|elif|if|while|until|command|exec|env|sudo|time|nohup|xargs|timeout[ \t]+[0-9]+[smh]?)(?=[ \t]))[ \t]*(?:[A-Za-z_][A-Za-z0-9_]*=[^ \t\n;]*[ \t]+)*"
+# 版と使い方の表示は、アカウントを使わないので数えない
+_NO_ACCOUNT = r"(?![ \t]+(?:--version|--help|version|help)(?![A-Za-z0-9_-]))"
+GH_CALL_RE = re.compile(_AT + r"(?:[^ \t\n;&|]*/)?(gh)(?![A-Za-z0-9_-])" + _NO_ACCOUNT + r"(?=[ \t]+[^ \t\n]|[ \t]*(?:$|[;&|`]))", re.M)
+_SCRIPT = r"(?:\$\{HOME(?::\?)?\}|\$HOME|~)?[A-Za-z0-9_./-]*[A-Za-z0-9_-]\.sh(?![A-Za-z0-9_])"
+SCRIPT_RE = re.compile(_SCRIPT)
+RUN_RE = re.compile(_AT + r"(?:(?:bash|sh|source|\.)[ \t]+(?:-[A-Za-z]+[ \t]+)*)?(" + _SCRIPT + ")", re.M)
+# 本文が打てと頼む形(名指した script が手元に無い時に断るのはこの形だけ)。前が bash・sh / 後ろが「を打つ」等
+ASK_BEFORE_RE = re.compile(r"(?<![A-Za-z0-9_.-])(?:bash|sh)[ \t]+(?:-[A-Za-z]+[ \t]+)*[\"']?$")
+ASK_AFTER_RE = re.compile(r"[`\"'」』]*[ \t]*を(?:打つ|打って|走らせる|走らせて|実行)")
+PAPER_RE = re.compile(r"(?:\$\{HOME(?::\?)?\}|\$HOME|~)?[A-Za-z0-9_./-]*queue/reports/[A-Za-z0-9_./-]+\.md(?![A-Za-z0-9_])")
+# 打つ行の塊と読む fence の言語(text・yaml・diff 等は打つ行でない)
+SHELL_LANGS = ("", "bash", "sh", "shell", "console", "zsh")
+
+
+def shell_code(src):
+    """shell の字から、注・引用の中の字・here-document の本体を落とす。"" の中の $( ) と ` ` は残す。
+    引用の字は _ 1 つに替える(.sh で終わる 1 語の引用は中身を残す)。閉じの無い引用は字として読む。"""
+    out, stack, heredocs = [], [["code", 0]], []
+    i, n = 0, len(src)
+    while i < n:
+        c = src[i]
+        mode = stack[-1][0]
+        if mode == "dq":
+            if c == "\\":
+                i += 2
+                continue
+            if c == '"':
+                stack.pop()
+            elif src.startswith("$(", i):
+                out.append("$(")
+                stack.append(["sub", 0])
+                i += 2
+                continue
+            elif c == "`":
+                out.append("`")
+                stack.append(["bt", 0])
+            i += 1
+            continue
+        if c == "\\":
+            out.append(src[i:i + 2])
+            i += 2
+            continue
+        if c in "\"'":
+            m = re.match(r"([\"'])([^\"'\s]*\.sh)\1", src[i:])
+            if m:
+                out.append(m.group(2))
+                i += m.end()
+                continue
+            j = src.find(c, i + 1)
+            if j >= 0:
+                out.append("_")
+                if c == "'":
+                    i = j + 1
+                else:
+                    stack.append(["dq", 0])
+                    i += 1
+                continue
+        elif c == "#" and (i == 0 or src[i - 1] in " \t\n;(&|"):
+            j = src.find("\n", i)
+            i = n if j < 0 else j
+            continue
+        elif c == "<" and src.startswith("<<", i) and not src.startswith("<<<", i) and (i == 0 or src[i - 1] != "<"):
+            m = re.match(r"<<(-?)[ \t]*\\?([\"']?)([A-Za-z_][A-Za-z0-9_]*)\2", src[i:])
+            if m:
+                line = "".join(out).rsplit("\n", 1)[-1]
+                fed = re.search(r"(?:^|[;&|])[ \t]*(?:sudo[ \t]+)?(?:bash|sh)(?![A-Za-z0-9_-])[^;&|]*$", line)
+                heredocs.append((m.group(3), m.group(1) == "-", bool(fed)))
+                i += m.end()
+                continue
+        elif c == "\n" and heredocs:
+            out.append("\n")
+            i += 1
+            for word, dash, fed in heredocs:
+                body = []
+                while i < n:
+                    j = src.find("\n", i)
+                    j = n if j < 0 else j
+                    line, i = src[i:j], j + 1
+                    if (line.lstrip("\t") if dash else line) == word:
+                        break
+                    body.append(line)
+                if fed:
+                    out.append(shell_code("\n".join(body)) + "\n")
+            heredocs = []
+            continue
+        elif c == "(" and mode == "sub":
+            stack[-1][1] += 1
+        elif c == ")" and mode == "sub":
+            if stack[-1][1] == 0:
+                stack.pop()
+            else:
+                stack[-1][1] -= 1
+        elif c == "`":
+            if mode == "bt":
+                stack.pop()
+            else:
+                stack.append(["bt", 0])
+        out.append(c)
+        i += 1
+    return "".join(out)
+
+
+class Unreadable(Exception):
+    pass
+
+
+def repo_root():
+    return os.path.dirname(os.path.dirname(os.path.abspath(PATH)))
+
+
+def read_named(kind, name, candidates):
+    for p in candidates:
+        if os.path.isfile(p):
+            try:
+                with open(p, encoding="utf-8", errors="replace") as f:
+                    return f.read()
+            except OSError:
+                break
+    raise Unreadable("名指した%s %s が無いか読めず、殿の gh を使うかを判じられない" % (kind, name))
+
+
+def expand(name):
+    name = re.sub(r"^(?:\$\{HOME(?::\?)?\}|\$HOME|~)(?=/)", lambda _: os.path.expanduser("~"), name)
+    return name if os.path.isabs(name) else os.path.join(repo_root(), name)
+
+
+def script_paths(name):
+    """名指した script の置き場の候補。路の無い名は scripts/ の下も探す。"""
+    found = [expand(name)]
+    if "/" not in name and not os.path.isfile(found[0]):
+        found = sorted(glob.glob(os.path.join(glob.escape(repo_root()), "scripts", "**", name), recursive=True)) or found
+    return found
+
+
+def script_calls_gh(name):
+    """名指した script の中身が gh を呼ぶか。gh-factory・pr-write は殿の gh でないので数えない。"""
+    if os.path.basename(name).startswith(("gh-factory", "pr-write")):
+        return False
+    return any(GH_CALL_RE.search(shell_code(read_named(" script", name, [p]))) for p in script_paths(name))
+
+
+def asked_scripts(text):
+    """本文が打てと頼む形で名指す script の名の集まり。"""
+    return {m.group(0) for m in SCRIPT_RE.finditer(text)
+            if m.group(0).startswith((".work/", "./.work/", "/", "~", "$HOME", "${HOME"))
+            or ASK_BEFORE_RE.search(text[:m.start()]) or ASK_AFTER_RE.match(text, m.end())}
+
+
+def typed_blocks(paper):
+    """紙の打つ行の塊の字の列。shell の fence と、番号の行が `…` 1 つの形(後ろの括弧の注は可)を読む。"""
+    blocks, fence, keep, lines = [], None, False, []
+    for line in paper.splitlines():
+        m = re.match(r"[ \t]*(`{3,}|~{3,})[ \t]*([^`]*?)[ \t]*$", line)
+        if fence is None:
+            if m:
+                fence, keep, lines = m.group(1), m.group(2).lower() in SHELL_LANGS, []
+            else:
+                item = re.match(r"[ \t]*[0-9]+[.)][ \t]+`([^`]+)`[ \t]*(?:[((].*)?$", line)
+                if item:
+                    blocks.append(item.group(1))
+        elif m and m.group(1).startswith(fence) and not m.group(2):
+            if keep:
+                blocks.append("\n".join(lines))
+            fence = None
+        else:
+            lines.append(re.sub(r"^([ \t]*)\$ ", r"\1", line))
+    if fence is not None and keep:
+        blocks.append("\n".join(lines))
+    return blocks
+
+
+def step_re(step):
+    return r"(?<![A-Za-z0-9_-])" + r"[ \t]+".join(map(re.escape, step.split())) + r"(?![A-Za-z0-9_=-])"
+
+
+def missing_steps(have):
+    return " / ".join("%d %s" % (i + 1, GH_STEPS[i]) for i in have)
+
+
+def paper_gap(paper):
+    """紙の打つ行の塊を順に読む。(殿の gh を使う行が在るか, 欠けの字 or None)。
+    logout の後の gh の行は、login と status をもう一度要る。"""
+    events = []
+    for block in typed_blocks(paper):
+        code = shell_code(block)
+        found = []
+        for i, step in enumerate(GH_STEPS):
+            if step != "打つ行":
+                found += [(m.start(), i) for m in re.finditer(step_re(step), code)]
+        for m in GH_CALL_RE.finditer(code):
+            sub = re.match(r"[ \t]*([a-z-]*)", code[m.end(1):]).group(1)
+            if sub != "auth":
+                found.append((m.start(1), 3))
+        for m in RUN_RE.finditer(code):
+            if script_calls_gh(m.group(1)):
+                found.append((m.start(1), 3))
+        events += [i for _, i in sorted(found)]
+    if 3 not in events:
+        return False, None
+    have, waiting = set(), False
+    for i in events:
+        if i == 3:
+            lack = [k for k in (0, 1, 2) if k not in have]
+            if lack:
+                return True, "打つ行の前に無いか順が違う: " + missing_steps(lack)
+            waiting = True
+        elif i == 4:
+            waiting = False
+            have -= {1, 2}
+        elif i == 0 or (i - 1) in have:
+            have.add(i)
+    return True, "打つ行の後に無い: " + missing_steps([4]) if waiting else None
+
+
+def body_gap(body, targets):
+    """本文に 5 つがこの順で在るか。欠けの字 or None。targets は「打つ行」と読む字の正規表現の列。"""
+    pats = [step_re(x) for x in GH_STEPS]
+    pats[3] = "|".join([r"打つ行|紙の(?:[0-9]+ )?行", r"(?<![A-Za-z0-9_.-])gh[ \t]+(?!auth(?![a-z]))(?:%s)(?![A-Za-z0-9_-])" % GH_SUBS] + targets)
+    absent = [i for i, p in enumerate(pats) if not re.search(p, body)]
+    if absent:
+        return "無い: " + missing_steps(absent)
+    pos = 0
+    for i, p in enumerate(pats):
+        m = re.compile(p).search(body, pos)
+        if not m:
+            return "順が違う: " + missing_steps([i]) + " が前の手順の後に無い"
+        pos = m.end()
+    return None
+
+
+def gh_error(body):
+    """decision の本文が殿の gh を使う頼みで、認証の手順が欠ければ ERROR: の 1 行。それ以外は None。"""
+    text = re.sub(r"https?://[^\s)）」』]+", " ", body)
+    why, targets, papers = [], [], []
+    try:
+        if GH_TEXT_RE.search(text):
+            why.append("本文に gh の命令が在る")
+        rest = PAPER_RE.sub(" ", text)
+        asked = asked_scripts(rest)
+        for name in dict.fromkeys(SCRIPT_RE.findall(rest)):
+            # 手元に無い script は、打てと頼む形でなければ名を挙げただけと読む
+            if name not in asked and not any(map(os.path.exists, script_paths(name))):
+                continue
+            if script_calls_gh(name):
+                why.append("本文が名指す %s が gh を呼ぶ" % name)
+                targets.append(re.escape(name))
+        for name in dict.fromkeys(PAPER_RE.findall(text)):
+            uses, gap = paper_gap(read_named("紙", name, [expand(name)]))
+            if uses:
+                why.append("本文が名指す紙 %s の打つ行が gh を使う" % name)
+                targets.append(re.escape(name))
+                if gap:
+                    papers.append("紙 %s の打つ行(```bash の塊か番号の行の `…`)は、%s" % (name, gap))
+    except Unreadable as e:
+        return "ERROR: 本文が%s。路を直す" % e
+    if not why:
+        return None
+    gaps = []
+    gap = body_gap(text, targets)
+    if gap:
+        gaps.append("本文は、" + gap)
+    gaps += papers
+    if not gaps:
+        return None
+    return "ERROR: 殿の gh を使う頼み(%s)に認証の手順が足りない。%s。順は %s(見本 templates/lord-gh-steps.md)" % (
+        why[0], "。".join(gaps), " → ".join("%d %s" % (i + 1, x) for i, x in enumerate(GH_STEPS)))
+
+
 def fields_error(contracts_raw, stage):
     """decision の欄 contracts・stage の検め。外れたら ERROR: 付きの 1 行、通れば None。
     contracts_raw は --contracts の値(無ければ None。空の並びは "")。"""
@@ -653,7 +940,7 @@ def cmd_append(args):
     if bad:
         sys.stderr.write(bad + "\n")
         sys.exit(1)
-    bad = format_error(body)
+    bad = format_error(body) or (gh_error(body) if kind == "decision" else None)
     if bad:
         sys.stderr.write(bad + "\n")
         sys.exit(1)

@@ -1304,6 +1304,7 @@ External PRs are reinforcements. Treat with respect.
     - 出典: `docs/factory-design.md` の「週の使用量の知らせと配る前の関門」・`mandate/decisions_journal.md`(殿の答え factory148)。
 32. **殿の gh を使わせる紙には、認証の前後の手順を書く(殿の命 2026-12-21・cmd_497)**: 殿の手の紙(lord_reports の頼みに添える紙・据え付けの紙 等)で殿の gh を使う行を書く時は、その行の前後に次の順を必ず書く: ① `export GH_TELEMETRY=false` → ② `gh auth login` → ③ `gh auth status`(入れ先の利用者を確かめる) → ④ 打つ行 → ⑤ `gh auth logout`。足軽に殿の手の紙を作らせる task にも、この 1 行を書く。
     - 理由: 2026-12-19 の殿の手の 1 つが、認証の段が紙に無く最初の段で止まった。
+    - decision はこの順が欠ければ道具(`scripts/lord_reports.sh`)が書かずに断る。result と ntfy の文は道具が見ないので自分で照らす。紙の打つ行は表や地の文に書かず、`bash` の塊か番号の行の `` `…` `` に書く(見本 `templates/lord-gh-steps.md`)。
 33. **完成と区切った 3 製品の契約を起こす前に照らす(持ち主の決め 2026-12-29・factory296)**: peak-sim・枠予約 API(time-slot-reservation-api)・factory-lens は完成と区切った製品である。この 3 つの契約を起こす(下書きを配る・起票を頼む)前に、家老が次を照らす。
     - 新しい契約を起こしてよいのは、次のどちらかが来た時だけ: ① 例外の失効の 14 日前の知らせ(image-watch が `lord_reports` へ出す物) ② 毎日の検査が赤になった時。どちらに当たるか(知らせの id か赤の走りの URL)を、その task か `lord_reports` に書く。
     - 1 製品 1 本にまとめる。

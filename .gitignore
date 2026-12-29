@@ -238,6 +238,8 @@ scripts/seo_qc.sh
 !tests/unit/test_work_archive.bats
 !tests/unit/test_ratelimit_secrets.bats
 !scripts/lord_reports.sh
+!templates/lord-gh-steps.md
+!tests/unit/test_lord_reports_gh.bats
 !scripts/push_notice.sh
 !scripts/self_push.sh
 !scripts/run_e2e_isolated.sh
