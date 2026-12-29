@@ -1291,6 +1291,24 @@ deep_report() { # seat cmd-number line...
   [ ! -e "$p/tmp/f" ]
 }
 
+@test "cmd_541: when a record folder cannot be listed, nothing in a deeper tmp goes" {
+  local p="$W/cmd${C901}_ashigaru1" mode
+  deep_place cmd${C901}_ashigaru1
+  mkdir -p "$p/tmp" "$R/queue/reports/sub"
+  printf 'see .work/cmd%s_ashigaru1/f9/tmp/sub/f\n' "$C901" >"$R/queue/reports/sub/a.md"
+  for mode in --daily "--place cmd${C901}_ashigaru1"; do
+    echo junk >"$p/tmp/f"
+    find "$p" -exec touch -d '10 days ago' {} +
+    chmod 000 "$R/queue/reports/sub"
+    run gc --apply $mode
+    chmod 755 "$R/queue/reports/sub"
+    [ "$status" -eq 0 ]
+    [ -f "$p/f9/tmp/sub/f" ]
+    [ -f "$p/a/b/c/tmp/sub/f" ]
+    [ ! -e "$p/tmp/f" ]
+  done
+}
+
 @test "cmd_541: closing a cmd and finishing a task also clean a deeper tmp" {
   local p="$W/cmd${C901}_ashigaru1" q="$W/cmd${C901}_ashigaru2"
   deep_place cmd${C901}_ashigaru1

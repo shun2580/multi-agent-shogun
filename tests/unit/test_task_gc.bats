@@ -1195,6 +1195,32 @@ image_dir() {
   [ "$status" -eq 3 ]
 }
 
+@test "refs: a record folder that cannot be listed, or one on the way to it, is an error, never fewer names" {
+  mkdir -p "$R/mandate/a/b" "$R/shut/inbox"
+  ln -s "$R/shut/inbox" "$R/queue/inbox"
+  ln -s loop "$R/queue/reports/loop"                       # a link to itself, to nowhere, and a hidden folder
+  ln -s "$R/no-such-dir" "$R/mandate/gone"                 # are not record folders that could not be read
+  mkdir "$R/mandate/.hidden" && chmod 000 "$R/mandate/.hidden"
+  run gc refs
+  chmod 755 "$R/mandate/.hidden"
+  [ "$status" -eq 0 ]
+  chmod 000 "$R/mandate/.hidden"
+  local shut
+  for shut in mandate/a/b mandate/a mandate queue shut; do
+    chmod 000 "$R/$shut"
+    run gc refs
+    chmod 755 "$R/$shut"
+    [ "$status" -eq 3 ]
+    [[ "$output" == *PermissionError* ]]
+  done
+  ln -s "$R/shut/inbox" "$R/mandate/a/b/link"   # a link among the records that leads through a shut folder
+  chmod 000 "$R/shut"
+  run gc refs
+  chmod 755 "$R/shut"
+  [ "$status" -eq 3 ]
+  chmod 755 "$R/mandate/.hidden"
+}
+
 # ── verdicts are read by seat and task together ──
 sup() { # task_id [seats]
   printf 'worker_id: gunshi\ntask_id: s\nparent_cmd: cmd_%s\n%ssupersedes: [%s]\n' "$C1" "${2:+ashigaru_worker_id: $2$'\n'}" "$1" \

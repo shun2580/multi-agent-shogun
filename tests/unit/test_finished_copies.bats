@@ -1658,6 +1658,47 @@ past_margin() { read -r -t 3 <> <(:) || true; }
   has "cmd${N}_ashigaru1/tree"
 }
 
+@test "record folders: a folder, or one on the way to it, that cannot be listed stops the run and removes nothing" {
+  finished ashigaru1
+  shim
+  list_and_approve
+  mkdir -p "$R/docs/a/b"
+  echo "証拠= .work/cmd${N}_ashigaru1/tree/a.txt" >"$R/docs/a/b/n.md"   # the only record that names it
+  local shut
+  for shut in docs/a/b docs/a docs; do
+    chmod 000 "$R/$shut"
+    run gc --apply
+    chmod 755 "$R/$shut"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *PermissionError* ]]
+    has "cmd${N}_ashigaru1/tree"
+  done
+  # readable again: the run goes through, and the named file is moved out before the copy goes
+  [ -z "$(find "$W" -path '*_evidence*' -name a.txt)" ]
+  run gc --apply
+  [ "$status" -eq 0 ]
+  ! has "cmd${N}_ashigaru1/tree" || false
+  [ -n "$(find "$W" -path '*_evidence*' -name a.txt)" ]
+}
+
+@test "record folders: a folder with no record at the list, shut with a name in it afterwards, holds the copy" {
+  named_then "mkdir -p '$R/docs/new' && echo 'see cmd${N}_ashigaru1' >'$R/docs/new/n.md' && chmod 000 '$R/docs/new'"
+  has "cmd${N}_ashigaru1/tree"
+}
+
+@test "record folders: folders that are not there and a link to nowhere do not stop the run" {
+  mkdir -p "$R/queue/reports/.hidden"
+  chmod 000 "$R/queue/reports/.hidden"   # glob never reads it, so it stops nothing
+  ln -s "$BATS_TEST_TMPDIR/no-such-inbox" "$R/queue/inbox"
+  [ ! -e "$R/mandate" ] && [ ! -e "$R/docs" ]
+  finished ashigaru1
+  shim
+  list_and_approve
+  run gc --apply
+  [ "$status" -eq 0 ]
+  ! has "cmd${N}_ashigaru1/tree" || false
+}
+
 @test "later names: a link among the records pointed at another old file holds the copy" {
   premade
   mkdir -p "$R/queue/reports"

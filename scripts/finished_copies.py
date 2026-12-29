@@ -548,6 +548,10 @@ def named_since(at, place, before):
     控えと比べられる置き場は at の NAMED_SLACK 秒 前に変わった記録から見る。"""
     if before is None:
         return True
+    try:
+        task_gc.check_records()                           # 一覧の後に読めなくなった dir (控えに 1 本も無い dir も)
+    except OSError:
+        return True
     since = at - NAMED_SLACK if 'cmd' in place else at
     listed = set()
     for path in record_paths():

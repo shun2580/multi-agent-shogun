@@ -58,6 +58,7 @@ on でも scripts/kept_copies.py (残した物の台帳) が無ければ消さ�
 環境変数 (試験の差替口): TASK_GC_ROOT (既定=この script の repo の root)・TASK_GC_TIMEOUT (work_gc 1 回の秒・既定 900)。
 """
 import datetime
+import errno
 import fcntl
 import glob
 import os
@@ -918,8 +919,25 @@ def note(line):
         pass
 
 
+def check_records():
+    """glob は読めない dir を黙って飛ばし、その中だけの名指しが消える側になる。記録の dir か途中の dir が読めなければ例外。
+    無い物・file・輪の link は通す。** の下は glob が降りる所 (隠しでない物) を全部見る。"""
+    todo = [(os.path.join(ROOT, pat.split('*')[0]), '**' in pat) for pat in RECORDS]
+    while todo:
+        top, deep = todo.pop()
+        try:
+            names = os.listdir(top)
+        except OSError as e:
+            if e.errno not in (errno.ENOENT, errno.ENOTDIR, errno.ELOOP):
+                raise
+            continue
+        if deep:
+            todo += [(os.path.join(top, n), deep) for n in names if not n.startswith('.')]
+
+
 def named():
     """記録が名指す物の .work からの路。読めぬ記録が在れば例外 (呼び元は深い tmp を残す)。"""
+    check_records()
     out, seen = set(), set()
     places = os.listdir(WORK) if os.path.isdir(WORK) else []
     for pat in RECORDS:
