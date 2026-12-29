@@ -268,9 +268,15 @@ JSON
     cat > "$MOCK_BIN/curl" << 'CURL_MOCK'
 #!/bin/bash
 echo "$@" >> "$MOCK_PROJECT/curl_args.txt"
+prev=""
+for a in "$@"; do
+    [ "$prev" = "-K" ] && cat "$a" >> "$MOCK_PROJECT/curl_conf.txt"
+    prev="$a"
+done
 CURL_MOCK
     chmod +x "$MOCK_BIN/curl"
     run_listener
-    grep -qF "https://ntfy.sh/$DUMMY_TOPIC/json" "$MOCK_PROJECT/curl_args.txt"
-    grep -qF "Authorization: Bearer $DUMMY_TOKEN" "$MOCK_PROJECT/curl_args.txt"
+    grep -qF "https://ntfy.sh/$DUMMY_TOPIC/json" "$MOCK_PROJECT/curl_conf.txt"
+    grep -qF "Authorization: Bearer $DUMMY_TOKEN" "$MOCK_PROJECT/curl_conf.txt"
+    [ "$(grep -cF -e "$DUMMY_TOPIC" -e "$DUMMY_TOKEN" "$MOCK_PROJECT/curl_args.txt" || true)" -eq 0 ]
 }

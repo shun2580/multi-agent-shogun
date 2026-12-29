@@ -7,6 +7,7 @@
 #   ntfy_secret_get KEY [secrets_file]  → secrets.env から KEY の値だけを出力 (0=あり, 1=なし/空)
 #   ntfy_get_topic [secrets_file]       → NTFY_TOPIC を出力 (fail-loud: 無ければstderrに理由+return 1)
 #   ntfy_get_auth_args [secrets_file]   → curl認証フラグを出力
+#   ntfy_curl_config URL [認証フラグ...] → URL と認証を curl の設定(-K)の字で出力
 #   ntfy_validate_topic [topic]         → 0=OK, 1=弱いトピック名
 #
 # 認証方式:
@@ -100,6 +101,35 @@ ntfy_get_auth_args() {
 
     # 認証なし（後方互換: 公開ntfy.shではこちら）
     return 0
+}
+
+# --- ntfy_curl_config ---
+# URL と認証を curl の設定の字にする(cmd_541)。命令の行に載せると、process の一覧で
+# 同じ機械の別の利用者にも値が見えるため、curl へは -K で渡す。
+#   curl ... -K <(ntfy_curl_config URL "${AUTH_ARGS[@]}")
+# 引数: URL [ntfy_get_auth_args の出力(1 行 = 1 引数)...]
+# bash の組み込みだけで作る(値を引数に持つ外の命令を起こさない)。
+ntfy_curl_config() {
+    local url="${1:-}"
+    shift
+    while [ "$#" -ge 2 ]; do
+        case "$1" in
+            -H) _ntfy_curl_config_line header "$2" ;;
+            -u) _ntfy_curl_config_line user "$2" ;;
+            *) echo "ERROR: unsupported ntfy auth flag" >&2; return 1 ;;
+        esac
+        shift 2
+    done
+    _ntfy_curl_config_line url "$url"
+}
+
+# 二重引用符の中の \ と " は、curl の設定の決まりどおり \ を前に付ける。
+# 置き換える字は引用して渡す(bash の版で \ や & の読みが変わらないように)。
+_ntfy_curl_config_line() {
+    local value="$2" bs='\' quote='"'
+    value="${value//"$bs"/"$bs$bs"}"
+    value="${value//"$quote"/"$bs$quote"}"
+    printf '%s = "%s"\n' "$1" "$value"
 }
 
 # --- ntfy_validate_topic ---

@@ -246,6 +246,11 @@ CURL
     cat > "$MOCK_BIN/curl" << 'CURL'
 #!/bin/bash
 echo "$@" > "$MOCK_PROJECT/curl_args.txt"
+prev=""
+for a in "$@"; do
+    [ "$prev" = "-K" ] && cat "$a" > "$MOCK_PROJECT/curl_conf.txt"
+    prev="$a"
+done
 echo "200"
 CURL
     chmod +x "$MOCK_BIN/curl"
@@ -253,7 +258,7 @@ CURL
     unset NTFY_DRY_RUN __PREFLIGHT_TESTING__ __INBOX_WATCHER_TESTING__
     run env -C "$MOCK_PROJECT" bash "$MOCK_PROJECT/scripts/ntfy.sh" "テスト通知"
     [ "$status" -eq 0 ]
-    grep -qF "https://ntfy.sh/$DUMMY_TOPIC" "$MOCK_PROJECT/curl_args.txt"
+    grep -qF "https://ntfy.sh/$DUMMY_TOPIC" "$MOCK_PROJECT/curl_conf.txt"
     [[ "$output" != *"$DUMMY_TOPIC"* ]]
     ! grep -qF "$DUMMY_TOPIC" "$MOCK_PROJECT/logs/ntfy.log" || false
 
@@ -275,6 +280,11 @@ EOF
     cat > "$MOCK_BIN/curl" << 'CURL'
 #!/bin/bash
 echo "$@" > "$MOCK_PROJECT/curl_args.txt"
+prev=""
+for a in "$@"; do
+    [ "$prev" = "-K" ] && cat "$a" > "$MOCK_PROJECT/curl_conf.txt"
+    prev="$a"
+done
 echo "200"
 CURL
     chmod +x "$MOCK_BIN/curl"
@@ -284,7 +294,7 @@ CURL
     [ "$status" -eq 0 ]
     [ ! -e "$marker" ]
     [[ "$output" != *"injected"* ]]
-    grep -qF "https://ntfy.sh/$DUMMY_TOPIC" "$MOCK_PROJECT/curl_args.txt"
+    grep -qF "https://ntfy.sh/$DUMMY_TOPIC" "$MOCK_PROJECT/curl_conf.txt"
 }
 
 # T-NTFY-014: settings.yaml の ntfy_topic は読まれない(旧方式への fallback なし)
@@ -337,4 +347,31 @@ CURL
     [[ "$output" == *"curl exit=28"* ]]
     grep -qF "FAIL (curl error=28) msg=テスト通知" "$MOCK_PROJECT/logs/ntfy.log"
     ! grep -q "OK (HTTP" "$MOCK_PROJECT/logs/ntfy.log" || false
+}
+
+# T-NTFY-017: topic と認証は命令の行に載らず、-K の設定で元と同じ字が渡る(cmd_541)
+@test "T-NTFY-017: the send keeps topic and token off the command line and passes the same URL and header" {
+    local token="tk_dummy_send_token_0001"
+    printf 'NTFY_TOPIC=%s\nNTFY_TOKEN=%s\n' "$DUMMY_TOPIC" "$token" > "$SHOGUN_SECRETS_FILE"
+    cat > "$MOCK_BIN/curl" << 'CURL'
+#!/bin/bash
+printf '%s\n' "$@" > "$MOCK_PROJECT/curl_args.txt"
+prev=""
+for a in "$@"; do
+    [ "$prev" = "-K" ] && cat "$a" > "$MOCK_PROJECT/curl_conf.txt"
+    prev="$a"
+done
+echo "200"
+CURL
+    chmod +x "$MOCK_BIN/curl"
+
+    unset NTFY_DRY_RUN __PREFLIGHT_TESTING__ __INBOX_WATCHER_TESTING__
+    run env -C "$MOCK_PROJECT" bash "$MOCK_PROJECT/scripts/ntfy.sh" "dummy message"
+    [ "$status" -eq 0 ]
+    [ "$(grep -cF -e "$DUMMY_TOPIC" -e "$token" -e Authorization -e ntfy.sh "$MOCK_PROJECT/curl_args.txt" || true)" -eq 0 ]
+    # 命令の行は -K の路のほかは決まった字だけ
+    local got
+    got="$(sed '/^-K$/{n;s|.*|PATH|}' "$MOCK_PROJECT/curl_args.txt")"
+    [ "$got" = "$(printf '%s\n' -s -o /dev/null -w '%{http_code}' --connect-timeout 5 --max-time 10 -K PATH -H 'Tags: outbound' -d 'dummy message')" ]
+    [ "$(cat "$MOCK_PROJECT/curl_conf.txt")" = "$(printf 'header = "Authorization: Bearer %s"\nurl = "https://ntfy.sh/%s"' "$token" "$DUMMY_TOPIC")" ]
 }

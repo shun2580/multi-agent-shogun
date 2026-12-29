@@ -214,9 +214,10 @@ while true; do
     fi
     # Stream new messages (long-lived connection, blocks until message arrives)
     # --speed-limit/--speed-time: STALL_SECONDS の間 1 byte/秒 を下回り続けたら curl が終わる。
+    # URL(topic を含む)と認証は命令の行に載せず、-K の設定で渡す(process の一覧に値が出ないように)。
     CONNECTED_AT=$SECONDS
     curl -s --no-buffer --connect-timeout "$CONNECT_TIMEOUT" --speed-limit 1 --speed-time "$STALL_SECONDS" \
-        "${AUTH_ARGS[@]}" "https://ntfy.sh/$TOPIC/json?since=$SINCE" 2>/dev/null | while IFS= read -r line; do
+        -K <(ntfy_curl_config "https://ntfy.sh/$TOPIC/json?since=$SINCE" "${AUTH_ARGS[@]}") 2>/dev/null | while IFS= read -r line; do
         # Skip keepalive pings and non-message events
         EVENT=$(echo "$line" | parse_json event)
         [ "$EVENT" != "message" ] && continue

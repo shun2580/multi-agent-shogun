@@ -25,6 +25,7 @@ setup() {
     export INBOX_LOG="$TEST_TMPDIR/inbox.log"
     export MOCK_CURL_OUTPUT="$TEST_TMPDIR/curl_output.json"
     export CURL_ARGS_LOG="$TEST_TMPDIR/curl_args.log"
+    export CURL_CONF_LOG="$TEST_TMPDIR/curl_conf.log"
     export LAST_ID_FILE="$MOCK_PROJECT/logs/ntfy_listener.last_id"
 
     mkdir -p "$MOCK_PROJECT"/{config,lib,scripts,queue,logs/ntfy_inbox_corrupt}
@@ -50,10 +51,16 @@ WRAPPER
 
     echo "inbox:" > "$MOCK_PROJECT/queue/ntfy_inbox.yaml"
 
-    # 偽の curl: 引数を記録し、MOCK_CURL_OUTPUT があれば流す
+    # 偽の curl: 命令の行と -K の設定(1 呼び 1 行)を記録し、MOCK_CURL_OUTPUT があれば流す
     cat > "$MOCK_BIN/curl" << 'CURL_MOCK'
 #!/bin/bash
 echo "$@" >> "$CURL_ARGS_LOG"
+conf="" prev=""
+for a in "$@"; do
+    [ "$prev" = "-K" ] && conf="$(cat "$a")"
+    prev="$a"
+done
+printf '%s\n' "${conf//$'\n'/ }" >> "$CURL_CONF_LOG"
 if [ -f "$MOCK_CURL_OUTPUT" ]; then
     cat "$MOCK_CURL_OUTPUT"
 fi
@@ -71,7 +78,7 @@ INBOX_MOCK
         > "$MOCK_PROJECT/ntfy_listener_test.sh"
     chmod +x "$MOCK_PROJECT/ntfy_listener_test.sh"
 
-    touch "$INBOX_LOG" "$CURL_ARGS_LOG"
+    touch "$INBOX_LOG" "$CURL_ARGS_LOG" "$CURL_CONF_LOG"
     export PATH="$MOCK_BIN:$PATH"
 }
 
@@ -86,6 +93,7 @@ run_listener() {
 
 # 1 行目の curl 呼びの引数(1 回目)・2 回目の呼びを取り出す補助
 first_curl_call() { sed -n '1p' "$CURL_ARGS_LOG"; }
+first_curl_conf() { sed -n '1p' "$CURL_CONF_LOG"; }
 
 write_message() {
     # $1=id $2=message
@@ -95,22 +103,22 @@ write_message() {
 @test "T-SINCE-001: first start without an id file subscribes with since=12h" {
     [ ! -e "$LAST_ID_FILE" ]
     run_listener
-    first_curl_call | grep -qF "https://ntfy.sh/$DUMMY_TOPIC/json?since=12h"
+    first_curl_conf | grep -qF "https://ntfy.sh/$DUMMY_TOPIC/json?since=12h"
 }
 
 @test "T-SINCE-002: after a stored message the next start subscribes with since=<last id>" {
     write_message "abcDEF123456" "first message"
     run_listener
     # 1 回目の購読は初回の形
-    first_curl_call | grep -qF "json?since=12h"
+    first_curl_conf | grep -qF "json?since=12h"
     # 書けた後に id が残る
     [ "$(cat "$LAST_ID_FILE")" = "abcDEF123456" ]
     grep -qF "first message" "$MOCK_PROJECT/queue/ntfy_inbox.yaml"
     # 2 度目の出陣(2 度目の process)は since=<最後の id>
-    : > "$CURL_ARGS_LOG"
+    : > "$CURL_CONF_LOG"
     rm -f "$MOCK_CURL_OUTPUT"
     run_listener
-    first_curl_call | grep -qF "https://ntfy.sh/$DUMMY_TOPIC/json?since=abcDEF123456"
+    first_curl_conf | grep -qF "https://ntfy.sh/$DUMMY_TOPIC/json?since=abcDEF123456"
 }
 
 @test "T-SINCE-003: a message that could not be written does not advance the id" {
@@ -121,7 +129,7 @@ write_message() {
     mkdir "$MOCK_PROJECT/queue/ntfy_inbox.yaml"
     run_listener
     # 前の id から取り直しておる
-    first_curl_call | grep -qF "json?since=oldID0000001"
+    first_curl_conf | grep -qF "json?since=oldID0000001"
     # id は進まぬ・起こしも出ぬ
     [ "$(cat "$LAST_ID_FILE")" = "oldID0000001" ]
     [ ! -s "$INBOX_LOG" ]
@@ -132,8 +140,8 @@ write_message() {
 @test "T-SINCE-004: a corrupt id file falls back to the first-start form" {
     printf 'bad id; echo pwn\n' > "$LAST_ID_FILE"
     run_listener
-    first_curl_call | grep -qF "json?since=12h"
-    [ -z "$(first_curl_call | grep -F "pwn" || true)" ]
+    first_curl_conf | grep -qF "json?since=12h"
+    [ -z "$(cat "$CURL_ARGS_LOG" "$CURL_CONF_LOG" | grep -F "pwn" || true)" ]
 }
 
 @test "T-SINCE-005: an id already in ntfy_inbox is not added twice and does not wake shogun" {
@@ -174,8 +182,8 @@ write_message() {
     [ "$(grep -c 'message B' "$MOCK_PROJECT/queue/ntfy_inbox.yaml" || true)" -eq 0 ]
     [ ! -s "$INBOX_LOG" ]
     # つなぎ直しが起きており、どの購読も前の id から(A から受け直す)
-    [ "$(wc -l < "$CURL_ARGS_LOG")" -ge 2 ]
-    [ "$(grep -c 'since=oldID0000001' "$CURL_ARGS_LOG")" -eq "$(wc -l < "$CURL_ARGS_LOG")" ]
+    [ "$(wc -l < "$CURL_CONF_LOG")" -ge 2 ]
+    [ "$(grep -c 'since=oldID0000001' "$CURL_CONF_LOG")" -eq "$(wc -l < "$CURL_CONF_LOG")" ]
     grep -q "reconnecting" "$TEST_TMPDIR/listener_stderr.log"
 }
 
@@ -235,20 +243,24 @@ PY
     local n=0
     while [ ! -s "$TEST_TMPDIR/port" ] && [ "$n" -lt 50 ]; do sleep 0.1; n=$((n + 1)); done
     export FAKE_PORT="$(cat "$TEST_TMPDIR/port")"
-    # 本物の curl を使い、宛先だけ手元の偽の server へ替える。ほかの宛先は拒む。
+    # 本物の curl を使い、-K の設定の宛先だけ手元の偽の server へ替える。ほかの宛先は拒む。
     export REAL_CURL="$(PATH="${PATH#"$MOCK_BIN":}" command -v curl)"
     cat > "$MOCK_BIN/curl" << 'CURL_REWRITE'
 #!/bin/bash
 echo "$@" >> "$CURL_ARGS_LOG"
-args=(); ok=0
+args=(); conf=""; prev=""
 for a in "$@"; do
-    case "$a" in
-        https://ntfy.sh/*) a="http://127.0.0.1:${FAKE_PORT:?}/${a#https://ntfy.sh/}"; ok=1 ;;
-    esac
-    args+=("$a")
+    if [ "$prev" = "-K" ]; then
+        conf="$(cat "$a")"
+    else
+        case "$a" in http://*|https://*) exit 97 ;; esac
+        [ "$a" = "-K" ] || args+=("$a")
+    fi
+    prev="$a"
 done
-[ "$ok" = 1 ] || exit 97
-exec "$REAL_CURL" --noproxy '*' "${args[@]}"
+case "$conf" in *'url = "https://ntfy.sh/'*) ;; *) exit 97 ;; esac
+exec "$REAL_CURL" --noproxy '*' "${args[@]}" \
+    -K <(printf '%s\n' "$conf" | sed "s|^url = \"https://ntfy.sh/|url = \"http://127.0.0.1:${FAKE_PORT:?}/|")
 CURL_REWRITE
     chmod +x "$MOCK_BIN/curl"
 }
@@ -352,4 +364,41 @@ CURL_DROP
     line="$(grep -F 'nohup bash "$SCRIPT_DIR/scripts/ntfy_listener.sh"' "$PROJECT_ROOT/shutsujin_departure.sh")"
     [[ "$line" == *'>>"$SCRIPT_DIR/logs/ntfy_listener.log" 2>&1 &'* ]]
     [[ "$line" != *'/dev/null'* ]]
+}
+
+# ── cmd_541: 秘匿値を命令の行に載せない ──
+#   T-ARGV-001: 購読の curl の命令の行に topic・認証の値・URL が無く、-K の設定は元と同じ URL と認証
+#   T-ARGV-002: basic 認証でも同じ(命令の行に user・password が無い)
+#   T-ARGV-003: 認証なしは URL だけ
+
+# 命令の行に、渡した字が 1 つも無い事を見る
+argv_has_none() {
+    local word
+    [ -s "$CURL_ARGS_LOG" ] || return 1
+    for word in "$@"; do
+        [ "$(grep -cF -- "$word" "$CURL_ARGS_LOG" || true)" -eq 0 ] || return 1
+    done
+}
+
+@test "T-ARGV-001: the subscription keeps topic and token off the command line and passes the same URL and header" {
+    run_listener
+    argv_has_none "$DUMMY_TOPIC" "$DUMMY_TOKEN" "Authorization" "Bearer" "ntfy.sh"
+    first_curl_call | grep -qF -- "-K "
+    [ "$(first_curl_conf)" = "header = \"Authorization: Bearer $DUMMY_TOKEN\" url = \"https://ntfy.sh/$DUMMY_TOPIC/json?since=12h\"" ]
+}
+
+@test "T-ARGV-002: basic auth is passed by config, not on the command line" {
+    printf 'NTFY_TOPIC=%s\nNTFY_USER=dummyuser01\nNTFY_PASS=dummypass02\n' "$DUMMY_TOPIC" > "$SHOGUN_SECRETS_FILE"
+    run_listener
+    argv_has_none "$DUMMY_TOPIC" "dummyuser01" "dummypass02" "ntfy.sh"
+    [ "$(first_curl_conf)" = "user = \"dummyuser01:dummypass02\" url = \"https://ntfy.sh/$DUMMY_TOPIC/json?since=12h\"" ]
+    grep -q "auth: basic" "$TEST_TMPDIR/listener_stderr.log"
+}
+
+@test "T-ARGV-003: without auth the config holds only the URL" {
+    printf 'NTFY_TOPIC=%s\n' "$DUMMY_TOPIC" > "$SHOGUN_SECRETS_FILE"
+    unset NTFY_TOKEN NTFY_USER NTFY_PASS
+    run_listener
+    argv_has_none "$DUMMY_TOPIC" "ntfy.sh"
+    [ "$(first_curl_conf)" = "url = \"https://ntfy.sh/$DUMMY_TOPIC/json?since=12h\"" ]
 }

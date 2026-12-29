@@ -173,6 +173,11 @@ EOF
     cat > "$mock_dir/bin/curl" << MOCK
 #!/bin/bash
 echo "\$@" > "$curl_log"
+prev=""
+for a in "\$@"; do
+    [ "\$prev" = "-K" ] && cat "\$a" > "$curl_log.conf"
+    prev="\$a"
+done
 echo "200"
 MOCK
     chmod +x "$mock_dir/bin/curl"
@@ -186,8 +191,9 @@ MOCK
 
     # curlに認証ヘッダーと(ダミー)topicが渡されたことを確認
     [ -f "$curl_log" ]
-    grep -q "Bearer tk_mock_token_test" "$curl_log"
-    grep -q "test-topic-12345" "$curl_log"
+    grep -qF "Bearer $(sed -n 's/^NTFY_TOKEN=//p' "$SHOGUN_SECRETS_FILE")" "$curl_log.conf"
+    grep -q "test-topic-12345" "$curl_log.conf"
+    [ "$(grep -cF -e tk_mock_token_test -e test-topic-12345 "$curl_log" || true)" -eq 0 ]
 }
 
 # --- T-AUTH-012: ntfy_listener.sh認証確認（モック） ---
@@ -316,4 +322,60 @@ EOF
     export SHOGUN_SECRETS_FILE="$f"
     result=$(ntfy_get_auth_args)
     echo "$result" | grep -q 'Bearer tk_parsed_not_sourced'
+}
+
+# --- T-AUTH-018: -K の設定で送る字は、命令の行で渡した時と同じ (cmd_541) ---
+# 本物の curl を手元(127.0.0.1)の偽の server へ向け、届いた要求の字を比べる。値は作り物。
+
+@test "T-AUTH-018: a real curl sends the same request from the -K config as from the command line" {
+    cat > "$TEST_TMPDIR/echo_server.py" << 'PY'
+import socket, sys
+port_file, req_log = sys.argv[1:3]
+s = socket.socket()
+s.bind(("127.0.0.1", 0))
+s.listen(16)
+with open(port_file, "w") as f:
+    f.write(str(s.getsockname()[1]))
+s.settimeout(15)
+while True:
+    conn, _ = s.accept()
+    data = b""
+    while b"\r\n\r\n" not in data:
+        chunk = conn.recv(4096)
+        if not chunk:
+            break
+        data += chunk
+    with open(req_log, "ab") as f:
+        f.write(data)
+    conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+    conn.close()
+PY
+    timeout 20 python3 -I "$TEST_TMPDIR/echo_server.py" "$TEST_TMPDIR/port" "$TEST_TMPDIR/req" 3>&- &
+    local n=0
+    while [ ! -s "$TEST_TMPDIR/port" ] && [ "$n" -lt 50 ]; do sleep 0.1; n=$((n + 1)); done
+    local base="http://127.0.0.1:$(cat "$TEST_TMPDIR/port")"
+
+    # 引用符・\・空白・#・&・$ と、設定の file では別の字に読まれ得る \t \n を含む値
+    local header='Authorization: Bearer tk_a"b\c\t d#e&f$g'
+    local user='u"s\n er:p a'\''ss#&$x\t\'
+    local url="$base/dummy-topic/json?since=abc_DEF-1&x=%22"
+    local i=0 flag value
+    for flag in -H -u none; do
+        i=$((i + 1))
+        case "$flag" in -H) value="$header" ;; -u) value="$user" ;; esac
+        : > "$TEST_TMPDIR/req"
+        if [ "$flag" = none ]; then
+            curl -s --noproxy '*' --max-time 5 "$url"
+            cp "$TEST_TMPDIR/req" "$TEST_TMPDIR/argv.$i"
+            : > "$TEST_TMPDIR/req"
+            curl -s --noproxy '*' --max-time 5 -K <(ntfy_curl_config "$url")
+        else
+            curl -s --noproxy '*' --max-time 5 "$flag" "$value" "$url"
+            cp "$TEST_TMPDIR/req" "$TEST_TMPDIR/argv.$i"
+            : > "$TEST_TMPDIR/req"
+            curl -s --noproxy '*' --max-time 5 -K <(ntfy_curl_config "$url" "$flag" "$value")
+        fi
+        grep -q '^GET /dummy-topic/json?since=abc_DEF-1&x=%22 ' "$TEST_TMPDIR/argv.$i"
+        cmp "$TEST_TMPDIR/argv.$i" "$TEST_TMPDIR/req"
+    done
 }
