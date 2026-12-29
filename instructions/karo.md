@@ -722,7 +722,7 @@ When an ashigaru's output is unsatisfactory and needs to be redone.
 |-----------|--------|
 | Output wrong format/content | Redo with corrected description |
 | Partial completion | Redo with specific remaining items |
-| Output acceptable but imperfect | Do NOT redo — note in dashboard, move on |
+| Output acceptable but imperfect | Do NOT redo — note it (Local additions 40), move on |
 
 ### Procedure (3 Steps)
 
@@ -994,7 +994,7 @@ External PRs are reinforcements. Treat with respect.
    cmdを閉じる(`done.sh cmd`)と、archive へ移した後に `scripts/work_gc_boot.sh --cmd <番号>` が自動で走り、その cmd の置き場(`.work/` 直下で名が `cmd<番号>` で始まる dir)の `tmp/` を消し、それ以外は `scripts/work_gc.sh` の決まりで片づける(旗 `features.work_gc` が on の時だけ。手で呼ぶ要は無い)。閉じた cmd の置き場は、陣立ての走りでも日数を待たず同じ形で片づく。ただし閉じた後に file が足された・変わった置き場と、閉じた刻(archive の completed_at)が無い・読めぬ置き場は、閉じた扱いをせず 7 日の決まりに戻る(`done.sh cmd` の時は消さぬ。訳は tsv に出る)。未 push・stash・変更のある git の写し、remote が無い・2 つ以上・`.work` の中か無い所を指す写し、借りている写しが残る写しは、名と訳を tsv に記して残す。片づけに失敗しても cmd は閉じる。失敗は `logs/work_gc/` の tsv と dashboard.md の「work_gc 失敗(cmd<番号> を閉じる時)」の行に出るので、その行が出たら tsv を読んで原因を直す。足軽・軍師が task を閉じる時(`done.sh task`)には何も消えぬ。
    `copy_notice` の知らせ(旗 `features.copy_notice` が on の時、足軽・軍師の `done.sh task` の後に inbox へ 1 行届く)を受けた家老は、その置き場の中を見て、残す訳が無ければ次の task で使い回しか片づけを頼む(「読めない所」が在る知らせは訳も見る)。知らせだけで、何も消えてはおらぬ。
    cmdを終端(項13の値のどれでも。`done` だけでなく `done_with_caveat`・`cancelled_<理由>`・`superseded_<理由>`・`failed_<理由>` も)にするときは、必ず `bash scripts/done.sh cmd <cmd_id>` でarchive(`queue/archive/cmds/`)へ移す。statusを手で書き換えて `queue/shogun_to_karo.yaml` の本体に残さぬ。
-   `done_with_caveat` で閉じるcmdのcaveatが後に残る仕事なら、移す前に `mandate/open_caveats.md` へ1行の残り物(何が・どこに・何をすれば閉じるか)として記す。
+   `done_with_caveat` で閉じるcmdのcaveatが後に残る仕事なら、移す前に 控えに 1 行記す(置き場と形は Local additions 40)。
    cmdを閉じた後に `grep -n "^  status: " queue/shogun_to_karo.yaml` を見て、終端の値のcmdが本体に残っておらぬかを確かめる。
    (出典: 殿の命 factory85(2026-12-06)。7〜10月の終端のcmd 14本が本体に残り、殿が「完了しておるのに出たままの物」を問うた。)
 8. **殿の判断を仰ぐのは次の 6 つだけ(殿の決め1 2026-12-03・cmd_363)**: 1 取り返しがつかぬこと(公開・公開済みの履歴の書き換え・GitHub 上のデータの削除) / 2 お金とアカウント(有料の契約・新しい外のサービス・アカウントの作成) / 3 守りを緩めること(deny・hook・sudoers・ルールセット・App の権限・push の通し条件) / 4 本名・勤め先・社内の事が分かる情報を公開に含めるか / 5 何を作るか(契約の判定基準の承認=approved・製品の方針) / 6 殿の手が物理的に要ること(sudo・鍵・process の停止・GitHub の画面での承認)。
@@ -1301,7 +1301,7 @@ External PRs are reinforcements. Treat with respect.
 33. **完成と区切った 3 製品の契約を起こす前に照らす(持ち主の決め 2026-12-29・factory296)**: peak-sim・枠予約 API(time-slot-reservation-api)・factory-lens は完成と区切った製品である。この 3 つの契約を起こす(下書きを配る・起票を頼む)前に、家老が次を照らす。
     - 新しい契約を起こしてよいのは、次のどちらかが来た時だけ: ① 例外の失効の 14 日前の知らせ(image-watch が `lord_reports` へ出す物) ② 毎日の検査が赤になった時。どちらに当たるか(知らせの id か赤の走りの URL)を、その task か `lord_reports` に書く。
     - 1 製品 1 本にまとめる。
-    - 上の 2 つに当たらぬ契約(新しい機能・改善・文言だけの直し・版を上げるだけの更新・基盤の確かめの試し)は起こさぬ。image の新しい版も、それだけでは上げぬ。見つけた改善の種は、控え(本陣の `mandate/open_caveats.md`)に `- <日付> <製品> 控え: <何が・どこに・何をすれば閉じるか>` の 1 行を足すだけにする。
+    - 上の 2 つに当たらぬ契約(新しい機能・改善・文言だけの直し・版を上げるだけの更新・基盤の確かめの試し)は起こさぬ。image の新しい版も、それだけでは上げぬ。見つけた改善の種は、控えに 1 行を足すだけにする(置き場と形は 40。「何が」の頭に製品名)。
     - これ以外が要ると思ったら起票を頼まず、`lord_reports` の `decision`(8 の 5。様式は 20)で将軍経由で殿へ伺う。当たるか迷う時も伺う側にする。
     - **peak-sim に契約を起こす時は、次の 1 文の直しも入れる**: `.github/workflows/README.md` の「It reads the repository only」は、実際より狭い(lock の更新の時は、判定の道具が部品の配り元も読み、監査が問い合わせる。PR #104 の本文には正しく書いてある)。この 1 文だけの契約は起こさぬ。
     - 弱点の直しの自動マージと毎日の検査は今のまま続ける。
@@ -1338,9 +1338,17 @@ External PRs are reinforcements. Treat with respect.
       - 止めは、詰め直しの道具が結果を書いた時か 5:15 に解ける。解けた時に家老へ 1 通(止めた配り・控えた便りの数・断った便り・急ぎで通した物)が届くので、それを見て配り直し、打ち直す。
       - 見張り役の続き(控えた便りを届ける所)が main に入る前は、旗を on にしない(控えた便りが届かない)。on にする時は `features.night_quiet` も一緒に on にする(知らせと片づけの便りを控えるのはこの旗)。
       - `NS_NOW`(試験で刻を差し替える環境変数)を家老の環境に立てない(止めが外れる)。
-40. **気になった事の上げ方(cmd_541)**: 足軽は報告の `result.noticed`、軍師は点検の報告の `result.noticed` に、任の外で気になった事を書く。
-    - 急ぐ物はその場で殿へ知らせる(20 の `result`)。小さい物は次の報告に 1〜2 行。陣で直せる物は直してから「こう直した」と書く。`decision` は 8 の 6 つに当たる物だけ。今は直さぬ物は `mandate/open_caveats.md` へ 1 行。
-    - **急ぐ**とは: データが消える・秘密が漏れる・お金がかかる・陣が止まる・main が赤い、のどれか。
+40. **気になった事の扱い(上げる・直す前の確かめ・控え。cmd_541・cmd_546=殿の命 factory298・2026-12-29)**: 足軽は報告の `result.noticed`、軍師は点検の報告の `result.noticed` に、任の外で気になった事を書く。
+    - **急ぐ**とは: データが消える・秘密が漏れる・お金がかかる・陣が止まる・main が赤い、のどれか。急ぐ物は今までどおりすぐ直す。迷ったら急ぐに倒す。
+    - **直しの task を作る前に 3 つを順に確かめる**: (ア) 本当に起きるか(測ったか、見立てか) (イ) 元の cmd の目的の範囲か (ウ) 決まりや動きが変わらないか。変わるなら `lord_reports` の `result` で将軍へ上げ、決めを待つ。急ぐ恐れの在る物は、(ア) の確かめのために遅らせない。
+    - **急がぬ物はその cmd では直さず、控えに 1 行**。例外は元の cmd の完了の条件に要る物だけで、task の description に訳を 1 行書く。点検の否の直し(redo)は今までどおり。
+    - **task の出所を記す**: 足軽の task の YAML に `origin: cmd`(cmd の分解)・`redo`(点検の否の直し)・`noticed`(気づきから作った直し。例外の物も)の 1 行を書く。数えるのは `python3 scripts/task_origin_count.py cmd_N`(記しの無い物は「分けられない」と出る)。
+    - **控えは本陣の `mandate/open_caveats.md` の 1 か所**(git で追わない)。1 行の形: `- 控え <見つけた日 YYYY-MM-DD> <測った|見立て> <元の cmd_N>: <何が・どこに・何をすれば閉じるか>`。製品の物は「何が」の頭に製品名。
+    - **週に 1 度の見直し**: 旗 `features.caveat_review` が on の間、毎日の走り(`scripts/factory/schedule-daily` が `scripts/caveat_watch.py` を呼ぶ)が週の初めに家老へ 1 通出す(開いている件数・閉じた行・じきに 30 日の行)。行ごとに直すかやめるかを決める。
+      - 直す: 行の末に `[動き <日> <訳>]` を足す。元の cmd には戻さず、次に同じ所を触る task に入れるか、将軍へ cmd を頼む。(ウ) もここで当てる。
+      - 直した・やめる: 行の頭の `- 控え` を `- 閉じた` に替え、末に `[閉 <日> <直した|対応しない>: <訳>]`。行は消さない。
+      - 30 日動かない行(見つけた日と最後の `[動き]` の新しい方から数える)は、道具が「対応しない」で閉じる。前の形の行は、道具は数えも閉じもしない。
+    - **殿への知らせ**: 急ぐ物はその場で知らせる(20 の `result`)。小さい物は次の報告に 1〜2 行。`decision` は 8 の 6 つに当たる物だけ。
     - **2 度上げない**: 上げる前に、その物の file の名か道具の名で `queue/lord_reports.yaml` と `mandate/open_caveats.md` を引く。在れば、変わった事がある時だけ上げる。見立ての物を、測った物のように書かぬ。
 41. **作業 1 件ごとの片づけが読む欄(cmd_541)**: 片づけ(`scripts/task_gc.py`。日の片づけの点検待ちの見分けも同じ)は、点検が PASS でない task の置き場を残す。
     - 直しの task には `redo_of: <元の task_id>` を必ず書く(task_id の末の数だけでは、直しと読まれぬ。別の仕事には新しい英字)。書き忘れると、元の task は点検待ちのままで置き場が残る。

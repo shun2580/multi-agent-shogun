@@ -47,6 +47,10 @@ B を採る理由: sudo 0 で今すぐ動く・陣の型と同じ・追い走り
 - **一致の検査**: 欄を持つ製品は、`schedule-watch` が workflow の cron(既に GET で読む file)を日本時間にし、`schedule_read_at` が「cron の刻 + 60 分」より前なら `unreadable` で殿へ知らせる。1 つの刻に決まらぬ cron(`*/15`・列・範囲)は検査できず、同じく知らせる。日本時間の一日の終わり近い cron(23:00 以後)は同じ日に読める刻が無く、同じく知らせる。
 - 登録簿が読めぬ・工場の製品が 0 の時は、今までの形(`--project` 無しで 1 度・既定の刻)に戻る。
 
+## 控えの週の見直し(cmd_546)
+
+`schedule-daily` は刻(`SCHEDULE_DAILY_TIME`)以後の最初の周に 1 日 1 度 `scripts/caveat_watch.py` を呼ぶ(印は `caveat_watch_date`)。旗 `features.caveat_review` が `on` の時だけ、週(月曜はじまり)の初めて呼ばれた日に家老の inbox へ 1 通送り、30 日動かない控えの行を閉じる。陣が落ちていた週は、次に起きた日に 1 度だけ出る。控えの形と扱いは `instructions/karo.md` の Local additions 40。走っている待ち手は、起こし直すまで新しい呼びを持たない。
+
 ## 起こし方と止め方
 
 ```bash

@@ -102,10 +102,12 @@ fi
 
 # redo_of (subtask_541aa): queue/tasks/<席>.yaml の task_id が今の TASK_ID と同じ時だけ、その redo_of を写す。
 # 字の形(英数字・下線・ハイフン)に合わぬ値・並び・空・読めぬ file・task_id 違いは、何も足さぬ。
+# origin (cmd_546): 同じ読みで、task の origin が cmd|redo|noticed の時だけ写す(scripts/task_origin_count.py が数える)。
 REDO_OF=""
+ORIGIN=""
 REDO_FILE="$ROOT/queue/tasks/${AGENT_ID}.yaml"
 if [ -f "$REDO_FILE" ]; then
-    REDO_OF="$(python3 - "$REDO_FILE" "$TASK_ID" <<'PY' 2>/dev/null
+    FROM_REDO="$(python3 - "$REDO_FILE" "$TASK_ID" <<'PY' 2>/dev/null
 import re
 import sys
 import yaml
@@ -115,12 +117,17 @@ try:
     t = (doc or {}).get("task") or {}
     tid = str(t.get("task_id") or "").strip()
     redo = t.get("redo_of")
-    if tid == sys.argv[2] and isinstance(redo, str) and re.fullmatch(r"[A-Za-z0-9_-]+", redo.strip()):
-        print(redo.strip())
+    if tid == sys.argv[2]:
+        ok = isinstance(redo, str) and re.fullmatch(r"[A-Za-z0-9_-]+", redo.strip())
+        print(redo.strip() if ok else "")
+        if t.get("origin") in ("cmd", "redo", "noticed"):
+            print(t["origin"])
 except Exception:
     pass
 PY
-)" || REDO_OF=""
+)" || FROM_REDO=""
+    REDO_OF="$(printf '%s\n' "$FROM_REDO" | sed -n '1p')"
+    ORIGIN="$(printf '%s\n' "$FROM_REDO" | sed -n '2p')"
 fi
 
 TS="$(date '+%Y-%m-%dT%H:%M:%S')"
@@ -150,6 +157,7 @@ task_id: $TASK_ID
 parent_cmd: $PARENT_CMD
 EOF
     if [ -n "$REDO_OF" ]; then printf 'redo_of: %s\n' "$REDO_OF"; fi
+    if [ -n "$ORIGIN" ]; then printf 'origin: %s\n' "$ORIGIN"; fi
     cat <<EOF
 timestamp: "$TS"   # report_skeleton.sh が date で入れた値。手で打ち直さぬ
 status: done  # done | failed | blocked

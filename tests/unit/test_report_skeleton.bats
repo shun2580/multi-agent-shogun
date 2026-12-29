@@ -214,3 +214,33 @@ assert d['result']['noticed']=='', d['result']
 "
     done
 }
+
+# ---- cmd_546: the task's origin is copied to the report ----
+
+@test "origin: cmd・redo・noticed は足軽の報告へ写る(redo_of が在っても無くても)" {
+    local o
+    for o in cmd redo noticed; do
+        printf 'task:\n  task_id: subtask_77a\n  parent_cmd: cmd_77\n  origin: %s\n' "$o" > "$TEST_ROOT/queue/tasks/ashigaru3.yaml"
+        run bash "$SKEL" ashigaru3
+        [ "$status" -eq 0 ]
+        printf '%s\n' "$output" | grep -qx "origin: $o"
+        [[ "$output" != *"redo_of"* ]]
+    done
+    printf 'task:\n  task_id: subtask_77a\n  parent_cmd: cmd_77\n  redo_of: subtask_70z\n  origin: redo\n' > "$TEST_ROOT/queue/tasks/ashigaru3.yaml"
+    run bash "$SKEL" ashigaru3 subtask_77a cmd_77
+    printf '%s\n' "$output" | python3 -c "
+import sys,yaml
+d=yaml.safe_load(sys.stdin)
+assert d['origin']=='redo' and d['redo_of']=='subtask_70z'
+"
+}
+
+@test "origin: 無い・知らぬ値・task_id 違いでは行を出さぬ" {
+    local body
+    for body in '  task_id: subtask_77a\n' '  task_id: subtask_77a\n  origin: other\n' '  task_id: subtask_78a\n  origin: noticed\n'; do
+        printf "task:\n$body  parent_cmd: cmd_77\n" > "$TEST_ROOT/queue/tasks/ashigaru3.yaml"
+        run bash "$SKEL" ashigaru3 subtask_77a cmd_77
+        [ "$status" -eq 0 ]
+        ! printf '%s\n' "$output" | grep -q '^origin:' || false
+    done
+}

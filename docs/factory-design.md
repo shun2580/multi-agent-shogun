@@ -185,6 +185,12 @@ GitHub など外部のサービスの使い方は、業界標準のベストプ�
   - ④ 元の依存の契約の承認は外し、作り直した範囲で改めて頼む
   - ⑤ 仕組みの App が判定を通さずにマージできる穴は塞がずに進めてよい。残る穴として設計書に書く(下の「Dependabot」の節)。判定の合格の記録が無いマージは、マージ後の見張りで見つけて知らせる
   - ⑥ 変えない守り: CI が全て緑・公開から 3 日・マージ後の見張りと抜き取り・main が赤になった時に自動で off
+- 気づきから直しの task を増やさない(殿の命 factory298、2026-12-29、journal の同日の DECISION 行、cmd_546)。決まりは `instructions/karo.md` の Local additions 40 の 1 か所
+  - 直しの task を作る前に 3 つを確かめる(本当に起きるか・元の cmd の目的の範囲か・決まりや動きが変わらないか。変わるなら将軍の決めを待つ)
+  - 「急ぐ」は今までどおりすぐ直し、迷ったら「急ぐ」に倒す。急がぬ物はその cmd では直さず控え(`mandate/open_caveats.md`)に 1 行。例外は元の cmd の完了の条件に要る物だけで、訳を記す
+  - 控えは週に 1 度、`scripts/factory/schedule-daily` が `scripts/caveat_watch.py` を呼んで家老へ 1 通出し、30 日動かない行は「対応しない」で閉じる(行は消さない)。旗は `features.caveat_review`(off|on・欄なしは off)
+  - 効き目は cmd ごとの task の数で見る。足軽の task に `origin: cmd|redo|noticed` を記し、`scripts/task_origin_count.py` で数える(記しの無い物は「分けられない」)
+  - 軍師の合格の線・「急ぐ」の定め・製品の点検表は変えない
 
 ### 対象範囲
 

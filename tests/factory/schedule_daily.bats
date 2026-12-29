@@ -1205,3 +1205,44 @@ EOF
     got="$(guard_gone_ticks)"; echo "guard gone, second record full: $got" >&3
     [ "$got" = "2" ]
 }
+
+# ---- cmd_546: the weekly look at the list of put-off items --------------------------------------
+caveat_fake() {
+    cat > "$BASE/caveat.py" <<EOF2
+import os, sys
+open("$BASE/caveatruns", "a").write(" ".join(sys.argv[1:]) + " settings=" + os.environ["CAVEAT_WATCH_SETTINGS"] + "\\n")
+try:
+    sys.exit(int(open("$BASE/caveat_rc").read()))
+except FileNotFoundError:
+    pass
+EOF2
+    export SCHEDULE_DAILY_CAVEAT_WATCH="$BASE/caveat.py"
+}
+
+@test "cmd_546: caveat-watch is called once a day, at or after the set time, with that day" {
+    caveat_fake
+    SCHEDULE_DAILY_NOW="2026-12-29 07:29" "$TOOL" --tick
+    [ ! -e "$BASE/caveatruns" ]
+    SCHEDULE_DAILY_NOW="2026-12-29 07:30" "$TOOL" --tick
+    SCHEDULE_DAILY_NOW="2026-12-29 09:00" "$TOOL" --tick
+    [ "$(cat "$BASE/caveatruns")" = "--today 2026-12-29 settings=$BASE/settings.yaml" ]
+    SCHEDULE_DAILY_NOW="2026-12-30 09:00" "$TOOL" --tick
+    [ "$(wc -l < "$BASE/caveatruns")" -eq 2 ]
+    [ "$(notices)" = 0 ]
+}
+
+@test "cmd_546: a failed caveat-watch is told once a day and the reader still runs" {
+    caveat_fake
+    echo 1 > "$BASE/caveat_rc"
+    SCHEDULE_DAILY_NOW="2026-12-29 07:30" "$TOOL" --tick
+    SCHEDULE_DAILY_NOW="2026-12-29 08:00" "$TOOL" --tick
+    [ "$(grep -c '控えの週の見直し' "$BASE/notices")" = 1 ]
+    [ "$(runs)" = 1 ]
+}
+
+@test "cmd_546: a caveat-watch that does not exist is skipped without a stamp" {
+    export SCHEDULE_DAILY_CAVEAT_WATCH="$BASE/no-such-caveat-watch"
+    SCHEDULE_DAILY_NOW="2026-12-29 07:30" "$TOOL" --tick
+    [ ! -e "$SCHEDULE_DAILY_STATE/caveat_watch_date" ]
+    [ "$(runs)" = 1 ]
+}

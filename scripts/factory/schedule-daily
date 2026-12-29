@@ -85,6 +85,11 @@
 #                            SCHEDULE_DAILY_TIME, on the first tick; it has its own flag (features.image_watch, off = it
 #                            exits 0 at once). Its failure is only logged (the script itself tells the owner).
 #                            Stamp: image_watch_date in the state directory.
+#   SCHEDULE_DAILY_CAVEAT_WATCH  python script of the weekly look at the list of put-off items (cmd_546; default
+#                            scripts/caveat_watch.py). Called once a day, after SCHEDULE_DAILY_TIME, on the first tick,
+#                            with --today; it has its own flag (features.caveat_review, off = it exits 0 at once) and
+#                            does its work on the first day of a week it is called. A failed end (it could tell
+#                            nobody) is logged and told once a day. Stamp: caveat_watch_date in the state directory.
 #   SCHEDULE_DAILY_TEST_DUTY  command that checks that the CI of the products really ran their tests (default
 #                            scripts/factory/test-duty-watch). Called once a day, after SCHEDULE_DAILY_TIME, on the first
 #                            tick; it has its own flag (features.test_duty_watch, off = it exits 0 at once). Its failure is
@@ -180,6 +185,7 @@ TDUTY="${SCHEDULE_DAILY_TEST_DUTY:-$(real scripts/factory/test-duty-watch)}"
 TDUTY_TIMEOUT="${SCHEDULE_DAILY_TEST_DUTY_TIMEOUT:-300}"
 STORN="${SCHEDULE_DAILY_STORAGE_NOTICE:-$(real scripts/storage_notice.sh)}"
 TMPCLEAN="${SCHEDULE_DAILY_TMP_CLEAN:-$(real scripts/tmp_clean.py)}"
+CAVW="${SCHEDULE_DAILY_CAVEAT_WATCH:-$(real scripts/caveat_watch.py)}"
 DARKW="${SCHEDULE_DAILY_DARK_WATCH:-$(real scripts/factory/dark-sample)}"
 ADVW="${SCHEDULE_DAILY_ADVISORY_WATCH:-$(real scripts/factory/advisory-watch)}"
 SETTINGS="${SCHEDULE_DAILY_SETTINGS:-$ROOT/config/settings.yaml}"
@@ -626,6 +632,23 @@ tmp_clean_daily() {
     return 0
 }
 
+# cmd_546: the weekly look at the list of put-off items. Called once a day; the script has its own flag and sends on
+# the first call of a week, so a week in which nothing ran is made up by one run on the next day that does. It tells
+# the coordinator itself when the list cannot be read; a failed end means that nobody was told.
+caveat_watch_daily() {
+    local today="$1" hm="$2" rc
+    [ "$hm" -ge "$TARGET" ] || return 0
+    [ "$(cat "$STATE/caveat_watch_date" 2>/dev/null || true)" = "$today" ] && return 0
+    [ -f "$CAVW" ] || return 0
+    printf '%s\n' "$today" > "$STATE/caveat_watch_date"
+    CAVEAT_WATCH_SETTINGS="$SETTINGS" timeout -k 30 120 python3 -I "$CAVW" --today "$today" \
+        3>&- 8>&- 9>&- < /dev/null >> "$LOG" 2>&1
+    rc=$?
+    log "caveat-watch finished rc=$rc"
+    [ "$rc" = 0 ] || notify_daily "$STATE/caveat_watch_failed" "控えの週の見直しが動けませんでした(終了コード $rc)。記録は logs/schedule_daily/schedule_daily.log です。"
+    return 0
+}
+
 tick() {
     local today hm line pid at lines=()
     today="$(now_date)"
@@ -643,6 +666,7 @@ tick() {
     session_archive_daily "$today" "$hm"
     storage_notice_daily "$today" "$hm"
     tmp_clean_daily "$today" "$hm"
+    caveat_watch_daily "$today" "$hm"
     mapfile -t lines < <(product_lines)
     for line in "${lines[@]}"; do
         pid="${line%% *}"; at="${line#* }"
