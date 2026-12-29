@@ -73,6 +73,7 @@ import shutil
 import statistics
 import subprocess
 import sys
+import tempfile
 import time
 
 sys.dont_write_bytecode = True
@@ -104,6 +105,9 @@ GIB = 1073741824
 GATE_RUNS = 3
 LINE_FLOOR = int(os.environ.get('FINISHED_COPIES_LINE_FLOOR') or 2 * GIB)   # 環境変数は試験の差替口
 QUIET = 86400
+# 一覧の刻より後の記録を拾う時の余り (秒)。時計の小さな戻りに備えて、この分だけ前の記録も控えと比べる (残す側)。
+# 控えと比べられる置き場 (名に cmd) だけに効かせる。比べられぬ置き場に効かせると、一覧の直前に名を書いた記録で残る
+NAMED_SLACK = 2.0
 WORKERS = min(8, os.cpu_count() or 1)         # git の呼びが大半ゆえ並べて走らせる
 PLAN_BUDGET = int(os.environ.get('FINISHED_COPIES_PLAN_BUDGET') or 600)   # 一覧作りの上限の秒。超えた分は次の回
 EVIDENCE_DIR_MAX = 20 * 1024 * 1024
@@ -520,12 +524,14 @@ def read_named(path):
 
 def named_since(at, place, before):
     """at より後に書かれた記録で、置き場の名を言う行が控え before より増えたか。行が減っただけ・名と関わりの無い行が
-    足されただけなら偽。控えが無い・記録が読めぬ時は真。名に cmd の無い置き場は控えと比べられぬ (言う行が在れば真)。"""
+    足されただけなら偽。控えが無い・記録が読めぬ時は真。名に cmd の無い置き場は控えと比べられぬ (言う行が在れば真)。
+    控えと比べられる置き場は at の NAMED_SLACK 秒 前の記録から見る。"""
     if before is None:
         return True
+    since = at - NAMED_SLACK if 'cmd' in place else at
     for path in record_paths():
         try:
-            if os.path.isfile(path) and os.path.getmtime(path) >= at:
+            if os.path.isfile(path) and os.path.getmtime(path) >= since:
                 old = before['files'].get(os.path.relpath(path, ROOT), {}) if 'cmd' in place else {}
                 if any(n > old.get(line, 0) for line, n in naming_lines(path, place).items()):
                     return True
@@ -822,11 +828,19 @@ def judge_copy(records, path, rel, kind, keep, refs, mains, deadline=None):
     return got, files, patches
 
 
+def file_clock(where):
+    """今の刻を、file の更新の刻を付ける時計で読む。time.time() は細かい刻で、kernel が file に付ける粗い刻より
+    数ミリ秒 先に進むため、比べると直後に書いた記録が「前」に見える。µs に切り下げて 1 引く (同じ刻みは「後」の側)。"""
+    with tempfile.TemporaryFile(dir=where) as f:
+        ns = os.fstat(f.fileno()).st_mtime_ns
+    return (ns // 1000 - 1) / 1e6
+
+
 def plan(o):
-    listed_at = round(time.time(), 6)   # 秒の端数まで (同じ秒の前に変わった物を「後」と読まぬ)
+    os.makedirs(LOGDIR, exist_ok=True)
+    listed_at = file_clock(LOGDIR)   # 秒の端数まで (同じ秒の前に変わった物を「後」と読まぬ)
     fake = os.environ.get('WORK_GC_NOW', '')                 # work_gc.sh の 24 時間の見の「今」(試験用)
     now = int(fake) if fake.isdigit() else int(listed_at)
-    os.makedirs(LOGDIR, exist_ok=True)
     spent = {}
 
     def lap(name, since):

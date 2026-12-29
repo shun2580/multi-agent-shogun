@@ -1570,6 +1570,67 @@ PY
   has "cmd${N}_ashigaru1/tree"
 }
 
+# sets the change time of $1 to the listed_at of the running list plus $2 seconds (the file clock is coarse)
+stamp_from_list() {
+  python3 -I - "$R/logs/finished_copies" "$1" "$2" <<'PY'
+import glob, os, re, sys
+logs, path, offset = sys.argv[1], sys.argv[2], float(sys.argv[3])
+found = []
+for p in glob.glob(logs + '/.plan.*'):
+    with open(p, encoding='utf-8', errors='replace') as f:
+        found += re.findall(r'^# listed_at=([0-9.]+)$', f.read(), re.M)
+assert len(found) == 1, found
+at = float(found[0]) + offset
+os.utime(path, (at, at))
+assert abs(os.path.getmtime(path) - at) < 0.001
+PY
+}
+
+@test "later names: a new record naming the place whose change time is just before the list's time holds the copy" {
+  export R
+  export -f stamp_from_list
+  named_then "echo 'see cmd${N}_ashigaru1' >'$R/queue/reports/early.md' && stamp_from_list '$R/queue/reports/early.md' -0.005"
+  has "cmd${N}_ashigaru1/tree"
+}
+
+@test "later names: a record that only keeps its old naming lines just before the list's time does not hold the copy" {
+  export R
+  export -f stamp_from_list
+  named_then "stamp_from_list '$R/queue/shogun_to_karo.yaml' -1"
+  ! has "cmd${N}_ashigaru1/tree" || false
+}
+
+@test "later names: the list's time is read from the file clock, a finer process clock running ahead loses no record" {
+  sed -i 's/^import time$/import time\ntime.time = (lambda real=time.time: real() + 5)/' "$R/scripts/finished_copies.py"
+  grep -q 'real() + 5' "$R/scripts/finished_copies.py"
+  named_then "echo 'see cmd${N}_ashigaru1' >'$R/queue/reports/new.md'"
+  has "cmd${N}_ashigaru1/tree"
+}
+
+@test "later names: a place whose name has no cmd gets no margin before the list's time" {
+  mkdir -p "$R/queue/reports"
+  echo 'dark の置き場' >"$R/queue/reports/old.md"
+  run python3 -I -B - "$R" <<'PY'
+import importlib.util, os, sys
+r = sys.argv[1]
+sys.path.insert(0, r + '/scripts')
+spec = importlib.util.spec_from_file_location('fc', r + '/scripts/finished_copies.py')
+m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+m.ROOT = m.task_gc.ROOT = r
+note = r + '/note.json'
+m.write_named(note)
+got = m.read_named(note)
+at = 1000000.0
+out = []
+for offset in (0, -1):
+    os.utime(r + '/queue/reports/old.md', (at + offset, at + offset))
+    out.append(m.named_since(at, 'dark', got))
+print(*out)
+PY
+  [ "$status" -eq 0 ]
+  [ "$output" = 'True False' ]
+}
+
 @test "later names: a place whose name has no cmd is not compared with the noted lines, any naming line holds it" {
   mkdir -p "$R/queue/reports"
   echo 'cmd1 の話で dark の置き場' >"$R/queue/reports/old.md"
