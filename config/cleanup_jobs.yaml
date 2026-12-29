@@ -18,7 +18,7 @@
 #                 mtime(一番新しい file の刻)/ stamp(中身が epoch 秒)。fail_lines は日の log の失敗の行
 jobs:
   - name: work_gc
-    title: 作業の置き場の片づけ(陣の起こし直しと cmd を閉じる時)
+    title: 作業の置き場の片づけ(cmd を閉じる時)
     flag: work_gc
     on_date: 2026-12-28          # 家老が入れる
     owner: 家老                  # 家老が入れる

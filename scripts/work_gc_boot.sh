@@ -48,8 +48,11 @@
 #   - 消す走り(--apply --daily)が成功で終わった時だけ、刻(秒)を logs/work_gc/daily_ok_at に書き、前の失敗の印を
 #     dashboard.md から消す (失敗した走りはどちらもせぬ。引数なしの陣立ての口がこの刻で判じる)。
 #
-# --boot-bg (内の口。引数なしの陣立ての口が裏で放す): 上の --daily と同じ錠と守り。固める走りの錠は待ち、待った後に
-# 時刻と成功の刻を見直す (待つ間に毎日の走りが済むか、夜の時間に入れば何もせぬ)。
+# --boot-bg (内の口。引数なしの陣立ての口が裏で放す): 上の --daily と同じ錠と守り。固める走りの錠と他の work_gc の
+# 終わりは待ち、待ちを全部終えた後に旗・時刻・成功の刻を見直す (待つ間に毎日の走りが済むか、夜の時間に入れば何もせぬ)。
+# 錠が時間内に空かねば走らぬ。終わった写しの片づけの前の待ちも同じで、空かぬか夜の時間に入れば、そこで終える。
+# 見直した後は work_gc.sh の中でも待たぬ (WORK_GC_NO_WAIT=1)。その間に他の走りが錠を取れば、そこで終える。
+# 今日の印は全部の段を終えた後に書く (途中で終えた日は、毎日の走りがもう 1 度打つ)。
 #
 # 環境変数(試験の差替口。本番では使わぬ):
 #   WORK_GC_ROOT     root (既定=この script の repo の root)。settings.yaml・dashboard.md はこの下。
@@ -208,12 +211,13 @@ if [ "$DETACH" -eq 1 ]; then
   fi
 fi
 
-# 他の work_gc (logs/work_gc/.lock) が終わるまで最大 $1 秒待つ。錠は持たずに返る (取るのは work_gc.sh)
+# 他の work_gc (logs/work_gc/.lock) が終わるまで最大 $1 秒待つ。錠は持たずに返る (取るのは work_gc.sh)。
+# 時間内に空かねば 1 (見直すのは裏の陣立ての走りだけ)
 gc_lock_wait() {
   local sec="$1"
   [ "$sec" -gt 0 ] || sec=0
   mkdir -p "$ROOT/logs/work_gc" 2>/dev/null || return 0
-  ( flock -w "$sec" 9 ) 9>>"$ROOT/logs/work_gc/.lock" || true
+  ( flock -w "$sec" 9 ) 9>>"$ROOT/logs/work_gc/.lock"
 }
 
 # 消す走りが成功で終わった刻を書く。前の失敗の印も消す(後の段が失敗すれば、その段がまた書く)
@@ -324,16 +328,17 @@ if [ "$DAILY" -eq 1 ]; then
   flock -n 7 || exit 0
   exec 8>"$ROOT/logs/work_gc/.archive.lock"
   if [ "$BOOT_BG" -eq 1 ]; then
-    # 陣立ての走りは次の tick が無いゆえ、固める走りを待つ。待った後に見直す
-    flock -w "$TIMEOUT_SEC" 8 || exit 0
-    boot_still_wanted || exit 0
-    gc_lock_wait "$TIMEOUT_SEC"
+    # 陣立ての走りは次の tick が無いゆえ、固める走りと他の work_gc を待つ。見直すのは待ちを全部終えた後
+    flock -w "$TIMEOUT_SEC" 8 || { echo "work_gc(陣立て): 固める走りの錠が空かぬゆえ走らぬ"; exit 0; }
+    gc_lock_wait "$TIMEOUT_SEC" || { echo "work_gc(陣立て): 他の work_gc の錠が空かぬゆえ走らぬ"; exit 0; }
+    boot_still_wanted || { echo "work_gc(陣立て): 待つ間に走らせる訳が無くなった(旗・時刻・成功の刻)"; exit 0; }
   else
     flock -n 8 || exit 0   # 固める走りの間は黙って抜ける(毎分呼ばれる)
   fi
   # 終わった作業の写し (--finished)。失敗は日の片づけと別に知らせる
   finished_run() {
-    local fargs=(--finished) fout frc ftsv
+    local fargs=(--finished) fout frc ftsv nowait=""
+    [ "$BOOT_BG" -eq 0 ] || nowait=1
     [ -n "$DAILY_FINISHED" ] || return 0
     # 行き先の台帳: commit が origin/main に届いた pending の行を main にしてから片づける
     if [ "$(feature outcome_gate)" = "on" ] && [ -f "$SCRIPT_DIR/outcomes.py" ]; then
@@ -343,9 +348,19 @@ if [ "$DAILY" -eq 1 ]; then
       printf '%s %s\n' "$(date '+%Y-%m-%dT%H:%M:%S%:z')" "$fout" >>"$ROOT/logs/work_gc/settle.log"
     fi
     [ "$DAILY_FINISHED" = on ] && fargs=(--apply --finished)
-    gc_lock_wait "$TIMEOUT_SEC"   # 裏の閉じの走りと重なっても、失敗にせず後で走る
-    fout=$(cd "$ROOT" && WORK_GC_ROOT="$ROOT" FINISHED_COPIES_DAILY=1 nice -n 19 "${io[@]+"${io[@]}"}" timeout -k 30 "$TIMEOUT_SEC" bash "$GC" "${fargs[@]}" 2>&1 7>&- 8>&-)
+    # 裏の閉じの走りと重なっても、失敗にせず後で走る。裏の陣立ての走りは、待ちの後に錠と時刻を見直し、
+    # 走らぬ時はここで終える (今日の印を書かぬゆえ、毎日の走りがもう 1 度打つ)
+    if ! gc_lock_wait "$TIMEOUT_SEC" && [ "$BOOT_BG" -eq 1 ]; then
+      echo "work_gc(陣立て): 他の work_gc の錠が空かぬゆえ、写しの片づけの前で終える"; exit 0
+    fi
+    if [ "$BOOT_BG" -eq 1 ] && boot_night; then
+      echo "work_gc(陣立て): 夜の詰め直しの時間に入ったゆえ、写しの片づけの前で終える"; exit 0
+    fi
+    fout=$(cd "$ROOT" && WORK_GC_ROOT="$ROOT" FINISHED_COPIES_DAILY=1 WORK_GC_NO_WAIT="$nowait" nice -n 19 "${io[@]+"${io[@]}"}" timeout -k 30 "$TIMEOUT_SEC" bash "$GC" "${fargs[@]}" 2>&1 7>&- 8>&-)
     frc=$?
+    if [ "$BOOT_BG" -eq 1 ] && [ "$frc" -eq 3 ]; then
+      echo "work_gc(陣立て): 他の work_gc が先に錠を取ったゆえ、写しの片づけの前で終える"; exit 0
+    fi
     echo "🧹 work_gc(日・終わった写し): ${fargs[*]}"
     [ -n "$fout" ] && printf '%s\n' "$fout"
     [ "$frc" -eq 0 ] && return 0
@@ -378,7 +393,7 @@ if [ "$DAILY" -eq 1 ]; then
   if [ "$rc" -eq 3 ]; then exit 0; fi   # 別の走りが動いている。黙って抜け、次の tick がまた呼ぶ
   echo "🧹 work_gc(日): ${args[*]}"
   [ -n "$out" ] && printf '%s\n' "$out"
-  daily_stamp
+  [ "$BOOT_BG" -eq 1 ] || daily_stamp   # 裏の陣立ての走りは全部の段の後に書く
   tsv=$(printf '%s\n' "$out" | sed -n 's/^tsv: //p' | tail -n 1)
   if [ "$rc" -ne 0 ]; then
     printf '【警告】work_gc 失敗(日の片づけ): %s (exit %s)\n' "${tsv:-(tsv の路は不明)}" "$rc" >&2
@@ -400,6 +415,7 @@ if [ "$DAILY" -eq 1 ]; then
     KEPT_COPIES_ROOT="$ROOT" timeout 120 nice -n 19 python3 -I "$KEPT" notify 7>&- 8>&- || echo "work_gc(日): 置き去りの知らせに失敗" >&2
   fi
   log_pack_run
+  [ "$BOOT_BG" -eq 0 ] || daily_stamp
   exit 0
 fi
 

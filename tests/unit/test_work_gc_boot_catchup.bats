@@ -220,6 +220,160 @@ runs_once() { # $1=渡るべき引数
   ! grep -q -- '--finished' "$CALLS" || false
 }
 
+# --- cmd_544c: 待ちを全部終えた後に見直す -------------------------------------------------
+
+# 走りの途中で時計を進めるため、「date +%s」だけを file の値にする偽物を PATH に置く
+fake_clock() {
+  local real; real=$(command -v date)
+  mkdir -p "$BATS_TEST_TMPDIR/bin"
+  export FAKE_NOW="$BATS_TEST_TMPDIR/now"
+  printf '#!/bin/bash\n[ "$*" = "+%%s" ] && [ -f "$FAKE_NOW" ] && exec cat "$FAKE_NOW"\nexec %s "$@"\n' "$real" >"$BATS_TEST_TMPDIR/bin/date"
+  chmod +x "$BATS_TEST_TMPDIR/bin/date"
+  export PATH="$BATS_TEST_TMPDIR/bin:$PATH"
+  unset WORK_GC_BOOT_NOW
+}
+clock() { command date -d "2026-01-01 $1 +0900" +%s >"$FAKE_NOW"; }   # $1=HH:MM (JST)
+# 他の work_gc の錠を試験が握る・離す
+hold_gc() { exec 6>"$R/logs/work_gc/.lock"; flock -n 6; }
+free_gc() { flock -u 6; }
+# 裏の走りが錠待ちに入るまで
+waiting() { wait_for 'work_gc(陣立て):' "$BOOTLOG"; sleep 0.5; }
+untouched() { [ "$(calls)" -eq 0 ] && [ ! -e "$STAMP" ] && [ ! -e "$OK_AT" ]; }
+
+@test "another work_gc holds the lock past 02:30 -> nothing is removed, no stamp, no success time" {
+  local daily
+  fake_clock
+  for daily in on off; do
+    : >"$CALLS"; : >"$BOOTLOG"; stub 0 0; flags on "$daily"; clock 02:29
+    hold_gc
+    boot 6>&-
+    waiting
+    clock 02:31
+    free_gc
+    idle
+    untouched
+    grep -q '待つ間に走らせる訳が無くなった' "$BOOTLOG"
+  done
+}
+
+@test "the lock of another work_gc is freed before 02:30 -> it runs" {
+  fake_clock; stub 0 0; clock 02:29
+  hold_gc
+  boot 6>&-
+  waiting
+  [ "$(calls)" -eq 0 ]
+  free_gc
+  wait_for '^ended' "$CALLS"
+  idle
+  [ "$(calls)" -eq 1 ]
+  [ -e "$STAMP" ]
+  [ "$(cat "$OK_AT")" = "$(cat "$FAKE_NOW")" ]
+}
+
+@test "a success that arrives while it waits for another work_gc -> it drops" {
+  stub 0 0
+  hold_gc
+  boot 6>&-
+  waiting
+  okat "$NOW"
+  free_gc
+  idle
+  [ "$(calls)" -eq 0 ]
+  [ ! -e "$STAMP" ]
+}
+
+@test "the lock of another work_gc is not freed within the limit -> it does not run" {
+  stub 0 0
+  export WORK_GC_TIMEOUT=2
+  hold_gc
+  boot 6>&-
+  wait_for '他の work_gc の錠が空かぬ' "$BOOTLOG"
+  idle
+  untouched
+}
+
+# 本体の走りの後、写しの片づけの前の待ち。$1=待つ間の時計 (HH:MM。- なら錠を離さず打ち切りを待つ)
+finished_wait() {
+  fake_clock; clock 02:29
+  printf '  finished_copies: on\n' >>"$R/config/settings.yaml"
+  stub 20 0
+  [ "$1" != - ] || export WORK_GC_TIMEOUT=3
+  boot
+  wait_for '^called' "$CALLS"
+  hold_gc   # 偽の work_gc は錠を取らぬゆえ、ここで握れる
+  : >"$BATS_TEST_TMPDIR/release"
+  wait_for '^ended' "$CALLS"
+  sleep 0.5
+  [ "$(calls)" -eq 1 ]
+  if [ "$1" != - ]; then clock "$1"; free_gc; fi
+  idle
+}
+
+@test "the night begins while it waits before the finished copies -> that step is not started, no stamp" {
+  finished_wait 02:31
+  [ "$(calls)" -eq 1 ]
+  ! grep -q -- '--finished' "$CALLS" || false
+  [ ! -e "$STAMP" ]      # 毎日の走りがもう 1 度打つ
+  [ -e "$OK_AT" ]        # 本体の走りは夜の前に成功している
+  grep -q '夜の詰め直しの時間に入った' "$BOOTLOG"
+}
+
+@test "the lock is freed before 02:30 -> the finished copies run and then the stamp is written" {
+  finished_wait 02:29
+  [ "$(calls)" -eq 2 ]
+  grep -qx 'called --apply --finished' "$CALLS"
+  [ -e "$STAMP" ]
+}
+
+@test "the lock before the finished copies is not freed within the limit -> that step is not started" {
+  finished_wait -
+  wait_for '写しの片づけの前で終える' "$BOOTLOG"
+  [ "$(calls)" -eq 1 ]
+  [ ! -e "$STAMP" ]
+}
+
+# 写しの片づけは、中の錠を別の走りに先に取られたら exit 3 (WORK_GC_NO_WAIT=1 の work_gc.sh の形) を返す偽物
+stub_taken() {
+  cat >"$BATS_TEST_TMPDIR/gc.sh" <<SH
+#!/bin/bash
+echo "called \$*" >>"$CALLS"
+echo "nowait=\${WORK_GC_NO_WAIT:-} \$*" >>"$CALLS"
+case "\$*" in *--finished*) [ "\${WORK_GC_NO_WAIT:-}" = 1 ] && exit 3 ;; esac
+exit 0
+SH
+}
+
+@test "another run takes the lock just before the finished copies -> no wait inside, no failure, no stamp" {
+  printf '  finished_copies: on\n' >>"$R/config/settings.yaml"
+  : >"$R/dashboard.md"
+  stub_taken
+  boot
+  wait_for '他の work_gc が先に錠を取った' "$BOOTLOG"
+  idle
+  grep -qx 'nowait=1 --apply --finished' "$CALLS"
+  [ ! -e "$STAMP" ]
+  ! grep -q 'work_gc 失敗' "$R/dashboard.md" || false
+  ! grep -q '【警告】' "$BOOTLOG" || false
+}
+
+@test "the daily run does not ask work_gc.sh to skip its own wait, even if the caller's env does" {
+  printf '  finished_copies: on\n' >>"$R/config/settings.yaml"
+  stub_taken
+  WORK_GC_NO_WAIT=1 run bash "$R/scripts/work_gc_boot.sh" --daily
+  [ "$status" -eq 0 ]
+  grep -qx 'nowait= --apply --finished' "$CALLS"
+}
+
+@test "the daily run is as before: inside the night it runs both steps and stamps" {
+  printf '  finished_copies: on\n' >>"$R/config/settings.yaml"
+  stub 0 0
+  WORK_GC_BOOT_NOW=$(date -d "2026-01-01 04:00 +0900" +%s) WORK_GC_STAMP="$BATS_TEST_TMPDIR/stamp" \
+    run bash "$R/scripts/work_gc_boot.sh" --daily
+  [ "$status" -eq 0 ]
+  [ "$(calls)" -eq 2 ]
+  [ -e "$BATS_TEST_TMPDIR/stamp" ]
+}
+
 @test "work_gc off: nothing at all, whatever the daily flag says" {
   local daily
   for daily in on off; do

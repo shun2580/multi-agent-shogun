@@ -1717,3 +1717,17 @@ gc_cmd5() { PATH="$BATS_TEST_TMPDIR/bin:$PATH" run bash "$GC" --apply --cmd 5; }
   [ "$status" -eq 0 ]
   [ ! -e "$W/local-scan/run.a" ]
 }
+
+# cmd_544c: 裏の陣立ての走りは、夜の時刻を見直した後に中で待たぬ
+@test "WORK_GC_NO_WAIT=1: while another run holds the lock, --finished ends at once with 3 instead of waiting" {
+  local start
+  mkdir -p "$R/logs/work_gc"
+  exec 5>>"$R/logs/work_gc/.lock"
+  flock -n 5
+  start=$SECONDS
+  WORK_GC_NO_WAIT=1 run timeout 30 bash "$GC" --finished 5>&-
+  [ "$status" -eq 3 ]
+  [ $((SECONDS - start)) -lt 10 ]
+  [[ "$output" == *"another run is in progress"* ]]
+  flock -u 5
+}

@@ -134,6 +134,7 @@
 #   WORK_GC_SESSIONS_DIR  古い session を記録する置き場 (既定=/tmp/claude-<uid>)。試験で本物を読まぬための口。
 #   WORK_GC_SESSION_DAYS  古い session とみなす日数 (既定 3)。
 #   WORK_GC_ARCHIVE_DIR   在れば、残った dir をここへ固める (既定=無し)。残す写しを含む dir と、--days より新しい dir は固めず置く。
+#   WORK_GC_NO_WAIT       1 なら他の走りを待たず、直ぐ exit 3 (work_gc_boot.sh の裏の陣立ての走りだけが使う)。
 #   WORK_GC_NOW           --daily の 24 時間の見の「今」(秒・試験用。ctime は作り置けぬゆえ)。
 #   WORK_GC_SCAN_TIMEOUT  借り手の走査の打ち切り秒 (既定 600・--cmd の口は 150)。
 #
@@ -272,7 +273,10 @@ trap 'exit 130' INT
 # ── 準備 ────────────────────────────────────────────────────────────────────
 mkdir -p "$LOG_DIR" || { echo "work_gc.sh: cannot create $LOG_DIR" >&2; exit 1; }
 exec 9>"$LOG_DIR/.lock"
-if [ "$PLACE_MODE" -eq 1 ] || [ "$FIN_MODE" -eq 1 ]; then
+if [ "${WORK_GC_NO_WAIT:-}" = 1 ]; then
+  # 裏の陣立ての走り (work_gc_boot.sh): ここで待つと、呼び手が見直した時刻より後に走り出す
+  flock -n 9 || { echo "work_gc.sh: another run is in progress" >&2; FINISHED=1; exit 3; }
+elif [ "$PLACE_MODE" -eq 1 ] || [ "$FIN_MODE" -eq 1 ]; then
   flock -w 60 9 || { echo "work_gc.sh: another run is still in progress after 60 s" >&2; FINISHED=1; exit 3; }
 elif [ "$CMD_MODE" -eq 1 ]; then
   flock -w 120 9 || { echo "work_gc.sh: another run is still in progress after 120 s" >&2; FINISHED=1; exit 3; }
