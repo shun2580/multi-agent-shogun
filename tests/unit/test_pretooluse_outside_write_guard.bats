@@ -211,7 +211,7 @@ assert_passed() {
 @test "[G4] enforce: another uid's scratchpad, a sibling of worktrees, another memory directory and global-memory are denied" {
     assert_denied "$(tool_payload Write "/tmp/claude-99999/s/abc/scratchpad/out.txt")"
     assert_denied "$(tool_payload Write "$HOME/worktreesX/peak-sim/a.txt")"
-    assert_denied "$(tool_payload Write "$HOME/.claude/projects/-home-nishikawa-projects-other/memory/note.md")"
+    assert_denied "$(tool_payload Write "$HOME/.claude/projects/-home-$(id -un)-projects-other/memory/note.md")"
     assert_denied "$(tool_payload Write "$HOME/.claude/global-memory/note.md")"
     assert_denied "$(tool_payload Write "$HOME/.claude/settings.json")"
 }

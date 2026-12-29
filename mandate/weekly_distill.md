@@ -136,7 +136,7 @@ bash scripts/weekly_distill.sh
 
 crontab に登録(毎週日曜 09:00):
 ```
-0 9 * * 0 cd /home/nishikawa/projects/multi-agent-shogun && bash scripts/weekly_distill.sh >> logs/weekly_distill.log 2>&1
+0 9 * * 0 cd ~/projects/multi-agent-shogun && bash scripts/weekly_distill.sh >> logs/weekly_distill.log 2>&1
 ```
 
 #### macOS / Windows (Task Scheduler等)

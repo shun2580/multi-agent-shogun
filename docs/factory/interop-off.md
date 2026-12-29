@@ -25,7 +25,7 @@
 ### 0-1. 進行中の cmd が無いこと
 
 ```bash
-cd /home/nishikawa/projects/multi-agent-shogun
+cd ~/projects/multi-agent-shogun
 /usr/bin/grep -cE '^  status: (pending|in_progress)$' queue/shogun_to_karo.yaml
 ```
 
@@ -53,7 +53,7 @@ cd /home/nishikawa/projects/multi-agent-shogun
 切った後、WSL を開き直したら、**エージェントの pane の外の端末**で:
 
 ```bash
-cd /home/nishikawa/projects/multi-agent-shogun
+cd ~/projects/multi-agent-shogun
 ./shutsujin_departure.sh
 ```
 
@@ -140,7 +140,7 @@ cat /etc/wsl.conf
 
 ```ini
 [user]
-default=nishikawa
+default=<あなたの利用者名>
 ```
 
 ### 1-2. 書く前の写しを取る
@@ -179,7 +179,7 @@ diff /etc/wsl.conf.bak /etc/wsl.conf
 
 ```ini
 [user]
-default=nishikawa
+default=<あなたの利用者名>
 
 [interop]
 enabled=false
@@ -311,7 +311,7 @@ docker context ls
 陣を起こす(0-4 の手順):
 
 ```bash
-cd /home/nishikawa/projects/multi-agent-shogun
+cd ~/projects/multi-agent-shogun
 ./shutsujin_departure.sh
 ```
 

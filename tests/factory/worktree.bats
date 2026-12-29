@@ -3,7 +3,7 @@
 #
 # 縛り:
 #   - 使い捨ての repo・登録簿・worktree の根は、すべて repo の中の追われぬ所 .work/ の下に試験の中で作る
-#     (/tmp や /home/nishikawa/worktrees には作らぬ。peak-sim 等の本物の製品 repo には触れぬ)
+#     (/tmp や ~/worktrees には作らぬ。peak-sim 等の本物の製品 repo には触れぬ)
 #   - GitHub へ繋がぬ(remote を持たぬ repo のみ。fetch・push は走らぬ)
 #   - 殿の ~/.gitconfig に触れぬ(HOME・GIT_CONFIG_GLOBAL を試験の箱に隔てる)
 #

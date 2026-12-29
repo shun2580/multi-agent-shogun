@@ -23,7 +23,7 @@
 --- a/config/projects.yaml
 +++ b/config/projects.yaml
 @@ -4,6 +4,12 @@
-     path: "/home/nishikawa/projects/peak-sim"
+     path: "/home/<あなたの利用者名>/projects/peak-sim"
      priority: high
      status: active
 +    factory: true
@@ -34,7 +34,7 @@
 +    security_tools: [gitleaks, composer-audit, actionlint, zizmor]  # 案。選びは殿の手番
    - id: portforio-v2
      name: "ポートフォリオサイト(Next.js・Vercel デプロイ済)"
-     path: "/home/nishikawa/projects/portforio-v2"
+     path: "/home/<あなたの利用者名>/projects/portforio-v2"
 ```
 
 欄の名は家老の取り合わせのとおり(`factory`・`remote`・`default_branch`・`check_command`・`language`・`security_tools`)。足した後も YAML として読め、元のキーが全部残ることは、写しで確かめた(`.work/cmd333a/verify.log`)。

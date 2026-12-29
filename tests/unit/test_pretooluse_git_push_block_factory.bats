@@ -186,7 +186,7 @@ assert_allow() {
 }
 
 @test "A2: 別の cwd から git -C <ctr-12 の絶対路> push origin ctr-12-add-foo は通る" {
-    run_hook "git -C $CTR12 push origin ctr-12-add-foo" /home/nishikawa on_open
+    run_hook "git -C $CTR12 push origin ctr-12-add-foo" "$HOME" on_open
     assert_allow
 }
 
@@ -223,7 +223,7 @@ assert_allow() {
 }
 
 @test "D3: cd <worktree> && git push ...(cd を連ねた形)は止まる" {
-    run_hook "cd $CTR12 && git push origin ctr-12-add-foo" /home/nishikawa on_open
+    run_hook "cd $CTR12 && git push origin ctr-12-add-foo" "$HOME" on_open
     assert_deny
 }
 
@@ -248,7 +248,7 @@ assert_allow() {
 }
 
 @test "D8: 変数で分けた形(D=...; git -C \"\$D\" push ...)は止まる" {
-    run_hook "D=$CTR12; git -C \"\$D\" push origin ctr-12-add-foo" /home/nishikawa on_open
+    run_hook "D=$CTR12; git -C \"\$D\" push origin ctr-12-add-foo" "$HOME" on_open
     assert_deny
 }
 
@@ -355,12 +355,12 @@ assert_allow() {
 }
 
 @test "D28: git -C <本陣> push origin ctr-7-selfpush は止まる" {
-    run_hook "git -C $FX/self push origin ctr-7-selfpush" /home/nishikawa on_open
+    run_hook "git -C $FX/self push origin ctr-7-selfpush" "$HOME" on_open
     assert_deny
 }
 
 @test "D29: シンボリックリンク(ctr-99 -> 本陣)を -C で指す形も止まる" {
-    run_hook "git -C $WT/prodrepo/ctr-99 push origin ctr-99-x" /home/nishikawa on_open
+    run_hook "git -C $WT/prodrepo/ctr-99 push origin ctr-99-x" "$HOME" on_open
     assert_deny
 }
 

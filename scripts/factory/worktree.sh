@@ -6,7 +6,7 @@
 #   worktree.sh remove <project_id> <issue番号> [--merged-pr-head <40字の sha>]
 #   worktree.sh retire <project_id> <issue番号>
 #
-# 作業場所: <worktree の根>/<repo>/ctr-<issue番号>   (既定の根 /home/nishikawa/worktrees。<repo> は登録簿の path の末尾の名)
+# 作業場所: <worktree の根>/<repo>/ctr-<issue番号>   (既定の根 ~/worktrees。<repo> は登録簿の path の末尾の名)
 # ブランチ: ctr-<issue番号>-<短い名>                 (default_branch の手元の先頭から切る)
 #
 # create:
@@ -51,7 +51,7 @@
 #
 # 差し替え(試験用。既定は本番の値。呼び手が変えられる=境界ではなく、試験のための手):
 #   SHOGUN_FACTORY_REGISTRY       登録簿の路。未設定なら <陣の根>/config/projects.yaml
-#   SHOGUN_FACTORY_WORKTREE_ROOT  worktree の根。未設定なら /home/nishikawa/worktrees
+#   SHOGUN_FACTORY_WORKTREE_ROOT  worktree の根。未設定なら ~/worktrees
 #
 # 終了コード: 0=成功 / 1=止めた(理由は標準エラーの 'worktree.sh: ERROR: …') / 2=使い方の誤り
 #             / 3=remove で worktree は外したがブランチを git が消さなかった(残っておる。理由を出す)

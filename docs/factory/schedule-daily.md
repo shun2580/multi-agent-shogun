@@ -93,7 +93,7 @@ bash scripts/factory/schedule-daily --resume   # 止めの印を戻す(終わっ
 
 ```
 プログラム: wsl.exe
-引数:       -d Ubuntu -u nishikawa -- bash -lc "cd ~/projects/multi-agent-shogun && bash scripts/factory/schedule-daily --tick"
+引数:       -d Ubuntu -u <あなたの利用者名> -- bash -lc "cd ~/projects/multi-agent-shogun && bash scripts/factory/schedule-daily --tick"
 ```
 
 `--tick` は印を共有するゆえ、待ち手と重なっても 1 日 1 度しか読み手を走らせぬ。WSL が落ちておっても起こして 1 度走る。

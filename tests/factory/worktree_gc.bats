@@ -3,7 +3,7 @@
 #
 # 縛り:
 #   - 使い捨ての repo・登録簿・worktree の根・試験用の根(settings.yaml・dashboard.md・logs/)は、すべて repo の中の追われぬ所
-#     .work/ の下に試験の中で作る。本物の /home/nishikawa/worktrees・製品の clone・本物の config/ には触れぬ
+#     .work/ の下に試験の中で作る。本物の ~/worktrees・製品の clone・本物の config/ には触れぬ
 #   - GitHub へ繋がぬ(gh-factory の代わりに偽の gh を WORKTREE_GC_GH で渡す。本物の発行・sudo は走らぬ)
 #   - 利用者の ~/.gitconfig に触れぬ(HOME・GIT_CONFIG_GLOBAL を試験の箱に隔てる)
 #
