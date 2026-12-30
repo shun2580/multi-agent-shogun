@@ -226,6 +226,7 @@ scripts/seo_qc.sh
 !tests/windows/install.tests.ps1
 !scripts/windows/mkrootfs.sh
 !scripts/wsl_cleanup.sh
+!scripts/fleet_check.sh
 !tests/windows/
 !tests/windows/harness.ps1
 !tests/windows/compat.ps1
