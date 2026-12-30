@@ -65,6 +65,29 @@ start_schedule_guard_if_missing() {
     echo "[$(date)] [START] schedule-guard を起動した。"
 }
 
+# cmd_554: scripts/github_bell_listener.sh waits for the signals GitHub sends through ntfy. While its flag is off
+# or its topic is empty it only waits, so it is started whatever they say. Same shape as above (the loop holds a
+# flock; pgrep avoids trying twice).
+start_github_bell_if_missing() {
+    local script_dir="$1"
+    local log_file="${2:-$script_dir/logs/github_bell.out}"
+
+    if [ ! -f "$script_dir/scripts/github_bell_listener.sh" ]; then
+        echo "[$(date)] [SKIP] scripts/github_bell_listener.sh が無い。起動せず。"
+        return 0
+    fi
+
+    if pgrep -f "^bash $script_dir/scripts/github_bell_listener\.sh( |\$)" >/dev/null 2>&1; then
+        echo "[$(date)] [OK] github_bell_listener は稼働中。二重起動せず。"
+        return 0
+    fi
+
+    mkdir -p "$(dirname "$log_file")"
+    nohup setsid bash "$script_dir/scripts/github_bell_listener.sh" < /dev/null >> "$log_file" 2>&1 9>&- &
+    disown
+    echo "[$(date)] [START] github_bell_listener を起動した。"
+}
+
 # cmd_113 Part1-B可視化バグ修正: watcher_supervisor.shはpreflight_check.sh実行と
 # 全エージェント分のwatcher起動ループを実行するため、起動直後の単発pgrepでは
 # 対象プロセスのPIDをまだ検出できずdashboard.mdに「未起動」と誤表示される

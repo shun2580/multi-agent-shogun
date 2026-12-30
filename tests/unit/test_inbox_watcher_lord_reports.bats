@@ -762,3 +762,73 @@ G3EOF
     [[ "$output" == *'wk_gate "lord_reports"'* ]]
     [[ "$output" == *'wk_send_keys'* ]]
 }
+
+# ═══════════════════════════════════════════════════════════════
+# H. cmd_554: owner_events の oe_ の id で将軍を起こす(見張り役は変えず、本物の lord_reports.sh を通す)
+#    LR_REAL=1 で見張り役は $KG_WORK/scripts/lord_reports.sh pending を呼ぶ。owner_events.py は隣の偽物(oe.txt を出す)
+# ═══════════════════════════════════════════════════════════════
+use_real_lr_with_fake_oe() {
+    cp "$SCRIPT_DIR/scripts/lord_reports.sh" "$WORK/scripts/lord_reports.sh"
+    cat > "$WORK/scripts/owner_events.py" <<'PY'
+import os, sys
+d = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+path = os.path.join(d, "oe.txt")
+if os.path.exists(os.path.join(d, "oe.fail")):
+    sys.exit(1)
+if sys.argv[1] == "pending":
+    sys.stdout.write(open(path).read())
+elif sys.argv[1] == "told":
+    rows = [x for x in open(path).read().splitlines(True) if x.split("\t")[0] not in sys.argv[2:]]
+    open(path, "w").write("".join(rows))
+PY
+    : > "$WORK/oe.txt"
+}
+oe_add() { printf '%s\t%s\n' "$1" "$((BASE + $2))" >> "$WORK/oe.txt"; }
+
+@test "T-LR-H1: oe_ の id が増えると合図が 1 回。同じ id では打ち直さず、told で消えると状態も消え、新しい id で再び 1 回" {
+    use_real_lr_with_fake_oe
+    set_lr true false
+    start_pane idle
+    lr_ticks "0" LR_REAL=1
+    [ "$(keys_total)" -eq 0 ]
+    oe_add oe_20261230_120000_00aa 0
+    lr_ticks "60 120" LR_REAL=1
+    [ "$(keys_enter)" -eq 1 ]
+    grep -q 'lord_reports を確認' "$WORK/recv.log"
+    [ "$(state_count lr_woke_oe_20261230_120000_00aa=)" -eq 1 ]
+    env -u LORD_REPORTS_FILE bash "$WORK/scripts/lord_reports.sh" told oe_20261230_120000_00aa
+    lr_ticks "180" LR_REAL=1
+    [ "$(state_count lr_woke_oe_)" -eq 0 ]
+    [ "$(keys_enter)" -eq 1 ]
+    oe_add oe_20261230_130000_00bb 200
+    lr_ticks "240" LR_REAL=1
+    [ "$(keys_enter)" -eq 2 ]
+}
+
+@test "T-LR-H3: owner_events が 1 周期だけ失敗して戻っても、合図は 1 回・30 分の知らせも 1 回のまま" {
+    use_real_lr_with_fake_oe
+    set_lr true true 30
+    start_pane idle
+    oe_add oe_20261230_120000_00aa 0
+    lr_ticks "0 1800" LR_REAL=1
+    [ "$(keys_enter)" -eq 1 ]
+    [ "$(notify_count)" -eq 1 ]
+    touch "$WORK/oe.fail"
+    lr_ticks "1860" LR_REAL=1
+    mv "$WORK/oe.fail" "$WORK/oe.fail.off"
+    lr_ticks "1920 3720" LR_REAL=1
+    [ "$(keys_enter)" -eq 1 ]
+    [ "$(notify_count)" -eq 1 ]
+}
+
+@test "T-LR-H2: oe_ の件が読まれず残ると、30 分の殿への知らせの件数に入る" {
+    use_real_lr_with_fake_oe
+    set_lr false true 30
+    start_pane idle
+    oe_add oe_20261230_120000_00aa 0
+    lr_ticks "1799" LR_REAL=1
+    [ "$(notify_count)" -eq 0 ]
+    lr_ticks "1800" LR_REAL=1
+    [ "$(notify_count)" -eq 1 ]
+    grep -q '報告が30分読まれていません(1件)' "$WORK/notify.out"
+}

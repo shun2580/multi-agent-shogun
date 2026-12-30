@@ -111,6 +111,15 @@
 #                            SCHEDULE_DAILY_TIME, on the first tick; it has its own flag (features.tmp_clean
 #                            off|observe|on, off = it exits 0 at once), its own lock and time limit, and writes one
 #                            line a day to logs/tmp_clean/runs.tsv. Its failure is only logged. Stamp: tmp_clean_date.
+#   SCHEDULE_DAILY_OWNER_EVENTS  python script that reads GitHub for what the owner did (cmd_554; default
+#                            scripts/owner_events.py, run with python3 -I as `sync --source=daily`), so that a signal
+#                            that was lost is picked up. Called once a day, after SCHEDULE_DAILY_TIME, on the first
+#                            tick, in the background (it may wait for the gap between two reads). It has its own flag
+#                            (features.github_bell, off = it exits 0 at once) and its own lock. Its failure is only
+#                            logged. Stamp: owner_events_date in the state directory.
+#   SCHEDULE_DAILY_GITHUB_BELL_LIB  file that defines start_github_bell_if_missing (default lib/watcher_lifecycle.sh),
+#                            called just before that sync, so that a receiver of the GitHub signals that has died is
+#                            back within a day.
 #   SCHEDULE_DAILY_DARK_WATCH  command that does the daily look at the automatic merges of a product (default
 #                            scripts/factory/dark-sample). Called after the reader of that product, so once a day after
 #                            the product's own scheduled run, and only when features.dark_watch of the settings is on
@@ -193,6 +202,8 @@ STORN="${SCHEDULE_DAILY_STORAGE_NOTICE:-$(real scripts/storage_notice.sh)}"
 TMPCLEAN="${SCHEDULE_DAILY_TMP_CLEAN:-$(real scripts/tmp_clean.py)}"
 CAVW="${SCHEDULE_DAILY_CAVEAT_WATCH:-$(real scripts/caveat_watch.py)}"
 SEATL="${SCHEDULE_DAILY_SEAT_LOAD:-$(real scripts/seat_load.py)}"
+OWNEV="${SCHEDULE_DAILY_OWNER_EVENTS:-$(real scripts/owner_events.py)}"
+BELLLIB="${SCHEDULE_DAILY_GITHUB_BELL_LIB:-$(real lib/watcher_lifecycle.sh)}"
 DARKW="${SCHEDULE_DAILY_DARK_WATCH:-$(real scripts/factory/dark-sample)}"
 ADVW="${SCHEDULE_DAILY_ADVISORY_WATCH:-$(real scripts/factory/advisory-watch)}"
 SETTINGS="${SCHEDULE_DAILY_SETTINGS:-$ROOT/config/settings.yaml}"
@@ -671,6 +682,30 @@ seat_load_daily() {
     return 0
 }
 
+# cmd_554: the daily read of what the owner did on GitHub. Not waited for: it can wait some minutes for the gap
+# between two reads, and neither the reader nor the heartbeat of this loop may wait for it.
+owner_events_daily() {
+    local today="$1" hm="$2"
+    [ "$hm" -ge "$TARGET" ] || return 0
+    [ "$(cat "$STATE/owner_events_date" 2>/dev/null || true)" = "$today" ] && return 0
+    [ -f "$OWNEV" ] || return 0
+    printf '%s\n' "$today" > "$STATE/owner_events_date"
+    if [ -f "$BELLLIB" ]; then
+        # shellcheck disable=SC1090
+        ( source "$BELLLIB" && start_github_bell_if_missing "$ROOT" ) 3>&- 8>&- 9>&- < /dev/null >> "$LOG" 2>&1 \
+            || log "github-bell start failed"
+    fi
+    (
+        # A reader that is cut off leaves its mark behind and nobody reads it: call again after a cut.
+        for _ in 1 2 3 4; do
+            rc=0
+            timeout -k 30 900 python3 -I "$OWNEV" sync --source=daily >> "$LOG" 2>&1 || rc=$?
+            log "owner-events sync finished rc=$rc"
+            case "$rc" in 124 | 137) ;; *) break ;; esac
+        done
+    ) 3>&- 8>&- 9>&- < /dev/null &
+}
+
 tick() {
     local today hm line pid at lines=()
     today="$(now_date)"
@@ -690,6 +725,7 @@ tick() {
     tmp_clean_daily "$today" "$hm"
     caveat_watch_daily "$today" "$hm"
     seat_load_daily "$today" "$hm"
+    owner_events_daily "$today" "$hm"
     mapfile -t lines < <(product_lines)
     for line in "${lines[@]}"; do
         pid="${line%% *}"; at="${line#* }"

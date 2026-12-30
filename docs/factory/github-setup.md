@@ -94,7 +94,7 @@
 | installation ID | 188189253 |
 | 導入先 | peak-sim のみ |
 | 権限 | Contents・Issues・Pull requests が Read & write、Metadata が read のみ、Commit statuses は No access(作成の時は Read & write。L6 で外す=`docs/factory/setup-reviewer.md` の「8. L6」) |
-| Webhook | 無し |
+| Webhook | 1 つ(呼び鈴・cmd_554。出来事 5 つ・宛先は秘密の値・権限は増えない)。2026-12-30 に設定した(下の「作った後に足す Webhook」) |
 | 入れられる先 | Only on this account |
 | 秘密鍵 | 1 本。指紋(公開の指紋)`SHA256:iQLC6S6/LcC78tgrFVzImPX/AnjqbQIvg/yLzJq9/uw=` |
 
@@ -103,7 +103,7 @@
 1. 右上のプロフィール画像 → Settings → 左の Developer settings → GitHub Apps → 「New GitHub App」〔S1〕。個人アカウントの App は Settings から入る〔S1〕
 2. 「GitHub App name」に名前を入れる。34 字まで、GitHub 全体で重ならぬ名〔S1〕。名は `shun2580-factory-bot` に決めた(家老の裁き・2026-12-02。理由: 持ち主と用途が分かり、公開の PR に出ても内輪の呼び名を含まぬ)。重なりで拒まれたら別の名を殿に確かめる
 3. 「Homepage URL」に完全な URL を入れる〔S1〕。必須かの明記は公式に無い(未確認)。値は `https://github.com/shun2580/peak-sim` に決めた(家老の裁き・2026-12-02。理由: App を入れる唯一の製品で、公開の URL)
-4. **Webhook**: 「Active」のチェックを外す〔S1〕。Active を外せば Webhook URL は要らぬ(Active の時だけ URL を入れる、という書き方)〔S1〕
+4. **Webhook**: 「Active」のチェックを外す〔S1〕。Active を外せば Webhook URL は要らぬ(Active の時だけ URL を入れる、という書き方)〔S1〕。今の形では作った後に Webhook を 1 つ足す(下の「作った後に足す Webhook」)
 5. **Permissions**(Repository permissions のみ。各項目のプルダウンで Read-only / Read & write / No access を選ぶ〔S1〕)。「必要な最小限だけ選べ」と公式にある〔S2〕:
 
    | 権限(画面の項目名) | 設定 | 理由(設計書) |
@@ -124,6 +124,17 @@
 7. 「Create GitHub App」を押す〔S1〕
 8. 権限は後から変えられる。**権限を足した時は、インストールした側(殿)が承認するまで効かず、承認前は古い権限のまま**。権限を外した時は直ちに効く〔S2〕〔S8〕
 
+### 作った後に足す Webhook(呼び鈴・cmd_554)
+
+GitHub の変化を陣が自分で気づくための合図で、書き手用の App(`shun2580-factory-bot`)の Webhook 1 つで導入先の全部を賄う。審の App には置かない。仕組みは `docs/factory-design.md` の「GitHub の呼び鈴」。2026-12-30 に設定した。実の出来事の合図が陣に届く事は、まだ見ていない。
+
+1. 端末で `bash scripts/github_bell_setup.sh` を打ち(tmux の外の端末。もう一度見る時は `--show`)、画面に出た URL を控えずにそのまま貼る。URL は秘密の値で、記録・チャット・git に残さない
+2. App の Edit の頁の **Webhook**: 「Active」にチェック・**Webhook URL** に URL・**Webhook secret** は空(受け手は本文を読まず、署名も確かめられない)・**Enable SSL verification** のまま
+3. **Permissions & events** の **Subscribe to events** で 5 つ: **Issues**・**Issue comment**・**Pull request**・**Pull request review**・**Pull request review comment**。権限は増やさない(Issues と Pull requests の今の権限で足りる)
+4. 止める時は「Active」のチェックを外して保存する
+
+出典(2026-12-30 に読んだ。画面の字は開いて確かめていない): 出来事と要る権限・本文の上限 https://docs.github.com/en/webhooks/webhook-events-and-payloads ・App の登録の欄 https://docs.github.com/en/apps/creating-github-apps/registering-a-github-app/registering-a-github-app
+
 ## §2. peak-sim だけに入れる・ID を控える
 
 ### インストール
@@ -140,7 +151,7 @@
 
 ### installation の id
 
-- 公式は「If you are responding to a webhook event, the webhook payload will include the installation ID.」(Webhook は切るので使えぬ)と「You can also use the REST API to find the ID for an installation of your app.」と書く〔S4〕
+- 公式は「If you are responding to a webhook event, the webhook payload will include the installation ID.」(この App の Webhook は外の宛先へ送る呼び鈴で、陣は本文を読まぬので使えぬ)と「You can also use the REST API to find the ID for an installation of your app.」と書く〔S4〕
 - REST: `GET /repos/{owner}/{repo}/installation`(その repo の installation を返す)、`GET /app/installations`(App の installation の一覧。各要素の `id`)。どちらも **JWT** で呼ぶ〔S4〕〔S9〕。JWT の作り方は〔S11〕
 - 設定の頁の URL の末尾に installation の id が出る、という記述は公式に**無い**〔S6〕。インストール後に「Settings → Applications → Installed GitHub Apps → Configure」で開いた頁の URL を見て、末尾に数字が出るかを殿が見るのが最も手早いが、これは公式の裏付けが無い(未確認)
 - 数字が URL に出ぬ時: JWT を作って上の REST で取る。JWT は秘密鍵で署名するため、陣はこれをせぬ(鍵に触れぬ縛り)。殿の手で、または将軍が手順書を別に用意する(未決)

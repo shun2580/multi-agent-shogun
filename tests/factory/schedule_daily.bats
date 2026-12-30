@@ -1287,3 +1287,123 @@ EOF2
     [ ! -e "$SCHEDULE_DAILY_STATE/seat_load_date" ]
     [ "$(runs)" = 1 ]
 }
+
+# ---- cmd_554: the daily read of what the owner did on GitHub -------------------------------------
+owner_fake() {
+    cat > "$BASE/owner.py" <<EOF2
+import sys, time
+open("$BASE/ownerruns", "a").write(" ".join(sys.argv[1:]) + "\\n")
+try:
+    time.sleep(float(open("$BASE/owner_sleep").read()))
+except FileNotFoundError:
+    pass
+try:
+    sys.exit(int(open("$BASE/owner_rc").read()))
+except FileNotFoundError:
+    pass
+EOF2
+    export SCHEDULE_DAILY_OWNER_EVENTS="$BASE/owner.py"
+}
+owner_logged() { # wait for the background run to leave its line
+    local i
+    for i in $(seq 1 100); do grep -q "owner-events sync finished rc=$1" "$SCHEDULE_DAILY_STATE/schedule_daily.log" 2>/dev/null && return 0; sleep 0.1; done
+    return 1
+}
+
+@test "cmd_554: owner_events is asked for its daily sync once a day, at or after the set time" {
+    owner_fake
+    SCHEDULE_DAILY_NOW="2026-12-30 07:29" "$TOOL" --tick
+    [ ! -e "$SCHEDULE_DAILY_STATE/owner_events_date" ]
+    SCHEDULE_DAILY_NOW="2026-12-30 07:30" "$TOOL" --tick
+    owner_logged 0
+    SCHEDULE_DAILY_NOW="2026-12-30 09:00" "$TOOL" --tick
+    sleep 0.5
+    [ "$(cat "$BASE/ownerruns")" = "sync --source=daily" ]
+    SCHEDULE_DAILY_NOW="2026-12-31 09:00" "$TOOL" --tick
+    local i
+    for i in $(seq 1 100); do [ "$(wc -l < "$BASE/ownerruns")" -eq 2 ] && break; sleep 0.1; done
+    [ "$(wc -l < "$BASE/ownerruns")" -eq 2 ]
+}
+
+@test "cmd_554: a failing owner_events is only logged: the reader still runs and no notice is sent" {
+    owner_fake
+    echo 1 > "$BASE/owner_rc"
+    SCHEDULE_DAILY_NOW="2026-12-30 07:30" "$TOOL" --tick
+    owner_logged 1
+    [ "$(runs)" = 1 ]
+    [ "$(notices)" = 0 ]
+}
+
+cut_owner() { # <exit code of each run, the last one repeats>
+    printf '%s\n' "$@" > "$BASE/owner_rcs"
+    cat > "$BASE/owner.py" <<EOF2
+import sys
+open("$BASE/ownerruns", "a").write(" ".join(sys.argv[1:]) + "\\n")
+rcs = open("$BASE/owner_rcs").read().split()
+n = sum(1 for _ in open("$BASE/ownerruns"))
+sys.exit(int(rcs[min(n, len(rcs)) - 1]))
+EOF2
+    export SCHEDULE_DAILY_OWNER_EVENTS="$BASE/owner.py"
+}
+
+@test "cmd_554: a daily sync cut off by the time limit is called again, and stops when a run finishes" {
+    local cut day=30
+    mkdir -p "$SCHEDULE_DAILY_STATE"
+    for cut in 124 137; do
+        : > "$BASE/ownerruns"
+        : > "$SCHEDULE_DAILY_STATE/schedule_daily.log"
+        cut_owner "$cut" 0
+        SCHEDULE_DAILY_NOW="2026-12-$((day++)) 07:30" "$TOOL" --tick
+        owner_logged 0
+        sleep 0.5
+        [ "$(wc -l < "$BASE/ownerruns")" -eq 2 ]
+    done
+}
+
+@test "cmd_554: a daily sync that is cut off every time is called four times and no more" {
+    cut_owner 124
+    SCHEDULE_DAILY_NOW="2026-12-30 07:30" "$TOOL" --tick
+    local i
+    for i in $(seq 1 100); do [ "$(wc -l < "$BASE/ownerruns" 2>/dev/null || echo 0)" -ge 4 ] && break; sleep 0.1; done
+    sleep 0.5
+    [ "$(wc -l < "$BASE/ownerruns")" -eq 4 ]
+}
+
+@test "cmd_554: a daily sync that fails for another reason is not called again" {
+    cut_owner 1 0
+    SCHEDULE_DAILY_NOW="2026-12-30 07:30" "$TOOL" --tick
+    owner_logged 1
+    sleep 0.5
+    [ "$(wc -l < "$BASE/ownerruns")" -eq 1 ]
+}
+
+@test "cmd_554: a slow owner_events does not make the tick or the reader wait" {
+    owner_fake
+    echo 5 > "$BASE/owner_sleep"
+    local t0=$SECONDS
+    SCHEDULE_DAILY_NOW="2026-12-30 07:30" "$TOOL" --tick
+    [ $((SECONDS - t0)) -lt 4 ]
+    [ "$(runs)" = 1 ]
+    owner_logged 0
+}
+
+@test "cmd_554: an owner_events that does not exist is skipped without a stamp" {
+    export SCHEDULE_DAILY_OWNER_EVENTS="$BASE/no-such-owner-events"
+    SCHEDULE_DAILY_NOW="2026-12-30 07:30" "$TOOL" --tick
+    [ ! -e "$SCHEDULE_DAILY_STATE/owner_events_date" ]
+    [ "$(runs)" = 1 ]
+}
+
+@test "cmd_554: the receiver of the signals is asked to be there just before the daily sync, once a day; its failure does not stop it" {
+    owner_fake
+    cat > "$BASE/belllib.sh" <<EOF2
+start_github_bell_if_missing() { echo "bell \$1 before=\$([ -e "$BASE/ownerruns" ] && echo no || echo yes)" >> "$BASE/bellruns"; return 1; }
+EOF2
+    export SCHEDULE_DAILY_GITHUB_BELL_LIB="$BASE/belllib.sh"
+    SCHEDULE_DAILY_NOW="2026-12-30 07:30" "$TOOL" --tick
+    owner_logged 0
+    SCHEDULE_DAILY_NOW="2026-12-30 09:00" "$TOOL" --tick
+    [ "$(cat "$BASE/bellruns")" = "bell $REPO before=yes" ]
+    grep -q 'github-bell start failed' "$SCHEDULE_DAILY_STATE/schedule_daily.log"
+    [ "$(runs)" = 1 ]
+}

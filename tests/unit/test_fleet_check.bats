@@ -123,7 +123,7 @@ one_ng() { # the run failed with exactly one NG line, and it is this item
     run_check
     [ "$status" -eq 0 ] || { echo "$output"; return 1; }
     last_is "fleet=ok ng=0"
-    [ "${#lines[@]}" -eq 28 ] || { echo "${#lines[@]}"; echo "$output"; return 1; }
+    [ "${#lines[@]}" -eq 29 ] || { echo "${#lines[@]}"; echo "$output"; return 1; }
     has "OK watcher.version: 10 席とも head=abc1234"
     has "OK docker: 答える(版=29.0.0)"
     has "OK ntfy_listener: 動いている(pid=201)"
@@ -320,4 +320,39 @@ one_ng() { # the run failed with exactly one NG line, and it is this item
     local re='Esc to cancel|Do you want to |\(y/n\)|\[Y/n\]|\[y/N\]|Press Enter to|Enter to confirm|Not logged in|esc to |ctrl\+c to |…[[:space:]]*\(|\.\.\.[[:space:]]*\(|Compacting conversation'
     run grep -ciE "$re" <<< "$output"
     [ "$output" = "0" ]
+}
+
+# ── cmd_554: github_bell の 1 項 ──
+
+bell_flag() { # <the value written after github_bell:>
+    mkdir -p "$FLEET_ROOT/config"
+    printf 'features:\n  github_bell: %s\n' "$1" > "$FLEET_ROOT/config/settings.yaml"
+}
+
+@test "github_bell: no settings, off, or an unknown value is OK off (nothing is asked to run)" {
+    run_check
+    has "OK github_bell: off"
+    local v
+    for v in off yes '"off"' ''; do
+        bell_flag "$v"
+        run_check
+        has "OK github_bell: off"
+        [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+    done
+}
+
+@test "github_bell: on with the receiver running is OK" {
+    bell_flag 'on   # the flag'
+    echo "206 10 bash $FLEET_ROOT/scripts/github_bell_listener.sh" >> "$FAKE/procs"
+    run_check
+    [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+    has "OK github_bell: 動いている(pid=206)"
+}
+
+@test "github_bell: on with no receiver is NG with the line that starts it" {
+    bell_flag on
+    run_check
+    one_ng github_bell
+    has "動いていない"
+    has "start_github_bell_if_missing"
 }

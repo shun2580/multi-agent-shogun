@@ -1040,6 +1040,12 @@ NINJA_EOF
         fi
     fi
 
+    # cmd_554: GitHub の変化の合図を待つ受け手(常駐・冪等・待たない)。起こせなくても出陣は続ける
+    if [ -x "$SCRIPT_DIR/scripts/github_bell_listener.sh" ]; then
+        _github_bell_line=$(start_github_bell_if_missing "$SCRIPT_DIR" "$SCRIPT_DIR/logs/github_bell.out") || true
+        echo "  $_github_bell_line"
+    fi
+
     # dashboard.mdへ常設表示（サイレント死の再発を次回セッション開始で必ず目に入るようにする）
     # cmd_116 S-2修正: wait_for_process_pid()のタイムアウトを「未起動」という確定断定に
     # フォールバックしていたのが虚偽表示の根本原因だった(pgrep -f はパターン照合方式のため

@@ -120,16 +120,32 @@
 #   - 殿の文が読めぬ時は閉じぬ。判じや塊の失敗は pending の stdout と終了コードを変えぬ。
 #   - 様式は append の中だけで検める(hook・番兵は置かぬ。cmd_274 の原文の禁止は守る)。既に台帳に在る件は書き換えぬ。
 #
+# 殿の GitHub の動き(cmd_554・oe_ の id。台帳は scripts/owner_events.py が持つ)を、同じ口に混ぜる:
+#   pending = 上の行の後に oe_ の行 / unread = 末尾に別の塊 / told = oe_ の id は owner_events.py へ回す(lr_ と混ざってよい)。
+#   見張り役は pending を呼ぶだけでよい(見張り役は変えない・起こし直しも要らない)。
+#   台帳の lr_ の出力と終了コードは、owner_events.py がどうなっても変わらない。open・台帳・dashboard の🚨の数には入らない。
+#   owner_events.py が無い時は何も足さない。在るのに落ちる・3 秒で返らない・形に合わない字を出す時は:
+#     pending = 前に成功した時の oe_ の行をそのまま出す(写し logs/owner_events/pending.last。写しが無ければ足さない。
+#               1 周期だけ消えると、見張り役が同じ件の合図と知らせをもう 1 度出すため)
+#     unread  = 末尾に「GitHub の側の件を読めない」の 1 行(黙ると 0 件と読むため)
+#     told    = oe_ の id は「無い id」で終了 1
+#
 # 環境変数:
 #   LORD_REPORTS_FILE  台帳の場所(既定: <このスクリプトの親>/queue/lord_reports.yaml)。試験で差し替える。
 #                      殿の文と dashboard もこの場所から辿る。
+#   LORD_REPORTS_OWNER_EVENTS  owner_events.py の場所(空なら呼ばない)。既定は <このスクリプトの隣>/owner_events.py。
+#                      名指しが無く、LORD_REPORTS_FILE が外から渡されて OWNER_EVENTS_LEDGER が渡されていない
+#                      (台帳だけ差し替えた試験・写し)時は呼ばない。
 #
 # 終了コード: 0 成功 / 1 無い id・打てぬ id・本文が殿への字の様式に外れた(append) / 2 使い方の誤り / 3 台帳が壊れている / 4 python3 か yaml が無い
 
 set -u
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+export LORD_REPORTS_FILE_GIVEN="${LORD_REPORTS_FILE:+1}"
 export LORD_REPORTS_FILE="${LORD_REPORTS_FILE:-$SCRIPT_DIR/../queue/lord_reports.yaml}"
+
+export LORD_REPORTS_SCRIPT_DIR="$SCRIPT_DIR"
 
 command -v python3 >/dev/null 2>&1 || { echo "lord_reports.sh: python3 が無い" >&2; exit 4; }
 
@@ -140,6 +156,8 @@ import glob
 import os
 import random
 import re
+import signal
+import subprocess
 import sys
 import tempfile
 
@@ -555,6 +573,127 @@ def maintain():
         sys.stderr.write("lord_reports.sh: 閉じの判じに失敗(閉じておらぬ): %s\n" % one_line(e)[:200])
     update_dashboard()
     return warnings
+
+
+# ---------------------------------------------------------------- 殿の GitHub の動き(cmd_554)
+
+OE_TIMEOUT = 3  # 秒。pending は見張り役が周期ごとに呼ぶ道ゆえ、待たない
+OE_ID_RE = re.compile(r"(?<![A-Za-z0-9_])oe_[0-9]{8}_[0-9]{6}_[0-9a-f]{4}(?![A-Za-z0-9_])")
+OE_PENDING_RE = re.compile(rb"oe_[0-9]{8}_[0-9]{6}_[0-9a-f]{4}\t[0-9]{1,12}")
+CONTROL_RE = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
+OE_HEAD = "── 殿の動き(oe_・読み元で確かめた物。扱ったら told <id> で閉じる) ──"
+OE_UNREADABLE = "⚠ GitHub の側の件を読めない(owner_events.py unread の失敗)"
+
+
+def owner_events_tool():
+    named = os.environ.get("LORD_REPORTS_OWNER_EVENTS")
+    if named is not None:
+        return named
+    # 台帳だけを差し替えた呼び(試験・写し)からは、本物の owner_events の台帳を読みも書きもしない
+    if os.environ.get("LORD_REPORTS_FILE_GIVEN") and not os.environ.get("OWNER_EVENTS_LEDGER"):
+        return ""
+    here = os.environ.get("LORD_REPORTS_SCRIPT_DIR", "")
+    return os.path.join(here, "owner_events.py") if here else ""
+
+
+def owner_events_present():
+    tool = owner_events_tool()
+    return bool(tool) and os.path.isfile(tool)
+
+
+def owner_events(*args):
+    """owner_events.py を 1 回呼ぶ。戻り値 (終了コード, stdout の bytes)。無い・起こせない・時間切れは (None, b"")。
+    stderr は捨てる(この script の出力を変えない)。時間切れは process の組ごと止める。"""
+    try:
+        if not owner_events_present():
+            return None, b""
+        p = subprocess.Popen([sys.executable, "-I", owner_events_tool(), *args], stdin=subprocess.DEVNULL,
+                             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, start_new_session=True)
+        try:
+            out = p.communicate(timeout=OE_TIMEOUT)[0]
+        except BaseException as e:
+            try:
+                os.killpg(p.pid, signal.SIGKILL)
+            except OSError:
+                pass
+            p.stdout.close()  # 組を抜けた子が pipe を握っていても待たない
+            p.wait()
+            if not isinstance(e, Exception):
+                raise
+            return None, b""
+        return p.returncode, out
+    except Exception:
+        return None, b""
+
+
+def pending_last_path():
+    return os.path.join(repo_root(), "logs", "owner_events", "pending.last")
+
+
+def read_pending_last():
+    try:
+        with open(pending_last_path(), "rb") as f:
+            return [x.decode("ascii") for x in f.read().split(b"\n") if OE_PENDING_RE.fullmatch(x)]
+    except OSError:
+        return []
+
+
+def write_pending_last(lines):
+    """成功のたびに写しを置き換える(中身が変わる時だけ)。書けなくても pending は続ける。"""
+    path = pending_last_path()
+    if lines == read_pending_last():
+        return
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        fd, tmp = tempfile.mkstemp(prefix=".pending.", suffix=".tmp", dir=os.path.dirname(path))
+        with os.fdopen(fd, "w", encoding="ascii") as f:
+            f.write("".join(x + "\n" for x in lines))
+        os.replace(tmp, path)
+    except OSError as e:
+        sys.stderr.write("lord_reports.sh: oe_ の写しを書けない: %s\n" % one_line(e)[:200])
+
+
+def owner_pending_lines():
+    if not owner_events_present():
+        return []
+    rc, out = owner_events("pending")
+    rows = [x for x in out.split(b"\n") if x]
+    if rc != 0 or not all(OE_PENDING_RE.fullmatch(x) for x in rows):
+        return read_pending_last()
+    lines = [x.decode("ascii") for x in rows]
+    write_pending_last(lines)
+    return lines
+
+
+def owner_unread_block():
+    """unread の末尾に足す塊。owner_events.py が無い・0 件の時は ""。読めない時は 1 行。"""
+    if not owner_events_present():
+        return ""
+    rc, out = owner_events("unread")
+    if rc != 0:
+        return OE_UNREADABLE
+    try:
+        text = out.decode("utf-8")
+    except UnicodeDecodeError:
+        return OE_UNREADABLE
+    text = CONTROL_RE.sub(" ", text).strip("\n")
+    if not text.strip():
+        return ""
+    return OE_HEAD + "\n" + text if OE_ID_RE.search(text) else OE_UNREADABLE
+
+
+def owner_told(args):
+    """oe_ の id を owner_events.py で told にし、台帳の側で扱う引数(順はそのまま)を返す。
+    改められなかった oe_ の id は残すので、台帳の側が「無い id」として終了 1 にする。"""
+    rest, alive = [], True
+    for i in args:
+        if alive and OE_ID_RE.fullmatch(i):
+            rc = owner_events("told", i)[0]
+            if rc == 0:
+                continue
+            alive = rc is not None  # 呼べない・時間切れの後は、残りの件で待たない
+        rest.append(i)
+    return rest
 
 
 # ---------------------------------------------------------------- 引数
@@ -996,11 +1135,21 @@ def cmd_unread(args):
         out.append("\n".join(warnings))
     if out:
         sys.stdout.write("\n\n".join(out) + "\n")
+    sys.stdout.flush()
+    block = owner_unread_block()
+    if block:
+        try:
+            sys.stdout.write(("\n" if out else "") + block + "\n")
+        except UnicodeError as e:
+            sys.stderr.write("lord_reports.sh: 殿の GitHub の動きを出せない: %s\n" % one_line(e)[:200])
 
 
 def cmd_told(args):
     if not args:
         die(2, "told: <id> が要る")
+    args = owner_told(args)
+    if not args:
+        return
     with Locked():
         reports = load()
         by_id = {s(r.get("id")): r for r in reports}
@@ -1031,6 +1180,9 @@ def cmd_pending(args):
             sys.stderr.write("lord_reports.sh: created_at が読めぬ(epoch 0 とする): %s\n" % s(r.get("id")))
             e = 0
         sys.stdout.write("%s\t%d\n" % (s(r.get("id")), e))
+    sys.stdout.flush()
+    for line in owner_pending_lines():
+        sys.stdout.write(line + "\n")
 
 
 def cmd_open(args):

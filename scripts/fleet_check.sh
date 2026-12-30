@@ -268,6 +268,18 @@ fc_check_login() {
     esac
 }
 
+# cmd_554: the receiver of the GitHub signals. Only a plain 'on' of features.github_bell asks for it to be there.
+fc_check_github_bell() {
+    # The same reading as the receiver and owner_events.py: a plain `on`, a comment may follow.
+    awk '
+        /^features:/ { f = 1; next }
+        f && /^[^ #\t\r]/ { f = 0 }
+        f && /^[ \t]+github_bell:/ { v = $0; sub(/^[ \t]+github_bell:/, "", v); found = v }
+        END { exit(found ~ /^[ \t]+on([ \t]+#.*)?[ \t\r]*$/ ? 0 : 1) }
+    ' "$FC_ROOT/config/settings.yaml" 2>/dev/null || { fc_ok github_bell "off"; return; }
+    fc_check_daemon github_bell 'github_bell_listener\.sh' "$(fc_start_line start_github_bell_if_missing)"
+}
+
 fc_pass() {
     FC_LINES=()
     FC_NG=0
@@ -285,6 +297,7 @@ fc_pass() {
         "$(fc_start_line start_schedule_daily_if_missing)"
     fc_check_daemon schedule-guard 'factory/schedule-guard --loop' \
         "$(fc_start_line start_schedule_guard_if_missing)"
+    fc_check_github_bell
     fc_check_login
     fc_check_docker
 }

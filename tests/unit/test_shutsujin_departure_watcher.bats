@@ -194,3 +194,76 @@ run_start_supervisor_case() {
     [ "$status" -eq 2 ]
     [ "$output" = "unknown" ]
 }
+
+# ── cmd_554: github_bell の受け手の起こし方(start_github_bell_if_missing と出陣の呼び) ──
+
+# 偽の受け手: 境の A と同じく flock で 1 つだけ動く。起きた回を starts に残し、少しで自分から終わる
+fake_bell_camp() {
+    BELL="$BATS_TEST_TMPDIR/camp"
+    mkdir -p "$BELL/scripts" "$BELL/logs"
+    cat > "$BELL/scripts/github_bell_listener.sh" <<'FAKE'
+#!/usr/bin/env bash
+d="$(cd "$(dirname "$0")/.." && pwd)"
+exec 8>"$d/logs/bell.lock"
+flock -n 8 || exit 0
+echo start >> "$d/starts"
+sleep 4
+: > "$d/ended"
+FAKE
+}
+wait_bell_end() {
+    local i
+    for i in $(seq 1 100); do [ -e "$BELL/ended" ] && return 0; sleep 0.1; done
+    return 1
+}
+call_bell() { bash -c 'source "$1"; line=$(start_github_bell_if_missing "$2") || true; echo "$line"' _ "$LIFECYCLE_SCRIPT" "$BELL"; }
+
+@test "github_bell: 受け手の file が無ければ何も起こさず rc 0" {
+    mkdir -p "$BATS_TEST_TMPDIR/camp"
+    BELL="$BATS_TEST_TMPDIR/camp"
+    run call_bell
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"[SKIP]"* ]]
+    [ ! -e "$BELL/logs" ]
+}
+
+@test "github_bell: 2 度呼んでも 1 つしか起きない。呼び手は受け手の終わりを待たない" {
+    fake_bell_camp
+    local t0 took
+    t0=$(date +%s%N)
+    run call_bell
+    took=$((($(date +%s%N) - t0) / 1000000))
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"[START]"* ]]
+    echo "first call took ${took}ms"
+    [ "$took" -lt 2000 ]
+    run call_bell          # 間を空けない 2 度目(pgrep が見落としても受け手の flock が 1 つに止める)
+    [ "$status" -eq 0 ]
+    sleep 0.7
+    run call_bell          # 受け手が居る時の 3 度目
+    [[ "$output" == *"[OK]"* ]]
+    wait_bell_end
+    [ "$(grep -c start "$BELL/starts")" -eq 1 ]
+}
+
+@test "github_bell: 出陣は schedule-guard の後に呼び、起こしが失敗しても set -e の出陣は進む" {
+    local dep="$PROJECT_ROOT/shutsujin_departure.sh" guard bell block
+    guard=$(grep -n 'schedule-guard" --at-start' "$dep" | head -1 | cut -d: -f1)
+    bell=$(grep -n '_github_bell_line=$(start_github_bell_if_missing' "$dep" | head -1 | cut -d: -f1)
+    [ -n "$guard" ] && [ -n "$bell" ] && [ "$bell" -gt "$guard" ]
+    # 呼びは自分の if の塊(schedule-daily の if の外)に置く
+    [[ "$(sed -n "$((bell - 1))p" "$dep")" == '    if [ -x "$SCRIPT_DIR/scripts/github_bell_listener.sh" ]; then' ]]
+    block="$(sed -n "$((bell - 1)),$((bell + 2))p" "$dep")"
+    local camp="$BATS_TEST_TMPDIR/dep"
+    mkdir -p "$camp/scripts"
+    : > "$camp/scripts/github_bell_listener.sh"
+    chmod +x "$camp/scripts/github_bell_listener.sh"
+    run bash -c 'set -e; SCRIPT_DIR="$2"; start_github_bell_if_missing() { echo failed; return 1; }; eval "$1"; echo after' _ "$block" "$camp"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"failed"*"after"* ]]
+    run bash -c 'set -e; SCRIPT_DIR="$2"; eval "$1"; echo after' _ "$block" "$camp"   # 関数が無くても進む
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"after"* ]]
+    run bash -c 'set -e; SCRIPT_DIR=/nowhere; start_github_bell_if_missing() { echo called; }; eval "$1"; echo after' _ "$block"
+    [ "$output" = "after" ]
+}

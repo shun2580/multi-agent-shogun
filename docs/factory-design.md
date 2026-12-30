@@ -924,6 +924,51 @@ main(保護) ← ctr-<issue番号>-<短い名前>(契約1件に1本、マージ�
 - 併せて、SessionStart の字に compaction の時刻を 1 行足す(旗に依らぬ)。作り置きの要約で前の作業が後に見え、抜けたと誤って申告するのを止める
 - 効きの数え直し: 旗を on にした後、compaction 30 回ほどで同じ数え方で抜けを数え直し、改善の記録 `mandate/improvements/IMP-003.md` に足す。手順と弱さは `docs/factory/reread-guard.md`
 
+### GitHub の呼び鈴(殿の命 2026-12-30、cmd_554)
+
+目的: 殿が `approved` やコメントを付けた事を、知らせてもらわずに陣が気づく。**この節を書いた時、旗はまだ on にしていない(欄なし=off で何も動かない)。宛先と GitHub の Webhook の欄は 2026-12-30 に設定した。実の出来事の合図が陣に届く事は、まだ見ていない。**
+
+流れ(登録簿の `factory: true` の製品の全部が相手):
+
+1. GitHub: 書き手用の App の Webhook 1 つ(出来事 5 つ・権限は増えない。`docs/factory/github-setup.md`)
+2. ntfy.sh の呼び鈴専用の宛先(指示の宛先とは別の名・秘密の値。作るのは `scripts/github_bell_setup.sh`)
+3. 受け手 `scripts/github_bell_listener.sh`: 届いた物は合図だけに使い、中身を読まず記録しない。出陣が起こす(今の陣では家老が `lib/watcher_lifecycle.sh` の同じ関数を 1 度呼ぶ)
+4. 確かめ `scripts/owner_events.py`: `gh-factory` の GET で GitHub を読み、承認者のアカウントの操作だけ(type が User・App 経由でない物)の `approved` の付け外し・コメント・PR の承認と修正の依頼と承認の取り下げ・マージを、台帳 `queue/owner_events.yaml`(git で追わない)へ
+5. 将軍へ: `lord_reports.sh pending` に混ざり、見張り役の今の合図が打たれる(見張り役は変えない・起こし直しも出陣の打ち直しも要らない)
+6. 将軍: `lord_reports.sh unread` で読み、家老へ知らせて told(コメントは承認でも指示の代わりでもない)
+
+`request`・`sync` は「GitHub を読め」の合図である。GitHub の変化に気づく別の口(ntfy の替わり)は同じ `request --source=<名>` を呼べばよい。投稿の中身を運ぶ口(Slack など)は `request` を使わない(台帳と `pending`・`unread`・`told` は GitHub を前提にしない形にする)。
+
+上限(鳴らされ続けても読みが増えない):
+
+- 合図は 60 秒待って 1 回の読みにまとめる
+- 読みの間は 180 秒以上あける(1 時間に多くて 20 回)。間に来た分は印にして次に 1 回読む
+- 1 時間の合図が 200 件を超えたら、宛先の名が漏れた恐れを 1 日 1 回知らせる(`bell_flood`)
+
+外へ出る物:
+
+- GitHub は本文の全部(repo の名と説明・ログイン名・イシューや PR の題と本文・ラベル・コメントとレビューの本文・ブランチの名・コミットの番号・行のコメントのコードの一部)を HTTPS で ntfy.sh へ送る
+- URL の指定 `?poll-id=bell&firebase=no` で ntfy.sh は本文を捨て、宛先の名を Google の配信へ渡さない(ntfy の文書が内部用とする指定で、予告なく変わり得る。届いた event が `message` なら変わった印)。ntfy.sh の記録には宛先の名と IP が残ると ntfy は書いている
+- 今の製品はどれも公開の repo。非公開の repo を App の導入先に足す前に、殿へ伺う
+
+取りこぼし(ntfy に預かりが無く、GitHub は失敗した配信を自分では送り直さず、ntfy.sh の 1 日の上限は送り元を他の利用者と共用する):
+
+- 起きた時・つながるたび・1 日 1 回(`scripts/factory/schedule-daily`。受け手が落ちていれば起こし直す)に GitHub を読む。同じ物は二度知らせない
+- つながっていたのに合図なしで見つけたら `bell_missed`、読めなければ `unreadable` を、1 日 1 回まで知らせる
+- 受け手に届いた event が `message` だったら、呼び鈴の宛先に本文が残っている恐れを 1 日 1 回知らせる(`bell_odd`)
+
+入れる順(出陣の打ち直しは要らない):
+
+1. main に入れる
+2. `scripts/factory/schedule-daily --stop` を打ち、60 秒ほど待って `start_schedule_daily_if_missing`(`lib/watcher_lifecycle.sh`)を 1 度呼ぶ(今走っている日次のループは古い字を抱えたまま回るため)
+3. 同じ file の `start_github_bell_if_missing` を 1 度呼ぶ
+4. 軍師の点検の後に旗を `on`(on と読むのは素の `on` だけ。`true`・`ON`・引用符つきは off)
+5. 実の出来事(`approved` を付ける・外す、コメント、PR の承認、マージ)が将軍へ渡る所まで見る
+
+戻し方: `config/settings.yaml` の `features.github_bell` を `off` にする(受け手も読みも周期ごとに読むので、process を止めなくてよい)。GitHub の側は Webhook の「Active」のチェックを外す。
+
+調べと出典は `queue/reports/cmd554_github_side_notes.md`・`queue/reports/cmd554_ntfy_check.md`(追われない記録)。
+
 ## セキュリティ検査
 
 セキュリティ検査は作る。ただし主な置き場は hook ではなく CI の必須チェックにし、hook は「実行される前に止めないと取り返しがつかないもの」だけに絞る。
