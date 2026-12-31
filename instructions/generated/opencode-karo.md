@@ -1027,6 +1027,8 @@ External PRs are reinforcements. Treat with respect.
     - **`decision` を足す時の append の形(`--close-on=` と `--contracts=` と `--stage=` が 3 つ揃う)は 20 の例のとおり**。頼み直しの `--supersedes=<旧 lr>` にも 2 つの欄が要る。
     - **decision でない異変の知らせ**(本節の他の項や上流の節が「dashboard の🚨」に載せると書く物)は、塊の外の `### ⚠ 異変(数えぬ)` に書く。`lord_reports` と ntfy は各項のまま。8 の 6 つに当たる物は `decision` に出す(20)。
     - **上流の字との関わり**: step 11 の cleanup_rule 4・「Action Needed Notification」・「Checklist Before Every Dashboard Update」の、🚨の節に手で書く・行を数える・✅にする字は使わぬ(本項が優先)。替わりは **`decision` を append したら 🚨 の ntfy**(`bash scripts/ntfy.sh "🚨 <本文の 1 行目> <2 行目> <3 行目>"`(本文の 3 行を空白でつなぎ、頭に 🚨 を付ける。2 行目=殿に頼むことが携帯の画面で読めるようにする。字は 20 の様式で、平易な現代の日本語。script は ntfy の字を検めぬゆえ家老が守る))。
+    - **ntfy を件に結ぶ(cmd_556)**: 台帳の件を知らせる ntfy は、2 つ目の引数に `--ref=<lr_…>`(`append` が返した id)を付ける。例 `bash scripts/ntfy.sh "🚨 <本文の 3 行>" --ref=<lr_…>`。本文は今までどおり 1 つ目の引数。Slack の送りが on の時は、その件のスレッドが Slack の知らせを兼ねる(同じ用件の新しい投稿は増えない。出方は `docs/factory/slack-window.md`)。旗が off の間は足した引数は使われず、今までどおり ntfy だけに出る。
+    - **件を名指した知らせに、新しい問いを書かない(cmd_556)**: 新しい問いは新しい件にする(殿がそのスレッドに「はい」「Aで」と返すと、元の件が閉じる)。
     - `answered_at` は表示の印で、何かを許す根拠ではない(push・マージ・承認の判じに読まぬ)。
     - **理由**: 手の✅化は抜け、殿が毎回自ら確かめることになっておった(2026-12-08 殿)。
     - dashboard を書くのは家老と軍師の分担のまま変わらない(将軍は手で書かない)。
@@ -1054,6 +1056,7 @@ External PRs are reinforcements. Treat with respect.
 20. **殿への報告は lord_reports へ追記する(cmd_274・殿下命 2026-11-09)**: 次のとき、`bash scripts/lord_reports.sh append --cmd=<id> --kind=result|decision` で `queue/lord_reports.yaml` に1件追記する(本文は標準入力。新しい id が標準出力に1行出る)。
     - cmd が終端(`done` / `done_with_caveat` / `failed_<理由>` / `cancelled_<理由>` / `superseded_<理由>`)になったとき → `--kind=result`。
     - 殿の判断が要る事項が生じたとき → `--kind=decision`。**`decision` は 8 の 6 つに当たる物だけ**(殿の決め1 2026-12-03・cmd_363)。6 つに当たらぬが将軍の裁きが要る物は、推しを添えて `--kind=result` で上げる(将軍が決めて記し「こう決めた」と語る)。迷えば軍師に点検させ、それでも割れた時だけ殿へ上げる。
+    - **append の後に ntfy を打つ時は `--ref=<lr_…>` を付ける(cmd_556)**: `decision` の 🚨 も、`result` を知らせる ✅・❌ も同じ(形と訳は 14)。順は、先に `append` して返った id を使う。
     - **`decision` の append には `--close-on=answer|done` を書く(省けば done)**(cmd_420)。answer=決めだけの頼み / done=殿か画面の Claude の手を含む頼み。閉じ方は 14。
     - **`decision` の append には `--contracts=` と `--stage=` も必ず書く(欠ければ script が台帳に書かず終了 1・`ERROR:` の 1 行・cmd_426・殿の命 factory120)**。集計の入力ゆえ。
       - `--contracts=<製品 id>#<issue 番号>[,<製品 id>#<issue 番号>...]` は、その件がどの契約(製品の issue)に関わるか。契約に依らぬ件は空の並びを明に `--contracts=` と書く(省くと拒まれる)。

@@ -451,10 +451,10 @@ EOF
     # ntfy inbox リセット
     echo "inbox:" > ./queue/ntfy_inbox.yaml
 
-    # agent inbox リセット
-    for agent in shogun karo $_ASHIGARU_IDS_STR gunshi; do
-        echo "messages:" > "./queue/inbox/${agent}.yaml"
-    done
+    # agent inbox リセット(cmd_556: 空にする前に、未読を含めて queue/archive へ写す)
+    source "$SCRIPT_DIR/lib/inbox_clean.sh"
+    # shellcheck disable=SC2086  # 足軽の id は空白区切りの並び
+    clean_inboxes ./queue shogun karo $_ASHIGARU_IDS_STR gunshi
 
     log_success "✅ 陣払い完了"
 else
@@ -1044,6 +1044,12 @@ NINJA_EOF
     if [ -x "$SCRIPT_DIR/scripts/github_bell_listener.sh" ]; then
         _github_bell_line=$(start_github_bell_if_missing "$SCRIPT_DIR" "$SCRIPT_DIR/logs/github_bell.out") || true
         echo "  $_github_bell_line"
+    fi
+
+    # cmd_556: Slack の窓口の受け手(常駐・冪等・待たない)。旗が off の間は Slack に触れず待つだけ。起こせなくても出陣は続ける
+    if [ -f "$SCRIPT_DIR/scripts/slack_bridge.py" ]; then
+        _slack_bridge_line=$(start_slack_bridge_if_missing "$SCRIPT_DIR" "$SCRIPT_DIR/logs/slack_bridge.out") || true
+        echo "  $_slack_bridge_line"
     fi
 
     # dashboard.mdへ常設表示（サイレント死の再発を次回セッション開始で必ず目に入るようにする）

@@ -589,10 +589,15 @@ EOF
 
 # ------------------------------------------------------------ 境界でない
 
-@test "answered_at を読むのは lord_reports.sh だけ(許しの根拠にせぬ)と字で注記してある" {
-  run bash -c "grep -rIl 'answered_at' '$ROOT/scripts' '$ROOT/lib' | grep -v '/scripts/lord_reports\.sh$'"
+@test "answered_at を読むのは lord_reports.sh と表示に使う slack_post.py だけ(許しの根拠にせぬ)と字で注記してある" {
+  # 除くのは名指しの 2 file だけ。slack_post.py は件が開いているかの表示と閉じた後のスレッドを見るためだけに読む(cmd_556)
+  run bash -c "grep -rIl 'answered_at' '$ROOT/scripts' '$ROOT/lib' | grep -v -e '/scripts/lord_reports\.sh$' -e '/scripts/slack_post\.py$'"
   [ -z "$output" ]
   grep -q 'answered_at を何かを許す根拠にするな' "$SCRIPT"
+  grep -q 'answered_at を何かを許す根拠にするな' "$ROOT/scripts/slack_post.py"
+  # file ごと除いて終わりにせず、slack_post.py で読む所を数で照らす(注の行を除いて 2 行・どちらも get。増えれば落ちる)
+  [ "$(grep -o 'get("answered_at")' "$ROOT/scripts/slack_post.py" | wc -l)" -eq 2 ]
+  [ "$(grep -v '^[[:space:]]*#' "$ROOT/scripts/slack_post.py" | grep -c 'answered_at')" -eq 2 ]
 }
 
 # ------------------------------------------------------------ 否定の済み・先の手(cmd_489)

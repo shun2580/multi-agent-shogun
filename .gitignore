@@ -71,6 +71,7 @@
 !lib/login_check.sh
 !lib/night_stop.sh
 !lib/step_timing.sh
+!lib/inbox_clean.sh
 
 # Multi-CLI: Codex auto-load file
 !AGENTS.md
@@ -143,6 +144,9 @@ mods/**/*.log
 
 # Python venv
 !requirements.txt
+# cmd_556: Slack の部品の固定と入れる script
+!config/slack-requirements.txt
+!scripts/slack_env_setup.sh
 
 # Scripts
 !scripts/
@@ -157,6 +161,7 @@ mods/**/*.log
 !scripts/inbox_watcher.sh
 !scripts/night_hold.sh
 !scripts/github_bell_listener.sh
+!scripts/slack_bridge.py
 !scripts/idle_seats_ack.sh
 !scripts/inbox_watcher.sh.new
 !scripts/watcher_supervisor.sh
@@ -164,6 +169,12 @@ mods/**/*.log
 !scripts/ntfy_listener.sh
 !scripts/github_bell_setup.sh
 !scripts/owner_events.py
+# Slack の窓口: 共通の口と、試験の偽の Slack (cmd_556)
+!scripts/slack_api.py
+!tests/helpers/
+!tests/helpers/fake_slack.py
+!tests/unit/test_slack_api.bats
+!tests/unit/test_slack_window_flow.bats
 !scripts/build_instructions.sh
 !scripts/slim_yaml.sh
 !scripts/slim_yaml.py
@@ -198,6 +209,12 @@ scripts/seo_qc.sh
 !scripts/report_skeleton.sh
 !scripts/done.sh
 !scripts/wait_check.py
+# Slack の鍵の手 (cmd_556)
+!config/slack-app-manifest.yaml
+!config/slack-trial-app-manifest.yaml
+!scripts/slack_setup.sh
+!scripts/slack_setup_api.py
+!tests/unit/test_slack_setup.bats
 !scripts/work_gc.sh
 !scripts/work_gc_boot.sh
 !scripts/total_cap.py
@@ -242,6 +259,8 @@ scripts/seo_qc.sh
 !tests/unit/test_work_archive.bats
 !tests/unit/test_ratelimit_secrets.bats
 !scripts/lord_reports.sh
+# Slack の窓口: 陣から殿への送り (cmd_556)
+!scripts/slack_post.py
 !templates/lord-gh-steps.md
 !tests/unit/test_lord_reports_gh.bats
 !scripts/push_notice.sh
@@ -318,6 +337,8 @@ scripts/seo_qc.sh
 !scripts/notice_cap.py
 !scripts/log_pack.py
 !scripts/usage_daily.py
+# Slack: verify the sender and hand each message to the shogun once (cmd_556)
+!scripts/slack_intake.py
 !tests/unit/test_usage_daily.bats
 !tests/unit/test_night_stop.bats
 !tests/factory/review_gh_fake_api.py
@@ -439,6 +460,7 @@ logs/
 !docs/factory/dependency-updates.md
 !docs/factory/reco.yaml
 !docs/factory/reread-guard.md
+!docs/factory/slack-window.md
 
 # Screenshots (masked — no secrets)
 !images/
@@ -478,6 +500,9 @@ logs/
 
 # Python venv (explicit deny — whitelist patterns like LICENSE leak through !*/)
 .venv/
+# cmd_556: .venv-slack は link ゆえ末尾に / を付けない
+.venv-slack
+.venv-slack.d/
 
 # Test specs
 !tests/specs/
@@ -514,6 +539,8 @@ tests/specs/osato_lms_*
 !tests/e2e/mock_behaviors/*.sh
 !tests/test_helper/
 !tests/test_helper/README.md
+!tests/helpers/
+!tests/helpers/slack_bridge_harness.py
 
 # CI/CD
 !.github/

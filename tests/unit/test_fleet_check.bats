@@ -123,7 +123,7 @@ one_ng() { # the run failed with exactly one NG line, and it is this item
     run_check
     [ "$status" -eq 0 ] || { echo "$output"; return 1; }
     last_is "fleet=ok ng=0"
-    [ "${#lines[@]}" -eq 29 ] || { echo "${#lines[@]}"; echo "$output"; return 1; }
+    [ "${#lines[@]}" -eq 30 ] || { echo "${#lines[@]}"; echo "$output"; return 1; }
     has "OK watcher.version: 10 席とも head=abc1234"
     has "OK docker: 答える(版=29.0.0)"
     has "OK ntfy_listener: 動いている(pid=201)"
@@ -355,4 +355,198 @@ bell_flag() { # <the value written after github_bell:>
     one_ng github_bell
     has "動いていない"
     has "start_github_bell_if_missing"
+}
+
+# ── cmd_556: slack の項 ──
+# The two parts are fakes that print the shape of their `status`; scripts/slack_api.py (the keys) is the real one,
+# reading a fake secrets file. Key values are put together here, never written as one long word.
+
+slack_flags() { # <send> [<receive> [<main>]]
+    mkdir -p "$FLEET_ROOT/config"
+    printf 'features:\n  slack_send: %s\n  slack_receive: %s\n  slack_main: %s\n' "$1" "${2:-off}" "${3:-off}" \
+        > "$FLEET_ROOT/config/settings.yaml"
+}
+
+slack_keys() { # <key name>...: a secrets file that holds these
+    local name
+    : > "$SHOGUN_SECRETS_FILE"
+    for name in "$@"; do printf '%s=%s-%s\n' "$name" "value-of" "$SECRET" >> "$SHOGUN_SECRETS_FILE"; done
+}
+
+ALL_KEYS="SLACK_BOT_TOKEN SLACK_APP_TOKEN SLACK_OWNER_USER_ID SLACK_TEAM_ID SLACK_CHANNEL_ID"
+
+slack_camp() {
+    export SHOGUN_SECRETS_FILE="$FAKE/secrets.env" SLACK_TEST=1 NTFY_DRY_RUN=1
+    export SLACK_QUEUE_DIR="$FAKE/slack_queue" SLACK_STATE_DIR="$FAKE/slack_state"
+    mkdir -p "$FLEET_ROOT/scripts"
+    cp "$PROJECT_ROOT/scripts/slack_api.py" "$FLEET_ROOT/scripts/"
+    printf 'running: yes\nconnected: yes\nsuspect: -\nlast_connected: 2026-12-31T13:00:00+09:00\nlast_signal: -\nlast_read: 2026-12-31T13:00:05+09:00\nread_count: 3\nread_degraded: no\n' > "$FAKE/bridge_status"
+    echo '{"new": 0, "sent": 2, "done": 0, "drop": 1}' > "$FAKE/intake_status"
+    fake_part slack_bridge.py bridge_status
+    fake_part slack_intake.py intake_status
+    # shellcheck disable=SC2086
+    slack_keys $ALL_KEYS
+}
+
+fake_part() { # <file name> <file in $FAKE that it prints>
+    printf 'import sys\nopen("%s", "a").write("%s " + " ".join(sys.argv[1:]) + "\\n")\nprint(open("%s").read(), end="")\n' \
+        "$FAKE/part_calls" "$1" "$FAKE/$2" > "$FLEET_ROOT/scripts/$1"
+}
+
+set_status() { sed -i "s/^$1: .*/$1: $2/" "$FAKE/bridge_status"; }
+
+@test "slack: every flag off, or the other two on without slack_send: one OK off line, no part is asked" {
+    slack_camp
+    rm -f "$FLEET_ROOT/config/settings.yaml"
+    run_check
+    [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+    has "OK slack: off"
+    local v
+    for v in off true yes '"on"' ''; do
+        slack_flags "$v" on on
+        run_check
+        [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+        has "OK slack: off"
+        lacks "slack.flags"
+    done
+    [ ! -e "$FAKE/part_calls" ]
+}
+
+@test "slack: all three on and healthy: flags, keys, bridge, connection, undelivered and last read, each on its line" {
+    slack_camp
+    slack_flags on 'on   # receive' on
+    run_check
+    [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+    has "OK slack.flags: send=on receive=on main=on"
+    has "OK slack.keys: SLACK_BOT_TOKEN=有 SLACK_APP_TOKEN=有 SLACK_OWNER_USER_ID=有 SLACK_TEAM_ID=有 SLACK_CHANNEL_ID=有"
+    has "OK slack.bridge: 受け手が動いている"
+    has "OK slack.connect: Slack につながっている"
+    has "OK slack.undelivered: 将軍へ渡していない文 0 件"
+    has "OK slack.last_read: 2026-12-31T13:00:05+09:00・読んだ回数 3"
+    lacks "$SECRET"
+    [ "$(sort -u "$FAKE/part_calls")" = $'slack_bridge.py status\nslack_intake.py status' ]
+}
+
+@test "slack: the lines to look at before a stage goes on are shown when the receiver has them, and only then" {
+    slack_camp
+    slack_flags on on on
+    run_check
+    lacks "slack.seen"                                   # an older receiver: no such lines, no NG
+    last_is "fleet=ok ng=0"
+    printf '%s\n' 'latest_reply_seen: yes' 'echo_seen: no' 'reconnects_today: 2' 'reconnects_since_start: 5' \
+        'reaction_failures: 1' 'reaction_failed_last: 2026-12-31T13:10:00+09:00' >> "$FAKE/bridge_status"
+    run_check
+    has "OK slack.seen: 最後の返事の刻=有 自分の文の合図の戻り=無 つなぎ直し=今日 2 回・起動から 5 回 受け取りの印の失敗=1 回(最後 2026-12-31T13:10:00+09:00)"
+    last_is "fleet=ok ng=0"
+    set_status reaction_failures 0
+    set_status reaction_failed_last -
+    set_status echo_seen 'SECRET-LOOKING-WORD'          # anything but the known forms is not shown
+    run_check
+    has "OK slack.seen: 最後の返事の刻=有 つなぎ直し=今日 2 回・起動から 5 回 受け取りの印の失敗=0 回"
+    lacks "SECRET-LOOKING-WORD"
+    slack_flags on off off                            # nothing is received: nothing to show
+    run_check
+    lacks "slack.seen"
+}
+
+@test "slack: a missing key is NG only when a flag that is on needs it; values are never shown" {
+    slack_camp
+    slack_keys SLACK_BOT_TOKEN SLACK_CHANNEL_ID
+    slack_flags on
+    run_check
+    [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+    has "OK slack.keys: SLACK_BOT_TOKEN=有 SLACK_APP_TOKEN=無"
+    has "OK slack.connect: 受けは off(つながない)"
+    lacks "$SECRET"
+    slack_flags on on
+    run_check
+    one_ng slack.keys
+    has "SLACK_APP_TOKEN=無"
+    has "scripts/slack_setup.sh"
+    lacks "$SECRET"
+}
+
+@test "slack: the receiver is not running: NG with the line that starts it, and waiting messages are NG too" {
+    slack_camp
+    slack_flags on on
+    set_status running no
+    set_status connected no
+    echo '{"new": 2, "sent": 0, "done": 0, "drop": 0}' > "$FAKE/intake_status"
+    run_check
+    [ "$status" -eq 1 ]
+    last_is "fleet=ng ng=3"
+    has "NG slack.bridge: 受け手が動いていない"
+    has "start_slack_bridge_if_missing"
+    has "NG slack.connect: Slack につながっていない"
+    has "NG slack.undelivered: 将軍へ渡していない文 2 件"
+}
+
+@test "slack: running but not connected, or connected and suspect: NG on the connection alone" {
+    slack_camp
+    slack_flags on on
+    set_status connected no
+    run_check
+    one_ng slack.connect
+    set_status connected yes
+    set_status suspect ping
+    run_check
+    one_ng slack.connect
+    has "止まっている疑い(ping)"
+    # waiting messages with a running receiver are a count, not a failure
+    set_status suspect -
+    echo '{"new": 1}' > "$FAKE/intake_status"
+    run_check
+    [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+    has "OK slack.undelivered: 将軍へ渡していない文 1 件"
+}
+
+@test "slack: parts that are missing or end badly give their own NG lines; the rest of the check is as before" {
+    slack_camp
+    slack_flags on on
+    rm "$FLEET_ROOT/scripts/slack_bridge.py" "$FLEET_ROOT/scripts/slack_intake.py" "$FLEET_ROOT/scripts/slack_api.py"
+    run_check
+    [ "$status" -eq 1 ]
+    last_is "fleet=ng ng=3"
+    has "NG slack.keys: "
+    has "NG slack.bridge: 受け手の様子を読めない"
+    has "NG slack.undelivered: "
+    has "OK docker: "
+    has "OK login: "
+    printf 'raise SystemExit(1)\n' > "$FLEET_ROOT/scripts/slack_bridge.py"
+    printf 'print("not json")\n' > "$FLEET_ROOT/scripts/slack_intake.py"
+    printf 'raise RuntimeError("%s")\n' "$SECRET" > "$FLEET_ROOT/scripts/slack_api.py"
+    run_check
+    last_is "fleet=ng ng=3"
+    lacks "$SECRET"
+}
+
+@test "slack: parts that hang are cut off within their limit and the check ends" {
+    slack_camp
+    slack_flags on on
+    local part
+    for part in slack_api.py slack_bridge.py slack_intake.py; do
+        printf 'import time\ntime.sleep(60)\n' > "$FLEET_ROOT/scripts/$part"
+    done
+    export FLEET_SLACK_TIMEOUT=1
+    local t0=$SECONDS
+    run_check
+    [ $((SECONDS - t0)) -lt 15 ] || { echo "$((SECONDS - t0))s"; return 1; }
+    [ "$status" -eq 1 ]
+    last_is "fleet=ng ng=3"
+    has "OK docker: "
+}
+
+@test "slack: the lines of a bad state hold no word the watcher reads as a confirmation, a turn or a missing login" {
+    slack_camp
+    slack_flags on on on
+    slack_keys
+    set_status running no
+    set_status connected no
+    echo '{"new": 3}' > "$FAKE/intake_status"
+    run_check
+    [ "$status" -eq 1 ]
+    has "NG slack.keys: "
+    local re='Esc to cancel|Do you want to |\(y/n\)|\[Y/n\]|\[y/N\]|Press Enter to|Enter to confirm|Not logged in|esc to |ctrl\+c to |…[[:space:]]*\(|\.\.\.[[:space:]]*\(|Compacting conversation'
+    run grep -ciE "$re" <<< "$output"
+    [ "$output" = "0" ]
 }

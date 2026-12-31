@@ -120,6 +120,19 @@
 #   SCHEDULE_DAILY_GITHUB_BELL_LIB  file that defines start_github_bell_if_missing (default lib/watcher_lifecycle.sh),
 #                            called just before that sync, so that a receiver of the GitHub signals that has died is
 #                            back within a day.
+#   SCHEDULE_DAILY_SLACK_BRIDGE_LIB  file that defines start_slack_bridge_if_missing (default lib/watcher_lifecycle.sh;
+#                            cmd_556). Once a day, after SCHEDULE_DAILY_TIME, the Slack receiver is started when it is
+#                            not there (not within SCHEDULE_DAILY_GUARD_WAIT_SEC of this loop's start: the departure
+#                            starts it just after this loop). While features.slack_send and slack_main are on, a
+#                            receiver that was gone is told over ntfy (`ntfy.sh --no-slack`), and the mark is kept
+#                            until the notice could be sent. Stamp: slack_bridge_date in the state directory.
+#   SCHEDULE_DAILY_SLACK_POST  python script that posts the unanswered items to Slack as one post (cmd_556; default
+#                            scripts/slack_post.py, called as `digest`). Once a day, on the first tick at or after
+#                            SCHEDULE_DAILY_TIME (07:30: the packing of the disks at night and night_quiet, 02:00-06:00,
+#                            are over and the owner sees it in the morning; a loop that starts later sends it then),
+#                            only while features.slack_send is on, in the background, time limit 300 s. The day is
+#                            stamped only when it ends with 0; any other end is tried again 60 minutes later, at most
+#                            3 times a day. Stamp: slack_digest_date in the state directory.
 #   SCHEDULE_DAILY_DARK_WATCH  command that does the daily look at the automatic merges of a product (default
 #                            scripts/factory/dark-sample). Called after the reader of that product, so once a day after
 #                            the product's own scheduled run, and only when features.dark_watch of the settings is on
@@ -204,6 +217,8 @@ CAVW="${SCHEDULE_DAILY_CAVEAT_WATCH:-$(real scripts/caveat_watch.py)}"
 SEATL="${SCHEDULE_DAILY_SEAT_LOAD:-$(real scripts/seat_load.py)}"
 OWNEV="${SCHEDULE_DAILY_OWNER_EVENTS:-$(real scripts/owner_events.py)}"
 BELLLIB="${SCHEDULE_DAILY_GITHUB_BELL_LIB:-$(real lib/watcher_lifecycle.sh)}"
+SLACKLIB="${SCHEDULE_DAILY_SLACK_BRIDGE_LIB:-$(real lib/watcher_lifecycle.sh)}"
+SPOST="${SCHEDULE_DAILY_SLACK_POST:-$(real scripts/slack_post.py)}"
 DARKW="${SCHEDULE_DAILY_DARK_WATCH:-$(real scripts/factory/dark-sample)}"
 ADVW="${SCHEDULE_DAILY_ADVISORY_WATCH:-$(real scripts/factory/advisory-watch)}"
 SETTINGS="${SCHEDULE_DAILY_SETTINGS:-$ROOT/config/settings.yaml}"
@@ -233,26 +248,26 @@ stamp_time() { TZ="$TZ_NAME" date '+%Y-%m-%dT%H:%M:%S%z'; }
 log() { printf '%s [schedule-daily] %s\n' "$(stamp_time)" "$*" >> "$LOG"; }
 
 notify() {
-    # $1 = the text. The notice command is called with the text only; its output is dropped
-    # (ntfy.sh never prints the topic, and we do not want anything else kept either).
+    # $@ = the text, with an option of ntfy.sh before it where one is needed. The notice command is called with these
+    # only; its output is dropped (ntfy.sh never prints the topic, and we do not want anything else kept either).
     if [ -n "${SCHEDULE_DAILY_NTFY:-}" ]; then
         # shellcheck disable=SC2086
-        $SCHEDULE_DAILY_NTFY "$1" >/dev/null 2>&1
+        $SCHEDULE_DAILY_NTFY "$@" >/dev/null 2>&1
     else
         local tool
         tool="$(real scripts/ntfy.sh)"
         [ -n "$tool" ] || return 1   # not the real camp and no command named: nothing is sent
-        (cd "$ROOT" && bash "$tool" "$1") >/dev/null 2>&1
+        (cd "$ROOT" && bash "$tool" "$@") >/dev/null 2>&1
     fi
 }
 
 # One notice a day of one kind: the day is noted only when the notice was sent.
 notify_daily() {
-    # $1 = the mark file, $2 = the text
+    # $1 = the mark file, $2 = the text, $3 = an option of ntfy.sh (may be absent)
     local today
     today="$(now_date)"
     [ "$(cat "$1" 2>/dev/null || true)" = "$today" ] && return 0
-    if notify "$2"; then
+    if notify ${3:+"$3"} "$2"; then
         printf '%s\n' "$today" > "$1"
     else
         log "notice could not be sent"
@@ -706,6 +721,80 @@ owner_events_daily() {
     ) 3>&- 8>&- 9>&- < /dev/null &
 }
 
+# Only a bare 'on' of features.<name> counts (the reading of the Slack window: scripts/slack_api.py).
+feature_on() {
+    [ -f "$SETTINGS" ] || return 1
+    [ "$(awk -v name="$1" '
+        /^features:/ { f = 1; next }
+        f && /^[^[:space:]#]/ { f = 0 }
+        f && $0 ~ "^[[:space:]]+" name ":" {
+            sub("^[[:space:]]+" name ":[[:space:]]*", "")
+            sub(/[[:space:]]*(#.*)?$/, "")
+            print
+            exit
+        }
+    ' "$SETTINGS" 2>/dev/null)" = "on" ]
+}
+
+# cmd_556: the part of the Slack window that runs all the time. Once a day, at or after the set time, it is started
+# when it is not there. At stage 3 (slack_main on) the ordinary notices go to Slack only, so a receiver that was gone
+# is told over ntfy. Just after this loop started the look waits: the departure starts the receiver after this loop,
+# and a look in between would tell of a receiver that nobody had yet asked for.
+slack_bridge_daily() {
+    local today="$1" hm="$2" line day="" what=""
+    [ "$hm" -ge "$TARGET" ] || return 0
+    if [ "$(cat "$STATE/slack_bridge_date" 2>/dev/null || true)" != "$today" ] && [ -f "$SLACKLIB" ] \
+        && ! { [ -f "$STATE/loop.pid" ] && [ $(($(date +%s) - $(stat -c %Y "$STATE/loop.pid" 2>/dev/null || echo 0))) -lt "$GUARD_WAIT" ]; }; then
+        printf '%s\n' "$today" > "$STATE/slack_bridge_date"
+        # shellcheck disable=SC1090
+        line="$( { source "$SLACKLIB" && start_slack_bridge_if_missing "$ROOT"; } 3>&- 8>&- 9>&- < /dev/null 2>&1 )" \
+            || line="$line (start failed)"
+        log "slack-bridge: $line"
+        if [[ "$line" != *"[OK]"* ]] && feature_on slack_send && feature_on slack_main; then
+            what=failed
+            [[ "$line" != *"[START]"* ]] || what=started
+            printf '%s %s\n' "$today" "$what" > "$STATE/slack_bridge_owed"
+        fi
+    fi
+    [ -f "$STATE/slack_bridge_owed" ] || return 0
+    read -r day what < "$STATE/slack_bridge_owed" || return 0
+    [ "$day" = "$today" ] || return 0
+    case "$what" in
+        started) what="起こし直しました" ;;
+        *) what="起こせませんでした" ;;
+    esac
+    notify_daily "$STATE/slack_bridge_told" \
+        "Slack の受け手が動いていなかったので、$what。今は知らせの主な届け先が Slack です。記録は logs/schedule_daily/schedule_daily.log です。" \
+        --no-slack
+}
+
+# cmd_556: the unanswered items as one post in Slack. Not waited for. The day is stamped only when the script ends
+# with 0 (it does so also when there is nothing to send); it keeps a mark of its own for each post, so a second call
+# does not post twice. The retries are those of usage_daily: 60 minutes apart, at most 3 a day.
+slack_digest_daily() {
+    local today="$1" hm="$2" day="" n=0 at=0 now python
+    [ "$hm" -ge "$TARGET" ] || return 0
+    [ "$(cat "$STATE/slack_digest_date" 2>/dev/null || true)" = "$today" ] && return 0
+    [ -f "$SPOST" ] || return 0
+    feature_on slack_send || return 0
+    now=$((hm / 100 * 60 + hm % 100))
+    read -r day n at <<< "$(cat "$STATE/slack_digest_try" 2>/dev/null || true)" || true
+    if [ "$day" = "$today" ] && [[ "$n" =~ ^[0-9]+$ ]] && [[ "$at" =~ ^[0-9]+$ ]]; then
+        [ "$n" -lt 3 ] && [ $((now - at)) -ge 60 ] || return 0
+    else
+        n=0
+    fi
+    printf '%s %s %s\n' "$today" $((n + 1)) "$now" > "$STATE/slack_digest_try"
+    python="$ROOT/.venv/bin/python3"
+    [ -x "$python" ] || python=python3
+    (
+        rc=0
+        SLACK_SETTINGS_FILE="$SETTINGS" timeout -k 30 300 "$python" "$SPOST" digest >> "$LOG" 2>&1 || rc=$?
+        [ "$rc" -ne 0 ] || printf '%s\n' "$today" > "$STATE/slack_digest_date"
+        log "slack-digest finished rc=$rc"
+    ) 3>&- 8>&- 9>&- < /dev/null &
+}
+
 tick() {
     local today hm line pid at lines=()
     today="$(now_date)"
@@ -726,6 +815,8 @@ tick() {
     caveat_watch_daily "$today" "$hm"
     seat_load_daily "$today" "$hm"
     owner_events_daily "$today" "$hm"
+    slack_bridge_daily "$today" "$hm"
+    slack_digest_daily "$today" "$hm"
     mapfile -t lines < <(product_lines)
     for line in "${lines[@]}"; do
         pid="${line%% *}"; at="${line#* }"

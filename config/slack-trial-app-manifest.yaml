@@ -1,0 +1,15 @@
+# 名乗りの試しだけに使うアプリ「shogun-trial」の設定 (cmd_556)。試しが終わったら Delete App で消す。
+# 持つのは「利用者として書く」権 1 つだけ。bot・出来事・接続は持たない。
+# 行の頭の # の注は、写す時に除かれる。注は行の頭にだけ書く。
+display_information:
+  name: shogun-trial
+  description: One time check, delete after use
+oauth_config:
+  scopes:
+    user:
+      # chat.postMessage(利用者の鍵): 持ち主の名で試しの 1 通を書く。auth.revoke は権が要らない。
+      - chat:write
+settings:
+  org_deploy_enabled: false
+  socket_mode_enabled: false
+  token_rotation_enabled: false

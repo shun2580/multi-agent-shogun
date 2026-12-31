@@ -88,6 +88,35 @@ start_github_bell_if_missing() {
     echo "[$(date)] [START] github_bell_listener を起動した。"
 }
 
+# cmd_556: scripts/slack_bridge.py is the part of the Slack window that runs all the time. While its flags are off or
+# its keys are missing it only waits and never talks to Slack, so it is started whatever they say. It runs with the
+# python of this repo (the official parts of .venv-slack are added by the script itself). Same shape as above (it
+# holds a flock of its own; pgrep avoids trying twice). The answer says [OK], [START] or [SKIP].
+start_slack_bridge_if_missing() {
+    local script_dir="$1"
+    local log_file="${2:-$script_dir/logs/slack_bridge.out}"
+    local python="$script_dir/.venv/bin/python3"
+
+    if [ ! -f "$script_dir/scripts/slack_bridge.py" ]; then
+        echo "[$(date)] [SKIP] scripts/slack_bridge.py が無い。起動せず。"
+        return 0
+    fi
+    if [ ! -x "$python" ]; then
+        echo "[$(date)] [SKIP] .venv/bin/python3 が無い。slack_bridge は起動せず。"
+        return 0
+    fi
+
+    if pgrep -f "^$python $script_dir/scripts/slack_bridge\.py run( |\$)" >/dev/null 2>&1; then
+        echo "[$(date)] [OK] slack_bridge は稼働中。二重起動せず。"
+        return 0
+    fi
+
+    mkdir -p "$(dirname "$log_file")"
+    nohup setsid "$python" "$script_dir/scripts/slack_bridge.py" run < /dev/null >> "$log_file" 2>&1 9>&- &
+    disown
+    echo "[$(date)] [START] slack_bridge を起動した。"
+}
+
 # cmd_113 Part1-B可視化バグ修正: watcher_supervisor.shはpreflight_check.sh実行と
 # 全エージェント分のwatcher起動ループを実行するため、起動直後の単発pgrepでは
 # 対象プロセスのPIDをまだ検出できずdashboard.mdに「未起動」と誤表示される

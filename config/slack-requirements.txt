@@ -1,0 +1,8 @@
+# Slack の公式の Python の部品 (cmd_556)。使うのは scripts/slack_bridge.py だけ。
+# 入れるのは scripts/slack_env_setup.sh (本陣の直下の .venv-slack)。版を上げる手順は
+# docs/factory/slack-window.md の「部品の版を上げる時」を見る。
+# slack-sdk 3.53.0 (MIT, 2026-12-18 公開)。ハッシュは https://pypi.org/pypi/slack-sdk/json の値
+# (wheel と sdist の 2 つ。入れるのは wheel だけ)。
+slack-sdk==3.53.0 \
+    --hash=sha256:6f888678c026d06872d583b3b3cfc9f069b4431fbca1e97f953f50fd6d7ae6bb \
+    --hash=sha256:ff29e1276e021bf28450269b8035561e9004f2cee4a219c2a3d0ba0fd5744259

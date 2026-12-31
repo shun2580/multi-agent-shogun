@@ -14,8 +14,8 @@
 # The text this script prints ends up on an agent's screen, so it must not contain the words the watcher
 # reads as a confirmation screen, a running turn or a missing login.
 #
-# Environment (for tests): FLEET_ROOT (where logs/ are read), FLEET_DOCKER_TIMEOUT (10),
-#   FLEET_WAIT_INTERVAL (5), FLEET_PROC (/proc), AGENT_REGISTRY_SETTINGS, CLI_ADAPTER_SETTINGS
+# Environment (for tests): FLEET_ROOT (where logs/, config/ and the Slack parts are read), FLEET_DOCKER_TIMEOUT (10),
+#   FLEET_SLACK_TIMEOUT (3), FLEET_WAIT_INTERVAL (5), FLEET_PROC (/proc), AGENT_REGISTRY_SETTINGS, CLI_ADAPTER_SETTINGS
 
 FC_SELF="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 FC_ROOT="${FLEET_ROOT:-$FC_SELF}"
@@ -280,6 +280,129 @@ fc_check_github_bell() {
     fc_check_daemon github_bell 'github_bell_listener\.sh' "$(fc_start_line start_github_bell_if_missing)"
 }
 
+# status 0 = features.<name> of the settings is a plain 'on' (a comment may follow), as the Slack parts read it
+fc_slack_flag() { # <name>
+    awk -v name="$1" '
+        /^features:/ { f = 1; next }
+        f && /^[^ #\t\r]/ { f = 0 }
+        f && $0 ~ "^[ \t]+" name ":" { v = $0; sub("^[ \t]+" name ":", "", v); found = v }
+        END { exit(found ~ /^[ \t]+on([ \t]+#.*)?[ \t\r]*$/ ? 0 : 1) }
+    ' "$FC_ROOT/config/settings.yaml" 2>/dev/null
+}
+
+# one question to a part of the Slack window: bounded in time, writes nothing (-B), its errors are not shown
+fc_slack_python() { # <python arguments...>
+    local python="$FC_ROOT/.venv/bin/python3"
+    [ -x "$python" ] || python=python3
+    timeout -k 1 "${FLEET_SLACK_TIMEOUT:-3}" "$python" -B "$@" 2>/dev/null < /dev/null
+}
+
+# cmd_556: the Slack window. The flags, which of the five keys are there (names only, never a value), and what the
+# two parts say about their own files (`status`: no network). A part that is missing, ends badly or is slow gives
+# NG for its own question only. With slack_send off the other two flags do nothing: one line, no part is asked.
+fc_check_slack() {
+    fc_slack_flag slack_send || { fc_ok slack "off"; return; }
+    local receive=off main=off
+    fc_slack_flag slack_receive && receive=on
+    fc_slack_flag slack_main && main=on
+    fc_ok slack.flags "send=on receive=$receive main=$main"
+
+    local missing name need shown="" short=0
+    need=" SLACK_BOT_TOKEN SLACK_CHANNEL_ID "
+    if [ "$receive" = on ]; then need+="SLACK_APP_TOKEN SLACK_OWNER_USER_ID SLACK_TEAM_ID "; fi
+    missing="$(fc_slack_python -c 'import sys
+sys.path.insert(0, sys.argv[1])
+import slack_api
+print("missing:", *slack_api.load_config().missing)' "$FC_ROOT/scripts")" || missing=""
+    if [[ "$missing" == missing:* ]]; then
+        for name in SLACK_BOT_TOKEN SLACK_APP_TOKEN SLACK_OWNER_USER_ID SLACK_TEAM_ID SLACK_CHANNEL_ID; do
+            if [[ "$missing " == *" $name "* ]]; then
+                shown+="${shown:+ }$name=無"
+                if [[ "$need" == *" $name "* ]]; then short=1; fi
+            else
+                shown+="${shown:+ }$name=有"
+            fi
+        done
+        if [ "$short" = 1 ]; then
+            fc_ng slack.keys "$shown" "殿の素の端末で打つ: cd $(printf '%q' "$FC_ROOT") && bash scripts/slack_setup.sh"
+        else
+            fc_ok slack.keys "$shown"
+        fi
+    else
+        fc_ng slack.keys "鍵の有る無しを調べられない" "家老が見る: scripts/slack_api.py が在り、読み込めるか"
+    fi
+
+    local answer line running="" connected="" suspect="-" last_read="-" count="?" degraded=""
+    local latest="" echoed="" today="" since="" marks="" mark_at="-" seen=""
+    if answer="$(fc_slack_python "$FC_ROOT/scripts/slack_bridge.py" status)"; then
+        while IFS= read -r line; do
+            case "$line" in
+                "running: yes"|"running: no") running="${line#*: }" ;;
+                "connected: yes"|"connected: no") connected="${line#*: }" ;;
+                "read_degraded: yes") degraded="・読みが多いので間を空けている" ;;
+                "suspect: "*) if [[ "${line#*: }" =~ ^[A-Za-z0-9_-]+$ ]]; then suspect="${line#*: }"; fi ;;
+                "last_read: "*) if [[ "${line#*: }" =~ ^[0-9T:+-]+$ ]]; then last_read="${line#*: }"; fi ;;
+                "read_count: "*) if [[ "${line#*: }" =~ ^[0-9]+$ ]]; then count="${line#*: }"; fi ;;
+                # the lines to look at before a stage is turned on; an older receiver does not have them
+                "latest_reply_seen: yes"|"latest_reply_seen: no") latest="${line#*: }" ;;
+                "echo_seen: yes"|"echo_seen: no") echoed="${line#*: }" ;;
+                "reconnects_today: "*) if [[ "${line#*: }" =~ ^[0-9]+$ ]]; then today="${line#*: }"; fi ;;
+                "reconnects_since_start: "*) if [[ "${line#*: }" =~ ^[0-9]+$ ]]; then since="${line#*: }"; fi ;;
+                "reaction_failures: "*) if [[ "${line#*: }" =~ ^[0-9]+$ ]]; then marks="${line#*: }"; fi ;;
+                "reaction_failed_last: "*) if [[ "${line#*: }" =~ ^[0-9T:+-]+$ ]]; then mark_at="${line#*: }"; fi ;;
+            esac
+        done <<< "$answer"
+    fi
+    case "$running" in
+        yes) fc_ok slack.bridge "受け手が動いている" ;;
+        no) fc_ng slack.bridge "受け手が動いていない" "$(fc_start_line start_slack_bridge_if_missing)" ;;
+        *) fc_ng slack.bridge "受け手の様子を読めない" "家老が見る: scripts/slack_bridge.py status の答え" ;;
+    esac
+    if [ -n "$running" ]; then
+        if [ "$receive" != on ]; then
+            fc_ok slack.connect "受けは off(つながない)"
+        elif [ "$connected" != yes ]; then
+            fc_ng slack.connect "Slack につながっていない" "--wait 60 を付けて打ち直す。残れば家老が見る: logs/slack/"
+        elif [ "$suspect" != - ]; then
+            fc_ng slack.connect "つながって見えて止まっている疑い($suspect)" "受け手がつなぎ直す。残れば家老が見る: logs/slack/"
+        else
+            fc_ok slack.connect "Slack につながっている"
+        fi
+    fi
+
+    if answer="$(fc_slack_python "$FC_ROOT/scripts/slack_intake.py" status)" && [[ "$answer" =~ \"new\":\ *([0-9]+) ]]; then
+        local waiting="${BASH_REMATCH[1]}"
+        if [ "$waiting" -gt 0 ] && [ "$running" != yes ]; then
+            fc_ng slack.undelivered "将軍へ渡していない文 $waiting 件(渡す受け手が動いていない)" "上の slack.bridge を先に直す"
+        else
+            fc_ok slack.undelivered "将軍へ渡していない文 $waiting 件"
+        fi
+    else
+        fc_ng slack.undelivered "渡していない文の数を読めない" "家老が見る: scripts/slack_intake.py status の答え"
+    fi
+
+    if [ -n "$running" ]; then
+        if [ "$receive" != on ]; then
+            fc_ok slack.last_read "受けは off(読まない)"
+        elif [ "$last_read" = - ]; then
+            fc_ok slack.last_read "まだ 1 度も読んでいない"
+        else
+            fc_ok slack.last_read "$last_read・読んだ回数 $count$degraded"
+        fi
+    fi
+
+    if [ -n "$running" ] && [ "$receive" = on ]; then
+        if [ -n "$latest" ]; then seen+="${seen:+ }最後の返事の刻=$([ "$latest" = yes ] && echo 有 || echo 無)"; fi
+        if [ -n "$echoed" ]; then seen+="${seen:+ }自分の文の合図の戻り=$([ "$echoed" = yes ] && echo 有 || echo 無)"; fi
+        if [ -n "$today" ]; then seen+="${seen:+ }つなぎ直し=今日 $today 回${since:+・起動から $since 回}"; fi
+        if [ -n "$marks" ]; then
+            seen+="${seen:+ }受け取りの印の失敗=$marks 回"
+            if [ "$mark_at" != - ]; then seen+="(最後 $mark_at)"; fi
+        fi
+        if [ -n "$seen" ]; then fc_ok slack.seen "$seen"; fi
+    fi
+}
+
 fc_pass() {
     FC_LINES=()
     FC_NG=0
@@ -298,6 +421,7 @@ fc_pass() {
     fc_check_daemon schedule-guard 'factory/schedule-guard --loop' \
         "$(fc_start_line start_schedule_guard_if_missing)"
     fc_check_github_bell
+    fc_check_slack
     fc_check_login
     fc_check_docker
 }

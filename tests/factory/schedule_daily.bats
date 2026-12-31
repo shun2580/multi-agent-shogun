@@ -44,7 +44,7 @@ EOF
     # fake notice: appends its text to a file (the real one is never called)
     cat > "$BASE/ntfy" <<EOF
 #!/usr/bin/env bash
-printf '%s\n' "\$1" >> "$BASE/notices"
+printf '%s\n' "\$*" >> "$BASE/notices"
 EOF
     chmod +x "$BASE/ntfy"
     # fake worktree-gc (cmd_481): the real one is never called (it would read the real settings and GitHub)
@@ -1105,7 +1105,7 @@ camp_of() { # the script under test, its name
     CAMP="$BASE/camp"; MARKS="$BASE/marks"; : > "$MARKS"
     mkdir -p "$CAMP/scripts/factory" "$CAMP/config" "$CAMP/logs/schedule_daily" "$BASE/elsewhere"
     cp "$1" "$CAMP/scripts/factory/$2"
-    printf 'features:\n  dark_watch: on\n  docker_gc: list\n' > "$CAMP/config/settings.yaml"
+    printf 'features:\n  dark_watch: on\n  docker_gc: list\n  slack_send: on\n' > "$CAMP/config/settings.yaml"
     TOOLS="$(grep -v '^[[:space:]]*#' "$1" | grep -o '\$(real scripts/[A-Za-z0-9_./-]*)' | sed 's/^\$(real //; s/)$//' | sort -u)"
     [ -n "$TOOLS" ]
     local tool
@@ -1406,4 +1406,208 @@ EOF2
     [ "$(cat "$BASE/bellruns")" = "bell $REPO before=yes" ]
     grep -q 'github-bell start failed' "$SCHEDULE_DAILY_STATE/schedule_daily.log"
     [ "$(runs)" = 1 ]
+}
+
+# ---- cmd_556: the unanswered items in Slack once a day, and the Slack receiver that must be there ---------------
+slack_on() { # <send> [<main>]
+    printf 'features:\n  slack_send: %s\n  slack_main: %s\n' "$1" "${2:-off}" > "$BASE/settings.yaml"
+}
+digest_fake() { # its exit code is read from $BASE/digest_rc (default 0)
+    export SLACK_TEST=1 SLACK_QUEUE_DIR="$BASE/slack_queue" SLACK_STATE_DIR="$BASE/slack_state"
+    cat > "$BASE/slack_post.py" <<EOF2
+import os, sys, time
+try:
+    time.sleep(float(open("$BASE/digest_sleep").read()))
+except FileNotFoundError:
+    pass
+open("$BASE/digests", "a").write(" ".join(sys.argv[1:]) + " settings=" + os.environ.get("SLACK_SETTINGS_FILE", "-") + "\\n")
+try:
+    sys.exit(int(open("$BASE/digest_rc").read()))
+except FileNotFoundError:
+    pass
+EOF2
+    export SCHEDULE_DAILY_SLACK_POST="$BASE/slack_post.py"
+}
+digests() { if [ -f "$BASE/digests" ]; then wc -l < "$BASE/digests" | tr -d ' '; else echo 0; fi; }
+digest_logged() { # <how many finished runs are in the log>
+    local i
+    for i in $(seq 1 100); do
+        [ "$(grep -c 'slack-digest finished' "$SCHEDULE_DAILY_STATE/schedule_daily.log" 2>/dev/null)" -ge "$1" ] && return 0
+        sleep 0.1
+    done
+    return 1
+}
+at() { SCHEDULE_DAILY_NOW="$1" "$TOOL" --tick; }
+
+@test "cmd_556: digest is not called while slack_send is off, whatever its spelling" {
+    digest_fake
+    local v
+    for v in off true '"on"' 'ON' ''; do
+        slack_on "$v" on
+        at "2026-12-31 07:30"
+    done
+    sleep 0.5
+    [ "$(digests)" = 0 ]
+    [ ! -e "$SCHEDULE_DAILY_STATE/slack_digest_date" ]
+}
+
+@test "cmd_556: digest is called once a day at or after the set time, and the day is stamped" {
+    digest_fake
+    slack_on 'on   # send'
+    at "2026-12-31 07:29"
+    [ ! -e "$SCHEDULE_DAILY_STATE/slack_digest_try" ]
+    at "2026-12-31 07:30"
+    digest_logged 1
+    at "2026-12-31 07:31"
+    at "2026-12-31 18:00"
+    sleep 0.5
+    [ "$(cat "$BASE/digests")" = "digest settings=$BASE/settings.yaml" ]
+    [ "$(cat "$SCHEDULE_DAILY_STATE/slack_digest_date")" = 2026-12-31 ]
+    at "2027-01-01 09:00"          # a loop that starts late in the morning still sends the day's post
+    digest_logged 2
+    [ "$(digests)" = 2 ]
+}
+
+@test "cmd_556: a digest that did not end well is not stamped: again 60 minutes later, 3 times at most" {
+    digest_fake
+    slack_on on
+    echo 1 > "$BASE/digest_rc"
+    at "2026-12-31 07:30"; digest_logged 1
+    [ ! -e "$SCHEDULE_DAILY_STATE/slack_digest_date" ]
+    at "2026-12-31 08:29"; sleep 0.5
+    [ "$(digests)" = 1 ]
+    at "2026-12-31 08:30"; digest_logged 2
+    at "2026-12-31 09:30"; digest_logged 3
+    at "2026-12-31 11:00"; at "2026-12-31 20:00"; sleep 0.5
+    [ "$(digests)" = 3 ]
+    [ "$(notices)" = 0 ]
+    rm -f "$BASE/digest_rc"
+    at "2027-01-01 07:30"; digest_logged 4
+    [ "$(cat "$SCHEDULE_DAILY_STATE/slack_digest_date")" = 2027-01-01 ]
+}
+
+@test "cmd_556: a slow digest does not make the tick or the reader wait" {
+    digest_fake
+    slack_on on
+    echo 5 > "$BASE/digest_sleep"
+    local t0=$SECONDS
+    at "2026-12-31 07:30"
+    [ $((SECONDS - t0)) -lt 4 ]
+    [ "$(runs)" = 1 ]
+    digest_logged 1
+}
+
+@test "cmd_556: a digest script that does not exist is skipped without a stamp or a try" {
+    export SCHEDULE_DAILY_SLACK_POST="$BASE/no-such-slack-post.py"
+    slack_on on
+    at "2026-12-31 07:30"
+    [ ! -e "$SCHEDULE_DAILY_STATE/slack_digest_date" ]
+    [ ! -e "$SCHEDULE_DAILY_STATE/slack_digest_try" ]
+    [ "$(runs)" = 1 ]
+}
+
+bridge_fake() { # <what the start function answers: OK | START | SKIP | fail>
+    export SLACK_TEST=1 SLACK_QUEUE_DIR="$BASE/slack_queue" SLACK_STATE_DIR="$BASE/slack_state"
+    cat > "$BASE/bridgelib.sh" <<EOF2
+start_slack_bridge_if_missing() {
+    echo "\$1" >> "$BASE/bridgecalls"
+    case "$1" in
+        fail) return 1 ;;
+        *) echo "[now] [$1] slack_bridge" ;;
+    esac
+}
+EOF2
+    export SCHEDULE_DAILY_SLACK_BRIDGE_LIB="$BASE/bridgelib.sh"
+}
+bridge_calls() { if [ -f "$BASE/bridgecalls" ]; then wc -l < "$BASE/bridgecalls" | tr -d ' '; else echo 0; fi; }
+
+@test "cmd_556: the Slack receiver is asked to be there once a day at or after the set time" {
+    bridge_fake OK
+    at "2026-12-31 07:29"
+    [ "$(bridge_calls)" = 0 ]
+    at "2026-12-31 07:30"; at "2026-12-31 07:31"; at "2026-12-31 23:00"
+    [ "$(cat "$BASE/bridgecalls")" = "$REPO" ]
+    at "2027-01-01 07:30"
+    [ "$(bridge_calls)" = 2 ]
+    [ "$(notices)" = 0 ]
+}
+
+@test "cmd_556: a receiver that was gone is told over ntfy only at stage 3 (slack_send and slack_main on), once" {
+    bridge_fake START
+    slack_on on off
+    at "2026-12-28 07:30"
+    slack_on off on
+    at "2026-12-29 07:30"
+    [ "$(notices)" = 0 ]
+    slack_on on on
+    at "2026-12-30 07:30"; at "2026-12-30 08:00"
+    [ "$(notices)" = 1 ]
+    grep -q -- '^--no-slack Slack の受け手が動いていなかったので、起こし直しました。' "$BASE/notices"
+}
+
+@test "cmd_556: a receiver that was there is not told of; one that cannot be started is" {
+    slack_on on on
+    bridge_fake OK
+    at "2026-12-28 07:30"
+    [ "$(notices)" = 0 ]
+    bridge_fake SKIP
+    at "2026-12-29 07:30"
+    [ "$(notices)" = 1 ]
+    bridge_fake fail
+    at "2026-12-30 07:30"
+    [ "$(notices)" = 2 ]
+    [ "$(grep -c '起こせませんでした' "$BASE/notices")" = 2 ]
+    [ "$(runs)" = 3 ]
+}
+
+@test "cmd_556: a notice of the gone receiver that could not be sent is sent on a later tick" {
+    bridge_fake START
+    slack_on on on
+    mv "$BASE/ntfy" "$BASE/ntfy.ok"
+    printf '#!/usr/bin/env bash\nexit 1\n' > "$BASE/ntfy"; chmod +x "$BASE/ntfy"
+    at "2026-12-31 07:30"
+    [ ! -e "$SCHEDULE_DAILY_STATE/slack_bridge_told" ]
+    mv "$BASE/ntfy.ok" "$BASE/ntfy"
+    at "2026-12-31 07:31"; at "2026-12-31 07:32"
+    [ "$(notices)" = 1 ]
+    [ "$(bridge_calls)" = 1 ]
+}
+
+@test "cmd_556: just after the loop started the look at the receiver waits, later it is made" {
+    bridge_fake START
+    slack_on on on
+    mkdir -p "$SCHEDULE_DAILY_STATE"
+    echo "$$" > "$SCHEDULE_DAILY_STATE/loop.pid"
+    at "2026-12-31 07:30"
+    [ "$(bridge_calls)" = 0 ]
+    [ "$(notices)" = 0 ]
+    [ ! -e "$SCHEDULE_DAILY_STATE/slack_bridge_date" ]
+    touch -d "@$(($(date +%s) - 300))" "$SCHEDULE_DAILY_STATE/loop.pid"
+    at "2026-12-31 07:33"
+    [ "$(bridge_calls)" = 1 ]
+}
+
+@test "cmd_556: with the real start function and no receiver script, nothing is started and nothing is told" {
+    # the real function, asked about a camp of this test that holds no receiver
+    cat > "$BASE/bridgelib.sh" <<EOF2
+. "$REPO/lib/watcher_lifecycle.sh"
+eval "\$(declare -f start_slack_bridge_if_missing | sed '1s/^start_slack_bridge_if_missing/real_start/')"
+start_slack_bridge_if_missing() { real_start "$BASE/nocamp"; }
+EOF2
+    export SCHEDULE_DAILY_SLACK_BRIDGE_LIB="$BASE/bridgelib.sh"
+    at "2026-12-31 07:30"
+    grep -q 'slack-bridge: .*\[SKIP\] scripts/slack_bridge.py' "$SCHEDULE_DAILY_STATE/schedule_daily.log"
+    [ ! -e "$BASE/nocamp" ]
+    [ "$(notices)" = 0 ]
+    [ "$(runs)" = 1 ]
+}
+
+@test "cmd_556: ticks with nothing to tell write nothing to standard error" {
+    digest_fake
+    bridge_fake OK
+    slack_on on on
+    SCHEDULE_DAILY_NOW="2026-12-31 07:30" "$TOOL" --tick 2> "$BASE/errs"
+    digest_logged 1
+    SCHEDULE_DAILY_NOW="2026-12-31 07:31" "$TOOL" --tick 2>> "$BASE/errs"
+    [ ! -s "$BASE/errs" ] || { cat "$BASE/errs"; return 1; }
 }

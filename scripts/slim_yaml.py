@@ -7,14 +7,22 @@ Removes completed/archived items from YAML queue files to maintain performance.
 - For all agents: Archives read: true messages from inbox files.
 """
 
+import contextlib
 import os
+import signal
 import subprocess
 import sys
+import tempfile
 import time
 from datetime import datetime
 from pathlib import Path
 
 import yaml
+
+try:
+    import fcntl
+except ImportError:  # then the lock directory alone, as scripts/inbox_write.sh does without flock
+    fcntl = None
 
 CANONICAL_TASKS = {f'ashigaru{i}' for i in range(1, 9)} | {'gunshi'}
 CANONICAL_REPORTS = {f'ashigaru{i}_report' for i in range(1, 9)} | {'gunshi_report'}
@@ -85,19 +93,43 @@ def save_inbox(filepath, data):
     text afterwards (`- id: ...`) makes the whole file unparseable. After a
     bare `messages:` line (null value) the appended entry is the first item,
     so that line is written last.
+
+    The text goes to a temporary file beside the inbox, which then takes its
+    place: an end in the middle leaves the inbox as it was (cmd_556).
     """
-    if data.get('messages'):
-        return save_yaml(filepath, data)
-    others = {key: value for key, value in data.items() if key != 'messages'}
+    temporary = None
     try:
-        with open(filepath, 'w', encoding='utf-8') as f:
-            if others:
-                yaml.dump(others, f, allow_unicode=True, sort_keys=False, default_flow_style=False)
-            f.write('messages:\n')
+        real = os.path.realpath(filepath)
+        mode = os.stat(real).st_mode & 0o777
+        # not *.yaml: readers of queue/inbox/*.yaml never see a half-written one
+        handle, temporary = tempfile.mkstemp(dir=os.path.dirname(real), suffix='.tmp')
+        with os.fdopen(handle, 'w', encoding='utf-8') as f:
+            if data.get('messages'):
+                yaml.dump(data, f, allow_unicode=True, sort_keys=False, default_flow_style=False)
+            else:
+                others = {key: value for key, value in data.items() if key != 'messages'}
+                if others:
+                    yaml.dump(others, f, allow_unicode=True, sort_keys=False, default_flow_style=False)
+                f.write('messages:\n')
+        os.chmod(temporary, mode)
+        os.replace(temporary, real)
         return True
     except Exception as e:
         print(f"Error writing {filepath}: {e}", file=sys.stderr)
+        if temporary:
+            with contextlib.suppress(OSError):
+                os.unlink(temporary)
         return False
+
+
+def free_archive_name(archive_dir, stem):
+    """<stem>.yaml, or <stem>_2.yaml and so on: two slims within a second both keep their copy."""
+    path = archive_dir / f'{stem}.yaml'
+    number = 1
+    while path.exists():
+        number += 1
+        path = archive_dir / f'{stem}_{number}.yaml'
+    return path
 
 
 def get_timestamp():
@@ -495,16 +527,89 @@ def slim_reports(dry_run=False):
     return not had_parse_failure
 
 
+def _inbox_lock_timeout():
+    try:
+        return float(os.environ['SLIM_YAML_INBOX_LOCK_TIMEOUT'])
+    except (KeyError, ValueError):
+        return 5.0  # the wait of scripts/inbox_write.sh
+
+
+@contextlib.contextmanager
+def inbox_lock(inbox_file):
+    """Hold the two locks of scripts/inbox_write.sh: the <file>.lock.d directory, then flock on <file>.lock.
+
+    Yields False when they cannot be taken in time: the caller then leaves the file as it is.
+    Order: every writer of an agent inbox takes the directory first and the flock second
+    (inbox_write.sh, inbox_watcher.sh), and nothing that holds them asks for .slim_yaml.lock,
+    which this script holds already. One inbox is locked at a time, so there is no cycle.
+    """
+    lock_file = f'{inbox_file}.lock'
+    lock_dir = f'{lock_file}.d'
+    deadline = time.monotonic() + _inbox_lock_timeout()
+
+    def wait():
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(0.05)
+        return True
+
+    made = False
+    handle = None
+    try:
+        while not made:
+            try:
+                os.mkdir(lock_dir)
+                made = True
+            except FileExistsError:
+                if not wait():
+                    break
+            except OSError:
+                break
+        locked = made
+        if made and fcntl is not None:
+            try:
+                handle = open(lock_file, 'a')
+                while True:
+                    try:
+                        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        break
+                    except BlockingIOError:
+                        if not wait():
+                            locked = False
+                            break
+            except OSError:
+                locked = False
+        yield locked
+    finally:
+        if handle is not None:
+            handle.close()
+        if made:
+            try:
+                os.rmdir(lock_dir)
+            except OSError:
+                pass
+
+
 def slim_inbox(agent_id, dry_run=False):
-    """Archive read: true messages from inbox file."""
+    """Archive read: true messages from inbox file, under the same locks as its writers."""
     queue_dir = get_queue_dir()
-    archive_dir = queue_dir / 'archive'
     inbox_file = queue_dir / 'inbox' / f'{agent_id}.yaml'
 
     if not inbox_file.exists():
         # Inbox doesn't exist yet - that's fine
         return True
 
+    if dry_run:  # reads only: takes no lock and creates no file
+        return _slim_inbox_file(agent_id, inbox_file, queue_dir / 'archive', dry_run)
+
+    with inbox_lock(inbox_file) as locked:
+        if not locked:
+            print(f"Skipped {inbox_file.name}: another writer holds its lock; left as it is", file=sys.stderr)
+            return True
+        return _slim_inbox_file(agent_id, inbox_file, queue_dir / 'archive', dry_run)
+
+
+def _slim_inbox_file(agent_id, inbox_file, archive_dir, dry_run):
     try:
         data = load_yaml(inbox_file)
     except YamlParseError:
@@ -534,7 +639,7 @@ def slim_inbox(agent_id, dry_run=False):
         return True
 
     archive_timestamp = get_timestamp()
-    archive_file = archive_dir / f'inbox_{agent_id}_{archive_timestamp}.yaml'
+    archive_file = free_archive_name(archive_dir, f'inbox_{agent_id}_{archive_timestamp}')
 
     if dry_run:
         print(f"[DRY-RUN] would archive: {inbox_file}")
@@ -685,6 +790,13 @@ def parse_arguments():
 def main():
     """Main entry point."""
     agent_id, dry_run = parse_arguments()
+
+    # A lock directory must not stay behind when this process is told to end (the panes get SIGHUP at a
+    # departure): an exception runs the finally of inbox_lock(). SIGINT raises one by itself.
+    for name in ('SIGTERM', 'SIGHUP'):
+        number = getattr(signal, name, None)
+        if number is not None:
+            signal.signal(number, lambda signum, frame: sys.exit(128 + signum))
 
     archive_dir = get_queue_dir() / 'archive'
     if not dry_run:

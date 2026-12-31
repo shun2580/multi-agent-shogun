@@ -1,0 +1,42 @@
+# Slack の窓口のアプリ「shogun」の設定 (cmd_556)。
+# 貼り方: bash scripts/slack_setup.sh --copy-manifest で写し、api.slack.com の「From a manifest」の YAML の欄に貼る。
+# 鍵と番号は書かない(この file は公開される)。
+# 行の頭の # の注は、写す時に除かれる。注は行の頭にだけ書く。
+display_information:
+  name: shogun
+  description: Personal channel between the owner and the shogun
+features:
+  # App との 1 対 1 の会話を開けて、持ち主が書き込めるようにする。
+  app_home:
+    home_tab_enabled: false
+    messages_tab_enabled: true
+    messages_tab_read_only_enabled: false
+  bot_user:
+    display_name: shogun
+    always_online: false
+oauth_config:
+  scopes:
+    # 利用者として書く権 (scopes.user) は入れない。このアプリは持ち主の名で書けない。
+    bot:
+      # chat.postMessage: 知らせ・返事・用件・未回答のまとめを会話に書く。設定の道具の確かめの 1 通。
+      - chat:write
+      # conversations.history と conversations.replies: 会話とスレッドを読み直す。
+      # 出来事 message.im を受けるためにも要る。
+      - im:history
+      # conversations.open: 持ち主との 1 対 1 の会話の番号を調べる。
+      - im:write
+      # users.list: 持ち主の利用者の番号を調べる(設定の時と --check の時)。
+      - users:read
+      # reactions.add: 陣に渡し終えた持ち主の文に、受け取りの印(絵文字 1 つ)を付ける。
+      - reactions:write
+settings:
+  event_subscriptions:
+    bot_events:
+      # 持ち主が 1 対 1 の会話に書いた文の合図。
+      - message.im
+  interactivity:
+    is_enabled: false
+  org_deploy_enabled: false
+  # こちらから Slack へつなぐ(外に口を開けない)。
+  socket_mode_enabled: true
+  token_rotation_enabled: false
