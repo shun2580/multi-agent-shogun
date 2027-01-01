@@ -16,6 +16,7 @@
 #   - 記録(ログ)に値を書かない。控えの写しを残さない。set -x は切る。
 #   - 今ある行は 1 byte も変えない。同じ置き場の一時の file を作ってから置き換える。
 #   - Slack で確かめ終わる前に止まったら、何も足さない。
+#   - 自分のほかに人が見える Slack の場所では、何も足さず、試しの鍵も聞かずに止まる(--check は NG を出す)。
 #   - 試し用の利用者の鍵 (xoxp-) は file に書かず、使ったらすぐ無効にする。
 #     試しの途中で止まる時 (Ctrl-C・TERM・HUP) は、shogun-trial を消す案内を出し、鍵の無効化も試みる。
 { set +x +v +a; } 2>/dev/null
@@ -328,6 +329,11 @@ finish_note() {
 
 if [ "$MODE" = "trial" ]; then
     [ "$present" -eq 5 ] || stop "先に何も付けずに打って、鍵を入れてください。試しはしていません。"
+    # 鍵を入れた後で人が増えていないかを、試し用の鍵を聞く前に見る
+    printf '%s\n' "$S_BOT" | "$PY" -I -X utf8 "$API" alone
+    rc=$?
+    [ "$rc" -ne 4 ] || exit 1
+    [ "$rc" -eq 0 ] || stop "Slack で確かめられなかったので、試しはしていません。上の NG の行を陣に伝えてください(値は貼らない)。"
     run_trial
     rc=$?
     finish_note
@@ -361,7 +367,8 @@ explain_ng() {
 }
 
 say "Slack に確かめています…"
-OUT="$(printf '%s\n' "$S_BOT" "$S_APP" | "$PY" -I -X utf8 "$API" prepare)" || explain_ng
+# 終了 4 (ほかの人が見える)は、呼び口が訳を出し終えている。別の原因の案内は足さない
+OUT="$(printf '%s\n' "$S_BOT" "$S_APP" | "$PY" -I -X utf8 "$API" prepare)" || { [ "$?" -ne 4 ] || exit 1; explain_ng; }
 S_TEAM="$(field_of team_id "$OUT")" || S_TEAM=""
 S_OWNER="$(field_of owner_id "$OUT")" || S_OWNER=""
 owner_name="$(field_of owner_name "$OUT")" || owner_name=""

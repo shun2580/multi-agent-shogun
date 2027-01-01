@@ -624,3 +624,108 @@ rm_fail() { mv "$W/curl/fail" "$W/curl/fail.used"; }
     run grep -F 'D0FAKEDM01' "$W/queue/slack_threads.json" "$W/queue/inbox/shogun.yaml"
     [ "$status" = 1 ]
 }
+
+# ── 同じ場所に別のアプリの通知(Incoming Webhook)が在る形 ──
+
+# 通知の投稿の形は、公式の見本の 2 つ(docs.slack.dev/reference/events/message/bot_message・2027-01-01 に読んだ):
+#   古い形 = subtype bot_message と bot_id が在り、利用者の欄が無い
+#   今の形 = bot_id と bot_profile が付く(利用者と app_id の値は試験で置いた物。本物の通知では確かめていない)
+HOOK_OLD='{"user":null,"subtype":"bot_message","bot_id":"B0HOOK0001","username":"notice-hook","icons":{}}'
+HOOK_NEW='{"user":"U0HOOKBOT1","bot_id":"B0HOOK0001","app_id":"A0HOOK0001","bot_profile":{"id":"B0HOOK0001","app_id":"A0HOOK0001","team_id":"T0FAKETEAM"}}'
+# 通知が殿の名で出て、アプリの印だけで見分ける形
+HOOK_AS_OWNER='{"bot_id":"B0HOOK0001","app_id":"A0HOOK0001"}'
+CH=C0FAKECH01       # 通知のチャンネル
+DM=D0FAKEDM01       # 陣のアプリとの 1 対 1 の会話
+
+# 偽の Slack に投稿を置くだけ(合図なし)。$1=会話 $2=本文 $3=足す欄の JSON(省けば殿の投稿)。番号を出す
+place() {
+    local extra="${3:-}"
+    [ -n "$extra" ] || extra='{}'
+    ctl post "{\"text\":\"$2\",\"channel\":\"$1\",\"emit\":false,\"extra\":$extra}" |
+        python3 -I -c 'import json,sys; print(json.load(sys.stdin)["ts"])'
+}
+# 置いた投稿の合図を流す(値が null の欄は付けない)。$1=番号 $2=channel_type
+signal_of() {
+    local envelope
+    envelope="$(ctl messages | python3 -I -c 'import json,sys
+ts, kind = sys.argv[1:3]
+m = next(x for x in json.load(sys.stdin) if x["ts"] == ts)
+e = {k: v for k, v in m.items() if k != "deleted" and v is not None}
+e.update(event_ts=ts, channel_type=kind)
+print(json.dumps({"envelope": {"type": "events_api", "envelope_id": "env-" + ts,
+      "payload": {"team_id": "T0FAKETEAM", "type": "event_callback", "event": e}}}))' "$1" "$2")"
+    ctl send "$envelope" > /dev/null
+}
+dropped() { grep -qF -- " rejected_$1 ts=$2 " "$W/logs/slack/intake.log"; } # $1=訳 $2=番号
+
+@test "F-23 同じ場所の通知と殿のチャンネルの文は、合図が届いても指示にならない。知らせは殿の文の時だけ1通" {
+    up
+    # (イ) 通知がチャンネルに出る (ロ) 通知が 1 対 1 の会話に出る
+    c1="$(place "$CH" 'チャンネルの通知 古い形' "$HOOK_OLD")"
+    c2="$(place "$CH" 'チャンネルの通知 今の形' "$HOOK_NEW")"
+    d1="$(place "$DM" '会話の通知 古い形' "$HOOK_OLD")"
+    d2="$(place "$DM" '会話の通知 今の形' "$HOOK_NEW")"
+    signal_of "$c1" channel
+    signal_of "$c2" channel
+    signal_of "$d1" im
+    signal_of "$d2" im
+    wait_for '[ "$(q acks "len(rows)")" -ge 4 ]'
+    dropped subtype "$c1"
+    dropped app_mark "$c2"
+    dropped subtype "$d1"
+    dropped app_mark "$d2"
+    [ ! -e "$W/logs/slack/intake_want_stranger" ]      # 通知の投稿では「合わない人」の知らせを出さない
+    [ "$(ntfy_count 'Slack の陣との会話に')" = 0 ]
+    # (ハ) 殿本人がチャンネルに書く。型も番号も違う形と、番号だけが違う形
+    o1="$(place "$CH" '殿がチャンネルに書いた')"
+    o2="$(place "$CH" '番号だけが違う')"
+    signal_of "$o1" channel
+    signal_of "$o2" im
+    wait_for '[ "$(q acks "len(rows)")" -ge 6 ]'
+    dropped other_channel "$o1"
+    dropped other_channel "$o2"
+    wait_for '[ "$(ntfy_count "Slack の陣との会話に")" = 1 ]'
+    # 対照: 1 対 1 の会話の殿の文は渡る。知らせは 2 通にならない
+    ts="$(say '殿の本物の文')"
+    wait_for '[ "$(count_of '"$ts"')" = 1 ]'
+    sleep 1
+    [ "$(inbox 'len(m)')" = 1 ]
+    [ "$(ntfy_count 'Slack の陣との会話に')" = 1 ]
+}
+
+@test "F-24 止まっている間の通知と殿のチャンネルの文は、起きた後の読みでも指示にならない。読むのは1対1の会話だけ" {
+    up
+    stop_bridge
+    c1="$(place "$CH" 'チャンネルの通知 古い形' "$HOOK_OLD")"
+    c2="$(place "$CH" 'チャンネルの通知 今の形' "$HOOK_NEW")"
+    c3="$(place "$CH" '殿がチャンネルに書いた')"
+    d1="$(place "$DM" '会話の通知 古い形' "$HOOK_OLD")"
+    d2="$(place "$DM" '会話の通知 今の形' "$HOOK_NEW")"
+    d3="$(place "$DM" '会話の通知 殿の名' "$HOOK_AS_OWNER")"
+    ts="$(say '止まっている間の殿の文' '' owner false)"
+    before="$(nreads)"
+    start_bridge
+    wait_for '[ "$(count_of '"$ts"')" = 1 ]'
+    wait_for '[ "$(nreads)" -gt '"$before"' ]'
+    sleep 1
+    [ "$(inbox 'len(m)')" = 1 ]
+    # 1 対 1 の会話の通知は、読みで受け手まで来てから落ちている
+    dropped subtype "$d1"
+    dropped app_mark "$d2"
+    dropped app_mark "$d3"
+    # チャンネルは読みの呼び先に無く、その文は受け手まで来ない
+    [ "$(q calls 'sorted({x["params"]["channel"] for x in rows})' '{"method":"conversations.history"}')" = "['$DM']" ]
+    [ "$(q calls 'sorted({x["params"]["channel"] for x in rows} - {"'"$DM"'"})' '{"method":"conversations.replies"}')" = '[]' ]
+    run grep -cF -e "$c1" -e "$c2" -e "$c3" "$W/logs/slack/intake.log" "$W/logs/slack/spool.jsonl"
+    echo "$output"
+    [ "$status" = 1 ]
+    [ "$(ntfy_count 'Slack の陣との会話に')" = 0 ]
+    # もう 1 度止めて起こしても、殿の文は 1 度だけ
+    stop_bridge
+    before="$(nreads)"
+    start_bridge
+    wait_for '[ "$(nreads)" -gt '"$before"' ]'
+    sleep 0.5
+    [ "$(inbox 'len(m)')" = 1 ]
+    [ "$(count_of "$ts")" = 1 ]
+}

@@ -304,6 +304,116 @@ assert_no_values() {
     done
 }
 
+# 持ち主と並ぶ人(名と番号は、画面に出てはならない)
+OTHER_ID="U0SOMEONEELSE"
+OTHER_NAME="よその人"
+other_user() { # $1=足す欄の JSON の中身(空でよい)
+    printf '{"id": "%s", "name": "%s", "real_name": "%s", "is_bot": false, "profile": {"display_name": "%s"}%s}' \
+        "$OTHER_ID" "$OTHER_NAME" "$OTHER_NAME" "$OTHER_NAME" "${1:+, $1}"
+}
+owner_user() { printf '{"id": "%s", "name": "owner-name", "is_bot": false, "is_primary_owner": true}' "$OWNER_ID"; }
+assert_no_others() {
+    [[ "$output" != *"$OTHER_ID"* && "$output" != *"$OTHER_NAME"* ]] || { echo "ほかの人の名か番号が出た"; return 1; }
+    [ -z "$(grep -rlF --exclude-dir=fake -e "$OTHER_ID" -e "$OTHER_NAME" "$REPO" "$CONF" "$T/tmpdir" "$T/home" || true)" ]
+}
+# $1=見えた人の数 − 1。決めた字のまま出て、ほかの原因の案内は足されない
+assert_not_alone() {
+    local want
+    want="$(printf '%s\n' 'NG users.list not_alone' \
+        "この Slack の場所に、ご自分のほかの人が $1 人見えます(招待中の人とゲストを含みます)。設定の file には何も足していません。" \
+        '違う場所(会社の Slack など)を選んでいないかを見て、陣に知らせてください。名前や画面の写真は送らないでください。')"
+    [[ "$output" == *"$want"* ]] || { echo "決めた文が無い"; echo "$output"; return 1; }
+    [[ "$output" != *"よくある形"* && "$output" != *"owner_not_found"* ]] || { echo "$output"; return 1; }
+    assert_no_others
+    assert_no_values
+}
+
+# ---------------------------------------------------------------- 自分だけの場所か
+
+@test "招待中・ゲスト・外の場所の人が 1 人でも見え、2 頁目に居ても、何も足さずに止まる" {
+    local extra pages
+    for extra in '' '"is_invited_user": true' '"is_restricted": true' '"is_restricted": true, "is_ultra_restricted": true' \
+        '"is_stranger": true' '"is_app_user": true'; do
+        for pages in "[[$(owner_user), $(other_user "$extra")]]" "[[$(owner_user)], [$(other_user "$extra")]]"; do
+            scenario "{\"pages\": $pages}"
+            restart_server
+            steps "$ASK_BOT" "$TOKEN_BOT"$'\n' "$ASK_APP" "$TOKEN_APP"$'\n'
+            run tty_run
+            [ "$status" -eq 1 ] || { echo "$extra status=$status"; echo "$output"; return 1; }
+            assert_not_alone 1
+            assert_unchanged
+            [[ "$output" != *"合っていますか"* ]]
+            [ "$(calls | grep -c -e 'conversations\.' -e 'chat\.')" = "0" ]
+        done
+    done
+}
+
+@test "2 人よけいに見えれば、数は 2 人。--renew でも止まり、今の欄は前のまま" {
+    filled_secrets
+    scenario "{\"pages\": [[$(owner_user), $(other_user), {\"id\": \"U0THIRD\", \"name\": \"third\", \"is_bot\": false}]]}"
+    steps "今の Slack の欄を入れ直しますか" $'y\n' "$ASK_BOT" "$TOKEN_BOT"$'\n' "$ASK_APP" "$TOKEN_APP"$'\n'
+    run tty_run --renew
+    [ "$status" -eq 1 ]
+    assert_not_alone 2
+    [[ "$output" != *"U0THIRD"* && "$output" != *"third"* ]]
+    assert_unchanged
+}
+
+@test "通知のアプリの bot・workflow の bot・Slackbot・やめた人だけなら、止まらずに進む" {
+    scenario "{\"pages\": [[{\"id\": \"U0HOOK\", \"name\": \"incoming-webhook\", \"is_bot\": true, \"is_app_user\": false},
+        {\"id\": \"U0FLOW\", \"name\": \"flow\", \"is_bot\": true, \"is_workflow_bot\": true},
+        {\"id\": \"USLACKBOT\", \"name\": \"slackbot\", \"is_bot\": false},
+        $(other_user '"deleted": true'), $(other_user '"deleted": true, "is_restricted": true')], [$(owner_user)]]}"
+    full_steps ""
+    run tty_run
+    [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+    [ "$(get_key SLACK_OWNER_USER_ID)" = "$OWNER_ID" ]
+    assert_no_others
+    EXTRA=()
+    run term_env bash "$SCRIPT" --check
+    [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+    [[ "$output" == *"OK  この場所に、ほかの人が見えない"* ]]
+}
+
+@test "--check: 後から人が増えたら、新しい行が NG と決めた文で終了 1" {
+    filled_secrets
+    EXTRA=()
+    run term_env bash "$SCRIPT" --check
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"OK  この場所に、ほかの人が見えない"* ]]
+    scenario "{\"pages\": [[$(owner_user)], [$(other_user '"is_invited_user": true')]]}"
+    run term_env bash "$SCRIPT" --check
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"NG  この場所に、ほかの人が見えない (not_alone)"$'\n'"この Slack の場所に、ご自分のほかの人が 1 人見えます"* ]] || { echo "$output"; return 1; }
+    [[ "$output" == *"名前や画面の写真は送らないでください。"* ]]
+    [ "$(printf '%s\n' "$output" | grep -c '^NG  ')" = "1" ]
+    assert_no_others
+    assert_no_values
+    assert_unchanged
+    [ "$(calls | grep -c 'chat.postMessage')" = "0" ]
+}
+
+@test "--trial: ほかの人が見える・一覧を読めない時は、試し用の鍵を聞かず、何も投稿しない" {
+    filled_secrets
+    scenario "{\"pages\": [[$(owner_user), $(other_user '"is_restricted": true')]]}"
+    steps
+    run tty_run --trial
+    [ "$status" -eq 1 ]
+    assert_not_alone 1
+    [[ "$output" != *"を貼って"* ]]
+    [ "$(calls)" = "users.list bot ok" ]
+    assert_unchanged
+    [ ! -e "$REPO/logs" ]
+    scenario '{"errors": {"users.list:bot": "internal_error"}}'
+    restart_server
+    steps
+    run tty_run --trial
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"NG users.list internal_error"* && "$output" == *"試しはしていません"* ]] || { echo "$output"; return 1; }
+    [[ "$output" != *"を貼って"* ]]
+    [ "$(calls)" = "users.list bot ok" ]
+}
+
 # ---------------------------------------------------------------- 通る道
 
 @test "通る道: 鍵 2 つと y で 5 つの欄だけが足り、今ある byte は前のまま" {
@@ -349,7 +459,7 @@ assert_no_values() {
     steps "$ASK_BOT" "$TOKEN_BOT"$'\n' "$ASK_APP" "$TOKEN_APP"$'\n'
     run tty_run
     [ "$status" -eq 1 ]
-    [[ "$output" == *"owner_not_found"* ]]
+    assert_not_alone 1
     assert_unchanged
 }
 
@@ -490,7 +600,14 @@ EOF
     steps "$ASK_BOT" "$TOKEN_BOT"$'\n' "$ASK_APP" "$TOKEN_APP"$'\n'
     run tty_run
     [ "$status" -eq 1 ]
-    [[ "$output" == *"owner_not_found"* ]]
+    assert_not_alone 1
+    assert_unchanged
+    scenario '{"pages": [[{"id": "U0B", "name": "b", "is_bot": true}]]}'
+    steps "$ASK_BOT" "$TOKEN_BOT"$'\n' "$ASK_APP" "$TOKEN_APP"$'\n'
+    run tty_run
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"NG users.list owner_not_found"* ]]
+    [[ "$output" != *"not_alone"* && "$output" != *"人見えます"* ]]
     assert_unchanged
     scenario '{}'
     for answer in $'n\n' $'\n' $'yes\n'; do
@@ -635,7 +752,7 @@ EOF
     EXTRA=()
     run term_env bash "$SCRIPT" --check
     [ "$status" -eq 0 ]
-    [ "$(printf '%s\n' "$output" | grep -c '^OK  ')" = "11" ]
+    [ "$(printf '%s\n' "$output" | grep -c '^OK  ')" = "12" ]
     [[ "$output" != *"NG"* ]]
     assert_no_values
     assert_unchanged
@@ -870,7 +987,7 @@ paste_then_stop() { # $1=送る信号("@INT+0.05" の形)
     [ "$(grep -c '^            sleep 1$' "$SCRIPT")" = "1" ]
     paste_then_stop @INT+0
     [ "$status" -eq 130 ] || { echo "status=$status"; echo "$output"; return 1; }
-    [ "$(calls)" = "$(printf '%s\n' 'auth.revoke user ok' 'auth.test user ok')" ] || { calls; echo "$output"; return 1; }
+    [ "$(calls)" = "$(printf '%s\n' 'users.list bot ok' 'auth.revoke user ok' 'auth.test user ok')" ] || { calls; echo "$output"; return 1; }
     [[ "$output" == *"試しの鍵は、無効にしました"* ]]
     assert_no_values
 }
@@ -924,7 +1041,7 @@ paste_then_stop() { # $1=送る信号("@INT+0.05" の形)
     run tty_run --trial
     [ "$status" -eq 130 ]
     [[ "$output" == *"!!! 試しの途中で止まりました"*"Delete App"* ]]
-    [ -z "$(calls)" ]
+    [ "$(calls)" = "users.list bot ok" ]
     for answer in $'\n' "$TOKEN_USER"$'\n'; do
         steps "$ASK_USER" "$answer"
         run tty_run --trial
@@ -937,7 +1054,7 @@ paste_then_stop() { # $1=送る信号("@INT+0.05" の形)
     steps "$ASK_USER" $'\n'
     run tty_run --trial
     [ "$status" -eq 1 ]
-    [ -z "$(calls)" ]
+    [ "$(calls)" = "users.list bot ok" ]
     [ ! -e "$REPO/logs" ]
 }
 

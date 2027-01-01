@@ -10,7 +10,11 @@
   - 転送 (redirect) は追わない(鍵を別の先へ持って行かせない)。
   - SLACK_TEST=1 なら 127.0.0.1 の上の偽物だけ。それ以外の時は本物の先だけ。
 
-使い方: python3 -I scripts/slack_setup_api.py <sdk|prepare|connect|check|trial|revoke> [結果の file (trial だけ)]
+使い方: python3 -I scripts/slack_setup_api.py <sdk|prepare|alone|connect|check|trial|revoke> [結果の file (trial だけ)]
+
+自分だけの場所かは、人の一覧 (users.list) で見える範囲を数える。招待中の人・ゲスト・外の場所の人も人として
+数え、bot・Slackbot・やめた人は数えない。2 人以上なら「NG users.list not_alone」と出して終了 4
+(check は、その行を NG にする)。ほかの人の名と番号は、画面にも記録にも出さない。
 
 名乗りの試しは、会話の読み返し(history)と Socket Mode の合図の両方で、文に付く欄を見る。合図を受ける
 のには公式の部品 slack-sdk を使う(標準で読めなければ .venv-slack の下を足して読む)。
@@ -35,12 +39,14 @@ WELCOME_TEXT = "将軍の窓口の設定を確かめています。この投稿�
 TRIAL_TEXT = "[試し] ほかのアプリがあなたの名前で書いた文が、どう見えるかの確かめです。指示ではありません。"
 # 受けの側(slack_intake.py)が落とさない subtype。これ以外の subtype が付く文は指示にならない。
 PLAIN_SUBTYPES = ("", "thread_broadcast", "file_share")
+NOT_ALONE_EXIT = 4  # slack_setup.sh はこの番号の時、ほかの誤りの案内を足さない
 
 
 class Fail(Exception):
-    def __init__(self, step, code, needed=""):
+    def __init__(self, step, code, needed="", others=0):
         super().__init__(step)
         self.step, self.code, self.needed = step, code, needed
+        self.others = others  # not_alone の時の、自分のほかに見えた人の数
 
 
 def clean(text, pattern=r"[^A-Za-z0-9_:.,-]", limit=60):
@@ -109,6 +115,8 @@ def humans(bot):
         body = call("users.list", bot, limit=200, cursor=cursor)
         for user in body.get("members", []):
             # is_app_user は「呼んだアプリを認めた利用者」の印で、bot の印ではない(入れた本人に付き得る)
+            # 招待中 (is_invited_user)・ゲスト (is_restricted・is_ultra_restricted)・外の場所の人 (is_stranger)
+            # は落とさない(人として数える)
             if user.get("deleted") or user.get("is_bot"):
                 continue
             if user.get("id") == "USLACKBOT":
@@ -118,6 +126,22 @@ def humans(bot):
         if not cursor:
             return found
     raise Fail("users.list", "too_many_pages")
+
+
+def only_one(people):
+    """見える人がちょうど 1 人ならその人。そうでなければ止める。"""
+    if not people:
+        raise Fail("users.list", "owner_not_found")
+    if len(people) > 1:  # この番号が「本人」の元になる。2 人以上は選ばずに止める
+        raise Fail("users.list", "not_alone", others=len(people) - 1)
+    return people[0]
+
+
+def not_alone_text(others):
+    return ("この Slack の場所に、ご自分のほかの人が %d 人見えます(招待中の人とゲストを含みます)。"
+            "設定の file には何も足していません。\n"
+            "違う場所(会社の Slack など)を選んでいないかを見て、陣に知らせてください。"
+            "名前や画面の写真は送らないでください。" % others)
 
 
 def display_name(user):
@@ -131,12 +155,15 @@ def prepare():
     bot, app = read_values(2)
     who = call("auth.test", bot)
     call("apps.connections.open", app)  # 返る接続先の URL は使わず、出さない
-    people = humans(bot)
-    if len(people) != 1:  # この番号が「本人」の元になる。2 人以上は選ばずに止める
-        raise Fail("users.list", "owner_not_found")
+    person = only_one(humans(bot))
     print("team_id=" + clean(who.get("team_id", "")))
-    print("owner_id=" + clean(people[0].get("id", "")))
-    print("owner_name=" + display_name(people[0]))
+    print("owner_id=" + clean(person.get("id", "")))
+    print("owner_name=" + display_name(person))
+
+
+def alone():
+    """試しだけの時に、鍵を聞く前に見る。"""
+    only_one(humans(read_values(1)[0]))
 
 
 def open_dm(bot, owner):
@@ -159,11 +186,16 @@ def check():
     bad = []
 
     def item(label, func):
+        note = ""
         try:
             problem = func()
         except Fail as err:
             problem = err.code + (" needed=" + err.needed if err.needed else "")
+            if err.code == "not_alone":
+                note = not_alone_text(err.others)
         print(("OK  " if not problem else "NG  ") + label + ("" if not problem else " (" + problem + ")"))
+        if note:
+            print(note)
         if problem:
             bad.append(label)
 
@@ -172,6 +204,7 @@ def check():
     item("app の鍵で受けの接続先が取れる", lambda: call("apps.connections.open", app) and "")
     item("利用者の番号が、この場所の人を指す",
          lambda: "" if any(u.get("id") == owner for u in humans(bot)) else "owner_mismatch")
+    item("この場所に、ほかの人が見えない", lambda: only_one(humans(bot)) and "")
     item("会話の番号が合う", lambda: "" if open_dm(bot, owner) == channel else "channel_mismatch")
     item("会話を読める", lambda: call("conversations.history", bot, channel=channel, limit=1) and "")
     item("受けの部品(slack-sdk)が読める", lambda: load_sdk() and "")
@@ -456,6 +489,8 @@ def main(argv):
             load_sdk()
         elif command == "prepare" and len(argv) == 2:
             prepare()
+        elif command == "alone" and len(argv) == 2:
+            alone()
         elif command == "connect" and len(argv) == 2:
             connect()
         elif command == "check" and len(argv) == 2:
@@ -465,11 +500,14 @@ def main(argv):
         elif command == "trial" and len(argv) == 3:
             return trial(argv[2])
         else:
-            print("usage: slack_setup_api.py sdk|prepare|connect|check|trial|revoke", file=sys.stderr)
+            print("usage: slack_setup_api.py sdk|prepare|alone|connect|check|trial|revoke", file=sys.stderr)
             return 2
     except Fail as err:
         extra = " needed=" + err.needed if err.needed else ""
         print("NG %s %s%s" % (err.step, err.code, extra), file=sys.stderr)
+        if err.code == "not_alone":
+            print(not_alone_text(err.others), file=sys.stderr)
+            return NOT_ALONE_EXIT
         return 1
     except KeyboardInterrupt:
         return 130
