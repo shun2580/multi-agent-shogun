@@ -11,6 +11,7 @@
   - SLACK_TEST=1 なら 127.0.0.1 の上の偽物だけ。それ以外の時は本物の先だけ。
 
 使い方: python3 -I scripts/slack_setup_api.py <sdk|prepare|alone|connect|check|trial|revoke> [結果の file (trial だけ)]
+        python3 -I scripts/slack_setup_api.py manifest <アプリの設定の YAML>
 
 自分だけの場所かは、人の一覧 (users.list) で見える範囲を数える。招待中の人・ゲスト・外の場所の人も人として
 数え、bot・Slackbot・やめた人は数えない。2 人以上なら「NG users.list not_alone」と出して終了 4
@@ -40,6 +41,8 @@ TRIAL_TEXT = "[試し] ほかのアプリがあなたの名前で書いた文が
 # 受けの側(slack_intake.py)が落とさない subtype。これ以外の subtype が付く文は指示にならない。
 PLAIN_SUBTYPES = ("", "thread_broadcast", "file_share")
 NOT_ALONE_EXIT = 4  # slack_setup.sh はこの番号の時、ほかの誤りの案内を足さない
+MANIFEST = pathlib.Path(__file__).resolve().parent.parent / "config" / "slack-app-manifest.yaml"
+SCOPE_NAME = r"[a-z][a-z_.]*(:[a-z_.]+)*"  # 権の名の形。これでない字は画面に出さない
 
 
 class Fail(Exception):
@@ -76,7 +79,8 @@ def opener():
     return urllib.request.build_opener(*handlers)
 
 
-def call(method, token, **params):
+def call(method, token, headers=None, **params):
+    """headers に dict を渡すと、通った返事の頭 (HTTP header) を小文字の名で入れる。"""
     base = api_base()
     request = urllib.request.Request(
         base + method,
@@ -89,6 +93,7 @@ def call(method, token, **params):
     try:
         with opener().open(request, timeout=20) as response:
             body = json.loads(response.read().decode())
+            head = {name.lower(): value for name, value in response.headers.items()}
     except urllib.error.HTTPError as err:
         raise Fail(method, "ratelimited" if err.code == 429 else "http_%d" % err.code) from None
     except (urllib.error.URLError, http.client.HTTPException, OSError, ValueError):   # 途中で切れた返事も
@@ -96,6 +101,8 @@ def call(method, token, **params):
     if not isinstance(body, dict) or body.get("ok") is not True:
         body = body if isinstance(body, dict) else {}
         raise Fail(method, clean(body.get("error", "unknown")), clean(body.get("needed", "")))
+    if headers is not None:
+        headers.update(head)
     return body
 
 
@@ -181,6 +188,54 @@ def connect():
     print("channel_id=" + channel)
 
 
+def load_manifest(path):
+    """アプリの設定の YAML を読む。読めない・崩れている時は Fail。"""
+    try:
+        import yaml
+    except ImportError:
+        raise Fail("manifest", "yaml_not_installed") from None
+    try:
+        with open(path, encoding="utf-8") as handle:
+            data = yaml.safe_load(handle)
+        if not isinstance(data, dict):
+            raise ValueError
+        json.dumps(data, allow_nan=False)  # JSON にできない値(日付など)が在れば、ここで止める
+    except (OSError, ValueError, TypeError, yaml.YAMLError):
+        raise Fail("manifest", "unreadable") from None
+    return data
+
+
+def print_manifest(path):
+    """貼り先(「From a manifest」の JSON の欄)の形にして出す。正本は YAML のまま。"""
+    try:
+        data = load_manifest(path)
+    except Fail as err:
+        why = ("PyYAML(python の YAML の部品)が読めないので" if err.code == "yaml_not_installed"
+               else "アプリの設定の file が読めないか YAML が崩れているので")
+        print("止めました: %s、アプリの設定を出せません。" % why, file=sys.stderr)
+        return 1
+    print(json.dumps(data, indent=2))  # ASCII だけ・key の順は YAML のまま
+    return 0
+
+
+def scope_difference(granted):
+    """返事の頭の権の一覧と、アプリの設定の bot の権を比べる。同じなら空の字。"""
+    try:
+        wanted = set(load_manifest(MANIFEST)["oauth_config"]["scopes"]["bot"])
+    except (KeyError, TypeError):
+        raise Fail("manifest", "no_bot_scopes") from None
+
+    def names(scopes):
+        return ",".join(clean(s) if re.fullmatch(SCOPE_NAME, s) else "(読めない名)" for s in sorted(scopes))
+
+    parts = []
+    if wanted - granted:
+        parts.append("足りない権: " + names(wanted - granted))
+    if granted - wanted:
+        parts.append("余る権: " + names(granted - wanted))
+    return " / ".join(parts)
+
+
 def check():
     bot, app, owner, team, channel = read_values(5)
     bad = []
@@ -199,8 +254,15 @@ def check():
         if problem:
             bad.append(label)
 
+    seen_head = {}
     item("bot の鍵でつながる・場所の番号が合う",
-         lambda: "" if call("auth.test", bot).get("team_id") == team else "team_mismatch")
+         lambda: "" if call("auth.test", bot, headers=seen_head).get("team_id") == team else "team_mismatch")
+    # 権の一覧は、上の auth.test の返事の頭 x-oauth-scopes から読む
+    granted = {s.strip() for s in seen_head.get("x-oauth-scopes", "").split(",") if s.strip()}
+    if granted:
+        item("bot の権が、アプリの設定(config/slack-app-manifest.yaml)と同じ", lambda: scope_difference(granted))
+    else:
+        print("--  権の一覧は、Slack の返事に無いので見ていません。")
     item("app の鍵で受けの接続先が取れる", lambda: call("apps.connections.open", app) and "")
     item("利用者の番号が、この場所の人を指す",
          lambda: "" if any(u.get("id") == owner for u in humans(bot)) else "owner_mismatch")
@@ -497,10 +559,12 @@ def main(argv):
             return check()
         elif command == "revoke" and len(argv) == 2:
             return revoke_only()
+        elif command == "manifest" and len(argv) == 3:
+            return print_manifest(argv[2])
         elif command == "trial" and len(argv) == 3:
             return trial(argv[2])
         else:
-            print("usage: slack_setup_api.py sdk|prepare|alone|connect|check|trial|revoke", file=sys.stderr)
+            print("usage: slack_setup_api.py sdk|prepare|alone|connect|check|trial|revoke|manifest", file=sys.stderr)
             return 2
     except Fail as err:
         extra = " needed=" + err.needed if err.needed else ""

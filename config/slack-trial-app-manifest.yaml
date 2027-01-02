@@ -1,6 +1,7 @@
 # 名乗りの試しだけに使うアプリ「shogun-trial」の設定 (cmd_556)。試しが終わったら Delete App で消す。
 # 持つのは「利用者として書く」権 1 つだけ。bot・出来事・接続は持たない。
-# 行の頭の # の注は、写す時に除かれる。注は行の頭にだけ書く。
+# 貼り方: bash scripts/slack_setup.sh --copy-manifest trial で JSON に直して写し、同じく JSON の欄に貼る。
+# 正本はこの file。写す時に JSON に直すので、# の注は写らない。
 display_information:
   name: shogun-trial
   description: One time check, delete after use

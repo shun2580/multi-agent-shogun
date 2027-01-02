@@ -146,11 +146,13 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
 
-    def reply(self, body, status=200):
+    def reply(self, body, status=200, head=()):
         data = json.dumps(body).encode()
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(data)))
+        for name, value in head:
+            self.send_header(name, value)
         self.end_headers()
         try:
             self.wfile.write(data)
@@ -186,7 +188,10 @@ class Handler(BaseHTTPRequestHandler):
         ids = sc["ids"]
         if method == "auth.test":
             user = sc.get("user_token_of", ids["owner"]) if role == "user" else "U0BOTDUMMY"
-            return self.reply({"ok": True, "team_id": ids["team"], "user_id": user})
+            head = ()
+            if role == "bot" and sc.get("scopes") is not None:  # null なら頭を付けない
+                head = (("X-OAuth-Scopes", sc["scopes"]),)
+            return self.reply({"ok": True, "team_id": ids["team"], "user_id": user}, head=head)
         if method == "apps.connections.open" and role == "app":
             if sc.get("socket_url"):
                 return self.reply({"ok": True, "url": sc["socket_url"]})
@@ -248,6 +253,7 @@ owner, team, channel, name, extra, out = sys.argv[1:7]
 sc = {
     "hashes": {r: hashlib.sha256(t.encode()).hexdigest() for r, t in zip(("bot", "app", "user"), tokens)},
     "ids": {"owner": owner, "team": team, "channel": channel},
+    "scopes": "chat:write,im:history,im:write,users:read,reactions:write",
     "pages": [[
         {"id": "USLACKBOT", "name": "slackbot", "is_bot": False},
         {"id": "U0BOTDUMMY", "name": "shogun", "is_bot": True},
@@ -752,7 +758,7 @@ EOF
     EXTRA=()
     run term_env bash "$SCRIPT" --check
     [ "$status" -eq 0 ]
-    [ "$(printf '%s\n' "$output" | grep -c '^OK  ')" = "12" ]
+    [ "$(printf '%s\n' "$output" | grep -c '^OK  ')" = "13" ]
     [[ "$output" != *"NG"* ]]
     assert_no_values
     assert_unchanged
@@ -1153,25 +1159,171 @@ PY
     [ "$output" = "scopes ok" ]
 }
 
-@test "--copy-manifest: 注を除いた ASCII だけをクリップボードへ写し、設定の file は読まない" {
-    printf '#!/bin/sh\ncat >"%s"\n' "$T/clip" >"$T/bin/clip.exe"
+SCOPE_LINE="bot の権が、アプリの設定(config/slack-app-manifest.yaml)と同じ"
+NO_SCOPE_LINE="--  権の一覧は、Slack の返事に無いので見ていません。"
+
+# 権の一覧の台本を書き直して --check を打つ。$1 は "scopes" の JSON の値
+check_with_scopes() {
+    scenario "{\"scopes\": $1}"
+    EXTRA=()
+    run term_env bash "$SCRIPT" --check
+}
+
+@test "--check: bot の権がアプリの設定と同じなら OK。順と空白が違っても同じ" {
+    filled_secrets
+    for s in '"chat:write,im:history,im:write,users:read,reactions:write"' '"reactions:write, users:read, im:write, im:history, chat:write"'; do
+        check_with_scopes "$s"
+        [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+        [[ "$output" == *"OK  $SCOPE_LINE"$'\n'* ]] || { echo "$output"; return 1; }
+        [[ "$output" != *"返事に無い"* ]]
+        assert_no_values
+        assert_unchanged
+    done
+}
+
+@test "--check: 足りない権・余る権は NG で、権の名だけを出して終了 1" {
+    filled_secrets
+    check_with_scopes '"chat:write,im:history,im:write,users:read"'
+    [ "$status" -eq 1 ] || { echo "$output"; return 1; }
+    [[ "$output" == *"NG  $SCOPE_LINE (足りない権: reactions:write)"$'\n'* ]] || { echo "$output"; return 1; }
+    check_with_scopes '"chat:write,im:history,im:write,users:read,reactions:write,files:read,admin"'
+    [ "$status" -eq 1 ] || { echo "$output"; return 1; }
+    [[ "$output" == *"NG  $SCOPE_LINE (余る権: admin,files:read)"$'\n'* ]] || { echo "$output"; return 1; }
+    check_with_scopes '"chat:write,im:history,users:read,reactions:write,chat:write.public"'
+    [ "$status" -eq 1 ] || { echo "$output"; return 1; }
+    [[ "$output" == *"NG  $SCOPE_LINE (足りない権: im:write / 余る権: chat:write.public)"$'\n'* ]] || { echo "$output"; return 1; }
+    [ "$(printf '%s\n' "$output" | grep -c '^NG  ')" = "1" ]
+    assert_no_values
+    assert_unchanged
+}
+
+@test "--check: 権の一覧の頭が無い・空なら、NG にせず「見ていません」と出す" {
+    filled_secrets
+    for s in 'null' '""' '" , "'; do
+        check_with_scopes "$s"
+        [ "$status" -eq 0 ] || { echo "$s"; echo "$output"; return 1; }
+        [[ "$output" == *"$NO_SCOPE_LINE"* ]] || { echo "$s"; echo "$output"; return 1; }
+        [[ "$output" != *"$SCOPE_LINE"* && "$output" != *"NG"* ]] || { echo "$s"; echo "$output"; return 1; }
+        [ "$(printf '%s\n' "$output" | grep -c '^OK  ')" = "12" ]
+    done
+}
+
+@test "--check: 権の一覧の頭に鍵や番号の字が混じっていても、出力に出さない" {
+    filled_secrets
+    check_with_scopes "\"chat:write,im:history,im:write,users:read,reactions:write,$TOKEN_BOT,$OWNER_ID,$CHANNEL_ID\""
+    [ "$status" -eq 1 ] || { echo "$output" | wc -l; return 1; }
+    assert_no_values
+    [[ "$output" == *"NG  $SCOPE_LINE (余る権: (読めない名),(読めない名),(読めない名))"* ]] || { echo "余る権の行が違う"; return 1; }
+}
+
+@test "--check: 比べる相手はアプリの設定の file。設定が変われば答えが変わり、読めなければ NG" {
+    filled_secrets
+    sed -i 's/^      - reactions:write$/      - reactions:write\n      - files:read/' "$REPO/config/slack-app-manifest.yaml"
+    EXTRA=()
+    run term_env bash "$SCRIPT" --check
+    [ "$status" -eq 1 ] || { echo "$output"; return 1; }
+    [[ "$output" == *"NG  $SCOPE_LINE (足りない権: files:read)"* ]] || { echo "$output"; return 1; }
+    printf 'oauth_config: [\n' >"$REPO/config/slack-app-manifest.yaml"
+    run term_env bash "$SCRIPT" --check
+    [ "$status" -eq 1 ] || { echo "$output"; return 1; }
+    [[ "$output" == *"NG  $SCOPE_LINE (unreadable)"* ]] || { echo "$output"; return 1; }
+    printf 'display_information: {name: x}\n' >"$REPO/config/slack-app-manifest.yaml"
+    run term_env bash "$SCRIPT" --check
+    [ "$status" -eq 1 ] || { echo "$output"; return 1; }
+    [[ "$output" == *"NG  $SCOPE_LINE (no_bot_scopes)"* ]] || { echo "$output"; return 1; }
+}
+
+# クリップボードの替え玉。$1=0 なら $T/clip に受け、1 なら写せない
+fake_clip() {
+    if [ "$1" -eq 0 ]; then
+        printf '#!/bin/sh\ncat >"%s"\n' "$T/clip" >"$T/bin/clip.exe"
+    else
+        printf '#!/bin/sh\nexit 1\n' >"$T/bin/clip.exe"
+    fi
     chmod +x "$T/bin/clip.exe"
     RUN_PATH="$T/bin:$PATH"
     EXTRA=(SHOGUN_SECRETS_FILE="$T/no-such-file")
+}
+# $1=出た JSON の file $2=正本の YAML。中身と key の順が同じ・字下げ 2・ASCII だけ・注が無い
+assert_same_as_yaml() {
+    "$PROJECT_ROOT/.venv/bin/python3" - "$1" "$2" <<'PY'
+import json, sys, yaml
+text = open(sys.argv[1], "rb").read().decode("ascii")  # ASCII でなければここで落ちる
+source = yaml.safe_load(open(sys.argv[2], encoding="utf-8"))
+got = json.loads(text)
+assert got == source, "中身が違う"
+assert json.dumps(got) == json.dumps(source), "key の順が違う"
+assert text == json.dumps(source, indent=2) + "\n", "字下げ 2 の形でない"
+assert not [line for line in text.splitlines() if line.lstrip().startswith("#")], "注が残っている"
+PY
+}
+
+@test "--copy-manifest: YAML と同じ中身の JSON(字下げ 2・ASCII だけ)を写し、設定の file は読まない" {
+    local which name
+    fake_clip 0
+    for which in "" trial; do
+        name="shogun${which:+-$which}"
+        run term_env bash "$SCRIPT" --copy-manifest $which
+        [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+        [ "$output" = "アプリ $name の設定を、クリップボードに写しました。ブラウザの JSON の欄で、全部を消してから Ctrl+V で貼ってください。" ] || { echo "$output"; return 1; }
+        assert_same_as_yaml "$T/clip" "$REPO/config/slack${which:+-$which}-app-manifest.yaml"
+    done
+}
+
+@test "--copy-manifest: 正本に ASCII でない字が在っても、写す JSON は ASCII だけ" {
+    fake_clip 0
+    sed -i 's/^  description: .*/  description: 持ち主の窓口/' "$REPO/config/slack-app-manifest.yaml"
+    run term_env bash "$SCRIPT" --copy-manifest
+    [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+    assert_same_as_yaml "$T/clip" "$REPO/config/slack-app-manifest.yaml"
+}
+
+@test "--copy-manifest: 写せない時は、--- の間に同じ JSON を出す(trial も)" {
+    local which
+    fake_clip 1
     for which in "" trial; do
         run term_env bash "$SCRIPT" --copy-manifest $which
-        [ "$status" -eq 0 ]
-        [[ "$output" == *"クリップボードに写しました"* ]]
-        [ "$(LC_ALL=C grep -c '[^ -~]' "$T/clip")" = "0" ]
-        [ "$(grep -c '^ *#' "$T/clip")" = "0" ]
-        "$PROJECT_ROOT/.venv/bin/python3" -c 'import sys,yaml; a=yaml.safe_load(open(sys.argv[1])); b=yaml.safe_load(open(sys.argv[2])); assert a==b' \
-            "$T/clip" "$REPO/config/slack${which:+-$which}-app-manifest.yaml"
+        [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+        [ "$(printf '%s\n' "$output" | head -n 1)" = "クリップボードに写せないので、下に出します。--- の間の行を全部コピーしてください。" ] || { echo "$output"; return 1; }
+        [ "$(printf '%s\n' "$output" | sed -n 2p)" = "---" ]
+        [ "$(printf '%s\n' "$output" | tail -n 1)" = "---" ]
+        [ "$(printf '%s\n' "$output" | grep -c -x -e '---')" = "2" ]
+        printf '%s\n' "$output" | sed '1,2d;$d' >"$T/shown"
+        assert_same_as_yaml "$T/shown" "$REPO/config/slack${which:+-$which}-app-manifest.yaml"
     done
-    printf '#!/bin/sh\nexit 1\n' >"$T/bin/clip.exe"
-    run term_env bash "$SCRIPT" --copy-manifest
-    [ "$status" -eq 0 ]
-    [[ "$output" == *"下に出します"* ]]
-    [[ "$output" == *"socket_mode_enabled: true"* ]]
+}
+
+# 何も写さず・出さず、訳の 1 行だけで非 0。$1=訳に在る字
+assert_manifest_stops() {
+    local which
+    for which in "" trial; do
+        run term_env bash "$SCRIPT" --copy-manifest $which
+        [ "$status" -ne 0 ] || { echo "$output"; return 1; }
+        [ "$(printf '%s\n' "$output" | wc -l)" = "1" ] || { echo "$output"; return 1; }
+        [[ "$output" == "止めました: "*"$1"*"アプリの設定を出せません"* ]] || { echo "$output"; return 1; }
+        [ ! -e "$T/clip" ] || { echo "クリップボードに半端な物が写った"; return 1; }
+    done
+}
+
+@test "--copy-manifest: PyYAML が読めない時は、訳を 1 行出して非 0。何も写さない" {
+    fake_clip 0
+    # 道具が選ぶ python を、部品の置き場を読まない (-S) 替え玉にする
+    mkdir -p "$REPO/.venv/bin"
+    printf '#!/bin/sh\nexec "%s" -S "$@"\n' "$(command -v python3)" >"$REPO/.venv/bin/python3"
+    chmod +x "$REPO/.venv/bin/python3"
+    run "$REPO/.venv/bin/python3" -I -c 'import yaml'
+    [ "$status" -ne 0 ]
+    assert_manifest_stops "PyYAML"
+}
+
+@test "--copy-manifest: YAML が崩れている・空・JSON にできない値の時は、訳を 1 行出して非 0" {
+    local body
+    fake_clip 0
+    for body in 'display_information: [\n' '' 'a: 2027-01-01\n' '- just\n- a list\n' 'a: .nan\n'; do
+        printf -- "$body" >"$REPO/config/slack-app-manifest.yaml"
+        cp "$REPO/config/slack-app-manifest.yaml" "$REPO/config/slack-trial-app-manifest.yaml"
+        assert_manifest_stops "YAML が崩れている"
+    done
 }
 
 @test "--remove-hint: 漏れた時にする事を出すだけで、設定の file を読まない" {

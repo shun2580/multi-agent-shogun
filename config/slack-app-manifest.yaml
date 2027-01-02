@@ -1,7 +1,7 @@
 # Slack の窓口のアプリ「shogun」の設定 (cmd_556)。
-# 貼り方: bash scripts/slack_setup.sh --copy-manifest で写し、api.slack.com の「From a manifest」の YAML の欄に貼る。
+# 貼り方: bash scripts/slack_setup.sh --copy-manifest で JSON に直して写し、api.slack.com の「From a manifest」の JSON の欄に貼る。
 # 鍵と番号は書かない(この file は公開される)。
-# 行の頭の # の注は、写す時に除かれる。注は行の頭にだけ書く。
+# 正本はこの file。写す時に JSON に直すので、# の注は写らない。
 display_information:
   name: shogun
   description: Personal channel between the owner and the shogun

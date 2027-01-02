@@ -6,7 +6,7 @@
 #   bash scripts/slack_setup.sh --renew            入れ直す(先に y を聞く)
 #   bash scripts/slack_setup.sh --trial            名乗りの試しだけをする
 #   bash scripts/slack_setup.sh --check            値を出さずに、足りているか・つながるかを見る
-#   bash scripts/slack_setup.sh --copy-manifest [trial]  アプリの設定をクリップボードに写す
+#   bash scripts/slack_setup.sh --copy-manifest [trial]  アプリの設定を JSON にしてクリップボードに写す
 #   bash scripts/slack_setup.sh --remove-hint      鍵が漏れた時にする事を出す
 #
 # 足す欄: SLACK_BOT_TOKEN・SLACK_APP_TOKEN・SLACK_OWNER_USER_ID・SLACK_TEAM_ID・SLACK_CHANNEL_ID
@@ -87,9 +87,11 @@ copy_manifest() {
         name="shogun-trial"
     fi
     [ -r "$src" ] || stop "アプリの設定の file がありません: $src"
-    body="$(grep -Ev '^[[:space:]]*(#|$)' "$src")" || stop "アプリの設定を読めません: $src"
+    [ -r "$API" ] || stop "scripts/slack_setup_api.py がありません。何もしていません。"
+    # 正本は YAML。貼り先の欄が JSON で開くので、JSON に直して写す。直せない時は呼び口が訳を 1 行出す
+    body="$("$PY" -I -X utf8 "$API" manifest "$src")" || exit 1
     if command -v clip.exe >/dev/null 2>&1 && printf '%s\n' "$body" | clip.exe; then
-        say "アプリ $name の設定を、クリップボードに写しました。ブラウザの YAML の欄で、全部を消してから Ctrl+V で貼ってください。"
+        say "アプリ $name の設定を、クリップボードに写しました。ブラウザの JSON の欄で、全部を消してから Ctrl+V で貼ってください。"
     else
         say "クリップボードに写せないので、下に出します。--- の間の行を全部コピーしてください。"
         printf -- '---\n%s\n---\n' "$body"
